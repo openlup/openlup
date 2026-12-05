@@ -14,13 +14,13 @@ import {
   attemptLimitEffect,
   checkoutQuotaJourney,
   checkoutQuotaWitness,
-  includeSettingsHost,
   managedPauseSettingsTarget,
   migrateStarterOwned,
   migrateStarterPhysical,
   proveStarterDisposableProofOptions,
   proveStarterFixtureCommands,
   proveStarterFixtureRefusals,
+  proveStarterMountCollision,
   proveStarterPortRefusals,
   reconcileCheckoutQuotaCopy,
   reconcileDisplayCustomization,
@@ -36,11 +36,14 @@ import {
   starterAgentGuide,
   starterCheckoutCopy,
   starterCheckoutFiles,
+  starterClientBoundaryFiles,
+  starterClientImportFiles,
   starterCompose,
   starterDisplayFiles,
   starterDocumentFiles,
   starterEditorPorts,
   starterFixtureQuoteFiles,
+  starterFixtureCheckoutFiles,
   starterLifecycle,
   starterPaymentElement,
   starterPaymentRail,
@@ -119,7 +122,18 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     : undefined;
   const predecessorSettings = careUpgrade ? owned[starterSettingsHost] : undefined;
   const predecessorCopy = careUpgrade ? readFileSync(join(app, careCopy)) : undefined;
-  phase("migrate-owned-contracts", () => { migrateStarterOwned(app, pair.to, from, to, pair.pristine); });
+  const deferredOwned = new Map<string, string>();
+  phase("migrate-owned-contracts", () => {
+    migrateStarterOwned(app, pair.to, from, to, pair.pristine, (path, content, previous) => {
+      if (!pair.pristine && (path === starterAgentGuide || path === starterSettingsHost)) {
+        deferredOwned.set(path, content);
+        return;
+      }
+      const file = join(app, path);
+      writeFileSync(file, content, { flag: previous === undefined ? "wx" : "w" });
+      owned[path] = Buffer.from(content);
+    });
+  });
   if (!pair.pristine && Object.hasOwn(to.files, starterPaymentElement) && !Object.hasOwn(to.files, starterPaymentRail)
     && existsSync(join(app, starterPaymentRail))) {
     owned[starterPaymentRail] = readFileSync(join(app, starterPaymentRail));
@@ -227,9 +241,13 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const checkoutHostReplacement = checkoutChanges.find(path => path.startsWith("host/") && Object.hasOwn(from.files, path));
   const fixtureQuoteChanges = starterFixtureQuoteFiles.filter(path => changed.some((file: { path: string }) => file.path === path));
   const fixtureQuoteReplacement = fixtureQuoteChanges.find(path => Object.hasOwn(from.files, path));
-  const clientImportChanges = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"].filter(path =>
+  const fixtureCheckoutReplacement = starterFixtureCheckoutFiles.find(path => Object.hasOwn(from.files, path)
+    && changed.some((file: { path: string }) => file.path === path));
+  const clientBoundaryChanges = starterClientBoundaryFiles.filter(path =>
     changed.some((file: { path: string }) => file.path === path));
-  const clientImportReplacement = clientImportChanges.find(path => Object.hasOwn(from.files, path));
+  const clientImportReplacement = starterClientImportFiles.find(path => clientBoundaryChanges.includes(path) && Object.hasOwn(from.files, path));
+  const clientBoundaryReplacements = clientBoundaryChanges.filter(path =>
+    !starterClientImportFiles.some(importPath => importPath === path) && Object.hasOwn(from.files, path));
   const offerReplaced = changed.some((file: { path: string; action: string }) =>
     file.path === starterSubscriptionOffer && file.action === "replace");
   const { path: conflict, action } = editorReplacement ?? changed.findLast((file: { action: string }) => file.action === "create") ?? changed.at(-1);
@@ -263,9 +281,19 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     recordPlanReconciliation(reconcileManagedCustomization(app, from.files[fixtureQuoteReplacement]!, applyRefused,
       fixtureQuoteReplacement, "owned/upgrade-notes/fixture-quote.ts", "\n// Local quote customization.\n"));
   });
+  if (!pair.pristine && fixtureCheckoutReplacement) phase("fixture-checkout-reconciliation", () => {
+    recordPlanReconciliation(reconcileManagedCustomization(app, from.files[fixtureCheckoutReplacement]!, applyRefused,
+      fixtureCheckoutReplacement, "owned/upgrade-notes/fixture-checkout.ts", "\n// Local fixture checkout customization.\n"));
+  });
   if (!pair.pristine && clientImportReplacement) phase("owned-client-import-reconciliation", () => {
     recordPlanReconciliation(reconcileManagedCustomization(app, from.files[clientImportReplacement]!, applyRefused,
       clientImportReplacement, "owned/upgrade-notes/client-imports.ts", "\n// Local import check customization.\n"));
+  });
+  if (!pair.pristine && clientBoundaryReplacements.length) phase("owned-client-boundary-reconciliation", () => {
+    for (const path of clientBoundaryReplacements) {
+      recordPlanReconciliation(reconcileManagedCustomization(app, from.files[path]!, applyRefused, path,
+        `owned/upgrade-notes/client-${path.split("/").at(-1)}.txt`, "\n// Local client boundary customization.\n"));
+    }
   });
   let migratedPort: string | undefined;
   if (localPortUpgrade && !pair.pristine) phase("local-port-reconciliation", () => {
@@ -296,23 +324,15 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     });
     recordCustomization({ path: local.path, bytes: Buffer.from(local.bytes) });
   });
-  if (!pair.pristine && Object.hasOwn(from.files, starterAgentGuide)) phase("agent-guide-reconciliation", () => {
-    recordCustomization(reconcileStarterAgentGuide(app, from, to, applyRefused));
-    writeSnapshots();
-    plan = run("plan");
-    changed = plan.files.filter((file: { action: string }) => ["replace", "create"].includes(file.action));
-    pair.evidence.planSha256 = hash(JSON.stringify(plan));
+  const agentGuide = deferredOwned.get(starterAgentGuide);
+  if (agentGuide !== undefined) phase("agent-guide-reconciliation", () => {
+    recordCustomization(reconcileStarterAgentGuide(app, agentGuide));
   });
-  if (!pair.pristine && Object.hasOwn(to.files, starterSettingsHost)) phase("settings-host-reconciliation", () => {
-    const local = Buffer.from(readFileSync(join(pair.to, starterSettingsHost), "utf8") + "\n// Adopter settings bindings.\n");
+  const requiredSettings = deferredOwned.get(starterSettingsHost);
+  if (requiredSettings !== undefined) phase("settings-host-reconciliation", () => {
+    const local = Buffer.from(requiredSettings + "\n// Adopter settings bindings.\n");
     writeFileSync(join(app, starterSettingsHost), local, { flag: "wx" });
-    assertUpgradeConflict(applyRefused(), starterSettingsHost);
-    includeSettingsHost(app, pair.to, to);
-    writeFileSync(join(workspace, "to.json"), JSON.stringify(to));
-    plan = run("plan");
-    changed = plan.files.filter((file: { action: string }) => ["replace", "create"].includes(file.action));
     recordCustomization({ path: starterSettingsHost, bytes: local });
-    pair.evidence.planSha256 = hash(JSON.stringify(plan));
   });
   if (!pair.pristine && careUpgrade) phase("care-account-reconciliation", () => {
     const path = join(app, careAccount), before = Buffer.from(from.files[careAccount]!);
@@ -368,7 +388,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
     for (const path of fixtureQuoteChanges)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
-    for (const path of clientImportChanges)
+    for (const path of clientBoundaryChanges)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
     for (const path of documentReplacements)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
@@ -461,6 +481,10 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       && to.files["shared/config.ts"]?.includes("const fetchBlockedPorts"))
       proveStarterPortRefusals(app, to.files["host/server.ts"].includes("hostPortFix"));
     if (Object.hasOwn(to.files, "host/fixture-mode.ts")) proveStarterFixtureRefusals(app);
+    if (clientBoundaryChanges.includes("tsconfig.client-types.json") && clientBoundaryChanges.includes("host/store-operations.ts")) {
+      phase("installed-starter-mount-guidance", () => proveStarterMountCollision(app));
+      checkUpgradeFiles();
+    }
     if (to.files["package.json"]?.includes('"proof:fixture"')) proveStarterFixtureCommands(app);
     if (to.files[starterLifecycle]?.includes("function markDisposable("))
       phase("starter-disposable-proof-options", () => proveStarterDisposableProofOptions(app));

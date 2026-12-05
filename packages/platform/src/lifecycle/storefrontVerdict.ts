@@ -84,6 +84,13 @@ export type StorefrontFindingCode =
 export type StorefrontVerdict = {
   /** The verdict format version: the runner writes 1, and `parseStorefrontVerdict` refuses a version it does not know. */
   formatVersion: 1;
+  /** The version transition claimed by an upgrade rehearsal or survival run. */
+  upgrade?: {
+    /** The store's predecessor starter version. */
+    from: string;
+    /** The starter version exercised by this run. */
+    to: string;
+  };
   /**
    * The run id, as supplied by the caller and checked by the runner against `^[A-Za-z0-9-]{8,40}$`; it names
    * the run subjects. The runner does not check that it is unique.

@@ -32,7 +32,9 @@ const quoteOptions = {
 const hasPurchaseCapability = (input: { cart: z.input<typeof cart>; acquisitionCapability?: string | undefined }) =>
   input.cart.mode === 'one_time' || input.acquisitionCapability === 'subscription-acquisition.v1';
 const capabilityIssue = { path: ['acquisitionCapability'] };
-const offerInput = z.strictObject({ ...quoteOptions, ...z.object(destination).partial().shape, subdivisionCode })
+const checkoutScope = z.string().regex(/^[a-f0-9]{64}$/u);
+const offerInput = z.strictObject({ ...quoteOptions, ...z.object(destination).partial().shape, subdivisionCode,
+  checkoutScope: z.literal(true).optional() })
   .refine(hasPurchaseCapability, capabilityIssue);
 const checkoutInput = z.strictObject({ ...quoteOptions, ...destination, country: countryCode, subdivisionCode,
   locale: z.enum(configuredLocales), email: emailAddress.optional(), termsAccepted: z.literal(true),
@@ -55,7 +57,7 @@ const checkoutReadyQuote = quoteEstimate.extend({
     z.looseObject({ contractVersion: z.literal('commerce.v1'), schemaVersion: z.literal(2),
       quoteId: id, quoteDigest: id, status: text, payableMinor: minor, currency: text, lines: z.array(record) }),
   ]),
-  quoteAcceptance: text.nullable(), expectedTotal: money,
+  quoteAcceptance: text.nullable(), expectedTotal: money, checkoutScope: checkoutScope.optional(),
 });
 const offerQuote = z.union([checkoutReadyQuote, quoteEstimate.strict()]);
 
@@ -98,6 +100,7 @@ const payment = z.union([
 ]);
 const recoveryReference = { token: recoveryToken, orderRef: uuid.optional(), locale: text.optional() };
 const lineage = z.object({ originalOrderRef: id, latestOrderRef: id });
+const simulation = z.strictObject({ originalOrderRef: z.guid(), latestOrderRef: z.guid(), state: outcome });
 const execution = z.object({ latestOrderRef: id, attemptRef: id, state: id });
 const recovery = z.union([
   lineage.extend({ recoverable: z.literal(true), recoveryKind: z.enum(['retry_existing', 'recreate_expired']).optional(),
@@ -108,6 +111,7 @@ const recovery = z.union([
     terminalStatus: z.enum(['paid', 'cancelled', 'order_changed']).optional(),
     paidOrder: z.object({ orderId: id, orderRef: id, clientId: id }).optional(), recreatedExecution: execution.optional() }),
   lineage.extend(execution.shape),
+  simulation,
   z.strictObject({ recoverable: z.literal(false) }),
 ]);
 

@@ -1,14 +1,15 @@
 /** The common premerge route; package manifests own their semantic proof, not a second registry. */
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { resolveNpmCli } from "../local-toolchain.mjs";
 import { parsePackagesConfig } from "./package-manifest-policy.ts";
 import { preparePackages } from "./package-build.ts";
 import { SYSTEM_GIT } from "./system-git.ts";
 import { isolatedConsumerEnv, readCurrentPackManifest } from "./pack-manifest-input.ts";
 
-const NPM_CLI = realpathSync(resolve(dirname(process.execPath), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "npm"));
+const NPM_CLI = resolveNpmCli();
 
 function runAsync(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolvePromise, rejectPromise) => {

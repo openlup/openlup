@@ -8,11 +8,13 @@ import { actWithNewKey } from '../client/api.ts';
 import { act, browserIdentifierUnavailable, createBrowserIdentifier } from '../shared/transport.ts';
 
 type Bindings = typeof import('../shared/storefront-bindings.ts');
-type Call = { operation: string; key: string | null; body: Record<string, unknown> };
+type Call = { operation: string; key: string | null; body: Record<string, unknown>; bytes: string; scope: string | null };
 
 const idA = '0f8fad5b-d9cb-469f-a165-70867728950e', idB = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const orderA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', orderB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const total = { amountMinor: 4200, currency: 'XTS' };
+const checkoutScope = 'test-checkout-scope';
+const noOrder = { abandoned: false, checkoutScope };
 const originalFetch = globalThis.fetch;
 let documents = 0, configurations = 0;
 
@@ -27,8 +29,10 @@ async function freshDocument(): Promise<Bindings> {
 function wire(reply: (call: Call) => Response | Promise<Response>): Call[] {
   const calls: Call[] = [];
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    const call = { operation: String(url).replace('/api/actions/', ''), key: new Headers(init?.headers).get('Idempotency-Key'),
-      body: JSON.parse(String(init?.body)) as Record<string, unknown> };
+    const headers = new Headers(init?.headers);
+    const bytes = String(init?.body);
+    const call = { operation: String(url).replace('/api/actions/', ''), key: headers.get('Idempotency-Key'),
+      body: JSON.parse(bytes) as Record<string, unknown>, bytes, scope: headers.get('X-Starter-Checkout-Scope') };
     calls.push(call);
     return reply(call);
   }) as typeof fetch;
@@ -66,6 +70,7 @@ function setup(module: Bindings, options: { data?: Map<string, string>; start?: 
 }
 const payload = (details = 'first') => ({ reviewed: JSON.stringify({ details }), body: { details } });
 const createOf = (id = idA) => ({ key: toCommandKey(id), body: { details: 'first' } });
+const scopedCreate = () => ({ ...createOf(), body: { ...createOf().body, checkoutScope } });
 
 /** Spies the request deadline every `act` passes to `AbortSignal.timeout`. */
 async function deadlines<T>(run: () => Promise<T>): Promise<{ result: T; deadlines: number[] }> {
@@ -305,6 +310,8 @@ test('U8 the abandon answer resolves its reading', async () => {
   const module = await freshDocument();
   const rows: Array<[string, () => Response, string, Record<string, unknown>?]> = [
     ['abandoned', () => succeeded({ abandoned: true, orderRef: orderA }), 'terminal'],
+    ['abandoned without an order', () => succeeded({ abandoned: true }), 'checking'],
+    ['malformed order reference', () => succeeded({ abandoned: false, orderRef: null, status: 'cancelled' }), 'checking'],
     ['none, nothing sent', () => succeeded({ abandoned: false }), 'terminal'],
     ['none, an order is recorded', () => succeeded({ abandoned: false }), 'checking', { ordered: true, orderRef: orderA }],
     ...['cancelled', 'refunded', 'paid', 'fulfillment_pending', 'fulfilled'].map((status): [string, () => Response, string] =>
@@ -336,22 +343,107 @@ test('U8 the abandon answer resolves its reading', async () => {
   after.seed({ v: 1, id: idA, fingerprint: 'f' });
   const start = after.time.now;
   wire(lost);
-  await assert.rejects(after.checkout.bindings.transport.submit(createOf()), Error);
+  await assert.rejects(after.checkout.bindings.transport.submit(scopedCreate()), Error);
   for (const [at, expected] of [[35_000, 'checking'], [35_001, 'terminal']] as const) {
     after.time.now = start + at;
-    wire(() => succeeded({ abandoned: false }));
+    wire(() => succeeded(noOrder));
     assert.equal((await after.checkout.bindings.transport.abandon(after.purchase())).kind, expected, `lost at ${at}`);
   }
   // A create that settled without a definite answer: final strictly after the late-create bound.
   const settled = setup(await freshDocument());
   settled.seed({ v: 1, id: idA, fingerprint: 'f' });
   wire(() => json({ ok: 'maybe' }));
-  await assert.rejects(settled.checkout.bindings.transport.submit(createOf()), Error);
+  await assert.rejects(settled.checkout.bindings.transport.submit(scopedCreate()), Error);
   const settledAt = settled.time.now;
   for (const [at, expected] of [[15_000, 'checking'], [15_001, 'terminal']] as const) {
     settled.time.now = settledAt + at;
-    wire(() => succeeded({ abandoned: false }));
+    wire(() => succeeded(noOrder));
     assert.equal((await settled.checkout.bindings.transport.abandon(settled.purchase())).kind, expected, `settled at ${at}`);
+  }
+});
+
+test('A1 a legacy dispatch can start over after its deadline and a no-order answer', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: page.time.now });
+  const controller = page.controller();
+  await controller.begin();
+  const calls = wire(() => succeeded({ abandoned: false }));
+  page.time.now += 35_000;
+  assert.equal((await controller.startOver()).snapshot.hasContinuation, true);
+  page.time.now += 25_000;
+  assert.equal((await controller.startOver()).snapshot.hasContinuation, false);
+  assert.equal(page.stored(), null);
+  assert.deepEqual(calls.map(call => call.body), Array(2).fill({ action: 'abandon', locale: 'en' }));
+  assert.deepEqual(page.answers.at(-1), { answer: { ok: true, replayed: true, value: { abandoned: false } }, reading: { kind: 'terminal' } });
+});
+
+test('A1 a legacy dispatched key repeats the released body after a scoped review', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: page.time.now });
+  const calls = wire(() => succeeded(pending(orderA)));
+  const released = { ...createOf().body, expectedTotal: total };
+  await page.checkout.bindings.transport.submit({ ...createOf(), body: { ...released, checkoutScope } });
+  assert.equal(calls[0]?.key, idA);
+  assert.equal(calls[0]?.bytes, JSON.stringify(released));
+  assert.equal(calls[0]?.scope, null);
+  assert.equal(page.stored().checkoutScope, undefined);
+});
+
+test('A1 after a definite price refusal a fresh review under a different scope can submit', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f' });
+  const refused = wire(() => refusedWith('starter_quote_price_changed'));
+  assert.deepEqual(await page.checkout.bindings.transport.submit(scopedCreate()), { ok: false, code: 'starter_quote_price_changed' });
+  assert.equal(page.checkout.pending(), false);
+
+  const revised = { ...createOf().body, expectedTotal: { ...total, amountMinor: total.amountMinor + 100 } };
+  const accepted = wire(() => succeeded(pending(orderA)));
+  assert.equal((await page.checkout.bindings.transport.submit({ ...createOf(), body: { ...revised, checkoutScope: 'new-scope' } })).ok, true);
+  assert.equal(accepted[0]?.key, idA);
+  assert.equal(accepted[0]?.bytes, JSON.stringify(revised));
+  assert.equal(accepted[0]?.scope, 'new-scope');
+  assert.equal(refused[0]?.scope, checkoutScope);
+  assert.equal(page.stored().checkoutScope, 'new-scope');
+});
+
+test('A1 a rejected review scope clears a first dispatch but keeps an earlier uncertain dispatch', async () => {
+  const code = 'starter_checkout_review_session_changed';
+  for (const earlier of [false, true]) {
+    const page = setup(await freshDocument());
+    page.seed({ v: 1, id: idA, fingerprint: 'f', ...(earlier ? { sentAt: page.time.now, checkoutScope } : {}) });
+    const answer = { ok: false, code: earlier ? 'starter_checkout_session_changed' : code };
+    wire(() => refusedWith(code));
+    assert.deepEqual(await page.checkout.bindings.transport.submit(scopedCreate()), answer);
+    assert.equal(page.checkout.pending(), earlier);
+    assert.equal(page.stored().checkoutScope, earlier ? checkoutScope : undefined);
+  }
+});
+
+test('A1 a known definite refusal releases the scope on retry after a storage write failure', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f' });
+  wire(() => {
+    page.faults.set = true;
+    return refusedWith('starter_quote_price_changed');
+  });
+  assert.equal((await page.checkout.bindings.transport.submit(scopedCreate())).ok, false);
+  assert.equal(page.stored().checkoutScope, checkoutScope);
+  page.faults.set = false;
+  const calls = wire(() => succeeded(pending(orderA)));
+  const next = { ...createOf(), body: { ...createOf().body, checkoutScope: 'new-scope' } };
+  assert.equal((await page.checkout.bindings.transport.submit(next)).ok, true);
+  assert.equal(calls[0]?.scope, 'new-scope');
+});
+
+test('A1 an unverified no-order reply retains a new dispatched key after the deadline', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: page.time.now, checkoutScope });
+  page.time.now += 60_000;
+  for (const scope of [undefined, 'different-scope']) {
+    wire(() => succeeded({ abandoned: false, checkoutScope: scope }));
+    assert.deepEqual(await page.checkout.bindings.transport.abandon(page.purchase()), { kind: 'checking' });
+    assert.equal(page.stored().id, idA);
+    assert.deepEqual(page.answers.at(-1)?.answer, { ok: false, code: 'starter_response_invalid' });
   }
 });
 
@@ -442,10 +534,10 @@ test('U11 none is final only after the browser gave up plus the bound', async ()
   page.seed({ v: 1, id: idA, fingerprint: 'f' });
   let release!: (response: Response) => void;
   wire(() => new Promise<Response>(done => { release = done; }));
-  const held = page.checkout.bindings.transport.submit(createOf());
+  const held = page.checkout.bindings.transport.submit(scopedCreate());
   assert.equal(module.checkoutCreates.state(idA)?.inFlight, 1);
   page.time.now += 1_000_000;
-  wire(() => succeeded({ abandoned: false }));
+  wire(() => succeeded(noOrder));
   assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, 'checking', 'never final while the create is in flight');
   release(json({ ok: 'maybe' }));
   await assert.rejects(held, module.CheckoutAnswerUncertain);
@@ -453,20 +545,20 @@ test('U11 none is final only after the browser gave up plus the bound', async ()
   const settledAt = page.time.now;
   // The answer arrives 30 s after dispatch; the decision uses the abandon's dispatch time.
   page.time.now = settledAt + 15_000;
-  wire(() => { page.time.now += 30_000; return succeeded({ abandoned: false }); });
+  wire(() => { page.time.now += 30_000; return succeeded(noOrder); });
   assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, 'checking');
   page.time.now = settledAt + 15_001;
-  wire(() => succeeded({ abandoned: false }));
+  wire(() => succeeded(noOrder));
   assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, 'terminal');
 
   const T2 = 5_000_000;
   for (const [D, bound] of [[T2 + 10_000, T2 + 35_000], [T2 + 30_000, T2 + 45_000]] as const) {
     const earlier = setup(await freshDocument(), { start: D });
-    earlier.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: T2 });
+    earlier.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: T2, checkoutScope });
     assert.equal(earlier.checkout.pending(), true, 'the inherited record opens the panel on load');
     for (const [at, expected] of [[bound, 'checking'], [bound + 1, 'terminal']] as const) {
       earlier.time.now = at;
-      wire(() => succeeded({ abandoned: false }));
+      wire(() => succeeded(noOrder));
       assert.equal((await earlier.checkout.bindings.transport.abandon(earlier.purchase())).kind, expected, `inherited from ${D - T2}`);
     }
   }
@@ -484,10 +576,10 @@ test('U11 a create lost in transport is final only after its request timeout plu
   page.seed({ v: 1, id: idA, fingerprint: 'f' });
   const start = page.time.now;
   wire(() => { page.time.now += 100; return lost(); });
-  await assert.rejects(page.checkout.bindings.transport.submit(createOf()), Error);
+  await assert.rejects(page.checkout.bindings.transport.submit(scopedCreate()), Error);
   for (const [at, expected] of [[100 + 15_000, 'checking'], [35_000, 'checking'], [35_001, 'terminal']] as const) {
     page.time.now = start + at;
-    wire(() => succeeded({ abandoned: false }));
+    wire(() => succeeded(noOrder));
     assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, expected, `at ${at}`);
   }
 });
@@ -532,13 +624,13 @@ test('U11 an inherited create keeps its bound through a create of this document'
   const T = 5_000_000;
   for (const reply of [() => refusedWith('starter_terms_required'), () => refusedWith('starter_dependency_unavailable', 503)]) {
     const page = setup(await freshDocument(), { start: T + 5_000 });
-    page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: T });
+    page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: T, checkoutScope });
     wire(() => { page.time.now += 100; return reply(); });
-    await page.checkout.bindings.transport.submit(createOf()).catch(() => undefined);
+    await page.checkout.bindings.transport.submit(scopedCreate()).catch(() => undefined);
     // The earlier document's create may reach the host until T + 20 s, then 15 s more.
     for (const [at, expected] of [[T + 5_100 + 15_000, 'checking'], [T + 35_000, 'checking'], [T + 35_001, 'terminal']] as const) {
       page.time.now = at;
-      wire(() => succeeded({ abandoned: false }));
+      wire(() => succeeded(noOrder));
       assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, expected, `at ${at - T}`);
     }
   }
@@ -611,13 +703,13 @@ test('a newer dispatch time stored by another document keeps "no order" open unt
   const page = setup(module);
   page.seed({ v: 1, id: idA, fingerprint: 'f' });
   wire(() => json({ ok: 'maybe' }));
-  await assert.rejects(page.checkout.bindings.transport.submit(createOf()), module.CheckoutAnswerUncertain);
+  await assert.rejects(page.checkout.bindings.transport.submit(scopedCreate()), module.CheckoutAnswerUncertain);
   const settledAt = page.time.now;
   // Storage shared with another document: it dispatched a create of the same key 5 s later.
   page.seed({ ...page.stored(), sentAt: settledAt + 5_000 });
   for (const [at, expected] of [[15_001, 'checking'], [5_000 + 35_000, 'checking'], [5_000 + 35_001, 'terminal']] as const) {
     page.time.now = settledAt + at;
-    wire(() => succeeded({ abandoned: false }));
+    wire(() => succeeded(noOrder));
     assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, expected, `at ${at}`);
   }
 });

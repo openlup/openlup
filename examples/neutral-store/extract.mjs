@@ -62,7 +62,7 @@ function managedHint(path) {
 }
 function managedHeader(path, hint, bytes) {
   if (/\.(?:[cm]?ts|[cm]?js)$/.test(path)) return [`// ${hint}`, 0];
-  if (path === 'lifecycle' || /^\.(?:dockerignore|gitignore|npmrc)$|\.ya?ml$/.test(path)) {
+  if (path === 'lifecycle' || /^\.(?:dockerignore|gitattributes|gitignore|npmrc)$|\.ya?ml$/.test(path)) {
     return [`# ${hint}`, 0];
   }
   if (path.endsWith('.md')) return [`<!-- ${hint} -->`, 0];

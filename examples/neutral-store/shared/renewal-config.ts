@@ -99,7 +99,7 @@ export type CareAction = typeof careActions[number];
 const pausePresetVocabulary = ['2_weeks', '1_month', '2_months', 'indefinite'] as const;
 export type PausePreset = typeof pausePresetVocabulary[number];
 type NativePausePreset = Exclude<PausePreset, '2_months'>;
-/** @experimental Filter managed-only options at the native presentation boundary. */
+/** @experimental Filter options for the native save-offer acceptor. */
 export function nativePauseChoices(config: SubscriptionCareConfig) {
   const allowed = config.pausePresets.allowed.filter((preset): preset is NativePausePreset => preset !== '2_months');
   const preferred = config.pausePresets.default;
@@ -117,7 +117,8 @@ function carePolicyRefusal(config: SubscriptionCareConfig, status: string, payme
 }
 /** Shared owned-data admission. The port calls this only after completed replay. */
 export function admitCareCommand(config: SubscriptionCareConfig, facts: Parameters<SubscriptionCommandAdmission>[0]): void {
-  if (carePolicyRefusal(config, facts.subscriptionStatus, facts.paymentBlocker, facts.action)) throw new Error('starter_subscription_action_not_admitted');
+  const action = facts.action === 'set_pause_resume_date' ? 'resume' : facts.action;
+  if (carePolicyRefusal(config, facts.subscriptionStatus, facts.paymentBlocker, action)) throw new Error('starter_subscription_action_not_admitted');
   if (facts.action === 'pause' && !config.pausePresets.allowed.some(preset => preset === facts.pausePreset)) throw new Error('starter_pause_preset_not_admitted');
 }
 /** UI availability mirrors the lifecycle rail; the server still authorizes every command. */
@@ -129,7 +130,6 @@ export function careAvailability(row: PortalSubscription, action: CareAction, co
   const policyRefusal = carePolicyRefusal(config, row.status, blocked ?? null, action);
   if (policyRefusal) return policyRefusal;
   if (action === 'resume' && blocked === 'payment_expired' && row.payment?.healthState !== 'healthy') return 'missing_payment_method';
-  if (action === 'pause' && !nativePauseChoices(config).allowed.length) return 'action_disabled';
   if (!['skip', 'slide', 'order_now'].includes(action)) return null;
   if (row.blocker) return row.blocker;
   if (row.payment?.healthState !== 'healthy') return 'missing_payment_method';

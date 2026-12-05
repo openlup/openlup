@@ -1,7 +1,8 @@
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { cpSync, mkdirSync, readdirSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 import { env as processEnvironment } from "node:process";
+export { resolveNpmCli as fixtureNpmCli } from "../local-toolchain.mjs";
 
 export function localFixtureEnvironment(): NodeJS.ProcessEnv {
   const env = { ...processEnvironment };
@@ -9,13 +10,6 @@ export function localFixtureEnvironment(): NodeJS.ProcessEnv {
     delete env[name];
   }
   return env;
-}
-
-export function fixtureNpmCli(): string {
-  const cli = processEnvironment.npm_execpath;
-  if (cli && isAbsolute(cli)) return cli;
-  // Hosted shards run Vitest directly with the Node distribution from setup-node.
-  return realpathSync(resolve(dirname(process.execPath), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "npm"));
 }
 
 export function runFixtureCommand(command: string, args: string[], options: Pick<ExecFileSyncOptions, "cwd" | "env" | "timeout">): void {

@@ -18,7 +18,7 @@ import {
 } from '../purchase.ts';
 import { createPurchaseContinuation, storefrontAnchor, type PurchaseContinuationSnapshot, type StatusReading } from '@openlup/platform/storefront';
 import {
-  changedDetailsView, checkoutFieldAnchors, checkoutStateAnchors, continuationPanel, continuationView, earlierOrder,
+  cardOrderTotal, changedDetailsView, checkoutFieldAnchors, checkoutStateAnchors, continuationPanel, continuationView, earlierOrder,
   extractCardHandoff, knownOrderState, knownStatus, managed, memoryStorage, mountManagedPaymentElement, orderStateName,
   pageBindings, rememberedTabStorage, rememberOrderState, stateLine, type Checkout, type CheckoutStatus,
   type ContinuationView, type EmbeddedHandoff,
@@ -30,6 +30,7 @@ interface Instance {
   checkout: Checkout;
   controller: Controller;
   unsubscribe(): void;
+  createKey?: string;
   /** The last continuation answer this instance received, with its abandon reading. */
   answer: { answer: ActionResult; reading: StatusReading | null } | null;
   /** The last read answer this instance received, kept when the controller could not apply it. */
@@ -66,17 +67,19 @@ export function checkoutPage(context: PageContext): HTMLElement {
   let output: HTMLElement | null = null;
   const quote = createQuoteAcceptance(context, summary, {
     disclosure: disclosureBox,
+    bindCheckoutScope: true,
     onStateChange({ quoteRendered, consentChecked, disclosure }) {
       if (!isSubscription) return;
       subscriptionConsentReady = quoteRendered && consentChecked
         && disclosure !== null && disclosure.byteLength >= 1 && disclosure.byteLength <= MAX_DISCLOSURE_BYTES;
       if (!subscriptionConsentReady) {
+        if (activeElementCleanup) openPanel({ choices: 'both', different: false }, false);
         replacePaymentLinks();
         links.hidden = true;
       }
       if (submitButton) {
         const busy = instance ? current().controller.getSnapshot().busy : false;
-        submitButton.disabled = busy || !subscriptionConsentReady;
+        submitButton.disabled = busy || !subscriptionConsentReady || unknownStorage;
       }
     },
   });
@@ -89,9 +92,12 @@ export function checkoutPage(context: PageContext): HTMLElement {
 
   // One checkout key per purchase in this tab; without tab storage the page keeps the purchase in its own memory.
   let tab: CheckoutStorage | null = null;
-  try { if (storageAvailable(sessionStorage)) tab = rememberedTabStorage(sessionStorage); } catch { tab = null; }
+  let unknownStorage = false;
+  let differentMode: ContinuationView['different'] = false;
+  let differentKey: string | undefined;
   let instance: Instance | undefined;
   const current = (): Instance => instance!;
+  const continuationKey = () => current().checkout.bindings.storage.read()?.continuationId;
   /** An answer renders only while it came from the current instance of a page still on screen. */
   const live = (own: Instance) => own === instance && page.isConnected;
 
@@ -101,6 +107,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
     own.checkout = pageBindings(context, storage, (answer, reading) => { own.answer = { answer, reading }; });
     const { transport } = own.checkout.bindings;
     own.controller = createPurchaseContinuation({ ...own.checkout.bindings, transport: { ...transport,
+      submit: (request, options) => { own.createKey = request.key; return transport.submit(request, options); },
       read: async purchase => { own.read = null; const answer = await transport.read(purchase); own.read = answer; return answer; } } });
     own.unsubscribe = own.controller.subscribe(() => { if (own === instance) reflect(); });
     instance = own;
@@ -109,21 +116,27 @@ export function checkoutPage(context: PageContext): HTMLElement {
   }
 
   function storageNotice(): void {
-    notice.replaceChildren(el('p', { class: 'notice', 'data-storage-notice': '' }, el('code', {}, 'starter_storage_unavailable'), ' ',
-      text('starter_storage_unavailable')), el('div', { class: 'actions' }, newAction));
+    const code = unknownStorage ? 'starter_checkout_storage_unreadable' : 'starter_storage_unavailable';
+    notice.replaceChildren(el('p', { class: 'notice', 'data-storage-notice': '' }, el('code', {}, code), ' ', text(code)),
+      ...(unknownStorage ? [] : [el('div', { class: 'actions' }, newAction)]));
   }
 
   /** Tab storage failed after load: the purchase moves to page memory under the same key, when the record can still be read. */
-  function toMemory(): void {
-    if (!tab) return;
-    let seed: string | null = null, state: string | null = null;
-    try { seed = tab.getItem(name); } catch { seed = null; }
+  function toMemory(): boolean {
+    if (!tab) return false;
+    let seed: string | null, state: string | null = null;
+    try { seed = tab.getItem(name); } catch {
+      unknownStorage = true;
+      storageNotice();
+      return false;
+    }
     try { state = tab.getItem(stateName); } catch { state = null; }
     tab = null;
     const memory = memoryStorage(name, seed);
     if (state !== null) memory.setItem(stateName, state);
     mount(memory);
     storageNotice();
+    return true;
   }
 
   const stateName = orderStateName(configuration);
@@ -151,7 +164,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
   function reflect(): void {
     const snapshot = current().controller.getSnapshot();
     state.set(checkoutStateAnchors[knownStatus(snapshot.status)]);
-    if (submitButton) submitButton.disabled = snapshot.busy || !subscriptionConsentReady;
+    if (submitButton) submitButton.disabled = snapshot.busy || !subscriptionConsentReady || unknownStorage;
     newAction.disabled = snapshot.busy;
     panel.busy(snapshot.busy);
     placeContinue();
@@ -186,6 +199,8 @@ export function checkoutPage(context: PageContext): HTMLElement {
 
   /** Opens the panel with the choices a view leaves, offered only while a record is stored. */
   function openPanel(view: Pick<ContinuationView, 'choices' | 'different'>, focus: boolean, ...status: Array<Node | string>): void {
+    differentMode = view.different;
+    differentKey = continuationKey();
     panel.offer(current().controller.getSnapshot().hasContinuation ? view.choices : 'none', view.different);
     panel.say(...status);
     panel.show(focus);
@@ -195,6 +210,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
   const clearPaymentElement = () => {
     activeElementCleanup?.();
     activeElementCleanup = null;
+    quote.setCardConfirmation(false);
   };
   const replacePaymentLinks = (...nodes: HTMLElement[]) => {
     clearPaymentElement();
@@ -204,9 +220,17 @@ export function checkoutPage(context: PageContext): HTMLElement {
 
   function mountCardPaymentElement(orderValue: Record<string, unknown>, handoff: EmbeddedHandoff): void {
     if (isSubscription && !subscriptionConsentReady) return;
+    if (!cardOrderTotal(orderValue)) {
+      replacePaymentLinks();
+      const code = 'starter_card_total_unverified';
+      openPanel({ choices: 'resume', different: false }, true, lines({ code, text: code }, false));
+      return;
+    }
+    panel.hide();
     clearPaymentElement();
     links.hidden = false;
     const owner = current();
+    quote.setCardConfirmation(true);
     activeElementCleanup = mountManagedPaymentElement(context, links, owner.controller, orderValue, handoff, {
       awaiting: () => state.set(storefrontAnchor.state.awaiting_authority),
       answer: answer => noteState(owner.storage, answer),
@@ -225,11 +249,11 @@ export function checkoutPage(context: PageContext): HTMLElement {
     const show = tokenKnown(value.orderRef);
     const handoff = extractCardHandoff(value);
     if (handoff) {
-      panel.hide();
       mountCardPaymentElement(value, handoff);
       return;
     }
     if (!inPanel) {
+      panel.hide();
       if (show) { links.hidden = false; replacePaymentLinks(paymentLink()); }
       else replacePaymentLinks();
       return;
@@ -243,10 +267,10 @@ export function checkoutPage(context: PageContext): HTMLElement {
   async function send(payload: CheckoutPayload): Promise<ActionResult | null> {
     createView = null;
     let own = current();
-    if (own.controller.getSnapshot().busy) return null;
+    if (unknownStorage || own.controller.getSnapshot().busy) return null;
     try { own.checkout.adoptFingerprint(payload.reviewed); }
     catch {
-      toMemory();
+      if (!toMemory()) return null;
       own = current();
       own.checkout.adoptFingerprint(payload.reviewed);
     }
@@ -263,7 +287,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       && snapshot.result !== before;
     const answer = !accepted ? null : error instanceof CheckoutAnswerUncertain ? error.answer : applied ? snapshot.result : null;
     noteState(own.storage, answer);
-    if (!live(own)) return answer;
+    if (!live(own) || (error instanceof CheckoutAnswerUncertain && own.createKey !== continuationKey())) return null;
     const status = knownStatus(snapshot.status);
     if (error instanceof CheckoutStorageUnavailable || status === 'storage_unavailable') {
       // Nothing was sent: tab storage refused a write. The purchase moves to page memory under the same key.
@@ -296,7 +320,6 @@ export function checkoutPage(context: PageContext): HTMLElement {
         const token = typeof value.token === 'string';
         if (snapshot.source === 'submit' && token) {
           payable(value, false, false);
-          panel.hide();
           return undefined;
         }
         if (token) { payable(value, true, true); return undefined; }
@@ -348,6 +371,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
     const before = own.controller.getSnapshot();
     if (before.busy) return;
     own.answer = null;
+    const keyBefore = continuationKey();
     const hadOrder = ordered(own.storage);
     panel.say(el('p', {}, context.t('loading')));
     let snapshot: PurchaseContinuationSnapshot<ActionResult>;
@@ -358,13 +382,13 @@ export function checkoutPage(context: PageContext): HTMLElement {
       if (!live(own)) return;
       // Only a storage failure rejects a command here: the purchase moves to page memory, and the answer still shows.
       // A terminal start-over answer ended the purchase, so its record does not move with it.
-      toMemory();
+      if (!toMemory()) { reflect(); return; }
       moved = true;
       // So did a read answering the order paid or cancelled.
       const read = own.read as ActionResult | null;
       const terminal = (own.answer as Instance['answer'])?.reading?.kind === 'terminal'
         || (action === 'resume' && read !== null && ['settled', 'closed'].includes(classifyCheckoutAnswer(read)));
-      if (terminal) { current().checkout.clearLocally(); mount(current().storage); }
+      if (terminal && continuationKey() === keyBefore) { current().checkout.clearLocally(); mount(current().storage); }
       if (action === 'resume' && read !== null) own.answer = { answer: read, reading: null };
       snapshot = before;
     }
@@ -406,7 +430,6 @@ export function checkoutPage(context: PageContext): HTMLElement {
     if (view.link === 'remove') replacePaymentLinks();
     const resumeHandoff = action === 'resume' ? extractCardHandoff(view.value) : null;
     if (resumeHandoff && view.value && (!isSubscription || subscriptionConsentReady)) {
-      panel.hide();
       mountCardPaymentElement(view.value, resumeHandoff);
       reflect();
       return;
@@ -422,14 +445,18 @@ export function checkoutPage(context: PageContext): HTMLElement {
   async function startDifferent(): Promise<void> {
     const own = current();
     const snapshot = own.controller.getSnapshot();
-    if (snapshot.busy) return;
+    if (snapshot.busy || unknownStorage || !differentMode || differentKey !== continuationKey()) return;
+    if (differentMode === 'check') { await choose('abandon'); return; }
     if (snapshot.outcome === 'settled') {
       // A paid purchase already cleared its record: starting over sends nothing and readies the form.
       await own.controller.startOver();
       if (!live(own)) return;
     } else {
       try { own.checkout.clearLocally(); }
-      catch { toMemory(); current().checkout.clearLocally(); }
+      catch {
+        if (!toMemory()) { reflect(); return; }
+        current().checkout.clearLocally();
+      }
       mount(current().storage);
     }
     replacePaymentLinks();
@@ -439,10 +466,11 @@ export function checkoutPage(context: PageContext): HTMLElement {
     reflect();
   }
 
-  /** "Start a new action" in the storage notice: a new purchase in page memory. */
+  /** A storage reset has the same finality requirement as starting over in the panel. */
   function startNew(): void {
     const own = current();
-    if (own.controller.getSnapshot().busy) return;
+    if (own.controller.getSnapshot().busy || unknownStorage) return;
+    if (own.checkout.pending()) { void choose('abandon'); return; }
     own.checkout.clearLocally();
     mount(own.storage);
     replacePaymentLinks();
@@ -450,11 +478,20 @@ export function checkoutPage(context: PageContext): HTMLElement {
     output?.replaceChildren();
   }
 
-  mount(tab ?? memoryStorage(name, null));
-  if (!tab) storageNotice();
+  try { tab = rememberedTabStorage(sessionStorage); }
+  catch { unknownStorage = true; }
+  if (!tab) {
+    mount(memoryStorage(name, null));
+    storageNotice();
+  } else if (storageAvailable(tab)) {
+    // Capture the existing record before a later read failure can obscure its presence.
+    try { tab.getItem(name); }
+    catch { unknownStorage = true; storageNotice(); }
+    mount(tab);
+  } else if (!toMemory()) mount(tab);
   append(page, notice, el('div', { class: 'checkout-layout' },
     (() => { const form = actionForm(context, {
-      send, submit: 'placeOrder', submitAnchor: storefrontAnchor.action.place_order,
+      send, continuationKey, submit: 'placeOrder', submitAnchor: storefrontAnchor.action.place_order,
       fields: [
         { name: 'firstName', anchor: checkoutFieldAnchors.firstName, maxLength: context.config.purchase.inputLimits.name, label: 'firstName', value: context.t('demoFirstName') },
         { name: 'lastName', anchor: checkoutFieldAnchors.lastName, maxLength: context.config.purchase.inputLimits.name, label: 'lastName', value: context.t('demoCustomer') },

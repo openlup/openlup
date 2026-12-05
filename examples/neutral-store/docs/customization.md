@@ -13,6 +13,11 @@ the available blocks.
 Install with `npm --prefix owned/client ci` and run `npm run proof:fixture`
 before editing.
 
+The fixture proof checks the scaffold's checkout submit anchor. Removing it
+makes the 320-pixel duplicate-submit control exit 1 and save a `failed` verdict
+with the default adapter's `adapter_anchor_missing` finding. The run earns no
+proof or readiness credit.
+
 For a client you build yourself, use `owned/client/` and declare its build
 and paths under `host.client` in `owned/storefront-proof.json`. Starter upgrades
 preserve that directory. The supported build, bindings and operations are

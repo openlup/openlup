@@ -447,7 +447,48 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
     expect((await runtime.query("SELECT * FROM public.dunning_lifecycle_scan_at_risk_service(2,5,100)")).rows).toHaveLength(0);
   }, 30000);
 
-  it("uses atomic pause-window identity across connections and edits, and permits separate windows on the same end day", async () => {
+  it.each(["malformed", "2030-01-01T00:00:00+25:00"])("isolates malformed legacy end %s and retains matching pause evidence", async malformedEnd => {
+    const matching = await subscription("healthy", "paused"), malformed = await subscription("healthy", "paused");
+    const ledger = await subscription("healthy", "paused"), event = await subscription("healthy", "paused");
+    const subjects = [matching, malformed, ledger, event];
+    const windows = subjects.map(() => randomUUID());
+    const end = "2030-04-02T00:00:00.125000Z";
+    for (const [index, sample] of subjects.entries()) {
+      await admin.query(`INSERT INTO public.subscription_pause_windows(id,subscription_id,pause_preset,starts_at,ends_at,idempotency_key)
+        VALUES($1,$2,'2_weeks',$3::timestamptz-interval '14 days',$3::timestamptz+make_interval(hours=>$4),$1::uuid::text)`,
+      [windows[index], sample.id, end, index === 1 ? 1 : 0]);
+    }
+    const legacy = (window: string) => `subscription_pause_reminder:${window}`;
+    for (const [index, priorEnd] of [end, malformedEnd].entries()) {
+      await admin.query(`INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+        VALUES('subscription_notice',$1,'subscription.pause_reminder_due',$2,jsonb_build_object('pauseEndsAt',$3::text))`,
+      [subjects[index]!.id, legacy(windows[index]!), priorEnd]);
+    }
+    await admin.query(`INSERT INTO public.subscription_reminder_ledger(subscription_id,reminder_kind,reminder_day)
+      VALUES($1,'pause_ending','2030-04-02')`, [ledger.id]);
+    await admin.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
+      VALUES($1,'subscription.pause_reminder_due',$2,'{}')`, [event.id, `pause-reminder:${windows[3]}`]);
+    const dispatch = async () => (await runtime.query("SELECT public.dunning_lifecycle_pause_reminder_dispatch(100, 2147483647) AS result")).rows[0].result;
+    expect(await dispatch()).toEqual({ ok: false, scanned: 4, queued: 0, sent: 0, skipped: 3, failed: 1 });
+    await admin.query("UPDATE public.outbox_events SET payload=jsonb_build_object('pauseEndsAt','2030-04-02T00:00:00Z') WHERE idempotency_key=$1", [legacy(windows[0]!)]);
+    expect(await dispatch()).toMatchObject({ scanned: 4, queued: 1, skipped: 2, failed: 1 });
+    expect((await admin.query(`SELECT idempotency_key FROM public.outbox_events WHERE aggregate_id=$1 ORDER BY idempotency_key`, [matching.id])).rows)
+      .toEqual([{ idempotency_key: legacy(windows[0]!) },
+        { idempotency_key: `${legacy(windows[0]!)}:1901318400.125000` }]);
+    for (const [index, sample] of [[2, ledger], [3, event]] as const) {
+      await admin.query("UPDATE public.subscription_pause_windows SET ends_at=ends_at+interval '1 hour' WHERE id=$1", [windows[index]]);
+      await admin.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
+        VALUES($1,'subscription.customer_self_service.set_pause_resume_date',$2,jsonb_build_object('pauseWindowId',$2::text))`,
+      [sample.id, windows[index]]);
+    }
+    expect(await dispatch()).toMatchObject({ scanned: 4, queued: 2, skipped: 1, failed: 1 });
+    expect(await dispatch()).toMatchObject({ scanned: 4, queued: 0, skipped: 3, failed: 1 });
+    await admin.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
+      VALUES($1,'dunning_ladder_exhausted','later-suspension','{}','2030-04-01Z')`, [matching.id]);
+    expect(await dispatch()).toMatchObject({ scanned: 3, queued: 0, skipped: 2, failed: 1 });
+  });
+
+  it("uses atomic pause-end identity across connections and edits, and permits separate windows on the same end day", async () => {
     const s = await subscription("healthy", "paused"), w = randomUUID();
     await admin.query("INSERT INTO public.subscription_pause_windows(id,subscription_id,pause_preset,starts_at,ends_at,idempotency_key) VALUES($1,$2,'2_weeks',now()-interval '2 days',now()+interval '2 days',$3)", [w, s.id, `pause:${w}`]);
     const other = new Pool({ connectionString: runtimeUrl });
@@ -456,12 +497,12 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
     expect((await admin.query(`SELECT payload FROM (${noticeHistory}) n WHERE subscription_id=$1 AND event_type='subscription.pause_reminder_due'`, [s.id])).rows).toHaveLength(1);
     await admin.query("UPDATE public.subscription_pause_windows SET ends_at=ends_at+interval '1 hour' WHERE id=$1", [w]);
     await runtime.query("SELECT public.dunning_lifecycle_pause_reminder_dispatch(100)");
-    expect((await admin.query(`SELECT id FROM (${noticeHistory}) n WHERE subscription_id=$1 AND event_type='subscription.pause_reminder_due'`, [s.id])).rows).toHaveLength(1);
+    expect((await admin.query(`SELECT id FROM (${noticeHistory}) n WHERE subscription_id=$1 AND event_type='subscription.pause_reminder_due'`, [s.id])).rows).toHaveLength(2);
     await admin.query("UPDATE public.subscription_pause_windows SET resumed_at=now() WHERE id=$1", [w]);
     const next = randomUUID();
     await admin.query("INSERT INTO public.subscription_pause_windows(id,subscription_id,pause_preset,starts_at,ends_at,idempotency_key) VALUES($1,$2,'2_weeks',now(),now()+interval '2 days',$3)", [next, s.id, `pause:${next}`]);
     await runtime.query("SELECT public.dunning_lifecycle_pause_reminder_dispatch(100)");
-    expect((await admin.query(`SELECT id FROM (${noticeHistory}) n WHERE subscription_id=$1 AND event_type='subscription.pause_reminder_due'`, [s.id])).rows).toHaveLength(2);
+    expect((await admin.query(`SELECT id FROM (${noticeHistory}) n WHERE subscription_id=$1 AND event_type='subscription.pause_reminder_due'`, [s.id])).rows).toHaveLength(3);
     expect((await runtime.query("SELECT public.dunning_lifecycle_pause_reminder_dispatch(0) AS result")).rows[0].result.scanned).toBe(0);
   }, 30000);
 
@@ -1073,7 +1114,14 @@ it.concurrent.for(["legacy", "qualified-v2"] as const)("bridges real base pause 
     const dunning = (await runtime.query("SELECT public.dunning_lifecycle_open_case($1,$2,NULL,$3,1,NULL,'temporary','declined',now(),100,'XXX','subscription-payment-failed-1','/recover') AS result",
       [`base-case:${failed.id}`, failed.id, failed.client])).rows[0].result;
     expect((await owner.query("SELECT id,recipient_kind FROM public.subscription_dunning_notifications")).rows).toEqual([{ id: dunning.notificationId, recipient_kind: "customer" }]);
+    await owner.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
+      VALUES($1,'subscription.customer_self_service.pause','prior-attributed-pause','{"payload":{"survey":{"reasonCode":"schedule"}}}')`, [resumedPause.id]);
+    const outcomes = () => owner.query(`SELECT row_to_json(outcome)::text AS row FROM public.subscription_retention_outcomes outcome
+      WHERE subscription_id=$1`, [resumedPause.id]).then(result => result.rows);
+    const priorOutcomes = await outcomes();
+    expect(priorOutcomes).toHaveLength(1);
     expect((await runner().apply()).applied).toContain("db/platform/migrations/20261106120000_subscription_notice_producers.sql");
+    expect(await outcomes()).toEqual(priorOutcomes);
     expect(await census()).toEqual(before); // No legacy row rewrite or re-key, including xmin.
     expect((await owner.query("SELECT renewal_at FROM public.subscription_reminder_ledger")).rows.every(row => row.renewal_at === null)).toBe(true);
     expect((await runtime.query("SELECT public.dunning_lifecycle_pause_reminder_dispatch(100) AS result")).rows[0].result).toMatchObject({ scanned: 2, queued: 0 });

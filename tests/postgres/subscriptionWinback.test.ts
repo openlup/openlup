@@ -10,6 +10,8 @@ import { qualifiedPostgresStartupOptions, qualifiedAdminPostgresStartupOptions, 
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
 
 const file = "db/platform/migrations/20261106140000_subscriber_winback_policy.sql";
+const exclusionsFile = "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql";
+const searchPathFile = "db/platform/migrations/20261125310000_function_search_path_pg_temp.sql";
 const sql = readFileSync(file, "utf8"), hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const manifest: PlatformMigrationManifest = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8"));
 const signatures = ["public.subscriber_retention_plan_due(text,integer,timestamptz)", "public.subscriber_retention_eligibility_refusal(text,text,timestamptz)",
@@ -29,6 +31,7 @@ async function catalog(db: PoolClient) {
 describe.each(profiles)("native winback: %s", profile => {
   let container: PostgresContainer | undefined, bootstrap: Pool, owner: Pool, runtime: Pool;
   let runtimeUrl: string, before: Awaited<ReturnType<typeof catalog>>, after: Awaited<ReturnType<typeof catalog>>;
+  let predecessorDefinitions: string[];
   const pools: Pool[] = [];
   const pool = (connectionString: string, options = "", max = 1) => { const p = new Pool({ connectionString, options, max }); pools.push(p); return p; };
   const qualified = profile !== "legacy", restricted = profile.startsWith("restricted");
@@ -71,7 +74,7 @@ describe.each(profiles)("native winback: %s", profile => {
     try {
       await db.query("SELECT pg_advisory_lock(hashtextextended($1,0))", [lock]);
       // The later search-path forward re-pins these functions, so it stays out of this out-of-order replay.
-      const units = [plan.baseline,...plan.forward].filter(u => u.file !== file && !/_function_search_path_pg_temp\.sql$/u.test(u.file));
+      const units = [plan.baseline,...plan.forward].filter(u => ![file, searchPathFile, exclusionsFile].includes(u.file));
       for (const [position,unit] of units.entries()) {
         const bytes = readFileSync(unit.file); expect(hash(bytes)).toBe(unit.sha256);
         await db.query("BEGIN");
@@ -107,6 +110,16 @@ describe.each(profiles)("native winback: %s", profile => {
       mkdirSync(".context/scratch/subscription-winback-inventory", {recursive:true});
       writeFileSync(`.context/scratch/subscription-winback-inventory/${profile}.json`,JSON.stringify({profile,sha256:hash(payload)})+"\n");
       console.info(`winback-inventory ${profile} ${hash(payload)}`);
+
+      // Keep the historical C2-5 replay above and use the hardened predecessors for OL-A2.
+      const replaced = [...signatures.slice(0, 2), "public.subscriber_retention_source_refusal(text,text,text,text,uuid)"];
+      const hardening = readFileSync(searchPathFile, "utf8").split("\n")
+        .filter(line => replaced.some(signature => line.startsWith(`ALTER FUNCTION ${signature} SET search_path = `)));
+      expect(hardening).toHaveLength(replaced.length);
+      await db.query(hardening.join("\n"));
+      predecessorDefinitions = (await db.query("SELECT pg_get_functiondef(target) AS definition FROM unnest($1::regprocedure[]) AS target",
+        [replaced])).rows.map(row => row.definition);
+      await db.query(readFileSync(exclusionsFile, "utf8"));
     } finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))",[lock]); db.release(); }
     runtimeUrl = !qualified ? container.connectionString : login(r);
   }, postgresSetupTimeoutMs);
@@ -127,16 +140,17 @@ describe.each(profiles)("native winback: %s", profile => {
     let now: Date, selected: string[];
     const query = async (name: string,args: unknown[] = [], db: Pool = runtime) => (await db.query(`SELECT public.${name}(${args.map((_,i) => `$${i+1}`).join(",")}) AS value`,args)).rows[0]!.value;
     const policy = async (value: Row) => owner.query("INSERT INTO public.commerce_settings(key,value_text) VALUES('subscriber_winback_policy',$1) ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text",[JSON.stringify(value)]);
-    const seed = async (days = 20, customer = true, status = "cancelled") => {
+    const seed = async (days = 20, customer = true, status = "cancelled", reason: string | null = null) => {
       const id = randomUUID(), client = randomUUID(), email = `${client}@example.invalid`, ended = new Date(now.getTime()-days*86400000);
       selected.push(id);
       await owner.query("INSERT INTO public.clients(id,email,first_name,country) VALUES($1,$2,'Sample','AA')",[client,email]);
-      await owner.query("INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at,status,ended_at,started_at) VALUES($1::uuid,$2::uuid,28,$3,$4,$3,$3::timestamptz-interval '500 days')",[id.toUpperCase(),client.toUpperCase(),ended,status]);
+      await owner.query(`INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at,status,ended_at,started_at,cancellation_reason)
+        VALUES($1::uuid,$2::uuid,28,$3,$4,$3,$3::timestamptz-interval '500 days',$5)`, [id.toUpperCase(),client.toUpperCase(),ended,status,reason]);
       if (customer) await owner.query("INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,occurred_at) VALUES($1,'subscription.customer_self_service.cancel',$2,$3)",[id,`cancel:${id}`,ended]);
       return {id,client,email,ended};
     };
     const consent = async (email: string, state = "granted") => query("communications_record_recipient_consent",[hash(email),"retention_marketing",state,now],owner);
-    const plan = () => query("subscriber_retention_plan_due",["winback",100,now]);
+    const plan = (limit = 100) => query("subscriber_retention_plan_due",["winback",limit,now]);
     const intents = () => owner.query("SELECT * FROM public.subscriber_retention_intents ORDER BY created_at,id").then(r => r.rows);
     const eventCount = () => owner.query("SELECT count(*)::integer AS n FROM public.subscription_events WHERE event_type='subscription.winback.email_sent' AND subscription_id=ANY($1::uuid[])",[selected]).then(r => r.rows[0]!.n);
     const accepted = { state: "accepted" as const, deliveryReference: "delivery:winback", attemptCount: 1 };
@@ -200,6 +214,109 @@ describe.each(profiles)("native winback: %s", profile => {
     it("refuses malformed policy before writing an intent", async () => {
       await policy({requireRetentionConsent:"false"}); await seed();
       await expect(plan()).rejects.toMatchObject({code:"22023"}); expect(await intents()).toEqual([]);
+    });
+    it("filters excluded reasons before the plan limit and keeps null and unmatched reasons eligible", async () => {
+      await policy({requireRetentionConsent:false, excludedCancelReasonCodes:["reason-a"]});
+      await seed(22, true, "cancelled", "reason-a");
+      const unmatched = await seed(21, true, "cancelled", "reason-ab");
+      const missing = await seed(20);
+
+      expect(await plan(1)).toMatchObject({scanned:1, planned:1, refused:0});
+      expect((await intents()).map(intent => intent.subscription_id)).toEqual([unmatched.id]);
+      expect(await plan()).toMatchObject({scanned:1, planned:1, refused:0});
+      expect((await intents()).map(intent => intent.subscription_id)).toEqual(expect.arrayContaining([unmatched.id, missing.id]));
+      expect(await intents()).toHaveLength(2);
+    });
+    it("refuses invalid exclusion arrays in planning and source eligibility before intent writes", async () => {
+      const f = await seed();
+      const refusal = {code:"22023", message:"subscriber_winback_policy_invalid"};
+      for (const excludedCancelReasonCodes of [null, "reason-a", [""], [1], [null], ["reason-a", "reason-a"]]) {
+        await policy({requireRetentionConsent:false, excludedCancelReasonCodes});
+        await expect(plan()).rejects.toMatchObject(refusal);
+        await expect(query("subscriber_retention_eligibility_refusal", ["winback", `subscription:${f.id}`, now]))
+          .rejects.toMatchObject(refusal);
+        expect(await intents()).toEqual([]);
+      }
+    });
+    it("rejects malformed exclusions before a stale recipient can persist a refusal", async () => {
+      await policy({requireRetentionConsent:false});
+      const f = await seed(20, true, "cancelled", "reason-a");
+      expect(await plan()).toMatchObject({planned:1, refused:0});
+      const intent = (await intents())[0]!;
+      expect(intent).toMatchObject({status:"planned", refusal:null});
+
+      await policy({requireRetentionConsent:false, excludedCancelReasonCodes:[""]});
+      await owner.query("UPDATE public.clients SET email=$1 WHERE id=$2", [`changed-${f.email}`, f.client]);
+
+      const error = {code:"22023", message:"subscriber_winback_policy_invalid"};
+      const claim = () => query("subscriber_retention_claim_intent", [intent.idempotency_key, intent.fingerprint, now]);
+      await expect(claim()).rejects.toMatchObject(error);
+      expect(await intents()).toEqual([intent]);
+
+      await expect(query("subscriber_retention_list_pending", ["winback", 1, now])).rejects.toMatchObject(error);
+      expect(await intents()).toEqual([intent]);
+
+      // Use a fresh key so this exercises creation instead of replaying the existing intent.
+      await expect(query("subscriber_retention_create_intent", [
+        `${intent.idempotency_key}.new`, intent.subject_reference, intent.subscription_id, intent.source_reference,
+        intent.kind, intent.template_reference, intent.fingerprint, intent.expected_revision,
+        intent.recipient_fingerprint, intent.control_key, intent.consent_purpose,
+      ])).rejects.toMatchObject(error);
+      expect(await intents()).toEqual([intent]);
+
+      await policy({requireRetentionConsent:false, excludedCancelReasonCodes:["reason-a"]});
+      expect(await claim()).toBeNull();
+      expect(await intents()).toEqual([{...intent, status:"refused", refusal:"source_subject_mismatch"}]);
+    });
+    it("keeps plan bytes and ordered intent data for unset and empty exclusions", async () => {
+      const recent = await seed(20, true, "cancelled", "reason-a");
+      const earlier = await seed(21);
+      await consent(recent.email);
+      await consent(earlier.email);
+
+      const db = await owner.connect();
+      try {
+        await db.query("BEGIN");
+        await db.query("SAVEPOINT observe");
+        const observe = async () => {
+          const reads: { plan: string; intent: string }[] = [];
+          for (const subscription of [earlier, recent]) {
+            const result = await db.query<{ plan: string }>("SELECT public.subscriber_retention_plan_due('winback',1,$1)::text AS plan", [now]);
+            const intent = await db.query<{ data: string }>(`SELECT (to_jsonb(i)-'id'-'created_at'-'updated_at')::text AS data
+              FROM public.subscriber_retention_intents i WHERE subscription_id=$1`, [subscription.id]);
+            expect(intent.rows).toHaveLength(1);
+            reads.push({plan:result.rows[0]!.plan, intent:intent.rows[0]!.data});
+          }
+          await db.query("ROLLBACK TO SAVEPOINT observe");
+          return JSON.stringify(reads);
+        };
+        const missing = await observe();
+        await db.query("INSERT INTO public.commerce_settings(key,value_text) VALUES('subscriber_winback_policy','{}')");
+        const omitted = await observe();
+        await db.query(`INSERT INTO public.commerce_settings(key,value_text)
+          VALUES('subscriber_winback_policy','{"excludedCancelReasonCodes":[]}')`);
+        const empty = await observe();
+        for (const definition of predecessorDefinitions) await db.query(definition);
+        const previous = await observe();
+
+        expect([missing, omitted, empty]).toEqual([previous, previous, previous]);
+      } finally {
+        await db.query("ROLLBACK");
+        db.release();
+      }
+    });
+    it("refuses a planned intent when its reason becomes excluded during binding", async () => {
+      await policy({requireRetentionConsent:false});
+      const f = await seed(20, true, "cancelled", "reason-a");
+      expect(await plan()).toMatchObject({planned:1, refused:0});
+      const send = vi.fn(async () => accepted);
+      expect(await worker({delivery:{readReceipt:async () => null, send}, bind:async () => {
+        await policy({requireRetentionConsent:false, excludedCancelReasonCodes:["reason-a"]});
+        return {recipientReference:`client:${f.client}`, templateReference:"subscriber-winback-v1"};
+      }}).run()).toMatchObject({scanned:1, refused:1, sent:0, failed:0});
+      expect(send).not.toHaveBeenCalled();
+      expect(await eventCount()).toBe(0);
+      expect((await intents())[0]).toMatchObject({status:"refused", refusal:"source_ineligible", dispatch_claim_reference:null});
     });
     it("distinguishes old and current episode events, preserving later-episode eligibility", async () => {
       await policy({requireRetentionConsent:false});

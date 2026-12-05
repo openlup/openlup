@@ -3,7 +3,7 @@
 -- Run via: supabase test db
 
 BEGIN;
-SELECT plan(15);
+SELECT plan(17);
 
 SELECT has_function('public', 'subscription_dispatch_pause_reminders', ARRAY['integer', 'timestamp with time zone', 'interval'], 'Wave3: pause reminder RPC exists');
 SELECT has_function('public', 'subscription_auto_resume_due', ARRAY['integer', 'timestamp with time zone'], 'Wave3: auto-resume RPC exists');
@@ -122,6 +122,43 @@ SELECT is(
   (SELECT event_type FROM public.subscription_events WHERE idempotency_key = 'subscription_auto_resume:a3200000-0000-0000-0000-000000000001'),
   'subscription.system.auto_resume',
   'Wave3: auto-resume writes an audit event');
+
+-- Make the sequential scan prefer the legacy date cast over the cheap key filters.
+-- The runner cannot alter pg_catalog.texteq, so shadow text equality in the
+-- RPC's search path with a costlier equivalent that disappears on rollback.
+CREATE FUNCTION public.test_pause_reminder_text_eq(text, text) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT COST 1000 SET search_path = pg_catalog
+RETURN pg_catalog.texteq($1, $2);
+CREATE OPERATOR public.= (
+  LEFTARG = text, RIGHTARG = text, FUNCTION = public.test_pause_reminder_text_eq
+);
+-- Replan the RPC statements cached by the earlier assertions.
+DISCARD PLANS;
+SET LOCAL enable_indexscan = off;
+SET LOCAL enable_indexonlyscan = off;
+SET LOCAL enable_bitmapscan = off;
+UPDATE public.subscription_pause_windows SET ends_at = '2026-06-19T10:00:00Z' WHERE idempotency_key = 'wave3-reminder-pause';
+INSERT INTO public.outbox_events (aggregate_type, aggregate_id, event_type, idempotency_key, payload)
+VALUES ('subscription', 'a3100000-0000-0000-0000-000000000004', 'subscription.pause_reminder_due',
+  'subscription_pause_reminder:a3200000-0000-0000-0000-000000000004', '{"pauseEndsAt":"invalid"}');
+
+SET LOCAL ROLE service_role;
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2026-06-17T10:00:00Z'),
+  '{"ok":true,"scanned":1,"queued":1,"sent":0,"skipped":0,"failed":0}'::jsonb,
+  'malformed legacy date for a different window does not suppress the reminder');
+RESET ROLE;
+
+UPDATE public.outbox_events
+SET aggregate_id = 'a3100000-0000-0000-0000-000000000002',
+    idempotency_key = 'subscription_pause_reminder:a3200000-0000-0000-0000-000000000002'
+WHERE idempotency_key = 'subscription_pause_reminder:a3200000-0000-0000-0000-000000000004';
+UPDATE public.subscription_pause_windows SET ends_at = '2026-06-20T10:00:00Z' WHERE idempotency_key = 'wave3-missing-payment-pause';
+
+SET LOCAL ROLE service_role;
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2026-06-17T10:00:00Z'),
+  '{"ok":false,"scanned":2,"queued":1,"sent":0,"skipped":0,"failed":1}'::jsonb,
+  'malformed legacy date fails its own window and the next window still queues');
+RESET ROLE;
 
 SELECT * FROM finish();
 ROLLBACK;

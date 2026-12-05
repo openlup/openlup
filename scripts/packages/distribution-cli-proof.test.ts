@@ -6,15 +6,15 @@ import { cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { env } from "node:process";
 import { imageReference, readCiImage } from "../ci-image-pull.mjs";
-import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
-import { readToolchainPins } from "../local-toolchain.mjs";
+import { readToolchainPins, resolveNpmCli } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
+import { encodeStarterSnapshot, readStarterCarrierSnapshot } from "./starter-snapshot.ts";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
-import { migrateStarterOwned, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
+import { migrateStarterOwned, reconcileManagedCustomization, starterFixtureCheckoutFiles, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
   includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
@@ -23,12 +23,68 @@ import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimePro
   starterDisplayFiles, reconcileDisplayCustomization, reconcileStarterAgentGuide,
   starterSubscriptionOffer, reconcileSubscriptionOfferCustomization, starterEditorPorts, starterDocumentFiles,
   reconcileDocumentCustomization, proveDistributionCliConsumer, proveInstalledCatalogueUpgrade, starterCheckoutFiles,
-  mergeStarterCareFile, needsStarterCareUpgrade } from "./distribution-cli-proof.ts";
+  proveStarterMountCollision, starterClientBoundaryFiles,
+  mergeStarterCareFile, needsStarterCareUpgrade, resolveProofNpmCli, retainedOwnedVerdictPass } from "./distribution-cli-proof.ts";
+
+it("resolves npm outside the Node directory using the CLI path supplied by npm", async () => {
+  const npm = resolveNpmCli();
+  const directory = mkdtempSync(join(tmpdir(), "proof-npm-layout-"));
+  try {
+    const nodeDirectory = join(directory, "node-bin");
+    const npmDirectory = join(directory, "npm-bin");
+    mkdirSync(nodeDirectory);
+    mkdirSync(npmDirectory);
+    const cli = join(npmDirectory, "npm-cli.js");
+    symlinkSync(realpathSync(npm), cli);
+    vi.stubEnv("npm_execpath", cli);
+    const resolved = resolveProofNpmCli(join(nodeDirectory, "node"));
+    expect(resolved).toBe(realpathSync(npm));
+    expect(execFileSync(process.execPath, [resolved, "--version"], { encoding: "utf8" }).trim()).toMatch(/^\d+\.\d+\.\d+$/u);
+
+    vi.stubEnv("npm_execpath", undefined);
+    const adjacent = join(nodeDirectory, process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "npm");
+    mkdirSync(dirname(adjacent), { recursive: true });
+    symlinkSync(cli, adjacent);
+    expect(resolveProofNpmCli(join(nodeDirectory, "node"))).toBe(resolved);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true });
+  }
+});
+
+it("explains how to repair an unresolved proof npm CLI without searching PATH", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "proof-npm-missing-"));
+  try {
+    writeFileSync(join(directory, "npm"), "#!/bin/sh\nexit 91\n", { mode: 0o755 });
+    vi.stubEnv("PATH", directory);
+    vi.stubEnv("npm_execpath", undefined);
+    expect(() => resolveProofNpmCli(join(directory, "node-bin", "node"))).toThrow(
+      /proof_npm_realpath exit=none reason=proof_npm_realpath\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true });
+  }
+});
+
+it("requires a named retained-verdict test pass even when the runner exits zero", () => {
+  const name = "verification refuses the newest retained owned row with a serving mismatch or missing provenance";
+  const directory = mkdtempSync(join(tmpdir(), "retained-verdict-test-"));
+  directories.push(directory);
+  const path = join(directory, "proof.test.cjs");
+  const run = (test: string) => {
+    writeFileSync(path, `require('node:test')(${JSON.stringify(test)}, () => {});`);
+    return execFileSync(process.execPath,
+      ["--test", "--test-reporter=tap", `--test-name-pattern=^${name}$`, path], { encoding: "utf8" });
+  };
+  expect(run("predecessor proof")).not.toMatch(retainedOwnedVerdictPass);
+  expect(run(name)).toMatch(retainedOwnedVerdictPass);
+});
 
 const contractFiles = ["distribution-cli-proof.ts", "exact-set-qualification.mjs"];
 const contractPaths = contractFiles.map(name => join(dirname(fileURLToPath(import.meta.url)), name));
 const tokens = /^[a-z][a-z0-9_]*$/u;
-const contractRoots = [["proveStarterRuntimeUpgrade", "runStarterRuntimeUpgrade", "completeStarterRuntimeProof"],
+const contractRoots = [["proveStarterRuntimeUpgrade", "runStarterRuntimeUpgrade", "completeStarterRuntimeProof", "resolveProofNpmCli"],
   ["prepareStarterCandidate", "prepareReleasedStarter", "qualifyCandidateOccupied"]];
 const commandAdapters = new Set("runCandidate run rawSql compose composeFor composeWithExit container up downProject socket exec jobCount quantity".split(" "));
 const adapters = new Set([...commandAdapters, "requireExit", "checked", "digest", "sha256", "recipe", "readRecipeGuide", "validateCandidateLockfile"]);
@@ -38,7 +94,8 @@ const rootCalls = new Map([
   ["qualifyCandidateOccupied", ["prepareStarterCandidate", "proveStarterRuntimeUpgrade", "completeStarterRuntimeProof"]],
   ["prepareStarterCandidate", ["prepareReleasedStarter"]],
   ["proveStarterRuntimeUpgrade", ["runStarterRuntimeUpgrade", "completeStarterRuntimeProof"]],
-  ["prepareReleasedStarter", ["site"]], ["runStarterRuntimeUpgrade", ["site"]], ["completeStarterRuntimeProof", ["site"]],
+  ["prepareReleasedStarter", ["site"]], ["runStarterRuntimeUpgrade", ["site", "resolveProofNpmCli"]],
+  ["completeStarterRuntimeProof", ["site"]], ["resolveProofNpmCli", ["site"]],
 ]);
 const operations = new Set(("assert mkdirSync readFileSync writeFileSync existsSync readdirSync renameSync rmSync realpathSync mkdtempSync cpSync linkSync " +
   "fetch randomBytes randomUUID homedir isolatedConsumerEnv starterUpgradeSnapshot readCurrentPackManifest parsePackagesConfig qualificationReceipt " +
@@ -51,7 +108,7 @@ const adapterOperations = new Map([
   ["recipe", "assert"], ["digest", "createHash"], ["sha256", "createHash"],
   ["validateCandidateLockfile", "assert.equal,assert,assert"],
 ]);
-const pure = new Set("Array.isArray AbortSignal.timeout Object.assign Object.fromEntries Object.keys Object.values Buffer.concat Buffer.from Number String Boolean Math.round performance.now tmpdir join dirname resolve Set isIPv4".split(" "));
+const pure = new Set("Array.isArray AbortSignal.timeout Object.assign Object.fromEntries Object.keys Object.values Buffer.concat Buffer.from Number String Boolean Math.round performance.now tmpdir join dirname resolve Set isIPv4 npmCliPath".split(" "));
 const methods = new Set("at entries filter find includes indexOf map slice some every sort split startsWith endsWith trim toString test replace match push join equals get has values update digest toISOString".split(" "));
 const roles = new Set("identity retained verifier mark checkoutAction createSettledReceipt settledFacts readSettlementContinuity stoppedApplication upgrade identityOfFiles recover cutover fingerprint guard databaseIp tcpClient exerciseJobs refusal".split(" "));
 const delegates = new Set([...roles, ...contractRoots.flat(), "attempt", "keep", "finish"]);
@@ -288,6 +345,10 @@ it("binds proof diagnostics to literal sites and rejects contract mutations", ()
     [0, 'const predecessor = originMetadata?.sourceRevision;', 'throw new StarterRuntimeProofError([]);', "constructor"],
     [0, 'const originText = site("predecessor_origin_read", "predecessor_origin_read",\n      () => readFileSync(join(from, ".starter-origin.json"), "utf8"));', 'const originBytes = readFileSync(join(from, ".starter-origin.json"), "utf8"); const originText = site("predecessor_origin_read", "predecessor_origin_read", () => originBytes);', "unwrapped_operation"],
     [1, "() => run('tar',", "() => (run('git', ['archive']), run('tar',", "operation_count"],
+    [0, '() => run(from, process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern=^" + retainedOwnedVerdictTest + "$", proofKitTest])',
+      '() => true', "operation_count"],
+    [0, '() => assert.match(checked(witness), retainedOwnedVerdictPass)',
+      '() => true', "operation_count"],
     [0, 'site("predecessor_identity"', 'site(predecessor', "site_identity"],
     [1, '() => qualifyCandidateOccupied(', '() => fetch(', "sentinel"],
     [0, 'await runStarterRuntimeUpgrade(from, to, port);', 'unknownCall();', "unknown_callee"],
@@ -536,7 +597,7 @@ it("derives snapshots from ownership, excludes generated and owned bytes, and ad
   expect(starterUpgradeSnapshot(directory, "0.40.0").files["nested/new.ts"]).toBe("new bytes");
   const starter = resolve("examples/neutral-store");
   const { files } = starterUpgradeSnapshot(starter, "1.5.1");
-  for (const path of ["shared/operation-types.ts", "test/owned-client-imports.ts", "test/import-boundary.test.ts"]) {
+  for (const path of ["shared/operation-types.ts", "test/owned-client-imports.ts", "test/import-boundary.test.ts", "browser/storefront-runner.spec.ts"]) {
     expect(files[path], path).toBe(readFileSync(join(starter, path), "utf8"));
   }
   ownership.managed.push("owned.ts"); write("ownership.json", ownership);
@@ -674,6 +735,29 @@ it.each(["plan", "apply"] as const)("reports distinct and mixed conflicts for %s
   const output = report(args(verb, 2), 1);
   expect(output.conflicts).toEqual([{ path: "", reason }]);
   expectFindings(output.findings, [schemaFacts(reason)], runCli(args(verb, 2), 1));
+});
+
+it("reports the owned client refusal for an ordinary explicit-snapshot app", () => {
+  const { write, app, args, report } = upgradeFixture();
+  const path = "owned/client/theme.txt";
+  const reason = "managed path overlaps the store-owned client directory";
+  write("app/ownership.json", { ownedClient: { directory: "owned/client/", upgrade: "preserve" } });
+  write(`app/${path}`, "original");
+  write("from.json", snapshot("before", 0, 0, { [path]: "original" }));
+  write("to.json", snapshot("after", 0, 0, { [path]: "candidate" }));
+  for (const verb of ["plan", "apply"] as const) {
+    const output = report(args(verb, 0), 1);
+    expect(output.conflicts).toEqual([{ path, reason }]);
+    expect(output.applied).toEqual([]);
+    expectFindings(output.findings, [{
+      code: "OPENLUP_E_UPGRADE_FILE_CONFLICT",
+      observed: `${path}: ${reason}`,
+      cause: "The snapshots claim a path reserved for the store's client.",
+      fix: "Use snapshots that leave the store-owned client directory outside managed files.",
+      recheck: recheckUpgrade,
+    }], runCli(args(verb, 0), 1));
+    expect(readFileSync(join(app, path), "utf8")).toBe("original");
+  }
 });
 
 it("admits inclusive bounds and gives equal actions, writes and no-op replays at different ordinals", () => {
@@ -1226,12 +1310,20 @@ it.each([false, true])("upgrades the 1.3.0 starter agent guide, customized=%s", 
   const path = "AGENTS.md";
   const previous = execFileSync("git", ["show", "openlup-core-v1.3.0:examples/neutral-store/AGENTS.template.md"], { encoding: "utf8" });
   const next = readFileSync(resolve("examples/neutral-store/AGENTS.template.md"), "utf8");
-  const ownership = { managed: ["z.ts"], owned: [path, starterSettingsHost], generated: [] };
+  const ownership = {
+    schemaVersion: 1, managed: ["z.ts", "lifecycle.mjs", "ownership.json"], owned: [path, starterSettingsHost], generated: [],
+  };
   write("ownership.json", ownership); candidate("ownership.json", ownership);
+  write("lifecycle.mjs", "export {};"); candidate("lifecycle.mjs", "export {};");
   write(path, previous); candidate(path, next);
   write(starterSettingsHost, ""); candidate(starterSettingsHost, "");
   candidate("z.ts", "candidate bytes");
   const from = starterUpgradeSnapshot(app, "1.3.0"), to = starterUpgradeSnapshot(target, "999999.0.0");
+  // An explicit snapshot can omit unchanged managed files even on a starter.
+  for (const snapshot of [from, to]) {
+    delete snapshot.files["lifecycle.mjs"];
+    delete snapshot.files["ownership.json"];
+  }
   migrateStarterOwned(app, target, from, to);
   expect(from.files[path]).toBe(previous);
   expect(to.files[path]).toBe(next);
@@ -1242,12 +1334,16 @@ it.each([false, true])("upgrades the 1.3.0 starter agent guide, customized=%s", 
     expect(result.status, result.stderr || result.stdout).toBe(status);
     return JSON.parse(result.stdout);
   };
-  const local = customized ? reconcileStarterAgentGuide(app, from, to, () => {
-    const report = apply(1);
-    expect(readFileSync(join(app, "z.ts"), "utf8")).toBe("previous bytes");
-    return report;
-  }) : undefined;
-  expect(apply(0).applied).toEqual(customized ? ["z.ts"] : [path, "z.ts"]);
+  const before = customized ? previous + "\nRecord local acceptance results in the test log.\n" : previous;
+  write(path, before);
+  expect(apply(1)).toMatchObject({ applied: [], conflicts: [{ path, code: "upgrade_owned_file" }] });
+  expect(readFileSync(join(app, path), "utf8")).toBe(before);
+  expect(readFileSync(join(app, "z.ts"), "utf8")).toBe("previous bytes");
+  const local = customized ? reconcileStarterAgentGuide(app, next) : undefined;
+  if (!customized) write(path, next);
+  delete from.files[path];
+  delete to.files[path];
+  expect(apply(0).applied).toEqual(["z.ts"]);
   expect(readFileSync(join(app, path))).toEqual(local?.bytes ?? Buffer.from(next));
   if (customized) expect(readFileSync(join(app, path), "utf8")).toContain("Record local acceptance results in the test log.");
   expect(apply(0).applied).toEqual([]);
@@ -1289,6 +1385,51 @@ it.each([false, true])("replaces the managed subscription offer and preserves re
   expect(apply(0).applied).toEqual([]);
   expect(readFileSync(join(app, path), "utf8")).toBe(target);
   if (local) expect(readFileSync(join(app, local.path), "utf8")).toContain("// Adopter offer policy notes.");
+});
+
+it("upgrades the managed client boundary and preserves owned registrations and mount bytes", () => {
+  const { directory, write } = fixture();
+  const app = join(directory, "app");
+  execFileSync(process.execPath, ["examples/neutral-store/extract.mjs", app], { stdio: "pipe" });
+  symlinkSync(resolve("node_modules"), join(app, "node_modules"), "dir");
+  const next = Object.fromEntries(starterClientBoundaryFiles.map(path => [path, readFileSync(join(app, path), "utf8")]));
+  const previous = Object.fromEntries(starterClientBoundaryFiles.map(path => [path, next[path] + "\n"]));
+  for (const [path, bytes] of Object.entries(previous)) write(`app/${path}`, bytes);
+  const localRegistration = "// Private operation types belong to this store.\nexport {};\n";
+  const localMount = "// This store has its own mount.\nexport const storeOperations = [];\n";
+  write("app/owned/operation-types.ts", localRegistration);
+  write("app/owned/host-mount.ts", localMount);
+  const schema = { min: 0, max: 0 };
+  write("from.json", { version: "1.5.1", schema, files: previous });
+  write("to.json", { version: "999999.0.0", schema, files: next });
+  const apply = (status: number) => {
+    const run = spawnSync(process.execPath, [resolve("packages/platform/src/lifecycle/openlup.mjs"), "upgrade", "apply",
+      "--root", app, "--from", join(directory, "from.json"), "--to", join(directory, "to.json"), "--schema-version", "0", "--json"],
+    { encoding: "utf8", timeout: 10_000 });
+    expect(run.status, run.stderr || run.stdout).toBe(status);
+    return JSON.parse(run.stdout);
+  };
+  const path = "client-unit.mjs";
+  const local = reconcileManagedCustomization(app, previous[path]!, () => {
+    const report = apply(1);
+    expect(readFileSync(join(app, "tsconfig.client-types.json"), "utf8")).toBe(previous["tsconfig.client-types.json"]);
+    return report;
+  }, path, "owned/upgrade-notes/client-unit.mjs.txt", "\n// Local client boundary customization.\n");
+  expect(apply(0).applied).toEqual([...starterClientBoundaryFiles].sort());
+  expect(apply(0).applied).toEqual([]);
+  for (const [path, bytes] of Object.entries(next)) expect(readFileSync(join(app, path), "utf8")).toBe(bytes);
+  expect(readFileSync(join(app, local.path))).toEqual(local.bytes);
+  write("shadow-bin/npm", "#!/bin/sh\nexit 91\n");
+  chmodSync(join(directory, "shadow-bin/npm"), 0o755);
+  const originalPath = env.PATH;
+  env.PATH = [join(directory, "shadow-bin"), originalPath].join(delimiter);
+  try { proveStarterMountCollision(app); }
+  finally {
+    if (originalPath === undefined) delete env.PATH;
+    else env.PATH = originalPath;
+  }
+  expect(readFileSync(join(app, "owned/host-mount.ts"), "utf8")).toBe(localMount);
+  expect(readFileSync(join(app, "owned/operation-types.ts"), "utf8")).toBe(localRegistration);
 });
 
 it("upgrades the starter document readers together and preserves reconciled customizations", () => {
@@ -1354,13 +1495,18 @@ it.each([true, false])("upgrades owned client import checks and preserves client
   expect(readFileSync(join(app, client), "utf8")).toBe(source);
 });
 
-it.each([true, false])("upgrades fixture quote pricing with owned seed bytes intact, pristine=%s", pristine => {
+it.each([
+  { files: starterFixtureQuoteFiles, phase: "fixture-quote", customization: "quote", pristine: true },
+  { files: starterFixtureQuoteFiles, phase: "fixture-quote", customization: "quote", pristine: false },
+  { files: starterFixtureCheckoutFiles, phase: "fixture-checkout", customization: "fixture checkout", pristine: true },
+  { files: starterFixtureCheckoutFiles, phase: "fixture-checkout", customization: "fixture checkout", pristine: false },
+])("upgrades $phase with owned seed bytes intact, pristine=$pristine", ({ files, phase, customization, pristine }) => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
   const ownedSeed = "owned/demo-seed.ts";
-  const ownership = { managed: ["package.json", ...starterFixtureQuoteFiles],
+  const ownership = { managed: ["package.json", ...files],
     owned: ["owned/store.config.ts", "owned/fragments.ts", ownedSeed], generated: [] };
   write("ownership.json", { ...ownership,
-    managed: pristine ? ownership.managed.filter(path => path !== starterFixtureQuoteFiles[0]) : ownership.managed });
+    managed: pristine ? ownership.managed.filter(path => path !== files[0]) : ownership.managed });
   candidate("ownership.json", ownership);
   for (const save of [write, candidate]) {
     save("owned/store.config.ts", "#3d6657");
@@ -1368,8 +1514,8 @@ it.each([true, false])("upgrades fixture quote pricing with owned seed bytes int
   }
   write(ownedSeed, "// Local catalogue and pricing seed.\n");
   candidate(ownedSeed, "// Default catalogue and pricing seed.\n");
-  for (const path of starterFixtureQuoteFiles) {
-    if (!pristine || path !== starterFixtureQuoteFiles[0]) write(path, "// Previous quote composition.\n");
+  for (const path of files) {
+    if (!pristine || path !== files[0]) write(path, "// Previous quote composition.\n");
     candidate(path, readFileSync(resolve("examples/neutral-store", path), "utf8"));
   }
   mkdirSync(join(target, "node_modules/.bin"));
@@ -1379,10 +1525,10 @@ it.each([true, false])("upgrades fixture quote pricing with owned seed bytes int
   expect(typeof finish).toBe("function");
   if (finish) finish();
   expect(evidence.phases).toContainEqual({ name: "interrupt-and-refuse", result: "PASS" });
-  expect(evidence.phases.some(({ name }) => name === "fixture-quote-reconciliation")).toBe(!pristine);
-  for (const path of starterFixtureQuoteFiles) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
+  expect(evidence.phases.some(({ name }) => name === `${phase}-reconciliation`)).toBe(!pristine);
+  for (const path of files) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
   expect(readFileSync(join(app, ownedSeed), "utf8")).toBe("// Local catalogue and pricing seed.\n");
-  if (!pristine) expect(readFileSync(join(app, "owned/upgrade-notes/fixture-quote.ts"), "utf8")).toContain("// Local quote customization.");
+  if (!pristine) expect(readFileSync(join(app, `owned/upgrade-notes/${phase}.ts`), "utf8")).toContain(`// Local ${customization} customization.`);
 });
 
 it.each([true, false])("upgrades checkout with a changed quota descriptor, pristine=%s", pristine => {
@@ -1488,27 +1634,153 @@ it.each([true, false])("migrates the owned physical facts and preserves owned by
     ? "offer-intro\n// Keep these owned bytes." : "adopter-offer-intro\n// Keep these owned bytes.");
 });
 
-it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, customized=%s", customized => {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), "starter-next-set-"))); directories.push(directory);
-  const source = join(directory, "source"), app = join(directory, "app"), target = join(directory, "target");
+function archiveStarter110(directory: string) {
+  const source = join(directory, "source");
   mkdirSync(source);
   const archive = join(directory, "starter.tar");
   execFileSync("git", ["archive", "--output", archive, "openlup-core-v1.1.0", "examples/neutral-store"], { timeout: 5_000 });
   execFileSync("tar", ["-xf", archive, "--strip-components=2", "-C", source], { timeout: 5_000 });
-  // Materialize the same owned/managed source mappings as extraction, without
-  // registry or provenance claims. Installed-package proof remains a separate gate.
-  const materialize = (input: string, output: string) => {
-    const ownership = JSON.parse(readFileSync(join(input, "ownership.json"), "utf8")) as {
-      owned: string[]; managed: string[]; sourceMappings?: Record<string, string>;
-    };
-    for (const path of [...ownership.owned, ...ownership.managed]) {
-      mkdirSync(dirname(join(output, path)), { recursive: true });
-      cpSync(join(input, ownership.sourceMappings?.[path] ?? path), join(output, path));
-    }
-    return ownership;
+  return source;
+}
+
+function materializeStarter(input: string, output: string) {
+  const ownership = JSON.parse(readFileSync(join(input, "ownership.json"), "utf8")) as {
+    owned: string[]; managed: string[]; sourceMappings?: Record<string, string>;
   };
-  const previousOwnership = materialize(source, app);
-  const targetOwnership = materialize(resolve("examples/neutral-store"), target);
+  for (const path of [...ownership.owned, ...ownership.managed]) {
+    mkdirSync(dirname(join(output, path)), { recursive: true });
+    cpSync(join(input, ownership.sourceMappings?.[path] ?? path), join(output, path));
+  }
+  return ownership;
+}
+
+function extractStarter110(directory: string, app: string, backfill: string) {
+  const tree = join(directory, "tagged"), release = "openlup-core-v1.1.0", version = "1.1.0";
+  const source = join(tree, "examples/neutral-store");
+  mkdirSync(dirname(source), { recursive: true });
+  renameSync(archiveStarter110(directory), source);
+  const readTag = (path: string) => execFileSync("git", ["show", `${release}:${path}`], { encoding: "utf8", timeout: 5_000 });
+  const inventoryPath = "config/openlup-packages.json", inventory = readTag(inventoryPath);
+  const put = (path: string, content: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+  };
+  put(join(tree, inventoryPath), inventory);
+  const revision = execFileSync("git", ["rev-parse", `${release}^{commit}`], { encoding: "utf8" }).trim();
+  const application = JSON.parse(JSON.parse(backfill).files["package.json"]);
+  const packages = [];
+  const lockPackages: Record<string, unknown> = { "": application };
+  for (const { name, directory, publish } of JSON.parse(inventory).packages) {
+    if (!publish) continue;
+    const path = `${directory}/package.json`;
+    put(join(tree, path), readTag(path));
+    // The launcher needs the extractor's exact managed bytes. Fixture integrity
+    // fields pass the metadata checks and no package install consumes this lock.
+    const integrity = "sha512-" + Buffer.alloc(64).toString("base64");
+    packages.push({ name, version, integrity });
+    lockPackages[`node_modules/${name}`] = { version, integrity,
+      resolved: `https://registry.npmjs.org/${name}/-/${name.slice(9)}-${version}.tgz` };
+  }
+  const manifest = join(directory, "manifest.json"), lock = join(directory, "package-lock.json");
+  put(manifest, JSON.stringify({ schemaVersion: 2, commit: revision, packages }));
+  put(lock, JSON.stringify({ lockfileVersion: 3, packages: lockPackages }));
+  execFileSync(process.execPath, [join(source, "extract.mjs"), app, "--mode", "reconstructed",
+    "--reason", "1.1.0 carrier bootstrap witness", "--set-version", version, "--source-revision", revision,
+    "--manifest", manifest, "--lockfile", lock], { timeout: 10_000 });
+  return source;
+}
+
+it.each([false, true])("bootstraps the carrier upgrade from the 1.1.0 extraction, customized=%s", customized => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "starter-bootstrap-")));
+  const app = join(directory, "app"), launcher = join(directory, "launcher");
+  const backfill = readFileSync(resolve("examples/neutral-store/release-inputs/openlup-core-v1.1.0/snapshot.json"), "utf8");
+  const source = extractStarter110(directory, app, backfill);
+  execFileSync(process.execPath, [resolve("examples/neutral-store/extract.mjs"), launcher], { timeout: 10_000 });
+  const originPath = join(app, ".starter-origin.json");
+  const origin = JSON.parse(readFileSync(originPath, "utf8"));
+  expect(encodeStarterSnapshot(readStarterCarrierSnapshot(app, "1.1.0"))).toBe(backfill);
+  const version = "999999.0.0";
+  const target = readStarterCarrierSnapshot(launcher, version);
+  const snapshot = encodeStarterSnapshot(target);
+  const previousGuide = readFileSync(join(source, "AGENTS.template.md"), "utf8");
+  const targetGuide = readFileSync(join(launcher, "AGENTS.md"), "utf8");
+  const rules = /^<!-- BEGIN:openlup-agent-rules -->$[\s\S]*?^<!-- END:openlup-agent-rules -->$/mu;
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const pins = {
+    "1.1.0": { snapshot: hash(backfill), rules: hash(rules.exec(previousGuide)![0]) },
+    [version]: { snapshot: hash(snapshot), rules: hash(rules.exec(targetGuide)![0]) },
+  };
+  const platform = join(launcher, "node_modules/@openlup/platform");
+  mkdirSync(platform, { recursive: true });
+  writeFileSync(join(platform, "package.json"), JSON.stringify({ exports: { "./lifecycle": "./lifecycle.mjs" }, openlupStarterSnapshots: pins }));
+  writeFileSync(join(platform, "lifecycle.mjs"), `export * from ${JSON.stringify(import.meta.resolve("@openlup/platform/lifecycle"))};\n`);
+  const raw = "https://raw.githubusercontent.com/openlup/openlup";
+  const responses = {
+    [`${raw}/main/examples/neutral-store/release-inputs/openlup-core-v1.1.0/snapshot.json`]: backfill,
+    [`${raw}/openlup-core-v1.1.0/examples/neutral-store/AGENTS.template.md`]: previousGuide,
+    [`${raw}/openlup-core-v${version}/examples/neutral-store/AGENTS.template.md`]: targetGuide,
+    [`${raw}/openlup-core-v${version}/examples/neutral-store/release-inputs/openlup-core-v${version}/snapshot.json`]: snapshot,
+  };
+  const transport = join(directory, "transport.mjs");
+  writeFileSync(transport, `const responses = ${JSON.stringify(responses)};
+globalThis.fetch = async url => new Response(responses[url] ?? null, { status: Object.hasOwn(responses, url) ? 200 : 404 });\n`);
+  const interrupt = join(directory, "interrupt.mjs");
+  writeFileSync(interrupt, `import { promises as fs } from 'node:fs';
+const rename = fs.rename;
+fs.rename = async (from, to) => {
+  await rename(from, to);
+  if (to.startsWith(${JSON.stringify(app + "/")}) && !to.endsWith('/.starter-origin.json')) process.kill(process.pid, 'SIGKILL');
+};\n`);
+  const entry = join(launcher, "lifecycle.mjs");
+  const args = ["upgrade", "--root", app, "--to", version];
+  const run = (options: string[] = [], stop = false) => spawnSync(process.execPath,
+    ["--import", transport, ...(stop ? ["--import", interrupt] : []), entry, ...args, ...options],
+    { cwd: app, encoding: "utf8", timeout: 10_000 });
+  const read = (path: string) => readFileSync(join(app, path), "utf8");
+  const owned = "owned/copy.ts";
+  const ownedBytes = read(owned) + (customized ? "\n// Store-owned copy.\n" : "");
+  const localRules = "\n## Store rules\n\nKeep this store note.\n";
+  if (customized) {
+    writeFileSync(join(app, owned), ownedBytes);
+    writeFileSync(join(app, "AGENTS.md"), read("AGENTS.md") + localRules);
+  }
+  const inventory = read("ownership.json");
+  const entries = JSON.parse(inventory);
+  entries.owned.push("starter-upgrade.mjs");
+  writeFileSync(join(app, "ownership.json"), JSON.stringify(entries));
+  const refused = run(["--plan"]);
+  expect(refused.status, refused.stderr).toBe(1);
+  expect(JSON.parse(refused.stdout).conflicts).toContainEqual(expect.objectContaining({ path: "starter-upgrade.mjs", code: "upgrade_owned_file" }));
+  expect(existsSync(join(app, "starter-upgrade.mjs"))).toBe(false);
+  writeFileSync(join(app, "ownership.json"), inventory);
+  const plan = run(["--plan"]);
+  expect(plan.status, plan.stderr || plan.stdout).toBe(0);
+  const firstWrite = JSON.parse(plan.stdout).files.find(({ action }: { action: string }) => action === "create" || action === "replace").path;
+  expect(run([], true).signal).toBe("SIGKILL");
+  expect(JSON.parse(read(".starter-origin.json"))).toEqual({
+    ...origin, pendingUpgrade: { from: "1.1.0", to: version, source: "released carrier" },
+  });
+  const partial = run(["--plan"]);
+  expect(partial.status, partial.stderr || partial.stdout).toBe(0);
+  expect(JSON.parse(partial.stdout).files).toContainEqual({ path: firstWrite, action: "already-applied" });
+  const applied = run();
+  expect(applied.status, applied.stderr || applied.stdout).toBe(0);
+  expect(JSON.parse(read(".starter-origin.json"))).toEqual({ ...origin, upgrade: { from: "1.1.0", to: version, source: "released carrier" } });
+  expect(read("starter-upgrade.mjs")).toBe(target.files["starter-upgrade.mjs"]);
+  expect(read(owned)).toBe(ownedBytes);
+  if (customized) expect(read("AGENTS.md")).toContain(localRules);
+  const recorded = read(".starter-origin.json");
+  const replay = run();
+  expect(replay.status, replay.stderr || replay.stdout).toBe(0);
+  expect(JSON.parse(replay.stdout).applied).toEqual([]);
+  expect(read(".starter-origin.json")).toBe(recorded);
+}, 60_000);
+
+it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, customized=%s", customized => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "starter-next-set-"))); directories.push(directory);
+  const source = archiveStarter110(directory), app = join(directory, "app"), target = join(directory, "target");
+  const previousOwnership = materializeStarter(source, app);
+  const targetOwnership = materializeStarter(resolve("examples/neutral-store"), target);
   execFileSync("git", ["init", "--initial-branch=main"], { cwd: app, stdio: "pipe", timeout: 10_000 });
   const read = (path: string) => readFileSync(join(app, path), "utf8");
   const edit = (path: string, before: string, after: string) => {
@@ -1556,9 +1828,18 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   writeFileSync(join(directory, "from.json"), JSON.stringify(from)); writeFileSync(join(directory, "to.json"), JSON.stringify(to));
   const run = () => spawnSync(process.execPath, [resolve("packages/platform/src/lifecycle/openlup.mjs"), "upgrade", "apply", "--root", app,
     "--from", join(directory, "from.json"), "--to", join(directory, "to.json"), "--schema-version", "0", "--json"], { encoding: "utf8", timeout: 10_000 });
-  writeFileSync(join(app, marketPath), "local market divergence");
-  const conflict = run(); expect(conflict.status).toBe(1); assertUpgradeConflict(JSON.parse(conflict.stdout), marketPath);
-  rmSync(join(app, marketPath));
+  const ownedCreations = [marketPath, starterSettingsHost];
+  const conflict = run(); expect(conflict.status).toBe(1);
+  expect(JSON.parse(conflict.stdout)).toMatchObject({
+    state: "refused", applied: [], conflicts: ownedCreations.map(path => ({ path, code: "upgrade_owned_directory" })),
+  });
+  // Reconcile the newly required owned files before applying the managed snapshot.
+  for (const path of ownedCreations) {
+    expect(targetOwnership.owned).toContain(path);
+    writeFileSync(join(app, path), to.files[path]!, { flag: "wx" });
+    delete to.files[path];
+  }
+  writeFileSync(join(directory, "to.json"), JSON.stringify(to));
   const localTest = customized ? reconcileReminderInstallationTest(app, from.files[reminderInstallationTest]!, () => {
     const refusal = run(); expect(refusal.status).toBe(1); return JSON.parse(refusal.stdout);
   }) : undefined;
@@ -1567,7 +1848,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     const refusal = run();
     expect(refusal.status).toBe(1);
     expect(starterUpgradeSnapshot(app, from.version)).toEqual(before);
-    expect(existsSync(join(app, marketPath))).toBe(false);
+    expect(read(marketPath)).toBe(readFileSync(join(target, marketPath), "utf8"));
     return JSON.parse(refusal.stdout);
   }) : undefined;
   if (customized) expect(reconcileStarterLocalPort(app, from.files, () => {
@@ -1575,16 +1856,16 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     const refusal = run();
     expect(refusal.status).toBe(1);
     expect(starterUpgradeSnapshot(app, from.version)).toEqual(before);
-    expect(existsSync(join(app, marketPath))).toBe(false);
+    expect(read(marketPath)).toBe(readFileSync(join(target, marketPath), "utf8"));
     return JSON.parse(refusal.stdout);
   })).toBe("4320");
-  expect(starterDisplayFiles).toEqual(expect.arrayContaining(["client/pages/checkout.ts", "client/pages/account.ts"]));
+  expect(starterDisplayFiles).toEqual(expect.arrayContaining(["host/server.ts", "client/pages/checkout.ts", "client/forms.ts", "client/pages/account.ts"]));
   const localDisplay = customized ? starterDisplayFiles.map(path =>
     reconcileDisplayCustomization(app, from.files[path]!, () => {
       const before = starterUpgradeSnapshot(app, from.version);
       const refusal = run(); expect(refusal.status).toBe(1);
       expect(starterUpgradeSnapshot(app, from.version)).toEqual(before);
-      expect(existsSync(join(app, marketPath))).toBe(false);
+      expect(read(marketPath)).toBe(readFileSync(join(target, marketPath), "utf8"));
       return JSON.parse(refusal.stdout);
     }, path)) : [];
   const checkUpgradedFiles = () => {
@@ -1605,7 +1886,9 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     checkUpgradedFiles();
   };
   const result = run(); expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(result.stdout).applied).toEqual(expect.arrayContaining([marketPath, starterSettingsHost, reminderInstallationTest, starterLifecycle, ...starterDisplayFiles]));
+  const applied = JSON.parse(result.stdout).applied;
+  expect(applied).toEqual(expect.arrayContaining([reminderInstallationTest, starterLifecycle, ...starterDisplayFiles]));
+  for (const path of ownedCreations) expect(applied).not.toContain(path);
   checkUpgradedFiles();
   replay();
   expect(readFileSync(join(app, "owned/catalogue.json"))).toEqual(legacyCatalogue);
@@ -1704,7 +1987,7 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     const run = (command: string, args: string[], cwd = source) => execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe" });
     copyQualificationSource(source);
     mkdirSync(packs);
-    const npmCli = fixtureNpmCli();
+    const npmCli = resolveNpmCli();
     write("source/.nvmrc", process.versions.node + "\n");
     write("source/package.json", { type: "module", packageManager: "npm@" + run(process.execPath, [npmCli, "--version"]).trim() });
     write("source/examples/neutral-store/extract.mjs", readFileSync(resolve("examples/neutral-store/extract.mjs"), "utf8"));
@@ -2062,4 +2345,20 @@ it("reconciles managed pause descriptors and preserves local settings compositio
   expect(mergeStarterCareFile(directory, Buffer.from(previous), local, Buffer.from(target)).toString("utf8"))
     .toBe(target.replace(pauseSelector, localPauseSelector));
   expect(managedPauseSettingsTarget(local.toString("utf8"), pauseSettings)).toBeUndefined();
+});
+
+it.each([false, true])("upgrades the managed-only pause descriptor to native account support, customized=%s", customized => {
+  const { directory } = fixture();
+  const nativeDescription = "The native save-offer acceptor retains its three supported presets.";
+  const managedDescription = "The native account displays its supported subset.";
+  expect(pauseSettings).toContain(nativeDescription);
+  const previous = pauseSettings.replace(nativeDescription, managedDescription);
+  const selector = "config.renewal?.subscriptionCare?.pausePresets";
+  const local = customized ? previous.replace(selector, "localPausePresets(config)") : previous;
+  const target = managedPauseSettingsTarget(previous, pauseSettings);
+  expect(target).toBeDefined();
+  const result = mergeStarterCareFile(directory, Buffer.from(previous), Buffer.from(local), Buffer.from(target!)).toString("utf8");
+  expect(result).toBe(local.replace(managedDescription, nativeDescription));
+  expect(managedPauseSettingsTarget(result, pauseSettings)).toBeUndefined();
+  expect(managedPauseSettingsTarget(previous.replaceAll("\n", "\r\n"), pauseSettings)).toBe(target!.replaceAll("\n", "\r\n"));
 });

@@ -544,10 +544,24 @@ if (command === 'refusals') {
   const explicitApp = args.some(arg => arg === '--app' || arg.startsWith('--app='));
   delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', './verification-input.ts'])]);
 } else if (command === 'upgrade') {
-  const binary = resolve(root, 'node_modules/.bin/openlup');
-  try { await access(binary); }
-  catch { throw new Error('starter_installed_upgrade_unavailable'); }
-  delegate(binary, ['upgrade', ...args]);
+  if (['plan', 'apply', 'impact'].includes(args[0])) {
+    const binary = resolve(root, 'node_modules/.bin/openlup');
+    try { await access(binary); }
+    catch { throw new Error('starter_installed_upgrade_unavailable'); }
+    delegate(binary, ['upgrade', ...args]);
+  } else {
+    try {
+      const { starterUpgrade } = await import('./starter-upgrade.mjs');
+      const lifecycle = await import('@openlup/platform/lifecycle').catch(() => {
+        throw starterDiagnostic('starter_installed_upgrade_unavailable');
+      });
+      process.exitCode = await starterUpgrade(root, args, starterOrigin, lifecycle);
+    } catch (error) {
+      const finding = commandRefusal(error, '/upgrade');
+      process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+      process.exitCode = 2;
+    }
+  }
 } else if (command === 'ownership') {
   process.stdout.write(await readFile(resolve(root, 'ownership.json'), 'utf8'));
 } else if (command === 'origin') {
@@ -560,7 +574,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade <args> | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 
@@ -989,8 +1003,8 @@ async function catalogueApply(argv) {
  * `./lifecycle origin`: the starter version this store was extracted from, read from the record extraction wrote.
  * Only the output fields are printed, so the output does not grow when the record does.
  */
-async function starterOrigin() {
-  const path = '.starter-origin.json', file = resolve(root, path);
+async function starterOrigin(directory = root) {
+  const path = '.starter-origin.json', file = resolve(directory, path);
   const refuse = (code, observed) => refusal(code, path, observed, starterRefusals[code].cause, starterRefusals[code].fix, starterRefusals[code].recheck);
   let text;
   try {
@@ -1032,6 +1046,20 @@ function fixtureProofRefusal(code, observed, causeText, fix, recheck = fix) {
   return { code, path: 'argv', observed, causeText, fix, recheck };
 }
 
+function proofRunTag() {
+  const requested = env.OPENLUP_STOREFRONT_UPGRADE_RUN;
+  return requested && /^[a-f0-9-]{36}$/u.test(requested) ? requested : randomUUID();
+}
+
+async function completeStorefrontProof(directory, tag, reports) {
+  if (reports.some(report => report.exitCode)) return 1;
+  if (env.OPENLUP_STOREFRONT_UPGRADE_RUN === tag && reports.every(report => report.verdictFiles.length)) {
+    const files = reports.flatMap(report => report.verdictFiles);
+    await writeFile(resolve(root, directory, `judged-${tag}.json`), JSON.stringify(files), { flag: 'wx', mode: 0o600 });
+  }
+  return 0;
+}
+
 async function storefrontProofFixture(argv) {
   const command = 'Run `npm run proof:fixture`.';
   const tier = 'fixture_preview';
@@ -1059,7 +1087,7 @@ async function storefrontProofFixture(argv) {
         'The fixture proof uses the installed storefront scenario catalogue.', 'Choose a scenario available in the installed storefront testing entry.', command);
     }
     proof = await kit.readStorefrontProof(root, tier);
-    widths = kit.fixtureWidths(proof.proofFile.widths);
+    widths = kit.storefrontProofWidths(tier, proof.proofFile.widths);
     if (width !== undefined) {
       if (!widths.includes(Number(width))) throw fixtureProofRefusal('starter_fixture_proof_width_unknown', 'The width is absent from the fixture proof.',
         'The fixture proof uses 320 pixels and the widths declared in the owned proof file.', `Choose one of ${widths.join(', ')} pixels.`, command);
@@ -1074,7 +1102,7 @@ async function storefrontProofFixture(argv) {
     process.exitCode = runPhase(phase, 'npm', ['run', phase]);
     if (process.exitCode !== 0) return;
   }
-  const tag = randomUUID();
+  const tag = proofRunTag();
   const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', 'browser/storefront-runner.spec.ts'] : [];
   const reporters = env.PLAYWRIGHT_JSON_OUTPUT_FILE ? ['--reporter', 'dot,json'] : [];
   const profiles = proof.proofFile.configurations;
@@ -1084,12 +1112,11 @@ async function storefrontProofFixture(argv) {
   { ...env, OPENLUP_STOREFRONT_FIXTURE_ONLY: '1', OPENLUP_STOREFRONT_PROOF_RUN: tag });
   const started = performance.now();
   try {
-    const identity = await kit.storefrontBuildIdentity(root, proof, undefined, tier);
     const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
-      proof: { ...proof, configuration }, identity, scenarios, playwrightExit, widths, tier,
+      proof: { ...proof, configuration }, scenarios, playwrightExit, widths, tier,
     })));
     process.stdout.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n${reports.map(report => report.text).join('\n')}\n`);
-    process.exitCode = reports.some(report => report.exitCode) ? 1 : 0;
+    process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
   } catch (error) {
     process.stdout.write(`storefront proof: Playwright exited with status ${playwrightExit}.\n`);
     writeProofRefusal(error);
@@ -1160,7 +1187,7 @@ async function storefrontProofPostgres(argv) {
   const kit = await import('./browser/storefront-proof-kit.ts');
   const { createPageHandle, storefrontScenarios } = await import('@openlup/platform/storefront/testing');
   let scenarios = storefrontScenarios;
-  let proof, scenarioId, databaseUrl, staticRoot, identity;
+  let proof, scenarioId, databaseUrl, staticRoot;
   try {
     const options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root']);
     scenarioId = options['--scenario'];
@@ -1180,7 +1207,7 @@ async function storefrontProofPostgres(argv) {
     if (options['--database-url']) databaseUrl = proofDatabaseUrl(options['--database-url']);
     if (options['--static-root']) {
       staticRoot = resolve(root, options['--static-root']);
-      identity = await kit.storefrontBuildIdentity(root, proof, staticRoot);
+      await kit.storefrontBuildIdentity(root, proof, staticRoot);
     }
   } catch (error) {
     writeProofRefusal(error);
@@ -1193,7 +1220,7 @@ async function storefrontProofPostgres(argv) {
     process.exitCode = 1;
     return;
   }
-  const tag = (await import('node:crypto')).randomUUID();
+  const tag = proofRunTag();
   const phases = { build: 0, install: 0, migrate: 0, seed: 0, run: 0 };
   let playwrightExit;
   try {
@@ -1207,12 +1234,11 @@ async function storefrontProofPostgres(argv) {
     process.exitCode = error.observed ? 2 : 1;
     return;
   }
-  identity ??= await kit.storefrontBuildIdentity(root, proof);
   const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
-    proof: { ...proof, configuration }, identity, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot),
+    proof: { ...proof, configuration }, staticRoot, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot),
   })));
   process.stdout.write(`${Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join('')}${reports.map(report => report.text).join('\n')}\n`);
-  process.exitCode = reports.some(report => report.exitCode) ? 1 : 0;
+  process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
 }
 
 /**
@@ -1325,10 +1351,8 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       await child('npm', ['run', 'build']);
     } else if (!options.staticRoot) {
       enter('build');
-      // An explicit isolated config avoids accidentally loading an author's parent Vite config.
-      const viteConfig = resolve(directory, 'vite.config.mjs');
-      await writeFile(viteConfig, `export default {root:${JSON.stringify(application)}};\n`, { mode: 0o600 });
-      await child('npx', ['--no', '--', 'vite', 'build', '--config', viteConfig]);
+      // Name the store's config explicitly so Vite uses its payment-element mapping.
+      await child('npx', ['--no', '--', 'vite', 'build', '--config', resolve(application, 'vite.config.ts')]);
     }
     const entries = [];
     const installed = Object.values(configurations).filter(config => !options.configurations || options.configurations.includes(config.id));

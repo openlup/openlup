@@ -30,6 +30,8 @@ export type Operation = ManagedOperation | StoreOperationName;
  * host received it is refused, so "no order under this key" becomes final once a
  * caller's own request timeout plus this bound have passed. A code constant. */
 export const checkoutLateCreateMs = 15_000;
+/** Managed create metadata stays outside the idempotent request body. */
+export const checkoutScopeHeader = 'x-starter-checkout-scope';
 /** The browser gives up on an action request after this. A code constant. */
 export const actionRequestTimeoutMs = 20_000;
 export type ActionInput = Record<string, unknown>;

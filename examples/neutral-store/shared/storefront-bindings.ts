@@ -23,7 +23,7 @@ export interface CheckoutStorage {
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
 }
-export type CheckoutAct = (operation: Operation, input: ActionInput, commandKey: string, timeoutMs?: number) => Promise<ActionResult>;
+export type CheckoutAct = (operation: Operation, input: ActionInput, commandKey: string, timeoutMs?: number, checkoutScope?: string) => Promise<ActionResult>;
 
 /**
  * The starter's own marker on each sandbox simulate button; its value is the simulated payment outcome (`captured`,
@@ -108,7 +108,7 @@ function createBookkeeping() {
       if (!state) return;
       state.inFlight = Math.max(0, state.inFlight - 1);
       state.settledAt = now;
-      if (!result || uncertainAction(result)) state.uncertain = true;
+      if (classifyCheckoutAnswer(result) !== 'refused') state.uncertain = true;
       // An early transport error does not end the request on the wire: it may reach the host until the request timeout.
       if (result && !result.ok && result.code === 'starter_transport_unavailable' && state.sentAt !== undefined) {
         state.lostUntil = Math.max(state.lostUntil ?? 0, state.sentAt + actionRequestTimeoutMs);
@@ -117,7 +117,7 @@ function createBookkeeping() {
     /** A definite refusal of the latest create shows that no create of this key left an order behind. */
     refusedEvery(id: string, record: { ordered?: true | undefined; sentAt?: number | undefined }): boolean {
       const state = creates.get(id);
-      return !record.ordered && record.sentAt !== undefined && state !== undefined && state.inFlight === 0 && !state.uncertain;
+      return !record.ordered && state !== undefined && record.sentAt === state.sentAt && state.inFlight === 0 && !state.uncertain;
     },
     /** `noneIsFinal` for the key `id`, its stored dispatch time and the time its continuation was sent. */
     final(id: string, sentAt: number | undefined, continuationAt: number): boolean {
@@ -151,6 +151,8 @@ export const checkoutRefusalClasses: Readonly<Record<string, 'refused' | 'unknow
   acquisition_terms_capability_required: 'refused', catalog_admission_quote_authority_required: 'refused', ...cartIssueCodes,
   // The host answers a late fresh create only while no order exists under the key, before writing anything.
   starter_checkout_request_stale: 'refused',
+  // The host rejects a mismatched review before this dispatch can touch an order.
+  starter_checkout_review_session_changed: 'refused',
   starter_checkout_changed: 'unknown', starter_checkout_in_progress: 'unknown', starter_checkout_not_abandonable: 'unknown',
   starter_checkout_expired: 'unknown', starter_checkout_paid: 'unknown', starter_checkout_not_payable: 'unknown',
   // These are also answered while an order exists under the key, or after this create wrote one.
@@ -209,7 +211,7 @@ export class CheckoutStorageUnavailable extends Error {
 /** The tab record: the package's fields, then the starter's host fields. Version 1 stays; fields are additive. */
 interface StoredRecord {
   v: 1; id: string; fingerprint?: string | undefined; attempt?: number | undefined;
-  attempts?: Record<string, number> | undefined; sentAt?: number | undefined; ordered?: true | undefined; orderRef?: string | undefined;
+  attempts?: Record<string, number> | undefined; sentAt?: number | undefined; ordered?: true | undefined; orderRef?: string | undefined; checkoutScope?: string | undefined;
 }
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
@@ -228,13 +230,14 @@ function parseRecord(raw: string | null): StoredRecord | null {
     ...(Number.isSafeInteger(value.sentAt) ? { sentAt: value.sentAt as number } : {}),
     ...(value.ordered === true ? { ordered: true as const } : {}),
     ...(value.ordered === true && typeof value.orderRef === 'string' ? { orderRef: value.orderRef } : {}),
+    ...(typeof value.checkoutScope === 'string' ? { checkoutScope: value.checkoutScope } : {}),
   };
 }
 
 /** Serializes in one field order, so equal records are equal text. */
 function encode(record: StoredRecord): string {
-  const { v, id, fingerprint, attempt, attempts, sentAt, ordered, orderRef } = record;
-  return JSON.stringify({ v, id, fingerprint, attempt, attempts, sentAt, ordered, orderRef });
+  const { v, id, fingerprint, attempt, attempts, sentAt, ordered, orderRef, checkoutScope } = record;
+  return JSON.stringify({ v, id, fingerprint, attempt, attempts, sentAt, ordered, orderRef, checkoutScope });
 }
 
 const valueOf = (answer: ActionResult | null): Record<string, unknown> | null =>
@@ -316,7 +319,8 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     write(record: ContinuationRecord): void {
       const previous = stored();
       const kept = previous?.id === record.continuationId
-        ? { attempts: previous.attempts, sentAt: previous.sentAt, ordered: previous.ordered, orderRef: previous.orderRef } : {};
+        ? { attempts: previous.attempts, sentAt: previous.sentAt, ordered: previous.ordered,
+          orderRef: previous.orderRef, checkoutScope: previous.checkoutScope } : {};
       options.storage.setItem(name, encode({ v: 1, id: record.continuationId, fingerprint: record.fingerprint,
         ...(record.attempt !== undefined ? { attempt: record.attempt } : {}), ...kept }));
     },
@@ -330,13 +334,21 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     // No create leaves without its dispatch time in the record: a reload could otherwise read "no order" as final at once.
     const previous = own(id);
     if (!previous) throw new CheckoutStorageUnavailable(null);
-    try { options.storage.setItem(name, encode({ ...previous, sentAt })); } catch (error) { throw new CheckoutStorageUnavailable(error); }
-    if (own(id)?.sentAt !== sentAt) throw new CheckoutStorageUnavailable(null);
-    checkoutCreates.dispatch(id, sentAt, previous?.sentAt);
+    const { checkoutScope: reviewedScope, ...body } = request.body;
+    const scope = typeof reviewedScope === 'string' ? reviewedScope : undefined;
+    const unresolved = previous.ordered || (previous.sentAt !== undefined && !checkoutCreates.refusedEvery(id, previous));
+    if (unresolved && previous.checkoutScope !== undefined && previous.checkoutScope !== scope) return sessionChanged;
+    // A legacy replay keeps its original body and cannot attest to the scope of any earlier dispatch.
+    const checkoutScope = unresolved ? previous.checkoutScope : scope;
+    try { options.storage.setItem(name, encode({ ...previous, sentAt, checkoutScope })); }
+    catch (error) { throw new CheckoutStorageUnavailable(error); }
+    const dispatched = own(id);
+    if (dispatched?.sentAt !== sentAt || dispatched.checkoutScope !== checkoutScope) throw new CheckoutStorageUnavailable(null);
+    checkoutCreates.dispatch(id, sentAt, unresolved ? previous.sentAt : undefined);
     let answer: ActionResult;
     try {
-      answer = await (timeoutMs === undefined ? options.act('checkout.create', request.body, id)
-        : options.act('checkout.create', request.body, id, timeoutMs));
+      answer = checkoutScope === undefined && timeoutMs === undefined ? await options.act('checkout.create', body, id)
+        : await options.act('checkout.create', body, id, timeoutMs, checkoutScope);
     } catch (error) {
       checkoutCreates.settled(id, undefined, options.now());
       throw error;
@@ -353,13 +365,19 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
       amend(id, current => ({ ...current, ordered: true }));
     } else if (!answer.ok && answer.code !== 'starter_checkout_not_found' && record && checkoutCreates.refusedEvery(id, record)) {
       // A definite refusal of every create of this key leaves no order behind, so the record no longer asks for the panel.
-      amend(id, ({ sentAt: _sentAt, ...current }) => current);
+      amend(id, ({ sentAt: _sentAt, checkoutScope: _checkoutScope, ...current }) => current);
+    } else if (!answer.ok && answer.code === 'starter_checkout_review_session_changed') {
+      // This dispatch wrote nothing, but an earlier dispatch can still have an order in its original session.
+      return sessionChanged;
     }
     return answer;
   }
 
-  const continuation = async (id: string, action: 'resume' | 'abandon') =>
-    await options.act('checkout.continuation', { action, locale: options.locale() }, id);
+  const continuation = async (id: string, action: 'resume' | 'abandon') => {
+    const scope = own(id)?.checkoutScope;
+    return await options.act('checkout.continuation', { action, locale: options.locale(),
+      ...(scope === undefined ? {} : { checkoutScope: scope }) }, id);
+  };
 
   const read: CheckoutBindings['transport']['read'] = async ({ continuationId, attempt, result }) => {
     const id: string = continuationId;
@@ -415,12 +433,25 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     // The host may have looked for an order at any time after this; an earlier time is the safe one.
     const continuationAt = options.now();
     checkoutCreates.begin(continuationAt);
-    const answer = await continuation(id, 'abandon');
+    let answer = await continuation(id, 'abandon');
     if (uncertainAction(answer)) {
       options.onContinuationAnswer?.(answer, null);
       reject(answer);
     }
-    const reading = abandonReading(answer, own(id), id, continuationAt);
+    const record = own(id);
+    const value = valueOf(answer);
+    if (value && (value.orderRef !== undefined || value.abandoned === true)
+      && (typeof value.orderRef !== 'string' || value.orderRef.length === 0)) {
+      answer = { ok: false, code: 'starter_response_invalid' };
+    } else if (!record || otherOrder(record, value)) {
+      answer = sessionChanged;
+    } else if (value?.abandoned === false && value.orderRef === undefined) {
+      if (record.ordered) answer = sessionChanged;
+      else if (record.checkoutScope !== undefined && value.checkoutScope !== record.checkoutScope) {
+        answer = { ok: false, code: 'starter_response_invalid' };
+      }
+    }
+    const reading = abandonReading(answer, record, id, continuationAt);
     options.onContinuationAnswer?.(answer, reading);
     return reading;
   };
@@ -434,7 +465,6 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     if (value.abandoned) return terminal;
     if (value.orderRef === undefined) {
       // No order under this key: final only once no create can still arrive, and never when one was recorded.
-      if (record?.ordered) return checking;
       return checkoutCreates.final(id, record?.sentAt, continuationAt) ? terminal : checking;
     }
     // A paid order cannot settle anything more under the key; a cancelled or refunded one is over.
@@ -485,7 +515,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
       const record = stored();
       if (record && record.fingerprint === undefined) options.storage.setItem(name, encode({ ...record, fingerprint: reviewed }));
     },
-    /** The buyer's explicit "Start a different purchase" or "Start a new action". */
+    /** Clears local state after terminal evidence or an explicit separate purchase. */
     clearLocally(): void { clearContinuationRecord({ storage }); },
     /** Clears the record only when `value` names its order as paid or cancelled; true when it did. */
     completed(value: unknown): boolean {

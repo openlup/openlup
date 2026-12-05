@@ -27,6 +27,13 @@ export function rankFaultsBelowProvenHarm(judged: readonly Judged[]): Judged[] {
   return judged.map((entry) => RUN_FAULTS.has(entry.key) && provenBefore(entry.finding) ? { ...entry, group: 5, rank: 2 } : entry);
 }
 
+function anchorsForJudgement(record: RunRecord, step: VerdictStep): readonly string[] {
+  const kept = record.controlAnchors.get(step.index);
+  if (kept === undefined) return step.observedAnchors;
+  // Keep the settled ordering for existing findings, then include transient evidence once.
+  return [...new Set([...step.observedAnchors, ...kept])];
+}
+
 /** Ledger safety and forbidden states, judged over the steps a run recorded: valid for a run stopped early too. */
 export function judgeSafety(
   record: RunRecord,
@@ -36,6 +43,7 @@ export function judgeSafety(
 ): void {
   const { run, steps } = record;
   const where = (step: VerdictStep) => describe(step.index, run);
+  const anchors = (step: VerdictStep) => anchorsForJudgement(record, step);
   const safety = scenario.safety;
   const limits = [
     ["duplicate_order", "payableOrders", safety.maxPayableOrders],
@@ -59,10 +67,10 @@ export function judgeSafety(
     if (over !== undefined) add("second_attempt", "only", run, over.index, { at: where(over), count: over.ledger!.attempts, limit: allowed(over) });
   }
   const paid = steps.find((step) => step.ledger !== null && (step.ledger.captures < 1 || step.ledger.payableOrders !== 0)
-    && step.observedAnchors.some((name) => PAID_STATES.has(name)));
+    && anchors(step).some((name) => PAID_STATES.has(name)));
   if (paid !== undefined) {
     add("forbidden_state_shown", "paid_without_capture", run, paid.index, {
-      at: where(paid), name: paid.observedAnchors.filter((name) => PAID_STATES.has(name)).join(", "),
+      at: where(paid), name: anchors(paid).filter((name) => PAID_STATES.has(name)).join(", "),
       detail: `${paid.ledger!.captures} captures and ${paid.ledger!.payableOrders} payable orders`,
     });
   }
@@ -71,9 +79,9 @@ export function judgeSafety(
     // Per run. The control run blocks the status reads, so any outcome it shows is one it cannot know; the clean run
     // may never show a ruled-out outcome, nor regress to a pre-outcome state once it showed the expected one.
     const anchorsOf = (states: readonly string[]) => new Set(states.map((state) => `state:${state}`));
-    const firstShowing = (names: ReadonlySet<string>, from: number) => steps.find((step) => step.index >= from && step.observedAnchors.some((name) => names.has(name)));
+    const firstShowing = (names: ReadonlySet<string>, from: number) => steps.find((step) => step.index >= from && anchors(step).some((name) => names.has(name)));
     const report = (step: VerdictStep, names: ReadonlySet<string>, cause: CauseOf<"forbidden_state_shown">, detail?: string) => add("forbidden_state_shown", cause, run, step.index, {
-      at: where(step), name: step.observedAnchors.filter((name) => names.has(name)).join(", "), ...(detail === undefined ? {} : { detail }),
+      at: where(step), name: anchors(step).filter((name) => names.has(name)).join(", "), ...(detail === undefined ? {} : { detail }),
     });
     if (run === "control") {
       const names = anchorsOf(forbidden.control);
@@ -109,7 +117,7 @@ export function judgeRecords(
       // Judged over every recorded control step, also when the control run stopped.
       if (control.kind === "block_read" && record.blockedObservations === 0) add("control_not_applied", "only", run, null, { at: "The control run" });
       const negated = control.negates === null ? null : `state:${control.negates}`;
-      const reached = negated === null ? undefined : steps.find((step) => step.index >= control.start && step.observedAnchors.includes(negated));
+      const reached = negated === null ? undefined : steps.find((step) => step.index >= control.start && anchorsForJudgement(record, step).includes(negated));
       if (reached !== undefined) {
         const reads = steps.filter((step) => step.index >= control.start && step.index <= reached.index)
           .reduce((sum, step) => sum + (record.observedAt.get(step.index) ?? 0), 0);

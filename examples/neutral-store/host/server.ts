@@ -8,7 +8,7 @@ import { clientAssetPath, clientBuildHeader, clientForPath, inspectClientBuilds 
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
-import { isOperation, isStoreOperation, operations } from '../shared/api.ts';
+import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { dispatchAction, pendingBindings, requesterKeyFor, type ActionContext, type ApplicationBindings } from './bindings.ts';
@@ -306,7 +306,10 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       return;
     }
     const actor = await activeBindings.authenticate(request);
-    const context: ActionContext = { actor, commandKey, receivedAt, config: activeConfig, ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
+    const scope = request.headers[checkoutScopeHeader];
+    const context: ActionContext = { actor, commandKey, receivedAt, config: activeConfig,
+      ...(operation === 'checkout.create' && typeof scope === 'string' ? { checkoutScope: scope } : {}),
+      ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
       setCookie: cookie => response.setHeader('Set-Cookie', cookie),
       accept: async () => { sendJson(response, 200, { ok: true, value: { accepted: true } }); } };
     const peer = isStoreOperation(operation) && mode.dataMode !== 'database' && !actor.requesterKey ? requesterKeyFor(request) : undefined;

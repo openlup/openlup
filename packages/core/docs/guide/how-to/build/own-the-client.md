@@ -1,25 +1,36 @@
 # Own the client
 
-Requires starter 1.4.0 or later; check `.starter-origin.json`.
+Requires starter 1.5.0 or later; check `.starter-origin.json`.
 
-Upgrade first if `ownership.json` has no `ownedClient` entry.
+The owned-client build integration and the fixture proof and state-list
+commands shown here first ship in the 1.6.0 starter. If you use an older
+starter, including 1.5.1, upgrade the starter first.
+
+`./lifecycle origin` reports extraction provenance. For an upgraded store,
+follow the [starter upgrade procedure](../../upgrade/application-files.md)
+to run `openlup upgrade plan`, reconcile conflicts and run `openlup upgrade apply`.
+Run `./lifecycle ownership` and check the applied inventory for `ownedClient`.
+Confirm that `lifecycle.mjs` dispatches both proof commands and `package.json`
+lists both proof scripts. Run `./lifecycle preview --states --json` to check state
+listing.
+
 Put your source under `owned/client/`. Build with your framework and include
 `index.html`. To serve a one-off build, pass `--static-root <build-directory>`
 to the starter's `start` npm script from the application root.
-For a database-less fixture preview add `--data-mode fixture` and include an
-explicit `<body>` in each HTML page so the host can insert the fixture banner.
-List fixture entry states with `./lifecycle preview --states --json`.
+For a database-less fixture preview, provide the
+[required proof file](resume-checkout-in-the-browser.md#preview-and-prove-without-a-database),
+add `--data-mode fixture` and include an explicit `<body>` in each HTML page so
+the host can insert the fixture banner.
 
 ## Declare a client build
 
-If your starter supports a declared client build, give `owned/client/` its own
+Give `owned/client/` its own
 `package.json`, npm lockfile, `tsconfig.json` and `typecheck` script. List the
 browser framework and build tools in the unit package. Import OpenLup packages
 from the application root. On macOS or Linux, install the unit's dependencies
 with `npm --prefix owned/client ci`.
 
-Add this object under `host` in the application's storefront proof
-configuration. The starter's proof guide gives its location.
+Add this object under `host` in `owned/storefront-proof.json`.
 
 ```json
 {
@@ -65,11 +76,22 @@ fixture addresses on the development origin to start a session there.
 
 Run `./lifecycle proof fixture` and `./lifecycle proof postgres` from the
 application root. Both tiers use the declared configurations and widths and
-include the store's owned browser specs. Set `host.surfaceClients`, for example
+include the store's specs under `owned/browser/`. With a supplied PostgreSQL
+database, use one configuration per run. Set `host.surfaceClients`, for example
 `{"product":"owned"}`, when a prefix takes over a named proof surface. A whole
-storefront build defaults to owned surfaces. Set the surface and selection
-entry routes to match the browser pages. The verdict records the build digest
-and the client build that served each observed path.
+storefront build defaults to owned surfaces. Selection entries inherit the
+cart assignment. Set `host.selectionEntryClients`, for example
+`{"one_time":"owned"}`, when an entry opens an owned page while the cart stays
+managed. Each key must have a matching route in `routes.selectionEntry`. An
+`owned` assignment requires `host.client` to serve that route.
+
+For an owned checkout, point the selection flow at `routes.surfaces.checkout`
+and send creates from that page's main frame. If a whole-client declaration
+omits the checkout route, the proof accepts creates from its owned main-frame
+pages. The verdict records the serving build and the checkout path that sent
+each create. Rerun proof after upgrading if retained owned checkout verdicts
+lack this evidence. A failed verdict remains in its slot until a newer proof
+replaces it.
 
 To admit additional asset origins, use the application's owned host security
 policy. Supply arrays of canonical HTTPS or loopback HTTP origins under
@@ -102,10 +124,14 @@ The starter's `test` npm script checks JavaScript and TypeScript imports in
 `owned/client/` after dependencies are installed. It skips `node_modules/`, `dist/`, `build/`, `out/`,
 `coverage/`, and directories starting with a dot, including `.vite/`. Keep
 source in directories the test scans. Use relative paths for modules within
-the unit and relative paths or the aliases above for shared imports. The client
-can use its own browser framework and dependencies. Keep managed pages, host
-code and browser estimate functions out of browser imports. The import refusal
-reports what it observed, the cause, the fix and how to recheck.
+the unit and relative paths or the aliases above for shared imports. Use
+JavaScript or TypeScript for browser source, including JSX or TSX for a
+framework that supports it. The check refuses source formats it cannot
+inspect, including Vue and Svelte single-file components. Keep scripts in
+external local modules and use explicit imports in place of Vite glob imports.
+Keep managed pages, host code and browser estimate functions out of browser
+imports. After changing the client, run the starter's `test` script from the
+starter root with `test/import-boundary.test.ts` as the file argument.
 
 Files named `*.test.*`, `*.spec.*` and `*.config.*` can use Node built-ins,
 `@openlup/platform/storefront/testing`, `@openlup/platform/lifecycle` and computed
@@ -142,6 +168,9 @@ Import `OperationInput` and `isOperationValue` from the starter's shared
 operation types module. Declare a payload with `OperationInput<'offer.validate'>`
 or the corresponding operation name, and call `act()` for its typed result.
 Use `isOperationValue(operation, value)` to check a success value at runtime.
+A successful sandbox recovery simulation returns `originalOrderRef`,
+`latestOrderRef` and `state`. The simulation state is one of `captured`,
+`refused`, `expired` or `indeterminate`.
 
 For `checkout.create`, send a locale from the store's configured locales.
 Guest checkout needs an email. The database host uses the customer's email
@@ -189,6 +218,11 @@ entries declared in `StoreOperationTypes`. Check the starter's customization
 guide for the handler contract and the owned templates for the mount and type
 declarations.
 
+In starter 1.6.0 and later, the application root's `typecheck` script exposes
+registered store operations to a declared client through
+`@starter/shared/transport`. If you remove a registration, the separate client
+sees the generic operation result after the next root typecheck.
+
 1. Register a `store.orderBump` operation in the host mount. Use `public`
    admission for a guest checkout and declare `quotes: true`. Choose `customer`
    or `operator` when the action needs that session. The host checks origin and
@@ -218,7 +252,10 @@ The fixture host checks admission and input, then returns that state's answer.
 `application.status` lists the bound operation and its mount location. Upgrades
 preserve both owned files. If an older store lacks them, copy the empty
 templates from a starter that supports store operation mounts before adding
-your own action.
+your own action. If the starter's `start` script refuses the mount, follow the
+repair for the reported operation and rerun the script. Give each definition a
+unique `store.*` name and set its admission to `public`, `customer`, or
+`operator`.
 
 If create uses a store action, set `host.commands.create` in the owned storefront
 proof configuration to `POST` and the exact action path, such as

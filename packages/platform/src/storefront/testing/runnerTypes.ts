@@ -111,6 +111,8 @@ export type Judged = {
 export type RunRecord = {
   readonly run: RunName;
   readonly steps: VerdictStep[];
+  /** Positive snapshots and lookups on control steps, including evidence absent from the settled snapshot. */
+  readonly controlAnchors: Map<number, Set<string>>;
   stopped: boolean;
   readonly matched: Record<Operation, number>;
   /** Distinct create commands (`classifyRequest` charge `creates`): the scenario's create budget counts these. */

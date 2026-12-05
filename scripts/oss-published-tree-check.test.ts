@@ -844,6 +844,7 @@ describe("complete public CI", () => {
       "npm run oss:published-tree -- --policy", "npm run oss:published-tree -- --inventory",
       "node --experimental-strip-types packages/ui/smoke/neutrality.ts",
       'node scripts/public-ci-neutrality.mjs --base-commit "$NEUTRALITY_BASE_COMMIT"',
+      "node scripts/packages/starter-carrier-digests.mjs --check",
     ]);
   });
   it("binds every current publishable package to an actual required build/API/consumer route", async () => {

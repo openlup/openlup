@@ -1,5 +1,5 @@
 import { isConfiguredLocale } from '../shared/locales.ts';
-import { mintSandboxContinuation } from './checkout-recovery.ts';
+import { mintSandboxContinuation, sandboxDisabledRefusal } from './checkout-recovery.ts';
 import { isInitialCheckoutOrder, sameUuid } from './recurring-fence.ts';
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
@@ -25,7 +25,7 @@ import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { ApplicationBindings, ActionContext } from './bindings.ts';
-import { checkoutOfferContext, parseCart, isRecord } from '../shared/offer.ts';
+import { checkoutOfferContext, parseCart, isRecord, isExpectedTotal, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
@@ -41,16 +41,12 @@ const uuid = (value: unknown): value is string => typeof value === 'string'
 const continuable = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const only = (payload: Record<string, unknown>, fields: string[]) => Object.keys(payload).every(key => key === 'locale' || fields.includes(key));
 const text = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= max;
+/** A consistency check for the continuation lookup, derived from the verified actor. */
+const checkoutScope = ({ config, actor }: ActionContext) => hash(['checkout-scope', config.id, actor.principalRef, actor.customerRef]);
 const command = (context: ActionContext, operation: string) => `${operation}:${hash([context.actor.principalRef, context.commandKey])}`;
 const source = (context: ActionContext) => `starter-demo:${context.config.id}`;
 const present = (order: { id: string; status: string; total_amount_minor: number | string; currency_code: string }) => ({ orderRef: order.id, status: order.status,
   total: { amountMinor: Number(order.total_amount_minor), currency: order.currency_code } });
-
-function isExpectedTotal(value: unknown): value is { amountMinor: number; currency: string } {
-  return isRecord(value) && Object.keys(value).length === 2
-    && typeof value.amountMinor === 'number' && Number.isSafeInteger(value.amountMinor) && value.amountMinor >= 0
-    && typeof value.currency === 'string' && /^[A-Z]{3}$/.test(value.currency);
-}
 
 const checkoutLane = 'starter-checkout';
 /** Creation tails run after the key lock is released. An incomplete order younger than
@@ -181,7 +177,7 @@ export async function readActiveCardHandoff(
 }
 
 /** Existing request admission precedes each action; ownership is derived here. */
-export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactClientRegistrar, checkRateLimit: CheckoutRateLimit | undefined, recovery: PurchaseRecovery, quoteOptions: { predecessors?: AcquisitionPredecessors; keyring?: PromotionAcceptanceKeyring; renewal?: AcquisitionRenewalBinding; exclusiveTax?: UsExclusiveQuoteBindings; channelKey?: string; paymentRail?: PostgresProviderPaymentRail; bindContact?(session: PoolClient): PostgresContactClientRegistrar } = {}): ApplicationBindings['actions'] {
+export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactClientRegistrar, checkRateLimit: CheckoutRateLimit | undefined, recovery: PurchaseRecovery, quoteOptions: { predecessors?: AcquisitionPredecessors; keyring?: PromotionAcceptanceKeyring; renewal?: AcquisitionRenewalBinding; exclusiveTax?: UsExclusiveQuoteBindings; channelKey?: string; paymentRail?: PostgresProviderPaymentRail; sandboxWrites?: boolean; bindContact?(session: PoolClient): PostgresContactClientRegistrar } = {}): ApplicationBindings['actions'] {
   let attemptBindings: ReturnType<typeof createCheckoutAttemptBindings> | undefined;
   const channelKey = quoteOptions.channelKey ?? quoteOptions.paymentRail?.provider ?? 'sandbox';
   const paymentRail = quoteOptions.paymentRail;
@@ -246,8 +242,10 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   });
   const actions: ApplicationBindings['actions'] = {};
   actions['offer.validate'] = async (payload, context) => {
-    try { return success(quotes.public(await quotes.quote(payload, context))); }
-    catch (error) { return refused(quoteFailure(error)); }
+    try {
+      const quote = quotes.public(await quotes.quote(payload, context));
+      return success(payload.checkoutScope === true ? { ...quote, checkoutScope: checkoutScope(context) } : quote);
+    } catch (error) { return refused(quoteFailure(error)); }
   };
   actions['checkout.create'] = async (payload, context) => {
     const started = performance.now();
@@ -273,6 +271,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       || (payload.line2 !== undefined && (typeof payload.line2 !== 'string' || payload.line2.length > context.config.purchase.inputLimits.text))
       || payload.configuration !== context.config.id || typeof payload.country !== 'string' || !/^[A-Z]{2}$/.test(payload.country)
       || !validateSubdivisionCode(payload.country, payload.subdivisionCode).ok) return refused('starter_input_invalid');
+    if (context.checkoutScope !== undefined && context.checkoutScope !== checkoutScope(context)) return refused('starter_checkout_review_session_changed');
     const offer = parseCart(context.config.id, payload.cart);
     if (!offer.ok) return refused(offer.issues[0]!.code);
     if (!isConfiguredLocale(payload.locale, context.config.market)) return refused('starter_input_invalid');
@@ -300,7 +299,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const prior = priorOrder?.snapshot;
     const offerContext = checkoutOfferContext(offer.cart.mode);
     let observed;
-    let expectedTotal: { amountMinor: number; currency: string } | undefined;
+    let expectedTotal: ExpectedTotal | undefined;
     let validatedDisclosure: ValidatedSubscriptionDisclosure | undefined;
     try {
       if (priorOrder) {
@@ -389,7 +388,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (expectedTotal) {
         boundQuotes.verify(observed, payload);
         const total = observed.snapshot.quote.totalGross;
-        if (total.amountMinor !== expectedTotal.amountMinor || total.currency !== expectedTotal.currency)
+        if (!matchesExpectedTotal(expectedTotal, total))
           return refused('starter_quote_price_changed');
       }
       if (observed.terms) renewal.assertAvailable(observed.snapshot);
@@ -595,13 +594,15 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     let locked = false;
     const key = command(context, 'checkout');
     try {
-      if (!only(payload, ['action']) || (payload.action !== 'resume' && payload.action !== 'abandon')
+      if (!only(payload, ['action', 'checkoutScope']) || (payload.action !== 'resume' && payload.action !== 'abandon')
         || !isConfiguredLocale(payload.locale, context.config.market) || !continuable(context.commandKey)) return refused('starter_input_invalid');
+      const scope = payload.checkoutScope === undefined ? undefined : checkoutScope(context);
+      if (payload.checkoutScope !== scope) return refused('starter_checkout_session_changed');
       // Every step runs on the session holding the key lock, so the answer agrees with a create holding it.
       session = await db.connect();
       await session.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key]);
       locked = true;
-      return await continueCheckout(session, payload.action, key, context);
+      return await continueCheckout(session, payload.action, key, context, scope);
     } catch (error) { return failure(error); }
     finally {
       if (session) {
@@ -611,10 +612,14 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       await setTimeout(Math.max(0, context.config.purchase.responseFloorMs - (performance.now() - started)));
     }
   };
-  async function continueCheckout(session: PoolClient, action: 'resume' | 'abandon', key: string, context: ActionContext) {
+  async function continueCheckout(session: PoolClient, action: 'resume' | 'abandon', key: string, context: ActionContext, scope?: string) {
     const order = await readOwnedDraft(session, key, context.actor.customerRef, '', channelKey);
+    // A scoped lookup can prove absence only when no draft exists under the key.
+    if (scope !== undefined && order && context.actor.customerRef && !order.owned) return refused('starter_checkout_session_changed');
     // An unknown key is answered before metering: guessing a key needs no meter, fresh creates need the budget.
-    if (!order || (context.actor.customerRef && !order.owned)) return action === 'resume' ? refused('starter_checkout_not_found') : success({ abandoned: false });
+    if (!order || (context.actor.customerRef && !order.owned)) return action === 'resume'
+      ? refused('starter_checkout_not_found')
+      : success({ abandoned: false, ...(scope === undefined ? {} : { checkoutScope: scope }) });
     const admitted = await admitRepeat(session, context, key);
     if (!admitted && action === 'abandon') return refused('starter_attempt_limited');
     try {
@@ -718,6 +723,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       ...(recoveryGuidance ? { recoveryGuidance } : {}) });
   };
   actions['payment.simulate'] = async (payload, context) => {
+    if (quoteOptions.sandboxWrites === false) return sandboxDisabledRefusal;
     if (!only(payload, ['orderRef', 'token', 'outcome']) || !['captured', 'refused', 'expired', 'indeterminate'].includes(String(payload.outcome))) return refused('starter_input_invalid');
     const order = await authorizedOrder(payload, context);
     if (!order) return refused('starter_order_not_found');

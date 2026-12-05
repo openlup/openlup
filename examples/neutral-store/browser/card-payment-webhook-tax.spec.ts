@@ -559,6 +559,67 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
 
       // Payment Element must mount card-only (no Apple Pay / Google Pay wallets).
       await expect(page.locator('[data-stub-card-element="mounted"]')).toBeVisible();
+      const cardTotal = page.locator('[data-card-payment-element] [data-card-payment-total]');
+      await expect(cardTotal).toContainText('USD');
+      await expect(cardTotal).toContainText((quote.totalMinor / 100).toFixed(2));
+      await expect(page.locator('.summary')).toBeHidden();
+
+      if (subdivision === 'CA') {
+        const reprice = (delta: number) => ownerPool!.query(`UPDATE public.price_entries p
+          SET unit_price_minor = p.unit_price_minor + $2
+          FROM public.price_lists l, public.catalog_skus sku
+          WHERE p.price_list_id = l.id AND l.region_code = 'US' AND l.status = 'active'
+            AND p.variant_id = sku.id AND p.mode = 'one_time' AND sku.sku = $1`, [firstProduct.sku, delta]);
+        assert.equal((await reprice(-137)).rowCount, 1);
+        let repriced;
+        try {
+          const blockTabWrites = 'checkout-browser-test:block-tab-writes';
+          await page.evaluate(key => sessionStorage.setItem(key, '1'), blockTabWrites);
+          await page.addInitScript(key => {
+            if (sessionStorage.getItem(key) !== '1') return;
+            sessionStorage.removeItem(key);
+            const setItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (this: Storage, name, value) {
+              if (this === sessionStorage) throw new Error('read-only tab storage');
+              setItem.call(this, name, value);
+            };
+          }, blockTabWrites);
+          await page.reload();
+          await expect(page.locator('[data-storage-notice]')).toBeVisible();
+          await page.evaluate(() => sessionStorage.clear());
+          const refresh = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate')
+            && response.request().postDataJSON().subdivisionCode === 'CA');
+          await page.locator('input[name="subdivisionCode"]').fill('CA');
+          await page.locator('input[name="subdivisionCode"]').press('Tab');
+          repriced = await (await refresh).json();
+        } finally {
+          assert.equal((await reprice(137)).rowCount, 1);
+        }
+        assert.equal(repriced.ok, true);
+        assert.notEqual(repriced.value.totalMinor, quote.totalMinor);
+        await expect(page.locator('.summary')).toContainText(formatUsd(repriced.value.totalMinor));
+        const continuationPath = '**/api/actions/checkout.continuation';
+        await page.route(continuationPath, async route => {
+          const answer = await route.fetch();
+          const body = await answer.json();
+          delete body.value.total;
+          await route.fulfill({ response: answer, json: body });
+        });
+        await page.locator('[data-openlup-action="continue_payment"]').click();
+        await expect(page.getByText('starter_card_total_unverified')).toBeVisible();
+        await expect(page.locator('[data-payment-element-confirm]')).toHaveCount(0);
+        await page.unroute(continuationPath);
+        const resumed = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.continuation'));
+        await page.locator('[data-openlup-action="continue_payment"]').click();
+        const resumedResponse = await resumed;
+        expect(resumedResponse.request().headers()['idempotency-key']).toBe(idempotencyKey);
+        const recovered = await resumedResponse.json();
+        assert.equal(recovered.value.orderRef, orderId);
+        assert.equal(recovered.value.paymentHandoff.attemptRef, attemptRef);
+        assert.equal(createdIntents.length, intentCountBeforeReplay);
+        await expect(cardTotal).toContainText((quote.totalMinor / 100).toFixed(2));
+        await expect(page.locator('.summary')).toBeHidden();
+      }
       const cardOptions = await page.locator('[data-stub-card-element="mounted"]').getAttribute('data-card-options');
       assert.deepEqual(JSON.parse(cardOptions ?? 'null'), {
         paymentMethodOrder: ['card'],

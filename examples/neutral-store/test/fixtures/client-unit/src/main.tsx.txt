@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createPurchaseContinuation, storefrontAnchor } from '@openlup/platform/storefront';
 import { createCheckoutBindings, rememberCheckoutPurchase, type CheckoutPayload } from '@starter/shared/storefront-bindings';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
-import { act, configuration } from '@starter/shared/transport';
+import type { Cart, ExpectedTotal } from '@starter/shared/offer';
+import { isOperationValue } from '@starter/shared/operation-types';
+import { act, configuration, actionPath } from '@starter/shared/transport';
 import './style.css';
 
 function App() {
@@ -44,35 +46,58 @@ function ResumePurchase() {
 
 // The fixture proof visits this separate surface to test the owned submit.
 function FixtureCheckout({ config }: { config: StoreConfig }) {
-  const [started, setStarted] = useState(false);
+  const [expectedTotal, setExpectedTotal] = useState<ExpectedTotal>();
+  const [controls] = useState(() => new URLSearchParams(location.search));
+  const frame = useRef<HTMLIFrameElement>(null);
   const [status, setStatus] = useState('');
   const locale: Locale = config.market.defaultLocale;
+  const cart: Cart = { schemaVersion: 1, configuration: config.id, cadenceDays: null, mode: 'one_time',
+    lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] };
   const [checkout] = useState(() => createPurchaseContinuation(createCheckoutBindings({
-    configuration: config.id, storage: sessionStorage, act, now: Date.now,
+    configuration: config.id, storage: sessionStorage, act: controls.has('frame-submit') ? actFromFrame : act, now: Date.now,
     nextId: () => crypto.randomUUID(), token: () => null, locale: () => locale,
   }).bindings));
-  if (!started) return <button data-openlup-action={storefrontAnchor.action.proceed_to_checkout}
-    onClick={() => setStarted(true)}>Proceed to checkout</button>;
-  return <form onSubmit={async event => {
+  async function actFromFrame(...args: Parameters<typeof act>) {
+    const [operation, input, commandKey] = args;
+    const source = frame.current?.contentWindow;
+    const response = await source!.fetch(actionPath(operation), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': commandKey },
+      body: JSON.stringify(input),
+    });
+    return response.json();
+  }
+  if (!expectedTotal) return <><button data-openlup-action={storefrontAnchor.action.proceed_to_checkout}
+    onClick={async () => {
+      if (controls.has('leave-owned')) history.replaceState(null, '', '/checkout');
+      const quote = await act('offer.validate', { cart }, crypto.randomUUID());
+      if (quote.ok && isOperationValue('offer.validate', quote.value) && 'expectedTotal' in quote.value) {
+        setExpectedTotal(quote.value.expectedTotal);
+      } else {
+        setStatus(quote.ok ? 'Checkout total unavailable' : quote.code);
+      }
+    }}>Proceed to checkout</button><output>{status}</output></>;
+  return <>{controls.has('frame-submit') && <iframe title="Checkout witness" srcDoc="" ref={frame} />}
+  <form onSubmit={async event => {
     event.preventDefault();
-    if (new URLSearchParams(location.search).has('broken-submit')) return;
+    if (controls.has('broken-submit') || controls.has('frame-submit') && !frame.current) return;
     const data = new FormData(event.currentTarget);
     const body = {
-      cart: { mode: 'one_time', lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] },
+      cart, expectedTotal,
       email: String(data.get('email')), termsAccepted: data.has('terms'), termsRevision: config.legal.revision,
     };
     const { snapshot } = await checkout.submit({ payload: { body, reviewed: JSON.stringify(body) } });
     if (snapshot.result?.ok) rememberCheckoutPurchase(sessionStorage, config.id, snapshot.result.value);
     setStatus(snapshot.status);
   }}>
+    <p>Total: {expectedTotal.amountMinor} {expectedTotal.currency} (minor units)</p>
     <label>Email <input name="email" type="email" required data-openlup-field={storefrontAnchor.field.email} /></label>
     <label><input name="terms" type="checkbox" required data-openlup-field={storefrontAnchor.field.terms_accepted} /> Accept terms</label>
     <button data-openlup-action={storefrontAnchor.action.place_order}>Place order</button>
     <output>{status}</output>
-  </form>;
+  </form></>;
 }
 
 const root = createRoot(document.getElementById('root')!);
-if (location.pathname === '/configure/fixture') {
+if (['/configure/fixture', '/configure/sibling'].includes(location.pathname)) {
   void configuration().then(({ config }) => root.render(<FixtureCheckout config={config} />));
 } else root.render(location.pathname === '/configure' ? <App /> : <ResumePurchase />);

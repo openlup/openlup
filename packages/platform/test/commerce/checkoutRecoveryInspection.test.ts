@@ -32,9 +32,28 @@ it('binds original/latest ownership and refuses renewal orders',async()=>{
   const active=fixture({...patch,status:'pending_payment',paymentIntentId:'intent',technicallyExpired:false},'active');expect(await active.inspect()).toMatchObject({recoverable:false});expect(active.paymentResolver.resolve).not.toHaveBeenCalled();
  }
 });
-it('shows paid and manual-cancelled terminal states without another payment',async()=>{
- const paid=fixture({status:'paid',technicallyExpired:false});expect(await paid.inspect()).toMatchObject({recoverable:false,terminalStatus:'paid',paidOrder:{orderId:'original',clientId:'client'}});expect(paid.validate).not.toHaveBeenCalled();
+it('shows paid to a current link and manual-cancelled terminal states without another payment',async()=>{
+ const paid=fixture({status:'paid',technicallyExpired:false},'order_not_recoverable');expect(await paid.inspect()).toEqual({recoverable:false,fallback:'fresh_checkout',terminalStatus:'paid',paidOrder:{orderId:'original',orderRef:'order_original',clientId:'client'}});expect(paid.validate).not.toHaveBeenCalled();
+ // An expired link gets the nonrecoverable answer with no paid status or references.
+ const expired=fixture({status:'paid',technicallyExpired:false});expect(await expired.inspect()).toEqual({recoverable:false,fallback:'fresh_checkout'});expect(expired.validate).not.toHaveBeenCalled();
  expect(await fixture({status:'cancelled',technicallyExpired:false}).inspect()).toMatchObject({recoverable:false,terminalStatus:'cancelled'});
+});
+it('rechecks the link after its reads at every paid exit and withholds paid without a current matching link',async()=>{
+ const withheld={recoverable:false,fallback:'fresh_checkout'};
+ const stale=(f:ReturnType<typeof fixture>)=>[{...f.inspection,tokenState:'expired'},{...f.inspection,tokenState:'revoked'},{...f.inspection,clientId:'stranger'},{...f.inspection,orderId:'other'},null];
+ // Active validation, then a paid order (validated exit).
+ const validated=fixture({status:'paid',technicallyExpired:false},'active');
+ expect(await validated.inspect([])).toMatchObject({terminalStatus:'paid',paidOrder:{orderId:'original'}});
+ for(const fresh of stale(validated)){validated.deps.tokenPort.inspect.mockResolvedValueOnce(fresh as CheckoutRecoveryTokenInspection);expect(await validated.inspect([])).toEqual(withheld);}
+ // Continuation authority, then a paid latest order (capable exit), including expiry between the first and the paid read.
+ const latest=fixture({orderId:'latest',status:'paid',technicallyExpired:false},'order_not_recoverable');
+ expect(await latest.inspect()).toMatchObject({terminalStatus:'paid',paidOrder:{orderId:'latest'}});
+ for(const fresh of stale(latest)){latest.deps.tokenPort.inspect.mockResolvedValueOnce(latest.inspection).mockResolvedValueOnce(fresh as CheckoutRecoveryTokenInspection);expect(await latest.inspect()).toEqual(withheld);}
+ // Continuation authority on a paid token status without the capable reader (status exit).
+ const status=fixture({status:'paid',technicallyExpired:false},'order_not_recoverable');
+ expect(await status.inspect([])).toMatchObject({terminalStatus:'paid',paidOrder:{orderId:'original'}});
+ for(const fresh of stale(status)){status.deps.tokenPort.inspect.mockResolvedValueOnce(status.inspection).mockResolvedValueOnce(fresh as CheckoutRecoveryTokenInspection);expect(await status.inspect([])).toEqual(withheld);}
+ expect(await fixture({status:'paid',technicallyExpired:false}).inspect([])).toEqual(withheld);
 });
 it('refuses noncanonical pending technical expiry and revocation racing active validation',async()=>{
  const f=fixture({status:'pending_payment',paymentIntentId:'intent'},'active');expect(await f.inspect()).toMatchObject({recoverable:false,terminalStatus:'order_changed'});expect(f.validate).not.toHaveBeenCalled();
@@ -56,6 +75,9 @@ it('gates payment resolution separately and suppresses controls when the resolve
  expect(await f.inspect(['resolve_active_payment'])).toMatchObject({paymentResolution:{kind:'awaiting_provider'}});
  const deps={...f.deps,paymentResolver:{resolve:vi.fn(async()=>({kind:'paid'} as const))}};
  expect(await createCheckoutRecoveryInspection(deps).inspect({token:'raw',capabilities:['resolve_active_payment']})).toEqual({recoverable:false,fallback:'fresh_checkout',terminalStatus:'paid'});
+ // The link expires while the resolver runs: no paid status after the resolver's answer.
+ f.deps.tokenPort.inspect.mockResolvedValueOnce({...f.inspection,tokenState:'expired'});
+ expect(await createCheckoutRecoveryInspection(deps).inspect({token:'raw',capabilities:['resolve_active_payment']})).toEqual({recoverable:false,fallback:'fresh_checkout'});
  expect(await createCheckoutRecoveryInspection({...f.deps,paymentResolver:undefined}).inspect({token:'raw',capabilities:['resolve_active_payment']})).toHaveProperty('paymentResolution.kind','awaiting_provider');
 });
 it('applies the adopter content-loss fence before quote/draft/provider validation and propagates ordinary validation',async()=>{

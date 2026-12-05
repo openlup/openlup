@@ -88,6 +88,19 @@ test('startup refuses managed names, duplicate names and names outside the store
   }
 });
 
+test('startup identifies the invalid store operation field and its repair', () => {
+  for (const [field, value, fix] of [
+    ['admission', 'member', 'Set admission to public, customer, or operator'],
+    ['quotes', 'true', 'Set quotes to true or false'],
+    ['parseInput', null, 'Provide a parseInput function'],
+    ['handler', null, 'Provide a handler function'],
+    ['fixtures', [], 'Map fixture states to operation results'],
+  ] as const) {
+    assert.throws(() => createApplication(undefined, config, 0, undefined, [{ ...proposal, [field]: value }]),
+      new RegExp(`starter_store_mount_invalid: .*"store\\.proposal".*\\nObserved: .*\\nCause: .*\\b${field}\\b.*\\nFix: ${fix}`, 'u'));
+  }
+});
+
 test('the store operation context declares only the projected fields and ports', () => {
   const file = new URL('../host/store-operations.ts', import.meta.url);
   const source = ts.createSourceFile(file.pathname, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);

@@ -1499,4 +1499,196 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
     }
   }, 45_000);
 
+  // Sandbox simulator authority and expired guest links. Each case builds sandbox state through the sandbox host.
+  const fixtureKeyring = { current: 'fixture-only-acceptance-key-00000000000000' };
+  let runtimePool: Pool | undefined;
+  const runtime = () => {
+    const url = new URL(runtimeConnection);
+    url.password = 'synthetic-conformance';
+    return runtimePool ??= fixture.pool({ connectionString: url.href });
+  };
+  const captureDirectory = () => resolve(state, '.context/captured-messages');
+  /** Durable payment and order state that a refused simulator write must leave byte-identical. */
+  const paymentState = async () => (await owner!.query(`SELECT ${['commerce_orders', 'commerce_settlement_intents', 'payment_simulator_attempts',
+    'payment_simulator_observations', 'payment_truth_events', 'fulfillment_inventory_reservations', 'commerce_order_draft_receipts']
+    .map(table => `(SELECT md5(coalesce(string_agg(to_jsonb(t)::text || xmin::text, ',' ORDER BY to_jsonb(t)::text), '')) FROM public.${table} t) AS ${table}`)
+    .join(', ')}`)).rows[0];
+  /** Unpaid orders whose only attempt was refused, expired by the installed reservation sweep and still eligible for recreation. */
+  async function expiredSources(labels: string[]) {
+    const orders: Awaited<ReturnType<typeof guestOrder>>[] = [];
+    for (const label of labels) {
+      const order = await guestOrder(label);
+      expect((await call('payment.simulate', { orderRef: order.orderRef, token: order.token, outcome: 'refused' })).ok).toBe(true);
+      orders.push(order);
+    }
+    const refs = orders.map(order => order.orderRef);
+    await owner!.query("UPDATE public.commerce_orders SET created_at=now()-interval '2 hours' WHERE id=ANY($1::uuid[])", [refs]);
+    await owner!.query(`UPDATE public.fulfillment_inventory_reservations SET created_at=now()-interval '2 hours',
+      expires_at=now()-interval '1 hour' WHERE purchase_order_id=ANY($1::uuid[])`, [refs]);
+    const { runCheckoutRecovery } = await import('../../examples/neutral-store/host/paid-mail.ts');
+    const { createPrivateCapture } = await import('../../examples/neutral-store/host/private-capture.ts');
+    await runCheckoutRecovery({ executor: runtime(), config, publicOrigin: base, capture: createPrivateCapture(captureDirectory()) });
+    for (const ref of refs) expect(await orderStatus(ref)).toBe('expired');
+    return orders;
+  }
+  const expireLink = (orderRef: string) => owner!.query(`UPDATE public.commerce_checkout_recovery_tokens
+    SET created_at=now()-interval '2 minutes', expires_at=now()-interval '1 minute' WHERE order_id=$1`, [orderRef]);
+
+  it('a host with a provider rail or another channel refuses every sandbox simulator write and keeps sandbox state', async () => {
+    const session = cookie;
+    await control(false, undefined, undefined, repeatLimits);
+    await owner!.query('TRUNCATE public.commerce_checkout_attempt_ledger');
+    const { composeNativeBindings } = await import('../../examples/neutral-store/host/native-composition.ts');
+    const { createOriginPolicy } = await import('../../examples/neutral-store/host/origin-policy.ts');
+    const connection = new URL(runtimeConnection);
+    connection.password = 'synthetic-conformance';
+    const origin = createOriginPolicy(config, Number(new URL(base).port));
+    // A mounted rail in provider test mode, kept on the sandbox channel, and a non-sandbox channel without a rail.
+    const rail = { provider: 'card_gateway', mode: 'test', ingress: { receive: async () => ({ status: 503, data: {} }) } } as unknown as
+      NonNullable<Parameters<typeof composeNativeBindings>[5]>['paymentRail'];
+    const providerHosts = [
+      await composeNativeBindings(connection.href, origin, config, fixtureKeyring, undefined, { paymentRail: rail, channelKey: 'sandbox', captureDirectory: captureDirectory() }),
+      await composeNativeBindings(connection.href, origin, config, fixtureKeyring, undefined, { channelKey: 'card_gateway', captureDirectory: captureDirectory() }),
+    ];
+    const disabled = { ok: false, code: 'starter_sandbox_disabled',
+      message: 'Sandbox payment simulation is disabled because this host selects a payment provider rail. Pay through the configured provider flow, or recheck on an isolated sandbox host.' };
+    const refusedEverywhere = async (operation: Operation, input: Record<string, unknown>, requestCookie?: string) => {
+      const before = await paymentState();
+      for (const host of providerHosts) {
+        const issued: string[] = [];
+        expect(await host.actions[operation]!(input, { config, commandKey: randomUUID(), actor: { customerRef: null, operatorRef: null, requestOrigin: base },
+          ...(requestCookie ? { requestCookie } : {}), setCookie: value => { issued.push(value); } }), operation).toEqual(disabled);
+        expect(issued).toEqual([]);
+      }
+      expect(await paymentState()).toEqual(before);
+    };
+    try {
+      // A pending order and its bearer link.
+      const order = await guestOrder('sandbox-gate');
+      await refusedEverywhere('payment.simulate', { orderRef: order.orderRef, token: order.token, outcome: 'captured' });
+      await refusedEverywhere('checkout.tokenPay', { token: order.token, methodKey: 'primary' });
+      const started = await call('checkout.tokenPay', { token: order.token, methodKey: 'primary' });
+      if (!started.ok || !isRecord(started.value) || typeof started.value.attemptRef !== 'string') throw new Error('sandbox_token_pay_required');
+      const continuation = cookie!;
+      // The dispatched attempt, under both simulate spellings.
+      const attempt = { orderRef: order.orderRef, token: order.token, attemptRef: started.value.attemptRef, outcome: 'refused' };
+      await refusedEverywhere('checkout.paymentSimulate', attempt);
+      await refusedEverywhere('checkout.payment', { ...attempt, action: 'simulate' });
+      expect((await call('checkout.paymentSimulate', attempt)).ok).toBe(true);
+      // The refused attempt with its bound continuation cookie.
+      const retry = { orderRef: order.orderRef, expectedAttemptRef: started.value.attemptRef, retryRequestId: randomUUID(), methodKey: 'secondary', executionRail: 'sandbox' };
+      await refusedEverywhere('checkout.inlineRetry', retry, continuation);
+      cookie = continuation;
+      expect((await call('checkout.inlineRetry', retry, true)).ok).toBe(true);
+      // An expired source eligible for recreation, then its dispatched replacement.
+      const [source] = await expiredSources(['sandbox-gate-source']);
+      await refusedEverywhere('checkout.recovery', { token: source!.token, action: 'pay' });
+      const recreated = await call('checkout.recovery', { token: source!.token, action: 'pay' });
+      if (!recreated.ok || !isRecord(recreated.value)) throw new Error('sandbox_recreation_required');
+      const replacement = { token: source!.token, orderRef: recreated.value.latestOrderRef, attemptRef: recreated.value.attemptRef, outcome: 'captured' };
+      await refusedEverywhere('checkout.recoverySimulate', replacement);
+      await refusedEverywhere('checkout.recovery', { ...replacement, action: 'simulate' });
+      // Receipt replay is a read: the rail host on the sandbox channel still answers it.
+      expect(await providerHosts[0]!.actions['checkout.recovery']!({ token: source!.token, action: 'pay' },
+        { config, commandKey: randomUUID(), actor: { customerRef: null, operatorRef: null } }))
+        .toEqual({ ok: true, replayed: true, value: { originalOrderRef: source!.orderRef, latestOrderRef: replacement.orderRef,
+          attemptRef: replacement.attemptRef, state: 'dispatched' } });
+      expect((await call('checkout.recoverySimulate', replacement)).ok).toBe(true);
+      expect(await orderStatus(String(replacement.orderRef))).toBe('paid');
+    } finally {
+      cookie = session;
+      await Promise.all(providerHosts.map(host => host.close()));
+    }
+  }, 90_000);
+
+  it('an expired guest link answers paid and unpaid orders alike and withholds lineage settled between reads', async () => {
+    const session = cookie;
+    await control(false, undefined, undefined, repeatLimits);
+    await owner!.query('TRUNCATE public.commerce_checkout_attempt_ledger');
+    const expired = { ok: false, code: 'starter_recovery_expired' };
+    try {
+      // A paid initial order: a current link shows paid; an expired one answers like a cancelled order.
+      const paidOrder = await guestOrder('expired-link-paid');
+      expect((await call('payment.simulate', { orderRef: paidOrder.orderRef, token: paidOrder.token, outcome: 'captured' })).ok).toBe(true);
+      expect(await call('checkout.recovery', { token: paidOrder.token, action: 'inspect' })).toEqual({ ok: true,
+        value: { originalOrderRef: paidOrder.orderRef, latestOrderRef: paidOrder.orderRef, recoverable: false, terminalStatus: 'paid' } });
+      expect(await call('checkout.recovery', { token: paidOrder.token, action: 'pay' })).toEqual({ ok: false, code: 'starter_recovery_paid' });
+      const cancelled = await guestOrder('expired-link-cancelled');
+      await owner!.query('SELECT public.commerce_cancel_abandoned_purchase_checkout($1,$2::uuid,$3,now())',
+        [`fixture-close:${cancelled.orderRef}`, cancelled.orderRef, 'manual_cancel']);
+      for (const order of [paidOrder, cancelled]) {
+        await expireLink(order.orderRef);
+        for (const action of ['inspect', 'pay']) expect(await call('checkout.recovery', { token: order.token, action }), action).toEqual(expired);
+        expect(await call('checkout.read', { token: order.token })).toEqual(expired);
+      }
+      // Expired sources: a paid replacement, and two dispatched replacements that settle between the host's reads.
+      const [createRace, expiredBefore, expiredDuring, ...sources] = await expiredSources(['expired-link-create-race', 'expired-link-create-race-expired-before',
+        'expired-link-create-race-expired-during', 'expired-link-replaced', 'expired-link-inspect-race', 'expired-link-pay-race']);
+      type Replacement = { token: string; orderRef: string; attemptRef: string };
+      const replacements: Replacement[] = [];
+      for (const source of sources) {
+        const recreated = await call('checkout.recovery', { token: source.token, action: 'pay' });
+        if (!recreated.ok || !isRecord(recreated.value)) throw new Error('expired_link_recreation_required');
+        replacements.push({ token: source.token, orderRef: String(recreated.value.latestOrderRef), attemptRef: String(recreated.value.attemptRef) });
+        await expireLink(source.orderRef);
+      }
+      const [replaced, inspectRace, payRace] = replacements as [Replacement, Replacement, Replacement];
+      // The dispatched replacement receipt stays readable and replayable after the source link expires.
+      const pending = await call('checkout.recovery', { token: inspectRace.token, action: 'inspect' });
+      expect(pending.ok && isRecord(pending.value) && pending.value.recreatedExecution).toEqual({ latestOrderRef: inspectRace.orderRef, attemptRef: inspectRace.attemptRef, state: 'dispatched' });
+      expect(await call('checkout.recovery', { token: payRace.token, action: 'pay' })).toMatchObject({ ok: true, replayed: true });
+      expect((await call('checkout.recoverySimulate', { ...replaced, outcome: 'captured' })).ok).toBe(true);
+      expect(await orderStatus(replaced.orderRef)).toBe('paid');
+      for (const action of ['inspect', 'pay']) expect(await call('checkout.recovery', { token: replaced.token, action }), action).toEqual(expired);
+      // Settlement lands after the host read the replacement and its attempt, and before it answers.
+      const { composeExpiredRecovery } = await import('../../examples/neutral-store/host/checkout-recovery.ts');
+      const { createPostgresCheckoutRecoveryTokenPort } = await import('@openlup/platform/commerce/server');
+      const { createPostgresRoleFreeTransactionLane } = await import('@openlup/platform/data');
+      const lane = createPostgresRoleFreeTransactionLane({ connectionString: (() => {
+        const url = new URL(runtimeConnection); url.password = 'synthetic-conformance'; return url.href; })() });
+      let settle: (() => Promise<void>) | undefined;
+      let settleMarker = 'open_idempotency_key=$3';
+      const pool = new Proxy(runtime(), { get(target, key, receiver) {
+        if (key !== 'query') return Reflect.get(target, key, receiver);
+        return async (...args: Parameters<Pool['query']>) => {
+          const pendingSettlement = settle;
+          if (pendingSettlement && typeof args[0] === 'string' && args[0].includes(settleMarker)) await pendingSettlement();
+          return (target.query as (...values: unknown[]) => unknown)(...args);
+        };
+      } });
+      try {
+        const { createPrivateCapture } = await import('../../examples/neutral-store/host/private-capture.ts');
+        const actions = composeExpiredRecovery(pool, lane, createPostgresCheckoutRecoveryTokenPort(lane), fixtureKeyring, { capture: createPrivateCapture(captureDirectory()) });
+        const context = { config, commandKey: randomUUID(), actor: { customerRef: null, operatorRef: null } };
+        for (const [race, action] of [[inspectRace, 'inspect'], [payRace, 'pay']] as const) {
+          settle = async () => { settle = undefined; expect((await call('checkout.recoverySimulate', { ...race, outcome: 'captured' })).ok).toBe(true); };
+          expect(await actions['checkout.recovery']!({ token: race.token, action }, context), action).toEqual(expired);
+          expect(settle).toBeUndefined();
+          expect(await orderStatus(race.orderRef)).toBe('paid');
+        }
+        // A replay settles the new replacement after recreation commits and before the first request answers.
+        // A current link sees the settled outcome; a link that expired before Pay or during it gets the expiry refusal.
+        settleMarker = 'checkout_recovery_latest_order_snapshot';
+        for (const [source, expiry] of [[createRace, 'current'], [expiredBefore, 'before'], [expiredDuring, 'during']] as const) {
+          if (expiry === 'before') await expireLink(source!.orderRef);
+          settle = async () => {
+            const created = (await owner!.query(`SELECT o.id, a.id AS attempt FROM public.commerce_orders o
+              JOIN public.commerce_settlement_intents i ON i.order_id=o.id JOIN public.payment_simulator_attempts a ON a.settlement_intent_id=i.id
+              WHERE o.recreated_from_order_id=$1`, [source!.orderRef])).rows[0] as { id: string; attempt: string } | undefined;
+            if (!created) return;
+            settle = undefined;
+            expect((await call('checkout.recoverySimulate', { token: source!.token, orderRef: created.id, attemptRef: created.attempt, outcome: 'captured' })).ok).toBe(true);
+            if (expiry === 'during') await expireLink(source!.orderRef);
+          };
+          const first = await actions['checkout.recovery']!({ token: source!.token, action: 'pay' }, context);
+          expect(settle, expiry).toBeUndefined();
+          const replacementRef = (await owner!.query('SELECT id FROM public.commerce_orders WHERE recreated_from_order_id=$1', [source!.orderRef])).rows[0]?.id;
+          expect(await orderStatus(String(replacementRef))).toBe('paid');
+          if (expiry === 'current') expect(first).toMatchObject({ ok: true, value: { originalOrderRef: source!.orderRef, latestOrderRef: replacementRef, state: 'captured' } });
+          else expect(first, expiry).toEqual(expired);
+        }
+      } finally { await lane.close(); }
+    } finally { cookie = session; }
+  }, 90_000);
+
 });

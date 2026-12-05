@@ -1,5 +1,5 @@
 BEGIN;
-SELECT plan(7);
+SELECT plan(10);
 CREATE EXTENSION IF NOT EXISTS dblink WITH SCHEMA extensions;
 
 SELECT extensions.dblink_connect('retention_customer', 'host=' || host(inet_server_addr())
@@ -26,6 +26,35 @@ SET LOCAL lock_timeout = '500ms';
 SELECT is(public.subscription_auto_resume_due(100, '2031-02-15Z'),
   '{"ok":true,"failed":0,"scanned":0,"skipped":0,"resumed":0}'::jsonb,
   'auto-resume skips the subscription locked by the customer before taking any window lock');
+
+SELECT extensions.dblink_connect('retention_date_writer', 'host=' || host(inet_server_addr())
+  || ' port=' || inet_server_port() || ' dbname=' || current_database() || ' user=postgres password=postgres');
+SELECT extensions.dblink_exec('retention_date_writer', 'SET statement_timeout = ''10s''; SET ROLE service_role');
+SELECT set_config('openlup_test.retention_date_writer_pid', pid::text, true)
+FROM extensions.dblink('retention_date_writer', 'SELECT pg_backend_pid()') worker(pid integer);
+SELECT extensions.dblink_send_query('retention_date_writer', $edit$
+  SELECT public.customer_self_service_apply_subscription_action(
+    'b8c10000-0000-4000-8000-000000000001', 'retention-lock-edit',
+    'b8c30000-0000-4000-8000-000000000001', 'set_pause_resume_date', '{"mode":"extend"}', '2031-02-15Z'
+  ) #>> '{subscriptionAction,status}'
+$edit$);
+DO $$
+DECLARE
+  worker integer := current_setting('openlup_test.retention_date_writer_pid')::integer;
+  deadline timestamptz := clock_timestamp() + interval '3 seconds';
+BEGIN
+  WHILE cardinality(pg_blocking_pids(worker)) = 0 AND clock_timestamp() < deadline LOOP
+    PERFORM pg_sleep(0.01);
+  END LOOP;
+END;
+$$;
+SELECT ok(cardinality(pg_blocking_pids(current_setting('openlup_test.retention_date_writer_pid')::integer)) > 0,
+  'concurrent date edit waits at the subscription lock');
+SAVEPOINT date_window_lock;
+SELECT lives_ok($$ SELECT 1 FROM public.subscription_pause_windows
+  WHERE idempotency_key = 'retention-locked-window' FOR UPDATE NOWAIT $$,
+  'waiting date edit holds no pause window lock');
+ROLLBACK TO SAVEPOINT date_window_lock;
 
 SELECT is(
   (SELECT status FROM extensions.dblink('retention_customer', $edit$
@@ -75,6 +104,9 @@ SELECT extensions.dblink_exec('retention_customer', 'COMMIT');
 SELECT is(
   (SELECT result FROM extensions.dblink_get_result('retention_competitor') AS response(result text)),
   'customer_self_service_conflict', 'the racing schedule action cannot replay the date-edit receipt');
+SELECT is((SELECT status FROM extensions.dblink_get_result('retention_date_writer') AS response(status text)),
+  'replayed', 'same date edit waiting on the root replays the winning receipt');
+SELECT extensions.dblink_disconnect('retention_date_writer');
 SELECT extensions.dblink_disconnect('retention_competitor');
 SELECT is(
   (SELECT status FROM extensions.dblink('retention_customer', $replay$

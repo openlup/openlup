@@ -2,6 +2,9 @@ import { posix } from 'node:path';
 import ts from 'typescript';
 import { ownedClientImportGuidance, ownedClientImportRefusalCode } from '../shared/refusals.ts';
 
+// Managed modules may load these Platform entries. Owned clients keep the narrower named-export rules below.
+export const forbiddenManagedPlatformEntry = /^@openlup\/platform(?!\/(?:(?:[a-z-]+\/)*contracts|account-support\/read-contracts|pricing\/browser|commerce|marketing|operations|storefront)$)/u;
+
 export const ownedClientExcludedDirectories = ['node_modules', 'dist', 'build', 'out', 'coverage'];
 
 const shared = ['routes', 'api', 'transport', 'operation-types', 'storefront-bindings', 'cart-draft'].map(name => `shared/${name}`);
@@ -174,15 +177,21 @@ const sharedTypeNames = new Map([
   ['shared/config', ['StoreConfig']],
   ['shared/locales', ['Locale', 'LocaleMarket']],
 ]);
-const sourceExtension = /\.[cm]?[jt]sx?$/u;
+export const browserModuleExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
+export const browserModuleExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.cjs', '.cts'] as const;
+export const browserAssetExtension = /\.(?:css|json|avif|gif|ico|jpe?g|png|svg|webp|woff2?|ttf|otf|mp3|mp4|ogg|wav|webm)$/iu;
 const toolingModule = /\.(?:test|spec|config)$/u;
 const allowed = `${shared.join(', ')}, ${owned.join(', ')}, `
   + [...sharedValueNames].map(([module, names]) => `${module} (${names.join(', ')} and named types)`).join(', ') + ', '
   + 'shared/config (type StoreConfig), shared/locales (types Locale and LocaleMarket), '
   + 'browser-safe @openlup entries, browser framework dependencies and files inside owned/client/';
 
-export function ownedClientImportViolations(file: string, text: string): { start: number; end: number; message: string }[] {
-  if (toolingModule.test(file.replace(sourceExtension, ''))) return [];
+export function isInspectableImportMeta(node: ts.MetaProperty): boolean {
+  return ts.isPropertyAccessExpression(node.parent) && ['url', 'env', 'hot'].includes(node.parent.name.text);
+}
+
+export function ownedClientImportViolations(file: string, text: string, hasFile?: (path: string) => boolean): { start: number; end: number; message: string }[] {
+  if (toolingModule.test(file.replace(browserModuleExtension, ''))) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const violations: { start: number; end: number; message: string }[] = [];
 
@@ -190,9 +199,8 @@ export function ownedClientImportViolations(file: string, text: string): { start
     let reason: string;
     let alternatives = allowed;
     if (!specifier || !ts.isStringLiteralLike(specifier)) {
-      reason = 'The starter needs a literal module specifier to check the import.';
-    } else if (specifier.text === 'openlup-store-payment-element' && ts.isCallExpression(node)) {
-      return;
+      reason = ts.isMetaProperty(node) ? 'Use explicit imports so the starter can inspect each browser module.'
+        : 'The starter needs a literal module specifier to check the import.';
     } else if (/^@openlup\//iu.test(specifier.text)) {
       if (openPackageEntries.has(specifier.text)) return;
       const valueNames = packageValueNames[specifier.text];
@@ -210,13 +218,20 @@ export function ownedClientImportViolations(file: string, text: string): { start
     } else if (/^(?:\.{1,2}\/|@starter\/)/u.test(specifier.text)) {
       const target = specifier.text.startsWith('@starter/')
         ? specifier.text.slice('@starter/'.length) : posix.join(posix.dirname(file), specifier.text);
-      const module = target.replace(sourceExtension, '');
+      const module = target.replace(browserModuleExtension, '');
       const types = sharedTypeNames.get(module);
       const values = sharedValueNames.get(module);
       if (shared.includes(module) || owned.includes(module)) return;
       if (!specifier.text.startsWith('@starter/') && target.startsWith('owned/client/')) {
-        if (!toolingModule.test(target.split(/[?#]/u, 1)[0]!.replace(sourceExtension, ''))) return;
-        reason = 'Keep test, spec and config modules out of browser imports.';
+        const path = target.split(/[?#]/u, 1)[0]!;
+        const directories = path.slice('owned/client/'.length).split('/').slice(0, -1);
+        if (toolingModule.test(path.replace(browserModuleExtension, ''))) reason = 'Keep test, spec and config modules out of browser imports.';
+        else if (directories.some(directory => directory.startsWith('.') || ownedClientExcludedDirectories.includes(directory))) {
+          reason = 'Keep excluded build, dependency and hidden directories out of browser imports.';
+        } else if (/\.[^/.]+$/u.test(path) && !browserModuleExtension.test(path) && !browserAssetExtension.test(path)
+          && (hasFile?.(path) || !browserModuleExtensions.some(extension => hasFile?.(path + extension) || hasFile?.(`${path}/index${extension}`)))) {
+          reason = 'Use a JavaScript or TypeScript browser module, or a supported static asset.';
+        } else return;
       } else if (types) {
         if (typeOnly && names?.length && names.every(name => types.includes((name.propertyName ?? name.name).text))) return;
         reason = `Use a named import type or export type for ${types.join(', ')}.`;
@@ -249,6 +264,9 @@ export function ownedClientImportViolations(file: string, text: string): { start
       check(node, node.moduleReference.expression, undefined, node.isTypeOnly);
     } else if (ts.isImportTypeNode(node)) {
       check(node, ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined, undefined, true);
+    } else if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword
+      && !isInspectableImportMeta(node)) {
+      check(node, undefined);
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === 'require')

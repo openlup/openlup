@@ -4,8 +4,8 @@ import type { createFixtureBindings } from '@openlup/platform/storefront/testing
 import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
-import type { StoreConfig } from '../shared/config.ts';
-import { isRecord } from '../shared/offer.ts';
+import { fixtureRefusal, type StoreConfig } from '../shared/config.ts';
+import { isExpectedTotal, isRecord, matchesExpectedTotal } from '../shared/offer.ts';
 import type { OperationValue } from '../shared/operation-types.ts';
 import { fixtureQuote } from './fixture-quote.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
@@ -24,7 +24,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   elementSelection?: string) {
   const cardRetry = elementSelection === 'state:checkout.declined_retry_same_attempt';
   const subjects = new Map<string, string>();
-  const orders = new Map<string, { subject: string; orderId: string }>();
+  type Total = { amountMinor: number; currency: string };
+  const orders = new Map<string, { subject: string; orderId: string; total?: Total }>();
   const byToken = new Map<string, string>();
   const paymentCommands = new Map<string, string>();
   let priceChanged = false;
@@ -32,10 +33,11 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   const actions: ApplicationBindings['actions'] = {};
   const bindings = { ...pendingBindings(), actions };
 
-  function present(snapshot: Snapshot, includeToken = false, includeElement = false) {
+  function present(snapshot: Snapshot, includeToken = false, includeElement = false, initialTotal?: Total) {
     const orderRef = digest(snapshot.orderId);
     const token = 'rcv_' + createHash('sha256').update(JSON.stringify([sessionId, snapshot.orderId])).digest('base64url');
-    orders.set(orderRef, { subject: snapshot.subject, orderId: snapshot.orderId });
+    const total = orders.get(orderRef)?.total ?? initialTotal;
+    orders.set(orderRef, { subject: snapshot.subject, orderId: snapshot.orderId, ...(total ? { total } : {}) });
     byToken.set(token, orderRef);
     return {
       orderRef, ...(includeToken ? { token } : {}), createdAt: snapshot.createdAt, updatedAt: snapshot.updatedAt,
@@ -45,6 +47,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       ...(snapshot.state === 'awaiting_authority' || snapshot.state === 'declined' ? { attemptState: attemptState(snapshot) } : {}),
       ...(!cardRetry && snapshot.action?.kind !== 'embedded' ? { sandboxPayment: true } : {}),
       ...(includeElement && snapshot.action?.kind === 'embedded' && snapshot.attemptId && elementSelection ? {
+        ...(total ? { total } : {}),
         paymentHandoff: { kind: 'client-confirmed', clientSecret: `${elementSelection}:${snapshot.action.actionToken}`,
           attemptRef: digest(snapshot.attemptId) },
       } : {}),
@@ -108,9 +111,23 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     const subject = subjects.get(commandKey) ?? input.email.trim().toLowerCase();
     const fingerprint = digest(JSON.stringify(input, (_key, value: unknown) => isRecord(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value));
-    const priceAccepted = priceChanged && isRecord(input.expectedTotal)
-      && input.expectedTotal.amountMinor === resultQuote.value.totalMinor && input.expectedTotal.currency === resultQuote.value.currency;
-    const result = await script.create({ subject, commandKey, fingerprint, consentAccepted: true, priceAccepted });
+    // Once admitted, the fixture script owns replay and changed-payload policy.
+    if (!subjects.has(commandKey)) {
+      if (!isExpectedTotal(input.expectedTotal)) {
+        return { ok: false, ...fixtureRefusal('starter_expected_total_required',
+          'Checkout received a missing or invalid expectedTotal.',
+          'A fresh checkout requires the displayed amountMinor as a nonnegative safe integer and currency as three uppercase letters.',
+          'Submit the displayed amountMinor and currency in expectedTotal.', 'Retry checkout with the corrected request.') };
+      }
+      const total = resultQuote.value.expectedTotal;
+      if (!matchesExpectedTotal(input.expectedTotal, total)) {
+        return { ok: false, ...fixtureRefusal('starter_quote_price_changed',
+          `Checkout received ${input.expectedTotal.amountMinor} ${input.expectedTotal.currency}; the current quote is ${total.amountMinor} ${total.currency} (minor units).`,
+          'The submitted total differs from the payable quote.',
+          'Refresh the quote and re-accept the displayed total.', 'Retry checkout after accepting the refreshed total.') };
+      }
+    }
+    const result = await script.create({ subject, commandKey, fingerprint, consentAccepted: true, priceAccepted: priceChanged });
     if (!result.ok) {
       if (result.code === 'storefront_fixture_price_changed') {
         priceChanged = true;
@@ -119,7 +136,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       return refused(result.code === 'storefront_fixture_payload_changed' ? 'starter_checkout_changed' : result.code);
     }
     subjects.set(commandKey, subject);
-    return success(present(result.value, true, true), result.replayed);
+    return success(present(result.value, true, true, resultQuote.value.expectedTotal), result.replayed);
   };
 
   actions['checkout.continuation'] = async (input, { commandKey }) => {
@@ -220,7 +237,12 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     async stage(state: string) {
       const result = await script.create({ subject: 'address', commandKey: state, fingerprint: state });
       if (!result.ok) throw new Error(result.code);
-      return present(result.value, true).token!;
+      // A staged card order had no checkout submit. Freeze its seeded one-time quote once.
+      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'));
+      const seeded = product && (result.value.action?.kind === 'embedded' || cardRetry)
+        ? quote({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+            lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }) : undefined;
+      return present(result.value, true, false, seeded?.ok ? seeded.value.expectedTotal : undefined).token!;
     },
   };
 }

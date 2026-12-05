@@ -120,6 +120,9 @@ type S3SendResult = Awaited<ReturnType<S3ObjectClient["listObjectsV2"]>> & {
         transformToByteArray(): Promise<Uint8Array>;
     } | AsyncIterable<Uint8Array | string>;
 };
+type S3PresignerClient = {
+    send(command: unknown): Promise<S3SendResult>;
+};
 export interface S3Sdk {
     S3Client: new (config: {
         region: string;
@@ -129,22 +132,34 @@ export interface S3Sdk {
             accessKeyId: string;
             secretAccessKey: string;
         };
-        requestChecksumCalculation?: "WHEN_REQUIRED";
-        responseChecksumValidation?: "WHEN_REQUIRED";
     }) => {
-        send(command: unknown): Promise<S3SendResult>;
+        send(command: unknown): Promise<{
+            Contents?: Array<{
+                Key?: string;
+            }>;
+        }>;
     };
-    PutObjectCommand: new (input: Parameters<S3ObjectClient["putObject"]>[0] | Parameters<NonNullable<S3ObjectClient["presignPutObject"]>>[0]) => unknown;
-    HeadObjectCommand: new (input: Parameters<S3ObjectClient["headObject"]>[0]) => unknown;
-    DeleteObjectCommand: new (input: Parameters<S3ObjectClient["deleteObject"]>[0]) => unknown;
-    ListObjectsV2Command: new (input: Parameters<S3ObjectClient["listObjectsV2"]>[0]) => unknown;
-    GetObjectCommand?: new (input: {
+    PutObjectCommand: new (input: {
+        Bucket: string;
+        Key: string;
+        Body: Uint8Array | Buffer;
+        ContentType?: string;
+    }) => unknown;
+    HeadObjectCommand: new (input: {
         Bucket: string;
         Key: string;
     }) => unknown;
+    DeleteObjectCommand: new (input: {
+        Bucket: string;
+        Key: string;
+    }) => unknown;
+    ListObjectsV2Command: new (input: {
+        Bucket: string;
+        Prefix?: string;
+    }) => unknown;
 }
 export interface S3PresignerSdk {
-    getSignedUrl(client: InstanceType<S3Sdk["S3Client"]>, command: unknown, options?: {
+    getSignedUrl(client: S3PresignerClient, command: unknown, options?: {
         expiresIn?: number;
         signableHeaders?: Set<string>;
         signingDate?: Date;

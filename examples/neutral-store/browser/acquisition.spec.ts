@@ -1335,7 +1335,7 @@ for (const locale of market.locales) {
       && row.request().postDataJSON().email === buyerEmail);
     await page.getByLabel(copy[locale].email, { exact: true }).blur();
     await (await quoted).finished();
-    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+    await expect(page.getByRole('complementary', { name: copy[locale].boxSummary })).toBeVisible();
     await page.getByLabel(copy[locale].termsAccept).check();
     let release!: () => void;
     const gate = new Promise<void>(done => { release = done; });
@@ -1624,12 +1624,16 @@ for (const locale of market.locales) {
     expect(execution.value.recreatedExecution.attemptRef).toBe(replay.value.attemptRef);
     expect((await owner.query('SELECT a.id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [rows[0].id])).rows).toHaveLength(1);
     await page.getByRole('button', { name: copy[locale].simulatePaid, exact: true }).click();
-    await expect(page.locator('main')).toContainText(copy[locale].recoveryPaid);
+    // The source link has expired, so the settled replacement is not presented as paid; the page offers sign-in.
+    await expect(page.locator('main')).toContainText(copy[locale].recoveryExpired);
     await expect(page.getByRole('button', { name: copy[locale].recoveryPay, exact: true })).toHaveCount(0);
     expect((await runtime.query('SELECT status FROM public.commerce_orders WHERE id=$1', [f.orderRef])).rows[0].status).toBe(mode === 'subscription' ? 'cancelled' : 'expired');
-    await page.reload(); await expect(page.locator('main')).toContainText(copy[locale].recoveryPaid);
+    expect((await runtime.query('SELECT status FROM public.commerce_orders WHERE id=$1', [rows[0].id])).rows[0].status).toBe('paid');
+    await page.reload(); await expect(page.locator('main')).toContainText(copy[locale].recoveryExpired);
+    await expect(page.locator('main')).not.toContainText(copy[locale].recoveryPaid);
     const settled = await call(page, 'checkout.recovery', { token: f.token, action: 'inspect' });
-    expect(settled.value.terminalStatus).toBe('paid'); expect(settled.value.recreatedExecution).toBeUndefined();
+    expect(settled).toEqual({ ok: false, code: 'starter_recovery_expired' });
+    expect(await call(page, 'checkout.recovery', { token: f.token, action: 'pay' })).toEqual({ ok: false, code: 'starter_recovery_expired' });
     expect((await call(page, 'checkout.recovery', { token: f.token, action: 'simulate', orderRef: rows[0].id, attemptRef: replay.value.attemptRef, outcome: 'refused' })).code).toBe('starter_recovery_unavailable');
     expect((await owner.query('SELECT id FROM public.payment_simulator_attempts WHERE settlement_intent_id=(SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)', [rows[0].id])).rows.map(row => row.id)).toEqual([replay.value.attemptRef]);
     await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toHaveCount(0);
@@ -1651,7 +1655,7 @@ for (const locale of market.locales) {
     expect(replay.replayed).toBe(true); expect(replay.value.attemptRef).toBe(target.attemptRef);
     expect((await call(page, 'checkout.recovery', { ...target, attemptRef: randomUUID(), action: 'simulate', outcome: 'captured' })).ok).toBe(false);
     expect((await call(page, 'checkout.recovery', { ...target, orderRef: randomUUID(), action: 'simulate', outcome: 'captured' })).ok).toBe(false);
-    expect((await call(page, 'checkout.recovery', { ...target, action: 'simulate', outcome: 'captured' })).ok).toBe(true);
+    expectOperationValue('checkout.recovery', await call(page, 'checkout.recovery', { ...target, action: 'simulate', outcome: 'captured' }));
     expect((await owner.query('SELECT a.id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [target.orderRef])).rows).toHaveLength(1);
     expect((await runtime.query("SELECT count(*)::int AS n FROM public.payment_truth_events e JOIN public.commerce_settlement_intents i ON i.id=e.settlement_intent_id WHERE i.order_id=$1 AND e.outcome='captured'", [target.orderRef])).rows[0].n).toBe(1);
   });
@@ -1682,8 +1686,8 @@ for (const locale of market.locales) {
     const f = await expiredCheckout(page, locale);
     await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '31 days' WHERE id=$1", [f.orderRef]);
     await owner.query("UPDATE public.commerce_checkout_recovery_tokens SET created_at=now()-interval '31 days',expires_at=now()-interval '30 days' WHERE order_id=$1", [f.orderRef]);
-    const inspected = await call(page, 'checkout.recovery', { token: f.token, action: 'inspect' });
-    expect(inspected.value.recoverable).toBe(false); expect(inspected.value.recreatedExecution).toBeUndefined();
+    // An expired link outside the window answers like every other nonrecoverable state.
+    expect(await call(page, 'checkout.recovery', { token: f.token, action: 'inspect' })).toEqual({ ok: false, code: 'starter_recovery_expired' });
     await page.goto(routes.completion[locale] + '?' + new URLSearchParams({ token: f.token }));
     await expect(page.locator('main')).toContainText(copy[locale].recoveryExpired);
     await expect(page.getByRole('button', { name: copy[locale].recoveryPay, exact: true })).toHaveCount(0);
@@ -2080,8 +2084,9 @@ for (const locale of market.locales) {
     await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toBeVisible();
     const replacement = (await runtime.query('SELECT id FROM public.commerce_orders WHERE recreated_from_order_id=$1', [f.orderRef])).rows[0].id as string;
     const attemptRef = (await owner.query('SELECT a.id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [replacement])).rows[0].id as string;
-    expect((await call(page, 'checkout.recoverySimulate', { token: f.token, orderRef: replacement, attemptRef, outcome: 'captured' })).ok).toBe(true);
-    await expect(page.locator('main')).toContainText(copy[locale].recoveryPaid, { timeout: 10_000 });
+    expectOperationValue('checkout.recovery', await call(page, 'checkout.recoverySimulate', { token: f.token, orderRef: replacement, attemptRef, outcome: 'captured' }));
+    // The late settle ends the loop; the expired source link is answered without paid status.
+    await expect(page.locator('main')).toContainText(copy[locale].recoveryExpired, { timeout: 10_000 });
   });
 
   test(`${locale}: pending attempt after 60 readings reads once for a sandbox action and starts no loop`, async ({ page }) => {
@@ -2953,10 +2958,14 @@ for (const locale of market.locales) {
     await page.getByRole('button',{name:copy[locale].recoveryPay,exact:true}).click();
     const result=await (await started).json();expect(result.ok).toBe(true);expect(result.value.orderRef).toBe(target.orderRef);
     await expect(page.locator('main')).toContainText(result.value.attemptRef);
-    await owner.query("UPDATE public.commerce_checkout_recovery_tokens SET created_at=clock_timestamp()-interval '2 days',expires_at=clock_timestamp()-interval '1 day' WHERE token_hash=$1",[createHash('sha256').update(f.token).digest('hex')]);
     await page.reload();await expect(page.locator('main')).toContainText(result.value.attemptRef);
     await page.getByRole('button',{name:copy[locale].simulatePaid,exact:true}).click();
     await expect(page.locator('main')).toContainText(copy[locale].recoveryPaid);await page.reload();await expect(page.locator('main')).toContainText(copy[locale].recoveryPaid);
+    // Once the source link expires, the paid replacement is answered like any other expired link, with sign-in.
+    await owner.query("UPDATE public.commerce_checkout_recovery_tokens SET created_at=clock_timestamp()-interval '2 days',expires_at=clock_timestamp()-interval '1 day' WHERE token_hash=$1",[createHash('sha256').update(f.token).digest('hex')]);
+    await page.reload();await expect(page.locator('main')).toContainText(copy[locale].recoveryExpired);
+    await expect(page.locator('main')).not.toContainText(copy[locale].recoveryPaid);await expect(page.locator('main')).not.toContainText(target.orderRef);
+    expect(await call(page,'checkout.recovery',{token:f.token,action:'inspect'})).toEqual({ok:false,code:'starter_recovery_expired'});
     expect((await runtime.query('SELECT status FROM public.commerce_orders WHERE id=$1',[f.orderRef])).rows[0].status).toBe('expired');
     expect((await runtime.query('SELECT id FROM public.commerce_orders WHERE recreated_from_order_id=$1',[f.orderRef])).rows).toHaveLength(1);
     expect((await owner.query('SELECT a.id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1',[target.orderRef])).rows).toHaveLength(2);

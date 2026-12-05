@@ -23,6 +23,9 @@ Every field at every depth, each parent before its members. A path with `[]` nam
 | Field | Type | Meaning | Source |
 | --- | --- | --- | --- |
 | `formatVersion` | `1` | The verdict format version: the runner writes 1, and `parseStorefrontVerdict` refuses a version it does not know. | Computed by the runner |
+| `upgrade` | `object`, optional | The version transition claimed by an upgrade rehearsal or survival run. | Recorded by the starter upgrade proof |
+| `upgrade.from` | `string` | The store's predecessor starter version. | Recorded by the starter upgrade proof |
+| `upgrade.to` | `string` | The starter version exercised by this run. | Recorded by the starter upgrade proof |
 | `runId` | `string` | The run id, as supplied by the caller and checked by the runner against `^[A-Za-z0-9-]{8,40}$`; it names the run subjects. The runner does not check that it is unique. | Checked by the runner |
 | `completedAt` | `string` | When the runner finished the verdict: the caller's `clock.now()`, checked to be integer milliseconds up to the end of the year 9999 and written as a UTC instant (`YYYY-MM-DDTHH:mm:ss.sssZ`). "Newest" means the latest `completedAt`, never a file time. | Computed by the runner |
 | `scenario` | `string` | The id of the scenario that ran, checked by the runner: a `storefrontScenarios` id, or the id of a scenario object the caller passed and the runner found well shaped. | Checked by the runner |
@@ -220,6 +223,8 @@ Each finding code names the part at fault. A code with several cases gives the c
 | Case | Observed | Cause | Fix | Part at fault | Result when first |
 | --- | --- | --- | --- | --- | --- |
 | `action` | ‹step›: the action ‹name› did not resolve (‹detail›); the page shows ‹shown›. | No enabled element carries the action anchor, or its custom locator matches nothing. | Put the action anchor on the control the buyer uses, or map the action to a CSS locator in the adapter's actions. | The adapter or proof file | `not_run` |
+| `offer_unusable` | ‹step›: the required offer ‹name› was unusable (‹detail›); the page shows ‹shown›. | The offer and its expected state must be available together, with an enabled, stable control that receives pointer input. | Keep the control available with the expected state, enable it, clear any obstruction or movement, or correct its locator. | The adapter or proof file | `not_run` |
+| `offer_unmeasured` | ‹step›: the page shows the required offer ‹name›, but the handle did not measure its actionability. | The page handle does not supply the offer observation needed to prove the buyer can use the control. | Use createPageHandle or implement the optional observeOffers method on the custom page handle. | The adapter or proof file | `not_run` |
 | `field` | ‹step›: the field ‹name› did not resolve; the page shows ‹shown›. | No input carries the field anchor. | Put the field anchor on the input, or arrange the buyer's details with an adapter arrange function. | The adapter or proof file | `not_run` |
 | `state` | ‹step›: expected ‹name›; no state anchor is shown (the page shows ‹shown›). | The page shows no state anchor where the scenario expects one. | Put the state anchor on the element that shows the purchase's state, or map the state to a CSS locator in the adapter's actions. | The adapter or proof file | `not_run` |
 

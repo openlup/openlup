@@ -314,6 +314,7 @@ describe("H1 comparison", () => {
   });
   const sourceInputs = [
     "examples/neutral-store/lib/a.ts", "examples/neutral-store/ownership.json", "examples/neutral-store/README.template.md",
+    "examples/neutral-store/starter-upgrade.mjs",
     "examples/neutral-store/extract.mjs", "scripts/packages/pack-manifest-input.ts", "scripts/packages/package-manifest-policy.ts",
     "config/openlup-packages.json", "package.json", "packages/core/package.json", "packages/outbox/package.json",
     "packages/platform/package.json", "packages/ui/package.json", ".gitattributes", "packages/ui/.gitattributes",

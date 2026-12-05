@@ -52,6 +52,7 @@ const provenanceLabels: Readonly<Record<StorefrontVerdictProvenance, string>> = 
   checked: "Checked by the runner",
   derived: "Computed by the runner",
   caller: "Supplied by the caller",
+  upgrade: "Recorded by the starter upgrade proof",
   observer: "Reported by the observer",
 };
 
