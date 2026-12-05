@@ -253,6 +253,16 @@ describe("E-01 guide verdict admission", () => {
     expect(acceptVerdict(JSON.stringify({ ...verdict, result: safety.result }), verdict.scenario, ownBuild, safety)).toBe(true);
   });
 
+  it.each(["failed", "vacuous", "not_run", "future_result"])(
+    "refuses %s even when the runtime requirements request that result",
+    (result) => {
+      const text = JSON.stringify({ ...verdict, result });
+      expect(parseStorefrontVerdict(text).ok).toBe(true);
+      expect(() => acceptVerdict(text, verdict.scenario, verdict.build, { ...required, result }))
+        .toThrow(`Observed result=${JSON.stringify(result)}`);
+    },
+  );
+
   it("refuses malformed input and a different proof-file digest", () => {
     expect(() => acceptVerdict("{}", verdict.scenario, verdict.build, required)).toThrow("storefront_verdict_");
     expect(() => acceptVerdict(JSON.stringify(verdict), verdict.scenario, { ...verdict.build, proofFile: null }, required)).toThrow("build");

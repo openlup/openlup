@@ -571,18 +571,20 @@ starting the fixture host or running fixture proof or state capture.
 | `adapterModule` | Refused on the starter; see [Anchors or an adapter](#anchors-or-an-adapter). |
 | `host` | Fields of your own; the package never reads them. |
 
-A file for one configuration at two widths:
+This example uses the stock starter's `supplements` configuration at two
+widths. For a customized store, pick an id from `configurations` in
+`owned/store.config.ts` and update the routes for that configuration.
 
 ```json
 {
   "formatVersion": 1,
-  "configurations": ["main"],
+  "configurations": ["supplements"],
   "widths": [390, 1280],
   "routes": {
     "surfaces": { "product": "/products", "cart": "/cart", "checkout": "/checkout", "account": "/account" },
     "selectionEntry": {
-      "one_time": "/cart?mode=one_time&line=SKU-1%3A1",
-      "subscription": "/cart?mode=subscription&line=SKU-1%3A1"
+      "one_time": "/cart?mode=one_time&line=ASTER-DAWN-60%3A1",
+      "subscription": "/cart?mode=subscription&line=ASTER-DAWN-60%3A1"
     }
   },
   "changedPayloadPolicy": "refuse_changed",
@@ -790,11 +792,12 @@ clean run proves nothing: it is not a pass. `not_run` is missing evidence.
 
 The build a verdict names is supplied by the harness and not verified. A gate
 outside the store, such as a release check, never trusts a printed summary or
-an exit code. It loads the verdict file itself, parses it with
+an exit code. It loads the verdict file itself and parses it with
 `parseStorefrontVerdict`. Supply the scenario, tier, configuration (`profile`),
 channel, width in CSS pixels, expected result and build from the gate's own
 requirements. Require `passed` when the scenario must demonstrate progress.
 Request `safety_only` explicitly when the gate requires only the safety result.
+The gate rejects every other result, even if its configuration requests it.
 The accepted verdict still reports what the harness claims about that run.
 
 ```ts
@@ -819,6 +822,9 @@ export function acceptVerdict(text: string, scenario: string, ownBuild: Build, r
   }
   const { verdict } = parsed;
   const recheck = "Rerun the required scenario and proof tier against the expected build, then check the new verdict.";
+  if (verdict.result !== "passed" && verdict.result !== "safety_only") {
+    throw new Error(`Observed result=${JSON.stringify(verdict.result)}. This gate requires passed or safety_only. ${recheck}`);
+  }
   const expected = { ...required, scenario };
   for (const field of ["scenario", "tier", "profile", "channel", "width", "result"] as const) {
     if (verdict[field] !== expected[field]) {
