@@ -53,6 +53,10 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
 export const starterSettingsHost = "owned/settings-host.ts";
 export const starterStoreConfig = "owned/store.config.ts";
 
+// The 1.4.0, 1.5.0 and 1.5.1 published hosts and both targets share this
+// skeleton once the two pause schema initializers and literal contents are masked.
+const carePauseHostSkeleton = "02507e768c9d07d0d1a583e4aee710090e53eb345d8989982d267ab266c73c7f";
+
 // SHA-256 of the LF initializer bytes. The published identities are shared
 // by the 1.4.0, 1.5.0 and 1.5.1 starters.
 const carePauseSchemas = [
@@ -96,13 +100,15 @@ function propertyName(ts: typeof TypeScript, name: TypeScript.PropertyName): str
 
 function uniquePropertyValue(ts: typeof TypeScript, object: TypeScript.Expression | undefined, key: string): TypeScript.Expression | undefined {
   if (!object || !ts.isObjectLiteralExpression(object)) return undefined;
+  const names = new Set<string>();
   let value: TypeScript.Expression | undefined;
   for (const property of object.properties) {
     const name = property.name && propertyName(ts, property.name);
-    // Spreads and dynamic names can shadow a known property.
-    if (name === undefined) return undefined;
+    // Spreads, dynamic names and duplicate names can shadow a registry entry.
+    if (name === undefined || names.has(name)) return undefined;
+    names.add(name);
     if (name !== key) continue;
-    if (value || !ts.isPropertyAssignment(property)) return undefined;
+    if (!ts.isPropertyAssignment(property)) return undefined;
     value = property.initializer;
   }
   return value;
@@ -119,40 +125,81 @@ function pauseSchemaHash(schema: string): string | undefined {
   return createHash("sha256").update(lf).digest("hex");
 }
 
+type HostSkeleton = string | readonly HostSkeleton[];
+
+function settingsHostSkeleton(ts: typeof TypeScript, source: TypeScript.SourceFile, schemas: ReadonlySet<TypeScript.Node>): string {
+  function tokens(node: TypeScript.Node): HostSkeleton {
+    if (schemas.has(node)) return ["pause schema"];
+    const kind = ts.SyntaxKind[node.kind]!;
+    const children = node.getChildren(source).filter(child => !ts.isJSDoc(child));
+    // Keep the AST nesting, since whitespace can affect statement boundaries.
+    if (children.length) return [kind, ...children.map(tokens)];
+    switch (node.kind) {
+      case ts.SyntaxKind.StringLiteral:
+        return [kind, node.getText(source).charAt(0)];
+      case ts.SyntaxKind.NoSubstitutionTemplateLiteral:
+      case ts.SyntaxKind.TemplateHead:
+      case ts.SyntaxKind.TemplateMiddle:
+      case ts.SyntaxKind.TemplateTail:
+        return [kind];
+      default:
+        return [kind, node.getText(source)];
+    }
+  }
+  const skeleton = [ts.getShebang(source.text) ?? "", tokens(source)];
+  return createHash("sha256").update(JSON.stringify(skeleton)).digest("hex");
+}
+
+type PauseSchema = { start: number; end: number; text: string; digest: string | undefined };
+
+function pinnedPauseSchemas(ts: typeof TypeScript, text: string): PauseSchema[] | undefined {
+  try {
+    const source = ts.createSourceFile(starterSettingsHost, text, ts.ScriptTarget.Latest);
+    const registry = pauseSettingsRegistry(ts, source);
+    if (!registry) return undefined;
+    const initializers = new Set<TypeScript.Node>();
+    const schemas: PauseSchema[] = [];
+    for (const { name } of carePauseSchemas) {
+      const initializer = pauseSchemaInitializer(ts, registry, name);
+      if (!initializer) return undefined;
+      initializers.add(initializer);
+      const start = initializer.getStart(source);
+      const end = initializer.getEnd();
+      const schema = text.slice(start, end);
+      schemas.push({ start, end, text: schema, digest: pauseSchemaHash(schema) });
+    }
+    return settingsHostSkeleton(ts, source, initializers) === carePauseHostSkeleton ? schemas : undefined;
+  } catch (error) {
+    // The compiler can run out of stack while parsing a deeply nested input.
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
+}
+
+function matchesPauseSchemas(schemas: readonly PauseSchema[], identity: "published" | "managed" | "native"): boolean {
+  return carePauseSchemas.every((setting, index) => schemas[index]!.digest === (setting[identity] ?? setting.managed));
+}
+
 export function managedPauseSettingsTarget(previous: string, candidate: string, targetApp?: string): string | undefined {
   // Published-set qualification installs the starter's compiler without a root npm ci.
   const compilerFrom = targetApp && existsSync(join(targetApp, "node_modules/typescript/package.json"))
     ? resolve(targetApp, "package.json") : import.meta.url;
   const ts: typeof TypeScript = createRequire(compilerFrom)("typescript");
-  const installed = ts.createSourceFile(starterSettingsHost, previous, ts.ScriptTarget.Latest);
-  const target = ts.createSourceFile(starterSettingsHost, candidate, ts.ScriptTarget.Latest);
-  const installedRegistry = pauseSettingsRegistry(ts, installed);
-  const targetRegistry = pauseSettingsRegistry(ts, target);
-  if (!installedRegistry || !targetRegistry) return undefined;
-
-  const replacements: { start: number; end: number; text: string }[] = [];
-  for (const setting of carePauseSchemas) {
-    const initializer = pauseSchemaInitializer(ts, installedRegistry, setting.name);
-    const targetInitializer = pauseSchemaInitializer(ts, targetRegistry, setting.name);
-    if (!initializer || !targetInitializer) return undefined;
-    const start = initializer.getStart(installed);
-    const end = initializer.getEnd();
-    const schema = previous.slice(start, end);
-    const targetSchema = targetInitializer.getText(target);
-    const digest = pauseSchemaHash(schema);
-    const targetDigest = pauseSchemaHash(targetSchema);
-    if (digest !== setting.published && digest !== setting.managed) return undefined;
-    if (targetDigest === undefined || (targetDigest !== setting.managed && targetDigest !== setting.native)) return undefined;
-    if (digest === targetDigest) continue;
-    const eol = schema.includes("\r\n") ? "\r\n" : "\n";
-    replacements.push({ start, end, text: targetSchema.replaceAll("\r\n", "\n").replaceAll("\n", eol) });
-  }
-  if (!replacements.length) return undefined;
+  const installed = pinnedPauseSchemas(ts, previous);
+  if (!installed || (!matchesPauseSchemas(installed, "published") && !matchesPauseSchemas(installed, "managed"))) return undefined;
+  const target = pinnedPauseSchemas(ts, candidate);
+  if (!target || (!matchesPauseSchemas(target, "managed") && !matchesPauseSchemas(target, "native"))) return undefined;
+  const replacements = installed.flatMap((schema, index) => {
+    const next = target[index]!;
+    if (schema.digest === next.digest) return [];
+    const eol = schema.text.includes("\r\n") ? "\r\n" : "\n";
+    return [{ start: schema.start, end: schema.end, text: next.text.replaceAll("\r\n", "\n").replaceAll("\n", eol) }];
+  });
   let reconciled = previous;
   for (const { start, end, text } of replacements.sort((a, b) => b.start - a.start)) {
     reconciled = reconciled.slice(0, start) + text + reconciled.slice(end);
   }
-  return reconciled;
+  return reconciled === previous ? undefined : reconciled;
 }
 
 const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issuer: '([^'\r\n]+)' \}/gu;
