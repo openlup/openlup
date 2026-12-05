@@ -68,7 +68,7 @@ export async function runScenarioPass(context: RunOnceContext, run: RunName): Pr
   }
   buyer.terms_accepted = true;
   const record: RunRecord = {
-    run, steps: [], stopped: false, matched: { create: 0, read: 0 }, creates: 0, observedAt: new Map(), blockedObservations: 0, blockedSetSeen: 0,
+    run, steps: [], controlAnchors: new Map(), stopped: false, matched: { create: 0, read: 0 }, creates: 0, observedAt: new Map(), blockedObservations: 0, blockedSetSeen: 0,
     createSteps: new Set(), databaseBefore: null, databaseAfter: null, declines: new Map(), stoppedAt: null,
   };
   let declines = 0;
@@ -99,9 +99,21 @@ export async function runScenarioPass(context: RunOnceContext, run: RunName): Pr
     }
   };
 
+  const keepAnchors = (index: number, names: readonly string[]) => {
+    if (run !== "control" || names.length === 0) return;
+    const kept = record.controlAnchors.get(index) ?? new Set<string>();
+    for (const name of names) kept.add(name);
+    record.controlAnchors.set(index, kept);
+  };
+  const sampleAnchors = async (index: number) => {
+    const names = await page.anchors(locators);
+    keepAnchors(index, names);
+    return names;
+  };
+
   const interceptor = createStepInterceptor({ run, subject, scenario, control, create, read, keyHeader, observer, record, fromObserver });
-  const { actionShown, perform, fillDetails, defaultArrange } = createPageInteraction({
-    run, page, scenario, record, buyer, declaredBuyer, entryPath, locators, timeoutMs, quietMs, targetOf, fieldOf, checksAnchors, at, add,
+  const { checkOffers, perform, fillDetails, defaultArrange } = createPageInteraction({
+    run, page, scenario, record, buyer, declaredBuyer, entryPath, sampleAnchors, timeoutMs, quietMs, targetOf, fieldOf, checksAnchors, at, add,
   });
 
   const before = await fromObserver(null, () => observer.ledger(subject));
@@ -184,9 +196,7 @@ export async function runScenarioPass(context: RunOnceContext, run: RunName): Pr
           // Under the control the negated state is given only the quiet window to appear.
           const negated = underControl(index) && control.negates === progress.state;
           expected = await page.find(targetOf("state", progress.state), { timeoutMs: negated ? quietMs : timeoutMs });
-          if (expected !== null && visible(expected) && run === "clean") {
-            for (const offer of progress.offers) await actionShown(offer, index);
-          }
+          if (expected !== null && visible(expected)) keepAnchors(index, [`state:${progress.state}`]);
         } else if (step?.kind === "outcome" && !(run === "control" && index >= control.skipOutcomesFrom)) {
           try {
             await outcomes!.produce(step.outcome, { subject });
@@ -209,8 +219,14 @@ export async function runScenarioPass(context: RunOnceContext, run: RunName): Pr
       if (!record.stopped || completed) {
         ledger = await fromObserver(index, () => observer.ledger(subject));
         try {
-          observedAnchors = await page.anchors(locators);
+          const offers = !record.stopped && run === "clean" && progress !== null && progress.offers.length > 0
+            ? await checkOffers(progress, index) : undefined;
+          observedAnchors = await sampleAnchors(index);
           path = page.path();
+          if (offers !== undefined && progress !== null && observedAnchors.includes(`state:${progress.state}`)
+            && (expected === null || visible(expected)) && !offers(observedAnchors)) {
+            record.stopped = true;
+          }
         } catch (error) {
           if (!record.stopped) fault("page_failed", index, error);
         }

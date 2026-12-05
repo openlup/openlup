@@ -218,6 +218,13 @@ export type StorefrontObserver = {
  * - `anchors(locators)` lists the visible `state:<value>` and
  *   `action:<value>` anchors, sorted; `locators` maps such a name to a custom
  *   CSS locator that replaces its attribute anchor.
+ * - `observeOffers` measures the expected state and the first match for each
+ *   required offer together. Actionability checks apply to those same elements
+ *   and dispatch no clicks. It returns one measurement per offer in input order.
+ *   The clean run requires this capability for a visible offer and stops when
+ *   an offer fails the check. `createPageHandle` supplies the capability on Playwright.
+ *   It uses separate browser calls to match, measure and recheck the same
+ *   elements. The check can miss page changes that are undone between calls.
  * - `perform` clicks, and resolves `false` without clicking when the target is
  *   absent or disabled; `fill` types a string and commits it as a buyer
  *   leaving the field does (the field is blurred, so a page that reacts on
@@ -291,6 +298,10 @@ export type PageHandle = {
     fillable?: boolean;
   } | null>;
   anchors(locators?: Readonly<Record<string, string>>): Promise<string[]>;
+  observeOffers?(state: StorefrontPageTarget, offers: readonly StorefrontPageTarget[], options: { readonly timeoutMs: number }): Promise<{
+    stateVisible: boolean;
+    offers: readonly (NonNullable<Awaited<ReturnType<PageHandle["find"]>>> & { actionable: boolean } | null)[];
+  }>;
   perform(target: StorefrontPageTarget, options: { readonly timeoutMs: number }): Promise<boolean>;
   fill(target: StorefrontPageTarget, value: string | boolean, options: { readonly timeoutMs: number }): Promise<boolean>;
   intercept(decide: (request: StorefrontMatchedRequest & { header(name: string): string | null }) => StorefrontRequestDecision | Promise<StorefrontRequestDecision>): Promise<() => Promise<void>>;

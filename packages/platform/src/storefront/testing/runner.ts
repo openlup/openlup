@@ -184,8 +184,9 @@ type StorefrontRunResult =
  * call. An arrangement that
  * fails under a control is the control's effect: the remaining steps are
  * skipped and the settle window still samples the page. Anchors and the ledger
- * are sampled after each step settles and in the settle window, so a state
- * shown only inside a step is not seen. A fault's text keeps its code and
+ * are sampled after each step settles and in the settle window. Positive
+ * control state lookups and diagnostic samples can produce findings about
+ * states omitted from the settled `observedAnchors`. A fault's text keeps its code and
  * first sentence with every URL replaced.
  *
  * @experimental

@@ -23,6 +23,7 @@ import { clientBuildHeader } from '../host/client-builds.ts';
 import { createNativeQuoteService, quoteFailure } from '../host/quote-composition.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
+import { actionPath } from '../shared/transport.ts';
 import type { OfferQuote } from '../shared/offer.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string; state: string; runtimeUrl?: string }
@@ -297,4 +298,69 @@ for (const scenario of storefrontScenarios) {
       expect(judgement, summary).toEqual({ ok: true });
     });
   }
+}
+
+for (const condition of ['enabled', 'disabled', 'moving'] as const) {
+  test(`recovered payment offer must be actionable (${condition})`, async ({ page, baseURL }, info) => {
+    test.skip(info.project.metadata.dataMode !== 'fixture' || Boolean(proof.client), 'The planted offer runs against the managed fixture client.');
+    const width = proof.proofFile.widths[0]!;
+    await page.setViewportSize({ width, height: 900 });
+    const scenario = 'lost_response_reload';
+    const session = fixtureScenarioSession(page, baseURL!, scenario, proof.configuration);
+    const offer = '[data-openlup-action="continue_payment"]';
+    let planted = false;
+    let clicks = 0;
+    let payments = 0;
+    page.on('console', message => { if (message.text() === 'offer witness clicked') clicks += 1; });
+    page.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === actionPath('checkout.payment')) payments += 1;
+    });
+    const handle = {
+      ...session.handle,
+      async settled(...args: Parameters<typeof session.handle.settled>) {
+        await session.handle.settled(...args);
+        planted = await page.evaluate(({ offer, condition }) => {
+          const control = document.querySelector<HTMLElement>(offer);
+          if (!control || control.dataset.offerWitness === 'seen') return false;
+          control.dataset.offerWitness = 'seen';
+          control.addEventListener('click', event => {
+            console.info('offer witness clicked');
+            if (condition === 'disabled') event.preventDefault();
+          });
+          if (condition === 'disabled') {
+            if (control instanceof HTMLButtonElement) control.disabled = true;
+            else control.setAttribute('aria-disabled', 'true');
+          }
+          if (condition === 'moving') {
+            control.animate([{ transform: 'translateX(0px)' }, { transform: 'translateX(60px)' }],
+              { duration: 317, iterations: Infinity, direction: 'alternate' });
+          }
+          return true;
+        }, { offer, condition }) || planted;
+      },
+      async perform(...args: Parameters<typeof session.handle.perform>) {
+        expect(args[0]).not.toMatchObject({ attribute: 'action', value: 'continue_payment' });
+        return session.handle.perform(...args);
+      },
+    };
+    const result = await runStorefrontScenario({
+      ...storefrontRunnerOptions('fixture_preview'), scenario, profile: proof.configuration,
+      width, page: handle, observer: session.observer, tier: 'fixture_preview',
+      ...(condition === 'enabled' ? { adapter: { actions: { continue_payment: `${offer}:visible` } } } : {}),
+      commands: { ...starterStorefrontCommands, create: proof.createCommand ?? starterStorefrontCommands.create },
+      proofFile: proof.proofFile, build: identity.build, harness: identity.harness, timeoutMs: 1_000,
+      runId: randomUUID(), clock: { now: () => Date.now() },
+    });
+    expect(planted).toBe(true);
+    if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
+    expect(result.verdict.result).toBe(condition === 'enabled' ? 'passed' : 'not_run');
+    expect(result.verdict.steps.every(({ ledger }) => ledger?.attempts === 0)).toBe(true);
+    expect(clicks).toBe(0);
+    expect(payments).toBe(0);
+    if (condition !== 'enabled') {
+      expect(result.verdict.findings).toContainEqual(expect.objectContaining({
+        code: 'adapter_anchor_missing', step: 6, observed: expect.stringContaining('action:continue_payment'),
+      }));
+    }
+  });
 }
