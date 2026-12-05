@@ -619,6 +619,7 @@
       "compatibilityPolicy": "stable",
       "packageSmokeEvidence": [
         "test/packageBoundary.test.ts",
+        "test/subscriptions/cancelOfferPolicy.test.ts",
         "test/subscriptions/contracts.test.ts",
         "test/subscriptions/portFit.test.ts",
         "test/subscriptions/renewalKeys.test.ts",

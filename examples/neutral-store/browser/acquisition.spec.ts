@@ -235,13 +235,15 @@ function expectOperationValue(operation: TypedOperation, answer: { ok: boolean; 
   expect(isOperationValue(operation, answer.value), operation).toBe(true);
 }
 
+async function createAccount(email: string): Promise<void> {
+  const accounts = createPostgresAccountLinkStore({ connectionString: material.runtimeUrl });
+  try { await accounts.createAccount({ email, principalId: randomUUID(), acquisitionSource: 'local-demonstration', lifecycleStage: 'customer' }); } finally { await accounts.close(); }
+}
+
 async function purchase(page: Page, existingEmail?: string, checkWire = false): Promise<Purchase> {
   const config = configurations[material.id]!;
   const email = existingEmail ?? `care-${randomUUID()}@example.test`;
-  if (!existingEmail) {
-    const accounts = createPostgresAccountLinkStore({ connectionString: material.runtimeUrl });
-    try { await accounts.createAccount({ email, principalId: randomUUID(), acquisitionSource: 'local-demonstration', lifecycleStage: 'customer' }); } finally { await accounts.close(); }
-  }
+  if (!existingEmail) await createAccount(email);
   const data = { email, locale: market.defaultLocale, configuration: config.id, acquisitionCapability: 'subscription-acquisition.v1', country: config.market.country,
     termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer', phone: '000000000',
     line1: '1 Example Lane', city: 'Example City', postalCode: '00000',
@@ -265,9 +267,24 @@ async function purchase(page: Page, existingEmail?: string, checkWire = false): 
   if (!row) throw new Error('starter_care_browser_activation_required');
   return { orderRef: created.value.orderRef, email, subscriptionId: String(row.id), clientId: String(row.client_id), nextCycleAt: row.next_cycle_at.toISOString(), cadenceDays: Number(row.cadence_days) };
 }
-async function signIn(page: Page, email: string, locale: Locale, landing?: string, operator = false, baseURL = material.baseURL) {
+async function capturedIdentityTokens(email: string): Promise<string[]> {
   const path = resolve(material.state, '.context/captured-messages/identity.jsonl');
-  const prior = (await readFile(path, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => row.email === email).at(-1)?.token;
+  const messages = (await readFile(path, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  return messages.filter(row => row.email === email && typeof row.token === 'string').map(row => row.token);
+}
+
+async function waitForIdentityToken(email: string, previous: readonly string[]): Promise<string> {
+  let token: string | undefined;
+  await expect.poll(async () => {
+    token = (await capturedIdentityTokens(email)).findLast(candidate => !previous.includes(candidate));
+    return !!token;
+  }).toBe(true);
+  if (!token) throw new Error('starter_care_browser_challenge_required');
+  return token;
+}
+
+async function signIn(page: Page, email: string, locale: Locale, landing?: string, operator = false, baseURL = material.baseURL) {
+  const previous = await capturedIdentityTokens(email);
   await page.goto(new URL(landing ?? routes.auth[locale], baseURL).href);
   if (landing) await page.locator('main').getByRole('link', { name: copy[locale].signIn, exact: true }).click();
   if (operator) {
@@ -277,12 +294,7 @@ async function signIn(page: Page, email: string, locale: Locale, landing?: strin
     await page.getByRole('button', { name: copy[locale].sendSignIn, exact: true }).click();
     await expect(page.locator('.action-result').first()).toContainText('accepted');
   }
-  let token: string | undefined;
-  await expect.poll(async () => {
-    const messages = (await readFile(path, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-    token = messages.filter(row => row.email === email && row.token !== prior).at(-1)?.token; return !!token;
-  }).toBe(true);
-  if (!token) throw new Error('starter_care_browser_challenge_required');
+  const token = await waitForIdentityToken(email, previous);
   if (operator) { expect((await call(page, 'auth.operator', { token })).ok).toBe(true); return; }
   // Keep private bearer values out of Playwright fill arguments and diagnostics.
   await page.getByLabel(copy[locale].otp, { exact: true }).evaluate((control, value) => { (control as HTMLInputElement).value = value; }, token);
@@ -304,11 +316,11 @@ test('database buy-path, sign-in and account results satisfy the owned-client sc
   expectOperationValue('auth.signOut', await call(page, 'auth.signOut', {}));
   expect(await call(page, 'account.read', {})).toMatchObject({ ok: false, code: 'customer_session_required' });
 
-  expectOperationValue('auth.request', await call(page, 'auth.request', { email }));
-  const file = resolve(material.state, '.context/captured-messages/identity.jsonl');
-  const messages = (await readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  const token: unknown = messages.findLast(message => message.email === email)?.token;
-  expect(typeof token).toBe('string');
+  const callbackEmail = `care-${randomUUID()}@example.test`;
+  await createAccount(callbackEmail);
+  const previous = await capturedIdentityTokens(callbackEmail);
+  expectOperationValue('auth.request', await call(page, 'auth.request', { email: callbackEmail }));
+  const token = await waitForIdentityToken(callbackEmail, previous);
   expectOperationValue('auth.callback', await call(page, 'auth.callback', { token }));
 });
 

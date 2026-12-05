@@ -30,7 +30,7 @@ const expectedConditions = [
   "default",
 ];
 const runtimeConditions = ["module", "node", "development", "production", "import", "default"];
-// packages/{outbox,platform}/scripts/api-contract.ts copy this mapping; scripts/packages/release-gates-policy.test.ts pins them.
+// packages/core/scripts/api-contract.ts imports this mapping for all packages; scripts/packages/release-gates-policy.test.ts pins it.
 export const compatibilityByMaturity: Record<string, string> = {
   stable: "stable",
   experimental: "experimental",
