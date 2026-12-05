@@ -751,7 +751,7 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
       .filter(({ ruleId }) => ruleId === "no-restricted-globals")).toEqual([]);
   });
 
-  it("lets storefront test support reach only the storefront and lifecycle entries, without Node built-ins or clocks", async () => {
+  it("lets storefront test support reach the storefront, lifecycle and registry entries, without Node built-ins or clocks", async () => {
     const config = await loadConfig();
     const testingFile = "packages/platform/src/storefront/testing/usesBoundary.ts";
     const graphMessage = 'packages/platform module "storefront/testing" imports';
@@ -779,6 +779,27 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
     for (const target of ["./testing/index.js", "./testing/pageHandle.js"]) for (const source of loadSources(target, "ts")) {
       expect(await moduleMessages(config, source, "packages/platform/src/storefront/usesTesting.ts"), source)
         .toContainEqual(expect.stringContaining('packages/platform module "storefront"'));
+    }
+  });
+
+  it("admits registry projections from lifecycle and test support while keeping the browser entry isolated", async () => {
+    const config = await loadConfig();
+    for (const [file, target] of [
+      ["lifecycle/usesRegistry.ts", "../storefront-registry/index.js"],
+      ["storefront/testing/usesRegistry.ts", "../../storefront-registry/index.js"],
+    ]) {
+      const source = `import { storefrontRegistry } from "${target}"; export const flows = storefrontRegistry.flows;`;
+      expect(await moduleMessages(config, source, `packages/platform/src/${file}`)).toEqual([]);
+    }
+    const browser = "packages/platform/src/storefront/usesRegistry.ts";
+    for (const source of loadSources("../storefront-registry/index.js", "ts")) {
+      expect(await moduleMessages(config, source, browser)).toContainEqual(expect.stringContaining('packages/platform module "storefront"'));
+    }
+    const registry = "packages/platform/src/storefront-registry/usesAnchor.ts";
+    const typeImport = 'import type { storefrontAnchor } from "../storefront/index.js"; export type State = keyof typeof storefrontAnchor.state;';
+    expect(await moduleMessages(config, typeImport, registry)).toEqual([]);
+    for (const source of loadSources("../storefront/index.js", "ts").filter(source => !typeOnlyForm.test(source))) {
+      expect(await moduleMessages(config, source, registry)).toContainEqual(expect.stringContaining('packages/platform module "storefront-registry"'));
     }
   });
 

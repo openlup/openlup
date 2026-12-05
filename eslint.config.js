@@ -197,7 +197,7 @@ export const PLATFORM_MODULE_GRAPH = {
   "company-identity/server": { values: ["company-identity"], types: ["company-identity/contracts", "http", "bff"] },
   tax: { contracts: true, values: ["catalog/contracts"], types: [] },
   "market-packs": { values: [], types: [] },
-  lifecycle: { values: [], types: [] },
+  lifecycle: { values: ["storefront-registry"], types: [] },
   portability: { values: [], types: [] },
   operations: { contracts: true, values: [], types: [] },
   "operations/server": { values: ["operations", "bff", "tax/contracts"], types: ["http", "data", "operations/contracts"] },
@@ -234,8 +234,9 @@ export const PLATFORM_MODULE_GRAPH = {
   inventory: { contracts: true, values: [], types: [] },
   "account-support": { contracts: true, values: ["commerce", "invoicing", "shipping", "data"], types: ["commerce/contracts", "invoicing/contracts"] },
   storefront: { values: [], types: [] },
+  "storefront-registry": { values: [], types: ["storefront"] },
   // Node-only test support for storefront proofs; after `storefront`, because later rules override.
-  "storefront/testing": { values: ["storefront", "lifecycle"], types: [] },
+  "storefront/testing": { values: ["storefront", "lifecycle", "storefront-registry"], types: [] },
 };
 const PLATFORM_SOURCE = "packages/platform/src";
 

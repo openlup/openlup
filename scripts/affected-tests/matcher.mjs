@@ -68,6 +68,14 @@ const CONTRACT_PIN_RULES = [
     ],
   },
   {
+    // The generator and the declaration-variant witness load built modules.
+    match: (filePath) =>
+      filePath.startsWith("packages/platform/src/storefront-registry/")
+      || /^packages\/platform\/src\/lifecycle\/(?:index|appVerification|purchaseContinuationFlow|storefrontCapabilities|storefrontFlowReadiness|storefrontVerification)\.ts$/u.test(filePath)
+      || /^packages\/platform\/src\/storefront\/testing\/(?:index|contracts|scenarios|fixtureStates|runnerValidation)\.ts$/u.test(filePath),
+    tests: ["packages/platform/test/storefront/testing/storefrontReference.test.ts"],
+  },
+  {
     match: (filePath) => filePath === "config/openlup-publication-catalog.json",
     tests: [
       "scripts/oss-published-tree-check.test.ts",

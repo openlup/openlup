@@ -9454,6 +9454,18 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront-registry/definition.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront-registry/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront-registry/types.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/ambiguousSubmit.ts",
       "class": "public-output"
     },
@@ -9583,6 +9595,10 @@
     },
     {
       "path": "packages/platform/src/storefront/testing/runnerValidation.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/scenarioValidation.ts",
       "class": "public-output"
     },
     {
@@ -12567,6 +12583,14 @@
     },
     {
       "path": "packages/platform/test/storefront/testing/postgresObserver.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/registryConformance.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/registryConformance.ts",
       "class": "public-output"
     },
     {

@@ -1,19 +1,10 @@
 import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
-import { storefrontScenarioControls } from "./purchaseContinuationFlow.js";
+import { storefrontRegistry, type Finding, type StorefrontFlowDescriptor } from "../storefront-registry/index.js";
 import { sameStorefrontBuild } from "./storefrontBuildIdentity.js";
 import type { StorefrontVerdict } from "./storefrontVerdict.js";
 
-/** The installed requirements for one flow, independent of any workspace proof file. @experimental */
-export interface StorefrontFlowDescriptor {
-  id: string;
-  supported: boolean;
-  operations: readonly string[];
-  channels: readonly { id: string; widths?: readonly number[] }[];
-  tiers: readonly { id: string; scenarios: readonly { id: string; result: "passed" | "safety_only" }[] }[];
-  gaps?: readonly Finding[];
-}
+export type { StorefrontFlowDescriptor } from "../storefront-registry/index.js";
 
-type Finding = { observed: string; cause: string; fix: string; recheck: string; file?: string };
 type Result = "met" | "unmet" | "not_run";
 type Level = { state: Result; findings: readonly Finding[] };
 type Evidence = {
@@ -63,7 +54,7 @@ function compatibleObservers(tier: string): readonly string[] | undefined {
 function controlRequirement(verdict: StorefrontVerdict, result: "passed" | "safety_only"): string | undefined {
   const { control, scenario, harness } = verdict;
   if (result === "safety_only") return control.kind === "none" && !control.applied ? undefined : "no control run";
-  const target = Object.hasOwn(storefrontScenarioControls, scenario) ? storefrontScenarioControls[scenario] : undefined;
+  const target = Object.hasOwn(storefrontRegistry.scenarioControls, scenario) ? storefrontRegistry.scenarioControls[scenario] : undefined;
   if (!target) return "a catalogue-defined control";
   // A format-1 verdict records the effective control but does not name its changed-payload policy.
   const auto = target.autoProgress;

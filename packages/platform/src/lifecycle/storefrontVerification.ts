@@ -1,5 +1,6 @@
 import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
 import { evaluateObservedStorefrontFlow, hasStorefrontRecipeReceipt, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+import { storefrontRegistry } from "../storefront-registry/index.js";
 import { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 import { storefrontCapabilities, type StorefrontCapability } from "./storefrontCapabilities.js";
 import { parseStorefrontVerdict } from "./storefrontVerdict.js";
@@ -66,13 +67,15 @@ export function describeStorefrontVerification(input: Partial<StorefrontReadines
       return [];
     }
   });
-  const continuation = evaluateObservedStorefrontFlow(purchaseContinuationFlow, {
+  const observation = {
     ...input, verdicts,
     configurations: input.configurations ?? [],
     declaredOperations: input.declaredOperations ?? {},
     boundOperations: input.boundOperations ?? [],
     bindingFile: input.bindingFile ?? "application composition",
     recheck: input.recheck ?? "Run the matching storefront proof, then run openlup verify.",
-  }, judged);
-  return { flows: [continuation], sellStatus: describeSellStatus(input, continuation) };
+  };
+  const flows = storefrontRegistry.flows.map(flow => evaluateObservedStorefrontFlow(flow, observation, judged));
+  const continuation = flows.find(flow => flow.id === purchaseContinuationFlow.id)!;
+  return { flows, sellStatus: describeSellStatus(input, continuation) };
 }

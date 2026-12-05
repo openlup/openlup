@@ -4796,10 +4796,11 @@ and out of imports from the `storefront` entry.
 [verdict](../../packages/core/docs/guide/reference/storefront-verdict.md) and
 [capabilities](../../packages/core/docs/guide/reference/storefront-capabilities.md)
 pages are generated from the built package by
-`packages/platform/scripts/storefront-reference.ts`; a change to a scenario,
-finding text, verdict field, result, tier, outcome kind or capability builds
-the packages and reruns it with `--write`, and a platform test fails while a
-page differs.
+`packages/platform/scripts/storefront-reference.ts`. The scenarios page lists
+the installed requirements and their reasons by flow and tier, alongside
+supplemental scenarios. Build the packages and rerun the generator with
+`--write` after changing the registry, finding text, verdict fields or
+vocabulary. A platform test checks all three pages against the built package.
 
 **Running a scenario.** A store whose pages carry the anchors and whose proof
 file declares `routes.selectionEntry` for the scenario's purchase mode writes no

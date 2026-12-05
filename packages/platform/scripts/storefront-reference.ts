@@ -9,7 +9,7 @@ import { knownFindingCodes, knownResults, knownTiers, resultMeanings, tierMeanin
 import { findingParts, findingText, findingTextKeys, partLabels, type FindingFacts } from "../dist/storefront/testing/findings.js";
 import { JUDGEMENT } from "../dist/storefront/testing/judgement.js";
 import { knownOutcomes, outcomeMeanings } from "../dist/storefront/testing/outcomes.js";
-import { storefrontScenarios } from "../dist/storefront/testing/scenarios.js";
+import { storefrontRegistry } from "../dist/storefront-registry/index.js";
 import { storefrontFixtureStates } from "../dist/storefront/testing/fixtureStates.js";
 
 // The only writer of the three generated storefront reference pages of the reader guide. It renders them from
@@ -86,7 +86,14 @@ type StorefrontReferenceInputs = {
 };
 
 function scenariosPage(outcomes: Readonly<Record<string, string>>): string {
-  const scenarios = storefrontScenarios.map((scenario) => [
+  const { flows, scenarios, reasons, requiredTiers } = storefrontRegistry;
+  const requirements = flows.map(flow => [
+    `### ${code(flow.id)}`,
+    table(["Tier", "Scenario", "Expected result", "Reason"], flow.tiers.flatMap(tier =>
+      tier.scenarios.map(scenario => [code(tier.id), code(scenario.id), code(scenario.result), reasons[scenario.id]!])),
+    ),
+  ].join("\n\n"));
+  const scenarioSections = scenarios.map((scenario) => [
     `## ${code(scenario.id)}`,
     `${scenario.title}.`,
     table(["Part", "Text"], [
@@ -95,6 +102,8 @@ function scenariosPage(outcomes: Readonly<Record<string, string>>): string {
       ["Safety", scenario.text.safety],
       ["Progress", scenario.text.progress],
       ["Control", scenario.text.control],
+      ["Required readiness tiers", requiredTiers[scenario.id]!.map(code).join(", ") || "None (supplemental)"],
+      ["Readiness reason", reasons[scenario.id]!],
     ]),
     scenario.requires.outcomes.length === 0
       ? "Required outcomes: none, so every run admits the scenario."
@@ -104,7 +113,9 @@ function scenariosPage(outcomes: Readonly<Record<string, string>>): string {
   return page("Storefront scenarios", [
     "The storefront proof scenarios that `runStorefrontScenario` from `@openlup/platform/storefront/testing` runs, in the order of `storefrontScenarios`. A scenario id is never renamed; a wrong scenario is superseded by a new id. Each run writes one [storefront verdict](storefront-verdict.md).",
     "A run whose outcome driver does not declare every outcome its scenario requires is not admitted: its verdict is `not_run` with the finding code [`tier_unreachable`](storefront-verdict.md#tier_unreachable), which is missing evidence, never a pass.",
-    ...scenarios,
+    "## Flow requirements",
+    ...requirements,
+    ...scenarioSections,
     "## Fixture states",
     storefrontSellStatus().summary,
     "`storefrontFixtureStates` from `@openlup/platform/storefront/testing` declares permanent state ids and reusable obligations. `createFixtureBindings` supplies normalized, scripted transports with an injected clock and identifier seed. The host owns routes, selection entries, data and wire translation. These declarations do not establish host reachability or provider parity. State anchors and offered actions use the `storefrontAnchor` vocabulary. A `null` anchor means the host shows the surface without a state anchor for this fixture. A later addition to `storefrontAnchor.state` may replace `null` in a superseding entry. An empty scenario list means no runner journey visits the state yet. Each row has a fixed epoch-millisecond clock and identifier seed. Retain an incorrect id and mark it with `supersededBy`.",
