@@ -184,7 +184,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Run `./lifecycle scaffold client` for the available blocks.', recheck: 'Run `./lifecycle scaffold client --list --json`.',
   },
   starter_client_scaffold_exists: {
-    fix: 'Use the existing client or choose a store without a client.', recheck: 'Run `./lifecycle scaffold client --list --json`.',
+    fix: 'Use the existing client or choose a store without one. If a failed scaffold left a partial owned/client/, remove it before rerunning.',
+    recheck: 'Run `./lifecycle scaffold client --list --json`.',
   },
   starter_client_scaffold_parent_invalid: {
     fix: 'Restore owned/ as a regular directory in the store.', recheck: 'Run `./lifecycle scaffold client` again.',

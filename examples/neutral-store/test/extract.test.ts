@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { delimiter, resolve, dirname, posix, relative } from 'node:path';
+import { registerHooks } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { once } from 'node:events';
@@ -505,6 +506,7 @@ test('scaffold declares a split client, lists blocks and refuses to replace owne
   const second = run();
   assert.equal(second.status, 2, second.stderr);
   assert.match(second.stderr, /starter_client_scaffold_exists\nPath: owned\/client\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
+  assert.match(second.stderr, /If a failed scaffold left a partial owned\/client\/, remove it before rerunning\./u);
   assert.deepEqual(await readFile(file), edit);
 }));
 
@@ -519,10 +521,42 @@ test('scaffold prints the declaration for an edited proof file and preserves its
   assert.equal(await readFile(path, 'utf8'), proof);
 }));
 
+test('scaffold payments send only token payment fields and replay only an uncertain submission', async t => {
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    const prefix = '@starter/shared/';
+    return next(specifier.startsWith(prefix)
+      ? pathToFileURL(resolve(root, 'shared', `${specifier.slice(prefix.length)}.ts`)).href : specifier, context);
+  } });
+  try {
+    const { createPaymentSubmission } = await import(new URL('../templates/owned-client/unit/src/bindings.ts', import.meta.url).href);
+    const send = createPaymentSubmission();
+    const requests: { path: string; body: unknown; key: string | null }[] = [];
+    t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+      requests.push({ path, body: JSON.parse(String(init.body)), key: new Headers(init.headers).get('idempotency-key') });
+      if (requests.length === 2 || requests.length === 4) throw new Error('Connection interrupted');
+      return Response.json({ ok: true, value: {} });
+    });
+    const token = 'payment-token';
+    assert.equal((await send(token, null, 'awaiting_payment')).ok, true);
+    assert.equal((await send(token, null, 'awaiting_payment')).ok, false);
+    assert.equal((await send(token, null, 'awaiting_payment')).ok, true);
+    assert.equal((await send(token, 'declined-attempt', 'declined')).ok, false);
+    assert.equal((await send(token, 'declined-attempt', 'awaiting_payment')).ok, true);
+    for (const { path, body, key } of requests) {
+      assert.equal(path, '/api/actions/checkout.tokenPay');
+      assert.deepEqual(body, { token, executionRail: 'sandbox', methodKey: 'primary' });
+      assert.ok(key);
+    }
+    const [first, uncertain, replay, declined, fresh] = requests.map(({ key }) => key);
+    assert.equal(uncertain, replay);
+    assert.equal(new Set([first, uncertain, declined, fresh]).size, 4);
+  } finally { hooks.deregister(); }
+});
+
 test('scaffold checks, builds and serves the owned paths in an extracted starter', { timeout: 120_000 }, () => withScaffold(async (target, run) => {
   const scaffold = run();
   assert.equal(scaffold.status, 0, scaffold.stderr);
-  for (const args of [['--prefix', 'owned/client', 'ci', '--no-audit', '--no-fund'], ['run', 'typecheck'], ['run', 'build']]) {
+  for (const args of [['--prefix', 'owned/client', 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], ['run', 'typecheck'], ['run', 'build']]) {
     const result = spawnSync('npm', args, { cwd: target, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr + result.stdout);
   }

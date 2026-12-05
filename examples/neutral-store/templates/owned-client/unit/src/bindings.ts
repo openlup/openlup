@@ -1,5 +1,5 @@
 import { createPurchaseContinuation } from '@openlup/platform/storefront';
-import { act } from '@starter/shared/transport';
+import { act, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from '@starter/shared/transport';
 import {
   classifyCheckoutAnswer, createCheckoutBindings, purchaseRecordKey, rememberCheckoutPurchase,
   type CheckoutStorage,
@@ -76,10 +76,16 @@ async function paymentKey(...intent: string[]): Promise<string> {
   return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function sendPayment(reference: Purchase, attemptRef: string | null) {
-  const key = await paymentKey('checkout.tokenPay', reference.orderRef, attemptRef ?? '');
-  return act('checkout.tokenPay', { ...reference, executionRail: 'sandbox', methodKey: 'primary',
-    ...(attemptRef ? { expectedAttemptRef: attemptRef } : {}) }, key);
+export function createPaymentSubmission() {
+  let pending: { intent: string; key: string } | undefined;
+  return async (token: string, attemptRef: string | null, status: string): Promise<ActionResult> => {
+    const intent = JSON.stringify([token, attemptRef, status]);
+    const key = (pending?.intent === intent ? pending.key : undefined) ?? createBrowserIdentifier();
+    if (key === undefined) return { ok: false, code: browserIdentifierUnavailable };
+    const answer = await act('checkout.tokenPay', { token, executionRail: 'sandbox', methodKey: 'primary' }, key);
+    pending = uncertainAction(answer) ? { intent, key } : undefined;
+    return answer;
+  };
 }
 
 export async function simulatePayment(reference: Purchase, attemptRef: string, outcome: SandboxOutcome) {

@@ -48,7 +48,8 @@ export async function scaffoldClient(root, argv) {
 
 function existingClient() {
   return refusal('starter_client_scaffold_exists', directory, `An entry already exists at ${directory}/.`,
-    'The store owns the directory after it is created.', 'Use the existing client or choose a store without a client.');
+    'The store owns the directory after it is created.',
+    'Use the existing client or choose a store without one. If a failed scaffold left a partial owned/client/, remove it before rerunning.');
 }
 
 async function declare(path, shippedProofDigest, host) {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { sandboxOutcomeAttribute } from '@starter/shared/storefront-bindings';
-import { sendPayment, simulatePayment, type PaymentReading, type Purchase, type SandboxOutcome } from './bindings';
+import { createPaymentSubmission, simulatePayment, type PaymentReading, type Purchase, type SandboxOutcome } from './bindings';
 
 const { action, state } = storefrontAnchor;
 const statusText: Readonly<Record<string, string>> = {
@@ -25,6 +25,7 @@ export function PaymentStatus({ reading, reference, read, startOver, onPay }: {
 }) {
   const [working, setWorking] = useState(false);
   const [issue, setIssue] = useState('');
+  const [sendPayment] = useState(createPaymentSubmission);
   const locked = useRef(false);
   const { status, result } = reading;
   const busy = working || reading.busy;
@@ -45,7 +46,7 @@ export function PaymentStatus({ reading, reference, read, startOver, onPay }: {
     setIssue('');
     try {
       const answer = outcome && attempt ? await simulatePayment(reference, attempt, outcome)
-        : await sendPayment(reference, status === 'declined' ? attempt : null);
+        : await sendPayment(reference.token, attempt, status);
       if (!answer.ok) setIssue(answer.fix ?? answer.code);
       if (!outcome && answer.ok) onPay?.();
       // Payment acknowledgements trigger a read. The visible order status comes from the read.
