@@ -5,8 +5,9 @@ import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/co
 import { parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import { storefrontScenarios } from '@openlup/platform/storefront/testing';
 import {
-  expectedStorefrontResult, fixtureOutcomes, fixtureRecheck, fixtureWidths, judgeStorefrontVerdict, observeStorefrontBuild,
-  proofPath, readStorefrontProof, starterSandboxOutcomes, summaryClientDigest, verdictDirectory,
+  expectedStorefrontResult, failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureWidths,
+  judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof,
+  starterSandboxOutcomes, storefrontOwnershipFinding, summaryClientDigest, verdictDirectory,
 } from './browser/storefront-proof-kit.ts';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
 import { starterSellingConditions } from './shared/selling-conditions.ts';
@@ -73,10 +74,10 @@ function verdictRefusal(verdict: StorefrontVerdict, proof: Awaited<ReturnType<ty
   if (judged.ok) return undefined;
   return {
     observed: `${slot}: ${judged.detail}`,
-    cause: `The starter proof judge rejected the verdict (${judged.reason}).`,
+    cause: `The starter proof judge rejected the verdict (${judged.reason}).${judged.refusal ? ` ${judged.refusal.cause}` : ''}`,
     fix: judged.reason === 'clients_mismatch'
-      ? 'Correct the route’s serving build and rerun the proof on the current client.'
-      : 'Run the starter proof for this slot on the current build and check its verdict diagnostics.',
+      ? `Correct the route’s serving build and rerun the proof on the current client.${judged.refusal ? ` ${judged.refusal.fix}` : ''}`
+      : judged.refusal?.fix ?? 'Run the starter proof for this slot on the current build and check its verdict diagnostics.',
     recheck,
   };
 }
@@ -84,12 +85,19 @@ function verdictRefusal(verdict: StorefrontVerdict, proof: Awaited<ReturnType<ty
 /** Reports the local database-less composition by default. A host can supply its already composed bindings. */
 export async function createVerificationInput(root = appRoot, bindings: ApplicationBindings = pendingBindings()): Promise<ReadinessInput> {
   const proof = await readStorefrontProof(root);
-  const [identity, verdicts] = await Promise.all([observeStorefrontBuild(root, proof.digest, undefined, undefined, proof.client), readVerdicts(root)]);
+  const [identity, retained] = await Promise.all([observeStorefrontBuild(root, proof.digest, undefined, undefined, proof.client), readVerdicts(root)]);
   const { build } = identity;
-  const verdictRefusals = Object.fromEntries(verdicts.flatMap(verdict => {
+  const checked = retained.map(verdict => {
     const refused = verdictRefusal(verdict, proof, identity);
-    return refused ? [[verdict.runId, refused]] : [];
-  }));
+    const ownership = positiveStorefrontVerdict(verdict) ? storefrontOwnershipFinding(verdict, proof) : undefined;
+    const displayed = ownership ? failedStorefrontVerdict(verdict, ownership) : verdict;
+    const refusal = refused ?? ownership;
+    return { verdict: displayed, refusal: refusal && displayed.result === 'failed'
+      ? { ...refusal, observed: `failed — ${refusal.observed}` } : refusal };
+  });
+  const verdicts = checked.map(row => row.verdict);
+  const verdictRefusals = Object.fromEntries(checked.flatMap(({ verdict, refusal }) =>
+    refusal ? [[verdict.runId, refusal]] : []));
   const loadedPackages: ReadinessInput['loadedPackages'] = build.packages.map(({ name, version }) => ({
     name, version, kind: name === '@openlup/core' ? 'kernel' : 'rail', modules: [],
   }));

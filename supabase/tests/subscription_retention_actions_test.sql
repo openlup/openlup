@@ -17,13 +17,16 @@ FROM (VALUES
   ('b8a30000-0000-4000-8000-000000000001'::uuid, '2030-03-01T00:00:00.125Z'::timestamptz),
   ('b8a30000-0000-4000-8000-000000000002', '2030-01-15T00:00:00Z'),
   ('b8a30000-0000-4000-8000-000000000003', '2030-01-20T00:00:00Z'),
-  ('b8a30000-0000-4000-8000-000000000004', '2030-02-20T00:00:00Z')
+  ('b8a30000-0000-4000-8000-000000000004', '2030-02-20T00:00:00Z'),
+  ('b8a30000-0000-4000-8000-000000000005', '2030-10-08T00:00:00Z')
 ) fixtures(id, anchor);
 INSERT INTO public.subscription_lines (subscription_id, variant_id, qty, sort_order, is_addon, template_version)
 SELECT id, 'b8a50000-0000-4000-8000-000000000001', 1, 0, false, 1
 FROM public.subscriptions WHERE client_id = 'b8a20000-0000-4000-8000-000000000001';
-UPDATE public.subscriptions SET status = 'active' WHERE id = 'b8a30000-0000-4000-8000-000000000001';
+UPDATE public.subscriptions SET status = 'active'
+WHERE id IN ('b8a30000-0000-4000-8000-000000000001', 'b8a30000-0000-4000-8000-000000000005');
 
+SET LOCAL ROLE service_role;
 CREATE FUNCTION pg_temp.action(request_key text, action text, payload jsonb, requested_at timestamptz,
   number text DEFAULT '1', owner uuid DEFAULT 'b8a10000-0000-4000-8000-000000000001')
 RETURNS jsonb LANGUAGE sql AS $$
@@ -31,6 +34,7 @@ RETURNS jsonb LANGUAGE sql AS $$
     owner, request_key, ('b8a30000-0000-4000-8000-00000000000' || number)::uuid, action, payload, requested_at
   )->'subscriptionAction';
 $$;
+RESET ROLE;
 
 SELECT is(pg_temp.action('retention-long-pause', 'pause', '{"pausePreset":"2_months"}', '2030-01-31 00:00:00.125Z')->>'status',
   'applied', 'customer starts a 61-day pause');
@@ -214,6 +218,73 @@ SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-06-04Z')->>'qu
   'reminders still dispatch when auto-resume payment readiness would refuse the subscription');
 SELECT is(public.subscription_auto_resume_due(100, '2030-06-05Z')->>'skipped', '1',
   'auto-resume still refuses the current window without payment readiness');
+
+UPDATE public.subscriptions SET next_cycle_at = '2030-09-10Z' WHERE id = 'b8a30000-0000-4000-8000-000000000004';
+SET LOCAL ROLE service_role;
+SELECT is(pg_temp.action('retention-tied-first', 'pause', '{"pausePreset":"2_weeks"}', '2030-09-01Z', '4')->>'status',
+  'applied', 'first dated pause applies in the transaction');
+SELECT is(pg_temp.action('retention-tied-resume', 'resume', '{}', '2030-09-01Z', '4')->>'status',
+  'applied', 'customer resumes at the same instant');
+SELECT is(pg_temp.action('retention-tied-live', 'pause', '{"pausePreset":"2_weeks"}', '2030-09-01Z', '4')->>'status',
+  'applied', 'second dated pause applies at the same instant');
+RESET ROLE;
+
+SELECT ok((
+  SELECT (old.starts_at, old.created_at) = (live.starts_at, live.created_at)
+    AND (resume.occurred_at, resume.created_at) = (live.starts_at, live.created_at)
+    AND old.resumed_at = live.starts_at
+  FROM public.subscription_pause_windows old
+  JOIN public.subscription_pause_windows live ON live.subscription_id = old.subscription_id
+  JOIN public.subscription_events resume ON resume.subscription_id = old.subscription_id
+  WHERE old.idempotency_key = 'retention-tied-first' AND live.idempotency_key = 'retention-tied-live'
+    AND resume.idempotency_key = 'retention-tied-resume'
+), 'the closed window, resume event and open window tie on both timestamps');
+SELECT results_eq($$
+  SELECT w.idempotency_key, private.customer_pause_window_is_current(w)
+  FROM public.subscription_pause_windows w
+  WHERE w.idempotency_key IN ('retention-tied-first', 'retention-tied-live')
+  ORDER BY w.idempotency_key
+$$, $$ VALUES ('retention-tied-first', false), ('retention-tied-live', true) $$,
+  'the second window is current and the closed window is not');
+
+SET LOCAL ROLE service_role;
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-09-14Z')->>'queued', '1',
+  'the live tied window dispatches a reminder');
+SELECT lives_ok($$ SELECT pg_temp.action('retention-tied-edit', 'set_pause_resume_date',
+  '{"mode":"extend"}', '2030-09-14Z', '4') $$, 'the live tied window accepts a date edit');
+SELECT is(public.subscription_auto_resume_due(100, '2030-09-29Z')->>'resumed', '1',
+  'the live tied window auto-resumes at its extended end');
+RESET ROLE;
+SELECT is((
+  SELECT payload->>'pauseWindowId' FROM public.outbox_events
+  WHERE aggregate_id = 'b8a30000-0000-4000-8000-000000000004'
+    AND event_type = 'subscription.pause_reminder_due' AND payload->>'pauseEndsAt' = '2030-09-15T00:00:00+00:00'
+), (SELECT id::text FROM public.subscription_pause_windows WHERE idempotency_key = 'retention-tied-live'),
+  'the reminder belongs to the second window');
+SELECT results_eq($$
+  SELECT idempotency_key, ends_at, resumed_at FROM public.subscription_pause_windows
+  WHERE idempotency_key IN ('retention-tied-first', 'retention-tied-live')
+  ORDER BY idempotency_key
+$$, $$ VALUES
+  ('retention-tied-first', '2030-09-15Z'::timestamptz, '2030-09-01Z'::timestamptz),
+  ('retention-tied-live', '2030-09-29Z'::timestamptz, '2030-09-29Z'::timestamptz)
+$$, 'the edit and auto-resume update only the second window');
+
+-- Only an indefinite pause uses the current-window predicate in the account preview.
+SET LOCAL ROLE service_role;
+SELECT is(pg_temp.action('retention-tied-indefinite-first', 'pause', '{}', '2030-10-01Z', '5')->>'status',
+  'applied', 'first indefinite pause applies in the transaction');
+SELECT is(pg_temp.action('retention-tied-indefinite-resume', 'resume', '{}', '2030-10-01Z', '5')->>'status',
+  'applied', 'customer resumes the indefinite pause at the same instant');
+SELECT is(pg_temp.action('retention-tied-indefinite-live', 'pause', '{}', '2030-10-01Z', '5')->>'status',
+  'applied', 'second indefinite pause applies at the same instant');
+SELECT is((
+  SELECT pause_resume_preview #>> '{2_weeks,nextCycleAt}'
+  FROM public.customer_self_service_account_retention(
+    'b8a20000-0000-4000-8000-000000000001', ARRAY['b8a30000-0000-4000-8000-000000000005'::uuid], '2030-10-08Z'
+  )
+), '2030-10-29T00:00:00+00:00', 'account preview includes elapsed time from the live tied indefinite window');
+RESET ROLE;
 
 SELECT * FROM finish();
 ROLLBACK;

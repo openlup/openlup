@@ -744,8 +744,9 @@ current build has proven. The starter uses the profiles in
 Readiness requires browser verdicts at 320px and 1280px for each profile. Add
 both widths to the proof file for PostgreSQL and rerun both tiers after editing
 it. Verification uses the newest verdict for each slot and checks it against
-the current build and the starter proof judge. An incompatible observer or a
-rejected serving-build claim earns no credit.
+the current build and the starter proof judge. A positive verdict from the
+wrong serving build appears as `failed` with its refusal. An incompatible
+observer or a rejected serving-build claim earns no credit.
 
 Run `./lifecycle proof fixture --scenario paid_pending_activation` to prove
 the pending-activation UI. The fixture verdict is required at both widths.
