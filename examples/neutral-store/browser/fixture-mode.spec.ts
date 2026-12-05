@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -45,7 +45,8 @@ test.afterAll(async () => {
 });
 
 test('owned client uses shared transport on a supplied build', async ({ page }) => {
-  const directory = await mkdtemp(join(tmpdir(), 'openlup-owned-client-browser-'));
+  // Vite derives the output filename from the resolved HTML entry and the build root.
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'openlup-owned-client-browser-')));
   const source = join(directory, 'owned/client');
   const dist = join(directory, 'dist');
   try {

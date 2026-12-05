@@ -32,6 +32,7 @@ for (const differentStorage of [false, true]) {
     const material = entries.find(entry => entry.id === configuration)!;
     const owner = new pg.Pool({ connectionString: material.ownerUrl ?? (await readFile(material.ownerUrlFile!, 'utf8')).trim() });
     const app = await mkdtemp(resolve('.context/care-browser', 'client-restart-'));
+    const runtimeUrlFile = join(material.runtimeUrl ? app : material.state, 'runtime-url');
     const listener = createServer().listen(0, '127.0.0.1');
     await once(listener, 'listening');
     const { port } = listener.address() as AddressInfo;
@@ -53,8 +54,7 @@ for (const differentStorage of [false, true]) {
     const start = async () => {
       child = spawn(process.execPath, [join(app, 'host/server.ts'),
         '--configuration', configuration, '--port', String(port),
-        ...(material.runtimeUrl ? ['--database-url', material.runtimeUrl]
-          : ['--database-url-file', join(material.state, 'runtime-url')]),
+        '--database-url-file', runtimeUrlFile,
         '--quote-acceptance-key-file', join(material.state, 'quote-key.json'),
         '--catalogue-publication-password-file', join(material.state, 'publication-password'),
       ], { cwd: material.state, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -66,6 +66,7 @@ for (const differentStorage of [false, true]) {
       FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
       WHERE lower(c.email)=lower($1) AND o.status='pending_payment'`, [email])).rows[0].count;
     try {
+      if (material.runtimeUrl) await writeFile(runtimeUrlFile, material.runtimeUrl, { mode: 0o600 });
       for (const path of ['host', 'shared', 'client-unit.mjs', 'package.json'])
         await cp(path, join(app, path), { recursive: true });
       await cp('owned', join(app, 'owned'), { recursive: true,
