@@ -10,6 +10,43 @@ The client keeps working across upgrades while it uses the modules and operation
 listed in `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
 Check the upgrade notes for changes to a listed type or the shared transport.
 
+## Add a store operation
+
+Export `storeOperations` from `owned/host-mount.ts`. Each entry names a
+`store.*` action, declares `public`, `customer` or `operator` admission,
+and supplies `parseInput` and `handler`. Return `undefined` from the parser
+to refuse an invalid request. The handler receives its parsed input, verified
+actor references and the configuration, command key, catalogue, availability
+and quote capabilities. Availability is a quantity for a catalogue SKU or
+`null` when the host has no published quantity for it. Keep runtime imports
+in the mount to owned files and installed `@openlup/*` packages.
+
+Set `quotes: true` to re-quote a revised cart through the managed offer path.
+The host allows one quote call per action request. Public quote operations
+share a limit of 10 requests per requester per minute. The starter derives the
+requester from the socket peer by default. A request over the quota returns
+`starter_store_quote_throttled`. A second quote call returns
+`starter_store_quote_limit` and a quote without a declaration returns
+`starter_store_quote_not_declared`. Keep the starter command key when
+retrying the same intent. A proposal that adds an item must offer the revised
+cart and quote for review. Clear prior consent when the buyer accepts the
+proposal, and require fresh consent before create.
+
+Put the input and result types in `owned/operation-types.ts` as a
+`StoreOperationTypes` augmentation. See “Propose an order bump” in
+`node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`. The example
+shows both owned files. Startup refuses names outside `store.*` and collisions.
+Read `application.status` to see each mounted operation and its source file.
+
+Add a `fixtures` map to an operation to provide a scripted action result by
+state ID. The fixture host checks admission and input, then returns that
+state's answer. A missing answer returns
+`starter_store_fixture_answer_missing` with the operation name. If your client
+sends create through a different store action, add the matcher under
+`host.commands.create` in `owned/storefront-proof.json`. Use `method: "POST"`
+and the action's exact path without query. The proof reports
+`adapter_matcher_unmatched` when the declared matcher misses create.
+
 ## One input and three fragments
 
 `owned/store.config.ts` exports `configurations`, `defaultConfigurationId` and

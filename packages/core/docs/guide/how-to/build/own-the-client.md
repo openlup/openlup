@@ -10,6 +10,8 @@ For a database-less fixture preview add `--data-mode fixture` and include an
 explicit `<body>` in each HTML page so the host can insert the fixture banner.
 List fixture entry states with `./lifecycle preview --states --json`.
 
+## Browser imports
+
 | Import | Use |
 | --- | --- |
 | `shared/routes.ts` | Host link destinations and locale-aware paths. |
@@ -63,6 +65,7 @@ Import `OperationInput` and `isOperationValue` from the starter's shared
 operation types module. Declare a payload with `OperationInput<'offer.validate'>`
 or the corresponding operation name, and call `act()` for its typed result.
 Use `isOperationValue(operation, value)` to check a success value at runtime.
+
 For `checkout.create`, send a locale from the store's configured locales.
 Guest checkout needs an email. The database host uses the customer's email
 for a signed-in checkout. The host checks the active configuration, catalogue,
@@ -95,3 +98,47 @@ checks the caller's session, recovery token or payment continuation as required.
 The host owns the paths and parameters in its e-mailed recovery and payment
 status links. A replacement client serves `/account/complete-payment` and its
 localized equivalents from `shared/routes.ts` and preserves their query parameters.
+
+## Propose an order bump
+
+Use this example if your starter provides a store-owned host mount and typed
+operation slots. `act()` provides typed inputs and results for `store.*`
+entries declared in `StoreOperationTypes`. Check the starter's customization
+guide for the handler contract and the owned templates for the mount and type
+declarations.
+
+1. Register a `store.orderBump` operation in the host mount. Use `public`
+   admission for a guest checkout and declare `quotes: true`. Choose `customer`
+   or `operator` when the action needs that session. The host checks origin and
+   command key, supplies verified actor references and refuses delegate principals.
+2. Augment `StoreOperationTypes` in the owned operation types module. Define the
+   input as `OperationInput<'offer.validate'>` with a `bumpSku` string, and the
+   result as the proposed cart and `OperationValue<'offer.validate'>`. Use
+   `StoreOperation` to type the handler. In `parseInput`, check the SKU and use
+   the managed `offer.validate` input schema to validate the remaining fields.
+3. In the handler, increment the matching line or add the SKU with quantity one.
+   Pass the revised cart and the original quote details to `context.quote` so
+   the proposal retains the buyer's destination and purchase terms. Return the
+   cart and quote on success and pass a quote refusal through to the client.
+4. Call `act('store.orderBump', { ...quoteInput, bumpSku }, commandKey)` with
+   the same quote input you would send to `offer.validate`. Show the returned
+   quote. When the buyer applies the proposal, save the revised cart and clear
+   the previous quote acceptance and consent. The buyer reviews the new quote
+   and confirms terms before sending the existing create action.
+
+The handler can read configuration, catalogue and availability. Availability
+can be `null` for a SKU without a reported quantity. Public quote operations
+share a limit of 10 requests per requester per minute. Each action request
+can call `context.quote` once.
+
+For fixture preview, provide an answer in `fixtures` keyed by fixture state ID.
+The fixture host checks admission and input, then returns that state's answer.
+`application.status` lists the bound operation and its mount location. Upgrades
+preserve both owned files. If an older store lacks them, copy the empty
+templates from a starter that supports store operation mounts before adding
+your own action.
+
+If create uses a store action, set `host.commands.create` in the owned storefront
+proof configuration to `POST` and the exact action path, such as
+`/api/actions/store.create`. The runner reports `adapter_matcher_unmatched`
+when the matcher misses the create request.
