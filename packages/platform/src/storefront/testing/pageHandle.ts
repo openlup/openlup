@@ -239,15 +239,26 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
       const targets = [];
       for (const locator of locators) targets.push(await resolve(locator));
       const measured = await evaluate(anchorVisibility, { targets, tried });
+      // Check the state and offers again with the same Playwright locator semantics.
+      // A connected element can lose its selector or its place as the first match.
+      const current = await Promise.all(locators.map(resolve));
+      const stillFirst = await evaluate(
+        ({ targets, current }: { targets: (Element | null)[]; current: (Element | null)[] }) =>
+          targets.map((element, index) => element?.isConnected === true && element === current[index]),
+        { targets, current },
+      );
       const byTarget = new Map(measured.map((entry) => [entry.offer?.index, entry]));
       const expected = byTarget.get(0);
       return {
-        stateVisible: expected !== undefined && visible(expected),
+        stateVisible: stillFirst[0] === true && expected !== undefined && visible(expected),
         offers: offers.map((_, index) => {
           const offer = byTarget.get(index + 1);
           if (offer === undefined) return null;
           const { width, height, insideScrollArea, hidden, transparent, coveredAtCentre } = offer;
-          return { width, height, insideScrollArea, hidden, transparent, coveredAtCentre, actionable: offer.offer?.actionable === true };
+          return {
+            width, height, insideScrollArea, hidden, transparent, coveredAtCentre,
+            actionable: stillFirst[index + 1] === true && offer.offer?.actionable === true,
+          };
         }),
       };
     } finally {
