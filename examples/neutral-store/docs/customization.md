@@ -4,6 +4,12 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 
 `dev.mjs` owns the source build/watch and host restart loop.
 
+For whole-page or route changes, keep the replacement client in `owned/client/`
+and serve its build with `--static-root`. The starter upgrade preserves its files.
+The client keeps working across upgrades while it uses the modules and operations
+listed in `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
+Check the upgrade notes for changes to a listed type or the shared transport.
+
 ## One input and three fragments
 
 `owned/store.config.ts` exports `configurations`, `defaultConfigurationId` and

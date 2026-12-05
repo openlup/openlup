@@ -1490,6 +1490,16 @@
       "anchor": "#customize-the-starter-store"
     },
     {
+      "id": "starter-owned-client",
+      "when": "Replacement client imports and shared browser cart drafts",
+      "paths": [
+        "examples/neutral-store/shared/cart-draft.ts",
+        "examples/neutral-store/test/owned-client-imports.ts"
+      ],
+      "doc": "packages/core/docs/guide/how-to/build/own-the-client.md",
+      "anchor": "#own-the-client"
+    },
+    {
       "id": "native-offer-policy-inputs",
       "when": "Native offer-policy marking, audited baseline capture and read-only input evidence",
       "paths": [

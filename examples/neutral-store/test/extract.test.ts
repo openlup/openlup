@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { delimiter, resolve, dirname, posix, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -15,8 +15,10 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { env } from 'node:process';
 import ts from 'typescript';
-import { proveStarterCatalogueWrappers, starterOptionalOwnedFiles } from '../../../scripts/packages/distribution-cli-proof.ts';
+import { proveStarterCatalogueWrappers, starterOptionalOwnedFiles, starterUpgradeSnapshot } from '../../../scripts/packages/distribution-cli-proof.ts';
 import { readCurrentPackManifest } from '../../../scripts/packages/pack-manifest-input.ts';
+// eslint-disable-next-line no-restricted-imports -- the source-only extraction witness checks the candidate upgrade engine before it is packed
+import { applyAppUpgrade, planAppUpgrade } from '../../../packages/platform/src/lifecycle/appUpgrade.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Source-release tests keep scratch inside this application.
@@ -374,7 +376,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
     }
     assert.ok(ownership.demoDataNote.includes('customer environment'));
     assert.ok(ownership.pageCopyRequiredFor.length > 0);
-    assert.ok(ownership.pageCopyRule.includes('managed to owned'));
+    assert.ok(ownership.pageCopyRule.includes('owned/client/'));
     for (const file of ownership.sourceOnly) await assert.rejects(access(resolve(target, file)));
     const provenance = JSON.parse(await readFile(resolve(root, 'starter-release.json'), 'utf8'));
     const candidateIdentity = { schemaVersion: 1, kind: provenance.kind,
@@ -443,19 +445,63 @@ test('extract creates an independent repository and refuses to overwrite an exis
   }
 });
 
-test('a Polish-only owned market typechecks the extracted starter and passes its tests', async () => {
+async function withExtractedMarket(check: (target: string) => void) {
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);
   try {
     execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
     await writeFile(resolve(target, 'owned/market.config.ts'),
       "export const market = { locales: ['pl'], defaultLocale: 'pl' } as const;\n");
-    // Reuse the source checkout's dependencies; extraction needs no new installation.
-    execFileSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8', stdio: 'pipe' });
-    const tests = execFileSync(process.execPath, ['--experimental-strip-types', '--test'], {
-      cwd: target, encoding: 'utf8', stdio: 'pipe', env: {},
-    });
-    assert.match(tests, /fail 0/);
+    check(target);
+  } finally { await rm(target, { recursive: true, force: true }); }
+}
+
+test('a Polish-only owned market typechecks the extracted starter', () => withExtractedMarket(target => {
+  // Reuse the source checkout's dependencies; extraction needs no new installation.
+  execFileSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8', stdio: 'pipe' });
+}));
+
+test('a Polish-only owned market passes the extracted starter tests', () => withExtractedMarket(target => {
+  const tests = execFileSync(process.execPath, ['--experimental-strip-types', '--test'], {
+    cwd: target, encoding: 'utf8', stdio: 'pipe', env: {},
+  });
+  assert.match(tests, /fail 0/);
+}));
+
+test('extraction and upgrade reserve the owned client directory', async () => {
+  const target = await mkdtemp(resolve(tmpdir(), 'openlup-owned-client-'));
+  try {
+    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    const guide = await readFile(resolve(target, 'AGENTS.md'), 'utf8');
+    assert.match(guide, /^\| New route or whole-page change \| `owned\/client\/`/mu);
+    assert.doesNotMatch(guide, /Changes that need a page copy|owned source copy/u);
+    const path = 'owned/client/src/index.ts';
+    await assert.rejects(access(resolve(target, 'owned/client')));
+    await mkdir(dirname(resolve(target, path)), { recursive: true });
+    const bytes = Buffer.from('export const storeClient = true;\r\n');
+    await writeFile(resolve(target, path), bytes);
+
+    const to = starterUpgradeSnapshot(target, '1.0.1');
+    assert.ok(!Object.hasOwn(to.files, path));
+    const { ownedClient: _client, ...previous } = JSON.parse(to.files['ownership.json']!);
+    const previousInventory = JSON.stringify(previous);
+    await writeFile(resolve(target, 'ownership.json'), previousInventory);
+    const from = { ...to, version: '1.0.0', files: { ...to.files, 'ownership.json': previousInventory } };
+    const input = { root: await realpath(target), from, to, schemaVersion: 0 };
+    const poisoned = { ...input, to: { ...to, files: { ...to.files, [path]: bytes.toString() } } };
+    assert.deepEqual((await planAppUpgrade(poisoned)).conflicts.map(conflict => conflict.path), [path]);
+    await assert.rejects(applyAppUpgrade(poisoned), /store-owned client directory/u);
+    assert.equal(await readFile(resolve(target, 'ownership.json'), 'utf8'), previousInventory);
+    assert.deepEqual((await applyAppUpgrade(input)).applied, ['ownership.json']);
+    assert.deepEqual(await readFile(resolve(target, path)), bytes);
+
+    const installedInventory = JSON.parse(to.files['ownership.json']!);
+    const badInventory = { ...installedInventory, managed: [...installedInventory.managed, path] };
+    await writeFile(resolve(target, 'ownership.json'), JSON.stringify(badInventory));
+    assert.throws(() => starterUpgradeSnapshot(target, '1.0.1'), /upgrade_snapshot_ownership_overlap: owned\/client/u);
+    assert.throws(() => execFileSync(process.execPath, ['extract.mjs', resolve(target, 'copy'), '--mode', 'candidate', '--source', target],
+      { cwd: root, stdio: 'pipe' }),
+      error => String((error as { stderr?: Buffer }).stderr).includes('starter_owned_client_ownership_conflict: owned/client/'));
   } finally { await rm(target, { recursive: true, force: true }); }
 });
 

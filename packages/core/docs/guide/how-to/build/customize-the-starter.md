@@ -3,8 +3,8 @@
 Requires starter 1.4.0 or later; check `.starter-origin.json`.
 
 Change the starter's identity, presentation and offer rules in your application.
-Start with owned configuration and fragments; take ownership of a page when the
-change reaches its structure or workflow.
+Start with owned configuration and fragments. Own the client when the change
+reaches a page's structure or workflow.
 
 ## Prepare the application
 
@@ -954,23 +954,14 @@ All methods other than GET and HEAD receive write admission, including paths
 outside the action API. Missing, null or mismatched Origin cannot authorize a
 write. A duplicate or comma-separated Origin also refuses on reads.
 
+<a id="own-the-client"></a>
+
 ## Change a page or add a route
 
-For complete layouts, checkout structure, account workflows, operator navigation
-or application-specific routes, follow
-[starter page ownership](../../concepts/starter-ownership.md#take-ownership-of-a-page).
-Copy only the affected page, update its imports and inventory, and maintain its
-security, accessibility, compatibility and future fixes yourself.
-
-For a new `/about` route, create `owned/about.ts` with a page function accepting
-`PageContext`. Take ownership of `client/main.ts` and `shared/routes.ts`, moving
-their exact paths from `managed` to `owned` in `ownership.json`, and register the
-new file. Add localized paths such as `/about` and `/o-nas`, dispatch, navigation
-and checks for both paths. The host serves extensionless application paths.
-
-Put a rule that fits the offer input there. For a new shared application input,
-extend the type and its validator together. Report a missing package extension
-seam to its owner; keep installed engines and their algorithms in the packages.
+For complete layouts, new workflows, navigation or application-specific routes,
+follow [Own the client](own-the-client.md) with starter 1.6.0 or later. The store
+owns accessibility, testing, and compatibility for the client and any localized
+routes it adds.
 
 ## Check preservation when upgrading
 

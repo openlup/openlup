@@ -841,6 +841,57 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
 });
 
 describe("eslint starter browser-bundled source boundary", { timeout: 60_000 }, () => {
+  it("checks owned client imports against the starter allow-list", async () => {
+    const config = await loadConfig();
+    const filePath = "examples/neutral-store/owned/client/src/view.tsx";
+    const messages = async (source: string) => {
+      const [result] = await linterFor(config).lintText(source, { filePath, warnIgnored: true });
+      expect(result?.messages.filter(({ fatal, ruleId }) => fatal || ruleId === null)).toEqual([]);
+      return result?.messages.filter(({ ruleId }) => ruleId === "starter-ownership/client-imports").map(({ message }) => message);
+    };
+    expect(await messages('export { parseCart } from "../../../shared/offer.ts";')).toEqual([]);
+    expect(await messages('import { shippingTermsSchema } from "@openlup/platform/pricing/browser";')).toEqual([]);
+    expect(await messages('export { createCheckoutQuoteSchemas as checkoutSchemas, type OmsOrderDetail } from "@openlup/platform/commerce";')).toEqual([]);
+    expect(await messages('import { createAnalyticsDataLayer, type AnalyticsEventMap } from "@openlup/platform/marketing";')).toEqual([]);
+    expect(await messages('import * as contracts from "@openlup/platform/pricing/contracts";')).toEqual([]);
+    expect(await messages('export { taxCoverageV1Schema, type TaxQuoteRequestV1 } from "@openlup/platform/tax/contracts";')).toEqual([]);
+    for (const [source, subject] of [
+      ['import "../../../client/forms.ts";', 'client/forms.ts'],
+      ['export * from "../../../host/bindings.ts";', 'host/bindings.ts'],
+      ['export { evaluateOffer } from "../../../shared/offer.ts";', 'evaluateOffer'],
+      ['import "@openlup/platform/storefront/testing";', 'storefront/testing'],
+      ['import { deriveSubscriptionUnitPrice } from "@openlup/platform/pricing/browser";', 'deriveSubscriptionUnitPrice'],
+      ['import { resolveThresholdShipping as shippingTermsSchema } from "@openlup/platform/pricing/browser";', 'resolveThresholdShipping'],
+      ['export { summarizeThresholdShipping } from "@openlup/platform/pricing/browser";', 'summarizeThresholdShipping'],
+      ['import { baseOrder as orderStatusSchema } from "@openlup/platform/commerce";', 'baseOrder'],
+      ['export { buildOmsOrderRowCore } from "@openlup/platform/commerce";', 'buildOmsOrderRowCore'],
+      ['import { buildOmsOrderListResponse } from "@openlup/platform/commerce";', 'buildOmsOrderListResponse'],
+      ['import { deriveOrderMoney } from "@openlup/platform/commerce";', 'deriveOrderMoney'],
+      ['import { deriveOmsOrderMoney } from "@openlup/platform/commerce";', 'deriveOmsOrderMoney'],
+      ['import { mapOmsOrderLine } from "@openlup/platform/commerce";', 'mapOmsOrderLine'],
+      ['import { pricingSummaryForOrder } from "@openlup/platform/commerce";', 'pricingSummaryForOrder'],
+      ['import { summarizeOmsListTotals } from "@openlup/platform/commerce";', 'summarizeOmsListTotals'],
+      ['import { projectPaidPurchase as createAnalyticsDataLayer } from "@openlup/platform/marketing";', 'projectPaidPurchase'],
+      ['import { futureExport } from "@openlup/platform/marketing";', 'futureExport'],
+      ['import * as marketing from "@openlup/platform/marketing";', 'marketing'],
+      ['require("@openlup/platform/marketing");', 'marketing'],
+      ['import { taxQuoteRequestV1Schema } from "@openlup/platform/tax/contracts";', 'taxQuoteRequestV1Schema'],
+      ['import { taxFiscalValidityRequestV1Schema } from "@openlup/platform/tax/contracts";', 'taxFiscalValidityRequestV1Schema'],
+      ['import { taxReverseRequestV1Schema } from "@openlup/platform/tax/contracts";', 'taxReverseRequestV1Schema'],
+      ['import "@openlup/platform/unknown/contracts";', 'unknown/contracts'],
+      ['import "@OpenLup/platform/commerce";', '@OpenLup/platform/commerce'],
+    ] as const) {
+      const findings = await messages(source);
+      expect(findings).toEqual([expect.stringContaining(subject)]);
+      expect(findings?.[0]).toMatch(/^starter_owned_client_import_forbidden\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+$/u);
+      expect(findings?.[0]).toContain("Allowed: shared/routes");
+    }
+    for (const directory of ["node_modules/x", "src/dist", "build", "out", "coverage", ".vite", "src/.cache"]) {
+      const generated = await linterFor(config).calculateConfigForFile(`examples/neutral-store/owned/client/${directory}/index.ts`);
+      expect(generated?.rules?.["starter-ownership/client-imports"]).toBeUndefined();
+    }
+  });
+
   const entryMessage = "Starter client and shared code must import @openlup/platform values only from a browser-safe entry";
   const exportsMessage = "Import a workspace package only through a subpath";
   const sideEffectMessage = "leave behind a side effect import at runtime";
