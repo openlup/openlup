@@ -352,6 +352,76 @@ describe('installed starter browser CI', () => {
   it('permits counts and safe host diagnostics', () => {
     expect(() => scanPrivateOutput('102 passed (20s)\nNeutral store local candidate: http://127.0.0.1:4319\n' + 'safe_identifier_'.repeat(5))).not.toThrow();
   });
+  const sriToken = 'x'.repeat(43);
+  const sha512Body = `/${sriToken}/${'A'.repeat(41)}`;
+  const sha512Integrity = `sha512-${sha512Body}==`;
+
+  it.each([
+    ['SHA-1', `sha1-${'A'.repeat(27)}=`],
+    ['SHA-256', `sha256-${'A'.repeat(43)}=`],
+    ['SHA-384', `sha384-/${sriToken}/${'A'.repeat(19)}`],
+    ['SHA-512', sha512Integrity],
+  ])('permits a bounded %s integrity digest', (_algorithm, digest) => {
+    expect(() => scanPrivateOutput(JSON.stringify({ integrity: digest }))).not.toThrow();
+  });
+
+  it.each([
+    ['a bare token', sriToken],
+    ['a token beside a digest', `${sha512Integrity} ${sriToken}`],
+    ['the wrong length', `sha512-${sha512Body.slice(0, -1)}==`],
+    ['an unsupported prefix', `sha999-${sha512Body}==`],
+    ['a wrong algorithm length', `sha384-${sha512Body}`],
+    ['the wrong padding', `sha512-${sha512Body}=`],
+    ['a Base64url character', `sha512-${sha512Body.replace('/A', '/_')}==`],
+    ['nonzero pad bits', `sha512-${sha512Body.slice(0, -1)}B==`],
+    ['no left boundary', `other-${sha512Integrity}`],
+    ['no right boundary', `${sha512Integrity}A`],
+    ['an explicit credential label', `token: ${sha512Integrity}`],
+    ['an email containing a digest', `sha384-${'A'.repeat(64)}@example.test`],
+  ])('refuses private output with %s', (_case, value) => {
+    expect(() => scanPrivateOutput(value)).toThrow('starter_browser_private_output_detected');
+  });
+
+  it('refuses a captured private value inside a well-formed SRI digest', () => {
+    expect(() => scanPrivateOutput(sha512Integrity)).not.toThrow();
+    expect(() => scanPrivateOutput(sha512Integrity, [sriToken])).toThrow('starter_browser_private_output_detected');
+  });
+  it('scans readiness JSON and preserves package integrity on current and retained builds', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'browser-readiness-report-'));
+    const app = join(directory, 'verification.mjs');
+    // A public SHA-512 digest can contain a run of 43 Base64 characters between slashes.
+    const integrity = 'sha512-/' + 'A'.repeat(43) + '/' + 'A'.repeat(41) + '==';
+    const build = { source: 'claimed', packages: [{ name: '@openlup/core', version: '1.0.0', integrity }],
+      clients: [{ name: 'managed', digest: 'sha256:' + 'a'.repeat(64) }], proofFile: null };
+    const retainedIntegrity = integrity.replace('A'.repeat(43), 'B'.repeat(43));
+    const retainedBuild = { ...build, packages: [{ ...build.packages[0], integrity: retainedIntegrity }] };
+    const verdict = {
+      formatVersion: 1, runId: 'readiness-fixture', completedAt: new Date(0).toISOString(),
+      scenario: 'lost_response_reload', tier: 'fixture_preview', profile: 'demo', channel: 'browser_ui', width: 320,
+      result: 'passed', control: { kind: 'block_read', negates: 'awaiting_payment', applied: true },
+      build: retainedBuild, stimulus: {}, steps: [], findings: [],
+      harness: { runnerVersion: '1.0.0', catalogueVersion: 1, adapter: { kind: 'default', fields: [], digest: null },
+        autoProgress: [], observer: 'fixture', declaredOutcomes: [] },
+      durations: { totalMs: 0, byPhase: {} },
+    };
+    const input = {
+      candidate: { artifact: 'demo', configuration: 'demo', environment: 'local', database: 'unobserved', schema: 'unobserved' },
+      inventoryComplete: false, loadedPackages: [], contributions: [], vocabulary: [], exemptions: [],
+      bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
+      storefront: { configurations: ['demo'], bindingFile: 'host.ts', declaredOperations: {}, boundOperations: [],
+        recheck: 'npm run proof:fixture', build, verdicts: [verdict] },
+    };
+    await writeFile(app, `export const createVerificationInput = () => (${JSON.stringify(input)});`);
+    const cli = 'packages/platform/src/lifecycle/openlup.mjs';
+    const { status, stdout, stderr } = spawnSync(process.execPath, [cli, 'verify', '--app', app, '--json'], { encoding: 'utf8' });
+    expect(status).toBe(2);
+    const [flow] = JSON.parse(stdout).storefront.flows;
+    expect(flow.build).toEqual(build);
+    expect(flow.proven.tiers[0].present[0]).toMatchObject({ build: retainedBuild, freshness: 'stale' });
+    expect(stdout).toContain(`"integrity":"${integrity}"`);
+    expect(stdout).toContain(`"integrity":"${retainedIntegrity}"`);
+    expect(() => scanPrivateOutput(stdout + '\n' + stderr)).not.toThrow();
+  });
   it('runs fixture proof on its own runner and authenticates the database journeys', () => {
     const workflow = readFileSync('.github/workflows/published-tree-ci.yml', 'utf8');
     const install = workflow.split('  install-browser:')[1]!.split('  install-fixture:')[0]!;

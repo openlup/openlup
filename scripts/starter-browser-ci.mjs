@@ -225,8 +225,12 @@ export function watchStarterHost(child, configuration, defer, recordLoss) {
 }
 
 export function scanPrivateOutput(output, privateValues = []) {
+  // SRI uses standard Base64 with algorithm-specific length, padding and pad bits.
+  // Only the bare identifier heuristic can mistake these public digests for a token.
+  const withoutIntegrity = output.replace(/(?<![A-Za-z0-9+/_=-])(?:sha1-[A-Za-z0-9+/]{26}[AEIMQUYcgkosw048]=|sha256-[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=|sha384-[A-Za-z0-9+/]{64}|sha512-[A-Za-z0-9+/]{85}[AQgw]==)(?![A-Za-z0-9+/_=-])/gu, ' ');
   if (privateValues.some(value => value && output.includes(value))
-    || /(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|postgres(?:ql)?:\/\/|(?:token|quoteAcceptance|cookie|authorization)["']?\s*[:=]\s*["']?\S{16}|(?<![A-Za-z0-9_-])(?:rcv_)?[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]))/iu.test(output)) {
+    || /(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|postgres(?:ql)?:\/\/|(?:token|quoteAcceptance|cookie|authorization)["']?\s*[:=]\s*["']?\S{16})/iu.test(output)
+    || /(?<![A-Za-z0-9_-])(?:rcv_)?[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/iu.test(withoutIntegrity)) {
     throw new Error('starter_browser_private_output_detected');
   }
 }
