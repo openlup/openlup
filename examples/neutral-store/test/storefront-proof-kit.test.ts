@@ -2,6 +2,8 @@
 // the expected result and the judgement of a verdict, the command matchers over the starter's operations, the outcome
 // driver over the sandbox marker, the build identity, the verdict file and the summary text.
 import { afterEach, test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -327,7 +329,8 @@ test('verification reports database-less bindings and compares the newest worksp
   input = await createVerificationInput(app);
   assert.equal(input.storefront!.verdicts!.length, 3);
   flow = (await verifyApp(input)).storefront!.flows[0]!;
-  assert.ok(flow.proven.tiers[1]!.present.every(item => item.result === 'passed' && item.freshness === 'current' && item.workspaceClaim));
+  assert.deepEqual(flow.proven.tiers[1]!.present.map(item => [item.width, item.result]), [[1280, 'passed'], [320, 'failed']]);
+  assert.ok(flow.proven.tiers[1]!.present.every(item => item.freshness === 'current' && item.workspaceClaim));
   const caught = flow.plantedDefects.filter(item => item.result === 'caught');
   assert.ok(!caught.some(item => item.tier === 'postgres_sandbox' && item.width === 320));
   assert.ok(caught.some(item => item.tier === 'fixture_preview' && item.width === 320));
@@ -364,6 +367,11 @@ test('verification accepts both reachable tiers for a single managed profile and
         const row = verdictFor(target, expected.result, expected.result === 'not_run' ? notAdmittedFindings() : [], verdict => {
           Object.assign(verdict, { tier, width, build: current.build });
           verdict.runId = `${tier}-${runId}`;
+          if (expected.result !== 'not_run') {
+            verdict.control.applied = target.control.kind !== 'none';
+            if (target.control.action) verdict.control.action = target.control.action;
+            if (target.control.kind === 'other_policy') verdict.control.negates = 'awaiting_payment';
+          }
           verdict.harness.observer = fixture ? 'fixture' : 'package';
           verdict.harness.declaredOutcomes = expected.declared;
         });
@@ -385,6 +393,81 @@ test('verification accepts both reachable tiers for a single managed profile and
   assert.equal(missing.proven.tiers[1]!.state, 'met');
   assert.ok(missing.proven.findings.some(item => item.observed.includes('paid_pending_activation')
     && item.recheck === 'npm run proof:fixture -- --scenario paid_pending_activation --width 320'));
+});
+
+test('verification displays a judge refusal as failed for the affected proof slot only', async t => {
+  const app = await application({
+    ...verificationPackages,
+    'dist/index.html': 'managed build',
+    'owned/storefront-proof.json': await shippedText(),
+  });
+  const selected = await readStorefrontProof(app);
+  const current = await storefrontBuildIdentity(app, selected);
+  const target = storefrontScenarios.find(item => item.id === 'lost_response_reload')!;
+  const expected = expectedStorefrontResult(target, fixtureOutcomes);
+  for (const width of [320, 1280]) {
+    const row = verdictFor(target, 'passed', [], verdict => {
+      Object.assign(verdict, { tier: 'fixture_preview', width, build: current.build });
+      Object.assign(verdict.harness, { observer: 'fixture', declaredOutcomes: expected.declared });
+    });
+    const run = { runId: row.runId, scenario: row.scenario, width, proof: selected, identity: current, tier: 'fixture_preview' } as const;
+    assert.deepEqual(judgeStorefrontVerdict(expected, row, run), { ok: true });
+    if (width === 1280) row.harness.runnerVersion = '1.0.0';
+    await writeStorefrontVerdict(app, row);
+  }
+  const input = await createVerificationInput(app);
+  const report = await verifyApp(input);
+  const flow = report.storefront!.flows[0]!;
+  const rows = flow.proven.tiers[0]!.present;
+  await t.test('the rejected width is displayed as failed', () => {
+    const supplied = (input.storefront!.verdicts as StorefrontVerdict[]).find(row => row.width === 1280)!;
+    assert.equal(supplied.result, 'failed');
+    const rejected = rows.find(row => row.width === 1280)!;
+    assert.equal(rejected.result, 'failed');
+    assert.match(rejected.refusal?.cause ?? '', /runner_version_mismatch/u);
+  });
+  await t.test('the accepted width retains credit despite the shared run ID', () => {
+    const accepted = rows.find(row => row.width === 320)!;
+    assert.equal(accepted.result, 'passed');
+    assert.equal(accepted.refusal, undefined);
+    assert.deepEqual(flow.plantedDefects.filter(row => row.result === 'caught').map(row => row.width), [320]);
+  });
+});
+
+for (const kind of ['malformed', 'unreadable']) test(`verification reports a proof file that is ${kind} without aborting readiness`, async () => {
+  const path = 'owned/storefront-proof.json';
+  const app = await application({ ...verificationPackages, 'dist/index.html': 'managed build' });
+  const selected = await readStorefrontProof(app);
+  const current = await storefrontBuildIdentity(app, selected);
+  const target = storefrontScenarios.find(item => item.id === 'lost_response_reload')!;
+  const row = verdictFor(target, 'passed', [], verdict => {
+    Object.assign(verdict, { tier: 'fixture_preview', build: current.build });
+    Object.assign(verdict.harness, { observer: 'fixture', declaredOutcomes: [...fixtureOutcomes].sort() });
+  });
+  await writeStorefrontVerdict(app, row);
+  await mkdir(join(app, kind === 'malformed' ? 'owned' : path), { recursive: true });
+  if (kind === 'malformed') await writeFile(join(app, path), '{');
+  const verificationInput = new URL('../verification-input.ts', import.meta.url).href;
+  await writeFile(join(app, 'verification.mjs'), `import { createVerificationInput as assemble } from ${JSON.stringify(verificationInput)};
+    export const createVerificationInput = () => assemble(process.cwd());`);
+  const manifestPath = createRequire(import.meta.url).resolve('@openlup/platform/package.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  const cli = join(dirname(manifestPath), manifest.bin.openlup);
+  const result = spawnSync(process.execPath, [cli, 'verify', '--app', './verification.mjs', '--json'],
+    { cwd: app, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 2, result.stdout || result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.state, 'unknown');
+  const flow = report.storefront.flows[0];
+  assert.equal(flow.proven.state, 'unmet');
+  const refused = flow.proven.findings.find((finding: { file?: string }) => finding.file === path);
+  assert.ok(refused?.observed && refused.cause && refused.fix && refused.recheck);
+  const [retained] = flow.proven.tiers[0].present;
+  assert.equal(retained.result, 'failed');
+  assert.equal(retained.freshness, 'unknown');
+  assert.deepEqual(retained.refusal, refused);
+  assert.deepEqual(flow.plantedDefects, []);
 });
 
 test('verification refuses historical positive verdicts rejected by the serving-build judge', async () => {
@@ -560,6 +643,8 @@ test('verification refuses the newest retained owned row with a serving mismatch
       const row = verdictFor(target, result, [], v => {
         v.width = width;
         v.tier = 'fixture_preview';
+        if (target.control.kind === 'other_policy') v.control.negates = 'awaiting_payment';
+        if (target.control.kind === 'none') v.control.applied = false;
         v.harness.observer = 'fixture';
         v.harness.declaredOutcomes = [...fixtureOutcomes].sort();
         v.build = { source: 'claimed', packages: [...build!.packages], clients: [...build!.clients], proofFile: build!.proofFile };

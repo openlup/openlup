@@ -14,6 +14,7 @@ import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
 import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
+import { retainedVerdictSlotArgs, retainedVerdictSlotPass } from "./distribution-cli-proof/consumer-proof.ts";
 import { migrateStarterOwned, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
   includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
@@ -37,6 +38,13 @@ it("requires a named retained-verdict test pass even when the runner exits zero"
   };
   expect(run("predecessor proof")).not.toMatch(retainedOwnedVerdictPass);
   expect(run(name)).toMatch(retainedOwnedVerdictPass);
+});
+
+it("requires the candidate's retained storefront slot witness to pass", () => {
+  const result = spawnSync(process.execPath, retainedVerdictSlotArgs, { cwd: resolve("examples/neutral-store"), encoding: "utf8" });
+  assert.ifError(result.error);
+  expect(result.status, result.stderr || result.stdout).toBe(0);
+  expect(result.stdout).toMatch(retainedVerdictSlotPass);
 });
 
 const contractFiles = ["distribution-cli-proof.ts", "exact-set-qualification.mjs"];

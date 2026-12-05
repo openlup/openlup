@@ -170,8 +170,26 @@ export declare function inspectLegacyPostgresInstallRoles(db: PostgresInstallQue
 
 ```ts
 import type { StorefrontFlowDescriptor } from "./storefrontFlowReadiness.js";
+type ScenarioControl = {
+    readonly kind: string;
+    readonly action?: string;
+    readonly negates: string | null;
+};
+/**
+ * Control identities projected from the storefront scenario catalogue. App verification uses this inert data without
+ * loading the proof runner. The lifecycle tests compare every entry with the runner's effective controls.
+ * @internal
+ */
+export declare const storefrontScenarioControls: Readonly<Record<string, {
+    readonly expected: readonly ScenarioControl[];
+    readonly autoProgress?: {
+        readonly action: string;
+        readonly expected: ScenarioControl;
+    };
+}>>;
 /** The installed purchase continuation operations and proof obligations. @experimental */
 export declare const purchaseContinuationFlow: StorefrontFlowDescriptor;
+export {};
 ```
 ## dist/lifecycle/storefrontCapabilities.d.ts
 

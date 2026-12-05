@@ -5,11 +5,13 @@ import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/co
 import { parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import { storefrontScenarios } from '@openlup/platform/storefront/testing';
 import {
-  expectedStorefrontResult, failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureWidths,
-  judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof,
-  starterSandboxOutcomes, storefrontOwnershipFinding, summaryClientDigest, verdictDirectory,
+  expectedStorefrontResult, fixtureOutcomes, fixtureRecheck, fixtureWidths,
+  judgeStorefrontVerdict, observeStorefrontBuild, proofPath, readStorefrontProof,
+  starterSandboxOutcomes, summaryClientDigest, verdictDirectory,
 } from './browser/storefront-proof-kit.ts';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
+import { configurations, defaultConfigurationId } from './owned/store.config.ts';
+import { installationFinding } from './shared/refusals.ts';
 import { starterSellingConditions } from './shared/selling-conditions.ts';
 
 const appRoot = dirname(fileURLToPath(import.meta.url));
@@ -22,7 +24,7 @@ const declaredOperations = {
   'checkout.recovery': 'host/checkout-recovery.ts',
 };
 
-async function readVerdicts(root: string): Promise<StorefrontVerdict[]> {
+async function readVerdicts(root: string): Promise<Map<string, StorefrontVerdict>> {
   const directory = join(root, verdictDirectory);
   const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
@@ -43,7 +45,7 @@ async function readVerdicts(root: string): Promise<StorefrontVerdict[]> {
     if (!previous || verdict.completedAt > previous.completedAt ||
       (verdict.completedAt === previous.completedAt && verdict.runId > previous.runId)) newest.set(key, verdict);
   }
-  return [...newest.values()];
+  return newest;
 }
 
 function verdictRefusal(verdict: StorefrontVerdict, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
@@ -84,33 +86,43 @@ function verdictRefusal(verdict: StorefrontVerdict, proof: Awaited<ReturnType<ty
 
 /** Reports the local database-less composition by default. A host can supply its already composed bindings. */
 export async function createVerificationInput(root = appRoot, bindings: ApplicationBindings = pendingBindings()): Promise<ReadinessInput> {
-  const proof = await readStorefrontProof(root);
-  const [identity, retained] = await Promise.all([observeStorefrontBuild(root, proof.digest, undefined, undefined, proof.client), readVerdicts(root)]);
+  const declaration: {
+    proof?: Awaited<ReturnType<typeof readStorefrontProof>>;
+    proofFileRefusal?: StorefrontReadinessObservation['proofFileRefusal'];
+  } = await readStorefrontProof(root).then(proof => ({ proof }), (error: unknown) => {
+    const refusal = installationFinding(error);
+    if (!refusal) throw error;
+    return { proofFileRefusal: {
+      file: refusal.path, observed: `${refusal.path}: ${refusal.observed}`, cause: refusal.cause, fix: refusal.fix,
+      recheck: 'Correct the proof file and run ./lifecycle verify.',
+    } };
+  });
+  const { proof, proofFileRefusal } = declaration;
+  const [identity, retained] = await Promise.all([
+    observeStorefrontBuild(root, proof?.digest ?? null, undefined, undefined, proof?.client), readVerdicts(root),
+  ]);
   const { build } = identity;
-  const checked = retained.map(verdict => {
-    const refused = verdictRefusal(verdict, proof, identity);
-    const ownership = positiveStorefrontVerdict(verdict) ? storefrontOwnershipFinding(verdict, proof) : undefined;
-    const displayed = ownership ? failedStorefrontVerdict(verdict, ownership) : verdict;
-    const refusal = refused ?? ownership;
-    return { verdict: displayed, refusal: refusal && displayed.result === 'failed'
-      ? { ...refusal, observed: `failed — ${refusal.observed}` } : refusal };
+  const checked = [...retained].map(([slot, verdict]) => {
+    const refusal = proof && verdictRefusal(verdict, proof, identity);
+    return { slot, verdict: refusal ? { ...verdict, result: 'failed' } : verdict,
+      refusal: refusal && { ...refusal, observed: `failed — ${refusal.observed}` } };
   });
   const verdicts = checked.map(row => row.verdict);
-  const verdictRefusals = Object.fromEntries(checked.flatMap(({ verdict, refusal }) =>
-    refusal ? [[verdict.runId, refusal]] : []));
+  const verdictRefusals = Object.fromEntries(checked.flatMap(({ slot, refusal }) => refusal ? [[slot, refusal]] : []));
   const loadedPackages: ReadinessInput['loadedPackages'] = build.packages.map(({ name, version }) => ({
     name, version, kind: name === '@openlup/core' ? 'kernel' : 'rail', modules: [],
   }));
-  const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: proof.configuration,
+  const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: proof?.configuration ?? defaultConfigurationId,
     environment: 'local', database: 'unobserved', schema: 'unobserved' };
   return {
     candidate, inventoryComplete: false, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
     bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
     schemaProbe: { async observe() { return { database: candidate.database, version: null, objects: [] }; } },
     storefront: {
-      configurations: proof.proofFile.configurations, declaredOperations, bindingFile,
+      configurations: proof?.proofFile.configurations ?? Object.keys(configurations), declaredOperations, bindingFile,
       boundOperations: Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function'),
-      conditions: starterSellingConditions(), build, verdicts, verdictRefusals,
+      conditions: starterSellingConditions(), verdicts, verdictRefusals,
+      ...(proofFileRefusal ? { proofFileRefusal } : { build }),
       recheckByTier: { fixture_preview: 'npm run proof:fixture -- --scenario {scenario} --width {width}' },
       recheck: 'npm run proof:postgres -- --scenario {scenario}',
     } satisfies StorefrontReadinessObservation,

@@ -66,6 +66,12 @@ import {
   starterCatalogueFile,
 } from "./catalogue-upgrade.ts";
 
+const retainedVerdictSlotTest = "verification displays a judge refusal as failed for the affected proof slot only";
+export const retainedVerdictSlotArgs = [
+  "--test", "--test-reporter=tap", `--test-name-pattern=^${retainedVerdictSlotTest}$`, "test/storefront-proof-kit.test.ts",
+];
+export const retainedVerdictSlotPass = /^ok 1 - verification displays a judge refusal as failed for the affected proof slot only$/mu;
+
 export type UpgradePair = {
   from: string; to: string; fromVersion: string; toVersion: string; pristine?: boolean; browser?: CatalogueBrowser;
   evidence: {
@@ -465,11 +471,14 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       assert.equal(verification.formatVersion, 1);
       assert.equal(verification.storefront.flows[0].id, "purchase_continuation");
       assert.equal(verification.storefront.flows[0].bound.state, "unmet");
-      if (to.files["verification-input.ts"].includes("judgeStorefrontVerdict")) {
-        const flow = verification.storefront.flows[0];
-        assert.equal(flow.proven.state, "not_run");
-        assert(flow.proven.gaps.some((gap: { cause: string }) => gap.cause.includes("activation_pending")));
-      }
+      const flow = verification.storefront.flows[0];
+      assert.equal(flow.proven.state, "not_run");
+      assert(flow.proven.gaps.some((gap: { cause: string }) => gap.cause.includes("activation_pending")));
+      const retained = spawnSync(process.execPath, retainedVerdictSlotArgs,
+        { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+      assert.ifError(retained.error);
+      assert.equal(retained.status, 0, retained.stderr || retained.stdout);
+      assert.match(retained.stdout, retainedVerdictSlotPass);
       const summary = verification.storefront.sellStatus.summary;
       assert.match(summary, /^Sell status: [^\n]+$/u);
       process.stdout.write(summary + "\n");

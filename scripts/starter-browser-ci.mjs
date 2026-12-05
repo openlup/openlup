@@ -619,7 +619,7 @@ export async function proveOwnedFixtureCheckout(app, run) {
         completedAt: new Date(Date.parse(rejected.completedAt) - 1).toISOString(),
         result: duplicate ? 'safety_only' : 'passed',
         control: duplicate ? rejected.control : scenario === 'lost_response_edited_payload'
-          ? { kind: 'other_policy', negates: null, applied: true }
+          ? { kind: 'other_policy', negates: 'awaiting_payment', applied: true }
           : { kind: 'block_read', negates: 'awaiting_payment', applied: true },
         steps: rejected.steps.map(step => ({ ...step, path: checkout, clientBuild: build })),
       };

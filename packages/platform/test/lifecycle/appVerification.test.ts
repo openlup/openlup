@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ReadinessInput, StorefrontReadinessObservation } from "@openlup/core/readiness";
 import { verifyApp } from "../../src/lifecycle/appVerification.js";
+import { storefrontScenarioControls } from "../../src/lifecycle/purchaseContinuationFlow.js";
+import { POLICIES, type EffectiveControl } from "../../src/storefront/testing/runnerTypes.js";
+import { effectiveControl } from "../../src/storefront/testing/runnerValidation.js";
 import { storefrontCapabilities, storefrontSellStatus, type StorefrontVerdict } from "../../src/lifecycle/index.js";
 import { evaluateStorefrontFlow, purchaseContinuationFlow, storefrontScenarios } from "../../src/storefront/testing/index.js";
 
@@ -107,7 +110,8 @@ const storefront = {
 
 function verdicts(): StorefrontVerdict[] {
   return purchaseContinuationFlow.tiers.flatMap(tier => tier.scenarios.flatMap(scenario => [320, 1280].map(width => {
-    const control = storefrontScenarios.find(item => item.id === scenario.id)!.control;
+    const target = storefrontScenarios.find(item => item.id === scenario.id)!;
+    const control = effectiveControl(target, "refuse_changed", []);
     return {
       formatVersion: 1, runId: "run-0001", completedAt: "2026-01-01T00:00:00.000Z",
       tier: tier.id, scenario: scenario.id, profile: "local", channel: "browser_ui", width, result: scenario.result,
@@ -122,6 +126,18 @@ function verdicts(): StorefrontVerdict[] {
 }
 
 describe("storefront verification", () => {
+  it("uses the control identities from the scenario catalogue", () => {
+    const identity = ({ kind, action, negates }: EffectiveControl) => ({ kind, ...(action === undefined ? {} : { action }), negates });
+    const projected = Object.fromEntries(storefrontScenarios.map(scenario => {
+      const expected = POLICIES.map(policy => identity(effectiveControl(scenario, policy, [])));
+      const unique = [...new Map(expected.map(control => [JSON.stringify(control), control])).values()];
+      const action = scenario.control.kind === "omit_action" ? scenario.control.action : undefined;
+      const autoProgress = action ? { action, expected: identity(effectiveControl(scenario, POLICIES[0], [action])) } : undefined;
+      return [scenario.id, { expected: unique, ...(autoProgress ? { autoProgress } : {}) }];
+    }));
+    expect(storefrontScenarioControls).toEqual(projected);
+  });
+
   it("reports a missing operation with its composition file and accepts a checked recipe receipt only as host evidence", () => {
     const input = { ...storefront, boundOperations: storefront.boundOperations.slice(1) };
     const report = evaluateStorefrontFlow(purchaseContinuationFlow, input);
@@ -177,6 +193,12 @@ describe("storefront verification", () => {
       expect.objectContaining({ width: retry.width, result: "not_planted", control: expect.objectContaining({ kind: "omit_action", action: "retry_payment" }) }),
       expect.objectContaining({ result: "caught", control: expect.objectContaining({ kind: "other_policy" }) }),
     ]));
+    const contradicted = { ...newer, result: "passed", findings: [{
+      code: "vacuous_progress", run: "control", step: 0,
+      observed: "The control run reached the expected state.", cause: "The control did not prevent progress.",
+      fix: "Apply the control.", recheck: "Run the proof again.",
+    }] } satisfies StorefrontVerdict;
+    expect(evaluateStorefrontFlow(purchaseContinuationFlow, { ...storefront, verdicts: [contradicted, ...verdicts()] }).proven.state).toBe("unmet");
     for (const result of ["failed", "not_run", "safety_only", "future_result"]) {
       expect(evaluateStorefrontFlow(purchaseContinuationFlow, { ...storefront, verdicts: [{ ...newer, result }, ...evidence] }).proven.state).toBe("unmet");
     }
@@ -205,7 +227,7 @@ describe("storefront verification", () => {
     const slot = { scenario: previous.scenario, tier, width: previous.width, result: "caught" };
     expect(rejected.plantedDefects).not.toContainEqual(expect.objectContaining(slot));
     expect(rejected.proven.tiers.find(row => row.id === tier)?.present).toContainEqual(
-      expect.objectContaining({ observer, result: "passed", freshness: "current" }),
+      expect.objectContaining({ observer, result: "failed", freshness: "current" }),
     );
     for (const kind of tier === "postgres_sandbox" ? [compatible, "store"] : [compatible]) {
       newer.harness.observer = kind;
@@ -215,14 +237,45 @@ describe("storefront verification", () => {
     }
   });
 
-  it.each([{ profile: "other" }, { channel: "agent_protocol" }, { width: 390 }])(
-    "does not credit defects from verdicts outside the required slot %j", async change => {
-      const row = { ...verdicts()[0]!, ...change };
-      const report = await verifyApp({ ...composition(), storefront: { ...storefront, verdicts: [row] } });
-      expect(report.storefront!.flows[0]!.proven.state).toBe("unmet");
-      expect(report.storefront!.flows[0]!.plantedDefects).toEqual([]);
-    },
-  );
+  it.each([
+    [{ profile: "retired" }, "configuration"],
+    [{ channel: "agent_protocol" }, "channel"],
+    [{ width: 390 }, "width"],
+    [{ tier: "retired_tier" }, "tier"],
+  ] as const)("diagnoses a current activation verdict outside the required slot %j", async (change, dimension) => {
+    const activation = verdicts().find(row => row.scenario === "paid_pending_activation" && row.width === 320)!;
+    const row = { ...activation, ...change };
+    const report = await verifyApp({ ...composition(), storefront: { ...storefront, verdicts: [row] } });
+    const flow = report.storefront!.flows[0]!;
+    expect(flow.proven.state).toBe("unmet");
+    expect(flow.plantedDefects).toEqual([]);
+    const displayed = flow.proven.tiers.find(tier => tier.id === row.tier)!.present[0]!;
+    expect(displayed.refusal).toMatchObject({
+      observed: expect.stringContaining(activation.scenario),
+      cause: expect.stringContaining(dimension),
+      fix: expect.any(String),
+      recheck: expect.stringContaining(activation.scenario),
+    });
+    expect(flow.proven.findings).toContainEqual(displayed.refusal);
+    expect(displayed.result).toBe("failed");
+  });
+
+  it.each([
+    ["continue_payment", "awaiting_payment"],
+    ["retry_payment", "paid"],
+  ])("refuses an applied %s control in the activation proof slot", async (action, negates) => {
+    const rows = verdicts();
+    const activation = rows.find(row => row.scenario === "paid_pending_activation" && row.width === 320)!;
+    activation.control = { kind: "omit_action", action, negates, applied: true };
+    const report = await verifyApp({ ...composition(), storefront: { ...storefront, verdicts: rows } });
+    const flow = report.storefront!.flows[0]!;
+    expect(flow.proven.tiers[0]!.state).toBe("unmet");
+    expect(flow.proven.tiers[0]!.present).toContainEqual(expect.objectContaining({
+      scenario: activation.scenario, width: 320, refusal: expect.objectContaining({ cause: expect.stringContaining("block_read") }),
+    }));
+    expect(flow.plantedDefects).not.toContainEqual(expect.objectContaining({ scenario: activation.scenario, width: 320, result: "caught" }));
+    expect(flow.plantedDefects).toContainEqual(expect.objectContaining({ scenario: activation.scenario, width: 1280, result: "caught" }));
+  });
 
   it("adds a flow list and sell status only for opt-in consumers", async () => {
     const input = composition();

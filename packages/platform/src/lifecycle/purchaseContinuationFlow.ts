@@ -1,5 +1,31 @@
 import type { StorefrontFlowDescriptor } from "./storefrontFlowReadiness.js";
 
+type ScenarioControl = { readonly kind: string; readonly action?: string; readonly negates: string | null };
+
+/**
+ * Control identities projected from the storefront scenario catalogue. App verification uses this inert data without
+ * loading the proof runner. The lifecycle tests compare every entry with the runner's effective controls.
+ * @internal
+ */
+export const storefrontScenarioControls: Readonly<Record<string, {
+  readonly expected: readonly ScenarioControl[];
+  readonly autoProgress?: { readonly action: string; readonly expected: ScenarioControl };
+}>> = {
+  lost_response_reload: { expected: [{ kind: "block_read", negates: "awaiting_payment" }] },
+  duplicate_submit: { expected: [{ kind: "none", negates: null }] },
+  lost_response_edited_payload: { expected: [
+    { kind: "other_policy", negates: "awaiting_payment" },
+    { kind: "other_policy", negates: "details_changed" },
+  ] },
+  reload_pending_attempt: { expected: [{ kind: "block_read", negates: "paid" }] },
+  decline_retry: {
+    expected: [{ kind: "omit_action", action: "retry_payment", negates: "paid" }],
+    autoProgress: { action: "retry_payment", expected: { kind: "block_read", negates: "paid" } },
+  },
+  paid_pending_activation: { expected: [{ kind: "block_read", negates: "paid_pending_activation" }] },
+  client_action_pending_reload_return: { expected: [{ kind: "block_read", negates: "paid" }] },
+};
+
 const recovery = Object.freeze([
   Object.freeze({ id: "lost_response_reload", result: "passed" }),
   Object.freeze({ id: "duplicate_submit", result: "safety_only" }),

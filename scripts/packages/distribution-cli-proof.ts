@@ -8,6 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { starterUpgradeSnapshot } from "./starter-snapshot.ts";
+import { retainedVerdictSlotArgs, retainedVerdictSlotPass } from "./distribution-cli-proof/consumer-proof.ts";
 import { starterLifecycle } from "./distribution-cli-proof/starter-reconcile.ts";
 import type { StoreConfig } from "../../examples/neutral-store/shared/config.ts";
 
@@ -529,12 +530,13 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       const verification = site("upgrade_sell_status_decode", "upgrade_sell_status_decode_failed", () => JSON.parse(diagnosis.stdout));
       const summary = verification.storefront?.sellStatus?.summary;
       site("upgrade_sell_status_shape", "upgrade_sell_status_missing", () => assert(typeof summary === "string" && /^Sell status: [^\n]+$/u.test(summary)));
-      if (site("upgrade_readiness_judge", "upgrade_verification_input_read_failed",
-        () => readFileSync(join(to, "verification-input.ts"), "utf8").includes("judgeStorefrontVerdict"))) {
-        site("upgrade_readiness_gap", "upgrade_readiness_gap_missing", () => assert(
-          verification.storefront.flows[0].proven.gaps.some((finding: { cause: string }) => finding.cause.includes("activation_pending")),
-        ));
-      }
+      site("upgrade_readiness_gap", "upgrade_readiness_gap_missing", () => assert(
+        verification.storefront.flows[0].proven.gaps.some((finding: { cause: string }) => finding.cause.includes("activation_pending")),
+      ));
+      const retainedSlot = site("upgrade_readiness_retained_slot", "upgrade_readiness_retained_slot_failed",
+        () => run(from, process.execPath, retainedVerdictSlotArgs), { exit: true });
+      site("upgrade_readiness_retained_slot", "upgrade_readiness_retained_slot_missing",
+        () => assert.match(checked(retainedSlot), retainedVerdictSlotPass), { exit: retainedSlot.status });
       site("upgrade_sell_status_write", "upgrade_sell_status_write_failed", () => process.stdout.write(summary + "\n"));
     }
     const committedVerifier = verifier("cutover");

@@ -208,7 +208,7 @@ export interface StorefrontReadinessObservation {
     };
     /** Inert data in the platform's storefront verdict format. */
     readonly verdicts?: readonly unknown[];
-    /** Refusals from the producing harness, keyed by verdict run ID. */
+    /** Refusals from the observing harness, keyed by JSON.stringify([scenario, tier, profile, channel, width ?? null]). */
     readonly verdictRefusals?: Readonly<Record<string, {
         readonly observed: string;
         readonly cause: string;
@@ -216,6 +216,14 @@ export interface StorefrontReadinessObservation {
         readonly recheck: string;
         readonly file?: string;
     }>>;
+    /** A proof declaration could not be read or admitted. No verdict is credited for that declaration. */
+    readonly proofFileRefusal?: {
+        readonly observed: string;
+        readonly cause: string;
+        readonly fix: string;
+        readonly recheck: string;
+        readonly file: string;
+    };
     /** Tier-specific commands may substitute {scenario} and, for browser proofs, {width}. */
     readonly recheckByTier?: Readonly<Record<string, string>>;
     readonly recheck: string;
