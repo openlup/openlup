@@ -613,14 +613,16 @@ await act('store.unregistered', { answer: 42 }, 'example-command-key');
   // Run the pending client compiler while the overlapping build's declaration compiler is paused.
   await writeFile(resolve(shim, 'tsc'), `#!${process.execPath}
 import { spawnSync } from 'node:child_process';
-const compile = (args, cwd) => spawnSync(process.execPath, [${JSON.stringify(compiler)}, ...args], { cwd, stdio: 'inherit' }).status ?? 1;
+import { argv, cwd, execPath } from 'node:process';
+const compile = (args, directory) => spawnSync(execPath, [${JSON.stringify(compiler)}, ...args], { cwd: directory, stdio: 'inherit' }).status ?? 1;
 const client = compile(['--noEmit'], ${JSON.stringify(unit)});
-const build = compile(process.argv.slice(2), process.cwd());
+const build = compile(argv.slice(2), cwd());
 process.exitCode = client || build;
 `, { mode: 0o755 });
   await writeFile(resolve(unit, 'overlap.mjs'), `import { fileURLToPath } from 'node:url';
+import { env } from 'node:process';
 import { runClientTask } from '../../client-unit.mjs';
-process.env.PATH = ${JSON.stringify(shim + delimiter)} + process.env.PATH;
+env.PATH = ${JSON.stringify(shim + delimiter)} + env.PATH;
 process.exitCode = runClientTask(fileURLToPath(new URL('../..', import.meta.url)), 'build');
 `);
   const manifest = resolve(unit, 'package.json');
