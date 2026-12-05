@@ -1,5 +1,5 @@
 export const up = 'Run `./lifecycle up`.';
-export const hostPortFix = 'Pass a valid `--port <1024–65535>`.';
+export const hostPortFix = 'Pass --port <1024–65535>, or pass --port 0 on a database-less loopback host.';
 export const rulesRecheck = 'Run `node --test owned/catalogue-rules.test.cjs`, then `./lifecycle up`.';
 export const ownedClientImportRefusalCode = 'starter_owned_client_import_forbidden';
 export const ownedClientImportGuidance = {

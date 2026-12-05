@@ -347,12 +347,14 @@ export function proveStarterFixtureCommands(app: string) {
   }
 }
 
-export function proveStarterPortRefusals(app: string) {
+export function proveStarterPortRefusals(app: string, legacyHostPortRefusal = false) {
   const options = { cwd: app, env: { ...isolatedConsumerEnv(), PATH: "", OPENLUP_STARTER_PORT: "6000" }, encoding: "utf8" as const };
   const host = spawnSync(process.execPath, ["host/server.ts", "--port", "1023"], options);
   assert.ifError(host.error);
   assert.equal(host.status, 1);
-  assert.match(host.stderr, /starter_port_invalid\nFix: Pass a valid `--port <1024–65535>`/u);
+  assert.match(host.stderr, legacyHostPortRefusal
+    ? /^starter_port_invalid\nFix: Pass a valid `--port <1024–65535>`\.$/mu
+    : /^Error: starter_port_invalid\nObserved: .+\nCause: .+\nFix: Pass --port <1024–65535>, or pass --port 0 on a database-less loopback host\.\nRecheck: .+$/mu);
   const lifecycle = spawnSync(process.execPath, [starterLifecycle, "up", "--json"], options);
   assert.ifError(lifecycle.error);
   assert.equal(lifecycle.status, 2);
