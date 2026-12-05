@@ -207,31 +207,34 @@ describe("storefront verification", () => {
   it.each([
     ["postgres_sandbox", "fixture", "package"],
     ["fixture_preview", "package", "fixture"],
-  ])("refuses a newer %s verdict from the %s observer", async (tier, observer, compatible) => {
+  ])("refuses a judged %s verdict from the %s observer", async (tier, observer, compatible) => {
     const evidence = verdicts();
-    const previous = evidence.find(row => row.tier === tier && row.control.applied)!;
-    const newer = structuredClone(previous);
-    newer.runId = "run-0002";
-    newer.harness.observer = observer;
+    const changed = evidence.find(row => row.tier === tier && row.control.applied)!;
+    changed.harness.observer = observer;
     const verify = async () => (await verifyApp({
-      ...composition(), storefront: { ...storefront, verdicts: [...evidence, newer] },
-    })).storefront!.flows[0]!;
-    const rejected = await verify();
+      ...composition(), storefront: { ...storefront, judgedVerdicts: evidence },
+    })).storefront!;
+    const rejectedReport = await verify();
+    const rejected = rejectedReport.flows[0]!;
+    expect(rejected.proven.state).toBe("unmet");
+    expect(rejectedReport.sellStatus.capabilities.find(row => row.id === "purchase_continuation")?.proof).toBe("unmet");
     expect(rejected.proven.tiers.find(row => row.id === tier)?.state).toBe("unmet");
     expect(rejected.proven.findings).toEqual(expect.arrayContaining([expect.objectContaining({
       observed: expect.stringContaining(observer),
       cause: expect.stringContaining(tier),
       fix: expect.stringContaining(compatible),
-      recheck: expect.stringContaining(previous.scenario),
+      recheck: expect.stringContaining(changed.scenario),
     })]));
-    const slot = { scenario: previous.scenario, tier, width: previous.width, result: "caught" };
+    const slot = { scenario: changed.scenario, tier, width: changed.width, result: "caught" };
     expect(rejected.plantedDefects).not.toContainEqual(expect.objectContaining(slot));
     expect(rejected.proven.tiers.find(row => row.id === tier)?.present).toContainEqual(
       expect.objectContaining({ observer, result: "failed", freshness: "current" }),
     );
     for (const kind of tier === "postgres_sandbox" ? [compatible, "store"] : [compatible]) {
-      newer.harness.observer = kind;
-      const accepted = await verify();
+      changed.harness.observer = kind;
+      const acceptedReport = await verify();
+      expect(acceptedReport.sellStatus.capabilities.find(row => row.id === "purchase_continuation")?.proof).toBe("proven");
+      const accepted = acceptedReport.flows[0]!;
       expect(accepted.proven.state).toBe("met");
       expect(accepted.plantedDefects).toContainEqual(expect.objectContaining(slot));
     }
@@ -291,7 +294,7 @@ describe("storefront verification", () => {
     const rows = verdicts();
     const activation = rows.find(row => row.scenario === "paid_pending_activation" && row.width === 320)!;
     activation.control = { kind: "omit_action", action, negates, applied: true };
-    const report = await verifyApp({ ...composition(), storefront: { ...storefront, verdicts: rows } });
+    const report = await verifyApp({ ...composition(), storefront: { ...storefront, judgedVerdicts: rows } });
     const flow = report.storefront!.flows[0]!;
     expect(flow.proven.tiers[0]!.state).toBe("unmet");
     expect(flow.proven.tiers[0]!.present).toContainEqual(expect.objectContaining({
@@ -301,12 +304,49 @@ describe("storefront verification", () => {
     expect(flow.plantedDefects).toContainEqual(expect.objectContaining({ scenario: activation.scenario, width: 1280, result: "caught" }));
   });
 
+  it("projects only the host-judged snapshot into sell status and caught defects", async () => {
+    const evidence = verdicts();
+    const slot = { scenario: "lost_response_reload", tier: "fixture_preview", width: 320,
+      control: { kind: "block_read", applied: true, negates: "awaiting_payment" } };
+    const base = { ...storefront, conditions: { subscriptions: true, uses_purchase_continuation: true } };
+    async function read(input: StorefrontReadinessObservation) {
+      const report = (await verifyApp({ ...composition(), storefront: input })).storefront!;
+      expect(storefrontSellStatus(input)).toEqual(report.sellStatus);
+      const capability = report.sellStatus.capabilities.find(row => row.id === "purchase_continuation")!;
+      const pending = report.sellStatus.summary.split(" | ").find(section => section.startsWith("proof pending"))!;
+      return { capability, pending, flow: report.flows[0]!, sellStatus: report.sellStatus };
+    }
+    const judged = await read({ ...base, judgedVerdicts: evidence });
+    expect(judged.flow.proven.state).toBe("met");
+    expect(judged.capability.proof).toBe("proven");
+    expect(judged.pending).not.toContain("purchase_continuation");
+    expect(judged.sellStatus.capabilities.filter(row => row.id !== judged.capability.id).every(row => row.proof === "not_run")).toBe(true);
+    expect(judged.flow.plantedDefects).toContainEqual(expect.objectContaining({ ...slot, result: "caught" }));
+
+    const legacy = await read({ ...base, verdicts: evidence });
+    expect(legacy.flow.proven.state).toBe("unmet");
+    expect(legacy.capability.proof).toBe("unmet");
+    expect(legacy.pending).toContain("purchase_continuation");
+    expect(legacy.flow.proven.tiers[0]!.present).toContainEqual(expect.objectContaining({
+      ...slot, result: "passed", freshness: "current",
+      refusal: expect.objectContaining({ fix: expect.stringContaining("supply the judged snapshot") }),
+    }));
+    expect(legacy.flow.plantedDefects.filter(row => row.result === "caught")).toEqual([]);
+    const stale = await read({ ...base, verdicts: evidence, build: { ...build, proofFile: digest } });
+    expect(stale.flow.proven.findings).toContainEqual(expect.objectContaining({ observed: expect.stringContaining("stale verdict") }));
+
+    const empty = await read({ ...base, verdicts: evidence, judgedVerdicts: [] });
+    expect(empty.flow.proven.tiers.flatMap(tier => tier.present)).toEqual([]);
+    expect(empty.flow.proven.state).toBe("not_run");
+    expect(empty.capability.proof).toBe("not_run");
+  });
+
   it("adds a flow list and sell status only for opt-in consumers", async () => {
     const input = composition();
     expect(await verifyApp(input)).not.toHaveProperty("storefront");
     const evidence = verdicts();
     const report = await verifyApp({ ...input, storefront: { ...storefront, conditions: { subscriptions: true, takes_cards: false },
-      boundCapabilities: ["recurring_consent_evidence"], verdicts: evidence } });
+      boundCapabilities: ["recurring_consent_evidence"], judgedVerdicts: evidence } });
     const parsed = JSON.parse(JSON.stringify(report));
     expect(parsed.storefront.flows).toMatchObject([{ id: "purchase_continuation", build, proven: { state: "met" } }]);
     const another = { ...purchaseContinuationFlow, id: "another_flow" };

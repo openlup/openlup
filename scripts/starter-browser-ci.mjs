@@ -5,10 +5,11 @@ import { once } from 'node:events';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { env as processEnvironment } from 'node:process';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import pg from 'pg';
 import { runPostgresContainer, waitForPostgresTcpReady } from '../tests/helpers/postgresContainer.ts';
 import { imageIo, imageReference, pullWithRetry, readCiImage } from './ci-image-pull.mjs';
@@ -460,16 +461,57 @@ export function browserContainerArguments(app, reference, name, localImage, moun
 /** Where the storefront proof writes its verdicts and run manifest, relative to the application root. */
 export const storefrontVerdictDirectory = '.context/storefront-verdicts';
 
+const continuationId = 'purchase_continuation';
+const activationGap = 'The starter PostgreSQL driver does not produce activation_pending.';
+
 async function purchaseReadiness(app, command, env, json = true) {
   const output = await command(process.execPath, ['lifecycle.mjs', 'verify', ...(json ? ['--json'] : [])],
     app, env, browserCommandTimeoutMs, 2);
-  return json ? JSON.parse(output).storefront.flows.find(flow => flow.id === 'purchase_continuation').proven : output;
+  if (!json) return output;
+  const { flows, sellStatus } = JSON.parse(output).storefront;
+  return {
+    proven: flows.find(flow => flow.id === continuationId).proven,
+    proof: sellStatus.capabilities.find(row => row.id === continuationId)?.proof,
+    summary: sellStatus.summary,
+  };
 }
 
 function assertFixtureReadiness(proven) {
-  if (proven.tiers.find(tier => tier.id === 'fixture_preview')?.state !== 'met'
-    || !proven.gaps?.some(finding => finding.observed.includes('paid_pending_activation') && finding.cause.includes('activation_pending')))
+  const fixture = proven.tiers.find(tier => tier.id === 'fixture_preview');
+  if (fixture?.state !== 'met'
+    || !proven.configurations.every(profile => [320, 1280].every(width => fixture.present.some(row =>
+      row.profile === profile && row.width === width && row.scenario === 'paid_pending_activation'
+      && row.result === 'passed' && row.freshness === 'current' && row.control.applied && !row.refusal)))
+    || !proven.gaps?.some(finding => finding.observed.includes('paid_pending_activation') && finding.cause === activationGap))
     throw new Error('starter_browser_fixture_readiness_missing');
+}
+
+async function assertOrdinaryFixtureReadiness(app, command, env) {
+  const directory = join(app, storefrontVerdictDirectory);
+  const bytes = async () => {
+    const names = (await readdir(directory, { withFileTypes: true }))
+      .filter(entry => entry.isFile()).map(entry => entry.name).sort();
+    return Promise.all(names.map(async name => [name, await readFile(join(directory, name))]));
+  };
+  const before = await bytes();
+  const { proven, proof, summary } = await purchaseReadiness(app, command, env);
+  assertFixtureReadiness(proven);
+  const rendered = await purchaseReadiness(app, command, env, false);
+  if (proof !== 'unmet' || proven.state !== 'unmet' ||
+    proven.tiers.find(tier => tier.id === 'postgres_sandbox')?.state !== 'not_run' ||
+    !rendered.includes(summary) || !rendered.includes(activationGap))
+    throw new Error('starter_browser_fixture_sell_status');
+  if (!isDeepStrictEqual(await bytes(), before)) throw new Error('starter_browser_verify_changed_evidence');
+
+  const index = join(app, 'dist/index.html');
+  const served = await readFile(index);
+  await writeFile(index, Buffer.concat([served, Buffer.from('\n<!-- changed served build -->\n')]));
+  try {
+    const changed = await purchaseReadiness(app, command, env);
+    if (changed.proof !== 'unmet' || changed.proven.tiers.find(tier => tier.id === 'fixture_preview')?.state !== 'unmet' ||
+      !changed.proven.findings.some(finding => finding.observed.includes('stale verdict')))
+      throw new Error('starter_browser_fixture_served_build_still_credited');
+  } finally { await writeFile(index, served); }
 }
 
 export function browserArguments(app, reference, name, localImage, proofRun, { scaffold = false } = {}) {
@@ -790,30 +832,61 @@ export async function proveOwnedFixtureCheckout(app, run) {
   await requireExit('build', 'npm', ['run', 'build'], 0);
   assertVerdict(await runBrowser('mixed_client', 1, /checkout_client_mismatch.*\/checkout.*\/configure\/checkout/u), 'failed', 'checkout_client_mismatch');
 
+  const directory = join(app, storefrontVerdictDirectory);
+  const history = await mkdtemp(join(dirname(app), 'owned-fixture-history-'));
+  await rename(directory, join(history, 'mixed-client'));
   await declare(checkout + '?leave-owned=1', false);
-  const rejected = await runBrowser('wrong_build', 1, /clients_mismatch/u);
-  assertVerdict(rejected, 'failed', 'clients_mismatch');
-  // Populate the other required slots and an older success in the rejected slot.
-  const build = 'owned:' + rejected.build.clients.find(item => item.name === 'owned').digest;
-  for (const scenario of ['lost_response_reload', 'lost_response_edited_payload', 'duplicate_submit']) {
+
+  const installed = createRequire(join(app, 'package.json'));
+  const { purchaseContinuationFlow } = await import(pathToFileURL(installed.resolve('@openlup/platform/lifecycle')).href);
+  const { storefrontScenarios } = await import(pathToFileURL(installed.resolve('@openlup/platform/storefront/testing')).href);
+  const {
+    expectedStorefrontResult, fixtureOutcomes, judgeStorefrontVerdict, proofOwnsCheckout, readStorefrontProof,
+    recordStorefrontRun, storefrontBuildIdentity, writeStorefrontVerdict,
+  } = await import(pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href);
+  const tier = 'fixture_preview';
+  const proof = await readStorefrontProof(app, tier);
+  const identity = await storefrontBuildIdentity(app, proof, undefined, tier);
+  const clientBuild = 'owned:' + identity.build.clients.find(item => item.name === 'owned').digest;
+  const supports = purchaseContinuationFlow.tiers.find(item => item.id === tier).scenarios;
+  for (const { id } of supports) {
+    const scenario = storefrontScenarios.find(item => item.id === id);
+    const expected = expectedStorefrontResult(scenario, fixtureOutcomes);
+    const { kind, action, negates } = scenario.control;
+    const policies = scenario.steps.find(step => step.kind === 'expect' && step.byPolicy)?.byPolicy;
+    const alternate = policies && Object.keys(policies).find(policy => policy !== proof.proofFile.changedPayloadPolicy);
+    const checkoutPath = proofOwnsCheckout(proof) ? proof.proofFile.routes.surfaces.checkout : checkout;
     for (const width of [320, 1280]) {
-      const duplicate = scenario === 'duplicate_submit';
-      const runId = `support-${scenario}-${width}`;
-      const row = { ...rejected, runId, scenario, width, findings: [],
-        completedAt: new Date(Date.parse(rejected.completedAt) - 1).toISOString(),
-        result: duplicate ? 'safety_only' : 'passed',
-        control: duplicate ? rejected.control : scenario === 'lost_response_edited_payload'
-          ? { kind: 'other_policy', negates: 'awaiting_payment', applied: true }
-          : { kind: 'block_read', negates: 'awaiting_payment', applied: true },
-        steps: rejected.steps.map(step => ({ ...step, path: checkout, clientBuild: build })),
+      const runId = `support-${id}-${width}`;
+      const row = {
+        formatVersion: 1, runId, scenario: id, width, tier, channel: 'browser_ui', profile: proof.configuration,
+        completedAt: '2000-01-01T00:00:00.000Z', result: expected.result, findings: [], build: identity.build,
+        control: { kind, negates: alternate ? policies[alternate].state : negates, applied: kind !== 'none', ...(action ? { action } : {}) },
+        harness: { ...identity.harness, catalogueVersion: 1, observer: 'fixture', declaredOutcomes: expected.declared,
+          autoProgress: proof.proofFile.autoProgress ?? [], adapter: { kind: 'default', fields: [], digest: null } },
+        steps: [{ index: 0, run: 'clean', phase: 'stimulus', action: 'place_order', expectedAnchor: null, observedAnchors: [],
+          path: checkoutPath, clientBuild, elapsedMs: 1, ledger: null,
+          commands: [{ operation: 'create', ordinal: 0, key: { present: true, sameAs: null } }] }],
+        checkoutCreates: [{ path: checkoutPath, build: clientBuild }],
+        stimulus: { create: 1 }, durations: { totalMs: 1, byPhase: {} },
       };
-      await writeFile(join(app, storefrontVerdictDirectory, `${scenario}.${width}.${runId}.json`), JSON.stringify(row));
+      const judged = judgeStorefrontVerdict(expected, row, { runId, scenario: id, width, proof, identity, tier });
+      if (!judged.ok) throw new Error(`starter_owned_fixture_support_verdict: ${id} ${width} ${judged.reason}`);
+      await writeStorefrontVerdict(app, row);
+      await recordStorefrontRun(app, 'support-fixture', { runId, scenario: id, width, tier, configuration: proof.configuration });
     }
   }
-  const verification = JSON.parse(await requireExit('verify', process.execPath, ['lifecycle.mjs', 'verify', '--json'], 2));
-  const fixture = verification.storefront.flows[0].proven.tiers.find(tier => tier.id === 'fixture_preview');
+  const verify = async () => JSON.parse(await requireExit('verify', process.execPath, ['lifecycle.mjs', 'verify', '--json'], 2))
+    .storefront.flows[0].proven.tiers.find(item => item.id === tier);
+  const before = await verify();
+  if (before.state !== 'met' || before.present.length !== supports.length * 2)
+    throw new Error('starter_owned_fixture_support_not_credited');
+
+  const rejected = await runBrowser('wrong_build', 1, /clients_mismatch/u);
+  assertVerdict(rejected, 'failed', 'clients_mismatch');
+  const fixture = await verify();
   const failures = fixture.present.filter(row => row.result === 'failed' && row.freshness === 'current');
-  if (fixture.state !== 'unmet' || fixture.present.length !== 6 || failures.length !== 1 ||
+  if (fixture.state !== 'unmet' || fixture.present.length !== before.present.length || failures.length !== 1 ||
     fixture.present.some(row => row.freshness !== 'current') ||
     failures[0].scenario !== 'duplicate_submit' || failures[0].width !== 1280)
     throw new Error('starter_owned_fixture_rejected_verification_credit');
@@ -925,8 +998,7 @@ export async function runStarterBrowser(options) {
         console.log(`Starter browser image resolution: ${Math.round(performance.now() - started)} ms`);
       }
       phase = 'application';
-      await mkdir(join(root, '.context/scratch'), { recursive: true });
-      const scratch = await mkdtemp(join(root, '.context/scratch/starter-browser-'));
+      const scratch = await mkdtemp(join(tmpdir(), 'starter-browser-'));
       defer(() => rm(scratch, { recursive: true, force: true }));
       const app = join(scratch, 'app');
       defer(async () => {
@@ -964,6 +1036,9 @@ export async function runStarterBrowser(options) {
         await command(process.execPath, ['node_modules/@playwright/test/cli.js', 'install', 'chromium', '--only-shell'], app, env);
         console.log(`Starter fixture browser download: ${Math.round(performance.now() - downloadStarted)} ms`);
         phase = 'fixture_proof';
+        const empty = await purchaseReadiness(app, command, env);
+        if (empty.proof !== 'not_run' || empty.proven.state !== 'not_run' ||
+          empty.proven.tiers.some(tier => tier.present.length)) throw new Error('starter_browser_unbuilt_fixture_credited');
         const report = join(app, '.context', browserReportName);
         let failedReport, commandFailure;
         try {
@@ -975,7 +1050,7 @@ export async function runStarterBrowser(options) {
         } finally {
           await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport, console.log, commandFailure);
         }
-        assertFixtureReadiness(await purchaseReadiness(app, command, env));
+        await assertOrdinaryFixtureReadiness(app, command, env);
         phase = 'fixture_states';
         await runRequiredBrowserWitness({
           label: 'named fixture states', report, requiredTitles: fixtureStateTests, privateValues,
@@ -1273,16 +1348,17 @@ ${error.cause?.stderr ?? ''}` };
             reserveMs: !options.groups || options.groups.includes(catalogueUpgradeGroupIndex) ? catalogueUpgradeReserveMs : groupCleanupReserveMs });
       if (fixtureActivationPath) {
         phase = 'storefront_readiness';
-        const ready = await purchaseReadiness(app, command, env);
+        const { proven: ready, proof: capability, summary } = await purchaseReadiness(app, command, env);
         assertFixtureReadiness(ready);
-        if (ready.state !== 'met' || ready.configurations.length !== 1 || ready.configurations[0] !== proof.configuration
+        if (capability !== 'proven' || ready.state !== 'met' || ready.configurations.length !== 1 || ready.configurations[0] !== proof.configuration
           || ready.tiers.find(tier => tier.id === 'postgres_sandbox')?.state !== 'met')
           throw new Error('starter_browser_combined_readiness_unmet');
-        if (!(await purchaseReadiness(app, command, env, false)).includes('The starter PostgreSQL driver does not produce activation_pending.'))
+        const rendered = await purchaseReadiness(app, command, env, false);
+        if (!rendered.includes(summary) || !rendered.includes(activationGap))
           throw new Error('starter_browser_activation_gap_missing');
         await rm(fixtureActivationPath);
-        const missing = await purchaseReadiness(app, command, env);
-        if (missing.tiers.find(tier => tier.id === 'fixture_preview')?.state !== 'unmet'
+        const { proven: missing, proof: incomplete } = await purchaseReadiness(app, command, env);
+        if (incomplete !== 'unmet' || missing.state !== 'unmet' || missing.tiers.find(tier => tier.id === 'fixture_preview')?.state !== 'unmet'
           || missing.tiers.find(tier => tier.id === 'postgres_sandbox')?.state !== 'met'
           || !missing.findings.some(finding => finding.observed.includes('paid_pending_activation') && finding.recheck.includes('proof:fixture')))
           throw new Error('starter_browser_fixture_activation_not_required');

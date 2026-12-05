@@ -5,9 +5,9 @@ import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/co
 import { parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import { storefrontScenarios } from '@openlup/platform/storefront/testing';
 import {
-  expectedStorefrontResult, fixtureOutcomes, fixtureRecheck, fixtureWidths,
-  judgeStorefrontVerdict, observeStorefrontBuild, proofPath, readStorefrontProof,
-  starterSandboxOutcomes, summaryClientDigest, verdictDirectory,
+  expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
+  judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, readStorefrontRunContexts,
+  starterSandboxOutcomes, storefrontProofWidths, summaryClientDigest, verdictDirectory,
 } from './browser/storefront-proof-kit.ts';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
 import { configurations, defaultConfigurationId } from './owned/store.config.ts';
@@ -24,58 +24,85 @@ const declaredOperations = {
   'checkout.recovery': 'host/checkout-recovery.ts',
 };
 
-async function readVerdicts(root: string): Promise<Map<string, StorefrontVerdict>> {
+type RetainedVerdict = {
+  filename: string;
+  verdict: StorefrontVerdict;
+  slot: Pick<StorefrontVerdict, 'scenario' | 'tier' | 'profile' | 'channel' | 'width' | 'runId'>;
+  contextRefusal: string | undefined;
+};
+
+async function readVerdicts(root: string) {
   const directory = join(root, verdictDirectory);
   const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  const newest = new Map<string, StorefrontVerdict>();
-  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
-    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-    const text = await readFile(join(directory, entry.name), 'utf8').catch((error: NodeJS.ErrnoException) => {
+  const filenames = entries.filter(entry => entry.isFile() && entry.name.endsWith('.json')).map(entry => entry.name).sort();
+  const contexts = await readStorefrontRunContexts(root, filenames);
+  const newest = new Map<string, RetainedVerdict>();
+  for (const filename of filenames) {
+    if (filename.startsWith('run-') || filename.startsWith('judged-')) continue;
+    const text = await readFile(join(directory, filename), 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return '';
       throw error;
     });
     const parsed = parseStorefrontVerdict(text);
     if (!parsed.ok) continue;
     const { verdict } = parsed;
-    const key = JSON.stringify([verdict.scenario, verdict.tier, verdict.profile, verdict.channel, verdict.width ?? null]);
-    const previous = newest.get(key);
-    if (!previous || verdict.completedAt > previous.completedAt ||
-      (verdict.completedAt === previous.completedAt && verdict.runId > previous.runId)) newest.set(key, verdict);
+    const context = contexts.get(filename);
+    const contextRefusal = context ? context.cause : 'No readable manifest record names this verdict.';
+    const slots = context?.runs.length ? context.runs.map(run => ({
+      scenario: run.scenario, tier: run.tier, profile: run.configuration, channel: 'browser_ui' as const, width: run.width, runId: run.runId,
+    })) : [verdict];
+    for (const slot of slots) {
+      const key = JSON.stringify([slot.scenario, slot.tier, slot.profile, slot.channel, slot.width ?? null]);
+      const previous = newest.get(key);
+      if (!previous || verdict.completedAt > previous.verdict.completedAt ||
+        (verdict.completedAt === previous.verdict.completedAt && slot.runId > previous.slot.runId)) {
+        newest.set(key, { filename, verdict, slot, contextRefusal });
+      }
+    }
   }
   return newest;
 }
 
-function verdictRefusal(verdict: StorefrontVerdict, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
+function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
   identity: Awaited<ReturnType<typeof observeStorefrontBuild>>) {
-  const { runId, scenario, tier, width, profile } = verdict;
-  if (tier !== 'fixture_preview' && tier !== 'postgres_sandbox') return undefined;
+  const { verdict, slot, contextRefusal, filename } = retained;
+  const { runId, scenario, tier, width, profile } = slot;
   const fixture = tier === 'fixture_preview';
-  const widths = fixture ? fixtureWidths(proof.proofFile.widths) : proof.proofFile.widths;
+  const proofTier = fixture ? 'fixture_preview' : 'postgres_sandbox';
+  const widths = storefrontProofWidths(proofTier, proof.proofFile.widths);
   const target = storefrontScenarios.find(item => item.id === scenario);
-  const command = fixture && width !== undefined
+  const command = fixture && target && width !== undefined && widths.includes(width)
     ? fixtureRecheck(scenario, width)
-    : `npm run proof:${fixture ? 'fixture' : 'postgres'} -- --scenario ${scenario}`;
+    : `npm run proof:${fixture ? 'fixture' : 'postgres'}${target ? ` -- --scenario ${scenario}` : ''}`;
   const recheck = `Run ${command}, then run ./lifecycle verify.`;
-  const slot = `${scenario} at ${tier} for ${profile} at ${String(width)}px`;
+  const place = `${scenario} at ${tier} for ${profile}${width === undefined ? ' without a width' : ` at ${width}px`}`;
   if (!target || !proof.proofFile.configurations.includes(profile) || width === undefined || !widths.includes(width)) {
     return {
-      file: proofPath, observed: `${slot} is outside the declared starter proof.`,
+      file: proofPath, observed: `${place} is outside the declared starter proof.`,
       cause: `The starter admits catalogue scenarios for the declared profiles at these widths: ${widths.join(', ')}px.`,
-      fix: 'Select a catalogue scenario and declare the intended profile and width in the proof file.',
+      fix: 'Use a catalogue scenario, a declared profile and a declared width, or update the proof file to include the intended profile and width.',
+      recheck,
+    };
+  }
+  if (contextRefusal) {
+    return {
+      observed: `${filename} has no unique complete run context.`,
+      cause: contextRefusal,
+      fix: 'Run the matching starter proof on the current build to record fresh run context.',
       recheck,
     };
   }
   const expected = expectedStorefrontResult(target, fixture ? fixtureOutcomes : Object.keys(starterSandboxOutcomes));
   const judged = judgeStorefrontVerdict(expected, verdict, {
     runId, scenario, width, proof: { ...proof, configuration: profile }, identity,
-    tier: fixture ? 'fixture_preview' : 'postgres_sandbox',
+    tier: proofTier,
   });
   if (judged.ok) return undefined;
   return {
-    observed: `${slot}: ${judged.detail}`,
+    observed: `${place}: ${judged.detail}`,
     cause: `The starter proof judge rejected the verdict (${judged.reason}).${judged.refusal ? ` ${judged.refusal.cause}` : ''}`,
     fix: judged.reason === 'clients_mismatch'
       ? `Correct the route’s serving build and rerun the proof on the current client.${judged.refusal ? ` ${judged.refusal.fix}` : ''}`
@@ -102,12 +129,16 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     observeStorefrontBuild(root, proof?.digest ?? null, undefined, undefined, proof?.client), readVerdicts(root),
   ]);
   const { build } = identity;
-  const checked = [...retained].map(([slot, verdict]) => {
-    const refusal = proof && verdictRefusal(verdict, proof, identity);
-    return { slot, verdict: refusal ? { ...verdict, result: 'failed' } : verdict,
-      refusal: refusal && { ...refusal, observed: `failed — ${refusal.observed}` } };
+  const checked = [...retained].map(([slot, row]) => {
+    const refusal = proof && verdictRefusal(row, proof, identity);
+    const { scenario, tier, profile, channel, width, runId } = row.slot;
+    const result = (refusal || proofFileRefusal) && positiveStorefrontVerdict(row.verdict) ? 'failed' : row.verdict.result;
+    return {
+      slot, verdict: { ...row.verdict, scenario, tier, profile, channel, width, runId, result },
+      refusal: refusal && { ...refusal, observed: `${result} — ${refusal.observed}` },
+    };
   });
-  const verdicts = checked.map(row => row.verdict);
+  const judgedVerdicts = checked.map(row => row.verdict);
   const verdictRefusals = Object.fromEntries(checked.flatMap(({ slot, refusal }) => refusal ? [[slot, refusal]] : []));
   const loadedPackages: ReadinessInput['loadedPackages'] = build.packages.map(({ name, version }) => ({
     name, version, kind: name === '@openlup/core' ? 'kernel' : 'rail', modules: [],
@@ -121,7 +152,7 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     storefront: {
       configurations: proof?.proofFile.configurations ?? Object.keys(configurations), declaredOperations, bindingFile,
       boundOperations: Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function'),
-      conditions: starterSellingConditions(), verdicts, verdictRefusals,
+      conditions: starterSellingConditions(), judgedVerdicts, verdictRefusals,
       ...(proofFileRefusal ? { proofFileRefusal } : { build }),
       recheckByTier: { fixture_preview: 'npm run proof:fixture -- --scenario {scenario} --width {width}' },
       recheck: 'npm run proof:postgres -- --scenario {scenario}',

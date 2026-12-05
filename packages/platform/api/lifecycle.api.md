@@ -358,6 +358,8 @@ export declare function hasStorefrontRecipeReceipt(input: Pick<StorefrontReadine
 export declare function evaluateStorefrontFlow(descriptor: StorefrontFlowDescriptor, input: Omit<StorefrontReadinessObservation, "verdicts"> & {
     readonly verdicts?: readonly StorefrontVerdict[];
 }): StorefrontFlowReadiness;
+/** @internal */
+export declare function evaluateObservedStorefrontFlow(descriptor: StorefrontFlowDescriptor, input: Parameters<typeof evaluateStorefrontFlow>[1], judged: boolean): StorefrontFlowReadiness;
 export {};
 ```
 ## dist/lifecycle/storefrontProofFile.d.ts
@@ -798,7 +800,7 @@ export interface StorefrontVerificationReport {
     sellStatus: StorefrontSellStatus;
 }
 /** Read the same sell-status summary used by application verification. @experimental */
-export declare function storefrontSellStatus(input?: Pick<StorefrontReadinessObservation, "conditions" | "boundCapabilities" | "recipeReceipts">): StorefrontSellStatus;
-export declare function describeStorefrontVerification(input: StorefrontReadinessObservation): StorefrontVerificationReport;
+export declare function storefrontSellStatus(input?: Partial<StorefrontReadinessObservation>): StorefrontSellStatus;
+export declare function describeStorefrontVerification(input: Partial<StorefrontReadinessObservation>): StorefrontVerificationReport;
 export {};
 ```

@@ -254,7 +254,8 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const clientImportReplacement = starterClientImportFiles.find(path => clientBoundaryChanges.includes(path) && Object.hasOwn(from.files, path));
   const clientBoundaryReplacements = clientBoundaryChanges.filter(path =>
     !starterClientImportFiles.some(importPath => importPath === path) && Object.hasOwn(from.files, path));
-  const readinessChanges = ["verification-input.ts", "test/storefront-proof-kit.test.ts"].filter(path =>
+  const readinessChanges = ["verification-input.ts", "browser/storefront-proof-kit.ts", "browser/storefront-runner.spec.ts",
+    "shared/selling-conditions.ts", "test/storefront-proof-kit.test.ts"].filter(path =>
     changed.some((file: { path: string }) => file.path === path));
   const proofFile = "owned/storefront-proof.json";
   if (readinessChanges.length && existsSync(join(app, proofFile))) owned[proofFile] = readFileSync(join(app, proofFile));
@@ -574,7 +575,9 @@ export function proveDistributionCliConsumer(consumer: string, pair?: UpgradePai
   }
   try {
     assert.match(run(["--help"], 0), /No SQL, package installation or hooks/);
-    assert.equal(json(["verify"], 2).state, "unknown");
+    const noApp = json(["verify"], 2);
+    assert.equal(noApp.state, "unknown");
+    assert.equal(Object.hasOwn(noApp, "storefront"), false);
     assert.equal(json(["verify", "--unexpected"], 64).state, "refused");
     assert.equal(json(["verify", "--app", ""], 64).state, "refused");
     assert.equal(json(["verify", "--app", "missing.mjs"], 74).state, "failed");
@@ -599,6 +602,7 @@ export function createVerificationInput() {
 `);
     const filesBefore = readdirSync(root).sort();
     const report = json(["verify", "--app", "./app.mjs"], 1);
+    assert.equal(Object.hasOwn(report, "storefront"), false);
     assert.deepEqual(readdirSync(root).sort(), filesBefore, "diagnosis created a file");
     assert(report.findings);
     assert.deepEqual(report.findings.map(item => item.code).sort(), ["OPENLUP_E_PORT_MISSING", "OPENLUP_E_SCHEDULE_UNBOUND", "OPENLUP_E_SCHEMA_BEHIND"]);

@@ -264,11 +264,17 @@ file only when it runs; a refused file stops that group alone.
 
 `./lifecycle verify --json` reads the installed packages, the served files in
 `dist/`, and the newest parseable workspace verdict for each scenario, tier,
-configuration, channel and width. Its default input describes the database-less
-composition. Pass `--app` to report a different composition. The report
+configuration, channel and width. The starter checks each retained verdict
+against its run manifest and the current build. A newer refusal keeps its slot,
+even if an older run passed. If a verdict lacks a unique manifest entry with an
+explicit tier and configuration, rerun the matching proof on the current build,
+then verify again. Verify leaves the evidence files untouched. Its default input
+describes the database-less composition. Pass `--app` to report a different composition. The report
 requires verdicts at 320 and 1280 pixels across the declared configurations.
 The PostgreSQL proof command exercises only the configuration and widths in the
 owned proof file, so a single green proof run can leave required coverage open.
+The sell-status line marks purchase continuation proven once both required
+tiers qualify. The PostgreSQL pending-activation gap remains in the report.
 The sell-status line also appears in the proof summary and the installed
 upgrade proof.
 

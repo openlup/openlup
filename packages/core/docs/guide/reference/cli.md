@@ -47,10 +47,13 @@ Supplying the experimental `ReadinessInput.storefront` field adds a `storefront`
 section to the same JSON format. Its `flows` list names the installed support,
 host bindings and runner evidence for each flow. Missing host bindings point
 to the composition file. Proof requires every configured profile and every
-channel and width the flow descriptor requires. Workspace verdicts carry the
-runner's stated source and are labeled as claims. Their freshness covers the
-installed package set, served client and proof-file digest. The section also
-reports selling capabilities and the controls recorded on the current build.
+channel and width the flow descriptor requires. Hosts supply the complete
+`judgedVerdicts` snapshot, including retained failures and declared skips.
+Legacy `verdicts` remain visible for diagnosis. Workspace verdicts are labeled
+as claims. Their freshness covers the installed package set, served client
+and proof-file digest. When every required slot qualifies, sell status reports
+purchase continuation as proven and removes it from the proof-pending list.
+The summary also reports the other selling capabilities.
 Fixture proof requires a `fixture` observer. PostgreSQL sandbox proof requires
 a `package` or `store` observer. A current verdict with a `refusal` earns no
 proof credit. The purchase-continuation flow reports its PostgreSQL pending
