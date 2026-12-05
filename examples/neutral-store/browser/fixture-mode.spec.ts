@@ -625,11 +625,12 @@ test.describe(() => {
     const proof = await readStorefrontProof(process.cwd(), 'fixture_preview');
     const identity = await storefrontBuildIdentity(process.cwd(), proof, undefined, 'fixture_preview');
     const variants = [
-      { name: 'shipped total reordered', layout: 'reordered', captures: true },
-      { name: 'marked renamed total', layout: 'marked', captures: true },
-      { name: 'hidden matching subtotal after the total', layout: 'hidden-subtotal', captures: true },
-      { name: 'unmarked renamed total', layout: 'renamed', captures: false },
-      { name: 'unmarked renamed total with a CSS-hidden standard total', layout: 'hidden-total', captures: false },
+      { name: 'shipped total reordered', layout: 'reordered', widths: [320, 1280] },
+      { name: 'marked renamed total', layout: 'marked', widths: [320, 1280] },
+      { name: 'hidden matching subtotal after the total', layout: 'hidden-subtotal', widths: [320, 1280] },
+      { name: 'unmarked renamed total', layout: 'renamed', widths: [] },
+      { name: 'unmarked renamed total with a CSS-hidden standard total', layout: 'hidden-total', widths: [] },
+      { name: 'marked total with an amount hidden at narrow width', layout: 'hidden-amount', widths: [1280] },
     ] as const;
     type Variant = typeof variants[number];
     const buildFragment = async ({ layout }: Variant) => {
@@ -657,6 +658,11 @@ test.describe(() => {
             const hidden = layout === 'marked' || layout === 'hidden-total'
               ? "        $2, { style: 'display: none' }),\n"
               : '';
+            if (layout === 'hidden-amount') return source.replace(rows, `        $1,
+        el('div', { 'data-quote-payable': '' },
+          el('span', {}, 'Amount due'),
+          el('strong', { class: 'payable-amount' }, context.money(quote.totalMinor)),
+          el('style', {}, '@media (max-width: 320px) { .payable-amount { display: none; } }'))),`);
             const payable = layout === 'marked'
               ? "el('div', {}, el('dt', {}, 'Amount due'), el('dd', { 'data-quote-payable': '' }, context.money(quote.totalMinor)))"
               : "row('Amount due', quote.totalMinor)";
@@ -671,8 +677,9 @@ test.describe(() => {
     };
     const directory = await mkdtemp(join(tmpdir(), 'exclusive-state-sheet-'));
     const id = 'checkout.tax_added';
-    const captureBrowser = (body: string, { layout, captures }: Variant, releaseQuote: boolean) => ({
+    const captureBrowser = (body: string, variant: Variant, releaseQuote: boolean) => ({
       async newContext(options: Parameters<Browser['newContext']>[0]) {
+        const { layout, widths }: { layout: Variant['layout']; widths: readonly number[] } = variant;
         const context = await browser.newContext(options);
         const newPage = context.newPage.bind(context);
         context.newPage = async () => {
@@ -682,10 +689,18 @@ test.describe(() => {
           page.screenshot = async options => {
             expect(releaseQuote).toBe(true);
             expect(value).toBeDefined();
-            if (!captures) return screenshot(options);
+            const width = page.viewportSize()!.width;
+            const payable = page.locator('.summary [data-quote-payable]');
+            if (layout === 'hidden-amount') {
+              const amount = payable.locator('strong');
+              await expect(payable).toBeVisible();
+              await expect(amount).toHaveText(money(value!.totalMinor));
+              await expect(amount).toBeVisible({ visible: widths.includes(width) });
+              return screenshot(options);
+            }
+            if (!widths.includes(width)) return screenshot(options);
             const markedAmount = layout === 'marked';
             await expectQuote(page, value!, true, markedAmount ? /^Amount due$/u : undefined);
-            const payable = page.locator('.summary [data-quote-payable]');
             const amount = markedAmount ? payable : payable.locator('dd');
             await expect(amount).toBeVisible();
             await expect(amount).toHaveText(money(value!.totalMinor));
@@ -710,7 +725,7 @@ test.describe(() => {
           await page.route('**' + quotePath, async route => {
             const response = await route.fetch();
             value = (await response.json()).value;
-            if (layout === 'hidden-subtotal' || layout === 'hidden-total') {
+            if (layout === 'hidden-subtotal' || layout === 'hidden-total' || layout === 'hidden-amount') {
               expect(value).toMatchObject({ subtotalMinor: 6, shippingMinor: 0, taxMinor: 0, totalMinor: 6 });
             }
             await expect(page.locator('main h1')).toBeVisible();
@@ -735,7 +750,10 @@ test.describe(() => {
       const { output, captures } = await read(target);
       const html = await readFile(join(output, 'index.html'), 'utf8');
       const widths = [320, 1280];
-      expect.soft(captures, variant.name).toEqual(widths.map(width => ({ width, screenshot: `${id}.${width}.png`, warnings: [] })));
+      const captureWidths: readonly number[] = variant.widths;
+      expect.soft(captures, variant.name).toEqual(widths.map(width => captureWidths.includes(width)
+        ? { width, screenshot: `${id}.${width}.png`, warnings: [] }
+        : { width, screenshot: null, warnings: [expect.stringMatching(/put data-quote-payable on the row that renders the quoted total/u)] }));
       for (const [index, width] of widths.entries()) {
         const screenshot = `${id}.${width}.png`;
         if (captures[index]?.screenshot !== screenshot) continue;
@@ -760,10 +778,7 @@ test.describe(() => {
         }
         const target = join(directory, variant.name);
         await write(target, captureBrowser(await buildFragment(variant), variant, true));
-        if (variant.captures) await checkCaptures(target, variant);
-        else expect.soft((await read(target)).captures, variant.name).toEqual([320, 1280].map(width => ({
-          width, screenshot: null, warnings: [expect.stringMatching(/put data-quote-payable on the row that renders the quoted total/u)],
-        })));
+        await checkCaptures(target, variant);
       });
     } finally { await rm(directory, { recursive: true }); }
   });

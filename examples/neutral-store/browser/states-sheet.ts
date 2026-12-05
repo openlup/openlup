@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createPageHandle, runStorefrontScenario, storefrontScenarios, type StorefrontScenario } from '@openlup/platform/storefront/testing';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { errors, type Browser } from '@playwright/test';
+import { errors, type Browser, type Locator } from '@playwright/test';
 import { fixtureStateList } from '../host/fixture-mode.ts';
 import { isInstallationRefusal, refusal } from '../shared/refusals.ts';
 import { fixtureScenarioSession, readStorefrontProof, startFixtureHost, starterStorefrontCommands, storefrontBuildIdentity,
@@ -109,8 +109,10 @@ export async function captureState(browser: Browser, origin: string, proof: Awai
     if (state.id === 'checkout.tax_added') {
       const summary = page.locator('[data-checkout-quote-summary]');
       const label = page.locator('dt:visible').filter({ hasText: /\S/u });
-      const tax = summary.locator('[data-quote-tax]').filter({ has: label }).locator('dd').filter({ hasText: /[0-9]/u });
-      const payable = summary.locator('[data-quote-payable] dd, [data-quote-payable]:not(:has(dd))').filter({ hasText: /[0-9]/u });
+      const visibleAmount = (amount: Locator) => amount.locator('xpath=descendant-or-self::*[not(*)]')
+        .filter({ visible: true, hasText: /[0-9]/u }).first();
+      const tax = visibleAmount(summary.locator('[data-quote-tax]').filter({ has: label }).locator('dd'));
+      const payable = visibleAmount(summary.locator('[data-quote-payable] dd, [data-quote-payable]:not(:has(dd))'));
       try {
         await Promise.all([tax, payable].map(amount => amount.waitFor({ state: 'visible', timeout: 5_000 })));
       } catch (error) {
