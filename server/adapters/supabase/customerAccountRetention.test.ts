@@ -30,6 +30,21 @@ describe("managed customer account retention fan-out", () => {
     });
   });
 
+  it("omits the malformed row and keeps other subscriptions' retention data", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const client = { rpc: vi.fn(async () => ({ error: null, data: [
+      { subscription_id: foreignId, retention, pause_resume_preview: { "2_months": { resumesAt: "invalid" } } },
+      { subscription_id: subscriptionId, retention, pause_resume_preview: null },
+    ] })) };
+    try {
+      expect(await readCustomerAccountRetention(client, clientId, [foreignId, subscriptionId]))
+        .toEqual(new Map([[subscriptionId, { retention }]]));
+      expect(warn).toHaveBeenCalledExactlyOnceWith("Customer account retention row invalid");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("warns and omits the additive fields on RPC failure", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const client = {

@@ -50,7 +50,8 @@ the prior renewal anchor by the full pause window and floors the result at
 execution time. Upcoming reminder dates use that shift with the scheduled end
 as their floor. The job keeps its existing payment and renewal requirements.
 Operator pause via `customer_support_apply_subscription_action_v1` also accepts
-`2_months` (61 days) through the shared managed preset helper.
+`2_months` (61 days) through the shared managed preset helper. The operator
+BFF and admin UI continue to offer `2_weeks`, `1_month`, and `indefinite`.
 
 An open pause window with a NULL `event_id` and a pause event at or after the
 window's start is unsupported data. The current-window check breaks timestamp
@@ -69,6 +70,29 @@ forecasts remain valid. Attributed skip, slide and resize events and all date
 edits enter `subscription_retention_outcomes`. The two existing analytics
 views read the expanded source with unchanged predicates and the same reader
 permissions.
+
+## Upgrade native pause and retention
+
+Apply `db/platform/migrations/20261202180002_subscription_retention.sql` through
+its packaged Platform projection before deploying the matching commands and
+notice worker. Native customer pauses accept `2_months` for 61 days alongside
+configured week and calendar-month terms. A customer can date the current
+indefinite pause or extend a dated pause by 14 days from its end or the request
+instant, whichever is later. The same actor and command key replay the stored
+receipt after auto-resume. A corrected date edit can reuse the key from an
+invalid request because the command stores a receipt only after an edit applies.
+The native save-offer acceptor retains its three presets.
+When a pause save offer is configured for `2_months`, the starter warns whether
+it uses an allowed fallback or the pause offer is unavailable.
+
+Auto-resume shifts the anchor once for the current window and retains the native
+payment and delivery requirements. Native reminder keys include the scheduled
+end as fractional epoch text. Matching typed legacy evidence covers that end.
+Matching untyped legacy event or ledger evidence covers an unedited window.
+A malformed legacy end counts as a failure for its window and other windows
+continue through dispatch. Prior reminder rows stay in place. Attributed skips,
+slides, resizes and date edits enter the existing outcomes view under its
+existing reader permissions.
 
 ## Select the complete catalogue
 

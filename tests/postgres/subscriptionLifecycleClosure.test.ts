@@ -590,11 +590,65 @@ describe.each(lifecycleProfiles)("subscription lifecycle closure on %s", profile
       .toEqual([{ cancel_reason_code: "schedule", cancel_comment: "Later", accepted_save_offer_id: null, save_offer_id: "reschedule", save_offer_kind: "reschedule", save_offer_accepted: false, external_offer_ref: "opaque" }]);
   }, 30_000);
 
-  it.each(["2_weeks", "1_month", "indefinite"])("uses changed trusted pause terms for %s with calendar arithmetic", async preset => {
-    const f = await lifecycleSubject(env.owner), now = "2026-01-31T12:00:00.123456Z";
+  it("projects structured native schedule and resize outcomes and excludes bare events", async () => {
+    const f = await lifecycleSubject(env.owner), actor = offerActor(f);
+    const commands = createPostgresSubscriptionCommands({ ...offerBinding(env.runtime), retentionReasonCodes: ["schedule"],
+      async futureTerms() { return { outcome: "refused", reason: "subscription_command_unsupported_action" }; } });
+    const base = { actor, subscriptionId: f.subscription, now: AT, reason: null, confirmedChargeTiming: false };
+    expect(await commands.apply({ ...base, idempotencyKey: randomUUID(), action: "skip", survey: { reasonCode: "unknown" } }))
+      .toEqual(refused("subscription_command_invalid_input"));
+    expect(await commands.apply({ ...base, idempotencyKey: randomUUID(), action: "skip", survey: { reasonCode: "schedule" } }))
+      .toMatchObject({ outcome: "applied" });
+    expect(await commands.apply({ ...base, idempotencyKey: randomUUID(), action: "slide", newNextCycleAt: later(120),
+      saveOffer: { kind: "slide", offerId: "calendar", accepted: true } })).toMatchObject({ outcome: "applied" });
+    expect(await commands.apply({ ...base, idempotencyKey: randomUUID(), action: "skip" })).toMatchObject({ outcome: "applied" });
+    await env.owner.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload) VALUES
+      ($1,'subscription.customer_self_service.resize_bundle','attributed-resize', '{"payload":{"saveOffer":{"kind":"package_edit"}}}'),
+      ($1,'subscription.customer_self_service.resize_bundle','bare-resize','{"payload":{"survey":null,"saveOffer":null}}')`, [f.subscription]);
+    expect((await env.owner.query(`SELECT split_part(event_type,'.',3) AS action,cancel_reason_code,save_offer_kind
+      FROM public.subscription_retention_outcomes WHERE subscription_id=$1 ORDER BY event_type`, [f.subscription])).rows).toEqual([
+      { action: "resize_bundle", cancel_reason_code: null, save_offer_kind: "package_edit" },
+      { action: "skip_next_cycle", cancel_reason_code: "schedule", save_offer_kind: null },
+      { action: "slide_next_cycle", cancel_reason_code: null, save_offer_kind: "slide" },
+    ]);
+  });
+
+  it("uses configured date edits through the command port and supports the long preset for authenticated pause", async () => {
+    const f = await lifecycleSubject(env.owner), actor = offerActor(f);
+    const direct = (preset: "indefinite" | "2_months", key: string) => env.actor(f.actor, db =>
+      call(db, "customer_subscription_pause_as_actor", [f.subscription, key, preset, null]));
+    const initial = await direct("indefinite", randomUUID());
+    expect(initial.subscriptionAction.status).toBe("applied");
+    const requestedAt = (await env.owner.query("SELECT clock_timestamp()::text AS at")).rows[0].at;
+    const commands = createPostgresSubscriptionCommands({ ...offerBinding(env.runtime),
+      async futureTerms() { return { outcome: "refused", reason: "subscription_command_unsupported_action" }; } });
+    const base = { actor, subscriptionId: f.subscription, now: requestedAt };
+    const dateKey = randomUUID();
+    const command = { ...base, idempotencyKey: dateKey, action: "set_pause_resume_date", mode: "set", pausePreset: "2_weeks" } as const;
+    const edit = await commands.apply(command);
+    expect(edit).toMatchObject({ outcome: "applied", eventId: expect.any(String) });
+    expect(await commands.apply(command)).toEqual({ ...edit, outcome: "replayed" });
+    expect((await env.owner.query(`SELECT event_id,ends_at FROM public.subscription_pause_windows
+      WHERE subscription_id=$1 AND resumed_at IS NULL`, [f.subscription])).rows)
+      .toEqual([{ event_id: initial.subscriptionAction.eventId, ends_at: new Date(Date.parse(requestedAt) + 9 * 86400000) }]);
+    await expect(direct("2_months", dateKey)).rejects.toThrow("subscription_lifecycle_idempotency_conflict");
+    const resumeAt = (await env.owner.query("SELECT clock_timestamp()::text AS at")).rows[0].at;
+    expect(await commands.apply({ ...base, now: resumeAt, idempotencyKey: randomUUID(),
+      action: "resume", reason: null, confirmedChargeTiming: false })).toMatchObject({ outcome: "applied" });
+    const longKey = randomUUID();
+    expect((await direct("2_months", longKey)).subscriptionAction.status).toBe("applied");
+    expect((await direct("2_months", longKey)).subscriptionAction.status).toBe("replayed");
+    expect((await env.owner.query(`SELECT extract(epoch FROM ends_at-starts_at)::integer AS seconds FROM public.subscription_pause_windows
+      WHERE subscription_id=$1 AND resumed_at IS NULL`, [f.subscription])).rows).toEqual([{ seconds: 61 * 86400 }]);
+  });
+
+  it.each(["2_weeks", "1_month", "2_months", "indefinite"])("uses changed trusted pause terms for %s with calendar arithmetic", async preset => {
+    const f = await lifecycleSubject(env.owner), now = "2030-01-31T12:00:00.123456Z";
     expect(await invoke(f, `terms:${f.subscription}`, "pause", { pausePreset: preset, terms: { pauseDays: 999 } }, now, terms)).toMatchObject({ status: "applied" });
     const row = (await env.owner.query("SELECT to_char(ends_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS ends FROM public.subscription_pause_windows WHERE subscription_id=$1", [f.subscription])).rows[0];
-    expect(row.ends).toBe(preset === "2_weeks" ? "2026-02-09T12:00:00.123456Z" : preset === "1_month" ? "2026-03-31T12:00:00.123456Z" : null);
+    const expected: Record<string, string | null> = { "2_weeks": "2030-02-09T12:00:00.123456Z", "1_month": "2030-03-31T12:00:00.123456Z",
+      "2_months": "2030-04-02T12:00:00.123456Z", indefinite: null };
+    expect(row.ends).toBe(expected[preset]);
   }, 30_000);
 
   it.each(["skip_next_cycle", "slide_next_cycle", "order_now"])("admits cutoff minus one microsecond and exact cutoff, refuses plus one for %s", async action => {

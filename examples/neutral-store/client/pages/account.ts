@@ -1,5 +1,5 @@
 import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from '../api.ts';
-import { careAvailability, nativePauseChoices, type CareAction, type PortalSubscription } from '../../shared/renewal-config.ts';
+import { careAvailability, type CareAction, type PortalSubscription } from '../../shared/renewal-config.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
@@ -262,9 +262,10 @@ export function subscriptionPortal(context: PageContext): HTMLElement {
   }
 
   function duration(): FieldSpec {
-    const presets = nativePauseChoices(care);
+    const presets = care.pausePresets;
     const text = { '2_weeks': `${context.t('careTwoWeeks')} (${care.terms.pauseDays})`,
-      '1_month': `${context.t('careMonth')} (${care.terms.pauseMonths})`, indefinite: context.t('careIndefinite') };
+      '1_month': `${context.t('careMonth')} (${care.terms.pauseMonths})`,
+      '2_months': new Intl.NumberFormat(context.locale, { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(61), indefinite: context.t('careIndefinite') };
     return { name: 'pausePreset', label: 'careDuration', type: 'select', ...(presets.default && { value: presets.default }),
       options: presets.allowed.map(value => ({ value, text: text[value] })) };
   }
