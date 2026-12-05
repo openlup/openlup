@@ -346,6 +346,7 @@
     "release-inputs/openlup-core-v1.3.0/snapshot.json",
     "release-inputs/openlup-core-v1.4.0/snapshot.json",
     "release-inputs/openlup-core-v1.5.0/snapshot.json",
-    "release-inputs/openlup-core-v1.5.1/snapshot.json"
+    "release-inputs/openlup-core-v1.5.1/snapshot.json",
+    "release-inputs/openlup-core-v1.6.0/snapshot.json"
   ]
 }
