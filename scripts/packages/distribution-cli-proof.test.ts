@@ -6,7 +6,7 @@ import { cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { env } from "node:process";
 import { imageReference, readCiImage } from "../ci-image-pull.mjs";
@@ -1324,7 +1324,15 @@ it("upgrades the managed client boundary and preserves owned registrations and m
   expect(apply(0).applied).toEqual([]);
   for (const [path, bytes] of Object.entries(next)) expect(readFileSync(join(app, path), "utf8")).toBe(bytes);
   expect(readFileSync(join(app, local.path))).toEqual(local.bytes);
-  proveStarterMountCollision(app);
+  write("shadow-bin/npm", "#!/bin/sh\nexit 91\n");
+  chmodSync(join(directory, "shadow-bin/npm"), 0o755);
+  const originalPath = env.PATH;
+  env.PATH = [join(directory, "shadow-bin"), originalPath].join(delimiter);
+  try { proveStarterMountCollision(app); }
+  finally {
+    if (originalPath === undefined) delete env.PATH;
+    else env.PATH = originalPath;
+  }
   expect(readFileSync(join(app, "owned/host-mount.ts"), "utf8")).toBe(localMount);
   expect(readFileSync(join(app, "owned/operation-types.ts"), "utf8")).toBe(localRegistration);
 });

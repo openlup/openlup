@@ -50,17 +50,17 @@ const mountGuidance = {
     cause: 'Store operation names must use the store.* namespace.',
     fix: 'Give the operation a unique store.* name.',
   },
-  starter_store_mount_invalid: {
-    cause: 'The owned mount could not be loaded or its operation definitions are invalid.',
-    fix: 'Export a valid storeOperations list from owned/host-mount.ts.',
-  },
 };
 
-function mountRefusal(code: keyof typeof mountGuidance, subject?: string, cause?: unknown) {
-  const { cause: explanation, fix } = mountGuidance[code];
+function mountRefusal(code: keyof typeof mountGuidance | 'starter_store_mount_invalid', subject: string | undefined,
+  { cause: explanation, fix }: { cause: string; fix: string }, cause?: unknown) {
   const observed = `${storeMountPath}${subject === undefined ? '' : ` (${JSON.stringify(subject)})`}`;
   const error = new Error(`${code}: ${observed}\nObserved: ${observed}\nCause: ${explanation}\nFix: ${fix}\nRecheck: Run \`npm start\`.`, { cause });
   return starterDiagnostic(code, error, { path: storeMountPath, fix });
+}
+
+function invalidMount(explanation: string, fix: string, subject?: string, cause?: unknown) {
+  return mountRefusal('starter_store_mount_invalid', subject, { cause: explanation, fix }, cause);
 }
 
 export async function loadStoreOperations(): Promise<unknown> {
@@ -71,23 +71,35 @@ export async function loadStoreOperations(): Promise<unknown> {
     const mounted: { storeOperations?: unknown } = await import(ownedMount.href);
     return mounted.storeOperations;
   } catch (cause) {
-    throw mountRefusal('starter_store_mount_invalid', undefined, cause);
+    throw invalidMount('The owned mount failed to load.', 'Correct the reported module error in owned/host-mount.ts or its imports.', undefined, cause);
   }
 }
 
 export function composeStoreOperations(source: unknown, managed: ApplicationBindings['actions']) {
-  if (!Array.isArray(source)) throw mountRefusal('starter_store_mount_invalid');
+  if (!Array.isArray(source)) throw invalidMount('The storeOperations export is missing or is not an array.',
+    'Export a storeOperations array from owned/host-mount.ts.');
   const entries = new Map<StoreOperationName, StoreOperation>();
   const reserved = new Set<string>(operations);
-  for (const definition of source as unknown[]) {
-    if (!isRecord(definition) || typeof definition.name !== 'string') throw mountRefusal('starter_store_mount_invalid');
+  for (const [index, definition] of (source as unknown[]).entries()) {
+    if (!isRecord(definition) || typeof definition.name !== 'string') throw invalidMount('The operation definition lacks a string name.',
+      'Use an operation object with a name in the store.* namespace.', `storeOperations[${index}]`);
     const { name, admission, quotes, parseInput, handler, fixtures } = definition;
-    if (reserved.has(name) || Object.hasOwn(managed, name)) throw mountRefusal('starter_store_operation_collision', name);
-    if (!isStoreOperation(name)) throw mountRefusal('starter_store_operation_namespace', name);
-    if (!(admission === 'public' || admission === 'customer' || admission === 'operator')
-      || (quotes !== undefined && typeof quotes !== 'boolean') || typeof parseInput !== 'function'
-      || typeof handler !== 'function' || (fixtures !== undefined && !isRecord(fixtures))) {
-      throw mountRefusal('starter_store_mount_invalid', name);
+    if (reserved.has(name) || Object.hasOwn(managed, name)) {
+      throw mountRefusal('starter_store_operation_collision', name, mountGuidance.starter_store_operation_collision);
+    }
+    if (!isStoreOperation(name)) throw mountRefusal('starter_store_operation_namespace', name, mountGuidance.starter_store_operation_namespace);
+    if (admission !== 'public' && admission !== 'customer' && admission !== 'operator') {
+      throw invalidMount('The admission field is missing or unsupported.', 'Set admission to public, customer, or operator.', name);
+    }
+    if (quotes !== undefined && typeof quotes !== 'boolean') {
+      throw invalidMount('The quotes field must be a boolean when present.', 'Set quotes to true or false, or omit it.', name);
+    }
+    if (typeof parseInput !== 'function') throw invalidMount('The parseInput field is missing or is not a function.',
+      'Provide a parseInput function that validates the operation input.', name);
+    if (typeof handler !== 'function') throw invalidMount('The handler field is missing or is not a function.',
+      'Provide a handler function that returns an operation result.', name);
+    if (fixtures !== undefined && !isRecord(fixtures)) {
+      throw invalidMount('The fixtures field must be an object when present.', 'Map fixture states to operation results, or omit fixtures.', name);
     }
     reserved.add(name);
     entries.set(name, { name, admission, ...(quotes === undefined ? {} : { quotes }),

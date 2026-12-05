@@ -17,6 +17,7 @@ import { env } from 'node:process';
 import ts from 'typescript';
 import { proveStarterCatalogueWrappers, starterOptionalOwnedFiles, starterUpgradeSnapshot } from '../../../scripts/packages/distribution-cli-proof.ts';
 import { readCurrentPackManifest } from '../../../scripts/packages/pack-manifest-input.ts';
+import { fixtureNpmCli } from '../../../scripts/fixtures/landing-test-environment.ts';
 // eslint-disable-next-line no-restricted-imports -- the source-only extraction witness checks the candidate upgrade engine before it is packed
 import { applyAppUpgrade, planAppUpgrade } from '../../../packages/platform/src/lifecycle/appUpgrade.ts';
 
@@ -538,14 +539,17 @@ test('npm start reports mount repair guidance before opening a listener', () => 
   const mountPath = resolve(target, 'owned/host-mount.ts');
   const definition = "{ name: 'store.example', admission: 'public', parseInput() {}, handler() {} }";
   const testEnv = { ...env };
+  const start = [fixtureNpmCli(), 'start', '--', '--port', '0'];
   delete testEnv.NODE_TEST_CONTEXT;
   for (const [source, code, subject, fix] of [
     [`[${definition}, ${definition}]`, 'starter_store_operation_collision', 'store.example', /unique store\.\* name/u],
     [`[${definition.replace('store.example', 'example')}]`, 'starter_store_operation_namespace', 'example', /store\.\*/u],
     ['null', 'starter_store_mount_invalid', undefined, /storeOperations/u],
+    [`[${definition.replace("'public'", "'member'")}]`, 'starter_store_mount_invalid', 'store.example',
+      /Cause: .*admission.*\nFix: .*admission.*public.*customer.*operator/u],
   ] as const) {
     await writeFile(mountPath, `export const storeOperations = ${source};`);
-    const run = spawnSync('npm', ['start', '--', '--port', '0'], { cwd: target, env: testEnv, encoding: 'utf8', timeout: 10_000 });
+    const run = spawnSync(process.execPath, start, { cwd: target, env: testEnv, encoding: 'utf8', timeout: 10_000 });
     assert.equal(run.status, 1, run.stderr + run.stdout);
     assert.doesNotMatch(run.stdout, /http:\/\/127\.0\.0\.1:/u);
     assert.ok(run.stderr.includes(code), run.stderr);
@@ -554,7 +558,7 @@ test('npm start reports mount repair guidance before opening a listener', () => 
     if (subject) assert.ok(run.stderr.includes(JSON.stringify(subject)), run.stderr);
   }
   await writeFile(mountPath, `export const storeOperations = [${definition}];`);
-  const host = spawn('npm', ['start', '--', '--port', '0'], { cwd: target, env: testEnv, detached: true, signal: AbortSignal.timeout(10_000) });
+  const host = spawn(process.execPath, start, { cwd: target, env: testEnv, detached: true, signal: AbortSignal.timeout(10_000) });
   const closed = once(host, 'close');
   try {
     let output = '';
@@ -579,7 +583,7 @@ test('the extracted client typecheck links the current optional operation regist
   const proofFile = resolve(target, 'owned/storefront-proof.json');
   const proof = JSON.parse(await readFile(proofFile, 'utf8'));
   await writeFile(proofFile, JSON.stringify({ ...proof, host: { client: {
-    directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths: ['/configure'],
+    directory: 'owned/client', buildCommand: 'node --version', outputDirectory: 'dist', paths: ['/configure'],
   } } }));
   const registration = resolve(target, 'owned/operation-types.ts');
   const source = resolve(unit, 'src/action.ts');
@@ -603,6 +607,26 @@ await act('store.proposal', { answer: 42 }, 'example-command-key');
 await act('store.unregistered', { answer: 42 }, 'example-command-key');
 `);
   check();
+  const compiler = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
+  const shim = resolve(unit, 'overlap-bin');
+  await mkdir(shim);
+  // Run the pending client compiler while the overlapping build's declaration compiler is paused.
+  await writeFile(resolve(shim, 'tsc'), `#!${process.execPath}
+import { spawnSync } from 'node:child_process';
+const compile = (args, cwd) => spawnSync(process.execPath, [${JSON.stringify(compiler)}, ...args], { cwd, stdio: 'inherit' }).status ?? 1;
+const client = compile(['--noEmit'], ${JSON.stringify(unit)});
+const build = compile(process.argv.slice(2), process.cwd());
+process.exitCode = client || build;
+`, { mode: 0o755 });
+  await writeFile(resolve(unit, 'overlap.mjs'), `import { fileURLToPath } from 'node:url';
+import { runClientTask } from '../../client-unit.mjs';
+process.env.PATH = ${JSON.stringify(shim + delimiter)} + process.env.PATH;
+process.exitCode = runClientTask(fileURLToPath(new URL('../..', import.meta.url)), 'build');
+`);
+  const manifest = resolve(unit, 'package.json');
+  await writeFile(manifest, '{"type":"module","scripts":{"typecheck":"node overlap.mjs"}}');
+  check();
+  await writeFile(manifest, '{"type":"module","scripts":{"typecheck":"tsc --noEmit"}}');
   await rm(registration);
   await writeFile(source, `import { act } from '@starter/shared/transport';
 const answer = await act('store.proposal', { answer: 42 }, 'example-command-key');

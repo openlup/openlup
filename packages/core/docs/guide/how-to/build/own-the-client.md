@@ -223,9 +223,10 @@ The fixture host checks admission and input, then returns that state's answer.
 `application.status` lists the bound operation and its mount location. Upgrades
 preserve both owned files. If an older store lacks them, copy the empty
 templates from a starter that supports store operation mounts before adding
-your own action. If the starter's `start` script reports a mount collision,
-give each definition a unique `store.*` name in the owned mount and rerun
-the script.
+your own action. If the starter's `start` script refuses the mount, follow the
+repair for the reported operation and rerun the script. Give each definition a
+unique `store.*` name and set its admission to `public`, `customer`, or
+`operator`.
 
 If create uses a store action, set `host.commands.create` in the owned storefront
 proof configuration to `POST` and the exact action path, such as

@@ -8,7 +8,7 @@ import { dirname, join, relative, resolve, sep, extname, posix } from 'node:path
 import { env as processEnv } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { browserAssetExtension, browserModuleExtension, forbiddenManagedPlatformEntry, isInspectableImportMeta,
+import { browserAssetExtension, browserModuleExtension, browserModuleExtensions, forbiddenManagedPlatformEntry, isInspectableImportMeta,
   ownedClientExcludedDirectories, ownedClientImportViolations } from './owned-client-imports.ts';
 
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -28,7 +28,6 @@ function ignoredOwnedClientDirectory(name: string): boolean {
 }
 
 const checkImports = 'Run `npm test -- test/import-boundary.test.ts` from the starter root.';
-const sourceExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.cjs', '.cts'];
 const typescriptExtension: Readonly<Record<string, string | undefined>> = { '.js': '.ts', '.jsx': '.tsx', '.mjs': '.mts', '.cjs': '.cts' };
 
 function importFinding(code: string, observed: string, cause: string, fix: string): string {
@@ -100,7 +99,7 @@ async function ownedClientFindings(applicationRoot: string, directory: string): 
   const findings = [...files].flatMap(([file, source]) => {
     if (/\.html?$/iu.test(file)) return inspectOwnedHtml(file, source, unit, files);
     if (browserModuleExtension.test(file)) {
-      return ownedClientImportViolations(file, source).map(({ message }) => `${file}: ${message}`);
+      return ownedClientImportViolations(file, source, path => files.has(path)).map(({ message }) => `${file}: ${message}`);
     }
     if (browserAssetExtension.test(file) || /\.md$/iu.test(file) || /(?:^|\/)(?:LICENSE|\.gitignore|\.npmrc|\.env(?:\.[\w.-]+)?)$/u.test(file)) return [];
     return [unsupportedSource(file)];
@@ -110,6 +109,21 @@ async function ownedClientFindings(applicationRoot: string, directory: string): 
 
 test('owned client files stay within the browser import surface', async () => {
   assert.equal((await ownedClientFindings(root, ownedClientDirectory)).join('\n'), '');
+});
+
+test('owned client accepts an extensionless import of a dotted module basename', async () => {
+  const target = await mkdtemp(join(tmpdir(), 'starter-client-dotted-import-'));
+  const directory = resolve(target, 'owned/client');
+  const source = resolve(directory, 'src/main.ts');
+  const module = resolve(directory, 'src/button.styles.ts');
+  await mkdir(dirname(source), { recursive: true });
+  await writeFile(source, "import './button.styles';");
+  await writeFile(module, 'export {};');
+  assert.equal(ts.resolveModuleName('./button.styles', source, { moduleResolution: ts.ModuleResolutionKind.Bundler },
+    ts.sys).resolvedModule?.resolvedFileName, module);
+  assert.deepEqual(await ownedClientFindings(target, directory), []);
+  await writeFile(resolve(directory, 'src/button.styles'), '<component />');
+  assert.match((await ownedClientFindings(target, directory)).join('\n'), /starter_owned_client_import_forbidden/u);
 });
 
 test('owned client import scan skips dependency and build directories but checks source', async () => {
@@ -335,8 +349,8 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
       if (target === undefined) continue;
       if (!target.startsWith(root + sep)) throw new Error('starter_import_outside_application');
       const tsTarget = typescriptExtension[extname(target)];
-      const resolved = [target, ...(tsTarget ? [target.slice(0, -extname(target).length) + tsTarget] : []), ...sourceExtensions.map(extension => target + extension),
-        ...sourceExtensions.map(extension => resolve(target, 'index' + extension))]
+      const resolved = [target, ...(tsTarget ? [target.slice(0, -extname(target).length) + tsTarget] : []), ...browserModuleExtensions.map(extension => target + extension),
+        ...browserModuleExtensions.map(extension => resolve(target, 'index' + extension))]
         .find(candidate => files.has(candidate));
       if (resolved === undefined && specifier === optionalImport?.specifier) continue;
       visit(resolved ?? target, path);

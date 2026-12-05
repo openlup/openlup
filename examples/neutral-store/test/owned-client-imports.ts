@@ -174,6 +174,7 @@ const sharedTypeNames = new Map([
   ['shared/locales', ['Locale', 'LocaleMarket']],
 ]);
 export const browserModuleExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
+export const browserModuleExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.cjs', '.cts'] as const;
 export const browserAssetExtension = /\.(?:css|json|avif|gif|ico|jpe?g|png|svg|webp|woff2?|ttf|otf|mp3|mp4|ogg|wav|webm)$/iu;
 const toolingModule = /\.(?:test|spec|config)$/u;
 const allowed = `${shared.join(', ')}, ${owned.join(', ')}, shared/offer (${offerNames.join(', ')} and named types), `
@@ -184,7 +185,7 @@ export function isInspectableImportMeta(node: ts.MetaProperty): boolean {
   return ts.isPropertyAccessExpression(node.parent) && ['url', 'env', 'hot'].includes(node.parent.name.text);
 }
 
-export function ownedClientImportViolations(file: string, text: string): { start: number; end: number; message: string }[] {
+export function ownedClientImportViolations(file: string, text: string, hasFile?: (path: string) => boolean): { start: number; end: number; message: string }[] {
   if (toolingModule.test(file.replace(browserModuleExtension, ''))) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const violations: { start: number; end: number; message: string }[] = [];
@@ -221,7 +222,8 @@ export function ownedClientImportViolations(file: string, text: string): { start
         if (toolingModule.test(path.replace(browserModuleExtension, ''))) reason = 'Keep test, spec and config modules out of browser imports.';
         else if (directories.some(directory => directory.startsWith('.') || ownedClientExcludedDirectories.includes(directory))) {
           reason = 'Keep excluded build, dependency and hidden directories out of browser imports.';
-        } else if (/\.[^/.]+$/u.test(path) && !browserModuleExtension.test(path) && !browserAssetExtension.test(path)) {
+        } else if (/\.[^/.]+$/u.test(path) && !browserModuleExtension.test(path) && !browserAssetExtension.test(path)
+          && (hasFile?.(path) || !browserModuleExtensions.some(extension => hasFile?.(path + extension) || hasFile?.(`${path}/index${extension}`)))) {
           reason = 'Use a JavaScript or TypeScript browser module, or a supported static asset.';
         } else return;
       } else if (types) {

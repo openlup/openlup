@@ -445,6 +445,9 @@ test('S1: checkout.recoverySimulate answers what checkout.recovery with action s
     assert.equal(isOperationValue('checkout.recovery', answer.value), true);
   }
   assert.equal(isOperationValue('checkout.recovery', { latestOrderRef: replacementId, state: 'refused' }), false);
+  for (const field of ['originalOrderRef', 'latestOrderRef']) {
+    assert.equal(isOperationValue('checkout.recovery', { ...expected.value, [field]: 'invalid' }), false, field);
+  }
   assert.equal(isOperationValue('checkout.recovery', { ...expected.value, state: 'paid' }), false);
 
   for (const action of ['simulate', 'inspect', 'pay']) {

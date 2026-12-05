@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import type TypeScript from "typescript";
 import type { AppUpgradePlan, AppVerificationFinding } from "@openlup/platform/lifecycle";
+import { fixtureNpmCli } from "../../fixtures/landing-test-environment.ts";
 import { isolatedConsumerEnv } from "../pack-manifest-input.ts";
 import { starterUpgradeSnapshot } from "../starter-snapshot.ts";
 
@@ -353,7 +354,7 @@ ${current.slice(predecessor.length)}`;
 export const starterClientImportFiles = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"] as const;
 export const starterClientBoundaryFiles = [
   ...starterClientImportFiles, "client-unit.mjs",
-  "tsconfig.client-types.json", "shared/operation-types.ts", "host/store-operations.ts",
+  "tsconfig.client-types.json", "shared/operation-types.ts", "host/store-operations.ts", "lifecycle-refusals.mjs",
 ] as const;
 
 export function proveStarterMountCollision(app: string) {
@@ -365,7 +366,7 @@ export function proveStarterMountCollision(app: string) {
     };
     export const storeOperations = [operation, operation];
     `);
-    const run = spawnSync("npm", ["start", "--", "--port", "0"],
+    const run = spawnSync(process.execPath, [fixtureNpmCli(), "start", "--", "--port", "0"],
       { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 10_000 });
     assert.ifError(run.error);
     assert.equal(run.status, 1, run.stderr || run.stdout);

@@ -3,7 +3,7 @@ import globals from "globals";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -402,11 +402,13 @@ const starterBrowserEntries = {
 
 const ownedClientImportRule = {
   create(context) {
-    const file = path.relative(rootPath("examples/neutral-store"), context.physicalFilename).split(path.sep).join("/");
+    const starterRoot = rootPath("examples/neutral-store");
+    const file = path.relative(starterRoot, context.physicalFilename).split(path.sep).join("/");
+    const hasFile = target => statSync(path.resolve(starterRoot, target), { throwIfNoEntry: false })?.isFile() ?? false;
     return {
       Program() {
         const source = context.sourceCode;
-        for (const { start, end, message } of ownedClientImportViolations(file, source.text)) {
+        for (const { start, end, message } of ownedClientImportViolations(file, source.text, hasFile)) {
           context.report({ message, loc: { start: source.getLocFromIndex(start), end: source.getLocFromIndex(end) } });
         }
       },

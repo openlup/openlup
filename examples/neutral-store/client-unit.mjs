@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, globSync, lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { delimiter, isAbsolute, relative, resolve, sep } from 'node:path';
+import { appendFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync,
+  renameSync, rmdirSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -136,18 +137,39 @@ function run(cwd, executable, args, shell = false) {
   return result.status ?? 1;
 }
 
+function publishDeclarations(staging, output) {
+  mkdirSync(output, { recursive: true });
+  for (const entry of readdirSync(staging, { withFileTypes: true })) {
+    const source = resolve(staging, entry.name);
+    const target = resolve(output, entry.name);
+    if (entry.isDirectory()) publishDeclarations(source, target);
+    else renameSync(source, target);
+  }
+  rmdirSync(staging);
+}
+
 export function runClientTask(root, task, unit = readClientUnit(root)) {
   if (!unit) return 0;
   if (task === 'install') return checkClientInstall(unit, true);
   checkClientInstall(unit);
   const output = resolve(root, '.context/client-types');
-  const registration = resolve(output, 'owned/operation-types.d.ts');
-  rmSync(registration, { force: true });
-  const declarations = run(root, 'tsc', ['-p', 'tsconfig.client-types.json']);
-  if (declarations !== 0) return declarations;
+  mkdirSync(dirname(output), { recursive: true });
+  const staging = mkdtempSync(output + '-');
+  const declarations = run(root, 'tsc', ['-p', 'tsconfig.client-types.json', '--outDir', staging, '--noEmitOnError']);
+  if (declarations !== 0) {
+    rmdirSync(staging);
+    return declarations;
+  }
+  const registration = resolve(staging, 'owned/operation-types.d.ts');
+  // Keep the import resolvable even when the optional registration has been removed.
+  if (!existsSync(registration)) {
+    mkdirSync(dirname(registration), { recursive: true });
+    writeFileSync(registration, 'export {};\n');
+  }
   // An isolated client sees the augmentation only when its declaration is reachable from transport.
-  if (existsSync(registration)) appendFileSync(resolve(output, 'shared/operation-types.d.ts'),
-    "\nimport type {} from '../owned/operation-types.js';\n");
+  appendFileSync(resolve(staging, 'shared/operation-types.d.ts'), "\nimport type {} from '../owned/operation-types.js';\n");
+  // Stage on the same filesystem and replace complete files while other client tasks read them.
+  publishDeclarations(staging, output);
   if (task === 'typecheck') return run(unit.directory, 'npm', ['run', 'typecheck']);
   return run(unit.directory, unit.buildCommand, [], true);
 }

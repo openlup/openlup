@@ -97,6 +97,7 @@ const payment = z.union([
 ]);
 const recoveryReference = { token: recoveryToken, orderRef: uuid.optional(), locale: text.optional() };
 const lineage = z.object({ originalOrderRef: id, latestOrderRef: id });
+const simulation = z.strictObject({ originalOrderRef: z.guid(), latestOrderRef: z.guid(), state: outcome });
 const execution = z.object({ latestOrderRef: id, attemptRef: id, state: id });
 const recovery = z.union([
   lineage.extend({ recoverable: z.literal(true), recoveryKind: z.enum(['retry_existing', 'recreate_expired']).optional(),
@@ -107,7 +108,7 @@ const recovery = z.union([
     terminalStatus: z.enum(['paid', 'cancelled', 'order_changed']).optional(),
     paidOrder: z.object({ orderId: id, orderRef: id, clientId: id }).optional(), recreatedExecution: execution.optional() }),
   lineage.extend(execution.shape),
-  lineage.extend({ state: outcome }).strict(),
+  simulation,
   z.strictObject({ recoverable: z.literal(false) }),
 ]);
 

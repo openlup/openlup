@@ -6,6 +6,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { isIPv4 } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { starterUpgradeSnapshot } from "./starter-snapshot.ts";
 import { starterLifecycle } from "./distribution-cli-proof/starter-reconcile.ts";
@@ -416,7 +417,8 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       const bytes = site("upgrade_artifact_read", "upgrade_artifact_read", () => readFileSync(join(to, file)), { labels: [index] });
       site("upgrade_artifact_write", "upgrade_artifact_write", () => writeFileSync(join(from, file), bytes), { labels: [index] });
     }
-    site("refresh_packages", "refresh_packages", () => run(from, "npm", ["ci", "--ignore-scripts", "--no-audit"]), { exit: true });
+    site("refresh_packages", "refresh_packages",
+      () => run(from, process.execPath, [fixtureNpmCli(), "ci", "--ignore-scripts", "--no-audit"]), { exit: true });
     const earlySource = site("early_runtime_source_exists", "early_runtime_source_exists", () => existsSync(source));
     site("early_runtime_file", "early_runtime_file", () => assert(!earlySource));
     const volume = original[1]?.split(" ").at(-1);
