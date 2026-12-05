@@ -70,7 +70,11 @@ test('store operations use HTTP admission and see verified actor references and 
   for (const name of ['store.proposal', 'account.read', 'operator.orders'] as const) {
     assert.deepEqual((await action(name, {}, { cookie: 'delegated' })).body, { ok: false, code: 'starter_principal_not_admitted' });
   }
-  assert.deepEqual(await action('store.unmounted'), { status: 404, body: { ok: false, code: 'starter_operation_unknown' } });
+  const refusal = await action('store.unmounted');
+  assert.partialDeepStrictEqual(refusal,
+    { status: 404, body: { ok: false, code: 'starter_operation_unknown' } });
+  assert.match(refusal.body.fix, /\S/u);
+  assert.match(refusal.body.docs, /\S/u);
   const status = (await action('application.status')).body;
   assert.deepEqual(status.value.bindings.find((row: { operation: string }) => row.operation === 'store.proposal'),
     { operation: 'store.proposal', declared: true, bound: true, checked: false, path: 'owned/host-mount.ts' });
