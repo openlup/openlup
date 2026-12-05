@@ -6,7 +6,7 @@ const SUBSCRIPTION_ID = "11111111-1111-4111-8111-111111111111";
 const USER_ID = "22222222-2222-4222-8222-222222222222";
 
 describe("Postgres customer subscription pause adapter", () => {
-  it("calls only the fixed-action actor wrapper and translates its platform response", async () => {
+  it.each(["2_weeks", "2_months"] as const)("translates the fixed-action response for %s", async pausePreset => {
     const rpc = vi.fn(async () => ({
       data: {
         contractVersion: "platform.subscription.lifecycle.v1",
@@ -27,7 +27,7 @@ describe("Postgres customer subscription pause adapter", () => {
       action: "pause",
       idempotencyKey: "pause-key-123",
       subscriptionId: SUBSCRIPTION_ID,
-      pausePreset: "2_weeks",
+      pausePreset,
       reason: "Holiday",
     })).resolves.toEqual({
       contractVersion: "customer.self_service.v1",
@@ -44,7 +44,7 @@ describe("Postgres customer subscription pause adapter", () => {
     expect(rpc).toHaveBeenCalledWith("customer_subscription_pause_as_actor", {
       p_subscription_id: SUBSCRIPTION_ID,
       p_idempotency_key: "pause-key-123",
-      p_pause_preset: "2_weeks",
+      p_pause_preset: pausePreset,
       p_reason: "Holiday",
     });
   });
@@ -68,10 +68,6 @@ describe("Postgres customer subscription pause adapter", () => {
 
   it.each([
     [{ action: "resume", idempotencyKey: "resume-key-123", subscriptionId: SUBSCRIPTION_ID }, "node_postgres_pause_only"],
-    [{
-      action: "pause", idempotencyKey: "pause-key-61-days", subscriptionId: SUBSCRIPTION_ID,
-      pausePreset: "2_months",
-    }, "node_postgres_pause_preset_unsupported"],
     [{
       action: "pause", idempotencyKey: "pause-key-survey", subscriptionId: SUBSCRIPTION_ID,
       pausePreset: "indefinite", survey: { reasonCode: "too_expensive" },

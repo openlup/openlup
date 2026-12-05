@@ -2,6 +2,16 @@ import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 
 type WinbackCommand = { idempotencyKey: string; recipientReference: string; templateReference: string };
 type WinbackReceipt = { state: "accepted" | "failed"; deliveryReference: string | null; attemptCount: number };
+
+/** @experimental JSON policy installed at the `subscriber_winback_policy` commerce setting. */
+export interface SubscriberWinbackPolicy {
+  requireRetentionConsent?: boolean;
+  minCancellationAgeDays?: number;
+  maxCancellationAgeDays?: number;
+  /** Unique non-empty cancellation reason codes supplied by the store. Defaults to an empty list. */
+  excludedCancelReasonCodes?: readonly string[];
+}
+
 export interface NativeWinbackOptions {
   /** An exclusive autocommit session, never a transaction spanning transport. */
   withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;

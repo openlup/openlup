@@ -240,7 +240,7 @@ export interface AccountSubscription {
     subscriptionId: string;
     shippingAddressId: string | null;
     status: "pending_activation" | "active" | "paused" | "cancelled" | "activation_failed" | "completed";
-    pausePreset: "2_weeks" | "1_month" | "indefinite" | null;
+    pausePreset: "2_weeks" | "1_month" | "2_months" | "indefinite" | null;
     pauseStartedAt: string | null;
     pauseEndsAt: string | null;
     cadenceDays: number;
@@ -552,10 +552,23 @@ export interface SubscriptionCancelSurvey {
 }
 export interface SubscriptionSaveOffer {
     offerId: string;
-    kind: "pause" | "skip" | "reschedule" | "plan_length" | "recipe_mix" | "support_callback";
+    kind: "pause" | "skip" | "reschedule" | "plan_length" | "recipe_mix" | "support_callback" | "slide" | "package_edit" | "address" | "support_contact" | "retention_discount";
     accepted: boolean;
     externalOfferRef?: string | null;
 }
+type SubscriptionPauseResumeDate = {
+    action: "set_pause_resume_date";
+} & ({
+    mode: "set";
+    pausePreset: "2_weeks" | "1_month" | "2_months";
+} | {
+    mode: "extend";
+    pausePreset?: never;
+});
+type ScheduleAttribution = {
+    survey?: SubscriptionCancelSurvey;
+    saveOffer?: SubscriptionSaveOffer;
+};
 export type SubscriptionCommand = SubscriptionCommandContext & ({
     action: "pause";
     pausePreset: string;
@@ -563,10 +576,14 @@ export type SubscriptionCommand = SubscriptionCommandContext & ({
     survey: SubscriptionCancelSurvey | string | null;
     saveOffer: SubscriptionSaveOffer | string | null;
 } | {
-    action: "resume" | "skip";
+    action: "resume";
     reason: string | null;
     confirmedChargeTiming: boolean;
-} | {
+} | ({
+    action: "skip";
+    reason: string | null;
+    confirmedChargeTiming: boolean;
+} & ScheduleAttribution) | SubscriptionPauseResumeDate | {
     action: "cancel";
     reason: string | null;
     confirmedChargeTiming: boolean;
@@ -575,12 +592,12 @@ export type SubscriptionCommand = SubscriptionCommandContext & ({
 } | {
     action: "order_now" | "reactivate";
     confirmedChargeTiming: true;
-} | {
+} | ({
     action: "slide";
     reason?: string | null;
     newNextCycleAt: string;
     confirmedChargeTiming: boolean;
-} | {
+} & ScheduleAttribution) | {
     action: "edit_future_terms";
     shippingAddressId: string;
     planDays: number;
@@ -612,7 +629,7 @@ export interface SubscriptionCommandRefusal {
     outcome: "refused";
     /** Stable machine code; never provider, PostgreSQL diagnostic or customer text.
      * Unrecognized native or host diagnostics map to subscription_command_invalid_input. */
-    reason: "multi_cycle_prepaid_unsupported" | "subscription_command_addon_not_found" | "subscription_command_bundle_total_mismatch" | "subscription_command_charge_timing_not_confirmed" | "subscription_command_idempotency_conflict" | "subscription_command_invalid_composition_constraint" | "subscription_command_invalid_input" | "subscription_command_not_active" | "subscription_command_operation_busy" | "subscription_command_pause_forbidden" | "subscription_command_payment_blocked" | "subscription_command_preview_unsupported" | "subscription_command_renewal_terms_missing" | "subscription_command_unsupported_action" | "subscription_edit_catalog_unavailable" | "subscription_edit_invalid_lines" | "subscription_edit_invalid_request" | "subscription_edit_quote_expired" | "subscription_edit_quote_required" | "subscription_edit_stale_template" | "subscription_edit_window_closed" | "subscription_lifecycle_invalid_transition" | "subscription_lifecycle_invalid_skip" | "subscription_lifecycle_invalid_slide" | "subscription_lifecycle_payment_blocked";
+    reason: "multi_cycle_prepaid_unsupported" | "subscription_command_addon_not_found" | "subscription_command_bundle_total_mismatch" | "subscription_command_charge_timing_not_confirmed" | "subscription_command_idempotency_conflict" | "subscription_command_invalid_composition_constraint" | "subscription_command_invalid_input" | "subscription_command_pause_date_forbidden" | "subscription_command_invalid_pause_resume_mode" | "subscription_command_invalid_pause_resume_preset" | "subscription_command_invalid_pause_resume_status" | "subscription_command_invalid_pause_resume_window" | "subscription_command_invalid_pause_resume_requires_indefinite" | "subscription_command_invalid_pause_resume_requires_dated" | "subscription_command_not_active" | "subscription_command_operation_busy" | "subscription_command_pause_forbidden" | "subscription_command_payment_blocked" | "subscription_command_preview_unsupported" | "subscription_command_renewal_terms_missing" | "subscription_command_unsupported_action" | "subscription_edit_catalog_unavailable" | "subscription_edit_invalid_lines" | "subscription_edit_invalid_request" | "subscription_edit_quote_expired" | "subscription_edit_quote_required" | "subscription_edit_stale_template" | "subscription_edit_window_closed" | "subscription_lifecycle_invalid_transition" | "subscription_lifecycle_invalid_skip" | "subscription_lifecycle_invalid_slide" | "subscription_lifecycle_payment_blocked";
 }
 export type SubscriptionUnsupportedCode = "multi_cycle_prepaid_unsupported" | "native_generic_bundle_commands_unsupported" | "native_command_bound_receipts_unsupported" | "native_prepared_attempt_store_unsupported";
 export interface SubscriptionUnsupported {
@@ -860,6 +877,7 @@ export type SelfServiceCommandFacadeInput<Request, PreviewRequest, Preview, Rece
         startPaymentRecovery(userId: string, request: RecoveryRequest): Promise<RecoveryResult | null>;
     };
 };
+export {};
 ```
 ## dist/account-support/contracts/customer360.d.ts
 
@@ -2107,6 +2125,14 @@ export type OperatorRecoverySelection = {
 export declare function createOperatorRecovery(selection: OperatorRecoverySelection): {
     execute(envelope: OperatorRecoveryCommandEnvelope<OperatorRecoveryCommand | OperatorAccountLinkRequest>): Promise<{
         outcome: "refused" | "conflict";
+        refusalCode: import("./contracts/operator.js").EmailCorrectionRefusal;
+    } | {
+        outcome: "applied" | "noop" | "replayed";
+    } | {
+        outcome: "refused" | "conflict";
+        refusalCode: import("./contracts/operator.js").OperatorAccountLinkRefusal;
+    } | {
+        outcome: "refused" | "conflict";
         refusalCode: import("./contracts/operator.js").OperatorSubscriptionRefusal;
     } | (Omit<{
         outcome: "applied" | "noop" | "replayed";
@@ -2122,11 +2148,6 @@ export declare function createOperatorRecovery(selection: OperatorRecoverySelect
         replayed: boolean;
         ownerReceipt?: import("./contracts/operator.js").OperatorOwnerReceipt;
     }) | import("./contracts/operator.js").OperatorAuthorityUnavailable | {
-        outcome: "refused" | "conflict";
-        refusalCode: import("./contracts/operator.js").EmailCorrectionRefusal;
-    } | {
-        outcome: "applied" | "noop" | "replayed";
-    } | {
         outcome: "refused" | "conflict";
         refusalCode: import("./contracts/operator.js").PhoneCorrectionRefusal;
     } | {
@@ -2144,9 +2165,6 @@ export declare function createOperatorRecovery(selection: OperatorRecoverySelect
         leadId: string;
         refusalCode: import("./contracts/operator.js").LeadRefusal;
         blockingTables: string[];
-    } | {
-        outcome: "refused" | "conflict";
-        refusalCode: import("./contracts/operator.js").OperatorAccountLinkRefusal;
     }>;
 };
 ```

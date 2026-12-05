@@ -6,11 +6,23 @@
       "class": "agent-guidance"
     },
     {
+      "path": ".agents/skills/openlup-release/SKILL.md",
+      "class": "agent-guidance"
+    },
+    {
+      "path": ".agents/skills/openlup-release/references/publication.md",
+      "class": "agent-guidance"
+    },
+    {
       "path": ".agents/skills/openlup-review/SKILL.md",
       "class": "agent-guidance"
     },
     {
       "path": ".claude/skills/openlup-deliver/SKILL.md",
+      "class": "agent-guidance"
+    },
+    {
+      "path": ".claude/skills/openlup-release/SKILL.md",
       "class": "agent-guidance"
     },
     {
@@ -29847,6 +29859,10 @@
     },
     {
       "path": "supabase/migrations/20261202180001_subscription_retention.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261202180004_managed_retention_pause_ties.sql",
       "class": "public-output"
     },
     {

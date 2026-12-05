@@ -268,7 +268,7 @@ export function createSettingsBindings({ db, configuration }: {
           allowed: z.array(z.enum(['2_weeks', '1_month', '2_months', 'indefinite'])).min(1).max(4),
           default: z.enum(['2_weeks', '1_month', '2_months', 'indefinite']),
         }).describe(
-          "assertSubscriptionCare requires nonempty, distinct choices from 2_weeks, 1_month, 2_months and indefinite, including the default. The native account displays its supported subset. assertRetention requires any configured retention preset to be allowed.",
+          "assertSubscriptionCare requires nonempty, distinct choices from 2_weeks, 1_month, 2_months and indefinite, including the default. The native save-offer acceptor retains its three supported presets. assertRetention requires any configured retention preset to be allowed.",
         ),
         effect: {
           appliesTo: "The account page and pause command admission use the deployed presets when subscribers open the pause form or request a new pause.",

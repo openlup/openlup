@@ -411,6 +411,9 @@ is revoked, analysis may stop; it is not a new merge blocker in this pilot.
 
 ## Releasing a package
 
+The [OpenLup release skill](../../.agents/skills/openlup-release/SKILL.md)
+guides preparation, public updates and post-publication verification.
+
 The [versioning policy](../../.github/VERSIONING_AND_EOL.md#package-releases)
 owns the coherent package set, version model, release permissions, setup,
 refusals and recovery. The [package inventory](../../config/openlup-packages.json)

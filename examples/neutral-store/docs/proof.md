@@ -185,7 +185,7 @@ at `node_modules/@openlup/core/docs/guide/reference/limits.md`.
 
 ## Storefront proof
 
-`npm run proof:postgres` proves the storefront through the managed pages. It
+`npm run proof:postgres` proves the storefront through the declared pages. It
 installs, migrates and seeds one disposable PostgreSQL database for the
 configuration that `owned/storefront-proof.json` names. It then runs
 `browser/storefront-runner.spec.ts` and any specs under `owned/browser/`.

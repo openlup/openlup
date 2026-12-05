@@ -833,6 +833,7 @@ it("checks every packaged schema against its default and valid examples", async 
     "promotion_claim_hold_hours",
     "shipping.paymentMethodPreferences",
     "shipping_flat_minor",
+    "subscriber_winback_policy",
     "subscription_edit_quote_ttl_minutes",
     "subscription_minimum_base_units",
     "subscription_sized_intro_phase",
@@ -1171,9 +1172,9 @@ async function settingsParity() {
     const { exit, output } = await run(json ? [...args, "--json"] : args);
     liveBytes.push([exit, output]);
   }
-  // Current package output includes the internal number recipe and the installed payment limits entry.
+  // Current package output includes the winback policy's optional exclusion list and refusal details.
   expect(createHash("sha256").update(JSON.stringify(liveBytes)).digest("hex"))
-    .toBe("068e8baf6017ea4bfd1b7c0b39d9774d6a27fa2d3d8f7be9850d88ed9ce8d9f1");
+    .toBe("7dc2c22bd566f2d9864ae6815e51b769efd2f027d4d08bc0fce2b1d19e76f606");
   const checkKeys = liveData.entries.filter(({ kind }) => kind === "code" || kind === "installed").map(({ key }) => key);
   const representatives = bound.filter(({ args, fixture }) => fixture !== undefined &&
     (args[0] === "check" || args[1] === key || args[1] === "checkout_recovery_reminders" && args[0] === "show" ||

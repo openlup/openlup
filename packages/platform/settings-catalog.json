@@ -2074,18 +2074,33 @@
       "key": "subscriber_winback_policy",
       "domain": "subscriptions",
       "kind": "installed",
-      "goal": "Find the cancellation age window for subscriber winback messages.",
+      "goal": "Configure the cancellation age window and reason exclusions for subscriber winback messages.",
       "schemaVersion": 1,
-      "examples": [],
+      "examples": [
+        {
+          "value": {
+            "excludedCancelReasonCodes": []
+          }
+        },
+        {
+          "value": {
+            "excludedCancelReasonCodes": [
+              ""
+            ]
+          },
+          "code": "subscriber_winback_policy_invalid"
+        }
+      ],
       "fallback": {
         "minCancellationAgeDays": 14,
         "maxCancellationAgeDays": 120,
-        "requireRetentionConsent": true
+        "requireRetentionConsent": true,
+        "excludedCancelReasonCodes": []
       },
       "defaultBasis": {
         "kind": "reference-code"
       },
-      "whyThisDefault": "The age window preserves the established outreach timing after cancellation. The platform keeps its neutral default of requiring retention consent at the send gate.",
+      "whyThisDefault": "The age window preserves established outreach timing and the send gate requires retention consent. The empty list preserves eligibility for every cancellation reason.",
       "effect": {
         "appliesTo": "Candidates for new winback messages.",
         "frozenOn": [
@@ -2095,14 +2110,47 @@
       },
       "runtime": {
         "level": "read-only",
-        "reason": "Discovery documents the age window and send gate. The full policy and episode changes need separate qualification."
+        "reason": "Install or update the commerce_settings row through your store deployment step."
       },
       "change": {
         "operation": "No settings write operation is available for this key."
       },
-      "schema": null,
+      "schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "minCancellationAgeDays": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "maxCancellationAgeDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "requireRetentionConsent": {
+            "type": "boolean"
+          },
+          "excludedCancelReasonCodes": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "previewSchema": null,
-      "rules": []
+      "rules": [
+        {
+          "code": "subscriber_winback_policy_invalid",
+          "path": [],
+          "description": "Supply only the documented fields. The maximum cancellation age must exceed the minimum. Excluded reason codes must be an array of unique non-empty strings."
+        }
+      ]
     },
     {
       "key": "subscription_edit_quote_ttl_minutes",
@@ -3389,6 +3437,7 @@
                   "payment_decline_notice_timing_policy_invalid",
                   "promotion_claim_hold_hours_policy_invalid",
                   "shipping_payment_method_preferences_policy_invalid",
+                  "subscriber_winback_policy_invalid",
                   "subscription_edit_quote_ttl_minutes_policy_invalid",
                   "subscription_reschedule_timezone_policy_invalid",
                   "subscription_retry_schedule_policy_invalid"

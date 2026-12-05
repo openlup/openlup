@@ -33,12 +33,16 @@ export async function readCustomerAccountRetention(
 
     const result = new Map<string, Retention>();
     for (const row of data ?? []) {
-      if (!scope.has(row.subscription_id)) continue;
-      const retention = customerRetentionSchema.parse(row.retention);
+      if (!row || !scope.has(row.subscription_id)) continue;
+      const retention = customerRetentionSchema.safeParse(row.retention);
       const preview = row.pause_resume_preview === null
         ? undefined
-        : customerPauseResumePreviewSchema.parse(row.pause_resume_preview);
-      result.set(row.subscription_id, { retention, ...(preview && { pauseResumePreview: preview }) });
+        : customerPauseResumePreviewSchema.safeParse(row.pause_resume_preview);
+      if (!retention.success || preview?.success === false) {
+        console.warn("Customer account retention row invalid");
+        continue;
+      }
+      result.set(row.subscription_id, { retention: retention.data, ...(preview && { pauseResumePreview: preview.data }) });
     }
     return result;
   } catch {
