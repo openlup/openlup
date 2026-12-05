@@ -32,8 +32,9 @@ import { actionPath } from '../shared/action-path.ts';
 import { purchaseRecordKey, sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
 import { routes } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
-import type { Operation } from '../shared/api.ts';
+import { isStoreOperation, type Operation } from '../shared/api.ts';
 import { isConfigurationId } from '../shared/config.ts';
+import { isRecord } from '../shared/offer.ts';
 import { configurations } from '../owned/store.config.ts';
 import { starterSellingConditions } from '../shared/selling-conditions.ts';
 
@@ -97,6 +98,7 @@ export type StorefrontProof = {
   client?: ClientUnit;
   /** The configuration of this proof run. */
   configuration: string;
+  createCommand?: (request: MatchedRequest) => boolean;
 };
 
 export const fixtureWidths = (widths: readonly number[]) => [...new Set([...widths, 320])];
@@ -206,8 +208,11 @@ export async function readStorefrontProof(root: string, tier: ProofTier = defaul
       'The proof installs the configuration it names, so it must be one of the store configurations.',
       `Name one of ${known.join(', ')}.`, tierRecheck(tier));
   }
+  const command = proofFile.host?.commands;
+  const create = isRecord(command) ? command.create : command;
+  const createCommand = create === undefined ? undefined : readCreateCommand(create, tier);
   return { source: 'file', proofFile, digest: await digestStorefrontFiles([{ path: proofPath, bytes }]), configuration,
-    ...(client ? { client } : {}) };
+    ...(client ? { client } : {}), ...(createCommand ? { createCommand } : {}) };
 }
 
 /**
@@ -224,6 +229,17 @@ export function assertRunnerIsolates(handle: object & { clearClientState?: unkno
 
 type MatchedRequest = { readonly method: string; readonly path: string };
 const createPath = actionPath('checkout.create');
+
+function readCreateCommand(value: unknown, tier: ProofTier) {
+  const path = isRecord(value) && value.method === 'POST' && typeof value.path === 'string' ? value.path : '';
+  const name = /(?:^|\/)([^/]+)$/u.exec(path)?.[1] ?? '';
+  if (!isStoreOperation(name) || actionPath(name) !== path) {
+    throw refusal('starter_storefront_create_matcher_invalid', `${proofPath}#host.commands.create`,
+      'The proof file has an invalid create command matcher.', 'The runner matches store action requests by method and exact path.',
+      'Set host.commands.create to POST and the /api/actions/store.* path that sends the create command.', tierRecheck(tier));
+  }
+  return (request: MatchedRequest) => request.method === 'POST' && request.path === path;
+}
 /**
  * Every authoritative status read the pages that show a storefront state send. Sandbox outcomes have operations of
  * their own, so blocking these never blocks an outcome. Matching is by path: blocking `checkout.recovery` also blocks

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
-import type { Operation } from './api.ts';
+import type { ManagedOperation, StoreOperationName } from './api.ts';
 import { configuredLocales } from './locales.ts';
 
 const text = z.string();
@@ -171,11 +171,21 @@ export const operationTypes = {
   'auth.callback': { input: z.strictObject({ token: challengeToken, state: text.optional(), locale: text.optional() }), result: z.object({ expiresAt: date }) },
   'auth.signOut': { input: z.strictObject({ locale: text.optional() }), result: z.object({ signedOut: z.literal(true) }) },
   'account.read': { input: z.strictObject({ saveOfferFor: z.union([uuid, z.templateLiteral([id, '-subscription'])]).optional() }), result: account },
-} satisfies Partial<Record<Operation, { input: z.ZodType; result: z.ZodType }>>;
+} satisfies Partial<Record<ManagedOperation, { input: z.ZodType; result: z.ZodType }>>;
+
+/** Augment from owned/operation-types.ts with input and result types for each store operation. */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type -- The shipped store declares its own entries by module augmentation.
+export interface StoreOperationTypes {}
 
 export type TypedOperation = keyof typeof operationTypes;
-export type OperationInput<K extends TypedOperation> = z.input<(typeof operationTypes)[K]['input']>;
-export type OperationValue<K extends TypedOperation> = z.output<(typeof operationTypes)[K]['result']>;
+export type TypedStoreOperation = Extract<keyof StoreOperationTypes, StoreOperationName>;
+
+type ActionContracts = {
+  [K in TypedOperation]: { input: z.input<(typeof operationTypes)[K]['input']>; result: z.output<(typeof operationTypes)[K]['result']> };
+} & Pick<StoreOperationTypes, TypedStoreOperation>;
+
+export type OperationInput<K extends keyof ActionContracts> = ActionContracts[K] extends { input: infer Input extends object } ? Input : never;
+export type OperationValue<K extends keyof ActionContracts> = ActionContracts[K] extends { result: infer Result } ? Result : never;
 
 export function isOperationValue<K extends TypedOperation>(operation: K, value: unknown): value is OperationValue<K> {
   return operationTypes[operation].result.safeParse(value, { jitless: true }).success;

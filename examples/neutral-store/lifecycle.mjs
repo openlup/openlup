@@ -403,7 +403,9 @@ if (command === 'refusals') {
       (error instanceof Error && starterGuidance(error.message) ? error.message : 'starter_demo_start_failed');
     const finding = physicalFinding(error);
     const fullRefusal = error instanceof Error && starterGuidance(code) && error.message.startsWith(`${code}\nObserved: `);
-    process.stderr.write(finding ? physicalReport(finding) : fullRefusal ? `${error.message}\n` : `${code}\n`);
+    if (diagnostic?.guidance?.path === 'owned/host-mount.ts') {
+      process.stderr.write(`${diagnostic.code}\nPath: ${diagnostic.guidance.path}\nFix: ${diagnostic.guidance.fix}\n`);
+    } else process.stderr.write(finding ? physicalReport(finding) : fullRefusal ? `${error.message}\n` : `${code}\n`);
     process.exitCode = 2;
   }
 } else if (command === 'install') {

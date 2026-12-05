@@ -966,6 +966,11 @@ For complete layouts, new workflows, navigation or application-specific routes,
 follow [Own the client](own-the-client.md). The store owns accessibility,
 testing, and compatibility for the client and any localized routes it adds.
 
+<a id="propose-an-order-bump"></a>
+
+For a store-owned action that proposes a revised cart and quote, see
+[Propose an order bump](own-the-client.md#propose-an-order-bump).
+
 ## Check preservation when upgrading
 
 Record hashes of owned files and commit your application's customization before
