@@ -34,31 +34,9 @@ let appStage = 0;
 const cliEntrypointUrl = import.meta.url;
 const cliEntrypointPath = fileURLToPath(cliEntrypointUrl);
 
-function emit(value, text, serialize = JSON.stringify) {
-  process.stdout.write(json ? `${serialize({ formatVersion: 1, ...value })}\n` : `${text}\n`);
+function emit(value, text) {
+  process.stdout.write(json ? `${JSON.stringify({ formatVersion: 1, ...value })}\n` : `${text}\n`);
   process.exitCode = value.exitCode;
-}
-
-function serializeVerification(value) {
-  const packageRows = new Set((value.storefront?.flows ?? []).flatMap(flow => [
-    ...(flow.build?.packages ?? []),
-    ...flow.proven.tiers.flatMap(tier => tier.present.flatMap(row => row.build.packages)),
-  ]));
-  const digestLengths = { sha1: 27, sha256: 43, sha384: 64, sha512: 86 };
-  return JSON.stringify(value, function (key, field) {
-    if (key !== "integrity" || !packageRows.has(this) || typeof field !== "string") return field;
-    // Public SRI digests can contain runs that look like storefront credentials.
-    // JSON escapes bound the printed run length while preserving the original SRI for readers.
-    const literal = JSON.stringify(field);
-    const encoded = literal.replace(/(^"| )(sha(?:1|256|384|512))-([A-Za-z0-9+/]+)(?=={0,2}[? "])/gu,
-      (match, separator, algorithm, digest) => {
-        if (digest.length !== digestLengths[algorithm]) return match;
-        const escaped = digest.replace(/(.{31})(.)/gu,
-          (_, chunk, character) => `${chunk}\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
-        return `${separator}${algorithm}-${escaped}`;
-      });
-    return encoded === literal ? field : JSON.rawJSON(encoded);
-  });
 }
 
 function renderFinding(finding) {
@@ -186,8 +164,7 @@ async function main(args) {
           `Observed: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`),
       ]) ?? [];
       emit({ command: "verify", exitCode, ...report, findings, boundary },
-        [`verify: ${report.state}`, boundary, ...findings.map(renderFinding), ...(storefront ? [storefront.sellStatus.summary, ...flowLines] : [])].join("\n"),
-        serializeVerification);
+        [`verify: ${report.state}`, boundary, ...findings.map(renderFinding), ...(storefront ? [storefront.sellStatus.summary, ...flowLines] : [])].join("\n"));
     }
   } else if (positionals.length === 2 && positionals[0] === "catalogue"
     && (positionals[1] === "check" ? values.packs : positionals[1] === "project" && values["trusted-packs"])
