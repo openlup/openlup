@@ -1077,9 +1077,8 @@ async function storefrontProofFixture(argv) {
   { ...env, OPENLUP_STOREFRONT_FIXTURE_ONLY: '1', OPENLUP_STOREFRONT_PROOF_RUN: tag });
   const started = performance.now();
   try {
-    const identity = await kit.storefrontBuildIdentity(root, proof, undefined, tier);
     const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
-      proof: { ...proof, configuration }, identity, scenarios, playwrightExit, widths, tier,
+      proof: { ...proof, configuration }, scenarios, playwrightExit, widths, tier,
     })));
     process.stdout.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n${reports.map(report => report.text).join('\n')}\n`);
     process.exitCode = reports.some(report => report.exitCode) ? 1 : 0;
@@ -1153,7 +1152,7 @@ async function storefrontProofPostgres(argv) {
   const kit = await import('./browser/storefront-proof-kit.ts');
   const { createPageHandle, storefrontScenarios } = await import('@openlup/platform/storefront/testing');
   let scenarios = storefrontScenarios;
-  let proof, scenarioId, databaseUrl, staticRoot, identity;
+  let proof, scenarioId, databaseUrl, staticRoot;
   try {
     const options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root']);
     scenarioId = options['--scenario'];
@@ -1173,7 +1172,7 @@ async function storefrontProofPostgres(argv) {
     if (options['--database-url']) databaseUrl = proofDatabaseUrl(options['--database-url']);
     if (options['--static-root']) {
       staticRoot = resolve(root, options['--static-root']);
-      identity = await kit.storefrontBuildIdentity(root, proof, staticRoot);
+      await kit.storefrontBuildIdentity(root, proof, staticRoot);
     }
   } catch (error) {
     writeProofRefusal(error);
@@ -1200,9 +1199,8 @@ async function storefrontProofPostgres(argv) {
     process.exitCode = error.observed ? 2 : 1;
     return;
   }
-  identity ??= await kit.storefrontBuildIdentity(root, proof);
   const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
-    proof: { ...proof, configuration }, identity, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot),
+    proof: { ...proof, configuration }, staticRoot, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot),
   })));
   process.stdout.write(`${Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join('')}${reports.map(report => report.text).join('\n')}\n`);
   process.exitCode = reports.some(report => report.exitCode) ? 1 : 0;

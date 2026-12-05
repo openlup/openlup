@@ -26,7 +26,8 @@ the request identity and count pending orders for that buyer.
 
 To exercise the owned submit with the default harness, set
 `routes.surfaces.checkout` and `routes.selectionEntry.one_time` to
-`/configure/fixture`. Set `host.surfaceClients.checkout` to `"owned"`. Keep
+`/configure/fixture`. Set `host.surfaceClients.checkout` and
+`host.selectionEntryClients.one_time` to `"owned"`. Keep
 `routes.selectionEntry.subscription` and the other surfaces as extracted.
 
 From the extraction root, run the starter's `proof:fixture` script with
@@ -47,7 +48,7 @@ OPENLUP_STOREFRONT_FIXTURE_ONLY=1 npx --no -- playwright test --project fixture_
   --grep 'storefront proof duplicate_submit at 1280$' browser/storefront-runner.spec.ts
 ```
 
-The verdict should still record the owned client for that path. Restore the
+The verdict should still record a create from the owned checkout and one order. Restore the
 managed bundle with `npm run build` after the control. On the reference runner
 make an edit before each of three warm runs of the one-scenario fixture command.
 It includes type-check and build. Record the median elapsed time.

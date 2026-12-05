@@ -59,6 +59,10 @@ export {
 export { proveSettingsDiscovery, proveSettingsMcp } from "./distribution-cli-proof/settings-proof.ts";
 export { proveDistributionCliConsumer, proveDistributionCliPostgres } from "./distribution-cli-proof/consumer-proof.ts";
 
+const retainedOwnedVerdictTest = "verification refuses the newest retained owned row with a serving mismatch or missing provenance";
+// Node can exit zero and report a passing file when the name filter selects no tests.
+export const retainedOwnedVerdictPass = /^ok 1 - verification refuses the newest retained owned row with a serving mismatch or missing provenance$/mu;
+
 /** Installed adjacent-file upgrade on one occupied local demonstration. */
 type ProofDiagnostic = { step: string; exit: number | null; reason: string };
 export class StarterRuntimeProofError extends Error {
@@ -419,6 +423,14 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     const npmCli = site("proof_npm_realpath", "proof_npm_realpath", () => realpathSync(join(dirname(process.execPath), "npm")));
     site("refresh_packages", "refresh_packages",
       () => run(from, process.execPath, [npmCli, "ci", "--ignore-scripts", "--no-audit"]), { exit: true });
+    const proofKitTest = "test/storefront-proof-kit.test.ts";
+    if (next.files[proofKitTest]?.includes(retainedOwnedVerdictTest)) {
+      const witness = site("upgrade_retained_owned_verdict", "upgraded_starter_accepted_retained_owned_verdict",
+        () => run(from, process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern=^" + retainedOwnedVerdictTest + "$", proofKitTest]),
+        { exit: true });
+      site("upgrade_retained_owned_verdict_witness", "upgraded_starter_retained_owned_verdict_not_exercised",
+        () => assert.match(checked(witness), retainedOwnedVerdictPass), { exit: witness.status });
+    }
     const earlySource = site("early_runtime_source_exists", "early_runtime_source_exists", () => existsSync(source));
     site("early_runtime_file", "early_runtime_file", () => assert(!earlySource));
     const volume = original[1]?.split(" ").at(-1);
