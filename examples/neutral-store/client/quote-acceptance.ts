@@ -277,14 +277,11 @@ export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, q
   const taxRow = el('div', { 'data-quote-tax': '' }, el('dt', {}, taxLabel), el('dd', {}, context.money(quote.taxMinor ?? 0)));
   let payable = summaryNode.querySelector('[data-quote-payable]');
   if (!payable) {
+    const totalLabel = context.t('total');
     const payableAmount = context.money(quote.totalMinor);
-    const label = (row: Element) => row.querySelector('dt')?.textContent?.trim();
-    const candidates = Array.from(summaryNode.querySelectorAll('dl > div')).filter(row =>
-      !row.closest('[hidden]') && row.querySelector('dd')?.textContent?.trim() === payableAmount);
-    // Older fragments can rename the payable row, and their subtotal can match its amount.
-    payable = candidates.find(row => label(row) === context.t('total'))
-      ?? candidates.reverse().find(row => label(row) !== context.t('subtotal'))
-      ?? null;
+    payable = Array.from(summaryNode.querySelectorAll('dl > div')).find(row =>
+      row.querySelector('dt')?.textContent?.trim() === totalLabel
+      && row.querySelector('dd')?.textContent?.trim() === payableAmount) ?? null;
   }
   if (quote.taxIncluded === false) payable?.setAttribute('data-quote-payable', '');
   const list = summaryNode.querySelector('dl');

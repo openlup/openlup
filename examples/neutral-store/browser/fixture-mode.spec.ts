@@ -625,14 +625,14 @@ test.describe(() => {
     const proof = await readStorefrontProof(process.cwd(), 'fixture_preview');
     const identity = await storefrontBuildIdentity(process.cwd(), proof, undefined, 'fixture_preview');
     const variants = [
-      { name: 'marked reordered', marked: true, reordered: true, renamed: false, hiddenSubtotal: false },
-      { name: 'marked renamed and reordered', marked: true, reordered: true, renamed: true, hiddenSubtotal: false },
-      { name: 'unmarked renamed', marked: false, reordered: false, renamed: true, hiddenSubtotal: false },
-      { name: 'unmarked renamed and reordered', marked: false, reordered: true, renamed: true, hiddenSubtotal: false },
-      { name: 'unmarked with a hidden matching subtotal', marked: false, reordered: false, renamed: false, hiddenSubtotal: true },
+      { name: 'shipped total reordered', layout: 'reordered', captures: true },
+      { name: 'marked renamed total', layout: 'marked', captures: true },
+      { name: 'hidden matching subtotal after the total', layout: 'hidden-subtotal', captures: true },
+      { name: 'unmarked renamed total', layout: 'renamed', captures: false },
+      { name: 'unmarked renamed total with a CSS-hidden standard total', layout: 'hidden-total', captures: false },
     ] as const;
     type Variant = typeof variants[number];
-    const buildFragment = async ({ marked, reordered, renamed, hiddenSubtotal }: Variant) => {
+    const buildFragment = async ({ layout }: Variant) => {
       const result = await build({
         build: { write: false },
         plugins: [{
@@ -640,18 +640,27 @@ test.describe(() => {
           enforce: 'pre',
           transform(source, path) {
             if (!path.endsWith('/owned/fragments.ts')) return;
-            const rows = / {8}(row\(context\.t\('shipping'\), quote\.shippingMinor\)),\n {8}row\(context\.t\('total'\), quote\.totalMinor, \{ 'data-quote-payable': '' \}\)\),/u;
+            const rows = / {8}(row\(context\.t\('shipping'\), quote\.shippingMinor\)),\n {8}(row\(context\.t\('total'\), quote\.totalMinor)(?:, \{ 'data-quote-payable': '' \})?\)\),/u;
             expect(source).toMatch(rows);
-            const label = renamed ? "'Amount due'" : "context.t('total')";
-            const marker = marked ? ", { 'data-quote-payable': '' }" : '';
-            const payable = `row(${label}, quote.totalMinor${marker})`;
-            if (hiddenSubtotal) {
+            if (layout === 'reordered') return source.replace(rows, '        $2),\n        $1),');
+            if (layout === 'marked' || layout === 'hidden-subtotal' || layout === 'hidden-total') {
+              const row = /const row = \(label: string, value: number[^\n]*\n/u;
+              expect(source).toMatch(row);
+              source = source.replace(row, "const row = (label: string, value: number, attributes: Record<string, string> = {}) => el('div', attributes,\n");
+            }
+            if (layout === 'hidden-subtotal') {
               const subtotal = "row(context.t('subtotal'), quote.subtotalMinor";
               expect(source).toContain(`${subtotal}),\n        `);
               return source.replace(`${subtotal}),\n        `, '')
-                .replace(rows, `        $1,\n        ${payable},\n        ${subtotal}, { hidden: '' })),`);
+                .replace(rows, `        $1,\n        $2),\n        ${subtotal}, { hidden: '' })),`);
             }
-            return source.replace(rows, reordered ? `        ${payable},\n        $1),` : `        $1,\n        ${payable}),`);
+            const hidden = layout === 'marked' || layout === 'hidden-total'
+              ? "        $2, { style: 'display: none' }),\n"
+              : '';
+            const payable = layout === 'marked'
+              ? "el('div', {}, el('dt', {}, 'Amount due'), el('dd', { 'data-quote-payable': '' }, context.money(quote.totalMinor)))"
+              : "row('Amount due', quote.totalMinor)";
+            return source.replace(rows, `        $1,\n${hidden}        ${payable}),`);
           },
         }],
       });
@@ -662,7 +671,7 @@ test.describe(() => {
     };
     const directory = await mkdtemp(join(tmpdir(), 'exclusive-state-sheet-'));
     const id = 'checkout.tax_added';
-    const captureBrowser = (body: string, { reordered, renamed, hiddenSubtotal }: Variant, releaseQuote: boolean) => ({
+    const captureBrowser = (body: string, { layout, captures }: Variant, releaseQuote: boolean) => ({
       async newContext(options: Parameters<Browser['newContext']>[0]) {
         const context = await browser.newContext(options);
         const newPage = context.newPage.bind(context);
@@ -673,20 +682,25 @@ test.describe(() => {
           page.screenshot = async options => {
             expect(releaseQuote).toBe(true);
             expect(value).toBeDefined();
-            await expectQuote(page, value!, true, renamed ? /^Amount due$/u : undefined);
-            const payable = page.locator('.summary [data-quote-tax] + [data-quote-payable]');
-            await expect(payable.locator('dd')).toHaveText(money(value!.totalMinor));
+            if (!captures) return screenshot(options);
+            const markedAmount = layout === 'marked';
+            await expectQuote(page, value!, true, markedAmount ? /^Amount due$/u : undefined);
+            const payable = page.locator('.summary [data-quote-payable]');
+            const amount = markedAmount ? payable : payable.locator('dd');
+            await expect(amount).toBeVisible();
+            await expect(amount).toHaveText(money(value!.totalMinor));
             await expect(payable).toHaveCSS('font-weight', '700');
+            if (!markedAmount) await expect(page.locator('.summary [data-quote-tax] + [data-quote-payable]')).toBeVisible();
             const shippingLabel = /^(Demo delivery|Dostawa testowa)$/u;
             const shipping = page.locator('.summary dl > div').filter({ has: page.locator('dt').filter({ hasText: shippingLabel }) });
             await expect(shipping).toHaveCSS('font-weight', '400');
             const lastRow = page.locator('.summary dl > div:last-child');
-            if (hiddenSubtotal) {
+            if (layout === 'hidden-subtotal') {
               await expect(lastRow).toBeHidden();
               await expect(lastRow.locator('dt')).toHaveText(/^(Products|Produkty)$/u);
               await expect(lastRow.locator('dd')).toHaveText(money(value!.totalMinor));
-            } else {
-              await expect(lastRow.locator('dt')).toHaveText(reordered ? shippingLabel : 'Amount due');
+            } else if (layout === 'reordered') {
+              await expect(lastRow.locator('dt')).toHaveText(shippingLabel);
             }
             return screenshot(options);
           };
@@ -696,7 +710,7 @@ test.describe(() => {
           await page.route('**' + quotePath, async route => {
             const response = await route.fetch();
             value = (await response.json()).value;
-            if (hiddenSubtotal) {
+            if (layout === 'hidden-subtotal' || layout === 'hidden-total') {
               expect(value).toMatchObject({ subtotalMinor: 6, shippingMinor: 0, taxMinor: 0, totalMinor: 6 });
             }
             await expect(page.locator('main h1')).toBeVisible();
@@ -738,7 +752,7 @@ test.describe(() => {
         width, screenshot: null, warnings: expect.arrayContaining([expect.stringMatching(/amounts did not become visible/u)]),
       })));
       for (const variant of variants) await test.step(variant.name, async () => {
-        if (variant.hiddenSubtotal) {
+        if (variant.layout === 'hidden-subtotal') {
           owned.offer.products[0]!.unitPrice.amountMinor = 6;
           owned.offer.freeShippingFromMinor = 6;
           // Keep the six-unit price valid for subscription as well as one-time purchases.
@@ -746,7 +760,10 @@ test.describe(() => {
         }
         const target = join(directory, variant.name);
         await write(target, captureBrowser(await buildFragment(variant), variant, true));
-        await checkCaptures(target, variant);
+        if (variant.captures) await checkCaptures(target, variant);
+        else expect.soft((await read(target)).captures, variant.name).toEqual([320, 1280].map(width => ({
+          width, screenshot: null, warnings: [expect.stringMatching(/put data-quote-payable on the row that renders the quoted total/u)],
+        })));
       });
     } finally { await rm(directory, { recursive: true }); }
   });

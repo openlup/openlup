@@ -12,7 +12,7 @@ reconcile your changes with the upgraded files. Keep the owned client, catalogue
 and proof routes. Startup refuses an incomplete managed upgrade until apply
 finishes. For `checkout.tax_added`, select an exclusive configuration listed in
 the proof file and supply its one-time selection entry. An inclusive configuration
-can use another fixture state. In a customized `checkoutSummary` that renames the
-payable label, add `data-quote-payable` to the row that displays `quote.totalMinor`
-with its label. Restart with `--data-mode fixture` and recheck
+can use another fixture state. If your customized `checkoutSummary` renames or
+restructures the total row, put `data-quote-payable` on the element that renders
+`quote.totalMinor`. Restart with `--data-mode fixture` and recheck
 the cart, checkout and state sheet. No installed policy change is required.

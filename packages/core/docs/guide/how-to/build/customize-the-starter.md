@@ -860,10 +860,10 @@ receives its product and the summary its quote. Keep fragments about
 presentation. Hiding a button grants no authority. Use the DOM helpers' text
 nodes for configuration and copy rather than interpreting them as HTML.
 
-For exclusive fixture state sheets, keep `data-quote-payable` on the summary
-row whose label and amount are rendered in `dt` and `dd`. Format
-`quote.totalMinor` as the amount. The row can appear anywhere in the summary
-and use your own label.
+If your customized `checkoutSummary` renames or restructures the total row,
+put `data-quote-payable` on the element that renders `quote.totalMinor` for
+exclusive fixture state sheets. The standard summary row uses
+`context.t('total')` in its `dt` and `context.money(quote.totalMinor)` in its `dd`.
 
 ## Configure subscription editing
 

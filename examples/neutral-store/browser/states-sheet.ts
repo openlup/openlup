@@ -109,14 +109,16 @@ export async function captureState(browser: Browser, origin: string, proof: Awai
     if (state.id === 'checkout.tax_added') {
       const summary = page.locator('[data-checkout-quote-summary]');
       const label = page.locator('dt:visible').filter({ hasText: /\S/u });
-      const amounts = ['[data-quote-tax]', '[data-quote-payable]'].map(selector =>
-        summary.locator(selector).filter({ has: label }).locator('dd'));
+      const tax = summary.locator('[data-quote-tax]').filter({ has: label }).locator('dd').filter({ hasText: /[0-9]/u });
+      const payable = summary.locator('[data-quote-payable] dd, [data-quote-payable]:not(:has(dd))').filter({ hasText: /[0-9]/u });
       try {
-        await Promise.all(amounts.map(amount => amount.filter({ hasText: /[0-9]/u })
-          .waitFor({ state: 'visible', timeout: 5_000 })));
+        await Promise.all([tax, payable].map(amount => amount.waitFor({ state: 'visible', timeout: 5_000 })));
       } catch (error) {
         if (!(error instanceof errors.TimeoutError)) throw error;
-        return { screenshot: null, anchors, warning: 'The reviewed tax and payable amounts did not become visible.' };
+        const warning = await tax.isVisible() && !await payable.isVisible()
+          ? 'The quoted payable amount did not become visible. In checkoutSummary, put data-quote-payable on the row that renders the quoted total.'
+          : 'The reviewed tax and payable amounts did not become visible.';
+        return { screenshot: null, anchors, warning };
       }
     }
     const screenshot = await page.screenshot({ fullPage: true, animations: 'disabled', timeout: 10_000 });
