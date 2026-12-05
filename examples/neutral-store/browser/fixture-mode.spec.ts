@@ -625,13 +625,14 @@ test.describe(() => {
     const proof = await readStorefrontProof(process.cwd(), 'fixture_preview');
     const identity = await storefrontBuildIdentity(process.cwd(), proof, undefined, 'fixture_preview');
     const variants = [
-      { name: 'marked reordered', marked: true, reordered: true, renamed: false },
-      { name: 'marked renamed and reordered', marked: true, reordered: true, renamed: true },
-      { name: 'unmarked renamed', marked: false, reordered: false, renamed: true },
-      { name: 'unmarked renamed and reordered', marked: false, reordered: true, renamed: true },
+      { name: 'marked reordered', marked: true, reordered: true, renamed: false, hiddenSubtotal: false },
+      { name: 'marked renamed and reordered', marked: true, reordered: true, renamed: true, hiddenSubtotal: false },
+      { name: 'unmarked renamed', marked: false, reordered: false, renamed: true, hiddenSubtotal: false },
+      { name: 'unmarked renamed and reordered', marked: false, reordered: true, renamed: true, hiddenSubtotal: false },
+      { name: 'unmarked with a hidden matching subtotal', marked: false, reordered: false, renamed: false, hiddenSubtotal: true },
     ] as const;
     type Variant = typeof variants[number];
-    const buildFragment = async ({ marked, reordered, renamed }: Variant) => {
+    const buildFragment = async ({ marked, reordered, renamed, hiddenSubtotal }: Variant) => {
       const result = await build({
         build: { write: false },
         plugins: [{
@@ -644,6 +645,12 @@ test.describe(() => {
             const label = renamed ? "'Amount due'" : "context.t('total')";
             const marker = marked ? ", { 'data-quote-payable': '' }" : '';
             const payable = `row(${label}, quote.totalMinor${marker})`;
+            if (hiddenSubtotal) {
+              const subtotal = "row(context.t('subtotal'), quote.subtotalMinor";
+              expect(source).toContain(`${subtotal}),\n        `);
+              return source.replace(`${subtotal}),\n        `, '')
+                .replace(rows, `        $1,\n        ${payable},\n        ${subtotal}, { hidden: '' })),`);
+            }
             return source.replace(rows, reordered ? `        ${payable},\n        $1),` : `        $1,\n        ${payable}),`);
           },
         }],
@@ -655,7 +662,7 @@ test.describe(() => {
     };
     const directory = await mkdtemp(join(tmpdir(), 'exclusive-state-sheet-'));
     const id = 'checkout.tax_added';
-    const captureBrowser = (body: string, { reordered, renamed }: Variant, releaseQuote: boolean) => ({
+    const captureBrowser = (body: string, { reordered, renamed, hiddenSubtotal }: Variant, releaseQuote: boolean) => ({
       async newContext(options: Parameters<Browser['newContext']>[0]) {
         const context = await browser.newContext(options);
         const newPage = context.newPage.bind(context);
@@ -673,7 +680,14 @@ test.describe(() => {
             const shippingLabel = /^(Demo delivery|Dostawa testowa)$/u;
             const shipping = page.locator('.summary dl > div').filter({ has: page.locator('dt').filter({ hasText: shippingLabel }) });
             await expect(shipping).toHaveCSS('font-weight', '400');
-            await expect(page.locator('.summary dl > div:last-child dt')).toHaveText(reordered ? shippingLabel : 'Amount due');
+            const lastRow = page.locator('.summary dl > div:last-child');
+            if (hiddenSubtotal) {
+              await expect(lastRow).toBeHidden();
+              await expect(lastRow.locator('dt')).toHaveText(/^(Products|Produkty)$/u);
+              await expect(lastRow.locator('dd')).toHaveText(money(value!.totalMinor));
+            } else {
+              await expect(lastRow.locator('dt')).toHaveText(reordered ? shippingLabel : 'Amount due');
+            }
             return screenshot(options);
           };
           await page.route(/\/assets\/index-[^/]+\.js$/u, async route => {
@@ -682,6 +696,9 @@ test.describe(() => {
           await page.route('**' + quotePath, async route => {
             const response = await route.fetch();
             value = (await response.json()).value;
+            if (hiddenSubtotal) {
+              expect(value).toMatchObject({ subtotalMinor: 6, shippingMinor: 0, taxMinor: 0, totalMinor: 6 });
+            }
             await expect(page.locator('main h1')).toBeVisible();
             await expect(action(page, 'place_order')).toBeVisible();
             await expect(page.locator('[data-quote-tax]')).toHaveCount(0);
@@ -700,11 +717,11 @@ test.describe(() => {
       const index = JSON.parse(await readFile(join(output, 'index.json'), 'utf8'));
       return { output, captures: index.states.find((item: { id: string }) => item.id === id).captures };
     };
-    const checkCaptures = async (target: string) => {
+    const checkCaptures = async (target: string, variant: Variant) => {
       const { output, captures } = await read(target);
       const html = await readFile(join(output, 'index.html'), 'utf8');
       const widths = [320, 1280];
-      expect.soft(captures).toEqual(widths.map(width => ({ width, screenshot: `${id}.${width}.png`, warnings: [] })));
+      expect.soft(captures, variant.name).toEqual(widths.map(width => ({ width, screenshot: `${id}.${width}.png`, warnings: [] })));
       for (const [index, width] of widths.entries()) {
         const screenshot = `${id}.${width}.png`;
         if (captures[index]?.screenshot !== screenshot) continue;
@@ -715,16 +732,22 @@ test.describe(() => {
       }
     };
     try {
-      for (const variant of variants) await test.step(variant.name, async () => {
-        const target = join(directory, variant.name);
-        await write(target, captureBrowser(await buildFragment(variant), variant, true));
-        await checkCaptures(target);
-      });
       const [variant] = variants;
       await write(join(directory, 'withheld'), captureBrowser(await buildFragment(variant), variant, false));
       expect((await read(join(directory, 'withheld'))).captures).toEqual([320, 1280].map(width => ({
         width, screenshot: null, warnings: expect.arrayContaining([expect.stringMatching(/amounts did not become visible/u)]),
       })));
+      for (const variant of variants) await test.step(variant.name, async () => {
+        if (variant.hiddenSubtotal) {
+          owned.offer.products[0]!.unitPrice.amountMinor = 6;
+          owned.offer.freeShippingFromMinor = 6;
+          // Keep the six-unit price valid for subscription as well as one-time purchases.
+          owned.offer.subscriptionRoundingQuantumMinor = 1;
+        }
+        const target = join(directory, variant.name);
+        await write(target, captureBrowser(await buildFragment(variant), variant, true));
+        await checkCaptures(target, variant);
+      });
     } finally { await rm(directory, { recursive: true }); }
   });
 
