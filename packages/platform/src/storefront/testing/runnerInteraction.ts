@@ -6,6 +6,7 @@ import {
   type FieldNeed,
   type FieldSeen,
   type PageTarget,
+  type Progress,
   type RunName,
   type RunRecord,
 } from "./runnerTypes.js";
@@ -19,7 +20,7 @@ export type PageInteractionInput = {
   readonly buyer: Record<string, string | boolean>;
   readonly declaredBuyer: readonly string[];
   readonly entryPath: string | undefined;
-  readonly locators: Record<string, string>;
+  readonly sampleAnchors: (index: number) => Promise<string[]>;
   readonly timeoutMs: number;
   readonly quietMs: number;
   readonly targetOf: (group: "action" | "state" | "field", name: string) => PageTarget;
@@ -30,25 +31,55 @@ export type PageInteractionInput = {
 };
 
 export function createPageInteraction(input: PageInteractionInput) {
-  const { run, page, scenario, record, buyer, declaredBuyer, entryPath, locators, timeoutMs, quietMs, targetOf, fieldOf, checksAnchors, at, add } = input;
+  const { run, page, scenario, record, buyer, declaredBuyer, entryPath, sampleAnchors, timeoutMs, quietMs, targetOf, fieldOf, checksAnchors, at, add } = input;
 
-  const seenNow = async () => (await page.anchors(locators)).join(", ");
+  const seenNow = async (index: number) => (await sampleAnchors(index)).join(", ");
 
   /** Finds an action and, where anchors are checked, records a finding when it is missing or not visible; `true` when it is visible. */
   const actionShown = async (name: string, index: number): Promise<boolean> => {
     const found = await page.find(targetOf("action", name), { timeoutMs });
     if (found !== null && visible(found)) return true;
     if (!checksAnchors(index)) return false;
-    if (found === null) add("adapter_anchor_missing", "action", run, index, { at: at(index), name: `action:${name}`, seen: await seenNow() }, fieldOf("action", name));
+    if (found === null) add("adapter_anchor_missing", "action", run, index, { at: at(index), name: `action:${name}`, seen: await seenNow(index) }, fieldOf("action", name));
     else add("anchor_hidden", "only", run, index, { at: at(index), name: `action:${name}`, detail: whyHidden(found) }, fieldOf("action", name));
     return false;
+  };
+
+  const checkOffers = async (progress: Progress, index: number) => {
+    const targets = progress.offers.map((name) => targetOf("action", name));
+    const proof = await page.observeOffers?.(targetOf("state", progress.state), targets, { timeoutMs });
+    const legacy = [];
+    if (proof === undefined) {
+      for (const target of targets) legacy.push(await page.find(target, { timeoutMs }));
+    }
+    const measurements = proof?.offers ?? legacy;
+    return (anchors: readonly string[]) => {
+      let usable = true;
+      for (const [position, action] of progress.offers.entries()) {
+        const name = `action:${action}`;
+        const field = fieldOf("action", action);
+        const found = measurements[position];
+        const facts = { at: at(index), name, seen: anchors.join(", ") };
+        if (found == null) add("adapter_anchor_missing", "action", run, index, facts, field);
+        else if (!visible(found)) add("anchor_hidden", "only", run, index, { ...facts, detail: whyHidden(found) }, field);
+        else if (proof === undefined) add("adapter_anchor_missing", "offer_unmeasured", run, index, facts, field);
+        else if (proof.offers[position]?.actionable !== true || !proof.stateVisible || !anchors.includes(name)) {
+          const detail = !proof.stateVisible || !anchors.includes(name)
+            ? `it did not remain visible with state:${progress.state}`
+            : "the browser could not confirm an enabled, stable control that receives pointer input";
+          add("adapter_anchor_missing", "offer_unusable", run, index, { ...facts, detail }, field);
+        } else continue;
+        usable = false;
+      }
+      return usable;
+    };
   };
 
   const perform = async (name: string, index: number): Promise<boolean> => {
     if (!(await actionShown(name, index))) return false;
     if (await page.perform(targetOf("action", name), { timeoutMs })) return true;
     if (checksAnchors(index)) {
-      add("adapter_anchor_missing", "action", run, index, { at: at(index), name: `action:${name}`, detail: "disabled", seen: await seenNow() }, fieldOf("action", name));
+      add("adapter_anchor_missing", "action", run, index, { at: at(index), name: `action:${name}`, detail: "disabled", seen: await seenNow(index) }, fieldOf("action", name));
     }
     return false;
   };
@@ -86,7 +117,7 @@ export function createPageInteraction(input: PageInteractionInput) {
       record.stopped = true;
     } else if (checksAnchors(index)) {
       if (outcome === "anchor_hidden") add("anchor_hidden", "only", run, index, { at: at(index), name, detail });
-      else add("adapter_anchor_missing", "field", run, index, { at: at(index), name, seen: await seenNow() });
+      else add("adapter_anchor_missing", "field", run, index, { at: at(index), name, seen: await seenNow(index) });
     }
     return "stopped";
   };
@@ -130,5 +161,5 @@ export function createPageInteraction(input: PageInteractionInput) {
     return await perform("proceed_to_checkout", index) && await fillDetails(index, edit);
   };
 
-  return { actionShown, perform, fillDetails, defaultArrange };
+  return { checkOffers, perform, fillDetails, defaultArrange };
 }

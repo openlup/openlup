@@ -1,3 +1,10 @@
+export type OfferBox = readonly [x: number, y: number, width: number, height: number];
+
+type OfferSnapshot = {
+  targets: readonly (Element | null)[];
+  tried: readonly ({ element: Element; box: OfferBox } | null)[];
+};
+
 /**
  * Measures anchors in the browser. The page handle passes this function to the
  * page by its source text, so it reads only its arguments and each element's
@@ -44,7 +51,7 @@
  * position of the window and of every ancestor is restored after each element,
  * instantly whatever the page's `scroll-behavior`.
  */
-export async function anchorVisibility(elements: readonly Element[], attributes: readonly string[]): Promise<{
+export async function anchorVisibility(input: readonly Element[] | OfferSnapshot, attributes: readonly string[] = []): Promise<{
   attributes: (string | null)[];
   width: number;
   height: number;
@@ -53,7 +60,10 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
   transparent: boolean;
   coveredAtCentre: boolean;
   fillable: boolean;
+  offer?: { index: number; actionable: boolean };
 }[]> {
+  const snapshot = "tried" in input ? input : undefined;
+  const targets = "targets" in input ? input.targets : input;
   type Rect = { left: number; top: number; right: number; bottom: number };
   const intersect = (a: Rect, b: Rect): Rect => ({
     left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom),
@@ -86,7 +96,8 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
   };
 
   const measured = [];
-  for (const element of elements) {
+  for (const [targetIndex, element] of targets.entries()) {
+    if (element == null) continue;
     const owner = element.ownerDocument;
     const view = owner.defaultView;
     if (view === null) throw new TypeError("storefront_page_detached: the anchor's document has no window.");
@@ -169,6 +180,10 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
     // Content a `content-visibility: auto` section skips has no box until rendered: stand in its section's box.
     const autoHolder = [element, ...chain].find((node) => view.getComputedStyle(node).contentVisibility === "auto");
     const own0 = element.getBoundingClientRect();
+    // Both elements came from Playwright. A matching selector alone cannot inherit the earlier trial.
+    const trial = snapshot?.tried[targetIndex - 1];
+    const stable = trial?.element === element
+      && own0.x === trial.box[0] && own0.y === trial.box[1] && own0.width === trial.box[2] && own0.height === trial.box[3];
     const before = autoHolder !== undefined && own0.width === 0 && own0.height === 0 ? autoHolder.getBoundingClientRect() : own0;
     const reachable = (axis: "x" | "y") => {
       const size = axis === "x" ? before.width : before.height;
@@ -232,12 +247,18 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
       else if (clipped !== null) visibleRect = intersect(visibleRect, clipped);
     }
 
-    if (undisplayed) hidden = true;
+    if (undisplayed || (snapshot !== undefined && !element.isConnected)) hidden = true;
     const insideScrollArea = !unreachable;
     const empty = !(visibleRect.right > visibleRect.left && visibleRect.bottom > visibleRect.top);
     const hit = empty ? null : owner.elementFromPoint((visibleRect.left + visibleRect.right) / 2, (visibleRect.top + visibleRect.bottom) / 2);
-    const accepted = hit !== null && (hit === element || element.contains(hit) || (!unmeasuredClip && hit.contains(element)));
+    const receivesPointer = hit !== null && (hit === element || element.contains(hit));
+    const accepted = receivesPointer || (hit !== null && !unmeasuredClip && hit.contains(element));
     measured.push({
+      ...(snapshot === undefined ? {} : { offer: {
+        index: targetIndex,
+        actionable: stable && element.isConnected && receivesPointer && !element.matches(":disabled")
+          && element.closest('[aria-disabled="true"]') === null,
+      } }),
       attributes: attributes.map((name) => element.getAttribute(name)),
       width: box.width, height: box.height, insideScrollArea, hidden, transparent: opacity === 0, coveredAtCentre: !accepted,
       fillable: box.width > 0 && box.height > 0 && own.visibility === "visible" && !undisplayed

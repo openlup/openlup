@@ -424,6 +424,7 @@ export function reconcileDisplayCustomization(
 export const starterCheckoutFiles = [
   "host/checkout-attempts.ts", "host/native-composition.ts", "host/purchase-composition.ts",
   "test/checkout-attempts.test.ts", "test/locales.test.ts", "browser/journey.spec.ts",
+  "host/checkout-recovery.ts", "test/checkout-recovery.test.ts",
 ] as const;
 
 export const starterFixtureQuoteFiles = [

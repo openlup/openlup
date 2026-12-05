@@ -119,14 +119,24 @@ export function recreatedExecutionForInspection(order: NativeCheckoutRecoveryOrd
   return { latestOrderRef: order.orderId, attemptRef: attempt.id, state: attempt.state };
 }
 
-export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTransactionLane, 'run'>, tokens: PurchaseRecovery['tokens'], keyring?: PromotionAcceptanceKeyring, options?: { channelKey?: string; capture?: PrivateCapture }): ApplicationBindings['actions'] {
+/** A host that mounts a provider rail or selects another channel never runs sandbox simulator writes. */
+export const sandboxDisabledRefusal = {
+  ok: false, code: 'starter_sandbox_disabled',
+  message: 'Sandbox payment simulation is disabled because this host selects a payment provider rail. Pay through the configured provider flow, or recheck on an isolated sandbox host.',
+} as const;
+/** Composition options shared by the starter's sandbox payment owners. `sandboxWrites` defaults to true. */
+export interface SandboxWriteOptions { sandboxWrites?: boolean }
+
+export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTransactionLane, 'run'>, tokens: PurchaseRecovery['tokens'], keyring?: PromotionAcceptanceKeyring, options?: { channelKey?: string; capture?: PrivateCapture } & SandboxWriteOptions): ApplicationBindings['actions'] {
   const channelKey = options?.channelKey ?? 'sandbox';
+  const sandboxWrites = options?.sandboxWrites ?? true;
   const capture = options?.capture;
   const reader = createPostgresCheckoutRecoveryOrderPort(pool);
   const activation = createInitialPurchaseActivation(pool);
   const refuse = (reason: string) => ({ ok: false as const, code: `starter_recovery_${reason}` });
   /** The one owner of every recovery action; `checkout.recovery` names the action in its body, `checkout.recoverySimulate` is the simulate. */
   const recovery = async (payload: ActionInput, context: ActionContext, action: 'inspect' | 'pay' | 'simulate'): Promise<ActionResult> => {
+    if (action === 'simulate' && !sandboxWrites) return sandboxDisabledRefusal;
     if (Object.keys(payload).some(key => !['locale','token','orderRef','attemptRef','outcome'].includes(key))
       || typeof payload.token !== 'string' || !/^rcv_(?:[A-Za-z0-9_-]{43}|[a-f0-9]{64})$/.test(payload.token)) return refuse('unavailable');
     const predecessors = installedAcquisitionPredecessors();
@@ -163,6 +173,19 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
     const subscriptionHost = createPostgresNativeCheckoutSubscriptionPort(pool);
     const bearer = await tokens.inspect(payload.token);
     if (!bearer || classifyCheckoutRecoveryTokenState(bearer.tokenState) === 'refused') return refuse('unavailable');
+    const rawToken = payload.token;
+    // An expired link answers only an eligible recreation, a valid pending receipt, or this refusal,
+    // so its answers never tell a paid order from an unpaid one.
+    const expiredLink = classifyCheckoutRecoveryTokenState(bearer.tokenState) === 'expired_policy';
+    /** An order-state refusal stands only for a link that a fresh read, after every order read, finds current
+     * for the same order and client. A link that expired in between answers the uniform expiry refusal. */
+    const linkRefusal = async (current: ActionResult): Promise<ActionResult> => {
+      const fresh = expiredLink ? null : await tokens.inspect(rawToken);
+      const state = expiredLink ? 'expired_policy' : fresh && sameUuid(fresh.orderId, bearer.orderId) && sameUuid(fresh.clientId, bearer.clientId)
+        ? classifyCheckoutRecoveryTokenState(fresh.tokenState) : 'refused';
+      return state === 'continuation' ? current : refuse(state === 'expired_policy' ? 'expired' : 'unavailable');
+    };
+    const paidRefusal = () => linkRefusal(refuse('paid'));
     const original = await reader.getRecoveryOrder({ orderId: bearer.orderId });
     const latest = await reader.getLatestRecoveryOrder!({ orderId: bearer.orderId });
     if (!original || !latest || !sameUuid(original.clientId, bearer.clientId) || !sameUuid(latest.clientId, bearer.clientId)) return refuse('unavailable');
@@ -177,12 +200,16 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
     // Native initial activation attaches a paid first cycle. Its authoritative paid presentation is distinct from renewal mutation admission.
     if (action === 'inspect' && latest.paymentIntentStatus === 'succeeded'
       && ['paid','fulfillment_pending','fulfilled'].includes(latest.status)
-      && await isInitialCheckoutOrder(pool, original.orderId) && await isInitialCheckoutOrder(pool, latest.orderId))
-      return { ok: true, value: { ...lineage, recoverable: false, terminalStatus: 'paid' } };
-    if (original.subscriptionCycleId !== null || latest.subscriptionCycleId !== null) return refuse('unavailable');
+      && await isInitialCheckoutOrder(pool, original.orderId) && await isInitialCheckoutOrder(pool, latest.orderId)) {
+      return linkRefusal({ ok: true, value: { ...lineage, recoverable: false, terminalStatus: 'paid' } });
+    }
+    // An attached cycle means the order was paid. The simulate refuses it like any settled attempt.
+    if (original.subscriptionCycleId !== null || latest.subscriptionCycleId !== null)
+      return action === 'simulate' ? refuse('unavailable') : linkRefusal(refuse('unavailable'));
     if (latestDraft.governed && latest.technicallyExpired
       && (latest.status === 'expired' || latest.status === 'cancelled') && action !== 'simulate') {
-      return governedCheckoutRefusal;
+      // The governed refusal means "not paid", so an expired link answers like its paid counterpart.
+      return linkRefusal(governedCheckoutRefusal);
     }
     const simulator = createPostgresSandboxPaymentSimulator(pool, context.config.purchase.sandbox);
     const activeAttempt = latest.recreatedFromOrderId && latest.paymentIntentId
@@ -196,26 +223,48 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
       validation: { validate: async order => sameUuid(order.orderId, latest.orderId) && latestDraft.quote_matches && service.validate(order) },
       recoveryWindowMs: checkoutLinkPolicy.recoveryWindowMs,
       clientHasLiveOrPendingSubscription: ({ clientId }) => subscriptionHost.clientHasLiveOrPendingSubscription(clientId) });
+    /** A receipt from the earlier snapshot stands only while a fresh read of the same order and attempt still admits it. */
+    const currentReceipt = async (result: CheckoutRecoveryInspectionResult) => {
+      if (!executionAttempt || !recreatedExecutionForInspection(latest, executionAttempt, result)) return null;
+      const order = await reader.getRecoveryOrder({ orderId: latest.orderId });
+      const attempt = order?.paymentIntentId ? await simulator.readAttempt({ settlementIntentId: order.paymentIntentId }) : null;
+      return order && sameUuid(order.clientId, latest.clientId) && attempt?.id === executionAttempt.id
+        ? recreatedExecutionForInspection(order, attempt, result) : null;
+    };
     if (action === 'inspect') {
       const result = await inspection.inspect({ token: payload.token, capabilities: ['recreate_expired_order'] });
-      const recreatedExecution = recreatedExecutionForInspection(latest, executionAttempt, result);
+      const recreatedExecution = await currentReceipt(result);
+      if (!result.recoverable && !recreatedExecution) {
+        const refused = await linkRefusal({ ok: true, value: null });
+        if (!refused.ok) return refused;
+      }
       return { ok: true, value: { ...result, ...lineage, ...(recreatedExecution ? { recreatedExecution } : {}) } };
     }
     try {
       if (action === 'pay') {
-        if (latest.status === 'paid' || activeAttempt?.state === 'captured') return refuse('paid');
+        if (latest.status === 'paid' || activeAttempt?.state === 'captured') return await paidRefusal();
         // A dispatched replacement replays its exact receipt, never another attempt or the source's continuation.
         if (latest.status === 'pending_payment' && latest.recreatedFromOrderId) {
-          const receipt = recreatedExecutionForInspection(latest, executionAttempt, { recoverable: false, fallback: 'fresh_checkout' });
-          return receipt ? { ok: true, replayed: true, value: { ...lineage, ...receipt } } : refuse('unavailable');
+          const receipt = await currentReceipt({ recoverable: false, fallback: 'fresh_checkout' });
+          return receipt ? { ok: true, replayed: true, value: { ...lineage, ...receipt } } : linkRefusal(refuse('unavailable'));
         }
+        // Recreation starts a sandbox simulator attempt, so a disabled host refuses before any order write.
+        // Receipt replay above stays available; an expired link still answers like a paid one.
+        if (!sandboxWrites) return linkRefusal(sandboxDisabledRefusal);
         const admitted = await inspection.inspect({ token: payload.token, capabilities: ['recreate_expired_order'] });
         if (!admitted.recoverable || admitted.recoveryKind !== 'recreate_expired' || !sameUuid(admitted.order.orderId, latest.orderId))
-          return refuse('terminalStatus' in admitted && admitted.terminalStatus === 'order_changed' ? 'order_changed' : 'unavailable');
+          return linkRefusal(refuse('terminalStatus' in admitted && admitted.terminalStatus === 'order_changed' ? 'order_changed' : 'unavailable'));
         const attempt = await service.recreate({ order: latest, clientId: bearer.clientId });
         const replacement = await reader.getLatestRecoveryOrder!({ orderId: original.orderId });
         if (!replacement || replacement.orderId === original.orderId) return refuse('unavailable');
-        return { ok: true, value: { ...lineage, latestOrderRef: replacement.orderId, attemptRef: attempt.id, state: attempt.state } };
+        // A concurrent replay may already have settled the new attempt, so answer its current state and latest outcome.
+        // A paid snapshot has no open intent, so the attempt is read by its own intent and identity.
+        const current = await simulator.readAttempt({ settlementIntentId: attempt.settlementIntentId, attemptId: attempt.id });
+        const state = current?.id === attempt.id ? current.latestObservation?.outcome ?? current.state : attempt.state;
+        const answer = { ok: true as const, value: { ...lineage, latestOrderRef: replacement.orderId, attemptRef: attempt.id, state } };
+        // The dispatched receipt is the eligible recreation itself. A settled outcome is no longer a pending receipt,
+        // so it needs the same fresh current-link check as every other disclosing answer.
+        return state === attempt.state ? answer : linkRefusal(answer);
       }
       // Only the durable attempt started by expired recreation is eligible here. No attempt creation or retry.
       if (!latest.recreatedFromOrderId || !sameUuid(payload.orderRef, latest.orderId) || !latest.paymentIntentId) return refuse('unavailable');
@@ -241,7 +290,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
       if (action === 'simulate') return refuse('unavailable');
       const admission = catalogAdmissionRefusal(error);
       if (admission) return admission === governedCheckoutRefusal.code ? governedCheckoutRefusal : { ok: false as const, code: admission };
-      if (error instanceof ExpiredCheckoutRecoveryError) return refuse(error.reason);
+      if (error instanceof ExpiredCheckoutRecoveryError) return error.reason === 'paid' ? await paidRefusal() : refuse(error.reason);
       throw error;
     }
   };
@@ -292,7 +341,8 @@ function sandboxRecoveryFacts(order: NativeCheckoutRecoveryOrder, key: DemoMetho
 
 /** Exact native attempt execution. No browser assertion establishes payment truth. */
 export function composeSandboxRecoveryPayments(pool: Pool, lane: Pick<PostgresRoleFreeTransactionLane,'run'>,
-  tokens: PurchaseRecovery['tokens'], keyring?: PromotionAcceptanceKeyring): ApplicationBindings['actions'] {
+  tokens: PurchaseRecovery['tokens'], keyring?: PromotionAcceptanceKeyring, options?: SandboxWriteOptions): ApplicationBindings['actions'] {
+  const sandboxWrites = options?.sandboxWrites ?? true;
   const codec = createCheckoutPaymentContinuationCodec(keyring?.current, { cookieName: sandboxRecoveryPolicy.cookieName,
     executionRails: sandboxRecoveryPolicy.rails });
   const reader = createPostgresCheckoutRecoveryOrderPort(pool);
@@ -324,6 +374,7 @@ export function composeSandboxRecoveryPayments(pool: Pool, lane: Pick<PostgresRo
   };
   /** The one owner of the payment-attempt read and its sandbox simulate. */
   const payment = async (payload: ActionInput, context: ActionContext, action: 'inspect' | 'simulate'): Promise<ActionResult> => {
+    if (action === 'simulate' && !sandboxWrites) return sandboxDisabledRefusal;
     if (!fields(payload,['orderRef','token','attemptRef','outcome']) || !isUuid(payload.orderRef)) return refused('starter_input_invalid');
     const claims = codec?.verifyCookieHeader(context.requestCookie);
     const bound = claims?.orderId === payload.orderRef ? claims : null;
@@ -380,6 +431,7 @@ export function composeSandboxRecoveryPayments(pool: Pool, lane: Pick<PostgresRo
   };
   return {
     'checkout.tokenPay': async (payload, context) => {
+      if (!sandboxWrites) return sandboxDisabledRefusal;
       if (!fields(payload,['token','methodKey','executionRail']) || typeof payload.token !== 'string' || !method(payload.methodKey)) return refused('starter_input_invalid');
       if (payload.executionRail !== undefined && payload.executionRail !== 'sandbox') return refused('native_prepared_attempt_store_unsupported');
       try {
@@ -397,6 +449,7 @@ export function composeSandboxRecoveryPayments(pool: Pool, lane: Pick<PostgresRo
       } catch (error) { return paymentFailure(error); }
     },
     'checkout.inlineRetry': async (payload, context) => {
+      if (!sandboxWrites) return sandboxDisabledRefusal;
       if (!fields(payload,['orderRef','expectedAttemptRef','retryRequestId','methodKey','executionRail'])
         || !isUuid(payload.orderRef) || !isUuid(payload.expectedAttemptRef) || !isUuid(payload.retryRequestId) || !method(payload.methodKey)) return refused('starter_input_invalid');
       const claims = codec?.verifyCookieHeader(context.requestCookie);
