@@ -395,7 +395,11 @@ with your loader, provider options and confirmation control. For the starter's
 card-only flow, bundle its `createCardPaymentElementBinding(load)` with your
 provider loader. It disables wallets and lets confirmation redirect when the
 provider requires it. After a reload, the starter requests an eligible handoff
-through its resume action.
+through its resume action. The managed card section shows the amount and
+currency frozen on the order. The checkout hides its live price summary while
+the card section is open and keeps subscription terms and product warnings
+visible. If the order total is unavailable, reopen the same order and check
+its total before confirming.
 
 ## Mark the page with anchors
 
@@ -476,6 +480,17 @@ denied, or a write throws, or the record does not read back, it sends nothing
 and the snapshot status is `storage_unavailable`, with the write's error in
 `error`. Tell the buyer that the purchase cannot continue until storage is
 available.
+
+In the managed starter, a failed write probe preserves any readable checkout
+record in page memory. If the page cannot determine whether a record exists,
+restore access to tab storage and reload this checkout before submitting.
+When a request may still reach the host, use the earlier-order panel to resume
+or retry cancellation. A no-order reply releases the saved key only after
+the pending request's deadline and a check in its original checkout scope.
+For an older dispatched record without scope, return to the original checkout
+session and recover the order through its continuation or payment status.
+The starter reuses a prepared total only under the key that dispatched it.
+A fresh checkout uses the amount reviewed for that purchase.
 
 ## One purchase mode per order
 

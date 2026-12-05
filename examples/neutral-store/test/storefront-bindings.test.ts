@@ -13,6 +13,8 @@ type Call = { operation: string; key: string | null; body: Record<string, unknow
 const idA = '0f8fad5b-d9cb-469f-a165-70867728950e', idB = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const orderA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', orderB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const total = { amountMinor: 4200, currency: 'XTS' };
+const checkoutScope = 'test-checkout-scope';
+const noOrder = { abandoned: false, checkoutScope };
 const originalFetch = globalThis.fetch;
 let documents = 0, configurations = 0;
 
@@ -65,6 +67,7 @@ function setup(module: Bindings, options: { data?: Map<string, string>; start?: 
 }
 const payload = (details = 'first') => ({ reviewed: JSON.stringify({ details }), body: { details } });
 const createOf = (id = idA) => ({ key: toCommandKey(id), body: { details: 'first' } });
+const scopedCreate = () => ({ ...createOf(), body: { ...createOf().body, checkoutScope } });
 
 /** Spies the request deadline every `act` passes to `AbortSignal.timeout`. */
 async function deadlines<T>(run: () => Promise<T>): Promise<{ result: T; deadlines: number[] }> {
@@ -304,6 +307,8 @@ test('U8 the abandon answer resolves its reading', async () => {
   const module = await freshDocument();
   const rows: Array<[string, () => Response, string, Record<string, unknown>?]> = [
     ['abandoned', () => succeeded({ abandoned: true, orderRef: orderA }), 'terminal'],
+    ['abandoned without an order', () => succeeded({ abandoned: true }), 'checking'],
+    ['malformed order reference', () => succeeded({ abandoned: false, orderRef: null, status: 'cancelled' }), 'checking'],
     ['none, nothing sent', () => succeeded({ abandoned: false }), 'terminal'],
     ['none, an order is recorded', () => succeeded({ abandoned: false }), 'checking', { ordered: true, orderRef: orderA }],
     ...['cancelled', 'refunded', 'paid', 'fulfillment_pending', 'fulfilled'].map((status): [string, () => Response, string] =>
@@ -335,23 +340,35 @@ test('U8 the abandon answer resolves its reading', async () => {
   after.seed({ v: 1, id: idA, fingerprint: 'f' });
   const start = after.time.now;
   wire(lost);
-  await assert.rejects(after.checkout.bindings.transport.submit(createOf()), Error);
+  await assert.rejects(after.checkout.bindings.transport.submit(scopedCreate()), Error);
   for (const [at, expected] of [[35_000, 'checking'], [35_001, 'terminal']] as const) {
     after.time.now = start + at;
-    wire(() => succeeded({ abandoned: false }));
+    wire(() => succeeded(noOrder));
     assert.equal((await after.checkout.bindings.transport.abandon(after.purchase())).kind, expected, `lost at ${at}`);
   }
   // A create that settled without a definite answer: final strictly after the late-create bound.
   const settled = setup(await freshDocument());
   settled.seed({ v: 1, id: idA, fingerprint: 'f' });
   wire(() => json({ ok: 'maybe' }));
-  await assert.rejects(settled.checkout.bindings.transport.submit(createOf()), Error);
+  await assert.rejects(settled.checkout.bindings.transport.submit(scopedCreate()), Error);
   const settledAt = settled.time.now;
   for (const [at, expected] of [[15_000, 'checking'], [15_001, 'terminal']] as const) {
     settled.time.now = settledAt + at;
-    wire(() => succeeded({ abandoned: false }));
+    wire(() => succeeded(noOrder));
     assert.equal((await settled.checkout.bindings.transport.abandon(settled.purchase())).kind, expected, `settled at ${at}`);
   }
+});
+
+test('A1 an unscoped dispatched record cannot end on a no-order answer', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: page.time.now });
+  const controller = page.controller();
+  await controller.begin();
+  page.time.now += 60_000;
+  wire(() => succeeded({ abandoned: false }));
+  assert.equal((await controller.startOver()).snapshot.hasContinuation, true);
+  assert.equal(page.stored().id, idA);
+  assert.deepEqual(page.answers[0]?.answer, { ok: false, code: 'starter_checkout_session_changed' });
 });
 
 test('U9 an answer about another session leaves the record as it was', async () => {
@@ -425,10 +442,10 @@ test('U11 none is final only after the browser gave up plus the bound', async ()
   page.seed({ v: 1, id: idA, fingerprint: 'f' });
   let release!: (response: Response) => void;
   wire(() => new Promise<Response>(done => { release = done; }));
-  const held = page.checkout.bindings.transport.submit(createOf());
+  const held = page.checkout.bindings.transport.submit(scopedCreate());
   assert.equal(module.checkoutCreates.state(idA)?.inFlight, 1);
   page.time.now += 1_000_000;
-  wire(() => succeeded({ abandoned: false }));
+  wire(() => succeeded(noOrder));
   assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, 'checking', 'never final while the create is in flight');
   release(json({ ok: 'maybe' }));
   await assert.rejects(held, module.CheckoutAnswerUncertain);
@@ -436,20 +453,20 @@ test('U11 none is final only after the browser gave up plus the bound', async ()
   const settledAt = page.time.now;
   // The answer arrives 30 s after dispatch; the decision uses the abandon's dispatch time.
   page.time.now = settledAt + 15_000;
-  wire(() => { page.time.now += 30_000; return succeeded({ abandoned: false }); });
+  wire(() => { page.time.now += 30_000; return succeeded(noOrder); });
   assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, 'checking');
   page.time.now = settledAt + 15_001;
-  wire(() => succeeded({ abandoned: false }));
+  wire(() => succeeded(noOrder));
   assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, 'terminal');
 
   const T2 = 5_000_000;
   for (const [D, bound] of [[T2 + 10_000, T2 + 35_000], [T2 + 30_000, T2 + 45_000]] as const) {
     const earlier = setup(await freshDocument(), { start: D });
-    earlier.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: T2 });
+    earlier.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: T2, checkoutScope });
     assert.equal(earlier.checkout.pending(), true, 'the inherited record opens the panel on load');
     for (const [at, expected] of [[bound, 'checking'], [bound + 1, 'terminal']] as const) {
       earlier.time.now = at;
-      wire(() => succeeded({ abandoned: false }));
+      wire(() => succeeded(noOrder));
       assert.equal((await earlier.checkout.bindings.transport.abandon(earlier.purchase())).kind, expected, `inherited from ${D - T2}`);
     }
   }
@@ -467,10 +484,10 @@ test('U11 a create lost in transport is final only after its request timeout plu
   page.seed({ v: 1, id: idA, fingerprint: 'f' });
   const start = page.time.now;
   wire(() => { page.time.now += 100; return lost(); });
-  await assert.rejects(page.checkout.bindings.transport.submit(createOf()), Error);
+  await assert.rejects(page.checkout.bindings.transport.submit(scopedCreate()), Error);
   for (const [at, expected] of [[100 + 15_000, 'checking'], [35_000, 'checking'], [35_001, 'terminal']] as const) {
     page.time.now = start + at;
-    wire(() => succeeded({ abandoned: false }));
+    wire(() => succeeded(noOrder));
     assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, expected, `at ${at}`);
   }
 });
@@ -515,13 +532,13 @@ test('U11 an inherited create keeps its bound through a create of this document'
   const T = 5_000_000;
   for (const reply of [() => refusedWith('starter_terms_required'), () => refusedWith('starter_dependency_unavailable', 503)]) {
     const page = setup(await freshDocument(), { start: T + 5_000 });
-    page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: T });
+    page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: T, checkoutScope });
     wire(() => { page.time.now += 100; return reply(); });
-    await page.checkout.bindings.transport.submit(createOf()).catch(() => undefined);
+    await page.checkout.bindings.transport.submit(scopedCreate()).catch(() => undefined);
     // The earlier document's create may reach the host until T + 20 s, then 15 s more.
     for (const [at, expected] of [[T + 5_100 + 15_000, 'checking'], [T + 35_000, 'checking'], [T + 35_001, 'terminal']] as const) {
       page.time.now = at;
-      wire(() => succeeded({ abandoned: false }));
+      wire(() => succeeded(noOrder));
       assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, expected, `at ${at - T}`);
     }
   }
@@ -594,13 +611,13 @@ test('a newer dispatch time stored by another document keeps "no order" open unt
   const page = setup(module);
   page.seed({ v: 1, id: idA, fingerprint: 'f' });
   wire(() => json({ ok: 'maybe' }));
-  await assert.rejects(page.checkout.bindings.transport.submit(createOf()), module.CheckoutAnswerUncertain);
+  await assert.rejects(page.checkout.bindings.transport.submit(scopedCreate()), module.CheckoutAnswerUncertain);
   const settledAt = page.time.now;
   // Storage shared with another document: it dispatched a create of the same key 5 s later.
   page.seed({ ...page.stored(), sentAt: settledAt + 5_000 });
   for (const [at, expected] of [[15_001, 'checking'], [5_000 + 35_000, 'checking'], [5_000 + 35_001, 'terminal']] as const) {
     page.time.now = settledAt + at;
-    wire(() => succeeded({ abandoned: false }));
+    wire(() => succeeded(noOrder));
     assert.equal((await page.checkout.bindings.transport.abandon(page.purchase())).kind, expected, `at ${at}`);
   }
 });

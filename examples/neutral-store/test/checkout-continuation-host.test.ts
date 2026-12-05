@@ -10,6 +10,7 @@ import type { ActionContext, VerifiedActor } from '../host/bindings.ts';
 import type { AcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
 import { checkoutLateCreateMs } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
+import { operationTypes } from '../shared/operation-types.ts';
 import { configurations } from '../owned/store.config.ts';
 
 const original = Object.values(configurations)[0]!;
@@ -139,6 +140,24 @@ test('a signed-in caller cannot continue another client order under its key', as
   assert.equal((await owner.call('resume', signedIn)).ok, true);
 });
 
+test('a scoped abandon attests only to absence under its verified buyer scope', async () => {
+  const checkoutScope = createHash('sha256').update(JSON.stringify([
+    'checkout-scope', config.id, signedIn.principalRef, signedIn.customerRef,
+  ])).digest('hex');
+  const absent = continuation(undefined);
+  assert.deepEqual(await absent.call('abandon', signedIn, commandKey, { checkoutScope }),
+    { ok: true, value: { abandoned: false, checkoutScope } });
+
+  const otherSession = continuation(undefined);
+  assert.deepEqual(await otherSession.call('abandon', guest, commandKey, { checkoutScope }),
+    { ok: false, code: 'starter_checkout_session_changed' });
+  assert.deepEqual(otherSession.log, []);
+
+  const previouslyOwned = continuation(order({ owned: false }));
+  assert.deepEqual(await previouslyOwned.call('abandon', signedIn, commandKey, { checkoutScope }),
+    { ok: false, code: 'starter_checkout_session_changed' });
+});
+
 test('continuation input names one action and a version 4 key', async () => {
   for (const [action, key, extra] of [['pay', commandKey, {}], [undefined, commandKey, {}], ['resume', commandKey, { email: 'buyer@example.test' }],
     ['resume', commandKey, { locale: 'xx' }], ['resume', commandKey.replace(/^(.{14})4/, '$11'), {}], ['resume', 'fictional-command-0001', {}]] as const) {
@@ -180,6 +199,19 @@ function lateCreate(connect: () => void = () => {}) {
   return { writes, create: (context: Partial<ActionContext> = {}) => actions['checkout.create']!(input,
     { config, actor: guest, commandKey, ...context }), actions, input };
 }
+
+test('a create refuses a reviewed scope from another session before order work', async () => {
+  const checkoutScope = createHash('sha256').update(JSON.stringify([
+    'checkout-scope', config.id, signedIn.principalRef, signedIn.customerRef,
+  ])).digest('hex');
+  const host = lateCreate();
+  const expectedTotal = { amountMinor: 1000, currency: config.market.currency };
+  const input = operationTypes['checkout.create'].input.parse({ ...host.input, expectedTotal, checkoutScope });
+  assert.equal(operationTypes['offer.validate'].input.safeParse({ cart: input.cart, checkoutScope: true }).success, true);
+  assert.deepEqual(await host.actions['checkout.create']!(input, { config, actor: guest, commandKey }),
+    { ok: false, code: 'starter_checkout_session_changed' });
+  assert.deepEqual(host.writes, []);
+});
 
 test('a fresh create that waited past the bound refuses before any write', async t => {
   let clock = 1_000;

@@ -34,7 +34,13 @@ function observe(quote: OfferQuote & Record<string, unknown>, binding: string) {
     quote.subtotalMinor, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
     total.amountMinor, total.currency, policy?.data, quote.secondTotalMinor,
   ]);
-  return { binding, terms, acceptance, total, validUntil };
+  const checkoutScope = typeof quote.checkoutScope === 'string' ? quote.checkoutScope : undefined;
+  return { binding, terms, acceptance, total, validUntil, checkoutScope };
+}
+
+function paymentTerms(reviewed: NonNullable<ReturnType<typeof observe>>) {
+  return { expectedTotal: reviewed.total,
+    ...(reviewed.checkoutScope === undefined ? {} : { checkoutScope: reviewed.checkoutScope }) };
 }
 
 export interface QuoteAcceptanceState {
@@ -49,6 +55,7 @@ export function createQuoteAcceptance(
   summary: HTMLElement,
   options?: {
     disclosure?: HTMLElement;
+    bindCheckoutScope?: boolean;
     onStateChange?: (state: QuoteAcceptanceState) => void;
   },
 ) {
@@ -59,6 +66,14 @@ export function createQuoteAcceptance(
   let rendered = false;
   let reviewPending = false;
   let previewOnly = false;
+  let cardConfirmation = false;
+  let pricing: HTMLElement | undefined;
+  let productWarnings: HTMLElement[] = [];
+  function showQuotePricing() {
+    if (!pricing || pricing.parentElement !== summary) return;
+    pricing.hidden = cardConfirmation;
+    if (productWarnings.length) (cardConfirmation ? summary : pricing).append(...productWarnings);
+  }
   let disposed = false;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   const copy = quoteCopy[context.locale];
@@ -148,7 +163,7 @@ export function createQuoteAcceptance(
     rendered = false;
     reviewPending = true;
     summary.replaceChildren(el('p', {}, copy.loading));
-    const result = await actWithNewKey('offer.validate',review);
+    const result = await actWithNewKey('offer.validate', options?.bindCheckoutScope ? { ...review, checkoutScope: true } : review);
     if (disposed || ownGeneration !== generation) return false;
     reviewPending = false;
     if (!form.isConnected) { clear(); return false; }
@@ -170,7 +185,7 @@ export function createQuoteAcceptance(
       return false;
     }
     setPreviewOnly(false);
-    if (!reviewed || reviewed !== current || reviewed.terms !== next.terms ||
+    if (!reviewed || reviewed !== current || reviewed.terms !== next.terms || reviewed.checkoutScope !== next.checkoutScope ||
       reviewed.validUntil <= Date.now() || !consent().checked) {
       clear();
       current = next;
@@ -180,12 +195,13 @@ export function createQuoteAcceptance(
         if (form.isConnected) summary.replaceChildren(el('p', {},copy.refresh));
       }, Math.max(0,next.validUntil - Date.now()));
     }
-    const summaryNode = context.fragments.checkoutSummary(context, quote);
-    decorateCheckoutSummary(context, summaryNode, quote);
-    summary.replaceChildren(summaryNode);
+    pricing = context.fragments.checkoutSummary(context, quote);
+    productWarnings = decorateCheckoutSummary(context, pricing, quote);
+    summary.replaceChildren(pricing);
     if (typeof quote.secondTotalMinor === 'number' && Number.isSafeInteger(quote.secondTotalMinor)) {
       summary.append(el('p', {},`${copy.second}: ${context.money(quote.secondTotalMinor)}`));
     }
+    showQuotePricing();
     try {
       renderDisclosure(quote);
     } catch {
@@ -199,6 +215,10 @@ export function createQuoteAcceptance(
   }
   return { input: base,
     dispose,
+    setCardConfirmation(active: boolean) {
+      cardConfirmation = active;
+      showQuotePricing();
+    },
     attach(element: HTMLElement) {
       if (disposed) return;
       if (form) clear();
@@ -232,7 +252,7 @@ export function createQuoteAcceptance(
       const matching = current?.binding === JSON.stringify(binding(input)) ? current : undefined;
       const reviewed = consent().checked ? matching : undefined;
       if (context.getCart().mode === 'one_time') {
-        if (rendered && reviewed && form.isConnected) return { ...input, expectedTotal: reviewed.total };
+        if (rendered && reviewed && form.isConnected) return { ...input, ...paymentTerms(reviewed) };
         if (!matching && !reviewPending) await refresh(input);
         if (!previewOnly) summary.append(el('p', {}, copy.refresh));
         return null;
@@ -249,12 +269,12 @@ export function createQuoteAcceptance(
           return {
             ...input,
             quoteAcceptance: reviewed.acceptance,
-            expectedTotal: reviewed.total,
+            ...paymentTerms(reviewed),
             disclosureVersion: disclosure.disclosureVersion,
             renderedDisclosure: disclosure.renderedDisclosure,
           };
         }
-        return { ...input, quoteAcceptance: reviewed.acceptance, expectedTotal: reviewed.total };
+        return { ...input, quoteAcceptance: reviewed.acceptance, ...paymentTerms(reviewed) };
       }
       if (current && current.validUntil <= Date.now()) clear();
       summary.append(el('p', {},copy.refresh));
@@ -263,8 +283,8 @@ export function createQuoteAcceptance(
   };
 }
 
-function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote): void {
-  if (!summaryNode || typeof summaryNode.querySelector !== 'function') return;
+function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote): HTMLElement[] {
+  if (!summaryNode || typeof summaryNode.querySelector !== 'function') return [];
   const showTax = quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0;
   if (showTax) {
     const taxLabel = context.locale === 'pl' ? 'Podatek' : 'Sales tax';
@@ -278,7 +298,5 @@ function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement,
   const warnings = [...new Set(quote.lines
     .map(line => resolveProp65Warning(products.find(item => item.sku === line.sku), context.locale))
     .filter((value): value is string => value !== null))];
-  for (const warning of warnings) {
-    summaryNode.append(el('aside', { class: 'prop65-warning', role: 'note', 'data-prop65': 'true' }, warning));
-  }
+  return warnings.map(warning => el('aside', { class: 'prop65-warning', role: 'note', 'data-prop65': 'true' }, warning));
 }

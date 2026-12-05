@@ -164,12 +164,12 @@ export const checkoutContinuationCopy = Object.freeze({
     pl: 'Wcześniejsze zamówienie zostało anulowane, a towar zwolniony. Wyślij formularz, aby złożyć nowe zamówienie.',
   },
   changedUnconfirmed: {
-    en: 'Your changed details were not sent. An earlier submit of this purchase may have created an order: complete its payment as first submitted, cancel it and start over, or choose "Start a different purchase" to place a new order with these details.',
-    pl: 'Zmienione dane nie zostały wysłane. Wcześniejsze wysłanie formularza tego zakupu mogło utworzyć zamówienie: dokończ jego płatność w pierwotnej postaci, anuluj je i zacznij od nowa albo wybierz „Rozpocznij inny zakup”, aby złożyć nowe zamówienie z tymi danymi.',
+    en: 'Your changed details were not sent. An earlier submit may still create an order. Resume the original purchase or choose to start over and check whether it can end.',
+    pl: 'Zmienione dane nie zostały wysłane. Wcześniejsze wysłanie może nadal utworzyć zamówienie. Wznów pierwotny zakup lub wybierz rozpoczęcie od nowa i sprawdź, czy można go zakończyć.',
   },
   resumeNotFound: {
-    en: 'No earlier order of this purchase was found yet. Submitting the details you first sent continues this purchase; to place an order with other details, choose "Start a different purchase".',
-    pl: 'Nie znaleziono jeszcze wcześniejszego zamówienia tego zakupu. Wysłanie pierwotnie podanych danych kontynuuje ten zakup; aby złożyć zamówienie z innymi danymi, wybierz „Rozpocznij inny zakup”.',
+    en: 'No earlier order was found yet. The earlier submit may still reach the store. Resume with your original details or choose to start over and check again.',
+    pl: 'Nie znaleziono jeszcze wcześniejszego zamówienia. Wcześniejsze wysłanie może nadal dotrzeć do sklepu. Wznów zakup z pierwotnymi danymi lub wybierz rozpoczęcie od nowa i sprawdź ponownie.',
   },
   starter_checkout_changed: {
     en: 'Your changed details were not applied and no second order was created. An earlier order of this purchase is unpaid: complete its payment as first submitted, or cancel it and start over.',
@@ -212,16 +212,24 @@ export const checkoutContinuationCopy = Object.freeze({
     pl: 'Zbyt wiele żądań zamówienia w krótkim czasie. Spróbuj ponownie za {minutes} min.',
   },
   starter_storage_unavailable: {
-    en: 'This browser does not let the page keep your purchase in tab storage, so this page keeps it until a reload: submitting the form again continues the same purchase. A reload loses it and may create a second order, so do not reload before the order is placed. "Start a new action" starts a new purchase.',
-    pl: 'Ta przeglądarka nie pozwala stronie zachować zakupu w pamięci karty, więc strona przechowuje go do przeładowania: ponowne wysłanie formularza kontynuuje ten sam zakup. Przeładowanie go utraci i może utworzyć drugie zamówienie, więc nie przeładowuj strony przed złożeniem zamówienia. „Rozpocznij nowe działanie” rozpoczyna nowy zakup.',
+    en: 'This browser does not let the page keep your purchase in tab storage, so this page keeps it until a reload: submitting the form again continues the same purchase. A reload loses it and may create a second order, so do not reload before the order is placed. "Start a new action" checks whether the current purchase can end before starting a new one.',
+    pl: 'Ta przeglądarka nie pozwala stronie zachować zakupu w pamięci karty, więc strona przechowuje go do przeładowania: ponowne wysłanie formularza kontynuuje ten sam zakup. Przeładowanie go utraci i może utworzyć drugie zamówienie, więc nie przeładowuj strony przed złożeniem zamówienia. „Rozpocznij nowe działanie” sprawdza, czy można zakończyć bieżący zakup przed rozpoczęciem nowego.',
   },
   starter_checkout_storage_unavailable: {
     en: 'This browser refused to keep the details of this order in tab storage, so nothing was sent.',
     pl: 'Przeglądarka odmówiła zachowania danych tego zamówienia w pamięci karty, więc niczego nie wysłano.',
   },
+  starter_checkout_storage_unreadable: {
+    en: 'Checkout cannot read this tab’s previous purchase because browser storage is unavailable. Restore access to tab storage and reload this checkout to check for the earlier order.',
+    pl: 'Nie można odczytać poprzedniego zakupu w tej karcie, ponieważ pamięć przeglądarki jest niedostępna. Przywróć dostęp do pamięci karty i odśwież stronę, aby sprawdzić wcześniejsze zamówienie.',
+  },
   starter_checkout_session_changed: {
-    en: 'The earlier order of this purchase was placed while you were signed in differently, so it cannot be reached now. Sign in or out as you were when you placed it, then choose again.',
-    pl: 'Wcześniejsze zamówienie tego zakupu złożono przy innym stanie logowania, więc teraz nie można do niego dotrzeć. Zaloguj się lub wyloguj się tak, jak przy jego składaniu, a potem wybierz ponownie.',
+    en: 'Checkout could not verify the session for the earlier purchase. Sign in or out as you were when you first submitted it, then resume the earlier order to check its status.',
+    pl: 'Nie udało się potwierdzić sesji wcześniejszego zakupu. Zaloguj się lub wyloguj się tak, jak przy pierwszym wysłaniu, i wznów wcześniejsze zamówienie, aby sprawdzić jego stan.',
+  },
+  starter_card_total_unverified: {
+    en: 'The card form is unavailable because the order total or currency could not be verified. Reopen this order and check its total before confirming payment.',
+    pl: 'Formularz karty jest niedostępny, ponieważ nie można potwierdzić kwoty lub waluty zamówienia. Otwórz ponownie to zamówienie i sprawdź kwotę przed potwierdzeniem płatności.',
   },
 } satisfies Record<string, Localized>);
 

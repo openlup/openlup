@@ -23,7 +23,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   elementSelection?: string) {
   const cardRetry = elementSelection === 'state:checkout.declined_retry_same_attempt';
   const subjects = new Map<string, string>();
-  const orders = new Map<string, { subject: string; orderId: string }>();
+  type Total = { amountMinor: number; currency: string };
+  const orders = new Map<string, { subject: string; orderId: string; total?: Total }>();
   const byToken = new Map<string, string>();
   const paymentCommands = new Map<string, string>();
   let priceChanged = false;
@@ -31,10 +32,11 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   const actions: ApplicationBindings['actions'] = {};
   const bindings = { ...pendingBindings(), actions };
 
-  function present(snapshot: Snapshot, includeToken = false, includeElement = false) {
+  function present(snapshot: Snapshot, includeToken = false, includeElement = false, initialTotal?: Total) {
     const orderRef = digest(snapshot.orderId);
     const token = 'rcv_' + createHash('sha256').update(JSON.stringify([sessionId, snapshot.orderId])).digest('base64url');
-    orders.set(orderRef, { subject: snapshot.subject, orderId: snapshot.orderId });
+    const total = orders.get(orderRef)?.total ?? initialTotal;
+    orders.set(orderRef, { subject: snapshot.subject, orderId: snapshot.orderId, ...(total ? { total } : {}) });
     byToken.set(token, orderRef);
     return {
       orderRef, ...(includeToken ? { token } : {}), createdAt: snapshot.createdAt, updatedAt: snapshot.updatedAt,
@@ -43,6 +45,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       ...(snapshot.state === 'paid_pending_activation' ? { activationPending: true } : {}),
       ...(snapshot.state === 'awaiting_authority' || snapshot.state === 'declined' ? { attemptState: attemptState(snapshot) } : {}),
       ...(includeElement && snapshot.action?.kind === 'embedded' && snapshot.attemptId && elementSelection ? {
+        ...(total ? { total } : {}),
         paymentHandoff: { kind: 'client-confirmed', clientSecret: `${elementSelection}:${snapshot.action.actionToken}`,
           attemptRef: digest(snapshot.attemptId) },
       } : {}),
@@ -115,7 +118,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       return refused(result.code === 'storefront_fixture_payload_changed' ? 'starter_checkout_changed' : result.code);
     }
     subjects.set(commandKey, subject);
-    return success(present(result.value, true, true), result.replayed);
+    return success(present(result.value, true, true, resultQuote.value.expectedTotal), result.replayed);
   };
 
   actions['checkout.continuation'] = async (input, { commandKey }) => {
@@ -216,7 +219,12 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     async stage(state: string) {
       const result = await script.create({ subject: 'address', commandKey: state, fingerprint: state });
       if (!result.ok) throw new Error(result.code);
-      return present(result.value, true).token!;
+      // A staged card order had no checkout submit. Freeze its seeded one-time quote once.
+      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'));
+      const seeded = product && (result.value.action?.kind === 'embedded' || cardRetry)
+        ? quote({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+            lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }) : undefined;
+      return present(result.value, true, false, seeded?.ok ? seeded.value.expectedTotal : undefined).token!;
     },
   };
 }

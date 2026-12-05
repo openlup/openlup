@@ -10,6 +10,8 @@ import pg from 'pg';
 import { test, expect, type Page, type Request, type Route } from '@playwright/test';
 import { createPostgresAccountLinkStore } from '@openlup/platform/identity';
 import { copy } from '../owned/copy.ts';
+import { quoteCopy } from '../owned/quote-copy.ts';
+import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
@@ -204,13 +206,13 @@ test('lost response: a create lost before the host waits for finality, then star
     await choice(page, 'abandon').click();
     expect(await (await answered).json()).toEqual(expected);
   };
-  await abandon({ ok: true, value: { abandoned: false } });
+  await abandon({ ok: true, value: { abandoned: false, checkoutScope: expect.any(String) } });
   await expect(panel(page)).toContainText('starter_checkout_in_progress');
   await expect(panel(page)).toContainText(managed('starter_checkout_in_progress'));
   expect((await record(page))?.id).toBe(firstKey);
   // A create lost in transport may still reach the host until the browser's request timeout, then 15 s more.
   await page.clock.fastForward(35_000);
-  await abandon({ ok: true, value: { abandoned: false } });
+  await abandon({ ok: true, value: { abandoned: false, checkoutScope: expect.any(String) } });
   await expect(panel(page)).toContainText(managed('starter_checkout_not_found'));
   expect(await record(page)).toBeNull();
   const next = await submit(page);
@@ -358,6 +360,37 @@ test('lost response: a guest can pay after a retry without a reload', async ({ p
   await page.getByRole('button', { name: t.simulatePaid, exact: true }).click();
   await expect(page.locator('main')).toContainText(t.recoveryPaid);
   expect((await orders(email)).map(row => row.status)).toEqual(['paid']);
+});
+
+test('lost response: subscription card confirmation preserves disclosures and restores quote review', async ({ page }) => {
+  onlySupplements();
+  const email = buyer('card-consent');
+  await bindOfflineCardElement(page);
+  await page.route('**/api/payment-element.js', route => route.fulfill({
+    contentType: 'text/javascript', body: `export { paymentElement } from ${JSON.stringify(offlineCardModule)};`,
+  }));
+  // The installed sandbox host creates the real subscription order. Supply the embedded handoff at the wire boundary.
+  await page.route('**/api/actions/checkout.create', async route => {
+    const response = await route.fetch();
+    const answer = await response.json();
+    if (answer.ok) answer.value.paymentHandoff = { kind: 'client-confirmed', clientSecret: 'offline-card-fixture' };
+    await route.fulfill({ response, json: answer });
+  });
+  await openCheckout(page, 'subscription');
+  await details(page, email);
+  expect((await submit(page)).answer).toMatchObject({ ok: true });
+  const confirmation = page.locator('[data-payment-element-confirm]');
+  const summary = page.locator('.checkout-layout .summary');
+  const secondDelivery = page.locator('.checkout-layout > [aria-live="polite"] > p').filter({ hasText: quoteCopy[locale].second });
+  await expect(confirmation).toBeVisible();
+  await expect(summary).toBeHidden();
+  await expect(secondDelivery).toBeVisible();
+  await expect(page.locator('[data-rosca-disclosure]')).toBeVisible();
+  await page.getByLabel(t.termsAccept).uncheck();
+  await expect(confirmation).toHaveCount(0);
+  await expect(summary).toBeVisible();
+  await expect(secondDelivery).toBeVisible();
+  await expect(placeOrder(page)).toBeDisabled();
 });
 
 test('lost response: blocked tab storage falls back to one in-memory key with a notice', async ({ page }) => {
@@ -538,7 +571,34 @@ test('lost response: a signed-in buyer keeps one order across a reload', async (
   await oneOrderAndOneHold(email);
 });
 
-test('lost response: an ordinary refusal keeps the key and opens no panel', async ({ page }) => {
+test('lost response: a lost signed-in order survives a no-order lookup after sign-out', async ({ page }) => {
+  onlySupplements();
+  const email = buyer('signed-in');
+  const accounts = createPostgresAccountLinkStore({ connectionString: material.runtimeUrl });
+  try { await accounts.createAccount({ email, principalId: randomUUID(), acquisitionSource: 'local-demonstration', lifecycleStage: 'customer' }); }
+  finally { await accounts.close(); }
+  await signIn(page, email);
+  await openCheckout(page, 'one_time');
+  await details(page, email);
+  await page.clock.install();
+  await page.route('**/api/actions/checkout.create', async route => { await route.fetch(); await route.abort(); });
+  expect((await submit(page)).answer).toBe('lost');
+  const firstKey = (await record(page))!.id;
+  await expect(panel(page)).toBeVisible();
+  const cookies = (await page.context().cookies()).filter(cookie => cookie.name === 'starter_session');
+  if (cookies.length !== 1) throw new Error('Expected the signed-in test session');
+  await page.context().clearCookies({ name: 'starter_session' });
+  await page.clock.fastForward(36_000);
+  await choice(page, 'abandon').click();
+  await expect(panel(page)).toContainText('starter_checkout_session_changed');
+  expect((await record(page))?.id).toBe(firstKey);
+  await page.context().addCookies(cookies);
+  await choice(page, 'resume').click();
+  const orderRef = await oneOrderAndOneHold(email);
+  await expect(panel(page)).toContainText(orderRef);
+});
+
+test('lost response: a command conflict keeps the key and pending recovery after reload', async ({ page }) => {
   onlySupplements();
   const email = buyer('refusal');
   await openCheckout(page, 'one_time');
@@ -553,13 +613,13 @@ test('lost response: an ordinary refusal keeps the key and opens no panel', asyn
   expect(first.answer).toEqual({ ok: false, code: 'starter_command_conflict' });
   await expect(output(page)).toContainText(managed('starter_command_conflict'));
   await expect(panel(page)).toHaveCount(0);
-  // The refusal wrote nothing: the key stays, but nothing asks for the panel on load.
+  // A conflict alone cannot establish whether an earlier order exists.
   const kept = await record(page);
   expect(kept).toMatchObject({ v: 1, id: keyOf(first.request) });
-  expect(kept).not.toHaveProperty('sentAt');
+  expect(kept.sentAt).toEqual(expect.any(Number));
   await page.reload();
   await expect(placeOrder(page)).toBeVisible();
-  await expect(panel(page)).toHaveCount(0);
+  await expect(panel(page)).toBeVisible();
   await details(page, email);
   const next = await submit(page);
   expect(keyOf(next.request)).toBe(keyOf(first.request));

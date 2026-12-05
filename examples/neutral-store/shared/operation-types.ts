@@ -32,13 +32,16 @@ const quoteOptions = {
 const hasPurchaseCapability = (input: { cart: z.input<typeof cart>; acquisitionCapability?: string | undefined }) =>
   input.cart.mode === 'one_time' || input.acquisitionCapability === 'subscription-acquisition.v1';
 const capabilityIssue = { path: ['acquisitionCapability'] };
-const offerInput = z.strictObject({ ...quoteOptions, ...z.object(destination).partial().shape, subdivisionCode })
+const checkoutScope = z.string().regex(/^[a-f0-9]{64}$/u);
+const offerInput = z.strictObject({ ...quoteOptions, ...z.object(destination).partial().shape, subdivisionCode,
+  checkoutScope: z.literal(true).optional() })
   .refine(hasPurchaseCapability, capabilityIssue);
 const checkoutInput = z.strictObject({ ...quoteOptions, ...destination, country: countryCode, subdivisionCode,
   locale: z.enum(configuredLocales), email: emailAddress.optional(), termsAccepted: z.literal(true),
   firstName: trimmedText, lastName: trimmedText, phone: trimmedText, line1: trimmedText, city: trimmedText, postalCode: trimmedText,
   disclosureVersion: text.optional(), renderedDisclosure: text.optional(), quoteAcceptance: text.optional(),
   expectedTotal: z.strictObject({ amountMinor: minor, currency: text.regex(/^[A-Z]{3}$/u) }),
+  checkoutScope: checkoutScope.optional(),
 }).refine(hasPurchaseCapability, capabilityIssue)
   .refine(input => input.configuration === input.cart.configuration, { path: ['configuration'] })
   .refine(input => input.country !== 'US' || Boolean(input.subdivisionCode), { path: ['subdivisionCode'] });
@@ -55,7 +58,7 @@ const offerQuote = z.union([quoteEstimate.extend({
     z.looseObject({ contractVersion: z.literal('commerce.v1'), schemaVersion: z.literal(2),
       quoteId: id, quoteDigest: id, status: text, payableMinor: minor, currency: text, lines: z.array(record) }),
   ]),
-  quoteAcceptance: text.nullable(), expectedTotal: money,
+  quoteAcceptance: text.nullable(), expectedTotal: money, checkoutScope: checkoutScope.optional(),
 }), quoteEstimate.strict()]);
 
 const order = z.looseObject({ orderRef: id, status: id });
