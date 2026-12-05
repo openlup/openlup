@@ -144,6 +144,8 @@ inside it. Apply stops before writing any files when it finds an overlap.
 
 - `openlup verify` reports purchase continuation support, host bindings, build-matched verdict coverage and storefront sell status when the application supplies storefront observations.
 
+- Sell status reports recorded purchase-continuation proof for the current build. Both required tiers must qualify. The PostgreSQL pending-activation gap remains visible.
+
 - Storefront readiness credits tier-compatible observers and reports why a current verdict was refused. Purchase-continuation readiness requires the pending-activation fixture proof and reports the starter's PostgreSQL coverage gap in text and JSON.
 - Require the catalogue control as run and diagnose retained rows outside the required configuration, channel or width.
 

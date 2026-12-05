@@ -33,6 +33,7 @@
         "attachPaymentElement",
         "createFixtureBindings",
         "describeStorefrontVerification",
+        "evaluateObservedStorefrontFlow",
         "evaluateStorefrontFlow",
         "hasStorefrontRecipeReceipt",
         "purchaseContinuationFlow",
@@ -58,7 +59,7 @@
           "subscriber_winback_policy"
         ]
       },
-      "starterEntriesCount": 23,
+      "starterEntriesCount": 24,
       "changes": [
         {
           "kind": "feature",
@@ -95,6 +96,11 @@
           "audience": "npm",
           "summary": "Report managed storefront region fields, destination tax at checkout and stored recurring-consent evidence as supported; add `storefrontAnchor.field.address_region` while retaining the embedded...",
           "migration": "If you maintain an exhaustive label map over `storefrontAnchor.field`, add a label for `address_region`."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Sell status reports recorded purchase-continuation proof for the current build. Both required tiers must qualify. The PostgreSQL pending-activation gap remains visible."
         },
         {
           "kind": "feature",
