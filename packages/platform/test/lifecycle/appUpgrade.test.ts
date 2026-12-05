@@ -88,6 +88,142 @@ describe("application scaffold upgrade", () => {
     expect(await tree(input.root)).toEqual(before);
   });
 
+  it("groups line endings across the tree and keeps the repair limited to matching bytes", async () => {
+    const input = await fixture();
+    const inventory = '{"schemaVersion":1,"owned":[],"generated":[],"managed":["ownership.json","lifecycle.mjs"]}';
+    await put(input.root, "ownership.json", inventory);
+    await put(input.root, "lifecycle.mjs", "");
+    await put(input.root, "theme.css", "original theme\r\n");
+    await put(input.root, "generated/entry.ts", "export const revision = 1;\r\n");
+    await put(input.root, "generated/remove.ts", "obsolete\r\n");
+    // Before newline-specific admission, both of these changed files were divergent.
+    const plan = await planAppUpgrade(input);
+    expect(plan.conflicts).toEqual([expect.objectContaining({
+      code: "upgrade_line_endings", paths: ["generated/entry.ts", "generated/remove.ts"],
+      observed: expect.any(String), cause: expect.any(String), fix: expect.any(String), recheck: expect.any(String),
+    })]);
+    await applyAppUpgrade({ ...input, restore: { lineEndings: true } });
+    expect((await planAppUpgrade(input)).conflicts).toEqual([]);
+    expect(await fs.readFile(join(input.root, "theme.css"), "utf8")).toBe("original theme\r\n");
+  });
+
+  it("plans and applies an ordinary host's explicit snapshots even with a local ownership.json", async () => {
+    const root = await scratch();
+    const inventory = '{"owned":["report.txt"],"ownedPrefixes":["reserved/"]}\n';
+    await put(root, "ownership.json", inventory);
+    await put(root, "report.txt", "before\n");
+    await put(root, "reserved/theme.txt", "before\n");
+    await put(root, "local.txt", "local bytes\n");
+    const schema = { min: 0, max: 0 };
+    const input = {
+      root, schemaVersion: 0,
+      from: { version: "1.5.0", schema, files: { "report.txt": "before\n", "reserved/theme.txt": "before\n", "local.txt": "upstream\n" } },
+      to: { version: "1.5.1", schema, files: { "report.txt": "after\n", "reserved/theme.txt": "after\n", "local.txt": "upstream\n" } },
+    };
+    const before = await tree(root);
+    const read = vi.spyOn(fs, "readFile");
+    expect(await planAppUpgrade(input)).toEqual({
+      fromVersion: "1.5.0", toVersion: "1.5.1", schemaVersion: 0, conflicts: [],
+      files: [{ path: "local.txt", action: "preserved" }, { path: "report.txt", action: "replace" }, { path: "reserved/theme.txt", action: "replace" }],
+    });
+    expect(read).not.toHaveBeenCalledWith(join(root, "ownership.json"));
+    expect(await tree(root)).toEqual(before);
+    read.mockClear();
+    expect((await applyAppUpgrade(input)).applied).toEqual(["report.txt", "reserved/theme.txt"]);
+    expect(read).not.toHaveBeenCalledWith(join(root, "ownership.json"));
+    expect(await fs.readFile(join(root, "report.txt"), "utf8")).toBe("after\n");
+    expect(await fs.readFile(join(root, "reserved/theme.txt"), "utf8")).toBe("after\n");
+    expect(await fs.readFile(join(root, "local.txt"), "utf8")).toBe("local bytes\n");
+    expect(await fs.readFile(join(root, "ownership.json"), "utf8")).toBe(inventory);
+  });
+
+  it("uses the released conflict shape and order for divergent bytes in ordinary hosts", async () => {
+    const input = await fixture();
+    await put(input.root, "generated/entry.ts", "export const revision = 1;\r\n");
+    await put(input.root, "generated/new.ts", "local collision\n");
+    await put(input.root, "generated/remove.ts", "obsolete\r\n");
+    const before = await tree(input.root);
+    const conflicts = ["generated/entry.ts", "generated/new.ts", "generated/remove.ts"].map(path => ({
+      path, reason: "current bytes match neither predecessor nor candidate",
+    }));
+    expect(await planAppUpgrade(input)).toEqual({
+      fromVersion: "0.1.0", toVersion: "0.2.0", schemaVersion: 1, conflicts,
+      files: [{ path: "theme.css", action: "preserved" }],
+    });
+    await expect(applyAppUpgrade(input)).rejects.toMatchObject({
+      name: "AppUpgradeConflictError", conflicts,
+      message: `Application upgrade refused: ${conflicts.map(({ path, reason }) => `${path}: ${reason}`).join("; ")}`,
+    });
+    expect(await tree(input.root)).toEqual(before);
+  });
+
+  it("refuses an explicit starter restore on an ordinary host without applying the candidate", async () => {
+    const input = await fixture();
+    const before = await tree(input.root);
+    await expect(applyAppUpgrade({ ...input, restore: { path: "generated/entry.ts" } })).rejects.toThrow("restore requires a starter application");
+    expect(await tree(input.root)).toEqual(before);
+  });
+
+  it.each(["live", "predecessor", "target"])("keeps the owned client safeguard from the %s inventory without starter markers", async source => {
+    const input = await fixture();
+    const path = "owned/client/theme.txt";
+    const inventory = '{"ownedClient":{"directory":"owned/client/","upgrade":"preserve"}}';
+    const localInventory = source === "live" ? inventory : "{}";
+    await put(input.root, path, "before\n");
+    await put(input.root, "ownership.json", localInventory);
+    input.from.files = { ...input.from.files, [path]: "before\n",
+      ...(source !== "live" && { "ownership.json": source === "predecessor" ? inventory : localInventory }) };
+    input.to.files = { ...input.to.files, [path]: "after\n",
+      ...(source !== "live" && { "ownership.json": source === "target" ? inventory : localInventory }) };
+    const before = await tree(input.root);
+    const conflicts = [{ path, reason: "managed path overlaps the store-owned client directory" }];
+    expect(await planAppUpgrade(input)).toEqual({
+      fromVersion: "0.1.0", toVersion: "0.2.0", schemaVersion: 1, files: [], conflicts,
+    });
+    await expect(applyAppUpgrade(input)).rejects.toMatchObject({ name: "AppUpgradeConflictError", conflicts });
+    expect(await tree(input.root)).toEqual(before);
+  });
+
+  it.each(["live", "predecessor", "target"])("refuses an absent managed file claimed by the %s owned inventory", async source => {
+    const input = await fixture();
+    const inventory = JSON.stringify({ owned: ["generated/new.ts"] });
+    const ordinary = JSON.stringify({ schemaVersion: 1, owned: [], managed: ["ownership.json", "lifecycle.mjs"], generated: [] });
+    input.from.files = { ...input.from.files, "ownership.json": source === "predecessor" ? inventory : ordinary };
+    input.to.files = { ...input.to.files, "ownership.json": source === "target" ? inventory : ordinary };
+    await put(input.root, "ownership.json", source === "live" ? inventory : input.from.files["ownership.json"]!);
+    const before = await tree(input.root);
+    expect((await planAppUpgrade(input)).conflicts).toEqual([
+      expect.objectContaining({ code: "upgrade_owned_file", path: "generated/new.ts" }),
+    ]);
+    await expect(applyAppUpgrade(input)).rejects.toBeInstanceOf(AppUpgradeConflictError);
+    expect(await tree(input.root)).toEqual(before);
+  });
+
+  it("refreshes the marked block and retains arbitrary bytes outside it", async () => {
+    const input = await fixture();
+    await put(input.root, "ownership.json", JSON.stringify({ owned: ["AGENTS.md"] }));
+    const block = (rule: string) => `<!-- BEGIN:openlup-agent-rules -->\n${rule}\n<!-- END:openlup-agent-rules -->`;
+    input.from.regions = { "AGENTS.md": block("old rule") };
+    input.to.regions = { "AGENTS.md": block("next rule") };
+    const prefix = Buffer.from([255, 13, 10]), suffix = Buffer.from("\r\nstore rules\r\n");
+    const agent = (rule: string) => Buffer.concat([prefix, Buffer.from(block(rule)), suffix]);
+    await put(input.root, "AGENTS.md", agent("local edit"));
+    await expect(applyAppUpgrade(input)).rejects.toMatchObject({ conflicts: [expect.objectContaining({
+      code: "upgrade_managed_region_edited", path: "AGENTS.md",
+    })] });
+    expect(await fs.readFile(join(input.root, "AGENTS.md"))).toEqual(agent("local edit"));
+    await applyAppUpgrade({ ...input, restore: { path: "AGENTS.md" } });
+    await applyAppUpgrade(input);
+    expect(await fs.readFile(join(input.root, "AGENTS.md"))).toEqual(agent("next rule"));
+    expect((await applyAppUpgrade(input)).applied).toEqual([]);
+    input.from.regions = input.to.regions;
+    const converted = Buffer.concat([prefix, Buffer.from(block("next rule").replaceAll("\n", "\r\n")), suffix]);
+    await put(input.root, "AGENTS.md", converted);
+    expect((await planAppUpgrade(input)).files).toContainEqual({ path: "AGENTS.md", action: "preserved" });
+    await applyAppUpgrade({ ...input, restore: { lineEndings: true } });
+    expect(await fs.readFile(join(input.root, "AGENTS.md"))).toEqual(converted);
+  });
+
   it("preserves unlisted directory-entry spellings when the filesystem resolves managed aliases", async () => {
     const root = await scratch();
     await put(root, "MANAGED.txt", "local preserved bytes");
@@ -243,7 +379,9 @@ describe("application scaffold upgrade", () => {
     const input = await fixture();
     input.from.files = { ...input.from.files, "generated/entry.ts": "\ufffd" };
     await put(input.root, "generated/entry.ts", Buffer.from([0xff]));
-    expect((await planAppUpgrade(input)).conflicts).toContainEqual({ path: "generated/entry.ts", reason: "current bytes match neither predecessor nor candidate" });
+    expect((await planAppUpgrade(input)).conflicts).toContainEqual(expect.objectContaining({
+      path: "generated/entry.ts", reason: "current bytes match neither predecessor nor candidate",
+    }));
   });
 
   it("admits the N and N+1 expand window independently of app file reconciliation", async () => {

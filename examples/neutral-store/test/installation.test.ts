@@ -824,7 +824,8 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
   await mkdir(resolve(root, '.context'), { recursive: true });
   const directory = await mkdtemp(resolve(root, '.context/lifecycle-diagnostics-'));
   try {
-    for (const path of ['lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'host', 'shared', 'owned', 'installation']) {
+    for (const path of ['lifecycle.mjs', 'lifecycle-refusals.mjs', 'starter-upgrade.mjs', 'browser-groups.mjs',
+      'host', 'shared', 'owned', 'installation']) {
       await cp(resolve(root, path), resolve(directory, path), { recursive: true });
     }
     await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
@@ -883,14 +884,27 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
 
     await mkdir(resolve(directory, 'node_modules/.bin'), { recursive: true });
     await writeFile(resolve(directory, 'node_modules/.bin/openlup'),
-      '#!/bin/sh\nprintf \'{"formatVersion":1,"command":"%s","exitCode":%s}\\n\' "$1" "$2"\nexit "$2"\n',
+      '#!/bin/sh\ncommand=$1\nshift\nif [ "$command" = upgrade ]; then\n  command="$command $1"\n  shift\nfi\n'
+      + 'printf \'{"formatVersion":1,"command":"%s","exitCode":%s}\\n\' "$command" "$1"\nexit "$1"\n',
       { mode: 0o755 });
-    for (const [subcommand, expectedCode] of [['verify', 2], ['verify', 74], ['upgrade', 1], ['upgrade', 64]] as const) {
-      const delegated = await invoke([subcommand, String(expectedCode)]);
-      assert.equal(delegated.code, expectedCode);
+    for (const [command, expectedCode] of [
+      ['verify', 2], ['verify', 74], ['upgrade plan', 1], ['upgrade apply', 64], ['upgrade impact', 74],
+    ] as const) {
+      const delegated = await invoke([...command.split(' '), String(expectedCode)]);
+      assert.equal(delegated.code, expectedCode, command);
       assert.equal(delegated.stderr, '');
-      assert.deepEqual(JSON.parse(delegated.stdout), { formatVersion: 1, command: subcommand, exitCode: expectedCode });
+      assert.deepEqual(JSON.parse(delegated.stdout), { formatVersion: 1, command, exitCode: expectedCode });
     }
+
+    const platform = resolve(directory, 'node_modules/@openlup/platform');
+    await mkdir(platform, { recursive: true });
+    await writeFile(resolve(platform, 'package.json'), '{"type":"module","exports":{"./lifecycle":"./lifecycle.mjs"}}');
+    await writeFile(resolve(platform, 'lifecycle.mjs'), 'export {};\n');
+    const invalidUpgrade = await invoke(['upgrade', '--to', 'invalid']);
+    assert.equal(invalidUpgrade.code, 2);
+    assert.equal(invalidUpgrade.stdout, '');
+    assert.match(invalidUpgrade.stderr, /^starter_upgrade_arguments_invalid\n/u);
+    assert.match(invalidUpgrade.stderr, /^Fix: .+$/mu);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

@@ -152,6 +152,10 @@ const width = z.number().int().positive();
 /** Every channel other than `browser_ui`: `width` optional. Its type is the exported verdict type. */
 export const verdictSchema = z.looseObject({
   formatVersion: z.literal(1),
+  upgrade: z.looseObject({
+    from: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u),
+    to: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u),
+  }).optional(),
   runId: nonEmpty,
   completedAt: z.string().regex(UTC_INSTANT),
   scenario: name,

@@ -23,6 +23,9 @@ Every field at every depth, each parent before its members. A path with `[]` nam
 | Field | Type | Meaning | Source |
 | --- | --- | --- | --- |
 | `formatVersion` | `1` | The verdict format version: the runner writes 1, and `parseStorefrontVerdict` refuses a version it does not know. | Computed by the runner |
+| `upgrade` | `object`, optional | The version transition claimed by an upgrade rehearsal or survival run. | Recorded by the starter upgrade proof |
+| `upgrade.from` | `string` | The store's predecessor starter version. | Recorded by the starter upgrade proof |
+| `upgrade.to` | `string` | The starter version exercised by this run. | Recorded by the starter upgrade proof |
 | `runId` | `string` | The run id, as supplied by the caller and checked by the runner against `^[A-Za-z0-9-]{8,40}$`; it names the run subjects. The runner does not check that it is unique. | Checked by the runner |
 | `completedAt` | `string` | When the runner finished the verdict: the caller's `clock.now()`, checked to be integer milliseconds up to the end of the year 9999 and written as a UTC instant (`YYYY-MM-DDTHH:mm:ss.sssZ`). "Newest" means the latest `completedAt`, never a file time. | Computed by the runner |
 | `scenario` | `string` | The id of the scenario that ran, checked by the runner: a `storefrontScenarios` id, or the id of a scenario object the caller passed and the runner found well shaped. | Checked by the runner |

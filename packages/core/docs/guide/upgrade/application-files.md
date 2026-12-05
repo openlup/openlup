@@ -8,10 +8,68 @@ policy and integration composition outside that managed inventory.
 For a starter application, first follow the owned-file migration in the applicable
 [per-release notes](README.md#per-release-notes).
 
-With an `ownedClient` entry in `ownership.json`, keep `owned/client/` outside
-both snapshots. A managed path that overlaps it is an upgrade conflict.
+For a starter with an `ownedClient` entry in `ownership.json`, keep
+`owned/client/` outside both snapshots. A managed path that overlaps it is an upgrade conflict.
 Keep the store's proof declaration and host policy through the upgrade, then
 rebuild and rerun the storefront proof with the upgraded package set.
+
+## Upgrade a starter
+
+Read the target's [per-release notes](README.md#per-release-notes) and reconcile
+owned files as directed there. In the store root, run:
+
+```sh
+./lifecycle upgrade --to <version> --plan
+./lifecycle upgrade --to <version> --rehearse
+./lifecycle upgrade --to <version>
+./lifecycle upgrade --survival
+```
+
+The plan prints JSON without writing. It reads the predecessor version from the
+store's origin and fetches each carrier from the corresponding Core version
+tag. For an older origin whose tag lacks a snapshot, it reads the documented
+backfill on `main`, including for 0.43.0 and 1.1.0. Agent rules come from the
+version tag even when the snapshot comes from the backfill. The installed
+Platform package pins both digests. For a newer target, the command can read
+the pins from the exact published Platform package.
+For a checkout with the earlier explicit-snapshot launcher, run
+`node /path/to/target-extraction/lifecycle.mjs upgrade --root /path/to/store --to <version> --plan`
+from a target extraction with its packages installed. Keep the same launcher and
+root for the first apply.
+
+Save changed managed code in the named owned seam before using a printed restore
+command. The line-ending repair restores predecessor bytes together for files
+that changed upstream and differ locally only in line endings. A managed path
+that overlaps a store-owned file or directory in the live or either snapshot's
+ownership inventory refuses. If a target-only path already exists, move its
+contents out of that path. The upgrade refreshes only the marked agent-rules
+block in `AGENTS.md`. Move store rules outside the markers before restoring a
+changed block. If `AGENTS.md` is missing, recover the store's file from version
+control or backup. Rerun the plan before applying.
+
+Rehearsal installs the target in a disposable copy and runs the fixture proof,
+including the declared owned client's install, type-check and browser runs.
+Use `--tier postgres` to also exercise the managed compositions against a
+disposable PostgreSQL database. The fixture tier reports
+`compositions not exercised`. To rehearse a local candidate, pass
+`--candidate /path/to/extracted-candidate` and its set version as `--to`.
+Keep the candidate's qualified lockfile and local package artifacts available.
+
+Hold exclusive access to the store during apply. The command records the
+pending target in `.starter-origin.json` before changing managed files and
+records the completed transition after the writes finish. If apply stops,
+use the printed command to resume the same target under exclusive access.
+Survival installs and checks the completed transition in place. Both proofs require fresh
+judged verdicts for every scenario, configuration and width in each requested
+tier. They label the target source, stamp verdicts with the version pair, report
+changes in buyer scenarios and findings (including missing scenarios), compare
+state warnings when both state sheets are available, and end with the readiness
+sell-status line. Successful survival atomically replaces the warning sheet.
+A failed survival exits nonzero and preserves the previous warning sheet.
+Proof results are local evidence. Follow the
+[database migration procedure](database-migrations.md) for the store database.
+
+## Upgrade a host with explicit snapshots
 
 ## Prepare snapshots
 
@@ -54,10 +112,12 @@ match neither snapshot is a conflict. Reconciliation follows these rules:
 | A changed path matches neither snapshot | Add a conflict: `current bytes match neither predecessor nor candidate`. |
 | A path is unlisted in both snapshots | Leave it application-owned. |
 
-Comparison uses exact bytes, without normalizing text or line endings. Reconcile
-a divergent managed file before applying; the primitive does not merge local
-edits. Replan after reconciliation and retain the final snapshot pair for
-recovery.
+Comparison uses exact bytes, including line endings. Reconcile a divergent
+managed file before applying, then replan and retain the final snapshot pair
+for recovery. When the live, predecessor or candidate `ownership.json`
+declares `ownedClient.directory` as `owned/client/` and
+`ownedClient.upgrade` as `preserve`, keep overlapping managed paths out of
+both snapshots.
 
 Unsafe paths, case or Unicode-normalization aliases, file-parent collisions,
 symbolic links and nonregular managed files refuse. Directory prefixes must
@@ -125,9 +185,9 @@ publishes it there, a pending migration is in the source repository's
 unreleased Core change notes. This includes the
 [0.43.0 transition](v1-0-0.md#starter-applications-from-0430) and the
 [1.1.0 to 1.2.0 migration](v1-2-0.md#starter-applications-from-110).
-The notes identify pristine owned files that take
-the target extraction's bytes and any owned paths created via target-only
-snapshot entries. The check then customizes owned
+The notes identify pristine owned files that take the target extraction's
+bytes and any new owned files to add before applying the managed snapshots.
+The check then customizes owned
 theme and fragment files, refuses a divergent managed file,
 interrupts apply with a process kill, resumes with identical snapshots and
 requires replay to make no changes. A harness check refuses incomplete file

@@ -4,6 +4,8 @@
     "directory": "owned/client/",
     "upgrade": "preserve"
   },
+  "ownedPrefixes": ["owned/", "public/media/"],
+  "managedRegions": ["AGENTS.md"],
   "owned": [
     "owned/renewal-copy.ts",
     "owned/renewal.config.ts",
@@ -68,6 +70,7 @@
     "test/renewal-policy.test.ts",
     "test/notice-artifact.test.ts",
     ".dockerignore",
+    ".gitattributes",
     ".gitignore",
     ".npmrc",
     "Dockerfile",
@@ -130,6 +133,7 @@
     "installation/install.ts",
     "lifecycle",
     "lifecycle.mjs",
+    "starter-upgrade.mjs",
     "lifecycle-refusals.mjs",
     "browser-groups.d.mts",
     "browser-groups.mjs",
@@ -161,6 +165,7 @@
     "test/catalogue-apply.test.ts",
     "test/catalogue-media.test.ts",
     "test/lifecycle.test.ts",
+    "test/starter-upgrade.test.mjs",
     "test/offer.test.ts",
     "test/origin-http.test.ts",
     "test/origin-policy.test.ts",

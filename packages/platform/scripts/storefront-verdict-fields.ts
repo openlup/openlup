@@ -93,7 +93,7 @@ function docOf(member: ts.PropertySignature): string {
  * - `observer`: the runner copies the value from the observer without verifying it; the meaning says
  *   "as the observer reports" and "not verified".
  */
-export type StorefrontVerdictProvenance = "checked" | "derived" | "caller" | "observer";
+export type StorefrontVerdictProvenance = "checked" | "derived" | "caller" | "observer" | "upgrade";
 
 /**
  * Every verdict field's provenance, with the runner expression it comes from (`runStorefrontScenario` in
@@ -101,6 +101,9 @@ export type StorefrontVerdictProvenance = "checked" | "derived" | "caller" | "ob
  */
 export const storefrontVerdictProvenance: Readonly<Record<string, readonly [StorefrontVerdictProvenance, string]>> = {
   formatVersion: ["derived", "verdictOf: the constant 1"],
+  upgrade: ["upgrade", "The starter upgrade proof supplies the version transition."],
+  "upgrade.from": ["upgrade", "The starter upgrade proof reads the predecessor version from the store origin."],
+  "upgrade.to": ["upgrade", "The starter upgrade proof records the target version it exercises."],
   runId: ["checked", "options.runId, refused unless it matches RUN_ID"],
   completedAt: ["derived", "utcInstant(clock.now()) in finish, which refuses a reading outside integer milliseconds"],
   scenario: ["checked", "resolveScenario: a catalogue id, or a scenario object scenarioProblem accepts"],
