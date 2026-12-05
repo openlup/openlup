@@ -216,6 +216,53 @@ test('a host without sandbox writes refuses every simulator write before reading
     message: 'Sandbox payment simulation is disabled because this host selects a payment provider rail. Pay through the configured provider flow, or recheck on an isolated sandbox host.' };
   for (const [action, input] of writes) assert.deepEqual(await action(input, context).catch(error => ({ thrown: String(error) })), disabled, JSON.stringify(input));
 });
+/** A read-only recovery store: every order snapshot comes from `orderAt(read)`, any other query fails the test. */
+function recoveryStore(orderAt: (read: number) => Record<string, unknown>, tokenAt: (read: number) => string) {
+  const base = { orderId, orderRef: `order_${orderId}`, orderNumber: 'EXAMPLE-1', clientId: orderId, mode: 'one_time_order',
+    totalMinor: 100, currency: 'XXX', createdAt: '2026-11-20T00:00:00Z', cadenceDays: null, customerEmail: null, customerName: null,
+    paymentIntentId: null, paymentIntentStatus: null, subscriptionId: null, subscriptionCycleId: null, shippingAddressId: orderId,
+    initialDeclarationId: null, initialActivationState: null, quoteSnapshot: { quote: {} }, runtimeMetadata: {}, invoiceBuyerSnapshot: {},
+    recoveryRootOrderId: orderId, recreatedFromOrderId: null, technicallyExpired: false };
+  let orderReads = 0, tokenReads = 0;
+  const pool = { async query(sql: string) {
+    if (sql.includes('checkout_recovery_latest_order_snapshot') || sql.includes('checkout_recovery_order_snapshot'))
+      return { rows: [{ result: { ...base, ...orderAt(orderReads++) } }] };
+    if (sql.includes('commerce_order_draft_receipts')) return { rows: [{ governed: false, quote_matches: true }] };
+    if (sql.startsWith('SELECT 1 FROM public.subscriptions')) return { rows: [] };
+    throw new Error(`unexpected_query: ${sql.slice(0, 60)}`);
+  } } as unknown as Pool;
+  const tokens = { async validate() { return null; },
+    async inspect() { return { orderId, clientId: orderId, tokenState: tokenAt(tokenReads++) }; } } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
+  return { pool, tokens };
+}
+const recoveryContext = () => ({ config: Object.values(configurations)[0]!, commandKey: 'test-command-identity', actor: { customerRef: null, operatorRef: null } });
+const recoveryToken = `rcv_${'a'.repeat(43)}`;
+
+test('on a host without sandbox writes an expired link answers every order state alike, a current link answers truthfully', async () => {
+  const states: Record<string, Record<string, unknown>> = {
+    paid: { status: 'paid' }, cancelled: { status: 'cancelled' },
+    cycle: { status: 'paid', mode: 'subscription_cycle', subscriptionCycleId: orderId },
+  };
+  const answers: Record<string, Record<string, string>> = {};
+  for (const tokenState of ['expired', 'active']) for (const [name, state] of Object.entries(states)) {
+    const { pool, tokens } = recoveryStore(() => state, () => tokenState);
+    const action = composeExpiredRecovery(pool, {} as never, tokens, undefined, { sandboxWrites: false })['checkout.recovery']!;
+    const result = await action({ token: recoveryToken, action: 'pay' }, recoveryContext());
+    (answers[tokenState] ??= {})[name] = result.ok ? 'ok' : result.code;
+  }
+  assert.deepEqual(answers, {
+    expired: { paid: 'starter_recovery_expired', cancelled: 'starter_recovery_expired', cycle: 'starter_recovery_expired' },
+    active: { paid: 'starter_recovery_paid', cancelled: 'starter_sandbox_disabled', cycle: 'starter_recovery_unavailable' },
+  });
+});
+
+test('a link that expires before the shared inspection reads the paid order answers the expiry refusal without references', async () => {
+  // The starter reads an active link and a pending order; the shared inspection then reads an expired link and a paid order.
+  const { pool, tokens } = recoveryStore(read => ({ status: read < 2 ? 'pending_payment' : 'paid' }), read => read < 1 ? 'active' : 'expired');
+  const action = composeExpiredRecovery(pool, {} as never, tokens)['checkout.recovery']!;
+  assert.deepEqual(await action({ token: recoveryToken, action: 'inspect' }, recoveryContext()), { ok: false, code: 'starter_recovery_expired' });
+});
+
 const frozen = { kind: 'checkout-recovery', orderRef: orderId, email: 'original@example.test' };
 const capture = (value: CaptureValue) => ({ read: async () => value, writeOnce: async () => { throw new Error('frozen_capture_write_forbidden'); } });
 test('re-quote email uses the original immutable capture and canonical order identity', async () => {

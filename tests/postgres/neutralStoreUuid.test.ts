@@ -1622,7 +1622,7 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
         expect(await call('checkout.read', { token: order.token })).toEqual(expired);
       }
       // Expired sources: a paid replacement, and two dispatched replacements that settle between the host's reads.
-      const sources = await expiredSources(['expired-link-replaced', 'expired-link-inspect-race', 'expired-link-pay-race']);
+      const [createRace, ...sources] = await expiredSources(['expired-link-create-race', 'expired-link-replaced', 'expired-link-inspect-race', 'expired-link-pay-race']);
       type Replacement = { token: string; orderRef: string; attemptRef: string };
       const replacements: Replacement[] = [];
       for (const source of sources) {
@@ -1646,11 +1646,12 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
       const lane = createPostgresRoleFreeTransactionLane({ connectionString: (() => {
         const url = new URL(runtimeConnection); url.password = 'synthetic-conformance'; return url.href; })() });
       let settle: (() => Promise<void>) | undefined;
+      let settleMarker = 'open_idempotency_key=$3';
       const pool = new Proxy(runtime(), { get(target, key, receiver) {
         if (key !== 'query') return Reflect.get(target, key, receiver);
         return async (...args: Parameters<Pool['query']>) => {
           const pendingSettlement = settle;
-          if (pendingSettlement && typeof args[0] === 'string' && args[0].includes('open_idempotency_key=$3')) { settle = undefined; await pendingSettlement(); }
+          if (pendingSettlement && typeof args[0] === 'string' && args[0].includes(settleMarker)) await pendingSettlement();
           return (target.query as (...values: unknown[]) => unknown)(...args);
         };
       } });
@@ -1659,11 +1660,26 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
         const actions = composeExpiredRecovery(pool, lane, createPostgresCheckoutRecoveryTokenPort(lane), fixtureKeyring, { capture: createPrivateCapture(captureDirectory()) });
         const context = { config, commandKey: randomUUID(), actor: { customerRef: null, operatorRef: null } };
         for (const [race, action] of [[inspectRace, 'inspect'], [payRace, 'pay']] as const) {
-          settle = async () => { expect((await call('checkout.recoverySimulate', { ...race, outcome: 'captured' })).ok).toBe(true); };
+          settle = async () => { settle = undefined; expect((await call('checkout.recoverySimulate', { ...race, outcome: 'captured' })).ok).toBe(true); };
           expect(await actions['checkout.recovery']!({ token: race.token, action }, context), action).toEqual(expired);
           expect(settle).toBeUndefined();
           expect(await orderStatus(race.orderRef)).toBe('paid');
         }
+        // A replay settles the new replacement after recreation commits and before the first request answers.
+        settleMarker = 'checkout_recovery_latest_order_snapshot';
+        settle = async () => {
+          const created = (await owner!.query(`SELECT o.id, a.id AS attempt FROM public.commerce_orders o
+            JOIN public.commerce_settlement_intents i ON i.order_id=o.id JOIN public.payment_simulator_attempts a ON a.settlement_intent_id=i.id
+            WHERE o.recreated_from_order_id=$1`, [createRace!.orderRef])).rows[0] as { id: string; attempt: string } | undefined;
+          if (!created) return;
+          settle = undefined;
+          expect((await call('checkout.recoverySimulate', { token: createRace!.token, orderRef: created.id, attemptRef: created.attempt, outcome: 'captured' })).ok).toBe(true);
+        };
+        const first = await actions['checkout.recovery']!({ token: createRace!.token, action: 'pay' }, context);
+        expect(settle).toBeUndefined();
+        const replacementRef = (await owner!.query('SELECT id FROM public.commerce_orders WHERE recreated_from_order_id=$1', [createRace!.orderRef])).rows[0]?.id;
+        expect(await orderStatus(String(replacementRef))).toBe('paid');
+        expect(first).toMatchObject({ ok: true, value: { originalOrderRef: createRace!.orderRef, latestOrderRef: replacementRef, state: 'captured' } });
       } finally { await lane.close(); }
     } finally { cookie = session; }
   }, 90_000);
