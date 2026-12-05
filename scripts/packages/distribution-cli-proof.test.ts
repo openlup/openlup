@@ -1558,9 +1558,18 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   writeFileSync(join(directory, "from.json"), JSON.stringify(from)); writeFileSync(join(directory, "to.json"), JSON.stringify(to));
   const run = () => spawnSync(process.execPath, [resolve("packages/platform/src/lifecycle/openlup.mjs"), "upgrade", "apply", "--root", app,
     "--from", join(directory, "from.json"), "--to", join(directory, "to.json"), "--schema-version", "0", "--json"], { encoding: "utf8", timeout: 10_000 });
-  writeFileSync(join(app, marketPath), "local market divergence");
-  const conflict = run(); expect(conflict.status).toBe(1); assertUpgradeConflict(JSON.parse(conflict.stdout), marketPath);
-  rmSync(join(app, marketPath));
+  const ownedCreations = [marketPath, starterSettingsHost];
+  const conflict = run(); expect(conflict.status).toBe(1);
+  expect(JSON.parse(conflict.stdout)).toMatchObject({
+    state: "refused", applied: [], conflicts: ownedCreations.map(path => ({ path, code: "upgrade_owned_directory" })),
+  });
+  // Reconcile the newly required owned files before applying the managed snapshot.
+  for (const path of ownedCreations) {
+    expect(targetOwnership.owned).toContain(path);
+    writeFileSync(join(app, path), to.files[path]!, { flag: "wx" });
+    delete to.files[path];
+  }
+  writeFileSync(join(directory, "to.json"), JSON.stringify(to));
   const localTest = customized ? reconcileReminderInstallationTest(app, from.files[reminderInstallationTest]!, () => {
     const refusal = run(); expect(refusal.status).toBe(1); return JSON.parse(refusal.stdout);
   }) : undefined;
@@ -1569,7 +1578,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     const refusal = run();
     expect(refusal.status).toBe(1);
     expect(starterUpgradeSnapshot(app, from.version)).toEqual(before);
-    expect(existsSync(join(app, marketPath))).toBe(false);
+    expect(read(marketPath)).toBe(readFileSync(join(target, marketPath), "utf8"));
     return JSON.parse(refusal.stdout);
   }) : undefined;
   if (customized) expect(reconcileStarterLocalPort(app, from.files, () => {
@@ -1577,7 +1586,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     const refusal = run();
     expect(refusal.status).toBe(1);
     expect(starterUpgradeSnapshot(app, from.version)).toEqual(before);
-    expect(existsSync(join(app, marketPath))).toBe(false);
+    expect(read(marketPath)).toBe(readFileSync(join(target, marketPath), "utf8"));
     return JSON.parse(refusal.stdout);
   })).toBe("4320");
   expect(starterDisplayFiles).toEqual(expect.arrayContaining(["client/pages/checkout.ts", "client/pages/account.ts"]));
@@ -1586,7 +1595,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
       const before = starterUpgradeSnapshot(app, from.version);
       const refusal = run(); expect(refusal.status).toBe(1);
       expect(starterUpgradeSnapshot(app, from.version)).toEqual(before);
-      expect(existsSync(join(app, marketPath))).toBe(false);
+      expect(read(marketPath)).toBe(readFileSync(join(target, marketPath), "utf8"));
       return JSON.parse(refusal.stdout);
     }, path)) : [];
   const checkUpgradedFiles = () => {
@@ -1607,7 +1616,9 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     checkUpgradedFiles();
   };
   const result = run(); expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(result.stdout).applied).toEqual(expect.arrayContaining([marketPath, starterSettingsHost, reminderInstallationTest, starterLifecycle, ...starterDisplayFiles]));
+  const applied = JSON.parse(result.stdout).applied;
+  expect(applied).toEqual(expect.arrayContaining([reminderInstallationTest, starterLifecycle, ...starterDisplayFiles]));
+  for (const path of ownedCreations) expect(applied).not.toContain(path);
   checkUpgradedFiles();
   replay();
   expect(readFileSync(join(app, "owned/catalogue.json"))).toEqual(legacyCatalogue);
