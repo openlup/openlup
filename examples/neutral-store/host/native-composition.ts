@@ -34,7 +34,7 @@ import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
-import { readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
+import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { mkdir, appendFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -505,6 +505,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     context.setCookie(sessions.cookie(session.accessToken));
     return success({ expiresAt: session.expiresAt });
   };
+  if (config.renewal.subscriptionCare.retention.pausePreset === '2_months') {
+    const { default: fallback } = nativePauseChoices(config.renewal.subscriptionCare);
+    console.warn(fallback
+      ? `Native pause save offers use ${fallback} when retention.pausePreset is 2_months.`
+      : 'Native pause save offers are unavailable when 2_months is the only allowed preset.');
+  }
   actions['subscription.command'] = composeSubscriptionCommands(pool);
   Object.assign(actions, composeCareActions(pool));
   actions['auth.request'] = async (payload, context) => {
@@ -617,6 +623,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     } : {}),
     ...(paymentElement ? { paymentElement } : {}),
     resolveCatalogue: storefront.resolveCatalogue,
+    async readAvailability(config, sku) {
+      const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,
+        now: () => new Date().toISOString() }).readInstalled([sku]);
+      const row = stock.get(sku);
+      return row?.stale ? 0 : row?.availableForNewPurchases ?? null;
+    },
     actions,
     async authenticate(request) {
       // Every quota consumer reads this one value; see requesterKeyFor.
@@ -780,9 +792,9 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
     const actor = careActor(context.actor);
     if (!actor) return refuse('customer_session_required');
     if (direct && !isUuid(input.subscriptionRef)) return invalidCareInput();
-    const allowed = ['action', 'subscriptionRef', 'reason', 'pausePreset', 'survey', 'saveOffer', 'newNextCycleAt', 'confirmedChargeTiming', 'locale'];
+    const allowed = ['action', 'subscriptionRef', 'reason', 'pausePreset', 'survey', 'saveOffer', 'newNextCycleAt', 'confirmedChargeTiming', 'locale', ...(input.action === 'set_pause_resume_date' ? ['mode'] : [])];
     if (Object.keys(input).some(key => !allowed.includes(key)) || !isUuid(input.subscriptionRef)
-      || typeof input.action !== 'string' || !['skip', 'slide', 'pause', 'resume', 'cancel', 'order_now', 'reactivate'].includes(input.action)
+      || typeof input.action !== 'string' || !['skip', 'slide', 'pause', 'resume', 'cancel', 'order_now', 'reactivate', 'set_pause_resume_date'].includes(input.action)
       || (input.reason != null && (typeof input.reason !== 'string' || input.reason.length > 2000))) return refuse('starter_input_invalid');
     const subscriptionId = await ownedSubscription(pool, actor, input.subscriptionRef);
     if (!subscriptionId) return refuse('starter_subscription_not_found');
@@ -796,8 +808,24 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
     });
     const base = { actor, subscriptionId, idempotencyKey: context.commandKey, now: now() };
     const reason = typeof input.reason === 'string' ? input.reason : null;
+    type ScheduleCommand = Extract<SubscriptionCommand, { action: 'skip' | 'slide' }>;
+    const attribution = {
+      ...(input.survey !== undefined && { survey: input.survey as NonNullable<ScheduleCommand['survey']> }),
+      ...(input.saveOffer !== undefined && { saveOffer: input.saveOffer as NonNullable<ScheduleCommand['saveOffer']> }),
+    };
     let command: SubscriptionCommand;
     switch (input.action) {
+      case 'set_pause_resume_date': {
+        const keys = ['action', 'subscriptionRef', 'mode', 'pausePreset', 'locale'];
+        if (Object.keys(input).some(key => !keys.includes(key))) return invalidCareInput();
+        const { mode, pausePreset } = input;
+        if (mode === 'set' && (pausePreset === '2_weeks' || pausePreset === '1_month' || pausePreset === '2_months')) {
+          command = { ...base, action: input.action, mode, pausePreset };
+        } else if (mode === 'extend' && !Object.hasOwn(input, 'pausePreset')) {
+          command = { ...base, action: input.action, mode };
+        } else return invalidCareInput();
+        break;
+      }
       case 'order_now': case 'reactivate':
         if (input.confirmedChargeTiming !== true) return refuse('subscription_command_charge_timing_not_confirmed');
         command = { ...base, action: input.action, confirmedChargeTiming: true }; break;
@@ -807,13 +835,15 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
           saveOffer: input.saveOffer as Extract<SubscriptionCommand, { action: 'pause' }>['saveOffer'] ?? null }; break;
       case 'slide':
         if (typeof input.newNextCycleAt !== 'string' || !Number.isFinite(Date.parse(input.newNextCycleAt))) return refuse('starter_input_invalid');
-        command = { ...base, action: 'slide', newNextCycleAt: input.newNextCycleAt, reason, confirmedChargeTiming: input.confirmedChargeTiming === true }; break;
+        command = { ...base, action: 'slide', newNextCycleAt: input.newNextCycleAt, reason, ...attribution, confirmedChargeTiming: input.confirmedChargeTiming === true }; break;
       case 'cancel':
         command = { ...base, action: 'cancel', reason, confirmedChargeTiming: input.confirmedChargeTiming === true,
           survey: input.survey as Extract<SubscriptionCommand, { action: 'cancel' }>['survey'] ?? null,
           saveOffer: input.saveOffer as Extract<SubscriptionCommand, { action: 'cancel' }>['saveOffer'] ?? null }; break;
+      case 'skip':
+        command = { ...base, action: 'skip', reason, ...attribution, confirmedChargeTiming: input.confirmedChargeTiming === true }; break;
       default:
-        command = { ...base, action: input.action as 'skip' | 'resume', reason, confirmedChargeTiming: input.confirmedChargeTiming === true };
+        command = { ...base, action: 'resume', reason, confirmedChargeTiming: input.confirmedChargeTiming === true };
     }
     try {
       const result = await port.apply(command);

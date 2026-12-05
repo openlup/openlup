@@ -523,6 +523,7 @@ formatting uses the selected locale ID directly.
 Direct host startup reads its options from flags. Pass
 `--configuration <id>`, `--port <number>` and `--listen <address>` after `npm start --`.
 The port defaults to 4319 and accepts the full range from 1024 to 65535.
+Pass `--port 0` on a database-less loopback host to let the OS choose a free port.
 The listen address defaults to 127.0.0.1 and also accepts 0.0.0.0. Unknown/duplicate flags,
 missing values, invalid ports/addresses and unknown configurations refuse by name.
 

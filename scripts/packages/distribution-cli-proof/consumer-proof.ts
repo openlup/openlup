@@ -115,7 +115,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const previousQuotaCopy = reconcileQuotaCopy ? readFileSync(copyPath, "utf8") : undefined;
   const pauseSettingsBefore = owned[starterSettingsHost];
   const pauseSettingsAfter = !careUpgrade && pauseSettingsBefore && existsSync(targetSettings)
-    ? managedPauseSettingsTarget(pauseSettingsBefore.toString("utf8"), readFileSync(targetSettings, "utf8"))
+    ? managedPauseSettingsTarget(pauseSettingsBefore.toString("utf8"), readFileSync(targetSettings, "utf8"), pair.to)
     : undefined;
   const predecessorSettings = careUpgrade ? owned[starterSettingsHost] : undefined;
   const predecessorCopy = careUpgrade ? readFileSync(join(app, careCopy)) : undefined;
@@ -422,7 +422,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     if (!pair.pristine) pair.evidence.customizations![careCopy] = hash(copy);
     assert.deepEqual(run("apply").applied, []); checkUpgradeFiles();
   });
-  if (pauseSettingsAfter && pauseSettingsBefore) phase("managed-pause-settings-reconciliation", () => {
+  if (pauseSettingsAfter && pauseSettingsBefore) phase("pause-settings-reconciliation", () => {
     const target = Buffer.from(pauseSettingsAfter);
     const bytes = pair.pristine ? target : mergeStarterCareFile(workspace, pauseSettingsBefore, readFileSync(settingsHost), target);
     writeFileSync(settingsHost, bytes);
@@ -459,7 +459,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     });
     if (Object.hasOwn(to.files, "host/server.ts") && Object.hasOwn(to.files, starterLifecycle)
       && to.files["shared/config.ts"]?.includes("const fetchBlockedPorts"))
-      proveStarterPortRefusals(app);
+      proveStarterPortRefusals(app, to.files["host/server.ts"].includes("hostPortFix"));
     if (Object.hasOwn(to.files, "host/fixture-mode.ts")) proveStarterFixtureRefusals(app);
     if (to.files["package.json"]?.includes('"proof:fixture"')) proveStarterFixtureCommands(app);
     if (to.files[starterLifecycle]?.includes("function markDisposable("))

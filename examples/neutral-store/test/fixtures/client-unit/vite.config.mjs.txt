@@ -1,0 +1,19 @@
+import { env } from 'node:process';
+import { fileURLToPath } from 'node:url';
+import tailwind from '@tailwindcss/postcss';
+import { defineConfig } from 'vite';
+
+export default defineConfig(({ command }) => ({
+  base: command === 'build' ? '/_owned-client/' : '/',
+  resolve: {
+    alias: { '@starter/shared': fileURLToPath(new URL('../../shared', import.meta.url)) },
+  },
+  css: { postcss: { plugins: [tailwind()] } },
+  server: {
+    host: '127.0.0.1',
+    port: 4321,
+    strictPort: true,
+    fs: { allow: ['.', '../../shared'] },
+    proxy: env.OPENLUP_DEV_HOST ? { '/api': { target: env.OPENLUP_DEV_HOST } } : {},
+  },
+}));

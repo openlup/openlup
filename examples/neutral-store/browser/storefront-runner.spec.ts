@@ -6,19 +6,20 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import pg from 'pg';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Response } from '@playwright/test';
 import { createFixtureBindings, createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
 import { ACQUISITION_TERMS_CAPABILITY, type CommerceQuoteV2 } from '@openlup/platform/pricing';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
   fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, fixtureWidths, openStorefrontObserver, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
-  starterStorefrontCommands, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict,
+  starterStorefrontCommands, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
   type StorefrontProof,
 } from './storefront-proof-kit.ts';
-import { purchaseRecordKey } from '../client/purchase.ts';
+import { purchaseRecordKey } from '../shared/storefront-bindings.ts';
 import { installedAcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
+import { clientBuildHeader } from '../host/client-builds.ts';
 import { createNativeQuoteService, quoteFailure } from '../host/quote-composition.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
@@ -53,7 +54,12 @@ function withFourParts(error: unknown): unknown {
 test.beforeAll(async ({ baseURL, browser }, info) => {
   const fixture = info.project.metadata.dataMode === 'fixture';
   const tier = fixture ? 'fixture_preview' : 'postgres_sandbox';
-  try { proof = await readStorefrontProof(root, tier); } catch (error) { throw withFourParts(error); }
+  try {
+    const declared = await readStorefrontProof(root, tier);
+    const profile = fixture ? info.project.metadata.configuration : info.project.name;
+    proof = typeof profile === 'string' && declared.proofFile.configurations.includes(profile)
+      ? { ...declared, configuration: profile } : declared;
+  } catch (error) { throw withFourParts(error); }
   if (!fixture && info.project.name !== proof.configuration) return;
   identity = await storefrontBuildIdentity(root, proof, fixture ? undefined : env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT || undefined, tier);
   const probe = await browser.newPage();
@@ -173,23 +179,42 @@ for (const scenario of storefrontScenarios) {
       const tier = fixture ? 'fixture_preview' : 'postgres_sandbox';
       const session = fixture ? fixtureScenarioSession(page, baseURL!, scenario.id, proof.configuration) : databaseSession(page);
       const runId = randomUUID();
+      const documentBuilds: { path: string; build: string | null }[] = [];
+      let documentBuild: string | null = null;
+      const rememberBuild = (response: Response) => {
+        if (response.request().resourceType() === 'document' && response.frame() === page.mainFrame()
+          && ![301, 302, 303, 307, 308].includes(response.status()))
+          documentBuild = response.headers()[clientBuildHeader] ?? null;
+      };
+      page.on('response', rememberBuild);
+      const measuredPage = { ...session.handle, path() {
+        const path = session.handle.path();
+        if (path !== null) documentBuilds.push({ path, build: documentBuild });
+        return path;
+      } };
       const result = await runStorefrontScenario({
         ...storefrontRunnerOptions(tier),
-        scenario, profile: proof.configuration, width, page: session.handle, observer: session.observer, tier,
-        commands: starterStorefrontCommands, proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
+        scenario, profile: proof.configuration, width, page: measuredPage, observer: session.observer, tier,
+        commands: { ...starterStorefrontCommands, create: proof.createCommand ?? starterStorefrontCommands.create },
+        proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
         build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
         outcomes: session.outcomes,
-      });
+      }).finally(() => { page.off('response', rememberBuild); });
       if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
-      const { verdict } = result;
+      const observed = documentBuilds.values();
+      const verdict = { ...result.verdict, steps: result.verdict.steps.map(step => {
+        if (step.path === null) return { ...step, clientBuild: null };
+        const document = observed.next().value;
+        return { ...step, clientBuild: document?.path === step.path ? document.build : null };
+      }) };
       await writeStorefrontVerdict(root, verdict);
       const tag = env.OPENLUP_STOREFRONT_PROOF_RUN;
-      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width });
+      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width, configuration: proof.configuration });
       const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, fixture ? fixtureOutcomes : Object.keys(starterSandboxOutcomes)), verdict,
         { runId, scenario: scenario.id, width, proof, identity, tier });
       const summary = formatStorefrontProofSummary([{ verdict, judgement }], { configuration: proof.configuration,
-        clientDigest: identity.build.clients[0]!.digest, tier, suppliedClient: !fixture && Boolean(env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT) });
+        clientDigest: summaryClientDigest(identity), ...(identity.ownedClientRoot ? { ownedRoot: identity.ownedClientRoot } : {}), tier, suppliedClient: !fixture && Boolean(env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT) });
       expect(judgement, summary).toEqual({ ok: true });
     });
   }

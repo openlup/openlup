@@ -1,0 +1,78 @@
+import { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { createPurchaseContinuation, storefrontAnchor } from '@openlup/platform/storefront';
+import { createCheckoutBindings, rememberCheckoutPurchase, type CheckoutPayload } from '@starter/shared/storefront-bindings';
+import type { StoreConfig } from '@starter/shared/config';
+import type { Locale } from '@starter/shared/locales';
+import { act, configuration } from '@starter/shared/transport';
+import './style.css';
+
+function App() {
+  const [store, setStore] = useState('');
+  return <main className="p-8">
+    <h1 className="text-xl">Configure your delivery</h1>
+    <button onClick={async () => setStore((await configuration()).config.id)}>Load configuration</button>
+    <p>{store}</p>
+    <a href="/cart">Open cart</a>
+  </main>;
+}
+
+function ResumePurchase() {
+  const [status, setStatus] = useState('');
+  const resume = async () => {
+    const { config } = await configuration();
+    const wrongStorage = new URLSearchParams(location.search).has('different-storage');
+    const storage = wrongStorage ? {
+      getItem: (key: string) => sessionStorage.getItem('other:' + key),
+      setItem: (key: string, value: string) => sessionStorage.setItem('other:' + key, value),
+      removeItem: (key: string) => sessionStorage.removeItem('other:' + key),
+    } : sessionStorage;
+    const { bindings } = createCheckoutBindings({ configuration: config.id, storage, act, now: Date.now,
+      nextId: () => crypto.randomUUID(), token: () => null, locale: () => config.market.defaultLocale });
+    const checkout = createPurchaseContinuation(bindings);
+    const payload: CheckoutPayload = JSON.parse(sessionStorage.getItem('witness:reviewed-purchase') ?? 'null');
+    const { snapshot } = await checkout.submit({ payload });
+    if (snapshot.result?.ok) rememberCheckoutPurchase(sessionStorage, config.id, snapshot.result.value);
+    setStatus(snapshot.status);
+  };
+  return <main>
+    <h1>Continue checkout</h1>
+    <button onClick={resume}>Submit reviewed purchase</button>
+    <output>{status}</output>
+  </main>;
+}
+
+// The fixture proof visits this separate surface to test the owned submit.
+function FixtureCheckout({ config }: { config: StoreConfig }) {
+  const [started, setStarted] = useState(false);
+  const [status, setStatus] = useState('');
+  const locale: Locale = config.market.defaultLocale;
+  const [checkout] = useState(() => createPurchaseContinuation(createCheckoutBindings({
+    configuration: config.id, storage: sessionStorage, act, now: Date.now,
+    nextId: () => crypto.randomUUID(), token: () => null, locale: () => locale,
+  }).bindings));
+  if (!started) return <button data-openlup-action={storefrontAnchor.action.proceed_to_checkout}
+    onClick={() => setStarted(true)}>Proceed to checkout</button>;
+  return <form onSubmit={async event => {
+    event.preventDefault();
+    if (new URLSearchParams(location.search).has('broken-submit')) return;
+    const data = new FormData(event.currentTarget);
+    const body = {
+      cart: { mode: 'one_time', lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] },
+      email: String(data.get('email')), termsAccepted: data.has('terms'), termsRevision: config.legal.revision,
+    };
+    const { snapshot } = await checkout.submit({ payload: { body, reviewed: JSON.stringify(body) } });
+    if (snapshot.result?.ok) rememberCheckoutPurchase(sessionStorage, config.id, snapshot.result.value);
+    setStatus(snapshot.status);
+  }}>
+    <label>Email <input name="email" type="email" required data-openlup-field={storefrontAnchor.field.email} /></label>
+    <label><input name="terms" type="checkbox" required data-openlup-field={storefrontAnchor.field.terms_accepted} /> Accept terms</label>
+    <button data-openlup-action={storefrontAnchor.action.place_order}>Place order</button>
+    <output>{status}</output>
+  </form>;
+}
+
+const root = createRoot(document.getElementById('root')!);
+if (location.pathname === '/configure/fixture') {
+  void configuration().then(({ config }) => root.render(<FixtureCheckout config={config} />));
+} else root.render(location.pathname === '/configure' ? <App /> : <ResumePurchase />);

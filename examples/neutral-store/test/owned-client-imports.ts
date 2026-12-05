@@ -4,7 +4,7 @@ import { ownedClientImportGuidance, ownedClientImportRefusalCode } from '../shar
 
 export const ownedClientExcludedDirectories = ['node_modules', 'dist', 'build', 'out', 'coverage'];
 
-const shared = ['routes', 'api', 'transport', 'storefront-bindings', 'cart-draft'].map(name => `shared/${name}`);
+const shared = ['routes', 'api', 'transport', 'operation-types', 'storefront-bindings', 'cart-draft'].map(name => `shared/${name}`);
 const owned = ['store.config', 'market.config', 'copy', 'editor-copy', 'quote-copy'].map(name => `owned/${name}`);
 // Audit each entry before admitting it. Entries that compute amounts use exact value names.
 const contractModules = [
@@ -166,10 +166,18 @@ const packageValueNames: Readonly<Record<string, readonly string[] | undefined>>
   ],
 };
 const offerNames = ['parseCart', 'validateCart'];
+const sharedTypeNames = new Map([
+  ['shared/config', ['StoreConfig']],
+  ['shared/locales', ['Locale', 'LocaleMarket']],
+]);
+const sourceExtension = /\.[cm]?[jt]sx?$/u;
+const toolingModule = /\.(?:test|spec|config)$/u;
 const allowed = `${shared.join(', ')}, ${owned.join(', ')}, shared/offer (${offerNames.join(', ')} and named types), `
+  + 'shared/config (type StoreConfig), shared/locales (types Locale and LocaleMarket), '
   + 'browser-safe @openlup entries, browser framework dependencies and files inside owned/client/';
 
 export function ownedClientImportViolations(file: string, text: string): { start: number; end: number; message: string }[] {
+  if (toolingModule.test(file.replace(sourceExtension, ''))) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const violations: { start: number; end: number; message: string }[] = [];
 
@@ -192,11 +200,19 @@ export function ownedClientImportViolations(file: string, text: string): { start
         reason = 'This package entry is outside the browser-safe list (audited Platform contracts, '
           + 'account-support/read-contracts, pricing/browser, commerce, marketing, operations and storefront, UI entries, and Core bundle).';
       }
-    } else if (/^\.{1,2}\//u.test(specifier.text)) {
-      const target = posix.join(posix.dirname(file), specifier.text);
-      const module = target.replace(/\.[cm]?[jt]sx?$/u, '');
-      if (target.startsWith('owned/client/') || shared.includes(module) || owned.includes(module)) return;
-      if (module === 'shared/offer') {
+    } else if (/^(?:\.{1,2}\/|@starter\/)/u.test(specifier.text)) {
+      const target = specifier.text.startsWith('@starter/')
+        ? specifier.text.slice('@starter/'.length) : posix.join(posix.dirname(file), specifier.text);
+      const module = target.replace(sourceExtension, '');
+      const types = sharedTypeNames.get(module);
+      if (shared.includes(module) || owned.includes(module)) return;
+      if (!specifier.text.startsWith('@starter/') && target.startsWith('owned/client/')) {
+        if (!toolingModule.test(target.split(/[?#]/u, 1)[0]!.replace(sourceExtension, ''))) return;
+        reason = 'Keep test, spec and config modules out of browser imports.';
+      } else if (types) {
+        if (typeOnly && names?.length && names.every(name => types.includes((name.propertyName ?? name.name).text))) return;
+        reason = `Use a named import type or export type for ${types.join(', ')}.`;
+      } else if (module === 'shared/offer') {
         const forbidden = names?.find(name => !typeOnly && !name.isTypeOnly && !offerNames.includes((name.propertyName ?? name.name).text));
         if (names?.length && !forbidden) return;
         reason = forbidden ? `The export ${(forbidden.propertyName ?? forbidden.name).text} is outside the offer allow-list. Amounts come from the host.`

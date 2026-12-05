@@ -5,12 +5,19 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep, extname } from 'node:path';
+import { env as processEnv } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { ownedClientExcludedDirectories, ownedClientImportViolations } from './owned-client-imports.ts';
 
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const nativeComposition = resolve(root, 'host/native-composition.ts');
 const ownedRail = '../owned/payment-rail.ts';
+const storeOperations = resolve(root, 'host/store-operations.ts');
+const ownedMount = '../owned/host-mount.ts';
+const optionalOwnedImports = new Map([
+  [nativeComposition, { name: 'ownedRail', specifier: ownedRail }],
+  [storeOperations, { name: 'ownedMount', specifier: ownedMount }],
+]);
 const { ownedClient } = JSON.parse(readFileSync(resolve(root, 'ownership.json'), 'utf8')) as { ownedClient: { directory: string } };
 const ownedClientDirectory = resolve(root, ownedClient.directory);
 
@@ -63,8 +70,12 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     import { parseCart as parse, validateCart, type Cart } from '../../../shared/offer.ts';
     import type { OfferEstimate, OfferQuote } from '../../../shared/offer.ts';
     import { act } from '../../../shared/transport.ts';
+    import { isOperationValue, type OperationInput } from '../../../shared/operation-types.ts';
     import { createBrowserCart } from '../../../shared/cart-draft.ts';
     import { routes } from '../../../shared/routes.ts';
+    import type { StoreConfig as Config } from '@starter/shared/config';
+    import type { Locale, LocaleMarket } from '../../../shared/locales.ts';
+    export type { Locale as StoreLocale } from '@starter/shared/locales';
     import type { Operation } from '../../../shared/api.ts';
     import { createCheckoutBindings } from '../../../shared/storefront-bindings.ts';
     import { copy } from '../../copy.ts';
@@ -113,6 +124,12 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     ["const load = () => import('../../../shared/offer.ts');", 'shared/offer.ts'],
     ["import * as offer from '../../../shared/offer.ts';", 'shared/offer.ts'],
     ["import type { X } from '@openlup/platform/storefront/testing';", 'storefront/testing'],
+    ["import { assertConfig } from '@starter/shared/config';", 'StoreConfig'],
+    ["import type { PurchaseMode as StoreConfig } from '@starter/shared/config';", 'StoreConfig'],
+    ["import { type StoreConfig } from '@starter/shared/config';", 'StoreConfig'],
+    ["import type * as config from '@starter/shared/config';", 'StoreConfig'],
+    ["export { type Locale } from '../../../shared/locales.ts';", 'Locale'],
+    ["import { supportedLocales } from '../../../shared/locales.ts';", 'Locale'],
   ] as const) {
     const messages = inspect(source);
     assert.equal(messages.length, 1, source);
@@ -122,9 +139,43 @@ test('owned client import diagnostics name the forbidden import and allowed alte
   }
 });
 
+test('owned client tooling can load Node and proof utilities outside the browser import surface', () => {
+  const imports = [
+    "import { fileURLToPath } from 'node:url';",
+    "import { test } from 'node:test';",
+    "import '@openlup/platform/storefront/testing';",
+    "import '@openlup/platform/lifecycle';",
+    'const load = (name) => import(name);',
+  ];
+  for (const file of ['playwright.config.js', 'vite.config.ts', 'test/cart.test.mjs', 'browser/store.spec.ts']) {
+    assert.deepEqual(ownedClientImportViolations(`owned/client/${file}`, imports.join('\n')), [], file);
+  }
+  assert.equal(ownedClientImportViolations('owned/client/test/helper.ts', imports.join('\n')).length, imports.length);
+  for (const target of ['../playwright.config.js', './cart.test', './store.spec.ts?raw']) {
+    const findings = ownedClientImportViolations('owned/client/src/index.tsx', `import '${target}';`);
+    assert.match(findings[0]?.message ?? '', /Keep test, spec and config modules out of browser imports/u);
+  }
+});
+
+test('starter test discovery leaves the owned client suite to its own runner', async () => {
+  const target = await mkdtemp(resolve(tmpdir(), 'openlup-client-discovery-'));
+  try {
+    await copyFile(resolve(root, 'client-unit.mjs'), resolve(target, 'client-unit.mjs'));
+    await mkdir(resolve(target, 'owned/client/test'), { recursive: true });
+    await writeFile(resolve(target, 'owned/client/test/client.test.mjs'), 'throw new Error("Owned client test ran");');
+    await mkdir(resolve(target, 'test'));
+    await writeFile(resolve(target, 'test/managed.test.mjs'), "import { test } from 'node:test'; test('managed witness', () => {});");
+    const env = { ...processEnv };
+    delete env.NODE_TEST_CONTEXT;
+    const run = spawnSync(process.execPath, ['client-unit.mjs', 'test'], { cwd: target, encoding: 'utf8', env });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.match(run.stdout, /managed witness/u);
+  } finally { await rm(target, { recursive: true, force: true }); }
+});
+
 // A small lexical scan keeps this boundary test dependency-free in materialized copies.
-// Strings/comments are single tokens. The optional rail URL is the only computed import resolved here.
-function imports(source: string, fromNativeComposition = false): string[] {
+// Strings/comments are single tokens. Computed imports must match a known optional owned URL.
+function imports(source: string, optionalImport?: { name: string; specifier: string }): string[] {
   const tokens = source.match(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]/g)
     ?.filter(token => !token.startsWith('//') && !token.startsWith('/*')) ?? [];
   const result: string[] = [];
@@ -140,10 +191,10 @@ function imports(source: string, fromNativeComposition = false): string[] {
     const next = tokens[index + 1];
     if (token === 'import' && next === '.') continue; // import.meta
     if (token === 'import' && next === '(') {
-      if (fromNativeComposition && tokens.slice(index + 2, index + 6).join(' ') === 'ownedRail . href )'
+      if (optionalImport && tokens.slice(index + 2, index + 6).join(' ') === `${optionalImport.name} . href )`
         && tokens.some((part, start) => part === 'const' && tokens.slice(start, start + 15).join(' ')
-          === `const ownedRail = new URL ( '${ownedRail}' , import . meta . url ) ;`)) {
-        result.push(ownedRail);
+          === `const ${optionalImport.name} = new URL ( '${optionalImport.specifier}' , import . meta . url ) ;`)) {
+        result.push(optionalImport.specifier);
         continue;
       }
       const specifier = literal(tokens[index + 2]);
@@ -180,7 +231,8 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
     const source = files.get(path);
     if (source === undefined) throw new Error(`starter_import_unresolved: ${path}`);
     if (runtime === 'client') assert.doesNotMatch(source, /\brandomUUID\b/u, `Client must use the browser identifier helper: ${path}`);
-    for (const specifier of imports(source, path === nativeComposition)) {
+    const optionalImport = optionalOwnedImports.get(path);
+    for (const specifier of imports(source, optionalImport)) {
       const imported = specifier.split(/[?#]/, 1)[0]!;
       if (runtime === 'client') assert.notEqual(imported, '@openlup/platform/storefront/testing', `Client import reaches fixture package: ${path}`);
       if (!imported.startsWith('.') && !imported.startsWith('/')) continue;
@@ -189,7 +241,7 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
       const resolved = [target, ...sourceExtensions.map(extension => target + extension),
         ...sourceExtensions.map(extension => resolve(target, 'index' + extension))]
         .find(candidate => files.has(candidate));
-      if (resolved === undefined && path === nativeComposition && specifier === ownedRail) continue;
+      if (resolved === undefined && specifier === optionalImport?.specifier) continue;
       visit(resolved ?? target);
     }
   }
@@ -201,14 +253,16 @@ test('runtime boundaries keep client identifiers independent of randomUUID and e
   async function collect(directory: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const path = resolve(directory, entry.name);
-      if (entry.isDirectory()) {
-        if (path.startsWith(ownedClientDirectory + sep) && ignoredOwnedClientDirectory(entry.name)) continue;
-        await collect(path);
-      } else if (entry.isFile()) files.set(path, await readFile(path, 'utf8'));
+      if (path === ownedClientDirectory) continue;
+      if (entry.isDirectory()) await collect(path);
+      else if (entry.isFile()) files.set(path, await readFile(path, 'utf8'));
     }
   }
   for (const directory of ['host', 'client', 'owned', 'shared', 'installation']) await collect(resolve(root, directory));
-  files.set(resolve(root, 'lifecycle.mjs'), await readFile(resolve(root, 'lifecycle.mjs'), 'utf8'));
+  for (const file of ['lifecycle.mjs', 'client-unit.mjs']) {
+    const path = resolve(root, file);
+    files.set(path, await readFile(path, 'utf8'));
+  }
   for (const runtime of ['host', 'client'] as const) {
     const entries = [...files.keys()].filter(path => path.startsWith(resolve(root, runtime) + sep));
     assertRuntimeBoundary(files, entries, runtime);
@@ -272,6 +326,15 @@ test('the optional rail remains subject to the runtime import boundary when pres
   assert.doesNotThrow(() => assertRuntimeBoundary(files, [nativeComposition], 'host'));
   files.set(rail, "import '../installation/install.ts';");
   assert.throws(() => assertRuntimeBoundary(files, [nativeComposition], 'host'), /starter_runtime_install_import_forbidden/);
+});
+
+test('the optional store mount remains subject to the runtime import boundary when present', () => {
+  const mount = resolve(root, 'owned/host-mount.ts');
+  const files = new Map([[storeOperations,
+    `const ownedMount = new URL('${ownedMount}', import.meta.url);\nconst load = () => import(ownedMount.href);`]]);
+  assert.doesNotThrow(() => assertRuntimeBoundary(files, [storeOperations], 'host'));
+  files.set(mount, "import '../installation/install.ts';");
+  assert.throws(() => assertRuntimeBoundary(files, [storeOperations], 'host'), /starter_runtime_install_import_forbidden/);
 });
 
 // `./lifecycle` runs before `npm ci` (`./lifecycle candidate` writes the lock the install reads, and `ownership` and

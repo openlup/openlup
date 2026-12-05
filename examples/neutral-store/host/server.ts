@@ -1,17 +1,20 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { resolve, extname, sep } from 'node:path';
+import { resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
-import { hostPortFix, starterDiagnosticCode } from '../shared/refusals.ts';
+import { applicationRoot, clientRefusal, isWithin, readClientUnit } from '../client-unit.mjs';
+import { clientAssetPath, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
+import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
-import { isOperation, operations } from '../shared/api.ts';
+import { isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, pendingBindings, type ApplicationBindings } from './bindings.ts';
+import { dispatchAction, pendingBindings, requesterKeyFor, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { composeStoreOperations, loadStoreOperations, storeMountPath } from './store-operations.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
-import { createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
+import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import type { createFixtureHost } from './fixture-mode.ts';
 
@@ -27,29 +30,29 @@ const rawHostArgs = process.argv.slice(2);
 const isCliHostInvocation = Boolean(process.argv[1]
   && (process.argv[1] === '-' || resolve(process.argv[1]) === fileURLToPath(import.meta.url)));
 const hasHostFlags = rawHostArgs.length > 0 && hostArgumentFlags.has(rawHostArgs[0]!);
-let options: ReturnType<typeof parseHostArguments>;
-try {
-  options = parseHostArguments(isCliHostInvocation || hasHostFlags ? rawHostArgs : [], true, isCliHostInvocation && runtimeMounted());
-} catch (error) {
-  if (starterDiagnosticCode(error) !== 'starter_port_invalid') throw error;
-  process.stderr.write(`starter_port_invalid\nFix: ${hostPortFix}\n`);
-  process.exit(1);
-}
-const staticRoot = options.staticRoot === undefined
-  ? await realpath(defaultStaticRoot).catch(() => defaultStaticRoot)
-  : await resolveStaticRoot(options.staticRoot);
+const options = parseHostArguments(isCliHostInvocation || hasHostFlags ? rawHostArgs : [], true, isCliHostInvocation && runtimeMounted());
+const unit = readClientUnit();
+if (unit && options.staticRoot) throw clientRefusal('starter_client_static_root_conflict', 'Both host.client and --static-root select a build.',
+  'The host needs one source of client routing.', 'Remove --static-root to use the declared client.');
+const clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.staticRoot);
+const hostPolicy = await readHostPolicy(applicationRoot);
+const managedRoot = clientBuilds.find(build => build.name === 'managed')?.root ?? defaultStaticRoot;
 const config = selectConfiguration(options.configuration);
 assertConfig(config);
+const ownedStoreOperations = await loadStoreOperations();
 const configuredPort = options.port;
 // Listening on the container bridge is an explicit argument; Compose publishes loopback only.
 const host = options.listen;
 const { origins, frameAncestor } = previewOriginOptions(config, options);
-const originPolicy = createOriginPolicy(config, configuredPort, origins);
+const originPolicy = createOriginPolicy(config, configuredPort, origins, options.devOrigin);
 const maxBodyBytes = 64 * 1024;
 const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json',
-  '.png': 'image/png', '.ico': 'image/x-icon',
+  '.png': 'image/png', '.ico': 'image/x-icon', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.bmp': 'image/bmp',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
+  '.map': 'application/json',
 };
 
 const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -59,22 +62,13 @@ function hostOptionRefusal(code: string, observed: string, cause: string, fix: s
   return new Error(`${code}\nObserved: ${observed}\nCause: ${cause}\nFix: ${fix}\nRecheck: ${recheck}`);
 }
 
-function withinStaticRoot(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
-async function resolveStaticRoot(directory: string): Promise<string> {
-  const root = await realpath(directory).catch(() => undefined);
-  const index = root && await realpath(resolve(root, 'index.html')).catch(() => undefined);
-  if (root && index && withinStaticRoot(index, root) && (await stat(index).catch(() => undefined))?.isFile()) return root;
-  throw fixtureStartupError(fixtureRefusal('starter_static_root_invalid',
-    'The supplied static root has no index.html file within it.', 'The host needs a client entry page inside the build directory.',
-    'Pass a built client directory with index.html to --static-root.'));
+function inServedRoot(path: string): boolean {
+  return isWithin(managedRoot, path) || clientBuilds.some(build => isWithin(build.root, path));
 }
 
 async function readDatabaseUrl(file: string): Promise<string> {
   const path = await realpath(file).catch(() => undefined);
-  if (withinStaticRoot(resolve(file), staticRoot) || (path && withinStaticRoot(path, staticRoot))) {
+  if (inServedRoot(resolve(file)) || (path && inServedRoot(path))) {
     throw fixtureStartupError(fixtureRefusal('starter_database_url_file_exposed',
       'The database URL file is inside the static root.', 'Files in the static root can be served over HTTP.',
       'Pass a private file outside the static root to --database-url-file.'));
@@ -99,7 +93,7 @@ async function assertPrivateHostFiles(files: readonly (string | undefined)[]): P
   for (const file of files) {
     if (file === undefined) continue;
     const path = await realpath(file).catch(() => resolve(file));
-    if (withinStaticRoot(path, staticRoot) || withinStaticRoot(resolve(file), staticRoot)) {
+    if (inServedRoot(path) || inServedRoot(resolve(file))) {
       throw fixtureStartupError(fixtureRefusal('starter_host_credential_file_exposed',
         'A host credential file is inside the supplied static root.', 'Files in the static root can be served over HTTP.',
         'Keep host credential files outside the directory passed to --static-root.'));
@@ -173,10 +167,11 @@ export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirecti
 }
 
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
-  mode: ApplicationMode = { dataMode: 'preview' }) {
+  mode: ApplicationMode = { dataMode: 'preview' }, mount = ownedStoreOperations) {
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
+  const storeOperations = composeStoreOperations(mount, activeBindings.actions);
   const allowedFrame = mode.dataMode === 'fixture' ? mode.fixture.frameAncestor : undefined;
   const paymentElement = activeBindings.paymentElement;
   const modulePath = mode.dataMode === 'fixture' ? fixturePaymentElement : paymentElement?.modulePath;
@@ -188,13 +183,13 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
       'Set modulePath in owned/payment-rail.ts to the path of a JavaScript asset under public/.',
       'Start the host again and load the payment form.');
   }
-  const baseCsp = buildContentSecurityPolicy(paymentElement?.csp);
+  const baseCsp = addHostPolicy(buildContentSecurityPolicy(paymentElement?.csp), hostPolicy);
   const activeCsp = allowedFrame ? baseCsp.replace("frame-ancestors 'none'", `frame-ancestors ${allowedFrame}`) : baseCsp;
   const activePort = overridePort ?? configuredPort;
   const overridden = overrideConfig || overridePort !== undefined;
   let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort) : originPolicy;
   const server = createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, modulePath).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -204,13 +199,14 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   if (activePort === 0) server.once('listening', () => {
     const address = server.address();
     if (address && typeof address !== 'string')
-      activeOriginPolicy = createOriginPolicy(activeConfig, address.port, overridden ? undefined : origins);
+      activeOriginPolicy = createOriginPolicy(activeConfig, address.port, overridden ? undefined : origins, overridden ? undefined : options.devOrigin);
   });
   return server;
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
-  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode, modulePath: string | undefined): Promise<void> {
+  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode,
+  storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -224,7 +220,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   const hostAdmission = admitHost(activeOriginPolicy, request.rawHeaders);
   if (!hostAdmission.ok) {
-    sendJson(response, 403, { ok: false, code: hostAdmission.code });
+    sendJson(response, 403, hostAdmission);
     return;
   }
   const hostOrigin = hostAdmission.origin;
@@ -256,7 +252,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   const admission = admitRequest(activeOriginPolicy, request.method ?? '', request.rawHeaders);
   if (!admission.ok) {
-    sendJson(response, 403, { ok: false, code: admission.code });
+    sendJson(response, 403, admission);
     return;
   }
   const origin = admission.origin;
@@ -276,26 +272,46 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
     const operation = url.pathname.slice('/api/actions/'.length);
-    if (!isOperation(operation)) { sendJson(response, 404, { ok: false, code: 'starter_operation_unknown' }); return; }
+    if (!isOperation(operation) || (isStoreOperation(operation) && !storeOperations.has(operation))) {
+      sendJson(response, 404, { ok: false, code: 'starter_operation_unknown',
+        fix: 'Choose a supported action name from the installed starter’s operation list.', docs: actionAdmissionDocs });
+      return;
+    }
     const commandKey = request.headers['idempotency-key'];
     if (typeof commandKey !== 'string' || !/^[a-zA-Z0-9-]{16,100}$/.test(commandKey)) {
-      sendJson(response, 400, { ok: false, code: 'starter_command_identity_required' }); return;
+      sendJson(response, 400, { ok: false, code: 'starter_command_identity_required',
+        fix: 'Supply an Idempotency-Key of 16–100 ASCII letters, digits or hyphens, and reuse it for the same intent.',
+        docs: actionAdmissionDocs }); return;
     }
     const input = await body(request, operation === 'checkout.create' ? 96 * 1024 : maxBodyBytes);
-    if (!isRecord(input)) { sendJson(response, 400, { ok: false, code: 'starter_input_invalid' }); return; }
-    const activeBindings = mode.dataMode === 'fixture' ? mode.fixture.bindings(request, origin) : bindings;
+    if (!isRecord(input)) {
+      sendJson(response, 400, { ok: false, code: 'starter_input_invalid',
+        fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
+        docs: actionAdmissionDocs }); return;
+    }
+    const fixture = mode.dataMode === 'fixture' ? mode.fixture.selection(request, origin) : undefined;
+    const activeBindings = fixture?.bindings ?? bindings;
     if (operation === 'application.status') {
       sendJson(response, 200, { ok: true, value: {
         artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: mode.dataMode,
-        bindings: operations.map(name => ({ operation: name, declared: true,
-          bound: name === 'application.status' || Boolean(activeBindings.actions[name]), checked: false })),
+        clients: clientBuilds.map(({ name, digest }) => ({ name, digest })),
+        bindings: [
+          ...operations.map(name => ({ operation: name, declared: true,
+            bound: name === 'application.status' || Boolean(activeBindings.actions[name]), checked: false })),
+          ...storeOperations.names.map(name => ({ operation: name, declared: true, bound: true, checked: false, path: storeMountPath })),
+        ],
       } });
       return;
     }
     const actor = await activeBindings.authenticate(request);
-    const result = await dispatchAction(activeBindings, operation, input, { actor, commandKey, receivedAt, config: activeConfig, ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
+    const context: ActionContext = { actor, commandKey, receivedAt, config: activeConfig, ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
       setCookie: cookie => response.setHeader('Set-Cookie', cookie),
-      accept: async () => { sendJson(response, 200, { ok: true, value: { accepted: true } }); } });
+      accept: async () => { sendJson(response, 200, { ok: true, value: { accepted: true } }); } };
+    const peer = isStoreOperation(operation) && mode.dataMode !== 'database' && !actor.requesterKey ? requesterKeyFor(request) : undefined;
+    if (peer) context.actor = { ...actor, requesterKey: peer };
+    const result = isStoreOperation(operation)
+      ? await storeOperations.dispatch(operation, input, context, activeBindings, fixture?.state)
+      : await dispatchAction(activeBindings, operation, input, context);
     if (!response.writableEnded) sendJson(response, result.ok ? 200 : result.status ?? 409, result);
     return;
   }
@@ -306,21 +322,23 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   let path: string;
   try { path = decodeURIComponent(url.pathname); }
   catch { sendJson(response, 400, { ok: false, code: 'starter_path_invalid' }); return; }
-  const candidate = resolve(staticRoot, `.${path}`);
-  if (!withinStaticRoot(candidate, staticRoot)) {
+  if (path.includes('\\') || path.includes('\0') || path.split('/').some(part => part === '.' || part === '..')) {
     sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return;
   }
-  const isFixtureAsset = candidate.toLowerCase() === resolve(staticRoot, `.${fixturePaymentElement}`).toLowerCase();
+  const isFixtureAsset = path.toLowerCase() === fixturePaymentElement;
+  const name = modulePath === path && !isFixtureAsset && unit ? 'managed' : clientForPath(unit, path);
+  const build = clientBuilds.find(item => item.name === name);
+  const directory = build?.root ?? managedRoot;
   if (isFixtureAsset && mode.dataMode !== 'fixture') {
     sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
     return;
   }
-  const assetRoot = isFixtureAsset ? fixturePaymentRoot : staticRoot;
-  const staticTarget = extname(candidate) ? candidate : resolve(staticRoot, 'index.html');
-  const target = isFixtureAsset ? fixturePaymentFile : staticTarget;
+  const assetRoot = isFixtureAsset ? fixturePaymentRoot : directory;
+  const target = isFixtureAsset ? fixturePaymentFile : clientAssetPath(path, directory, name === 'owned');
+  if (target === undefined) { sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return; }
   try {
     const asset = await realpath(target);
-    if (!withinStaticRoot(asset, assetRoot)) {
+    if (!isWithin(assetRoot, asset)) {
       sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return;
     }
     const bytes = mode.dataMode === 'fixture' && extname(target) === '.html'
@@ -329,7 +347,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     if (bytes === undefined) {
       sendJson(response, 500, { ok: false, code: 'starter_fixture_banner_unplaceable' }); return;
     }
-    response.setHeader('Content-Type', contentTypes[extname(target)] ?? 'application/octet-stream');
+    response.setHeader('Content-Type', contentTypes[extname(target).toLowerCase()] ?? 'application/octet-stream');
+    if (build && !isFixtureAsset) response.setHeader(clientBuildHeader, `${build.name}:${build.digest}`);
     response.statusCode = 200;
     response.end(request.method === 'HEAD' ? undefined : bytes);
   } catch {
@@ -363,10 +382,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (options.dataMode === 'fixture') {
     const { createFixtureHost } = await import('./fixture-mode.ts');
     mode = { dataMode: 'fixture', fixture: await createFixtureHost(config, options.fixtureDefaultState, undefined,
-      { ...(frameAncestor ? { frameAncestor } : {}), separateOriginCookies: origins.length > 1 }) };
+      { ...(frameAncestor ? { frameAncestor } : {}), separateOriginCookies: origins.length > 1 || Boolean(options.devOrigin) }) };
   } else {
     const publicationPasswordFile = options.cataloguePublicationPasswordFile;
-    if (options.staticRoot !== undefined) {
+    if (options.staticRoot !== undefined || unit) {
       await assertPrivateHostFiles([options.quoteAcceptanceKeyFile, publicationPasswordFile, runtimeMounted() ? runtimeTarget : undefined]);
     }
     const publicationPassword = publicationPasswordFile

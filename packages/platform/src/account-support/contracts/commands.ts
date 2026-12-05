@@ -14,16 +14,25 @@ export interface SubscriptionCancelSurvey {
   reasonCode?: string; comment?: string | null; acceptedSaveOfferId?: string | null;
 }
 export interface SubscriptionSaveOffer {
-  offerId: string; kind: "pause" | "skip" | "reschedule" | "plan_length" | "recipe_mix" | "support_callback";
+  offerId: string; kind: "pause" | "skip" | "reschedule" | "plan_length" | "recipe_mix" | "support_callback"
+    | "slide" | "package_edit" | "address" | "support_contact" | "retention_discount";
   accepted: boolean; externalOfferRef?: string | null;
 }
+type SubscriptionPauseResumeDate = { action: "set_pause_resume_date" } & (
+  | { mode: "set"; pausePreset: "2_weeks" | "1_month" | "2_months" }
+  | { mode: "extend"; pausePreset?: never }
+);
+type ScheduleAttribution = { survey?: SubscriptionCancelSurvey; saveOffer?: SubscriptionSaveOffer };
+
 export type SubscriptionCommand = SubscriptionCommandContext & (
   | { action: "pause"; pausePreset: string; reason: string | null; survey: SubscriptionCancelSurvey | string | null; saveOffer: SubscriptionSaveOffer | string | null }
-  | { action: "resume" | "skip"; reason: string | null; confirmedChargeTiming: boolean }
+  | { action: "resume"; reason: string | null; confirmedChargeTiming: boolean }
+  | ({ action: "skip"; reason: string | null; confirmedChargeTiming: boolean } & ScheduleAttribution)
+  | SubscriptionPauseResumeDate
   | { action: "cancel"; reason: string | null; confirmedChargeTiming: boolean;
       survey?: SubscriptionCancelSurvey | string | null; saveOffer?: SubscriptionSaveOffer | string | null }
   | { action: "order_now" | "reactivate"; confirmedChargeTiming: true }
-  | { action: "slide"; reason?: string | null; newNextCycleAt: string; confirmedChargeTiming: boolean }
+  | ({ action: "slide"; reason?: string | null; newNextCycleAt: string; confirmedChargeTiming: boolean } & ScheduleAttribution)
   | { action: "edit_future_terms"; shippingAddressId: string; planDays: number; cadenceDays: number;
       expectedTemplateVersion: number;
       /** Empty string means no quote (semantic no-op). */
@@ -49,6 +58,13 @@ export interface SubscriptionCommandRefusal {
     | "subscription_command_idempotency_conflict"
     | "subscription_command_invalid_composition_constraint"
     | "subscription_command_invalid_input"
+    | "subscription_command_pause_date_forbidden"
+    | "subscription_command_invalid_pause_resume_mode"
+    | "subscription_command_invalid_pause_resume_preset"
+    | "subscription_command_invalid_pause_resume_status"
+    | "subscription_command_invalid_pause_resume_window"
+    | "subscription_command_invalid_pause_resume_requires_indefinite"
+    | "subscription_command_invalid_pause_resume_requires_dated"
     | "subscription_command_not_active"
     | "subscription_command_operation_busy"
     | "subscription_command_pause_forbidden"

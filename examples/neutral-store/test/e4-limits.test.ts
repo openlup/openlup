@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { once } from 'node:events';
 import { configurations } from '../owned/store.config.ts';
-import { isOperation, operations, type Operation } from '../shared/api.ts';
+import { isOperation, operations, type ManagedOperation } from '../shared/api.ts';
 import { nativeLimits, operationLimits } from '../shared/limits.ts';
 import { dispatchAction, pendingBindings, type ActionContext } from '../host/bindings.ts';
 import { createApplication } from '../host/server.ts';
+import { actionAdmissionDocs } from '../host/origin-policy.ts';
 
-const dispositions: Array<[Operation, string]> = [
+const dispositions: Array<[ManagedOperation, string]> = [
   ['tracking.read', 'starter_tracking_access_unavailable'],
   ['research.submit', 'host_binding_required'], ['ingest.submit', 'host_binding_required'],
 ];
@@ -62,7 +63,8 @@ test('the removed reader retains the HTTP 404 protocol', async () => {
       req.on('error', reject);
       req.end('{}');
     });
-    assert.deepEqual(response, { status: 404, value: { ok: false, code: 'starter_operation_unknown' } });
+    assert.deepEqual(response, { status: 404, value: { ok: false, code: 'starter_operation_unknown',
+      fix: 'Choose a supported action name from the installed starter’s operation list.', docs: actionAdmissionDocs } });
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

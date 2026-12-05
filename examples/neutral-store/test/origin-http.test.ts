@@ -12,7 +12,7 @@ const root = new URL('../', import.meta.url).pathname;
 async function fixture(origin?: unknown, insecure?: boolean) {
   await mkdir(resolve(root, '.context'), { recursive: true });
   const directory = await mkdtemp(resolve(root, '.context/origin-'));
-  for (const path of ['host', 'shared', 'owned', 'installation', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs'])
+  for (const path of ['host', 'shared', 'owned', 'installation', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs'])
     await cp(resolve(root, path), resolve(directory, path), { recursive: true });
   await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
   const config = structuredClone(Object.values(configurations)[0]!);
@@ -25,14 +25,14 @@ export function selectConfiguration() { return configurations.demo; }
 `);
   return directory;
 }
-async function start(directory: string) {
+async function start(directory: string, ...args: string[]) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const address = probe.address();
   assert.ok(address && typeof address !== 'string');
   const port = address.port;
   await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-  const child = spawn(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port)],
+  const child = spawn(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port), ...args],
     { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = once(child, 'exit');
   let diagnostic = '';
@@ -82,7 +82,7 @@ for (const configured of [false, true]) test(`real HTTP origin boundary: ${confi
       : [`unknown.test:${server.port}`, `localhost.evil.test:${server.port}`, `127.0.0.1.evil.test:${server.port}`,
         `evillocalhost:${server.port}`, `evil127.0.0.1:${server.port}`]) {
       await t.test(`Host refuses ${unknown}`, async () => {
-        assert.deepEqual(await http(server!.port, 'GET', '/api/config', [`Host: ${unknown}`, `X-Forwarded-Host: ${host}`]),
+        assert.partialDeepStrictEqual(await http(server!.port, 'GET', '/api/config', [`Host: ${unknown}`, `X-Forwarded-Host: ${host}`]),
           { status: 403, body: { ok: false, code: 'starter_local_host_required' } });
       });
     }
@@ -90,21 +90,21 @@ for (const configured of [false, true]) test(`real HTTP origin boundary: ${confi
     wrongPort.port = '8443';
     for (const wrong of [undefined, 'null', origin.replace(/^https?/, configured ? 'http' : 'https'), wrongPort.origin, 'https://other.test']) {
       await t.test(`Origin refuses ${String(wrong)}`, async () => {
-        assert.deepEqual(await http(server!.port, 'POST', action, write(host, wrong)),
+        assert.partialDeepStrictEqual(await http(server!.port, 'POST', action, write(host, wrong)),
           { status: 403, body: { ok: false, code: 'starter_same_origin_required' } });
       });
     }
     for (const method of ['PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
-      assert.deepEqual(await http(server.port, method, '/outside-actions', write(host)),
+      assert.partialDeepStrictEqual(await http(server.port, method, '/outside-actions', write(host)),
         { status: 403, body: { ok: false, code: 'starter_same_origin_required' } });
     }
-    assert.deepEqual(await http(server.port, 'GET', '/api/config', [`Host: ${host}`, `Host: ${host}`]),
+    assert.partialDeepStrictEqual(await http(server.port, 'GET', '/api/config', [`Host: ${host}`, `Host: ${host}`]),
       { status: 403, body: { ok: false, code: 'starter_local_host_required' } });
-    assert.deepEqual(await http(server.port, 'POST', action, [...write(host, origin), `Origin: ${origin}`]),
+    assert.partialDeepStrictEqual(await http(server.port, 'POST', action, [...write(host, origin), `Origin: ${origin}`]),
       { status: 403, body: { ok: false, code: 'starter_same_origin_required' } });
-    assert.deepEqual(await http(server.port, 'POST', action, write(host, `${origin},${origin}`)),
+    assert.partialDeepStrictEqual(await http(server.port, 'POST', action, write(host, `${origin},${origin}`)),
       { status: 403, body: { ok: false, code: 'starter_same_origin_required' } });
-    assert.deepEqual(await http(server.port, 'GET', '/api/config', [`Host: ${host}`, `Origin: ${origin}`, `Origin: ${origin}`]),
+    assert.partialDeepStrictEqual(await http(server.port, 'GET', '/api/config', [`Host: ${host}`, `Origin: ${origin}`, `Origin: ${origin}`]),
       { status: 403, body: { ok: false, code: 'starter_same_origin_required' } });
     for (const header of ['X-Starter-Request: 1', 'Content-Type: application/json']) {
       assert.equal((await http(server.port, 'POST', action, write(host, origin).filter(value => value !== header))).status, 403);
@@ -129,4 +129,21 @@ test('host and lifecycle both refuse invalid origin before listening or Docker',
   try { server = await start(allowed);
     assert.equal((await http(server.port, 'POST', '/api/actions/application.status', write('store.example.test', 'http://store.example.test'))).status, 200);
   } finally { await server?.close(); await rm(allowed, { recursive: true, force: true }); }
+});
+
+test('a development proxy preserves the declared loopback authority and origin', async () => {
+  const directory = await fixture();
+  try {
+    const authority = 'localhost:4321';
+    const origin = `http://${authority}`;
+    const server = await start(directory, '--dev-origin', origin);
+    try {
+      const action = '/api/actions/application.status';
+      assert.equal((await http(server.port, 'POST', action, write(authority, origin))).status, 200);
+      const refused = await http(server.port, 'POST', action, write(authority, 'http://localhost:4322'));
+      assert.equal(refused.status, 403);
+      assert.match((refused.body as { fix: string }).fix, /preserve the original Host and Origin/u);
+      assert.equal((await http(server.port, 'POST', action, write('localhost:4322', 'http://localhost:4322'))).status, 403);
+    } finally { await server.close(); }
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

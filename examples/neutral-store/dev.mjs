@@ -1,30 +1,41 @@
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
+import { delimiter, resolve } from 'node:path';
+import { env } from 'node:process';
 import { build } from 'vite';
+import { applicationRoot as root, clientRefusal, readClientUnit, runClientTask } from './client-unit.mjs';
 import { parseHostArguments } from './shared/config.ts';
 
-const root = fileURLToPath(new URL('.', import.meta.url));
 const args = process.argv.slice(2);
-if (!['darwin', 'linux'].includes(process.platform)) throw new Error('starter_dev_platform_unsupported');
+if (!['darwin', 'linux'].includes(process.platform)) throw clientRefusal('starter_dev_platform_unsupported',
+  'This operating system is outside the starter development recipe.', 'The recipe manages process groups on macOS and Linux.',
+  'Use the starter on macOS or Linux.');
 for (let index = 0; index < args.length; index += 2) {
-  if (!['--configuration', '--port'].includes(args[index])) throw new Error('starter_argument_unknown');
+  if (!['--configuration', '--port', '--data-mode'].includes(args[index])) throw clientRefusal('starter_argument_unknown',
+    'An unsupported dev option was supplied.', 'The development loop starts a loopback host.',
+    'Use --configuration <id>, --port <1024–65535> or --data-mode fixture.');
 }
-parseHostArguments(args);
+const unit = readClientUnit(root);
+const development = unit?.development;
+if (development) args.push('--dev-origin', development.origin);
+const options = parseHostArguments(args);
+if (development && !options.port) throw clientRefusal('starter_dev_origin_invalid',
+  'A development proxy was requested with host port 0.', 'The dev server needs a fixed proxy target.', 'Use --port <1024–65535>.');
 
 let watcher;
 let child;
+let developmentChild;
 let shuttingDown = false;
 let successfulBundle = false;
 let cycleFailed = false;
 
-function groupExists() {
+function groupExists(child) {
   if (!child?.pid) return false;
   try { process.kill(-child.pid, 0); return true; } catch (error) {
     if (error.code === 'ESRCH') return false;
     throw error;
   }
 }
-function signalGroup(signal) {
+function signalGroup(child, signal) {
   if (!child?.pid) return;
   try { process.kill(-child.pid, signal); } catch (error) {
     if (error.code !== 'ESRCH') throw error;
@@ -35,10 +46,11 @@ async function shutdown(code) {
   shuttingDown = true;
   try {
     await watcher?.close();
-    signalGroup('SIGTERM');
+    const children = [child, developmentChild];
+    for (const process of children) signalGroup(process, 'SIGTERM');
     const deadline = Date.now() + 2000;
-    while (groupExists() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
-    if (groupExists()) signalGroup('SIGKILL');
+    while (children.some(groupExists) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+    for (const process of children.filter(groupExists)) signalGroup(process, 'SIGKILL');
   } catch (error) {
     console.error(error);
     code = 1;
@@ -48,6 +60,9 @@ async function shutdown(code) {
 process.on('SIGINT', () => void shutdown(0));
 process.on('SIGTERM', () => void shutdown(0));
 try {
+  const status = runClientTask(root, 'build', unit) || (options.dataMode === 'fixture'
+    ? spawnSync('npm', ['run', 'build:fixture'], { cwd: root, stdio: 'inherit' }).status ?? 1 : 0);
+  if (status !== 0) process.exit(status);
   watcher = await build({ root, build: { watch: { chokidar: { usePolling: true, interval: 100 } } } });
   if (shuttingDown) {
     await watcher.close();
@@ -66,6 +81,12 @@ try {
         child = spawn(process.execPath, ['--watch', '--watch-preserve-output', '--experimental-strip-types', 'host/server.ts', ...args], {
           cwd: root, detached: true, stdio: 'inherit',
         });
+        if (development) {
+          developmentChild = spawn(development.command, [], { cwd: unit.directory, detached: true, shell: true, stdio: 'inherit',
+            env: { ...env, PATH: [resolve(unit.directory, 'node_modules/.bin'), env.PATH].join(delimiter), OPENLUP_DEV_HOST: `http://127.0.0.1:${options.port}` } });
+          developmentChild.once('error', error => { console.error(error); void shutdown(1); });
+          developmentChild.once('exit', () => { if (!shuttingDown) void shutdown(1); });
+        }
         child.on('error', error => { console.error(error); void shutdown(1); });
         child.on('exit', (code, signal) => {
           if (!shuttingDown) { console.error(`starter_dev_watch_exit: ${code ?? signal}`); void shutdown(1); }

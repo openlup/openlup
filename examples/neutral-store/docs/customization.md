@@ -5,10 +5,56 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 `dev.mjs` owns the source build/watch and host restart loop.
 
 For whole-page or route changes, keep the replacement client in `owned/client/`
-and serve its build with `--static-root`. The starter upgrade preserves its files.
+and declare its build and paths under `host.client` in `owned/storefront-proof.json`.
+The starter upgrade preserves its files.
 The client keeps working across upgrades while it uses the modules and operations
 listed in `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
 Check the upgrade notes for changes to a listed type or the shared transport.
+
+The managed `npm test` checks browser imports and leaves the unit's tests to its
+own runner. Files named `*.test.*`, `*.spec.*` and `*.config.*` can use Node
+built-ins, `@openlup/platform/storefront/testing` and `@openlup/platform/lifecycle`.
+Keep those files and entries out of the browser source. Use `import type` for
+`StoreConfig` from `shared/config.ts` and `Locale` or `LocaleMarket` from
+`shared/locales.ts`. `npm run typecheck` checks the managed project and delegates
+to the declared unit's TypeScript project, which can configure JSX independently.
+
+## Add a store operation
+
+Export `storeOperations` from `owned/host-mount.ts`. Each entry names a
+`store.*` action, declares `public`, `customer` or `operator` admission,
+and supplies `parseInput` and `handler`. Return `undefined` from the parser
+to refuse an invalid request. The handler receives its parsed input, verified
+actor references and the configuration, command key, catalogue, availability
+and quote capabilities. Availability is a quantity for a catalogue SKU or
+`null` when the host has no published quantity for it. Keep runtime imports
+in the mount to owned files and installed `@openlup/*` packages.
+
+Set `quotes: true` to re-quote a revised cart through the managed offer path.
+The host allows one quote call per action request. Public quote operations
+share a limit of 10 requests per requester per minute. The starter derives the
+requester from the socket peer by default. A request over the quota returns
+`starter_store_quote_throttled`. A second quote call returns
+`starter_store_quote_limit` and a quote without a declaration returns
+`starter_store_quote_not_declared`. Keep the starter command key when
+retrying the same intent. A proposal that adds an item must offer the revised
+cart and quote for review. Clear prior consent when the buyer accepts the
+proposal, and require fresh consent before create.
+
+Put the input and result types in `owned/operation-types.ts` as a
+`StoreOperationTypes` augmentation. See “Propose an order bump” in
+`node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`. The example
+shows both owned files. Startup refuses names outside `store.*` and collisions.
+Read `application.status` to see each mounted operation and its source file.
+
+Add a `fixtures` map to an operation to provide a scripted action result by
+state ID. The fixture host checks admission and input, then returns that
+state's answer. A missing answer returns
+`starter_store_fixture_answer_missing` with the operation name. If your client
+sends create through a different store action, add the matcher under
+`host.commands.create` in `owned/storefront-proof.json`. Use `method: "POST"`
+and the action's exact path without query. The proof reports
+`adapter_matcher_unmatched` when the declared matcher misses create.
 
 ## One input and three fragments
 
@@ -157,6 +203,9 @@ selection and Origin/request-marker/content-type admission. The configuration
 validator uses `starter_public_origin_invalid`, `starter_public_origin_not_canonical`,
 `starter_public_origin_flag_invalid` and `starter_public_origin_tls_required`;
 HTTP admission uses `starter_local_host_required` and `starter_same_origin_required`.
+Action admission also refuses invalid command keys and non-object JSON. These
+responses carry a `fix` and a `docs` link. Buyer authentication has its own
+`customer_session_required` refusal.
 Lifecycle validates configuration before Docker work; the host validates at startup.
 
 ## Preservation proof

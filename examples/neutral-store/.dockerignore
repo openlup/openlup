@@ -6,3 +6,7 @@ test-results
 playwright-report
 .env
 .env.*
+owned/client/node_modules
+owned/client/dist
+owned/client/.env
+owned/client/.env.*

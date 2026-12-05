@@ -4,6 +4,7 @@ import { act, browserIdentifierUnavailable, createBrowserIdentifier } from '../s
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 
 export { act, browserIdentifierUnavailable, configuration, createBrowserIdentifier, uncertainAction } from '../shared/transport.ts';
+export { isOperationValue, operationTypes, type OperationInput, type OperationValue, type TypedOperation } from '../shared/operation-types.ts';
 
 export async function actWithNewKey(operation: Operation, input: ActionInput, timeoutMs?: number): Promise<ActionResult> {
   const commandKey = createBrowserIdentifier();

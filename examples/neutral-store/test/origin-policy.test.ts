@@ -32,9 +32,9 @@ test('explicit proxy ports and IP literals stay single exact authorities', () =>
     const host = new URL(config.publicOrigin).host;
     assert.deepEqual(admitRequest(policy, 'POST', writeHeaders(host, config.publicOrigin)),
       { ok: true, origin: config.publicOrigin });
-    assert.deepEqual(admitRequest(policy, 'GET', ['Host', 'localhost:4319']),
+    assert.partialDeepStrictEqual(admitRequest(policy, 'GET', ['Host', 'localhost:4319']),
       { ok: false, code: 'starter_local_host_required' });
-    assert.deepEqual(admitRequest(policy, 'GET', ['Host', host + '.evil.test']),
+    assert.partialDeepStrictEqual(admitRequest(policy, 'GET', ['Host', host + '.evil.test']),
       { ok: false, code: 'starter_local_host_required' });
   }
 });
@@ -64,20 +64,20 @@ test('plain non-local HTTP requires explicit typed opt-in at config validation',
 for (const host of ['other.test', 'localhost.evil.test:4319', '127.0.0.1.evil.test:4319',
   'evillocalhost:4319', 'evil127.0.0.1:4319', 'localhost', 'LOCALHOST:4319', 'localhost:4320']) {
   test(`default unknown/lookalike Host refuses: ${host}`, () => {
-    assert.deepEqual(admitRequest(local, 'GET', ['Host', host]), { ok: false, code: 'starter_local_host_required' });
+    assert.partialDeepStrictEqual(admitRequest(local, 'GET', ['Host', host]), { ok: false, code: 'starter_local_host_required' });
   });
 }
 for (const host of ['store.example.test.evil.test', 'evilstore.example.test', 'store.example.test:443',
   'store.example.test:8443', 'STORE.example.test', 'localhost:4319']) {
   test(`configured unknown/lookalike Host refuses: ${host}`, () => {
-    assert.deepEqual(admitRequest(publicPolicy, 'GET', ['Host', host]), { ok: false, code: 'starter_local_host_required' });
+    assert.partialDeepStrictEqual(admitRequest(publicPolicy, 'GET', ['Host', host]), { ok: false, code: 'starter_local_host_required' });
   });
 }
 for (const origin of [undefined, 'null', 'http://store.example.test', 'https://store.example.test:8443',
   'https://other.test', 'https://store.example.test/', 'https://store.example.test:443']) {
   test(`write Origin refuses: ${origin}`, () => {
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
-      assert.deepEqual(admitRequest(publicPolicy, method, writeHeaders('store.example.test', origin)),
+      assert.partialDeepStrictEqual(admitRequest(publicPolicy, method, writeHeaders('store.example.test', origin)),
         { ok: false, code: 'starter_same_origin_required' });
     }
   });
@@ -99,12 +99,12 @@ test('duplicate/multi-valued headers refuse, and forwarding never supplies autho
     ['Host', 'store.example.test', 'Host', 'store.example.test'],
     ['Host', 'store.example.test,evil.test'],
     ['Host', 'evil.test', 'X-Forwarded-Host', 'store.example.test'],
-  ]) assert.deepEqual(admitRequest(publicPolicy, 'GET', headers), { ok: false, code: 'starter_local_host_required' });
+  ]) assert.partialDeepStrictEqual(admitRequest(publicPolicy, 'GET', headers), { ok: false, code: 'starter_local_host_required' });
   for (const headers of [
     [...writeHeaders('store.example.test', 'https://store.example.test'), 'Origin', 'https://store.example.test'],
     writeHeaders('store.example.test', 'https://store.example.test,https://evil.test'),
     [...writeHeaders('store.example.test'), 'Forwarded', 'proto=https;host=store.example.test', 'X-Forwarded-Origin', 'https://store.example.test'],
     ['Host', 'store.example.test', 'Origin', 'https://store.example.test', 'Content-Type', 'application/json'],
     ['Host', 'store.example.test', 'Origin', 'https://store.example.test', 'X-Starter-Request', '1', 'Content-Type', 'text/plain'],
-  ]) assert.deepEqual(admitRequest(publicPolicy, 'POST', headers), { ok: false, code: 'starter_same_origin_required' });
+  ]) assert.partialDeepStrictEqual(admitRequest(publicPolicy, 'POST', headers), { ok: false, code: 'starter_same_origin_required' });
 });

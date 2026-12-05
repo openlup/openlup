@@ -1778,6 +1778,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client-unit.d.mts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client-unit.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/api.ts",
       "class": "public-output"
     },
@@ -1974,6 +1982,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/client-builds.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/content-policy.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/demonstration-marker.ts",
       "class": "public-output"
     },
@@ -2114,6 +2130,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/store-operations.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/subscription-editors.ts",
       "class": "public-output"
     },
@@ -2206,6 +2226,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/owned/host-mount.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/owned/host-policy.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/owned/invoice-provider.test.ts",
       "class": "public-output"
     },
@@ -2215,6 +2243,10 @@
     },
     {
       "path": "examples/neutral-store/owned/market.config.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/owned/operation-types.ts",
       "class": "public-output"
     },
     {
@@ -2402,6 +2434,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/operation-types.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/payment-element.ts",
       "class": "public-output"
     },
@@ -2554,6 +2590,42 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/fixtures/client-unit/README.md",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/configurator.spec.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/index.html",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/package-lock.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/package.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/main.tsx.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/style.css",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/tsconfig.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/vite.config.mjs.txt",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/healthcheck.test.ts",
       "class": "public-output"
     },
@@ -2654,6 +2726,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/store-operations.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/storefront-bindings.test.ts",
       "class": "public-output"
     },
@@ -2687,6 +2763,10 @@
     },
     {
       "path": "examples/neutral-store/test/us-renewal-net-fixed.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/tsconfig.client-types.json",
       "class": "public-output"
     },
     {
@@ -32969,7 +33049,11 @@
   "packageExecutionSurfaces": [
     {
       "path": "examples/neutral-store/package.json",
-      "digest": "sha256-3a32b3fa3726340037d8463ef796b45ddb89a2cca6262d06e29a6a8d186e0a28"
+      "digest": "sha256-8ba76e0eef96d6f7a13b083f211a5e33f79588c981c87a53f7c9dc574d2f558a"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/package.json",
+      "digest": "sha256-8b92173e95a131fc15ebde54bbcd4e4a5333a49ddba5d3fa28cd93d18f78d978"
     },
     {
       "path": "package.json",

@@ -170,11 +170,19 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             if (kind === "subscription.pause_reminder_due") {
               const window = (await db.query(`SELECT w.id,public.subscription_pause_reminder_facts(w.id) AS facts
                 FROM public.subscription_pause_windows w
-                WHERE w.subscription_id=$1::uuid AND w.resumed_at IS NULL
+                JOIN public.subscriptions s ON s.id=w.subscription_id
+                WHERE w.subscription_id=$1::uuid AND s.status='paused'
+                  AND public.subscription_pause_window_is_current(w)
                   AND (($2::uuid IS NOT NULL AND w.id=$2::uuid)
                     OR ($2::uuid IS NULL AND (w.ends_at AT TIME ZONE 'UTC')::date=$3::date))
+                  AND CASE WHEN $4::text IS NULL THEN NOT EXISTS (
+                    SELECT 1 FROM public.subscription_events edit WHERE edit.subscription_id=w.subscription_id
+                      AND edit.event_type='subscription.customer_self_service.set_pause_resume_date'
+                      AND edit.payload->>'pauseWindowId'=w.id::text
+                  ) WHEN pg_catalog.pg_input_is_valid($4::text,'timestamptz') THEN w.ends_at=$4::timestamptz
+                    ELSE false END
                 ORDER BY w.starts_at DESC,w.id LIMIT 1`, [row.subscription_id, payload.pauseWindowId ?? null,
-                source === "reminder" ? payload.reminderDay ?? null : null])).rows[0];
+                source === "reminder" ? payload.reminderDay ?? null : null, payload.pauseEndsAt ?? null])).rows[0];
               if (!window) {
                 await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.suppressed",
                   `notice-suppressed:${source}:${row.id}`, { reason: "pause_window_resolved", source, sourceId: String(row.id) }, true);

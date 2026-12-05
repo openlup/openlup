@@ -22,7 +22,9 @@ export const operations = [
   'ingest.submit', 'application.status', 'offer.validate', 'storefront.catalogue', 'catalogue.demoTarget',
 ] as const;
 
-export type Operation = typeof operations[number];
+export type ManagedOperation = typeof operations[number];
+export type StoreOperationName = `store.${string}`;
+export type Operation = ManagedOperation | StoreOperationName;
 
 /** A fresh `checkout.create` that obtains its key lock later than this after the
  * host received it is refused, so "no order under this key" becomes final once a
@@ -35,7 +37,7 @@ export type SubscriptionCancelFeedbackInput = { subscriptionRef: string; cancelC
 
 export type ActionResult =
   | { ok: true; value: unknown; replayed?: boolean }
-  | { ok: false; code: string; field?: string; status?: 400 | 403 | 409 | 503; message?: string; reason?: string; path?: string; subject?: string;
+  | { ok: false; code: string; fix?: string; docs?: string; field?: string; status?: 400 | 403 | 409 | 429 | 503; message?: string; reason?: string; path?: string; subject?: string;
     issues?: readonly { path: string; code: string; message?: string; subject?: string; failedJobs?: readonly string[] }[] };
 
 export interface AppConfigurationResponse {
@@ -44,5 +46,9 @@ export interface AppConfigurationResponse {
 }
 
 export function isOperation(value: string): value is Operation {
-  return (operations as readonly string[]).includes(value);
+  return isStoreOperation(value) || (operations as readonly string[]).includes(value);
+}
+
+export function isStoreOperation(value: string): value is StoreOperationName {
+  return /^store\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/u.test(value);
 }

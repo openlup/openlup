@@ -34,11 +34,14 @@ describe("starter source-only tests", () => {
     } finally { rmSync(starter, { recursive: true, force: true }); }
   });
 
-  it("runs the qualification's source-only files in separate commands and reports each duration", () => {
+  it("runs only source test files in separate commands and reports each duration", () => {
     const checkout = mkdtempSync(join(tmpdir(), "starter-source-qualification-")), starter = join(checkout, "examples/neutral-store");
     const parents = join(checkout, "parents.txt");
     try {
-      mkdirSync(join(starter, "test"), { recursive: true });
+      mkdirSync(join(starter, "test/fixtures"), { recursive: true });
+      mkdirSync(join(starter, "test/directory.test.ts"));
+      writeFileSync(join(starter, "test/fixtures/fixture.test.ts"), 'throw new Error("fixture is not a source test");');
+      writeFileSync(join(starter, "test/helper.ts"), 'throw new Error("helper is not a source test");');
       writeFileSync(join(starter, "ownership.json"), JSON.stringify({ owned: ["test/copied.test.mjs"], managed: [] }));
       for (const name of ["copied", "first", "second"]) {
         writeFileSync(join(starter, `test/${name}.test.mjs`), `import { appendFileSync } from "node:fs"; import { test } from "node:test";

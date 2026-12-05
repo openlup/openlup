@@ -1,8 +1,11 @@
 /** Starter file migration, conflict-reconciliation, and refusal helpers. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import type TypeScript from "typescript";
 import type { AppUpgradePlan, AppVerificationFinding } from "@openlup/platform/lifecycle";
 import { isolatedConsumerEnv } from "../pack-manifest-input.ts";
 import { starterUpgradeSnapshot } from "../starter-snapshot.ts";
@@ -43,19 +46,161 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
   "owned/invoice-provider.test.ts",
   // The storefront proof file: an upgraded store without it is proven with the kit's shipped values.
   "owned/storefront-proof.json",
+  "owned/host-policy.json",
+  "owned/host-mount.ts",
+  "owned/operation-types.ts",
 ]);
 
 export const starterSettingsHost = "owned/settings-host.ts";
 export const starterStoreConfig = "owned/store.config.ts";
 
-const carePauseSetting = /(^ {4}'renewal\.subscriptionCare\.(?:pausePresets|retention)': \{\n)(?:(?!^ {4}\},).)*^ {4}\},/gmsu;
+// The 1.4.0, 1.5.0 and 1.5.1 published hosts and both targets share this
+// skeleton once the two pause schema initializers and literal contents are masked.
+const carePauseHostSkeleton = "02507e768c9d07d0d1a583e4aee710090e53eb345d8989982d267ab266c73c7f";
 
-export function managedPauseSettingsTarget(previous: string, candidate: string): string | undefined {
-  const prior = [...previous.matchAll(carePauseSetting)];
-  const next = new Map([...candidate.matchAll(carePauseSetting)].map(match => [match[1], match[0]]));
-  if (prior.length !== 2 || prior.some(match => match[0].includes("'2_months'"))
-    || prior.some(match => !next.get(match[1])?.includes("'2_months'"))) return undefined;
-  return previous.replace(carePauseSetting, (section, heading) => next.get(heading) ?? section);
+// SHA-256 of the LF initializer bytes. The published identities are shared
+// by the 1.4.0, 1.5.0 and 1.5.1 starters.
+const carePauseSchemas = [
+  {
+    name: "renewal.subscriptionCare.pausePresets",
+    published: "008f95718cbe6ba6bbae9caa47e8a1145922bde6311f0866433c5e84ac6eba34",
+    managed: "ac726f8038be0ecedefd3a75c4acb43977eabfaccf22faa8f6208873e669a807",
+    native: "27004cdd29ffde02536feb69b1159cb65ce3d659f24521bca4e4b9969056135a",
+  },
+  {
+    name: "renewal.subscriptionCare.retention",
+    published: "e282578d08418222199a1dd7badd1481b6e019bc6dfdd76a894997ca035d6d74",
+    // Managed and native share this initializer.
+    managed: "457e305d5af6e7225e6939ea29314b4b400bd211a9d0cd08f362adae605bf9c8",
+    native: undefined,
+  },
+] as const;
+
+function hasSyntaxError(ts: typeof TypeScript, node: TypeScript.Node): boolean {
+  return Boolean(node.flags & ts.NodeFlags.ThisNodeHasError) || ts.forEachChild(node, child => hasSyntaxError(ts, child) || undefined) === true;
+}
+
+function pauseSettingsRegistry(ts: typeof TypeScript, source: TypeScript.SourceFile): TypeScript.ObjectLiteralExpression | undefined {
+  const bindings = source.statements.filter(ts.isFunctionDeclaration)
+    .filter(statement => statement.name?.text === "createSettingsBindings");
+  if (bindings.length > 1 || hasSyntaxError(ts, source)) return undefined;
+  const statements = bindings[0]?.body?.statements ?? source.statements;
+  const entries = statements.filter(ts.isVariableStatement)
+    .flatMap(statement => [...statement.declarationList.declarations])
+    .filter(({ name }) => ts.isIdentifier(name) && name.text === "entries");
+  const registry = entries[0]?.initializer;
+  return entries.length === 1 && registry && ts.isObjectLiteralExpression(registry) ? registry : undefined;
+}
+
+function propertyName(ts: typeof TypeScript, name: TypeScript.PropertyName): string | undefined {
+  if (ts.isComputedPropertyName(name)) {
+    return ts.isStringLiteralLike(name.expression) ? name.expression.text : undefined;
+  }
+  return ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : undefined;
+}
+
+function uniquePropertyValue(ts: typeof TypeScript, object: TypeScript.Expression | undefined, key: string): TypeScript.Expression | undefined {
+  if (!object || !ts.isObjectLiteralExpression(object)) return undefined;
+  const names = new Set<string>();
+  let value: TypeScript.Expression | undefined;
+  for (const property of object.properties) {
+    const name = property.name && propertyName(ts, property.name);
+    // Spreads, dynamic names and duplicate names can shadow a registry entry.
+    if (name === undefined || names.has(name)) return undefined;
+    names.add(name);
+    if (name !== key) continue;
+    if (!ts.isPropertyAssignment(property)) return undefined;
+    value = property.initializer;
+  }
+  return value;
+}
+
+function pauseSchemaInitializer(ts: typeof TypeScript, registry: TypeScript.ObjectLiteralExpression, key: string): TypeScript.Expression | undefined {
+  const entry = uniquePropertyValue(ts, registry, key);
+  return uniquePropertyValue(ts, uniquePropertyValue(ts, entry, "descriptor"), "schema");
+}
+
+function pauseSchemaHash(schema: string): string | undefined {
+  const lf = schema.replaceAll("\r\n", "\n");
+  if (schema !== lf && schema !== lf.replaceAll("\n", "\r\n")) return undefined;
+  return createHash("sha256").update(lf).digest("hex");
+}
+
+type HostSkeleton = string | readonly HostSkeleton[];
+
+function settingsHostSkeleton(ts: typeof TypeScript, source: TypeScript.SourceFile, schemas: ReadonlySet<TypeScript.Node>): string {
+  function tokens(node: TypeScript.Node): HostSkeleton {
+    if (schemas.has(node)) return ["pause schema"];
+    const kind = ts.SyntaxKind[node.kind]!;
+    const children = node.getChildren(source).filter(child => !ts.isJSDoc(child));
+    // Keep the AST nesting, since whitespace can affect statement boundaries.
+    if (children.length) return [kind, ...children.map(tokens)];
+    switch (node.kind) {
+      case ts.SyntaxKind.StringLiteral:
+        return [kind, node.getText(source).charAt(0)];
+      case ts.SyntaxKind.NoSubstitutionTemplateLiteral:
+      case ts.SyntaxKind.TemplateHead:
+      case ts.SyntaxKind.TemplateMiddle:
+      case ts.SyntaxKind.TemplateTail:
+        return [kind];
+      default:
+        return [kind, node.getText(source)];
+    }
+  }
+  const skeleton = [ts.getShebang(source.text) ?? "", tokens(source)];
+  return createHash("sha256").update(JSON.stringify(skeleton)).digest("hex");
+}
+
+type PauseSchema = { start: number; end: number; text: string; digest: string | undefined };
+
+function pinnedPauseSchemas(ts: typeof TypeScript, text: string): PauseSchema[] | undefined {
+  try {
+    const source = ts.createSourceFile(starterSettingsHost, text, ts.ScriptTarget.Latest);
+    const registry = pauseSettingsRegistry(ts, source);
+    if (!registry) return undefined;
+    const initializers = new Set<TypeScript.Node>();
+    const schemas: PauseSchema[] = [];
+    for (const { name } of carePauseSchemas) {
+      const initializer = pauseSchemaInitializer(ts, registry, name);
+      if (!initializer) return undefined;
+      initializers.add(initializer);
+      const start = initializer.getStart(source);
+      const end = initializer.getEnd();
+      const schema = text.slice(start, end);
+      schemas.push({ start, end, text: schema, digest: pauseSchemaHash(schema) });
+    }
+    return settingsHostSkeleton(ts, source, initializers) === carePauseHostSkeleton ? schemas : undefined;
+  } catch (error) {
+    // The compiler can run out of stack while parsing a deeply nested input.
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
+}
+
+function matchesPauseSchemas(schemas: readonly PauseSchema[], identity: "published" | "managed" | "native"): boolean {
+  return carePauseSchemas.every((setting, index) => schemas[index]!.digest === (setting[identity] ?? setting.managed));
+}
+
+export function managedPauseSettingsTarget(previous: string, candidate: string, targetApp?: string): string | undefined {
+  // Published-set qualification installs the starter's compiler without a root npm ci.
+  const compilerFrom = targetApp && existsSync(join(targetApp, "node_modules/typescript/package.json"))
+    ? resolve(targetApp, "package.json") : import.meta.url;
+  const ts: typeof TypeScript = createRequire(compilerFrom)("typescript");
+  const installed = pinnedPauseSchemas(ts, previous);
+  if (!installed || (!matchesPauseSchemas(installed, "published") && !matchesPauseSchemas(installed, "managed"))) return undefined;
+  const target = pinnedPauseSchemas(ts, candidate);
+  if (!target || (!matchesPauseSchemas(target, "managed") && !matchesPauseSchemas(target, "native"))) return undefined;
+  const replacements = installed.flatMap((schema, index) => {
+    const next = target[index]!;
+    if (schema.digest === next.digest) return [];
+    const eol = schema.text.includes("\r\n") ? "\r\n" : "\n";
+    return [{ start: schema.start, end: schema.end, text: next.text.replaceAll("\r\n", "\n").replaceAll("\n", eol) }];
+  });
+  let reconciled = previous;
+  for (const { start, end, text } of replacements.sort((a, b) => b.start - a.start)) {
+    reconciled = reconciled.slice(0, start) + text + reconciled.slice(end);
+  }
+  return reconciled === previous ? undefined : reconciled;
 }
 
 const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issuer: '([^'\r\n]+)' \}/gu;
@@ -340,12 +485,14 @@ export function proveStarterFixtureCommands(app: string) {
   assert.match(refused.stderr, /starter_argument_unknown\nPath: argv\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
 }
 
-export function proveStarterPortRefusals(app: string) {
+export function proveStarterPortRefusals(app: string, legacyHostPortRefusal = false) {
   const options = { cwd: app, env: { ...isolatedConsumerEnv(), PATH: "", OPENLUP_STARTER_PORT: "6000" }, encoding: "utf8" as const };
   const host = spawnSync(process.execPath, ["host/server.ts", "--port", "1023"], options);
   assert.ifError(host.error);
   assert.equal(host.status, 1);
-  assert.match(host.stderr, /starter_port_invalid\nFix: Pass a valid `--port <1024–65535>`/u);
+  assert.match(host.stderr, legacyHostPortRefusal
+    ? /^starter_port_invalid\nFix: Pass a valid `--port <1024–65535>`\.$/mu
+    : /^Error: starter_port_invalid\nObserved: .+\nCause: .+\nFix: Pass --port <1024–65535>, or pass --port 0 on a database-less loopback host\.\nRecheck: .+$/mu);
   const lifecycle = spawnSync(process.execPath, [starterLifecycle, "up", "--json"], options);
   assert.ifError(lifecycle.error);
   assert.equal(lifecycle.status, 2);

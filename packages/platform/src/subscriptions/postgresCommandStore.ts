@@ -46,6 +46,13 @@ const refusalCodes = new Set<SubscriptionCommandRefusal["reason"]>([
   "subscription_command_idempotency_conflict",
   "subscription_command_invalid_composition_constraint",
   "subscription_command_invalid_input",
+  "subscription_command_pause_date_forbidden",
+  "subscription_command_invalid_pause_resume_mode",
+  "subscription_command_invalid_pause_resume_preset",
+  "subscription_command_invalid_pause_resume_status",
+  "subscription_command_invalid_pause_resume_window",
+  "subscription_command_invalid_pause_resume_requires_indefinite",
+  "subscription_command_invalid_pause_resume_requires_dated",
   "subscription_command_not_active",
   "subscription_command_operation_busy",
   "subscription_command_pause_forbidden",
@@ -192,7 +199,7 @@ async function invokeCommand(binding: Pick<NativeSubscriptionCommandBinding, "wi
         .some(days => days !== undefined && (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > MAX_CADENCE_DAYS))) {
       return { status: "refused", reason: "subscription_command_invalid_input" };
     }
-    if ((input.action === "pause" || input.action === "cancel") && binding.retentionReasonCodes
+    if (["pause", "cancel", "skip_next_cycle", "slide_next_cycle"].includes(input.action) && binding.retentionReasonCodes
       && input.payload.survey !== null && typeof input.payload.survey === "object") {
       const reasonCode = subscriptionRecord(input.payload.survey).reasonCode;
       if (typeof reasonCode === "string" && !binding.retentionReasonCodes.includes(reasonCode)) {
@@ -226,7 +233,7 @@ async function invokeCommand(binding: Pick<NativeSubscriptionCommandBinding, "wi
     }
     if (!result) {
       const terms = !preview && binding.lifecycleTerms !== undefined
-        && ["pause", "resume", "cancel", "skip_next_cycle", "slide_next_cycle", "order_now", "reactivate"].includes(input.action)
+        && ["pause", "resume", "cancel", "skip_next_cycle", "slide_next_cycle", "order_now", "reactivate", "set_pause_resume_date"].includes(input.action)
         ? lifecycleTerms(binding.lifecycleTerms) : undefined;
       result = await dispatchCommand(executor, values, preview, terms);
     }
@@ -240,7 +247,7 @@ async function invokeCommand(binding: Pick<NativeSubscriptionCommandBinding, "wi
 
 function admissionAction(action: string): SubscriptionCommand["action"] {
   switch (action) {
-    case "pause": case "resume": case "cancel": case "order_now": case "reactivate": return action;
+    case "pause": case "resume": case "cancel": case "order_now": case "reactivate": case "set_pause_resume_date": return action;
     case "skip_next_cycle": return "skip";
     case "slide_next_cycle": return "slide";
     case "update_package_template": case "update_bundle": case "resize_bundle": case "update_plan_length":
@@ -258,7 +265,7 @@ export function createPostgresSubscriptionCommands(binding: NativeSubscriptionCo
   function encode(command: SubscriptionCommand): NativeSubscriptionCommand | SubscriptionCommandRefusal {
     const { actor, subscriptionId, idempotencyKey, now, action, ...fields } = command;
     let payload: Record<string, unknown> = { ...fields, actorKind: actor.kind };
-    if (command.action === "pause" || command.action === "cancel") {
+    if (command.action === "pause" || command.action === "cancel" || command.action === "skip" || command.action === "slide") {
       const retention = retentionFields(command);
       if (!retention) return { outcome: "refused", reason: "subscription_command_invalid_input" };
       payload = { ...payload, ...retention };

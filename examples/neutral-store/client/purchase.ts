@@ -1,12 +1,12 @@
 import { isRecord } from '../shared/offer.ts';
 import { resolveRoute } from '../shared/routes.ts';
 import type { Locale } from '../shared/config.ts';
+import { purchaseRecordKey } from '../shared/storefront-bindings.ts';
 import { checkoutContinuationCopy } from '../shared/limits.ts';
 
 interface Purchase { orderRef?: string; token?: string }
 const memory = new Map<string, Purchase>();
-/** The session storage key of the purchase record the payment-status page reads. */
-export const purchaseRecordKey = (configuration: string) => `neutral-store:purchase:v2:${configuration}`;
+export { purchaseRecordKey };
 const key = purchaseRecordKey;
 let entry: string | null = null;
 

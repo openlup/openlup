@@ -45,6 +45,12 @@ The starter's storefront proof and the proof-file parser print these codes. [Res
 
 | Code | Cause | Fix |
 | --- | --- | --- |
+| `starter_client_declaration_invalid`, `starter_client_manifest_invalid` | The declared unit is incomplete or invalid. | Correct `host.client`, the unit manifest, lockfile, and TypeScript project. |
+| `starter_client_dependencies_missing`, `starter_client_platform_dependency` | The unit dependency installation or package boundary failed. | Keep OpenLup packages at the root and run `npm --prefix owned/client ci`. |
+| `starter_client_path_collision`, `starter_storefront_surface_client_mismatch` | A route does not match the declared client routing. | Align prefixes and proof surfaces and keep managed assets reachable. |
+| `starter_client_static_root_conflict`, `starter_client_inline_script` | A second root was supplied or the entry has an inline script. | Use the declared root and load scripts from assets. |
+| `starter_host_policy_invalid`, `starter_dev_origin_invalid`, `starter_dev_platform_unsupported` | The owned policy or development server failed its startup checks. | Use the permitted asset directives or run the development server and host on separate loopback ports on macOS or Linux. |
+| `starter_proof_database_configuration_count` | A supplied proof database was requested for several configurations. | Select one configuration or let the recipe create isolated databases. |
 | `starter_argument_unknown` | A supplied option is unknown, repeated or missing its value. | Use the options shown by the refusal. |
 | `starter_proof_database_url_invalid` | The database URL is absent or invalid. | Specify a PostgreSQL login and database in the URL itself and omit startup options. |
 | `starter_proof_database_marker_required` | The supplied database lacks the starter demonstration marker. | Mark an empty database in a fresh disposable cluster with `./lifecycle mark-disposable`. |

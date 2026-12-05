@@ -20,12 +20,15 @@ import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
 import { createFixtureHost, fixtureObserverAddress, fixtureScenarioAddress, readFixtureProof } from '../host/fixture-mode.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
+import { actionAdmissionDocs } from '../host/origin-policy.ts';
 import { createApplication } from '../host/server.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments } from '../shared/config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { checkoutCompletionUrl } from '../shared/routes.ts';
+import { isOperationValue, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
+import { act } from '../shared/transport.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const proof = existsSync(new URL('../owned/storefront-proof.json', import.meta.url)) ? await readFixtureProof() : undefined;
@@ -103,6 +106,89 @@ function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   if (parsed.kind !== 'read') throw new Error('test selection is invalid');
   return { cart: parsed.candidate, email: subject, termsAccepted: true, termsRevision: config.legal.revision };
 }
+
+test('fixture buy-path and account results satisfy the owned-client schemas', requiresProof, async t => {
+  const host = await start(t, fixtureArgs);
+  const { cookie } = await host.open('/api/fixtures/state/checkout.declined');
+  async function result<K extends TypedOperation>(operation: K, input: unknown, session = cookie) {
+    assert.ok(operationTypes[operation].input.safeParse(input).success, operation);
+    const answer = await host.action(operation, input, session);
+    assert.ok(answer.ok, operation);
+    const value: unknown = answer.value;
+    assert.ok(isOperationValue(operation, value), operation);
+    return value;
+  }
+  const quoteInput: OperationInput<'offer.validate'> = { cart: purchase().cart };
+  const quote = await result('offer.validate', quoteInput);
+  const { totalMinor: _dropped, ...incompleteQuote } = quote;
+  assert.equal(isOperationValue('offer.validate', incompleteQuote), false);
+
+  const created = await result('checkout.create', { ...purchase(), locale: config.market.defaultLocale,
+    configuration: config.id, country: config.market.country, firstName: 'Example', lastName: 'Buyer', phone: '12345',
+    line1: '1 Example Lane', city: 'Example', postalCode: '12345',
+    expectedTotal: { amountMinor: quote.totalMinor, currency: quote.currency } });
+  assert.ok(created.token);
+  const reference = { orderRef: created.orderRef, token: created.token };
+  await result('checkout.read', reference);
+  await result('checkout.payment', { ...reference, action: 'inspect' });
+  await result('checkout.recovery', { token: reference.token, action: 'inspect' });
+
+  const address = '/api/fixtures/state/account.signed_in';
+  const account = await host.open(address);
+  const value = await result('account.read', {}, account.cookie);
+  assert.deepEqual(value.renewal?.subscriptions.map(row => row.status), ['active']);
+  const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'))!;
+  assert.equal(value.subscriptionEditors[0]?.lines[0]?.sku, product.sku);
+  assert.equal(value.subscriptionEditors[0]?.lines[0]?.title, product.name[config.market.defaultLocale]);
+  await result('account.read', { saveOfferFor: value.subscriptionEditors[0]!.subscriptionId }, account.cookie);
+  assert.equal((await host.action('account.read', {}, cookie)).ok, false);
+  for (const [operation, input] of [['auth.request', { email: subject }], ['auth.verify', { token: 'example' }],
+    ['auth.callback', { token: 'example' }], ['auth.signOut', {}]] as const) {
+    assert.equal((await host.action(operation, input, account.cookie)).ok, false, operation);
+  }
+  assert.throws(() => parseHostArguments([...fixtureArgs, '--fixture-default-state', 'account.signed_in',
+    '--database-url', 'postgresql://starter_runtime@database/neutral_store']), /starter_fixture_credentials_forbidden/u);
+});
+
+test('the signed-in fixture account names the missing subscription product', async () => {
+  const owned = structuredClone(config);
+  for (const product of owned.offer.products) product.permittedPurchaseModes = ['one_time'];
+  const state = storefrontFixtureStates.find(({ id }) => id === 'account.signed_in')!;
+  const script = createFixtureBindings({ state: state.id, clock: { now: () => state.clock }, identifierSeed: state.seed });
+  const { bindings } = fixtureActions(script, randomUUID(), owned, state.clock, false, `state:${state.id}`);
+  const result = await bindings.actions['account.read']!({}, { config: owned, commandKey: randomUUID(),
+    actor: { customerRef: 'fixture-customer', operatorRef: null } });
+  assert.deepEqual(result, { ok: false, code: 'starter_fixture_subscription_product_required',
+    fix: 'Use a store configuration with a product that permits subscription purchases.', docs: actionAdmissionDocs });
+});
+
+test('HTTP admission refusals explain the remedy before action dispatch', requiresProof, async t => {
+  const host = await start(t, fixtureArgs);
+  const path = '/api/actions/account.read';
+  const headers = { origin: host.origin, 'content-type': 'application/json' };
+  const marker = { ...headers, 'x-starter-request': '1' };
+  const withKey = { ...marker, 'idempotency-key': randomUUID() };
+  let sameOriginRefusal: unknown;
+  for (const { requestHeaders, body, status, code, repair } of [
+    { requestHeaders: { ...withKey, host: 'unconfigured.example.test' }, body: '{}', status: 403,
+      code: 'starter_local_host_required', repair: /configured store URL/u },
+    { requestHeaders: { ...headers, 'idempotency-key': randomUUID() }, body: '{}', status: 403,
+      code: 'starter_same_origin_required', repair: /shared\/transport\.ts/u },
+    { requestHeaders: marker, body: '{}', status: 400, code: 'starter_command_identity_required', repair: /Idempotency-Key/u },
+    { requestHeaders: withKey, body: '[]', status: 400, code: 'starter_input_invalid', repair: /JSON object/u },
+  ]) {
+    const response = await host.request(path, requestHeaders as Record<string, string>, body);
+    assert.equal(response.status, status);
+    const answer = await response.json();
+    assert.equal(answer.code, code);
+    assert.match(answer.fix, repair);
+    assert.match(answer.docs, /#own-the-client$/u);
+    if (code === 'starter_same_origin_required') sameOriginRefusal = answer;
+  }
+  assert.ok(sameOriginRefusal);
+  t.mock.method(globalThis, 'fetch', async () => Response.json(sameOriginRefusal, { status: 403 }));
+  assert.deepEqual(await act('account.read', {}, randomUUID()), sameOriginRefusal);
+});
 
 test('the offline state list matches the catalogue and its addresses resolve', requiresProof, async t => {
   const command = spawnSync(process.execPath, ['lifecycle.mjs', 'preview', '--states', '--json'], { cwd: root, encoding: 'utf8' });
@@ -342,7 +428,7 @@ test('fixture host serves a supplied build with a banner and confines asset path
   t.after(() => rm(directory, { recursive: true, force: true }));
   const build = join(directory, 'client');
   await mkdir(build);
-  const html = '<!doctype html><html><head><!-- <body> --><script>const text = "<body>";</script></head>'
+  const html = '<!doctype html><html><head><!-- <body> --><script src="/client.js"></script><title>Alternate <body> text</title></head>'
     + '<BODY data-layout="a > b" class="preview"><main>Alternate storefront</main></BODY></html>';
   await writeFile(join(build, 'index.html'), html);
   await writeFile(join(build, 'client.js'), 'export const alternateBuild = true;');
@@ -628,6 +714,22 @@ test('CLI origins admit their own requests and keep sessions on different ports 
   }, '{}');
   assert.equal(action.status, 403);
   assert.equal((await action.json()).code, 'starter_same_origin_required');
+});
+
+test('a development proxy opens a fixture session on its own origin', requiresProof, async t => {
+  const authority = 'localhost:4321';
+  const origin = `http://${authority}`;
+  const host = await start(t, [...fixtureArgs, '--dev-origin', origin]);
+  const opened = await host.get('/api/fixtures/state/account.signed_in', undefined, { host: authority });
+  assert.equal(opened.status, 303);
+  assert.equal(new URL(opened.headers.get('location')!).origin, origin);
+  const cookie = opened.headers.get('set-cookie')!.split(';')[0]!;
+  const account = await host.request('/api/actions/account.read', {
+    host: authority, origin, cookie, 'content-type': 'application/json',
+    'x-starter-request': '1', 'idempotency-key': randomUUID(),
+  }, '{}');
+  assert.equal(account.status, 200);
+  assert.equal((await account.json()).ok, true);
 });
 
 test('framed fixture permits one ancestor and issues a partitioned session cookie', requiresProof, async t => {

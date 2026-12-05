@@ -38,6 +38,166 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     expect(Date.parse(expected)).toBeGreaterThanOrEqual(Date.parse(f.next));
     expect(await run(now)).toMatchObject({ resumed: 0, failed: 0 });
   }
+  function dateEdit(f: { actor: string; client: string; subscription: string }, payload: Record<string, unknown>, now: string, key: string = randomUUID()) {
+    return call(env.runtime, "subscription_command_apply", [f.actor, f.client, key, f.subscription,
+      "set_pause_resume_date", { actorKind: "customer", ...payload }, now]);
+  }
+  it("sets and extends the same window and replays its actor receipt after timed resume", async () => {
+    const request = "2030-01-31T00:00:00.125Z", next = "2030-02-20T00:00:00.125Z";
+    const f = await paused("2030-01-30T00:00:00.125Z", next);
+    const row = () => env.owner.query(`SELECT w.id,w.event_id,w.starts_at,w.ends_at,w.pause_preset,s.next_cycle_at,s.status
+      FROM public.subscription_pause_windows w JOIN public.subscriptions s ON s.id=w.subscription_id WHERE w.id=$1`, [f.window]).then(result => result.rows[0]);
+    await env.owner.query("UPDATE public.subscription_pause_windows SET pause_preset='indefinite',ends_at=NULL WHERE id=$1", [f.window]);
+    const before = await row(), body = { mode: "set", pausePreset: "2_months" }, key = randomUUID();
+    expect(await dateEdit(f, { mode: "extend" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_requires_dated" });
+    expect(await dateEdit(f, { ...body, actorKind: "operator" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_pause_date_forbidden" });
+    expect(await dateEdit({ ...f, actor: randomUUID() }, body, request)).toMatchObject({ status: "refused", reason: "subscription_command_pause_date_forbidden" });
+    expect(await dateEdit(f, body, "2030-01-29T00:00:00.125Z")).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
+    expect(await dateEdit(f, { mode: "unknown" }, request, key)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_mode" });
+    expect((await env.owner.query("SELECT id FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2",
+      [f.actor, key])).rows).toEqual([]);
+    expect(await dateEdit(f, { mode: "set", pausePreset: "indefinite" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_preset" });
+    const applied = await dateEdit(f, body, request, key);
+    expect(applied).toMatchObject({ status: "applied", eventId: expect.any(String) });
+    expect(await row()).toEqual({ ...before, pause_preset: "2_months", ends_at: new Date("2030-04-02T00:00:00.125Z") });
+    expect(await dateEdit(f, body, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_requires_indefinite" });
+    expect(await dateEdit(f, { mode: "extend", pausePreset: null }, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_preset" });
+    expect(await dateEdit(f, { mode: "extend" }, request)).toMatchObject({ status: "applied" });
+    expect((await row()).ends_at).toEqual(new Date("2030-04-16T00:00:00.125Z"));
+    const overdue = "2030-04-18T00:00:00.125Z", end = days(overdue, 14);
+    expect(await dateEdit(f, { mode: "extend" }, overdue)).toMatchObject({ status: "applied" });
+    expect((await row()).ends_at).toEqual(new Date(end));
+    await resumed(f, end, days(next, 92));
+    expect(await dateEdit(f, body, end, key)).toMatchObject({ status: "replayed", eventId: applied.eventId });
+    expect(await dateEdit(f, { mode: "extend" }, end, key)).toMatchObject({ status: "refused", reason: "subscription_command_idempotency_conflict" });
+    const sameOwner = randomUUID();
+    await env.owner.query("INSERT INTO public.subscriptions(id,client_id,status,cadence_days) VALUES($1,$2,'paused',14)", [sameOwner, f.client]);
+    expect(await dateEdit({ ...f, subscription: sameOwner }, body, end, key)).toMatchObject({ status: "refused", reason: "subscription_command_idempotency_conflict" });
+    expect(await dateEdit({ ...f, subscription: sameOwner }, body, end)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
+    expect(await dateEdit(f, { mode: "extend" }, end)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_status" });
+    expect((await env.owner.query(`SELECT event_id FROM public.subscription_retention_outcomes
+      WHERE subscription_id=$1 AND event_type='subscription.customer_self_service.set_pause_resume_date'`, [f.subscription])).rows).toHaveLength(3);
+  });
+  it.each(["the same subscription", "another subscription"])("preserves retained raw-key pause replay after a date edit on %s", async target => {
+    const f = await lifecycleSubject(env.owner), key = "cold-legacy-pause";
+    // Seed the pre-isolation row shape, before actor key or pause ordering evidence.
+    const { id: eventId } = (await env.owner.query(`INSERT INTO public.subscription_events
+      (subscription_id,event_type,idempotency_key,payload,occurred_at)
+      VALUES($1,'subscription.customer_self_service.pause',$2,
+        '{"action":"pause","payload":{"pausePreset":"indefinite","reason":null},"reason":null}',$3) RETURNING id`,
+    [f.subscription, key, AT])).rows[0];
+    await env.owner.query("UPDATE public.subscriptions SET status='paused',updated_at=$2 WHERE id=$1", [f.subscription, AT]);
+    await env.owner.query(`INSERT INTO public.subscription_pause_windows
+      (subscription_id,pause_preset,starts_at,idempotency_key,event_id)
+      VALUES($1,'indefinite',$2,$3,$4)`, [f.subscription, AT, key, eventId]);
+    const other = randomUUID();
+    await env.owner.query("INSERT INTO public.subscriptions(id,client_id,status,cadence_days) VALUES($1,$2,'paused',14)", [other, f.client]);
+    await env.owner.query(`INSERT INTO public.subscription_pause_windows
+      (subscription_id,pause_preset,starts_at,idempotency_key)
+      VALUES($1,'indefinite',$2,$3)`, [other, AT, randomUUID()]);
+    const subscriptions = [f.subscription, other];
+    const windows = () => env.owner.query("SELECT * FROM public.subscription_pause_windows WHERE subscription_id=ANY($1::uuid[]) ORDER BY id",
+      [subscriptions]).then(result => result.rows);
+    const replay = () => env.actor(f.actor, db => call(db, "customer_subscription_pause_as_actor",
+      [f.subscription, key, "indefinite", null])).then(result => result.subscriptionAction);
+    const original = { status: "replayed", eventId };
+    expect(await replay()).toMatchObject(original);
+    const before = await windows();
+    const subscription = target === "the same subscription" ? f.subscription : other;
+    expect.soft(await dateEdit({ ...f, subscription }, { mode: "set", pausePreset: "2_weeks" }, AT, key))
+      .toMatchObject({ status: "refused", reason: "subscription_command_idempotency_conflict" });
+    expect.soft((await env.owner.query("SELECT id FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2",
+      [f.actor, key])).rows).toEqual([]);
+    expect.soft(await windows()).toEqual(before);
+    expect.soft((await env.owner.query("SELECT id FROM public.subscription_events WHERE subscription_id=ANY($1::uuid[])",
+      [subscriptions])).rows).toEqual([{ id: eventId }]);
+    await expect(replay()).resolves.toMatchObject(original);
+  });
+  it.each(["reminder", "auto-resume", "extend", "later suspension"] as const)("orders the live same-transaction pause for %s", async path => {
+    const f = await lifecycleSubject(env.owner);
+    await env.owner.query(`INSERT INTO public.subscription_lines(subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code)
+      SELECT $1,s.id,2,0,false,100,'XXX' FROM public.catalog_skus s JOIN public.subscription_renewal_term_lines t ON t.sku=s.sku WHERE t.subscription_id=$1`, [f.subscription]);
+    const db = await env.runtime.connect();
+    try {
+      await db.query("BEGIN");
+      const command = (key: string, action: string, payload: object) => call(db, "subscription_command_apply",
+        [f.actor, f.client, key, f.subscription, action, { actorKind: "customer", ...payload }]);
+      expect(await command("first-pause", "pause", { pausePreset: "2_weeks" })).toMatchObject({ status: "applied" });
+      expect(await command("manual-resume", "resume", {})).toMatchObject({ status: "applied" });
+      expect(await command("second-pause", "pause", { pausePreset: "2_weeks" })).toMatchObject({ status: "applied", eventId: expect.any(String) });
+      const { id, end, tied } = (await db.query(`SELECT w.id,w.ends_at::text AS end,
+        w.starts_at=now() AND w.created_at=now() AS tied
+        FROM public.subscription_pause_windows w WHERE w.subscription_id=$1 AND w.resumed_at IS NULL`,
+      [f.subscription])).rows[0];
+      expect(tied).toBe(true);
+      expect((await db.query("SELECT count(*)::int AS tied FROM public.subscription_events WHERE subscription_id=$1 AND occurred_at=now() AND created_at=now()",
+        [f.subscription])).rows).toEqual([{ tied: 3 }]);
+      if (path === "reminder") {
+        expect(await call(db, "dunning_lifecycle_pause_reminder_dispatch", [100, 30 * 86400]))
+          .toMatchObject({ scanned: 1, queued: 1, failed: 0 });
+        expect((await db.query("SELECT payload->>'pauseWindowId' AS window FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='subscription.pause_reminder_due'",
+          [f.subscription])).rows).toEqual([{ window: id }]);
+      } else if (path === "auto-resume") {
+        expect(await call(db, "subscription_auto_resume_due", [100, end])).toMatchObject({ scanned: 1, resumed: 1, failed: 0 });
+        expect((await db.query("SELECT id FROM public.subscription_pause_windows WHERE id=$1 AND resumed_at=$2",
+          [id, end])).rows).toEqual([{ id }]);
+      } else if (path === "extend") {
+        expect(await command("extend-pause", "set_pause_resume_date", { mode: "extend" })).toMatchObject({ status: "applied" });
+        expect((await db.query("SELECT ends_at=$2::timestamptz+interval '14 days' AS extended FROM public.subscription_pause_windows WHERE id=$1",
+          [id, end])).rows).toEqual([{ extended: true }]);
+      } else {
+        await db.query("INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key) VALUES($1,'dunning_ladder_exhausted','later-suspension')",
+          [f.subscription]);
+        expect(await call(db, "dunning_lifecycle_pause_reminder_dispatch", [100, 30 * 86400])).toMatchObject({ scanned: 0, queued: 0 });
+        expect(await call(db, "subscription_auto_resume_due", [100, end])).toMatchObject({ scanned: 0, resumed: 0 });
+        expect(await command("extend-pause", "set_pause_resume_date", { mode: "extend" }))
+          .toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
+      }
+    } finally {
+      await db.query("ROLLBACK");
+      db.release();
+    }
+  });
+  it("takes the subscription lock before the window and serializes edit, replay and auto-resume", async () => {
+    const f = await paused(), body = { mode: "extend" }, key = randomUUID();
+    const holder = await env.owner.connect();
+    let edit: ReturnType<typeof dateEdit> | undefined;
+    let replay: ReturnType<typeof dateEdit> | undefined;
+    try {
+      await holder.query("BEGIN");
+      const pid = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      await holder.query("SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE", [f.subscription]);
+      edit = dateEdit(f, body, f.end, key);
+      void edit.catch(() => undefined);
+      await expect.poll(async () => (await env.owner.query(`SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid))
+      ) AS blocked`, [pid])).rows[0].blocked, { timeout: 5000 }).toBe(true);
+      replay = dateEdit(f, body, f.end, key);
+      void replay.catch(() => undefined);
+      await holder.query("SELECT id FROM public.subscription_pause_windows WHERE id=$1 FOR UPDATE NOWAIT", [f.window]);
+      expect(await run(f.end)).toMatchObject({ scanned: 0, resumed: 0 });
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+    const receipts = await Promise.all([edit, replay]);
+    expect(receipts.map(result => result?.status).sort()).toEqual(["applied", "replayed"]);
+    expect(receipts[0]?.eventId).toBe(receipts[1]?.eventId);
+    expect(await run(f.end)).toMatchObject({ scanned: 0, resumed: 0 });
+    await resumed(f, days(f.end, 14), days(f.next, 21));
+  });
+  it("ignores superseded windows and later suspension transitions for both timed paths and date edits", async () => {
+    const f = await paused();
+    await env.owner.query(`INSERT INTO public.subscription_pause_windows(subscription_id,pause_preset,starts_at,resumed_at,idempotency_key)
+      VALUES($1,'indefinite',$2,$2,'later-window')`, [f.subscription, days(f.start, 1)]);
+    expect(await dateEdit(f, { mode: "extend" }, f.end)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
+    expect(await run(f.end)).toMatchObject({ scanned: 0 });
+    await env.owner.query("DELETE FROM public.subscription_pause_windows WHERE subscription_id=$1 AND idempotency_key='later-window'", [f.subscription]);
+    await env.owner.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
+      VALUES($1,'dunning_ladder_exhausted','later-suspension','{}',$2)`, [f.subscription, days(f.start, 2)]);
+    expect(await dateEdit(f, { mode: "extend" }, f.end)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
+    expect(await run(f.end)).toMatchObject({ scanned: 0 });
+  });
   it.each([-1, -30, 14])("matches the mid-pause reminder and punctual resume for stored day %i", async storedDay => {
     // The producer owns a wall clock: capture it once, then bind explicit UTC instants.
     const clock = (await env.owner.query("SELECT now() AS instant")).rows[0].instant.toISOString() as string;
