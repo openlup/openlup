@@ -49,14 +49,15 @@ const quoteEstimate = z.object({
   mode, cadenceDays: cadence, acquisitionTerms: acquisitionTermsSchema.optional(), secondTotalMinor: minor.optional(),
   observedAt: date.optional(), validUntil: date.optional(),
 });
-const offerQuote = z.union([quoteEstimate.extend({
+const checkoutReadyQuote = quoteEstimate.extend({
   quote: z.union([
     z.looseObject({ contractVersion: z.literal('commerce.v0'), quote: z.looseObject({ lines: z.array(record), totalGross: money }) }),
     z.looseObject({ contractVersion: z.literal('commerce.v1'), schemaVersion: z.literal(2),
       quoteId: id, quoteDigest: id, status: text, payableMinor: minor, currency: text, lines: z.array(record) }),
   ]),
   quoteAcceptance: text.nullable(), expectedTotal: money,
-}), quoteEstimate.strict()]);
+});
+const offerQuote = z.union([checkoutReadyQuote, quoteEstimate.strict()]);
 
 const order = z.looseObject({ orderRef: id, status: id });
 const timedOrder = order.extend({ createdAt: date, updatedAt: date, activationPending: z.boolean().optional(),
@@ -186,6 +187,12 @@ type ActionContracts = {
 
 export type OperationInput<K extends keyof ActionContracts> = ActionContracts[K] extends { input: infer Input extends object } ? Input : never;
 export type OperationValue<K extends keyof ActionContracts> = ActionContracts[K] extends { result: infer Result } ? Result : never;
+
+/** A checkout-ready quote has passed the wire contract including host totals and acceptance. */
+export function readCheckoutQuote(value: unknown) {
+  const result = checkoutReadyQuote.safeParse(value, { jitless: true });
+  return result.success ? result.data : null;
+}
 
 export function isOperationValue<K extends TypedOperation>(operation: K, value: unknown): value is OperationValue<K> {
   return operationTypes[operation].result.safeParse(value, { jitless: true }).success;

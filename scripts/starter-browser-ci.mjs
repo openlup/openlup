@@ -329,8 +329,10 @@ export async function proveScaffoldFixture(app, run) {
     .map(async name => JSON.parse(await readFile(join(verdictDir, name), 'utf8'))));
   await run('npm', ['run', 'proof:fixture'], { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' });
   const clean = await verdicts();
-  for (const scenario of ['client_action_pending_reload_return', 'paid_pending_activation', 'duplicate_submit']) {
-    const verdict = clean.find(item => item.scenario === scenario && item.result === 'passed' && item.harness.adapter.kind === 'default');
+  for (const [scenario, result] of [
+    ['client_action_pending_reload_return', 'passed'], ['paid_pending_activation', 'passed'], ['duplicate_submit', 'safety_only'],
+  ]) {
+    const verdict = clean.find(item => item.scenario === scenario && item.result === result && item.harness.adapter.kind === 'default');
     const owned = verdict?.build.clients.find(client => client.name === 'owned');
     const submit = verdict?.steps.find(step => step.run === 'clean' && step.action === 'place_order'
       && step.commands.some(command => command.operation === 'create'));

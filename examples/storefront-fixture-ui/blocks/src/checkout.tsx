@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
-import { isOperationValue, type OperationInput } from '@starter/shared/operation-types';
+import { readCheckoutQuote, type OperationInput } from '@starter/shared/operation-types';
 import { buildRoscaDisclosure } from '@starter/shared/rosca-disclosure';
 import { act } from '@starter/shared/transport';
 import { createBrowserCart } from '@starter/shared/cart-draft';
@@ -68,7 +68,7 @@ function CheckoutView({ checkout, config, locale, openStatus, sandboxPayments }:
   const subscription = cart?.mode === 'subscription';
   const addressQuote = subscription || config.purchase.taxBasis === 'tax_exclusive';
   const [buyer, setBuyer] = useState<Buyer | null>(null);
-  const [quote, setQuote] = useState<Extract<Quote, { expectedTotal: unknown }> | null>(null);
+  const [quote, setQuote] = useState<ReturnType<typeof readCheckoutQuote>>(null);
   const [issue, setIssue] = useState('');
   const [consent, setConsent] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -85,9 +85,9 @@ function CheckoutView({ checkout, config, locale, openStatus, sandboxPayments }:
     const timer = setTimeout(() => {
       void act('offer.validate', input, crypto.randomUUID()).then(answer => {
         if (!active) return;
-        const offered = answer.ok && isOperationValue('offer.validate', answer.value) ? answer.value : null;
-        if (offered && 'expectedTotal' in offered && offered.mode === cart.mode && offered.currency === config.market.currency
-          && offered.expectedTotal?.amountMinor === offered.totalMinor && offered.expectedTotal.currency === offered.currency
+        const offered = answer.ok ? readCheckoutQuote(answer.value) : null;
+        if (offered && offered.mode === cart.mode && offered.currency === config.market.currency
+          && offered.expectedTotal.amountMinor === offered.totalMinor && offered.expectedTotal.currency === offered.currency
           && (!offered.acquisitionTerms || (offered.quoteAcceptance && offered.validUntil
             && Date.parse(offered.validUntil) > Date.now() && offered.secondTotalMinor !== undefined))) {
           setQuote(offered);
