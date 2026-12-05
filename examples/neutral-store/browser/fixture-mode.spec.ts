@@ -629,8 +629,9 @@ test.describe(() => {
       { name: 'marked renamed total', layout: 'marked', widths: [320, 1280] },
       { name: 'hidden matching subtotal after the total', layout: 'hidden-subtotal', widths: [320, 1280] },
       { name: 'unmarked renamed total', layout: 'renamed', widths: [] },
-      { name: 'unmarked renamed total with a CSS-hidden standard total', layout: 'hidden-total', widths: [] },
+      { name: 'unmarked renamed total with an automatically marked, CSS-hidden standard total', layout: 'hidden-total', widths: [] },
       { name: 'marked total with an amount hidden at narrow width', layout: 'hidden-amount', widths: [1280] },
+      { name: 'marked total with direct digits beside a currency span', layout: 'split-currency', widths: [320, 1280] },
     ] as const;
     type Variant = typeof variants[number];
     const buildFragment = async ({ layout }: Variant) => {
@@ -663,6 +664,10 @@ test.describe(() => {
           el('span', {}, 'Amount due'),
           el('strong', { class: 'payable-amount' }, context.money(quote.totalMinor)),
           el('style', {}, '@media (max-width: 320px) { .payable-amount { display: none; } }'))),`);
+            if (layout === 'split-currency') return source.replace(rows, `        $1,
+        el('div', {}, el('dt', {}, 'Amount due'), el('dd', {},
+          el('strong', { 'data-quote-payable': '' }, el('span', {}, context.money(quote.totalMinor).replace(/[0-9].*/u, '')),
+            context.money(quote.totalMinor).replace(/^[^0-9]+/u, ''))))),`);
             const payable = layout === 'marked'
               ? "el('div', {}, el('dt', {}, 'Amount due'), el('dd', { 'data-quote-payable': '' }, context.money(quote.totalMinor)))"
               : "row('Amount due', quote.totalMinor)";
@@ -699,7 +704,7 @@ test.describe(() => {
               return screenshot(options);
             }
             if (!widths.includes(width)) return screenshot(options);
-            const markedAmount = layout === 'marked';
+            const markedAmount = layout === 'marked' || layout === 'split-currency';
             await expectQuote(page, value!, true, markedAmount ? /^Amount due$/u : undefined);
             const amount = markedAmount ? payable : payable.locator('dd');
             await expect(amount).toBeVisible();
@@ -725,7 +730,7 @@ test.describe(() => {
           await page.route('**' + quotePath, async route => {
             const response = await route.fetch();
             value = (await response.json()).value;
-            if (layout === 'hidden-subtotal' || layout === 'hidden-total' || layout === 'hidden-amount') {
+            if (layout === 'hidden-subtotal' || layout === 'hidden-total' || layout === 'hidden-amount' || layout === 'split-currency') {
               expect(value).toMatchObject({ subtotalMinor: 6, shippingMinor: 0, taxMinor: 0, totalMinor: 6 });
             }
             await expect(page.locator('main h1')).toBeVisible();
@@ -751,9 +756,12 @@ test.describe(() => {
       const html = await readFile(join(output, 'index.html'), 'utf8');
       const widths = [320, 1280];
       const captureWidths: readonly number[] = variant.widths;
+      const hiddenPayable = variant.layout === 'hidden-amount' || variant.layout === 'hidden-total';
       expect.soft(captures, variant.name).toEqual(widths.map(width => captureWidths.includes(width)
         ? { width, screenshot: `${id}.${width}.png`, warnings: [] }
-        : { width, screenshot: null, warnings: [expect.stringMatching(/put data-quote-payable on the row that renders the quoted total/u)] }));
+        : { width, screenshot: null, warnings: [hiddenPayable
+          ? `The marked payable amount is not visible at ${width} pixels. Show the quoted total inside the data-quote-payable element at this width.`
+          : expect.stringMatching(/put data-quote-payable on the row that renders the quoted total/u)] }));
       for (const [index, width] of widths.entries()) {
         const screenshot = `${id}.${width}.png`;
         if (captures[index]?.screenshot !== screenshot) continue;

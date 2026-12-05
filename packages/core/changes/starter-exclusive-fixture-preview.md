@@ -14,5 +14,6 @@ finishes. For `checkout.tax_added`, select an exclusive configuration listed in
 the proof file and supply its one-time selection entry. An inclusive configuration
 can use another fixture state. If your customized `checkoutSummary` renames or
 restructures the total row, put `data-quote-payable` on the element that renders
-`quote.totalMinor`. Restart with `--data-mode fixture` and recheck
+`quote.totalMinor`. Keep the labelled tax and the quoted total visible at both
+state-sheet widths, 320 and 1280 pixels. Restart with `--data-mode fixture` and recheck
 the cart, checkout and state sheet. No installed policy change is required.
