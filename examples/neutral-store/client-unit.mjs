@@ -137,6 +137,14 @@ export function admitApplicationClient(root, unit) {
   catch { throw applicationManifestRefusal('The unit needs a readable owned TypeScript project.'); }
   if (localInstall(unit)) throw applicationManifestRefusal('The unit has npm recipe files or a local node_modules entry.');
 
+  const lockRefusal = observed => clientRefusal('starter_client_dependencies_missing', observed,
+    'Application mode requires the client dependencies in the root npm lockfile.',
+    'Run `npm install` at the application root and commit the lockfile.');
+  let locked;
+  try { locked = JSON.parse(readFileSync(resolve(root, 'package-lock.json'), 'utf8'))?.packages; }
+  catch { /* Missing and unreadable locks have the same repair step. */ }
+  if (!record(locked)) throw lockRefusal('The root package-lock.json has no readable packages list.');
+
   let required = 'node_modules and package.json';
   try {
     const modules = resolve(realpathSync(root), 'node_modules');
@@ -145,6 +153,8 @@ export function admitApplicationClient(root, unit) {
     const resolveFromUnit = createRequire(resolve(unit.directory, 'package.json')).resolve;
     function installed(name) {
       required = name;
+      if (!record(locked[`node_modules/${name}`]))
+        throw lockRefusal(`The root package-lock.json is missing node_modules/${name}.`);
       const directory = realpathSync(resolve(modules, name));
       if (!isWithin(modules, directory)) throw new Error('Expected the package inside the application install.');
       const metadata = JSON.parse(readFileSync(readableFile(directory, resolve(directory, 'package.json')), 'utf8'));
@@ -174,7 +184,8 @@ export function admitApplicationClient(root, unit) {
     const vite = readableFile(vitePackage.directory, resolve(vitePackage.directory, vitePackage.metadata.bin.vite));
     const viteModule = readableFile(vitePackage.directory, resolveFromUnit('vite'));
     return { tsc, vite, viteModule };
-  } catch {
+  } catch (error) {
+    if (error.code === 'starter_client_dependencies_missing') throw error;
     throw clientRefusal('starter_client_dependencies_missing', `Cannot resolve ${required} from the application install.`,
       'Application mode requires the pinned root packages and tool entry points.', 'Run `npm ci` at the application root.');
   }

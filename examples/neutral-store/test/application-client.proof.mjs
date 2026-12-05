@@ -7,6 +7,7 @@ import { cp, mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile 
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { delimiter, join, relative, resolve } from 'node:path';
+import { env } from 'node:process';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -85,7 +86,7 @@ test('root install admits the declared client and refuses fallbacks before any w
   assert.ok(!existsSync(ancestor));
   assert.ok(!existsSync(bin));
 
-  const environment = { ...process.env, PATH: [bin, process.env.PATH].join(delimiter) };
+  const environment = { ...env, PATH: [bin, env.PATH].join(delimiter) };
   const invoke = (task, expected = 0, diagnostic) => {
     // A managed type-check that runs before admission would report the invalid project instead.
     const extra = task === 'typecheck' && diagnostic ? ['--project', 'missing-project.json'] : [];
@@ -118,6 +119,18 @@ test('root install admits the declared client and refuses fallbacks before any w
     assert.ok(viteSource.includes('port: ' + oldPort));
     await writeFile(viteConfig, viteSource.replace('port: ' + oldPort, 'port: ' + newPort));
     await declared();
+
+    await t.test('refuses a missing root lock entry even when the package is installed', async () => {
+      const originalLock = await readFile(lock);
+      const incomplete = JSON.parse(originalLock);
+      assert.equal(incomplete.packages['node_modules/react'].version, installed.devDependencies.react);
+      delete incomplete.packages['node_modules/react'];
+      await writeFile(lock, JSON.stringify(incomplete));
+      try {
+        for (const task of tasks) invoke(task, 1,
+          /starter_client_dependencies_missing[\s\S]*react[\s\S]*Run `npm install` at the application root and commit the lockfile/u);
+      } finally { await writeFile(lock, originalLock); }
+    });
 
     await t.test('rejects unknown mode, shell commands and local recipes or installs', async () => {
       for (const change of [{ dependencyMode: 'isolated' }, { buildCommand: 'vite build --watch' },

@@ -49,7 +49,7 @@ starter. If you use an older starter, including 1.5.1, upgrade the starter first
 | Code | Cause | Fix |
 | --- | --- | --- |
 | `starter_client_declaration_invalid` | The declared unit or its commands are invalid. | Correct `host.client` in the proof file. In application mode use `vite build` and an optional `vite` development command. |
-| `starter_client_dependencies_missing` | The declared client cannot resolve its installed dependencies or tools. | Run `npm ci` at the application root for application mode. For an isolated client, run `npm --prefix owned/client ci`. |
+| `starter_client_dependencies_missing` | The declared client lacks a required root lock entry, installed dependency or tool. | For a missing root lock entry, run `npm install` at the application root and commit the lockfile. To restore installed dependencies, run `npm ci` at the application root in application mode or `npm --prefix owned/client ci` in isolated mode. |
 | `starter_client_manifest_invalid` | An application-mode unit has a local npm recipe or install, or the declared client's project is incomplete. | Keep the unit TypeScript project. In application mode remove its npm files and any `node_modules` inside the unit or directly under `owned/`. For an isolated client, supply its complete npm recipe. |
 | `starter_client_platform_dependency` | The isolated package or lock names an OpenLup package. | Keep OpenLup packages at the root, regenerate the unit lock and run `npm --prefix owned/client ci`. |
 | `starter_client_path_collision`, `starter_storefront_surface_client_mismatch` | A route does not match the declared client routing. | Align prefixes and proof surfaces and keep managed assets reachable. |

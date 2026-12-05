@@ -55,7 +55,9 @@ For a manually configured React/Vite unit that uses the starter's root
 dependencies, set `"dependencyMode": "application"` alongside
 `"buildCommand": "vite build"`. If you declare a development server, use
 `"command": "vite"`. Keep `owned/client/tsconfig.json` and run `npm ci` at
-the application root. Application mode requires the pinned root install.
+the application root. Application mode requires the pinned root install and
+its lock entries. If an entry is missing, run `npm install` at the application
+root and commit the lockfile.
 Remove the unit's package manifest, npm lock or shrinkwrap, and
 `node_modules` in the unit or directly under `owned/` before using this mode.
 

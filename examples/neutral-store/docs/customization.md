@@ -43,8 +43,10 @@ to the declared unit's TypeScript project, which can configure JSX independently
 A manually declared React/Vite client can set `host.client.dependencyMode` to
 `"application"`. Keep `owned/client/tsconfig.json` and use `"vite build"` for
 `buildCommand` and `"vite"` for an optional development command. Run `npm ci`
-at the application root. Remove the unit npm manifest and lock or shrinkwrap,
-and any `node_modules` under the unit or directly under `owned/`. Leave
+at the application root. If admission reports a missing root lock entry, run
+`npm install` at the application root and commit the lockfile. Remove the unit's
+npm manifest, lock or shrinkwrap, and any `node_modules` under the unit or
+directly under `owned/`. Leave
 `dependencyMode` unset for a client with its own complete npm recipe.
 
 ## Add a store operation
