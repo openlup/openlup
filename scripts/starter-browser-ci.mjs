@@ -414,16 +414,54 @@ export function browserArguments(app, reference, name, localImage, proofRun) {
 }
 
 const fixtureStatesSpec = 'browser/fixture-mode.spec.ts';
+const fixtureStateTests = [
+  // Keep the required states independent of the catalogue that generates their tests.
+  ...[
+    'browse.default',
+    'cart.with_selection',
+    'checkout.declined',
+    'checkout.awaiting_authority',
+    'checkout.pending_attempt',
+    'checkout.paid_pending_activation',
+    'checkout.expired',
+    'checkout.recovery_link_expired',
+    'checkout.consent_required',
+    'checkout.price_changed',
+    'checkout.tax_added',
+    'checkout.declined_retry_same_attempt',
+    'checkout.handoff_resumed',
+    'checkout.payment_form_unavailable',
+    'checkout.payment_form_loading',
+    'checkout.payment_form_ready',
+    'checkout.payment_form_failed',
+    'account.signed_in',
+  ].map(id => `fixture address opens ${id}`),
+  'owned client uses shared transport on a supplied build',
+  'fixture checkout checks fresh totals and preserves refuse_changed replay',
+  'fixture checkout checks fresh totals and preserves update_in_place replay',
+  'the state sheet captures staged card retry and resumed handoff',
+  'fixture price change requires a second review before creating an order',
+  'a failed element load remounts without sending a payment command',
+  'a declined card retry returns an element for the same attempt',
+  'the card binding retains card-only options and waits for authority',
+  'the fixture element reload and return scenario passes at 320 pixels',
+];
 const restartSpec = 'owned/browser/configurator.spec.ts';
-const restartTests = 'a lost checkout response survives restarting the host with an owned checkout build|a different browser storage name creates a second payable order';
+const restartTests = [
+  'a lost checkout response survives restarting the host with an owned checkout build',
+  'a different browser storage name creates a second payable order',
+];
 
-async function runRequiredBrowserWitness({ label, report, run, recheck, privateValues, count }) {
+async function runRequiredBrowserWitness({ label, report, run, recheck, privateValues, requiredTitles, count }) {
   const started = performance.now();
   await rm(report, { force: true });
   try {
     await run();
     const tests = testDurationSummaries(JSON.parse(await readFile(report, 'utf8')));
-    if (!tests.length || (count !== undefined && tests.length !== count) || tests.some(test => test.status !== 'passed')) {
+    const passedTitles = new Set(tests.filter(test => test.status === 'passed').map(test => test.title));
+    const missingTitles = requiredTitles.filter(title => !passedTitles.has(title));
+    if (missingTitles.length) console.error(`Starter ${label} missing passes: ${missingTitles.join(', ')}`);
+    if (missingTitles.length || (count !== undefined && tests.length !== count) || tests.some(test => test.status !== 'passed')) {
       throw new Error('starter_browser_witness_results_missing');
     }
     console.log(`Starter ${label}: ${tests.length} passed in ${Math.round(performance.now() - started)} ms`);
@@ -682,7 +720,8 @@ export async function runStarterBrowser(options) {
         }
         phase = 'fixture_states';
         await runRequiredBrowserWitness({
-          label: 'named fixture states', report, privateValues, recheck: 'Rerun the starter browser command with --tier fixture.',
+          label: 'named fixture states', report, requiredTitles: fixtureStateTests, privateValues,
+          recheck: 'Rerun the starter browser command with --tier fixture.',
           run: () => command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', fixtureStatesSpec,
             '--retries=0', '--reporter=dot,json', '--output=.context/fixture-state-results'], app,
           { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }),
@@ -838,7 +877,7 @@ export async function runStarterBrowser(options) {
             if (proofRun) {
               phase = 'owned_restart';
               await runRequiredBrowserWitness({
-                label: 'owned-client restart', report, count: 2, privateValues,
+                label: 'owned-client restart', report, requiredTitles: restartTests, count: restartTests.length, privateValues,
                 recheck: `Rerun the starter browser command with --groups ${storefrontProofGroupIndex}.`,
                 run: async () => {
                   await stageOwnedRestart(app, defer, command, env);
@@ -848,7 +887,7 @@ export async function runStarterBrowser(options) {
                     await copyFile(keyFile, restartKey);
                   }
                   await command('docker', [...browserArguments(app, image, name, options.localImage),
-                    restartSpec, '--grep', restartTests], root, processEnvironment);
+                    restartSpec, '--grep', restartTests.join('|')], root, processEnvironment);
                 },
               });
             }
