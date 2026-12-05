@@ -59,7 +59,7 @@
           "subscriber_winback_policy"
         ]
       },
-      "starterEntriesCount": 24,
+      "starterEntriesCount": 25,
       "changes": [
         {
           "kind": "feature",

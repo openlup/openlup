@@ -84,6 +84,26 @@ restoring the predecessor bytes and retrying an upgrade that reports a
 conflict. Reconcile local changes with the new proof options after applying.
 Marking a database is needed only for a newly supplied disposable proof target.
 
+- Start the Neutral Store with `--data-mode fixture` and a tax-exclusive profile
+  to preview `checkout.tax_added`. Builder, cart and checkout show the quoted tax
+  and payable amount. Card forms show the order's retained amounts on reload and
+  retry. The preview uses a fictional 7.5 percent rate with no database or tax
+  provider setup.
+
+Migration: Run the packaged starter upgrade plan and apply steps. Apply replaces
+pristine managed fixture host, quote, checkout, state-sheet and operation-map
+files. If a managed file such as `shared/operation-types.ts` has local edits,
+save them separately, restore the predecessor bytes, rerun plan and apply, then
+reconcile your changes with the upgraded files. Keep the owned client, catalogue
+and proof routes. Startup refuses an incomplete managed upgrade until apply
+finishes. For `checkout.tax_added`, select an exclusive configuration listed in
+the proof file and supply its one-time selection entry. An inclusive configuration
+can use another fixture state. If your customized `checkoutSummary` renames or
+restructures the total row, put `data-quote-payable` on the element that renders
+`quote.totalMinor`. Keep the labelled tax and the quoted total visible at both
+state-sheet widths, 320 and 1280 pixels. Restart with `--data-mode fixture` and recheck
+the cart, checkout and state sheet. No installed policy change is required.
+
 - Fresh fixture checkout requires the payable `expectedTotal` from the quote in either purchase mode. Invalid or stale totals are refused before an order is created. Exact retries retain their original order.
 
 Migration: Apply the managed starter upgrade to receive the shared total check and both updated host compositions. If you customized `host/fixture-actions.ts`, save the local change, restore the predecessor bytes, then apply the upgrade and reconcile your customization with the fresh-checkout guard. Custom clients must pass the quote's displayed amount and currency. If a fixture refuses the request, use its response to correct the input or ask the buyer to accept the refreshed quote, then retry with the same checkout key. Existing database setup needs no changes.
