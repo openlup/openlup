@@ -2,6 +2,15 @@
   "version": 2,
   "surfaces": [
     {
+      "id": "storefront-fixture-ui-example",
+      "when": "React checkout and recovery on the starter fixture host",
+      "paths": [
+        "examples/storefront-fixture-ui/**"
+      ],
+      "doc": "packages/core/docs/guide/how-to/build/resume-checkout-in-the-browser.md",
+      "anchor": "#preview-and-prove-without-a-database"
+    },
+    {
       "id": "own-stack-example",
       "when": "Application-owned routing and authentication using released public catalog ports",
       "paths": [

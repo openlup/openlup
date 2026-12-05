@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const platformDir = join(root, "packages/platform");
-const scriptSource = join(platformDir, "scripts/api-contract.ts");
+const scriptSource = join(root, "packages/core/scripts/api-contract.ts");
 
 function createFixture(
   files: Record<string, string>,
@@ -40,7 +40,7 @@ function createFixture(
     };
   }
 
-  write("package.json", JSON.stringify({ name: "@openlup/platform-fixture", type: "module", exports: exportsField }, null, 2));
+  write("package.json", JSON.stringify({ name: "@openlup/platform", type: "module", exports: exportsField }, null, 2));
   write("release-gates.json", JSON.stringify({
     kind: "rail",
     compatibilityPolicies: {
@@ -51,10 +51,6 @@ function createFixture(
     packageSurface,
   }, null, 2));
 
-  const targetScript = join(dir, "scripts/api-contract.ts");
-  mkdirSync(dirname(targetScript), { recursive: true });
-  cpSync(scriptSource, targetScript);
-
   for (const [rel, content] of Object.entries(files)) {
     write(rel, content);
   }
@@ -64,7 +60,7 @@ function createFixture(
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
     run: (...args: string[]) => spawnSync(
       process.execPath,
-      ["--experimental-strip-types", targetScript, ...args],
+      ["--experimental-strip-types", scriptSource, "--package", dir, ...args],
       { cwd: dir, encoding: "utf8", timeout: 15_000 },
     ),
   };

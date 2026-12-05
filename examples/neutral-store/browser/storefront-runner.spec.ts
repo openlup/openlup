@@ -11,15 +11,14 @@ import { createFixtureBindings, createPageHandle, runStorefrontScenario, storefr
 import { ACQUISITION_TERMS_CAPABILITY, type CommerceQuoteV2 } from '@openlup/platform/pricing';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
-  fixtureOutcomes, fixtureRecheck, fixtureWidths, openStorefrontObserver, postSandboxCapture, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
-  starterStorefrontCommands, storefrontBuildIdentity, storefrontTestTimeoutMs, writeStorefrontVerdict,
+  fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, fixtureWidths, openStorefrontObserver, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
+  starterStorefrontCommands, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict,
   type StorefrontProof,
 } from './storefront-proof-kit.ts';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { installedAcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
-import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-mode.ts';
 import { createNativeQuoteService, quoteFailure } from '../host/quote-composition.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
@@ -150,31 +149,17 @@ async function lateAnswerRefusesAnotherOrder(subject: string, credential: () => 
   }
 }
 
-function fixtureSession(page: Page, origin: string, scenario: string) {
-  const handle = createPageHandle(page, { origin });
-  let currentSubject: string | undefined;
-  const observer: StorefrontObserver = {
-    kind: 'fixture',
-    async ledger(subject) {
-      if (currentSubject !== subject) {
-        const address = await page.request.get(fixtureScenarioAddress(scenario), { maxRedirects: 0 });
-        if (address.status() !== 303) throw new Error(`Fixture scenario address returned HTTP ${address.status()}.`);
-        currentSubject = subject;
-      }
-      const response = await page.request.get(fixtureObserverAddress, { params: { subject } });
-      if (!response.ok()) throw new Error(`Fixture observer returned HTTP ${response.status()}.`);
-      return (await response.json()).value;
-    },
-  };
-  return {
-    observer,
-    handle: { ...handle, async clearClientState() {
-      // The runner sampled this session's empty ledger. Preserve its authority cookie while clearing the UI.
-      const cookies = await page.context().cookies(origin);
-      await handle.clearClientState!();
-      await page.context().addCookies(cookies);
-    } },
-  };
+function databaseSession(page: Page) {
+  const handle = createPageHandle(page, { origin: material.baseURL });
+  const credential = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as { orderRef: string; token: string } | null,
+    purchaseRecordKey(proof.configuration));
+  const lateAnswer = createStarterLateAnswer({ request: page.request, baseURL: material.baseURL, ownerUrl: material.ownerUrl, credential });
+  let lateAnswerChecked = false;
+  const outcomes = createStarterOutcomeDriver(handle, { timeoutMs: 10_000, counter: page, async lateAnswer(subject) {
+    if (!lateAnswerChecked) { lateAnswerChecked = true; await lateAnswerRefusesAnotherOrder(subject, credential); }
+    await lateAnswer(subject);
+  } });
+  return { handle, observer: observer!.observer, outcomes };
 }
 
 for (const scenario of storefrontScenarios) {
@@ -186,34 +171,15 @@ for (const scenario of storefrontScenarios) {
       test.setTimeout(storefrontTestTimeoutMs(scenario));
       await page.setViewportSize({ width, height: 900 });
       const tier = fixture ? 'fixture_preview' : 'postgres_sandbox';
-      const session = fixture ? fixtureSession(page, baseURL!, scenario.id) : {
-        handle: createPageHandle(page, { origin: material.baseURL }), observer: observer!.observer,
-      };
+      const session = fixture ? fixtureScenarioSession(page, baseURL!, scenario.id, proof.configuration) : databaseSession(page);
       const runId = randomUUID();
-      const credential = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as { orderRef: string; token: string } | null,
-        purchaseRecordKey(proof.configuration));
-      const fixtureCapture = async () => {
-        const record = await credential();
-        if (!record) throw new Error('The active fixture checkout has no purchase record.');
-        await postSandboxCapture(page.request, baseURL!, { orderRef: record.orderRef, token: record.token });
-      };
-      const lateAnswer = fixture ? fixtureCapture : createStarterLateAnswer({ request: page.request, baseURL: material.baseURL, ownerUrl: material.ownerUrl, credential });
-      let lateAnswerChecked = false;
-      const sandbox = createStarterOutcomeDriver(session.handle, { timeoutMs: 10_000, counter: page,
-        lateAnswer: async subject => {
-          if (!fixture && !lateAnswerChecked) { lateAnswerChecked = true; await lateAnswerRefusesAnotherOrder(subject, credential); }
-          await lateAnswer(subject);
-        } });
-      const outcomes = fixture ? {
-        capabilities: fixtureOutcomes,
-        produce: (outcome: string, context: { subject: string }) => sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context),
-      } : sandbox;
       const result = await runStorefrontScenario({
+        ...storefrontRunnerOptions(tier),
         scenario, profile: proof.configuration, width, page: session.handle, observer: session.observer, tier,
         commands: starterStorefrontCommands, proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
         build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
-        outcomes,
+        outcomes: session.outcomes,
       });
       if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
       const { verdict } = result;

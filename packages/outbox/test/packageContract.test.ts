@@ -7,14 +7,15 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const directory = join(root, "packages/outbox");
+const apiContractScript = join(root, "packages/core/scripts/api-contract.ts");
 it("the actual API checker rejects declaration drift and accepts its reviewed matching snapshot", () => {
   const base = join(root, ".context/scratch/outbox-api-falsifier"); mkdirSync(base, { recursive: true });
   const fixture = mkdtempSync(join(base, "case-"));
   try {
-    for (const file of ["package.json", "release-gates.json", "dist", "api", "scripts/api-contract.ts"]) {
+    for (const file of ["package.json", "release-gates.json", "dist", "api"]) {
       mkdirSync(dirname(join(fixture, file)), { recursive: true }); cpSync(join(directory, file), join(fixture, file), { recursive: true });
     }
-    const run = () => spawnSync(process.execPath, ["--experimental-strip-types", join(fixture, "scripts/api-contract.ts")], { encoding: "utf8", timeout: 10_000 });
+    const run = () => spawnSync(process.execPath, ["--experimental-strip-types", apiContractScript, "--package", fixture], { encoding: "utf8", timeout: 10_000 });
     expect(run().status).toBe(0);
     const contract = JSON.parse(readFileSync(join(fixture, "release-gates.json"), "utf8")).packageSurface["."];
     const entrypoint = join(fixture, contract.entrypoint), previous = readFileSync(entrypoint, "utf8").replace(/^\/\/# sourceMappingURL=.*$/gm, "").trimEnd();
@@ -83,13 +84,10 @@ it.each(["core", "outbox"])("%s api:update accepts a fragment alone and refuses 
     write("package.json", JSON.stringify(manifest)); write("release-gates.json", JSON.stringify(gates));
     write(contract.entrypoint, "export declare const fixture: string;\n");
     for (const path of contract.packageSmokeEvidence) write(path, "// Fixture evidence.\n");
-    for (const file of ["api-contract.ts", ...(name === "core" ? ["public-api-config.ts"] : [])]) {
-      const target = join(fixture, "scripts", file); mkdirSync(dirname(target), { recursive: true }); cpSync(join(source, "scripts", file), target);
-    }
     const git = (args: string[]) => execFileSync("git", args, { cwd: fixture, encoding: "utf8" });
     git(["init", "--quiet"]); git(["add", "."]);
     git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture"]);
-    const run = () => spawnSync(process.execPath, ["--experimental-strip-types", join(fixture, "scripts/api-contract.ts"), "--update"], { encoding: "utf8", timeout: 10_000 });
+    const run = () => spawnSync(process.execPath, ["--experimental-strip-types", apiContractScript, "--package", fixture, "--update"], { encoding: "utf8", timeout: 10_000 });
     const refusal = run(); expect(refusal.status).not.toBe(0); expect(refusal.stderr).toContain("add or modify changes/*.md");
     rmSync(join(fixture, contract.snapshot));
     write("changes/api-update.md", "- Review the changed API snapshot.\n");
