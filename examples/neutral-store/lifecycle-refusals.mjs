@@ -312,13 +312,13 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     recheck: 'Repeat the upgrade with the corrected options.',
   },
   starter_upgrade_carrier_missing: {
-    cause: 'The verified snapshot channel has no readable carrier for that version.',
-    fix: 'Check the origin and target versions, install a platform package with the carrier digests, and check the named release or tag address.',
+    cause: 'The tagged source or documented backfill has no readable carrier for that version.',
+    fix: 'Check the origin and target versions, install a Platform package with the carrier digests, and check the source addresses in the error.',
     recheck: 'Repeat the upgrade plan.',
   },
   starter_upgrade_carrier_invalid: {
     cause: 'The carrier does not match the platform package’s recorded identity.',
-    fix: 'Use the exact carrier for that release from the named release or tag.',
+    fix: 'Use the exact carrier from the version tag or its documented backfill.',
     recheck: 'Repeat the upgrade plan.',
   },
   starter_upgrade_candidate_invalid: {

@@ -12,6 +12,10 @@ import { evidenceDiff, starterUpgrade } from '../starter-upgrade.mjs';
 const block = line => `<!-- BEGIN:openlup-agent-rules -->\n${line}\n<!-- END:openlup-agent-rules -->`;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const carrier = (version, file) => JSON.stringify({ version, files: { 'managed.txt': file, 'starter-upgrade.mjs': 'export {};\n' } });
+const source = 'https://raw.githubusercontent.com/openlup/openlup';
+const tag = version => `openlup-core-v${version}`;
+const snapshotUrl = (version, ref = tag(version)) => `${source}/${ref}/examples/neutral-store/release-inputs/${tag(version)}/snapshot.json`;
+const rulesUrl = version => `${source}/${tag(version)}/examples/neutral-store/AGENTS.template.md`;
 
 async function store(t, oldVersion = '1.6.0', backfilled = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'openlup-starter-upgrade-test-')));
@@ -56,9 +60,10 @@ export function storefrontProofMatrix(root, tier) {
     const version = /openlup-core-v(\d+\.\d+\.\d+)/u.exec(address)?.[1];
     const release = releases[version];
     if (!release || omit.has(version)) return new Response(null, { status: 404 });
-    if (address.endsWith('AGENTS.template.md')) return new Response(release.rules);
-    if (backfilled && version === oldVersion && !address.includes('/main/')) return new Response(null, { status: 404 });
-    return new Response(release.snapshot);
+    if (address === rulesUrl(version)) return new Response(release.rules);
+    const snapshotRef = backfilled && version === oldVersion ? 'main' : tag(version);
+    if (address === snapshotUrl(version, snapshotRef)) return new Response(release.snapshot);
+    return new Response(null, { status: 404 });
   };
   const invoke = (args, commands = lifecycle) => starterUpgrade(root, args, async () => ({
     starterVersion: oldVersion, record: '.starter-origin.json',
@@ -68,16 +73,20 @@ export function storefrontProofMatrix(root, tier) {
 }
 
 test('the starter resolves both carriers by version and planning leaves store bytes untouched', async t => {
-  const { target, run, read, log, omit, releases } = await store(t);
+  const { target, run, read, log, omit, releases, calls } = await store(t);
+  const from = '1.6.0';
   const origin = await read('.starter-origin.json'), guide = await read('AGENTS.md');
   assert.equal(await run('--plan'), 0);
+  assert.deepEqual(calls, [snapshotUrl(from), rulesUrl(from), snapshotUrl(target), rulesUrl(target)]);
   assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]).files.map(({ action }) => action), ['replace', 'replace', 'unchanged']);
   assert.equal(await read('managed.txt'), 'before\n');
   assert.equal(await read('.starter-origin.json'), origin);
   assert.equal(await read('AGENTS.md'), guide);
+  calls.length = 0;
   omit.add(target);
   await assert.rejects(run('--plan'), error => error.code === 'starter_upgrade_carrier_missing'
     && error.observed.includes(`openlup-core-v${target}/snapshot.json`));
+  assert.deepEqual(calls, [snapshotUrl(from), rulesUrl(from), snapshotUrl(target), rulesUrl(target)]);
   omit.clear();
   const original = releases[target].snapshot;
   releases[target].snapshot = original + '\n';
@@ -112,7 +121,7 @@ test('planning an older origin uses the backfill and prints an executable local 
   const { target, put, read, run, log, omit, calls } = await store(t, from, true);
   await put('managed.txt', 'store edit\n');
   assert.equal(await run('--plan'), 1);
-  assert.ok(calls.some(address => address.includes(`/main/examples/neutral-store/release-inputs/openlup-core-v${from}/snapshot.json`)));
+  assert.deepEqual(calls, [snapshotUrl(from), snapshotUrl(from, 'main'), rulesUrl(from), snapshotUrl(target), rulesUrl(target)]);
   const [conflict] = JSON.parse(log.mock.calls.at(-1).arguments[0]).conflicts;
   assert.equal(conflict.code, 'upgrade_managed_file_edited');
   assert.match(conflict.fix, new RegExp(`--to ${target} --restore 'managed.txt'`, 'u'));

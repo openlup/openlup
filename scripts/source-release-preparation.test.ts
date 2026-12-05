@@ -27,10 +27,6 @@ function fixture() {
   for (const { path } of PUBLIC_PACKAGE_EXECUTION_SURFACES) write(path, path === "package.json" ? JSON.stringify({ workspaces: JSON.parse(readFileSync(join(ROOT, path), "utf8")).workspaces, scripts: Object.fromEntries(PUBLIC_PACKAGE_COMMANDS.map(({ name, command }) => [name, command])) }) : readFileSync(join(ROOT, path)));
   // This fixture owns its 0.17.0 release regardless of the current package set.
   write("packages/core/package.json", JSON.stringify({ ...JSON.parse(read("packages/core/package.json")), version: "0.17.0" }, null, 2) + "\n");
-  // This historical release fixture predates starter carrier publication.
-  const platformManifest = JSON.parse(read("packages/platform/package.json"));
-  delete platformManifest.openlupStarterSnapshots;
-  write("packages/platform/package.json", JSON.stringify(platformManifest, null, 2) + "\n");
   write("README.md", "# Fixture\n");
   write("docs/platform/adopter-kit/dependabot.template.yml", 'groups:\n  openlup:\n    patterns:\n      - "@openlup/*"\n');
   write("packages/platform/src/middle/index.ts", "export const middle = 1;\n");

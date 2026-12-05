@@ -1606,7 +1606,7 @@ it.each([false, true])("bootstraps the carrier upgrade from the 1.1.0 extraction
     [`${raw}/main/examples/neutral-store/release-inputs/openlup-core-v1.1.0/snapshot.json`]: backfill,
     [`${raw}/openlup-core-v1.1.0/examples/neutral-store/AGENTS.template.md`]: previousGuide,
     [`${raw}/openlup-core-v${version}/examples/neutral-store/AGENTS.template.md`]: targetGuide,
-    [`https://github.com/openlup/openlup/releases/download/openlup-core-v${version}/starter-snapshot.json`]: snapshot,
+    [`${raw}/openlup-core-v${version}/examples/neutral-store/release-inputs/openlup-core-v${version}/snapshot.json`]: snapshot,
   };
   const transport = join(directory, "transport.mjs");
   writeFileSync(transport, `const responses = ${JSON.stringify(responses)};

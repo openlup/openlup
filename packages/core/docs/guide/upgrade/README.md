@@ -16,7 +16,8 @@ as the starting point; older entries may be in the package's
 ## Starter upgrade order
 
 Use the [starter upgrade command](application-files.md#upgrade-a-starter) to plan,
-rehearse, and apply managed files from verified carriers. For each adjacent hop,
+rehearse, and apply managed files from digest-verified carriers in tagged
+source, with documented backfills for older origins. For each adjacent hop,
 follow the database and owned-file migration steps for the target release.
 For a starter on an earlier release, use its manual file procedure or the
 target launcher's bootstrap invocation.

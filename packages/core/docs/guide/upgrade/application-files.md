@@ -26,10 +26,12 @@ owned files as directed there. In the store root, run:
 ```
 
 The plan prints JSON without writing. It reads the predecessor version from the
-store's origin and the target from its Core release carrier. The installed
-Platform package pins the carrier digests. For a newer target, the command can
-read the pins from the exact published Platform package. Backfilled carriers
-supply the same comparison for older origins, including 0.43.0 and 1.1.0.
+store's origin and fetches each carrier from the corresponding Core version
+tag. For an older origin whose tag lacks a snapshot, it reads the documented
+backfill on `main`, including for 0.43.0 and 1.1.0. Agent rules come from the
+version tag even when the snapshot comes from the backfill. The installed
+Platform package pins both digests. For a newer target, the command can read
+the pins from the exact published Platform package.
 For a checkout with the earlier explicit-snapshot launcher, run
 `node /path/to/target-extraction/lifecycle.mjs upgrade --root /path/to/store --to <version> --plan`
 from a target extraction with its packages installed. Keep the same launcher and

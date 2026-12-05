@@ -10,7 +10,6 @@ import { starterRefusals } from './lifecycle-refusals.mjs';
 
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const sha256 = value => createHash('sha256').update(value).digest('hex');
-const repository = 'https://github.com/openlup/openlup';
 const raw = 'https://raw.githubusercontent.com/openlup/openlup';
 const registry = 'https://registry.npmjs.org';
 const originName = '.starter-origin.json';
@@ -51,22 +50,21 @@ async function platformPins(version, fetcher) {
 
 export async function releasedSnapshot(version, pins, fetcher, backfill, recheck) {
   const path = carrierPath(version), tag = ref(version);
-  const asset = `${repository}/releases/download/${tag}/starter-snapshot.json`;
   const atTag = `${raw}/${tag}/${path}`, atMain = `${raw}/main/${path}`;
+  const locations = backfill ? `${atTag} or its backfill at ${atMain}` : atTag;
   const pin = pins?.[version];
   if (!pin) refuse('starter_upgrade_carrier_missing', path,
-    `No platform digest for ${version}. Expected ${asset} or ${atTag}${backfill ? `, with a backfill at ${atMain}` : ''}.`, recheck);
+    `No platform digest for ${version}. Expected ${locations}.`, recheck);
   const guide = `${raw}/${tag}/examples/neutral-store/AGENTS.template.md`;
   let bytes, rules;
   try {
-    bytes = await download(asset, fetcher) ?? await download(atTag, fetcher)
-      ?? (backfill ? await download(atMain, fetcher) : undefined);
+    bytes = await download(atTag, fetcher) ?? (backfill ? await download(atMain, fetcher) : undefined);
     rules = (await download(guide, fetcher))?.toString('utf8').match(agentRules)?.[0];
   } catch {
-    refuse('starter_upgrade_carrier_missing', path, `Could not read the carrier or agent rules for ${version} at ${asset}, ${atTag} or ${guide}.`, recheck);
+    refuse('starter_upgrade_carrier_missing', path, `Could not read the carrier at ${locations} or the agent rules at ${guide}.`, recheck);
   }
   if (!bytes || !rules) refuse('starter_upgrade_carrier_missing', path,
-    `Expected ${asset} or ${atTag}${backfill ? `, or the backfill at ${atMain}` : ''}, and the guide at ${guide}.`, recheck);
+    `Expected the carrier at ${locations} and the guide at ${guide}.`, recheck);
   if (sha256(bytes) !== pin.snapshot || sha256(rules) !== pin.rules)
     refuse('starter_upgrade_carrier_invalid', path, `The snapshot or agent rules for ${version} differ from the platform digest.`, recheck);
   const snapshot = json(bytes);
