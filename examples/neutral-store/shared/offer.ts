@@ -3,6 +3,21 @@ import type { PurchaseMode, StoreConfig } from './config.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { estimateOffer } from './offer-estimate.ts';
 
+export interface ExpectedTotal {
+  amountMinor: number;
+  currency: string;
+}
+
+export function isExpectedTotal(value: unknown): value is ExpectedTotal {
+  return isRecord(value) && Object.keys(value).length === 2
+    && typeof value.amountMinor === 'number' && Number.isSafeInteger(value.amountMinor) && value.amountMinor >= 0
+    && typeof value.currency === 'string' && /^[A-Z]{3}$/.test(value.currency);
+}
+
+export function matchesExpectedTotal(expected: ExpectedTotal, quoted: ExpectedTotal): boolean {
+  return expected.amountMinor === quoted.amountMinor && expected.currency === quoted.currency;
+}
+
 export interface CartLine {
   sku: string;
   quantity: number;

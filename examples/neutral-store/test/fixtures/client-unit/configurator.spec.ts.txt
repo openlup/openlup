@@ -31,7 +31,8 @@ for (const differentStorage of [false, true]) {
     }>;
     const material = entries.find(entry => entry.id === configuration)!;
     const owner = new pg.Pool({ connectionString: material.ownerUrl ?? (await readFile(material.ownerUrlFile!, 'utf8')).trim() });
-    const app = await mkdtemp(resolve('.context', 'client-restart-'));
+    const app = await mkdtemp(resolve('.context/care-browser', 'client-restart-'));
+    const runtimeUrlFile = join(material.runtimeUrl ? app : material.state, 'runtime-url');
     const listener = createServer().listen(0, '127.0.0.1');
     await once(listener, 'listening');
     const { port } = listener.address() as AddressInfo;
@@ -53,8 +54,7 @@ for (const differentStorage of [false, true]) {
     const start = async () => {
       child = spawn(process.execPath, [join(app, 'host/server.ts'),
         '--configuration', configuration, '--port', String(port),
-        ...(material.runtimeUrl ? ['--database-url', material.runtimeUrl]
-          : ['--database-url-file', join(material.state, 'runtime-url')]),
+        '--database-url-file', runtimeUrlFile,
         '--quote-acceptance-key-file', join(material.state, 'quote-key.json'),
         '--catalogue-publication-password-file', join(material.state, 'publication-password'),
       ], { cwd: material.state, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -66,6 +66,7 @@ for (const differentStorage of [false, true]) {
       FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
       WHERE lower(c.email)=lower($1) AND o.status='pending_payment'`, [email])).rows[0].count;
     try {
+      if (material.runtimeUrl) await writeFile(runtimeUrlFile, material.runtimeUrl, { mode: 0o600 });
       for (const path of ['host', 'shared', 'client-unit.mjs', 'package.json'])
         await cp(path, join(app, path), { recursive: true });
       await cp('owned', join(app, 'owned'), { recursive: true,
@@ -89,6 +90,8 @@ for (const differentStorage of [false, true]) {
       await page.getByLabel(words.email, { exact: true }).fill(email);
       await page.getByLabel(words.email, { exact: true }).blur();
       await (await quote).finished();
+      // The buyer reviews the rendered quote before consenting. The HTTP response can finish first.
+      await expect(page.getByRole('complementary', { name: words.boxSummary })).toBeVisible();
       await page.getByLabel(words.termsAccept).check();
       const pending = page.waitForEvent('requestfailed', request => request.url().endsWith('/api/actions/checkout.create'));
       await page.route('**/api/actions/checkout.create', async route => {
@@ -96,7 +99,11 @@ for (const differentStorage of [false, true]) {
         const key = checkoutRecordKey(configuration);
         await page.evaluate(([recordKey, payload]) => {
           const record = JSON.parse(sessionStorage.getItem(recordKey) ?? 'null');
-          sessionStorage.setItem('witness:reviewed-purchase', JSON.stringify({ reviewed: record.fingerprint, body: payload }));
+          // Scoped bindings move the original review scope out of the request body and into a header.
+          const scope = typeof record.checkoutScope === 'string' ? { checkoutScope: record.checkoutScope } : {};
+          sessionStorage.setItem('witness:reviewed-purchase', JSON.stringify({
+            reviewed: record.fingerprint, body: { ...payload, ...scope },
+          }));
         }, [key, body] as const);
         await route.fetch();
         await route.abort();

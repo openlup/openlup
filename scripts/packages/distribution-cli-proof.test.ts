@@ -14,7 +14,7 @@ import { readToolchainPins, resolveNpmCli } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { encodeStarterSnapshot, readStarterCarrierSnapshot } from "./starter-snapshot.ts";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
-import { migrateStarterOwned, reconcileManagedCustomization, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
+import { migrateStarterOwned, reconcileManagedCustomization, starterFixtureCheckoutFiles, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
   includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
@@ -1495,13 +1495,18 @@ it.each([true, false])("upgrades owned client import checks and preserves client
   expect(readFileSync(join(app, client), "utf8")).toBe(source);
 });
 
-it.each([true, false])("upgrades fixture quote pricing with owned seed bytes intact, pristine=%s", pristine => {
+it.each([
+  { files: starterFixtureQuoteFiles, phase: "fixture-quote", customization: "quote", pristine: true },
+  { files: starterFixtureQuoteFiles, phase: "fixture-quote", customization: "quote", pristine: false },
+  { files: starterFixtureCheckoutFiles, phase: "fixture-checkout", customization: "fixture checkout", pristine: true },
+  { files: starterFixtureCheckoutFiles, phase: "fixture-checkout", customization: "fixture checkout", pristine: false },
+])("upgrades $phase with owned seed bytes intact, pristine=$pristine", ({ files, phase, customization, pristine }) => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
   const ownedSeed = "owned/demo-seed.ts";
-  const ownership = { managed: ["package.json", ...starterFixtureQuoteFiles],
+  const ownership = { managed: ["package.json", ...files],
     owned: ["owned/store.config.ts", "owned/fragments.ts", ownedSeed], generated: [] };
   write("ownership.json", { ...ownership,
-    managed: pristine ? ownership.managed.filter(path => path !== starterFixtureQuoteFiles[0]) : ownership.managed });
+    managed: pristine ? ownership.managed.filter(path => path !== files[0]) : ownership.managed });
   candidate("ownership.json", ownership);
   for (const save of [write, candidate]) {
     save("owned/store.config.ts", "#3d6657");
@@ -1509,8 +1514,8 @@ it.each([true, false])("upgrades fixture quote pricing with owned seed bytes int
   }
   write(ownedSeed, "// Local catalogue and pricing seed.\n");
   candidate(ownedSeed, "// Default catalogue and pricing seed.\n");
-  for (const path of starterFixtureQuoteFiles) {
-    if (!pristine || path !== starterFixtureQuoteFiles[0]) write(path, "// Previous quote composition.\n");
+  for (const path of files) {
+    if (!pristine || path !== files[0]) write(path, "// Previous quote composition.\n");
     candidate(path, readFileSync(resolve("examples/neutral-store", path), "utf8"));
   }
   mkdirSync(join(target, "node_modules/.bin"));
@@ -1520,10 +1525,10 @@ it.each([true, false])("upgrades fixture quote pricing with owned seed bytes int
   expect(typeof finish).toBe("function");
   if (finish) finish();
   expect(evidence.phases).toContainEqual({ name: "interrupt-and-refuse", result: "PASS" });
-  expect(evidence.phases.some(({ name }) => name === "fixture-quote-reconciliation")).toBe(!pristine);
-  for (const path of starterFixtureQuoteFiles) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
+  expect(evidence.phases.some(({ name }) => name === `${phase}-reconciliation`)).toBe(!pristine);
+  for (const path of files) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
   expect(readFileSync(join(app, ownedSeed), "utf8")).toBe("// Local catalogue and pricing seed.\n");
-  if (!pristine) expect(readFileSync(join(app, "owned/upgrade-notes/fixture-quote.ts"), "utf8")).toContain("// Local quote customization.");
+  if (!pristine) expect(readFileSync(join(app, `owned/upgrade-notes/${phase}.ts`), "utf8")).toContain(`// Local ${customization} customization.`);
 });
 
 it.each([true, false])("upgrades checkout with a changed quota descriptor, pristine=%s", pristine => {

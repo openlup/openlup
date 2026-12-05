@@ -277,8 +277,13 @@ test('fixture proof reads survive a socket reset while a separate session switch
   const selection = fixtureScenarioAddress('decline_retry');
   assert.deepEqual(await observer.ledger(subject), ledger);
   assert.equal((await other.get(fixtureScenarioAddress(scenario), { maxRedirects: 0 })).status(), 303);
+  const headers = () => ({ Origin: origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() });
+  const input = purchase();
+  const quoted = await first.post('/api/actions/offer.validate', { data: input, headers: headers() });
+  assert.equal(quoted.status(), 200);
+  const { value: { expectedTotal } } = await quoted.json();
   const created = await first.post('/api/actions/checkout.create', {
-    data: purchase(), headers: { Origin: origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+    data: { ...input, expectedTotal }, headers: headers(),
   });
   assert.equal(created.status(), 200);
 
@@ -304,7 +309,9 @@ test('a fixture checkout retries a declined payment and settles the new attempt'
   const host = await start(t, fixtureArgs);
   const scenario = '/api/fixtures/scenario/decline_retry';
   const { cookie } = await host.open(scenario);
-  const created = await host.action('checkout.create', purchase(), cookie);
+  const input = purchase();
+  const { value: { expectedTotal } } = await host.action('offer.validate', input, cookie);
+  const created = await host.action('checkout.create', { ...input, expectedTotal }, cookie);
   assert.equal(created.ok, true);
   const { orderRef, token } = created.value;
   const continuation = { orderRef, token };
@@ -355,7 +362,9 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
     const mode = scenario.purchaseMode === 'one_time' ? 'one_time' : scenario.purchaseMode === 'subscription' ? 'subscription' : undefined;
     assert.ok(mode, scenario.id);
     assert.equal(target.pathname + target.search, proof?.routes?.selectionEntry?.[mode]);
-    const input = purchase(mode);
+    const selection = { ...purchase(mode), acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+    const { value: { expectedTotal } } = await host.action('offer.validate', selection, cookie);
+    const input = { ...selection, expectedTotal };
     const key = randomUUID();
     const { value: order } = await host.action('checkout.create', input, cookie, key);
     const continuation = { orderRef: order.orderRef, token: order.token };

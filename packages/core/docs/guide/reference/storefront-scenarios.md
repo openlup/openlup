@@ -291,7 +291,7 @@ Sell status: unsupported none declared | bindings unconfirmed none declared | pr
 | --- | --- |
 | Surface | `checkout` |
 | Expected state anchor | `declined` |
-| Reach | `driven` |
+| Reach | `address` |
 | Clock (epoch milliseconds) | `1800000000000` |
 | Identifier seed | `checkout-declined_retry_same_attempt` |
 | Scenarios | None yet |
@@ -306,7 +306,7 @@ Sell status: unsupported none declared | bindings unconfirmed none declared | pr
 | --- | --- |
 | Surface | `checkout` |
 | Expected state anchor | `awaiting_payment` |
-| Reach | `driven` |
+| Reach | `address` |
 | Clock (epoch milliseconds) | `1800000000000` |
 | Identifier seed | `checkout-handoff_resumed` |
 | Scenarios | None yet |
