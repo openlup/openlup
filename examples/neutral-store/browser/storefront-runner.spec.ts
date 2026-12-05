@@ -1,4 +1,4 @@
-// Both tiers drive the managed pages and run the catalogue's controls. The database tier retains one worker and
+// Both tiers drive the declared pages and run the catalogue's controls. The database tier retains one worker and
 // resets its attempt quota. The fixture tier uses an independent scripted session for each clean and control run.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -6,14 +6,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import pg from 'pg';
-import { test, expect, type Page, type Response } from '@playwright/test';
+import { test, expect, type Frame, type Page, type Request, type Response } from '@playwright/test';
 import { createFixtureBindings, createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
 import { ACQUISITION_TERMS_CAPABILITY, type CommerceQuoteV2 } from '@openlup/platform/pricing';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
-  fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, fixtureWidths, openStorefrontObserver, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
+  failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, fixtureWidths, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
   starterStorefrontCommands, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
-  type StorefrontProof,
+  type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
 import { purchaseRecordKey } from '../shared/storefront-bindings.ts';
 import { installedAcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
@@ -155,8 +155,7 @@ async function lateAnswerRefusesAnotherOrder(subject: string, credential: () => 
   }
 }
 
-function databaseSession(page: Page) {
-  const handle = createPageHandle(page, { origin: material.baseURL });
+function databaseSession(page: Page, handle: ReturnType<typeof createPageHandle>) {
   const credential = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as { orderRef: string; token: string } | null,
     purchaseRecordKey(proof.configuration));
   const lateAnswer = createStarterLateAnswer({ request: page.request, baseURL: material.baseURL, ownerUrl: material.ownerUrl, credential });
@@ -168,6 +167,71 @@ function databaseSession(page: Page) {
   return { handle, observer: observer!.observer, outcomes };
 }
 
+/**
+ * Observe the exact requests routed through the runner's interceptor. Keep a
+ * serving digest only after the response's main-frame navigation commits.
+ */
+function measureCheckout(page: Page, origin: string, matchesCreate: typeof starterStorefrontCommands.create) {
+  const storeOrigin = new URL(origin).origin;
+  const creates: CheckoutCreate[] = [];
+  let navigation: Request | undefined;
+  let response: Response | undefined;
+  let committedBuild: string | null = null;
+  const mainFrame = (request: Request) => {
+    try { return request.frame() === page.mainFrame(); } catch { return false; }
+  };
+  const started = (request: Request) => {
+    if (!request.isNavigationRequest() || !mainFrame(request)) return;
+    navigation = request;
+    response = undefined;
+    committedBuild = null;
+  };
+  const responded = (candidate: Response) => {
+    if (candidate.request() === navigation) response = candidate;
+  };
+  const navigated = (frame: Frame) => {
+    if (frame !== page.mainFrame() || !navigation) return;
+    committedBuild = response?.url() === frame.url() ? response.headers()[clientBuildHeader] ?? null : null;
+    navigation = undefined;
+    response = undefined;
+  };
+  page.on('request', started);
+  page.on('response', responded);
+  page.on('framenavigated', navigated);
+
+  type Handler = Parameters<Parameters<typeof createPageHandle>[0]['route']>[1];
+  const routed = new Map<Handler, (route: Parameters<Parameters<Page['route']>[1]>[0]) => Promise<void>>();
+  const handle = createPageHandle({
+    goto: page.goto.bind(page), reload: page.reload.bind(page), url: page.url.bind(page), viewportSize: page.viewportSize.bind(page),
+    waitForTimeout: page.waitForTimeout.bind(page), locator: page.locator.bind(page), context: page.context.bind(page),
+    on: page.on.bind(page), off: page.off.bind(page),
+    route(url, handler) {
+      const wrapped: NonNullable<ReturnType<typeof routed.get>> = route => {
+        const request = route.request();
+        const target = new URL(request.url());
+        if (matchesCreate({ method: request.method(), path: target.pathname })) {
+          const source = mainFrame(request) ? new URL(request.frame().url()) : undefined;
+          const sameOrigin = source?.origin === storeOrigin && target.origin === storeOrigin;
+          creates.push(sameOrigin ? { path: source.pathname, build: committedBuild } : { path: null, build: null });
+        }
+        return handler(route);
+      };
+      routed.set(handler, wrapped);
+      return page.route(url, wrapped);
+    },
+    unroute(url, handler) {
+      const wrapped = routed.get(handler);
+      routed.delete(handler);
+      return page.unroute(url, wrapped);
+    },
+  }, { origin });
+  return { handle, creates, close() {
+    page.off('request', started);
+    page.off('response', responded);
+    page.off('framenavigated', navigated);
+  } };
+}
+
 for (const scenario of storefrontScenarios) {
   const widths = declaredWidths();
   for (const width of fixtureProject ? fixtureWidths(widths) : widths) {
@@ -177,7 +241,11 @@ for (const scenario of storefrontScenarios) {
       test.setTimeout(storefrontTestTimeoutMs(scenario));
       await page.setViewportSize({ width, height: 900 });
       const tier = fixture ? 'fixture_preview' : 'postgres_sandbox';
-      const session = fixture ? fixtureScenarioSession(page, baseURL!, scenario.id, proof.configuration) : databaseSession(page);
+      const origin = fixture ? baseURL! : material.baseURL;
+      const create = proof.createCommand ?? starterStorefrontCommands.create;
+      const checkout = proofOwnsCheckout(proof) ? measureCheckout(page, origin, create) : undefined;
+      const handle = checkout?.handle ?? createPageHandle(page, { origin });
+      const session = fixture ? fixtureScenarioSession(page, origin, scenario.id, proof.configuration, handle) : databaseSession(page, handle);
       const runId = randomUUID();
       const documentBuilds: { path: string; build: string | null }[] = [];
       let documentBuild: string | null = null;
@@ -195,25 +263,36 @@ for (const scenario of storefrontScenarios) {
       const result = await runStorefrontScenario({
         ...storefrontRunnerOptions(tier),
         scenario, profile: proof.configuration, width, page: measuredPage, observer: session.observer, tier,
-        commands: { ...starterStorefrontCommands, create: proof.createCommand ?? starterStorefrontCommands.create },
+        commands: { ...starterStorefrontCommands, create },
         proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
         build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
         outcomes: session.outcomes,
-      }).finally(() => { page.off('response', rememberBuild); });
+      }).finally(() => {
+        page.off('response', rememberBuild);
+        checkout?.close();
+      });
       if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
       const observed = documentBuilds.values();
-      const verdict = { ...result.verdict, steps: result.verdict.steps.map(step => {
+      const verdict = { ...result.verdict, ...(checkout ? { checkoutCreates: checkout.creates } : {}), steps: result.verdict.steps.map(step => {
         if (step.path === null) return { ...step, clientBuild: null };
         const document = observed.next().value;
         return { ...step, clientBuild: document?.path === step.path ? document.build : null };
       }) };
-      await writeStorefrontVerdict(root, verdict);
-      const tag = env.OPENLUP_STOREFRONT_PROOF_RUN;
-      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width, configuration: proof.configuration });
       const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, fixture ? fixtureOutcomes : Object.keys(starterSandboxOutcomes)), verdict,
         { runId, scenario: scenario.id, width, proof, identity, tier });
-      const summary = formatStorefrontProofSummary([{ verdict, judgement }], { configuration: proof.configuration,
+      const stored = !judgement.ok && (positiveStorefrontVerdict(verdict) || judgement.refusal || checkout && verdict.result === 'not_run')
+        ? failedStorefrontVerdict(verdict, { run: null, step: null, ...(judgement.refusal ?? {
+          code: judgement.reason, observed: judgement.detail,
+          cause: 'The browser verdict did not satisfy the proof contract.',
+          fix: 'Check the browser diagnostics and correct the proof settings or checkout flow.',
+          recheck: fixture ? fixtureRecheck(scenario.id, width) : `npm run proof:postgres -- --scenario ${scenario.id}`,
+        }) })
+        : verdict;
+      await writeStorefrontVerdict(root, stored);
+      const tag = env.OPENLUP_STOREFRONT_PROOF_RUN;
+      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width, configuration: proof.configuration });
+      const summary = formatStorefrontProofSummary([{ verdict: stored, judgement }], { configuration: proof.configuration,
         clientDigest: summaryClientDigest(identity), ...(identity.ownedClientRoot ? { ownedRoot: identity.ownedClientRoot } : {}), tier, suppliedClient: !fixture && Boolean(env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT) });
       expect(judgement, summary).toEqual({ ok: true });
     });
