@@ -335,8 +335,7 @@ const starter = new URL("../../../../../examples/neutral-store/", import.meta.ur
 const starterFile = (name: string) => readFileSync(new URL(name, starter), "utf8");
 
 describe("E-03 guide starter requirements", () => {
-  const history = ["1.4.0", "1.5.0", "1.5.1"].map(version =>
-    JSON.parse(starterFile(`release-inputs/openlup-core-v${version}/snapshot.json`)) as { version: string; files: Record<string, string> });
+  const { files: released } = JSON.parse(starterFile("release-inputs/openlup-core-v1.5.1/snapshot.json")) as { files: Record<string, string> };
   const current = Object.fromEntries(["lifecycle.mjs", "package.json", "ownership.json"].map(path => [path, starterFile(path)]));
   const readCapabilities = (files: Record<string, string>) => {
     const lifecycle = files["lifecycle.mjs"]!;
@@ -352,14 +351,23 @@ describe("E-03 guide starter requirements", () => {
   };
 
   it.each([
-    ["resume checkout", guide, { fixture: true, postgres: true, preview: true, mark: true }],
-    ["own the client", readGuide("how-to/build/own-the-client.md"), { fixture: true, postgres: true, preview: true, ownedClient: true }],
-  ] as const)("%s advertises a starter that supplies the recipe", (_label, page, required) => {
-    const minimum = /^Requires starter ([\d.]+) or later/mu.exec(page)?.[1];
-    const released = history.find(({ version }) => version === minimum);
-    expect(readCapabilities(released?.files ?? current), `starter ${minimum}`).toMatchObject(required);
-    expect(minimum).toBe("1.6.0");
-    expect(readCapabilities(current)).toMatchObject(required);
+    ["resume checkout", guide, "The fixture proof, state-list and `mark-disposable` commands shown here", ["fixture", "preview", "mark"]],
+    ["own the client", readGuide("how-to/build/own-the-client.md"), "The owned-client build integration and the fixture proof and state-list commands shown here", ["fixture", "preview", "ownedClient"]],
+  ] as const)("%s warns that the recipe needs capabilities added after 1.5.1", (_label, page, subject, required) => {
+    const [, minimum, warning] = page.split("\n\n");
+    expect(minimum).toBe("Requires starter 1.5.0 or later; check `.starter-origin.json`.");
+    expect(warning?.replace(/\s+/gu, " ")).toBe(
+      `${subject} ship in a starter released after 1.5.1. If your starter reports an unknown command, upgrade the starter first.`,
+    );
+
+    const releasedCapabilities = readCapabilities(released);
+    const currentCapabilities = readCapabilities(current);
+    expect(releasedCapabilities.postgres).toBe(true);
+    expect(currentCapabilities.postgres).toBe(true);
+    for (const capability of required) {
+      expect(releasedCapabilities[capability], `starter 1.5.1: ${capability}`).toBe(false);
+      expect(currentCapabilities[capability], `source starter: ${capability}`).toBe(true);
+    }
   });
 });
 

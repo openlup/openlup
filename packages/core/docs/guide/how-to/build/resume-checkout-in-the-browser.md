@@ -1,10 +1,13 @@
 # Resume a checkout after a reload or lost response in the browser
 
-Requires starter 1.6.0 or later; check `.starter-origin.json`.
+Requires starter 1.5.0 or later; check `.starter-origin.json`.
+
+The fixture proof, state-list and `mark-disposable` commands shown here ship
+in a starter released after 1.5.1. If your starter reports an unknown command,
+upgrade the starter first.
 
 The controller binding works with the installed `@openlup/*` packages alone.
-The proof sections, starting at [The proof file](#the-proof-file), and the
-managed payment element integration require the 1.6.0 starter files.
+The proof sections start at [The proof file](#the-proof-file).
 
 `./lifecycle origin` reads extraction provenance from `.starter-origin.json`.
 For an upgraded store, follow the
@@ -421,7 +424,7 @@ Classify a `failed` result for the buyer's recovery view. A `load_failed`
 view can remount against the same handoff without starting another attempt.
 Keep the handoff in memory and unmount when the buyer leaves the page.
 
-The starter integration in this section requires starter 1.6.0 or later.
+Use a starter released after 1.5.1 for the managed payment element integration.
 Declare `ownedPaymentElement` in the store's owned payment rail.
 Set `modulePath` to a same-origin browser module under `public/` and
 `csp` to the required provider sources. The module exports `paymentElement`
