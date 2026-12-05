@@ -232,8 +232,13 @@ if (process.argv[2] === 'proof') {
   await put('client-unit.mjs', 'export {};\n');
   await mockInstall(t, root, target, put);
   const pristine = releases[target].snapshot;
-  for (const operation of [oldEntry, oldEntry.replace('checkout', 'account')]) {
-    releases[target].snapshot = addFiles(pristine, { 'operations.ts': operation, 'lifecycle.mjs': lifecycleCode, 'artifacts/README.md': 'After\n' });
+  for (const [operation, summary] of [
+    [oldEntry, 'Sell status: fixture witness.'],
+    [oldEntry.replace('checkout', 'account'), lifecycle.storefrontSellStatus().summary],
+  ]) {
+    releases[target].snapshot = addFiles(pristine, { 'operations.ts': operation, 'lifecycle.mjs': operation === oldEntry ? lifecycleCode : lifecycleCode.replace(
+      "JSON.stringify({ storefront: { sellStatus: { summary: 'Sell status: fixture witness.' } } })", "JSON.stringify({})"),
+    'artifacts/README.md': 'After\n' });
     await pinTarget();
     assert.notEqual(await run('--rehearse'), 0);
     assert.equal(await read('operations.ts'), oldEntry);
@@ -241,7 +246,7 @@ if (process.argv[2] === 'proof') {
     assert.equal(await read('owned/client/main.ts'), client);
     assert.equal(await read('.starter-origin.json'), JSON.stringify({ setVersion: oldVersion }));
     await assert.rejects(read('lifecycle.mjs'), { code: 'ENOENT' });
-    assert.equal(log.mock.calls.at(-1).arguments[0], 'Sell status: fixture witness.');
+    assert.equal(log.mock.calls.at(-1).arguments[0], summary);
   }
   releases[target].snapshot = addFiles(pristine, { 'operations.ts': oldEntry, 'lifecycle.mjs': lifecycleCode });
   await pinTarget();

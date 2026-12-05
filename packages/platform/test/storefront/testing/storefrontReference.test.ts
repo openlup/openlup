@@ -40,6 +40,13 @@ const firstColumn = (markdown: string) => rows(markdown).map(([first]) => first)
 describe("generated storefront reference pages", () => {
   it("R1 commits every page exactly as the package data renders it", () => {
     for (const name of storefrontReferencePages) expect(committed[name], `${name}: run the generator with --write`).toBe(rendered[name]);
+    expect(storefrontCapabilities.at(-1)).toEqual({
+      id: "purchase_continuation", level: "supported", meanwhile: null, closedBy: "platform",
+      statement: "Buyers can continue a purchase after an interrupted checkout",
+      appliesTo: { id: "uses_purchase_continuation", text: "Stores that use purchase continuation at checkout" },
+    });
+    expect(committed["storefront-capabilities.md"].match(/^### `purchase_continuation`$/gmu)).toHaveLength(1);
+    expect(storefrontSellStatus().summary).toMatch(/conditions undeclared [^.]*uses_purchase_continuation/u);
     expect(rendered["storefront-scenarios.md"]).toContain(`## Fixture states\n\n${storefrontSellStatus().summary}\n`);
     for (const name of storefrontReferencePages) {
       const lines = rendered[name].split("\n");

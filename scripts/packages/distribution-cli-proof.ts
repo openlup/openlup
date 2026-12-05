@@ -549,6 +549,12 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       const verification = site("upgrade_sell_status_decode", "upgrade_sell_status_decode_failed", () => JSON.parse(diagnosis.stdout));
       const summary = verification.storefront?.sellStatus?.summary;
       site("upgrade_sell_status_shape", "upgrade_sell_status_missing", () => assert(typeof summary === "string" && /^Sell status: [^\n]+$/u.test(summary)));
+      if (next.files["verification-input.ts"]?.includes("judgedVerdicts")) {
+        site("upgrade_empty_continuation_proof", "upgrade_empty_continuation_proof_changed", () => assert(
+          verification.storefront.sellStatus.capabilities.some((row: { id: string; condition: string; proof: string }) =>
+            row.id === "purchase_continuation" && row.condition === "applies" && row.proof === "not_run"),
+        ));
+      }
       site("upgrade_readiness_gap", "upgrade_readiness_gap_missing", () => assert(
         verification.storefront.flows[0].proven.gaps.some((finding: { cause: string }) => finding.cause.includes("activation_pending")),
       ));

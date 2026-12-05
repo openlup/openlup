@@ -90,6 +90,15 @@ export function evaluateStorefrontFlow(
   descriptor: StorefrontFlowDescriptor,
   input: Omit<StorefrontReadinessObservation, "verdicts"> & { readonly verdicts?: readonly StorefrontVerdict[] },
 ): StorefrontFlowReadiness {
+  return evaluateObservedStorefrontFlow(descriptor, input, true);
+}
+
+/** @internal */
+export function evaluateObservedStorefrontFlow(
+  descriptor: StorefrontFlowDescriptor,
+  input: Parameters<typeof evaluateStorefrontFlow>[1],
+  judged: boolean,
+): StorefrontFlowReadiness {
   const { build, recheck } = input;
   const supported: Level = descriptor.supported ? { state: "met", findings: [] } : { state: "unmet", findings: [{
     observed: `The installed version does not support ${descriptor.id}.`,
@@ -172,8 +181,13 @@ export function evaluateStorefrontFlow(
         };
       }
     }
+    const displayResult = refusal && (result === "passed" || result === "safety_only") ? "failed" : result;
+    if (!refusal && !judged && freshness === "current" && expected) {
+      refusal = refuse(`${place} has no host judgement.`, "The host supplied a raw verdict without a judged snapshot.",
+        "Run the matching proof on the reported build, supply the judged snapshot, and rerun verify.");
+    }
     evidence.set(id, {
-      scenario, tier, profile, channel, ...(width === undefined ? {} : { width }), result: refusal ? "failed" : result,
+      scenario, tier, profile, channel, ...(width === undefined ? {} : { width }), result: displayResult,
       control: { kind: control.kind, negates: control.negates, applied: control.applied, ...(control.action === undefined ? {} : { action: control.action }) },
       source: verdict.build.source, workspaceClaim: true, observer: harness.observer,
       build: {

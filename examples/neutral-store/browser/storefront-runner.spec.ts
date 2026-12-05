@@ -297,7 +297,7 @@ for (const scenario of storefrontScenarios) {
         : verdict;
       await writeStorefrontVerdict(root, stored);
       const tag = env.OPENLUP_STOREFRONT_PROOF_RUN;
-      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width, configuration: proof.configuration });
+      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width, configuration: proof.configuration, tier });
       const summary = formatStorefrontProofSummary([{ verdict: stored, judgement }], { configuration: proof.configuration,
         clientDigest: summaryClientDigest(identity), ...(identity.ownedClientRoot ? { ownedRoot: identity.ownedClientRoot } : {}), tier, suppliedClient: !fixture && Boolean(env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT) });
       expect(judgement, summary).toEqual({ ok: true });
