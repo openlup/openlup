@@ -1247,12 +1247,20 @@ it.each([false, true])("upgrades the 1.3.0 starter agent guide, customized=%s", 
   const path = "AGENTS.md";
   const previous = execFileSync("git", ["show", "openlup-core-v1.3.0:examples/neutral-store/AGENTS.template.md"], { encoding: "utf8" });
   const next = readFileSync(resolve("examples/neutral-store/AGENTS.template.md"), "utf8");
-  const ownership = { managed: ["z.ts"], owned: [path, starterSettingsHost], generated: [] };
+  const ownership = {
+    schemaVersion: 1, managed: ["z.ts", "lifecycle.mjs", "ownership.json"], owned: [path, starterSettingsHost], generated: [],
+  };
   write("ownership.json", ownership); candidate("ownership.json", ownership);
+  write("lifecycle.mjs", "export {};"); candidate("lifecycle.mjs", "export {};");
   write(path, previous); candidate(path, next);
   write(starterSettingsHost, ""); candidate(starterSettingsHost, "");
   candidate("z.ts", "candidate bytes");
   const from = starterUpgradeSnapshot(app, "1.3.0"), to = starterUpgradeSnapshot(target, "999999.0.0");
+  // An explicit snapshot can omit unchanged managed files even on a starter.
+  for (const snapshot of [from, to]) {
+    delete snapshot.files["lifecycle.mjs"];
+    delete snapshot.files["ownership.json"];
+  }
   migrateStarterOwned(app, target, from, to);
   expect(from.files[path]).toBe(previous);
   expect(to.files[path]).toBe(next);
@@ -1636,7 +1644,9 @@ fs.rename = async (from, to) => {
   expect(plan.status, plan.stderr || plan.stdout).toBe(0);
   const firstWrite = JSON.parse(plan.stdout).files.find(({ action }: { action: string }) => action === "create" || action === "replace").path;
   expect(run([], true).signal).toBe("SIGKILL");
-  expect(JSON.parse(read(".starter-origin.json"))).toEqual(origin);
+  expect(JSON.parse(read(".starter-origin.json"))).toEqual({
+    ...origin, pendingUpgrade: { from: "1.1.0", to: version, source: "released carrier" },
+  });
   const partial = run(["--plan"]);
   expect(partial.status, partial.stderr || partial.stdout).toBe(0);
   expect(JSON.parse(partial.stdout).files).toContainEqual({ path: firstWrite, action: "already-applied" });

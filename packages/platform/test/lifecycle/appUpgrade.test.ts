@@ -104,10 +104,32 @@ describe("application scaffold upgrade", () => {
     expect(await fs.readFile(join(input.root, "theme.css"), "utf8")).toBe("original theme\r\n");
   });
 
+  it("plans and applies an ordinary host's explicit snapshots even with a local ownership.json", async () => {
+    const root = await scratch();
+    const inventory = '{"owned":["report.txt"]}\n';
+    await put(root, "ownership.json", inventory);
+    await put(root, "report.txt", "before\n");
+    const schema = { min: 0, max: 0 };
+    const input = {
+      root, schemaVersion: 0,
+      from: { version: "1.5.0", schema, files: { "report.txt": "before\n" } },
+      to: { version: "1.5.1", schema, files: { "report.txt": "after\n" } },
+    };
+    const read = vi.spyOn(fs, "readFile");
+    expect(await planAppUpgrade(input)).toEqual({
+      fromVersion: "1.5.0", toVersion: "1.5.1", schemaVersion: 0, conflicts: [],
+      files: [{ path: "report.txt", action: "replace" }],
+    });
+    expect((await applyAppUpgrade(input)).applied).toEqual(["report.txt"]);
+    expect(read).not.toHaveBeenCalledWith(join(root, "ownership.json"));
+    expect(await fs.readFile(join(root, "report.txt"), "utf8")).toBe("after\n");
+    expect(await fs.readFile(join(root, "ownership.json"), "utf8")).toBe(inventory);
+  });
+
   it.each(["live", "predecessor", "target"])("refuses an absent managed file claimed by the %s owned inventory", async source => {
     const input = await fixture();
     const inventory = JSON.stringify({ owned: ["generated/new.ts"] });
-    const ordinary = JSON.stringify({ owned: [] });
+    const ordinary = JSON.stringify({ schemaVersion: 1, owned: [], managed: ["ownership.json", "lifecycle.mjs"], generated: [] });
     input.from.files = { ...input.from.files, "ownership.json": source === "predecessor" ? inventory : ordinary };
     input.to.files = { ...input.to.files, "ownership.json": source === "target" ? inventory : ordinary };
     await put(input.root, "ownership.json", source === "live" ? inventory : input.from.files["ownership.json"]!);

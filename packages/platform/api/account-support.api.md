@@ -2125,14 +2125,6 @@ export type OperatorRecoverySelection = {
 export declare function createOperatorRecovery(selection: OperatorRecoverySelection): {
     execute(envelope: OperatorRecoveryCommandEnvelope<OperatorRecoveryCommand | OperatorAccountLinkRequest>): Promise<{
         outcome: "refused" | "conflict";
-        refusalCode: import("./contracts/operator.js").EmailCorrectionRefusal;
-    } | {
-        outcome: "applied" | "noop" | "replayed";
-    } | {
-        outcome: "refused" | "conflict";
-        refusalCode: import("./contracts/operator.js").OperatorAccountLinkRefusal;
-    } | {
-        outcome: "refused" | "conflict";
         refusalCode: import("./contracts/operator.js").OperatorSubscriptionRefusal;
     } | (Omit<{
         outcome: "applied" | "noop" | "replayed";
@@ -2148,6 +2140,11 @@ export declare function createOperatorRecovery(selection: OperatorRecoverySelect
         replayed: boolean;
         ownerReceipt?: import("./contracts/operator.js").OperatorOwnerReceipt;
     }) | import("./contracts/operator.js").OperatorAuthorityUnavailable | {
+        outcome: "refused" | "conflict";
+        refusalCode: import("./contracts/operator.js").EmailCorrectionRefusal;
+    } | {
+        outcome: "applied" | "noop" | "replayed";
+    } | {
         outcome: "refused" | "conflict";
         refusalCode: import("./contracts/operator.js").PhoneCorrectionRefusal;
     } | {
@@ -2165,6 +2162,9 @@ export declare function createOperatorRecovery(selection: OperatorRecoverySelect
         leadId: string;
         refusalCode: import("./contracts/operator.js").LeadRefusal;
         blockingTables: string[];
+    } | {
+        outcome: "refused" | "conflict";
+        refusalCode: import("./contracts/operator.js").OperatorAccountLinkRefusal;
     }>;
 };
 ```

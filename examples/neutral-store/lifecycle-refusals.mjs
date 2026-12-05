@@ -337,9 +337,14 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     recheck: 'Run `./lifecycle upgrade --survival`.',
   },
   starter_upgrade_proof_path: {
-    cause: 'Upgrade proof evidence needs ordinary directories and a regular state sheet.',
+    cause: 'Upgrade proof evidence needs ordinary directories and unlinked regular files.',
     fix: 'Move the obstruction without following it and make the proof output path writable.',
     recheck: 'Repeat the upgrade proof.',
+  },
+  starter_upgrade_pending: {
+    cause: 'An earlier apply may already have written managed files for its target.',
+    fix: 'Finish the pending upgrade under exclusive access.',
+    recheck: 'Resume the pending upgrade.',
   },
   starter_upgrade_apply_failed: {
     cause: 'A filesystem operation interrupted the managed file or origin update. Some managed writes may already be complete.',

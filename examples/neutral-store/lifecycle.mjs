@@ -1080,7 +1080,7 @@ async function storefrontProofFixture(argv) {
         'The fixture proof uses the installed storefront scenario catalogue.', 'Choose a scenario available in the installed storefront testing entry.', command);
     }
     proof = await kit.readStorefrontProof(root, tier);
-    widths = kit.fixtureWidths(proof.proofFile.widths);
+    widths = kit.storefrontProofWidths(tier, proof.proofFile.widths);
     if (width !== undefined) {
       if (!widths.includes(Number(width))) throw fixtureProofRefusal('starter_fixture_proof_width_unknown', 'The width is absent from the fixture proof.',
         'The fixture proof uses 320 pixels and the widths declared in the owned proof file.', `Choose one of ${widths.join(', ')} pixels.`, command);

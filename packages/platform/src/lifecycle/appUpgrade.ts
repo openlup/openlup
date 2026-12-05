@@ -76,6 +76,12 @@ function ownership(inventory: string | Buffer | null | undefined) {
   catch { return undefined; } // Hosts may have an unrelated ownership.json.
 }
 
+function isStarterInventory(inventory: ReturnType<typeof ownership>): boolean {
+  return inventory?.schemaVersion === 1 && Array.isArray(inventory.owned)
+    && Array.isArray(inventory.generated) && Array.isArray(inventory.managed)
+    && inventory.managed.includes("ownership.json") && inventory.managed.includes("lifecycle.mjs");
+}
+
 function ownedPrefixes(inventory: ReturnType<typeof ownership>): string[] {
   const prefixes = Array.isArray(inventory?.ownedPrefixes) ? inventory.ownedPrefixes.filter(
     (path: unknown): path is string => typeof path === "string" && path.endsWith("/") && path.length > 1,
@@ -188,8 +194,19 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw new Error("Application upgrade root must be an ordinary directory");
   const root = await fs.realpath(requestedRoot);
   if (input.root !== root) throw new Error("Application upgrade root must be an absolute canonical path");
-  const targetOwnership = ownership(after.get("ownership.json"));
-  const inventories = [ownership(before.get("ownership.json")), targetOwnership, ownership(await readFile(root, "ownership.json"))];
+  const previousOwnership = ownership(before.get("ownership.json"));
+  const candidateOwnership = ownership(after.get("ownership.json"));
+  // The versioned command supplies agent rules. An explicit starter upgrade
+  // can also identify the starter through its snapshot or installed inventory.
+  const snapshotStarter = newRules !== undefined || isStarterInventory(previousOwnership) || isStarterInventory(candidateOwnership);
+  const hasStarterLauncher = snapshotStarter || await fs.lstat(join(root, "lifecycle.mjs")).then(stat => stat.isFile(), () => false);
+  const liveOwnership = hasStarterLauncher ? ownership(await readFile(root, "ownership.json").catch(error => {
+    if (snapshotStarter) throw error;
+    return null;
+  })) : undefined;
+  const starter = snapshotStarter || isStarterInventory(liveOwnership);
+  const inventories = starter ? [previousOwnership, candidateOwnership, liveOwnership] : [];
+  const targetOwnership = starter ? candidateOwnership : undefined;
   const prefixes = [...new Set(inventories.flatMap(ownedPrefixes))].sort((a, b) => b.length - a.length);
   const ownedFiles = [...new Set(inventories.flatMap(inventory => Array.isArray(inventory?.owned)
     ? inventory.owned.filter((path: unknown): path is string => typeof path === "string" && path.length > 0) : []))].sort();
@@ -286,22 +303,27 @@ function planRegion(
   path: string, observed: Buffer | null, oldRules: Buffer | undefined, newRules: Buffer, restore: boolean,
   plan: AppUpgradePlan, target: Map<string, string | Buffer>,
 ) {
-  const block = observed && markedBlock(observed);
+  if (!observed) {
+    plan.conflicts.push(fileConflict(path, "the store-owned file is missing", "upgrade_owned_file_missing",
+      "The upgrade can only replace the marked region of an existing AGENTS.md.",
+      "Recover the store's AGENTS.md from version control or backup, then rerun the plan."));
+    return;
+  }
+  const block = markedBlock(observed);
   const desired = restore ? oldRules : newRules;
   if (block && desired?.equals(block.bytes)) {
     if (!restore) plan.files.push({ path, action: oldRules?.equals(newRules) ? "unchanged" : "already-applied" });
     return;
   }
-  if (observed && desired && block && (restore || oldRules?.equals(block.bytes))) {
+  if (desired && block && (restore || oldRules?.equals(block.bytes))) {
     target.set(path, Buffer.concat([observed.subarray(0, block.start), desired, observed.subarray(block.end)]));
     plan.files.push({ path, action: "replace" });
     return;
   }
-  if (desired && restore && !observed?.includes(agentRulesStart) && !observed?.includes(agentRulesEnd)) {
-    const prefix = observed ?? Buffer.alloc(0);
-    const gap = prefix.length && prefix.at(-1) !== 10 ? "\n" : "";
-    target.set(path, Buffer.concat([prefix, Buffer.from(gap), desired, Buffer.from("\n")]));
-    plan.files.push({ path, action: observed ? "replace" : "create" });
+  if (desired && restore && !observed.includes(agentRulesStart) && !observed.includes(agentRulesEnd)) {
+    const gap = observed.length && observed.at(-1) !== 10 ? "\n" : "";
+    target.set(path, Buffer.concat([observed, Buffer.from(gap), desired, Buffer.from("\n")]));
+    plan.files.push({ path, action: "replace" });
     return;
   }
   plan.conflicts.push(fileConflict(path, block ? "managed region differs from the predecessor" : "managed region is missing or malformed",

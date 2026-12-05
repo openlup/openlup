@@ -18,7 +18,7 @@ import { createInterface } from 'node:readline';
 import type { APIRequestContext, Page } from '@playwright/test';
 import pg from 'pg';
 import {
-  createPageHandle, createPostgresStorefrontObserver, serializeStorefrontVerdict,
+  createPageHandle, createPostgresStorefrontObserver, serializeStorefrontVerdict, storefrontScenarios,
   type PageHandle, type StorefrontObserver, type StorefrontScenario,
 } from '@openlup/platform/storefront/testing';
 import {
@@ -103,6 +103,17 @@ export type StorefrontProof = {
 };
 
 export const fixtureWidths = (widths: readonly number[]) => [...new Set([...widths, 320])];
+export function storefrontProofWidths(tier: ProofTier, widths: readonly number[]) {
+  return tier === 'fixture_preview' ? fixtureWidths(widths) : widths;
+}
+
+export async function storefrontProofMatrix(root: string, tier: ProofTier) {
+  const { proofFile } = await readStorefrontProof(root, tier);
+  const widths = storefrontProofWidths(tier, proofFile.widths);
+  return proofFile.configurations.flatMap(profile => storefrontScenarios.flatMap(({ id: scenario }) =>
+    widths.map(width => ({ scenario, profile, width }))));
+}
+
 export const fixtureRecheck = (scenario: string, width: number) => `npm run proof:fixture -- --scenario ${scenario} --width ${width}`;
 
 export const storefrontHostAddress = String.raw`http://127\.0\.0\.1:\d+`;
@@ -776,7 +787,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   proof: StorefrontProof; identity?: BuildIdentity; staticRoot?: string; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
   tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean;
 }): Promise<{ exitCode: 0 | 1; text: string; verdictFiles: string[] }> {
-  const { proof, tier = defaultTier, widths = proof.proofFile.widths } = options;
+  const { proof, tier = defaultTier, widths = storefrontProofWidths(tier, proof.proofFile.widths) } = options;
   const manifest = await readStorefrontRunManifest(root, tag, tier);
   const declared = tier === 'fixture_preview' ? fixtureOutcomes : Object.keys(starterSandboxOutcomes);
   const entries: Array<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }> = [];

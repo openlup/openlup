@@ -8,8 +8,8 @@ policy and integration composition outside that managed inventory.
 For a starter application, first follow the owned-file migration in the applicable
 [per-release notes](README.md#per-release-notes).
 
-With an `ownedClient` entry in `ownership.json`, keep `owned/client/` outside
-both snapshots. A managed path that overlaps it is an upgrade conflict.
+For a starter with an `ownedClient` entry in `ownership.json`, keep
+`owned/client/` outside both snapshots. A managed path that overlaps it is an upgrade conflict.
 Keep the store's proof declaration and host policy through the upgrade, then
 rebuild and rerun the storefront proof with the upgraded package set.
 
@@ -42,7 +42,8 @@ that overlaps a store-owned file or directory in the live or either snapshot's
 ownership inventory refuses. If a target-only path already exists, move its
 contents out of that path. The upgrade refreshes only the marked agent-rules
 block in `AGENTS.md`. Move store rules outside the markers before restoring a
-changed block. Rerun the plan before applying.
+changed block. If `AGENTS.md` is missing, recover the store's file from version
+control or backup. Rerun the plan before applying.
 
 Rehearsal installs the target in a disposable copy and runs the fixture proof,
 including the declared owned client's install, type-check and browser runs.
@@ -52,15 +53,18 @@ disposable PostgreSQL database. The fixture tier reports
 `--candidate /path/to/extracted-candidate` and its set version as `--to`.
 Keep the candidate's qualified lockfile and local package artifacts available.
 
-Hold exclusive access to the store during apply. It records the completed file
-transition in `.starter-origin.json`. If apply stops before recording the
-transition, resume with the same target under exclusive access. Survival
-installs and checks the recorded transition in place. Both proofs require fresh
+Hold exclusive access to the store during apply. The command records the
+pending target in `.starter-origin.json` before changing managed files and
+records the completed transition after the writes finish. If apply stops,
+use the printed command to resume the same target under exclusive access.
+Survival installs and checks the completed transition in place. Both proofs require fresh
 judged verdicts for every scenario, configuration and width in each requested
 tier. They label the target source, stamp verdicts with the version pair, report
 changes in buyer scenarios and findings (including missing scenarios), compare
 state warnings when both state sheets are available, and end with the readiness
-sell-status line. Proof results are local evidence. Follow the
+sell-status line. Successful survival atomically replaces the warning sheet.
+A failed survival exits nonzero and preserves the previous warning sheet.
+Proof results are local evidence. Follow the
 [database migration procedure](database-migrations.md) for the store database.
 
 ## Upgrade a host with explicit snapshots

@@ -11,7 +11,7 @@ import { createFixtureBindings, createPageHandle, runStorefrontScenario, storefr
 import { ACQUISITION_TERMS_CAPABILITY, type CommerceQuoteV2 } from '@openlup/platform/pricing';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
-  failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, fixtureWidths, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
+  failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes, storefrontProofWidths,
   starterStorefrontCommands, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
   type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
@@ -234,7 +234,7 @@ function measureCheckout(page: Page, origin: string, matchesCreate: typeof start
 
 for (const scenario of storefrontScenarios) {
   const widths = declaredWidths();
-  for (const width of fixtureProject ? fixtureWidths(widths) : widths) {
+  for (const width of storefrontProofWidths(fixtureProject ? 'fixture_preview' : 'postgres_sandbox', widths)) {
     test(`storefront proof ${scenario.id} at ${String(width)}`, async ({ page, baseURL }, info) => {
       const fixture = info.project.metadata.dataMode === 'fixture';
       test.skip(!fixture && (!widths.includes(width) || info.project.name !== proof.configuration), `The database proof uses the declared configuration and widths.`);
