@@ -2458,8 +2458,10 @@ installed native behavior with `requireRetentionConsent: true`,
 the maximum. The planner and send-time source recheck compare the stored
 `subscriptions.cancellation_reason` to the store's exact codes. Null reasons
 pass this check. Unknown fields, invalid types, inverted bounds and exclusion
-arrays with empty, non-string or duplicate members refuse. Installation seeds
-no policy row.
+arrays with empty, non-string or duplicate members refuse. An invalid
+exclusion list raises `subscriber_winback_policy_invalid` before a claim can
+change the intent, even if its source or recipient has also become ineligible.
+Installation seeds no policy row.
 Only winback can disable this consent gate. Starter composition must explicitly
 set it true; an adopter can explicitly set it false. The account choices API exposes
 newsletter and offers, not retention; a trusted host can record

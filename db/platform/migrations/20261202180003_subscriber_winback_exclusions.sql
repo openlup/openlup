@@ -1,4 +1,4 @@
--- Apply host-owned reason exclusions in the winback planner and source recheck.
+-- Apply host-owned winback reason exclusions during planning and send-time checks.
 
 CREATE OR REPLACE FUNCTION public.subscriber_retention_plan_due(
   p_kind text,
@@ -399,6 +399,78 @@ BEGIN
     ) INTO v_eligible;
   END IF;
   IF NOT v_eligible THEN RETURN 'source_ineligible'; END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.subscriber_retention_source_refusal(
+  p_kind text,
+  p_source_reference text,
+  p_subject_reference text,
+  p_recipient_fingerprint text,
+  p_subscription_id uuid
+)
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+SET search_path = public, pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_client_id uuid;
+  v_recipient_fingerprint text;
+  v_source_subscription_id uuid;
+  v_excluded_cancel_reason_codes jsonb;
+BEGIN
+  -- Create and claim both check source identity before contract and eligibility.
+  -- Validate exclusions here before either can write an earlier refusal. Leave
+  -- all other policy errors at the existing eligibility check.
+  IF p_kind = 'winback' THEN
+    SELECT CASE WHEN pg_input_is_valid(value_text, 'pg_catalog.jsonb')
+      THEN value_text::jsonb->'excludedCancelReasonCodes' END
+    INTO v_excluded_cancel_reason_codes
+    FROM public.commerce_settings WHERE key = 'subscriber_winback_policy';
+    IF jsonb_typeof(v_excluded_cancel_reason_codes) <> 'array' THEN
+      RAISE EXCEPTION 'subscriber_winback_policy_invalid' USING ERRCODE = '22023';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(v_excluded_cancel_reason_codes) AS codes(code)
+      GROUP BY code
+      HAVING jsonb_typeof(code) <> 'string' OR code = '""'::jsonb OR count(*) > 1
+    ) THEN
+      RAISE EXCEPTION 'subscriber_winback_policy_invalid' USING ERRCODE = '22023';
+    END IF;
+  END IF;
+
+  IF (p_kind = 'winback' AND p_source_reference !~ '^subscription:[a-f0-9-]{36}$')
+     OR (p_kind <> 'winback' AND p_source_reference !~ '^order:[a-f0-9-]{36}$') THEN
+    RETURN 'source_kind_ineligible';
+  END IF;
+
+  IF p_kind = 'winback' THEN
+    SELECT subscription.client_id, subscription.id,
+           encode(sha256(convert_to(lower(btrim(client.email)), 'UTF8')), 'hex')
+    INTO v_client_id, v_source_subscription_id, v_recipient_fingerprint
+    FROM public.subscriptions AS subscription
+    JOIN public.clients AS client ON client.id = subscription.client_id
+    WHERE subscription.id = split_part(p_source_reference, ':', 2)::uuid;
+  ELSE
+    SELECT orders.client_id, cycle.subscription_id,
+           encode(sha256(convert_to(lower(btrim(client.email)), 'UTF8')), 'hex')
+    INTO v_client_id, v_source_subscription_id, v_recipient_fingerprint
+    FROM public.commerce_orders AS orders
+    JOIN public.clients AS client ON client.id = orders.client_id
+    LEFT JOIN public.subscription_cycles AS cycle ON cycle.id = orders.subscription_cycle_id
+    WHERE orders.id = split_part(p_source_reference, ':', 2)::uuid;
+  END IF;
+
+  IF v_client_id IS NULL THEN RETURN 'source_not_found'; END IF;
+  IF p_subject_reference <> 'client:' || v_client_id::text
+     OR p_recipient_fingerprint <> v_recipient_fingerprint THEN
+    RETURN 'source_subject_mismatch';
+  END IF;
+  IF p_subscription_id IS DISTINCT FROM v_source_subscription_id THEN
+    RETURN 'source_subscription_mismatch';
+  END IF;
   RETURN NULL;
 END;
 $$;

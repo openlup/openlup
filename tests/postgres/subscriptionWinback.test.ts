@@ -112,7 +112,7 @@ describe.each(profiles)("native winback: %s", profile => {
       console.info(`winback-inventory ${profile} ${hash(payload)}`);
 
       // Keep the historical C2-5 replay above and use the hardened predecessors for OL-A2.
-      const replaced = signatures.slice(0, 2);
+      const replaced = [...signatures.slice(0, 2), "public.subscriber_retention_source_refusal(text,text,text,text,uuid)"];
       const hardening = readFileSync(searchPathFile, "utf8").split("\n")
         .filter(line => replaced.some(signature => line.startsWith(`ALTER FUNCTION ${signature} SET search_path = `)));
       expect(hardening).toHaveLength(replaced.length);
@@ -237,6 +237,36 @@ describe.each(profiles)("native winback: %s", profile => {
           .rejects.toMatchObject(refusal);
         expect(await intents()).toEqual([]);
       }
+    });
+    it("rejects malformed exclusions before a stale recipient can persist a refusal", async () => {
+      await policy({requireRetentionConsent:false});
+      const f = await seed(20, true, "cancelled", "reason-a");
+      expect(await plan()).toMatchObject({planned:1, refused:0});
+      const intent = (await intents())[0]!;
+      expect(intent).toMatchObject({status:"planned", refusal:null});
+
+      await policy({requireRetentionConsent:false, excludedCancelReasonCodes:[""]});
+      await owner.query("UPDATE public.clients SET email=$1 WHERE id=$2", [`changed-${f.email}`, f.client]);
+
+      const error = {code:"22023", message:"subscriber_winback_policy_invalid"};
+      const claim = () => query("subscriber_retention_claim_intent", [intent.idempotency_key, intent.fingerprint, now]);
+      await expect(claim()).rejects.toMatchObject(error);
+      expect(await intents()).toEqual([intent]);
+
+      await expect(query("subscriber_retention_list_pending", ["winback", 1, now])).rejects.toMatchObject(error);
+      expect(await intents()).toEqual([intent]);
+
+      // Use a fresh key so this exercises creation instead of replaying the existing intent.
+      await expect(query("subscriber_retention_create_intent", [
+        `${intent.idempotency_key}.new`, intent.subject_reference, intent.subscription_id, intent.source_reference,
+        intent.kind, intent.template_reference, intent.fingerprint, intent.expected_revision,
+        intent.recipient_fingerprint, intent.control_key, intent.consent_purpose,
+      ])).rejects.toMatchObject(error);
+      expect(await intents()).toEqual([intent]);
+
+      await policy({requireRetentionConsent:false, excludedCancelReasonCodes:["reason-a"]});
+      expect(await claim()).toBeNull();
+      expect(await intents()).toEqual([{...intent, status:"refused", refusal:"source_subject_mismatch"}]);
     });
     it("keeps plan bytes and ordered intent data for unset and empty exclusions", async () => {
       const recent = await seed(20, true, "cancelled", "reason-a");

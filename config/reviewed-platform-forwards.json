@@ -10500,6 +10500,11 @@
             "signature": "public.subscriber_retention_eligibility_refusal(text,text,timestamptz)",
             "beforeSha256": "78cf2753a20afcead6eaf4d192abef83b67c7a951e5f1e964fa3330b54938935",
             "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscriber_retention_source_refusal(text,text,text,text,uuid)",
+            "beforeSha256": "1840f4129d339d7e7f3285a56d3c8d6a7c36a04a8f9301abbf2f1f614f243718",
+            "searchPath": "public, pg_catalog, pg_temp"
           }
         ],
         "createdFunctions": [],
@@ -15520,7 +15525,7 @@
     },
     {
       "path": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
-      "sha256": "102f3d354851c2ece23fa180502ddc0a4810bc6b5b8184497d0711d8acef53c7",
+      "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda",
       "functions": [
         {
           "signature": "public.subscriber_retention_plan_due(text,integer,timestamptz)",
@@ -15531,6 +15536,11 @@
           "signature": "public.subscriber_retention_eligibility_refusal(text,text,timestamptz)",
           "beforeSha256": "78cf2753a20afcead6eaf4d192abef83b67c7a951e5f1e964fa3330b54938935",
           "afterSha256": "cafb0aecb307dc823ad52515cd79a7046c871b00300ddbe9aa83c77408dbf0fc"
+        },
+        {
+          "signature": "public.subscriber_retention_source_refusal(text,text,text,text,uuid)",
+          "beforeSha256": "1840f4129d339d7e7f3285a56d3c8d6a7c36a04a8f9301abbf2f1f614f243718",
+          "afterSha256": "fdfda6e57ebd21721f4d29b2c8cbe50397aae1076c83954f33fa7145cce46075"
         }
       ]
     }
