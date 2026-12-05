@@ -73,6 +73,102 @@ void setting;void pipeline;void wrong;void hostChannel;
   }
 }
 
+/** Compile legacy and current S3 loader calls against the installed declarations. */
+export function compileS3LoaderConsumer(consumer: string, compiler: string): void {
+  const legacyFile = join(consumer, "s3-loader-legacy.ts");
+  writeFileSync(legacyFile, `
+import { createS3ClientFromEnv } from "@openlup/platform/blob";
+
+const sdk151 = {
+  S3Client: class { async send() { return { Contents: [{ Key: "example" }] }; } },
+  PutObjectCommand: class {
+    constructor(readonly input: { Bucket: string; Key: string; Body: Uint8Array | Buffer; ContentType?: string }) {}
+  },
+  HeadObjectCommand: class {},
+  DeleteObjectCommand: class {},
+  ListObjectsV2Command: class {},
+};
+const legacy = () => sdk151;
+export const clientWithRequiredPutBody = createS3ClientFromEnv({}, legacy);
+
+class LegacyResult {
+  Contents = [{ Key: "example" }];
+  private Body = "opaque";
+}
+export const clientWithPrivateResultBody = createS3ClientFromEnv({}, () => ({
+  ...sdk151,
+  PutObjectCommand: class {},
+  S3Client: class { async send() { return new LegacyResult(); } },
+}));
+
+export const clientWithExtraGetCommand = createS3ClientFromEnv({}, () => ({
+  ...sdk151,
+  PutObjectCommand: class {},
+  GetObjectCommand: class {
+    constructor(readonly input: { Bucket: string; Key: string; Tenant: string }) {}
+  },
+}));
+
+export const clientWithLegacyChecksumOption = createS3ClientFromEnv({}, () => ({
+  ...sdk151,
+  PutObjectCommand: class {},
+  S3Client: class {
+    constructor(readonly config: { region: string; forcePathStyle: boolean; requestChecksumCalculation?: "WHEN_SUPPORTED" }) {}
+    async send() { return { Contents: [{ Key: "example" }] }; }
+  },
+}));
+
+export const clientWithLegacyPutCondition = createS3ClientFromEnv({}, () => ({
+  ...sdk151,
+  PutObjectCommand: class {
+    constructor(readonly input: { Bucket: string; Key: string; ContentType?: string; IfNoneMatch?: number }) {}
+  },
+}));
+
+export const clientWithLegacyContinuationToken = createS3ClientFromEnv({}, () => ({
+  ...sdk151,
+  PutObjectCommand: class {},
+  ListObjectsV2Command: class {
+    constructor(readonly input: { Bucket: string; Prefix?: string; ContinuationToken?: number }) {}
+  },
+}));
+
+export function make(l?: typeof legacy) {
+  return createS3ClientFromEnv({}, l);
+}
+declare const inject: boolean;
+export const conditionalClient = createS3ClientFromEnv({}, inject ? () => sdk151 : undefined);
+export const loadSdk: NonNullable<Parameters<typeof createS3ClientFromEnv>[1]> = () => sdk151;
+`);
+
+  const currentFile = join(consumer, "s3-loader-current.ts");
+  writeFileSync(currentFile, `
+import { createS3ClientFromEnv, type S3ObjectClient } from "@openlup/platform/blob";
+
+type LoaderSdk = ReturnType<NonNullable<Parameters<typeof createS3ClientFromEnv>[1]>>;
+export function usePresigner(sdk: LoaderSdk) {
+  return createS3ClientFromEnv({}, () => sdk, () => ({
+    async getSignedUrl(client, command) {
+      const { Body } = await client.send(command);
+      const readable: Awaited<ReturnType<NonNullable<S3ObjectClient["getObject"]>>>["Body"] = Body;
+      return String(readable);
+    },
+  }));
+}
+`);
+
+  const configuration = join(consumer, "s3-loader-tsconfig.json");
+  for (const mode of ["NodeNext", "Bundler"]) {
+    writeFileSync(configuration, JSON.stringify({ compilerOptions: {
+      target: "ES2022", module: mode === "NodeNext" ? "NodeNext" : "ESNext", moduleResolution: mode,
+      strict: true, skipLibCheck: false, noEmit: true, types: ["node"],
+      typeRoots: [join(consumer, "node_modules/@types")],
+    }, files: [legacyFile, currentFile] }));
+    command(process.execPath, [compiler, "-p", configuration], consumer);
+    console.log(`S3 loader declarations PASS (${mode})`);
+  }
+}
+
 export function compileConsumerWithTax(consumer: string, entries: readonly string[], compiler: string, taxAdapterEntry: string): void {
   const file = join(consumer, "consumer.ts");
   const surfaces = entries.map((name, index) => `import type * as Entry${index} from "@openlup/platform/${name}";\nexport type Surface${index} = typeof Entry${index};`);
