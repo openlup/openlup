@@ -1814,6 +1814,23 @@ it("leaves missing entries and the current pause settings alone", () => {
   expect(managedPauseSettingsTarget(pauseSettings, pauseSettings)).toBeUndefined();
 });
 
+it.each(["LF", "CRLF"] as const)("leaves a customized pause schema alone with %s line endings", lineEnding => {
+  const previous = predecessorPauseSettings("1.5.1");
+  const customized = previous.replace("z.enum(['2_weeks', '1_month', 'indefinite'])).min(1).max(3)",
+    "z.enum(['2_weeks', '1_month', 'indefinite'])).min(1).max(2)");
+  expect(customized).not.toBe(previous);
+  expect(managedPauseSettingsTarget(lineEnding === "CRLF" ? customized.replaceAll("\n", "\r\n") : customized, pauseSettings))
+    .toBeUndefined();
+});
+
+it("leaves whitespace and mixed line-ending customizations in the retention schema alone", () => {
+  const previous = predecessorPauseSettings("1.5.1");
+  const line = "          pausePreset: z.enum(['2_weeks', '1_month', 'indefinite']).optional(),\n";
+  expect(previous).toContain(line);
+  expect(managedPauseSettingsTarget(previous.replace(line, " " + line), pauseSettings)).toBeUndefined();
+  expect(managedPauseSettingsTarget(previous.replace(line, line.replace("\n", "\r\n")), pauseSettings)).toBeUndefined();
+});
+
 it("reconciles managed pause descriptors and preserves local settings composition", () => {
   const { directory } = fixture();
   const previous = predecessorPauseSettings("1.5.1");

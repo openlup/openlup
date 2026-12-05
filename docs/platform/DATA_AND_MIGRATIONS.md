@@ -1192,12 +1192,6 @@ Missing Docker/PostgreSQL is a failed prerequisite, never lexical proof.
 
 ### Closed native store forwards
 
-The `subscription-retention` slot pins one `CREATE OR REPLACE VIEW` for
-`public.subscription_retention_outcomes` and the preceding view definition.
-The existing view stays in place, retaining its owner, columns and grants.
-The same slot can widen the pause preset CHECK to include `2_months` alongside
-all three prior literals, including the digit-led preset names.
-
 `nativeStoreForwardClass` in the [reviewed registry](../../config/reviewed-platform-forwards.json)
 owns exact native paths and row names supplied by its slots, and three closed function lists:
 replaced functions with before-hashes, created functions with pinned search

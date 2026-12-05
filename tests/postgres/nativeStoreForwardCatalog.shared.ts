@@ -1448,8 +1448,6 @@ const REFUSALS: [string, string, RegExp, boolean, CatalogSlot][] = [
 const registry = readReviewedForwardRegistry(readFileSync("config/reviewed-platform-forwards.json"));
 const manifest: PlatformMigrationManifest = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8"));
 const bound = (registry.nativeStoreForwards ?? []).map(pin => ({ pin, slot: registry.nativeStoreForwardClass!.slots.find(slot => slot.path === pin.path)! }))
-  // The separately approved retention pin may precede the feature's manifest unit.
-  .filter(({ pin }) => pin.path !== nativeRetentionPath || manifest.forward.some(unit => unit.file === pin.path))
   .sort((x, y) => x.pin.path.localeCompare(y.pin.path));
 export const previewAcceptanceForwardPath = bound.find(({ slot }) => slot.previewNoopAcceptance)?.pin.path;
 const reminderSignature = "public.dunning_lifecycle_pause_reminder_dispatch(integer,integer)";

@@ -893,7 +893,7 @@ function nativeStorePrivilege(statement: string, tables: Set<string>, insertSele
 function nativeCheckValues(tokens: readonly PlatformSqlToken[], start: number, column: string, permitPausePresets = false): { values: string[]; next: number } | null {
   if (!nativeWord(tokens, start, "CHECK") || !nativeSymbol(tokens, start + 1, "(") || nativeIdentifier(tokens[start + 2]) !== column || !nativeWord(tokens, start + 3, "IN") || !nativeSymbol(tokens, start + 4, "(")) return null;
   const values: string[] = []; let index = start + 5;
-  while (tokens[index]?.kind === "string" && (permitPausePresets ? nativeRetentionPresetCheck.values.includes(tokens[index]!.value) : nativeStoreName(tokens[index]!.value))) {
+  while (tokens[index]?.kind === "string" && (permitPausePresets ? nativeRetentionPresetCheck.values.includes(tokens[index]!.value) : /^[a-z][a-z0-9_]*$/u.test(tokens[index]!.value))) {
     values.push(tokens[index++]!.value);
     if (!nativeSymbol(tokens, index, ",")) break;
     index++;

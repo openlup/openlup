@@ -10486,49 +10486,6 @@
         "absorptionCensusTables": [
           "public.subscription_terms_acceptances"
         ]
-      },
-      {
-        "row": "subscription-retention",
-        "path": "db/platform/migrations/20261202180002_subscription_retention.sql",
-        "replacedFunctions": [
-          {
-            "signature": "public.subscription_apply_lifecycle_action(uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
-            "beforeSha256": "5678ce00da103b296b1920b2d78cb188eccea03fe5e6d7cd559531a76f6b0beb",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.customer_subscription_pause_as_actor(uuid,text,text,text)",
-            "beforeSha256": "5d7dcbe4157360f1d721a6278e680fc5ec59bad449b48704c990ea3ade123332",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.subscription_command_apply(uuid,uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
-            "beforeSha256": "6110a3bddc04cc2b3bf8650b9a8ec9af47dc2b77944dd8a62924b6ab60312e63",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.subscription_auto_resume_due(integer,timestamptz)",
-            "beforeSha256": "3035ccee2edd47f5cee5e3d2b99cd6ae081b18ad55527ffdd5652485080e7b35",
-            "searchPath": "public, pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.dunning_lifecycle_pause_reminder_dispatch(integer,integer)",
-            "beforeSha256": "26d0fce4f17580754f6a69cd583104673e05a0c5754fe781947305c3bacee2cb",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "createdFunctions": [
-          {
-            "signature": "public.subscription_pause_preset_duration(text,jsonb)",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.subscription_pause_window_is_current(public.subscription_pause_windows)",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "grantOnlyFunctions": [],
-        "dataStatements": []
       }
     ]
   },
@@ -15539,47 +15496,6 @@
           "signature": "public.subscription_terms_acceptance_list(uuid,uuid,uuid)",
           "beforeSha256": null,
           "afterSha256": "32d9a73045ce8a1b5fe64ea86c6bb6eb1e6a1e85fbe1c4cba0c32849698cd409"
-        }
-      ]
-    },
-    {
-      "path": "db/platform/migrations/20261202180002_subscription_retention.sql",
-      "sha256": "7b0449b691c4cabf07b03b53910d79ae1e8506886d2917f08b53cc9c870ebd1b",
-      "functions": [
-        {
-          "signature": "public.subscription_apply_lifecycle_action(uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
-          "beforeSha256": "5678ce00da103b296b1920b2d78cb188eccea03fe5e6d7cd559531a76f6b0beb",
-          "afterSha256": "d8fd5e368887bca0ec18560b376f67e4097718028ccac95054b2c2804fe84fab"
-        },
-        {
-          "signature": "public.customer_subscription_pause_as_actor(uuid,text,text,text)",
-          "beforeSha256": "5d7dcbe4157360f1d721a6278e680fc5ec59bad449b48704c990ea3ade123332",
-          "afterSha256": "97610bdca1cd219dc4ff41e0c00cb8d9087db16871980f98e7b4080a540ad5a3"
-        },
-        {
-          "signature": "public.subscription_command_apply(uuid,uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
-          "beforeSha256": "6110a3bddc04cc2b3bf8650b9a8ec9af47dc2b77944dd8a62924b6ab60312e63",
-          "afterSha256": "ba418bb7336fd2d697cbd9b38b5f4a7b6ef874c841fc3cd3ba14b5c1a545cec2"
-        },
-        {
-          "signature": "public.subscription_auto_resume_due(integer,timestamptz)",
-          "beforeSha256": "3035ccee2edd47f5cee5e3d2b99cd6ae081b18ad55527ffdd5652485080e7b35",
-          "afterSha256": "f350a7726624a5e2296b38c03de52a29266717e59fc99c4b964a9e2b60c55656"
-        },
-        {
-          "signature": "public.dunning_lifecycle_pause_reminder_dispatch(integer,integer)",
-          "beforeSha256": "26d0fce4f17580754f6a69cd583104673e05a0c5754fe781947305c3bacee2cb",
-          "afterSha256": "2816bb5b8795dc550b6c6af9d08a35664957467573416c22f024a07ed4f3902b"
-        },
-        {
-          "signature": "public.subscription_pause_preset_duration(text,jsonb)",
-          "beforeSha256": null,
-          "afterSha256": "f896757120700dd41ac2457d9ef712817a7975b1a771d9f08fef5980db187b6a"
-        },
-        {
-          "signature": "public.subscription_pause_window_is_current(public.subscription_pause_windows)",
-          "beforeSha256": null,
-          "afterSha256": "d1fe6403609eeeeaf90fa125867bbfd9e1f6143b632652b6391b6d30f7b0665f"
         }
       ]
     }

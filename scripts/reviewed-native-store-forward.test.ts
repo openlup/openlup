@@ -2145,6 +2145,21 @@ describe("registry-defined native capabilities", () => {
     expect(() => parameterForward(parameterCheck().replace(";\n", ";\nCREATE TABLE public.gap (id uuid);\n"), addCheck)).toThrow(/adjacent/u);
     expect(() => parameterForward(parameterCheck(), () => {})).toThrow(/closed shapes/u);
   });
+  it("refuses a leading underscore in a listed CHECK outside the retention slot", () => {
+    const text = parameterCheck(undefined, undefined, "'open','closed','_paused'");
+    expect(() => parameterForward(text, slot => {
+      addCheck(slot);
+      slot.checkSupersets![0]!.values = ["open", "closed", "_paused"];
+    })).toThrow("reviewed native store CHECK must match its listed values");
+  });
+  it("refuses an ordinary pinned CHECK listing standard and _example", () => {
+    const table = "public.example_records";
+    const text = parameterCheck("example_category", "category", "'standard','_example'").replaceAll("public.fixture_parameters", table);
+    const source = `CREATE TABLE ${table} (category text, CONSTRAINT example_category CHECK (category IN ('standard')));`;
+    expect(() => parameterForward(text, slot => {
+      slot.checkSupersets = [{ table, constraint: "example_category", column: "category", values: ["standard", "_example"] }];
+    }, "", source)).toThrow("reviewed native store CHECK must match its listed values");
+  });
   it("admits only a listed adjacent UNIQUE superset without widening the general grammar", () => {
     expect(isExpandOnlyPlatformForward(parameterUnique.split("\n")[1]!)).toBe(false);
     expect(() => parameterForward(parameterUnique, addUnique)).not.toThrow();
