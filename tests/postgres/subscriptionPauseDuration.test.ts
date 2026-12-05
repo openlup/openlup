@@ -78,7 +78,7 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     expect((await env.owner.query(`SELECT event_id FROM public.subscription_retention_outcomes
       WHERE subscription_id=$1 AND event_type='subscription.customer_self_service.set_pause_resume_date'`, [f.subscription])).rows).toHaveLength(3);
   });
-  it("preserves the retained raw-key actor pause replay when a date edit reuses its key", async () => {
+  it.each(["the same subscription", "another subscription"])("preserves retained raw-key pause replay after a date edit on %s", async target => {
     const f = await lifecycleSubject(env.owner), key = "cold-legacy-pause";
     // Seed the pre-isolation row shape, before actor key or pause ordering evidence.
     const { id: eventId } = (await env.owner.query(`INSERT INTO public.subscription_events
@@ -90,17 +90,28 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     await env.owner.query(`INSERT INTO public.subscription_pause_windows
       (subscription_id,pause_preset,starts_at,idempotency_key,event_id)
       VALUES($1,'indefinite',$2,$3,$4)`, [f.subscription, AT, key, eventId]);
+    const other = randomUUID();
+    await env.owner.query("INSERT INTO public.subscriptions(id,client_id,status,cadence_days) VALUES($1,$2,'paused',14)", [other, f.client]);
+    await env.owner.query(`INSERT INTO public.subscription_pause_windows
+      (subscription_id,pause_preset,starts_at,idempotency_key)
+      VALUES($1,'indefinite',$2,$3)`, [other, AT, randomUUID()]);
+    const subscriptions = [f.subscription, other];
+    const windows = () => env.owner.query("SELECT * FROM public.subscription_pause_windows WHERE subscription_id=ANY($1::uuid[]) ORDER BY id",
+      [subscriptions]).then(result => result.rows);
     const replay = () => env.actor(f.actor, db => call(db, "customer_subscription_pause_as_actor",
-      [f.subscription, key, "indefinite", null]));
+      [f.subscription, key, "indefinite", null])).then(result => result.subscriptionAction);
     const original = { status: "replayed", eventId };
-    expect((await replay()).subscriptionAction).toMatchObject(original);
-    expect(await dateEdit(f, { mode: "set", pausePreset: "2_weeks" }, AT, key))
+    expect(await replay()).toMatchObject(original);
+    const before = await windows();
+    const subscription = target === "the same subscription" ? f.subscription : other;
+    expect.soft(await dateEdit({ ...f, subscription }, { mode: "set", pausePreset: "2_weeks" }, AT, key))
       .toMatchObject({ status: "refused", reason: "subscription_command_idempotency_conflict" });
-    expect((await replay()).subscriptionAction).toMatchObject(original);
-    expect((await env.owner.query("SELECT id FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2",
+    expect.soft((await env.owner.query("SELECT id FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2",
       [f.actor, key])).rows).toEqual([]);
-    expect((await env.owner.query("SELECT pause_preset,ends_at FROM public.subscription_pause_windows WHERE subscription_id=$1",
-      [f.subscription])).rows).toEqual([{ pause_preset: "indefinite", ends_at: null }]);
+    expect.soft(await windows()).toEqual(before);
+    expect.soft((await env.owner.query("SELECT id FROM public.subscription_events WHERE subscription_id=ANY($1::uuid[])",
+      [subscriptions])).rows).toEqual([{ id: eventId }]);
+    await expect(replay()).resolves.toMatchObject(original);
   });
   it.each(["reminder", "auto-resume", "extend", "later suspension"] as const)("orders the live same-transaction pause for %s", async path => {
     const f = await lifecycleSubject(env.owner);

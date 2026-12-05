@@ -15544,7 +15544,7 @@
     },
     {
       "path": "db/platform/migrations/20261202180002_subscription_retention.sql",
-      "sha256": "f932d1cc3e8bc21b4991b77e025c1c0ea152958d66c3c64bd7ecb8b895638666",
+      "sha256": "57e41657d75b57b9efc6fd0c12d8d62bf9ce1ccc76d6017eccdb4c6df5396c44",
       "functions": [
         {
           "signature": "public.subscription_apply_lifecycle_action(uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
@@ -15559,7 +15559,7 @@
         {
           "signature": "public.subscription_command_apply(uuid,uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
           "beforeSha256": "6110a3bddc04cc2b3bf8650b9a8ec9af47dc2b77944dd8a62924b6ab60312e63",
-          "afterSha256": "be64efc93a96de2f34778de686b0cf8ef3277b5ef59c14fdc4659dae48ccf036"
+          "afterSha256": "bac7b95d5af63605248946795486606b0ab1403df286e99afc5524afa525078e"
         },
         {
           "signature": "public.subscription_auto_resume_due(integer,timestamptz)",

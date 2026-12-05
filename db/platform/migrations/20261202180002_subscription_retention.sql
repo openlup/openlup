@@ -496,14 +496,19 @@ BEGIN
    ) THEN
     RAISE EXCEPTION 'subscription_command_pause_date_forbidden' USING ERRCODE='22023';
    END IF;
-   -- Direct actor pause can own a key through an actor-derived event or
-   -- retained customer lifecycle evidence at the raw key on this subscription.
+   -- Preserve existing collisions and protect retained raw-key pause replay
+   -- across the actor's subscriptions, since date-edit receipts are actor-wide.
    IF EXISTS (SELECT 1 FROM public.subscription_events e
     WHERE e.idempotency_key=event_key AND (e.subscription_id=s.id OR
       COALESCE(e.payload->'commandKeyIdentity',e.payload#>'{payload,commandKeyIdentity}')
         =jsonb_build_object('derivation','principal-sha256.v1','actorId',p_actor_id))
       OR e.subscription_id=s.id AND e.idempotency_key=p_key
-        AND starts_with(e.event_type,'subscription.customer_self_service.')) THEN
+        AND starts_with(e.event_type,'subscription.customer_self_service.'))
+    OR EXISTS (SELECT 1 FROM public.subscriptions owned
+      JOIN public.subscription_events e ON e.subscription_id=owned.id
+      WHERE owned.client_id=s.client_id AND e.idempotency_key=p_key
+        AND e.event_type='subscription.customer_self_service.pause' AND e.payload->>'action'='pause'
+        AND COALESCE(e.payload->'commandKeyIdentity',e.payload#>'{payload,commandKeyIdentity}') IS NULL) THEN
     RAISE EXCEPTION 'subscription_command_idempotency_conflict' USING ERRCODE='22023';
    END IF;
   END IF;
