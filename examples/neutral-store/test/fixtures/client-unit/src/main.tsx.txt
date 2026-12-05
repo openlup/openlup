@@ -4,7 +4,8 @@ import { createPurchaseContinuation, storefrontAnchor } from '@openlup/platform/
 import { createCheckoutBindings, rememberCheckoutPurchase, type CheckoutPayload } from '@starter/shared/storefront-bindings';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
-import { isExpectedTotal, type Cart, type ExpectedTotal } from '@starter/shared/offer';
+import type { Cart, ExpectedTotal } from '@starter/shared/offer';
+import { isOperationValue } from '@starter/shared/operation-types';
 import { act, configuration, actionPath } from '@starter/shared/transport';
 import './style.css';
 
@@ -69,7 +70,7 @@ function FixtureCheckout({ config }: { config: StoreConfig }) {
     onClick={async () => {
       if (controls.has('leave-owned')) history.replaceState(null, '', '/checkout');
       const quote = await act('offer.validate', { cart }, crypto.randomUUID());
-      if (quote.ok && 'expectedTotal' in quote.value && isExpectedTotal(quote.value.expectedTotal)) {
+      if (quote.ok && isOperationValue('offer.validate', quote.value) && 'expectedTotal' in quote.value) {
         setExpectedTotal(quote.value.expectedTotal);
       } else {
         setStatus(quote.ok ? 'Checkout total unavailable' : quote.code);
