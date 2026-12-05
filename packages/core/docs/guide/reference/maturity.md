@@ -712,6 +712,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `StockWaitReadNotice` | experimental | no |
 | `./subscriptions` | `StockWaitReadProjection` | experimental | no |
 | `./subscriptions` | `StockWaitReadState` | experimental | no |
+| `./subscriptions` | `SubscriberWinbackPolicy` | experimental | no |
 | `./subscriptions` | `SubscriptionEditQuoteTtlMinutesPolicy` | experimental | no |
 | `./subscriptions` | `SubscriptionRescheduleTimeZonePolicy` | experimental | no |
 | `./subscriptions` | `SubscriptionRetrySchedulePolicy` | experimental | no |

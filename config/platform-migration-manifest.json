@@ -1008,9 +1008,13 @@
     {
       "file": "db/platform/migrations/20261202180002_subscription_retention.sql",
       "sha256": "57e41657d75b57b9efc6fd0c12d8d62bf9ce1ccc76d6017eccdb4c6df5396c44"
+    },
+    {
+      "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
+      "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"
     }
   ],
-  "objectInventorySha256": "1fb2ae18f614a68a45744204cd338f5c98e8da69239348b2f5fc81dfcb4543d5",
+  "objectInventorySha256": "d6992e9f19512f4d14bff29b03dde2f04d28ebc89bd1c18818a5270ebca40a3a",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2044,14 +2048,18 @@
       {
         "file": "db/platform/migrations/20261202180002_subscription_retention.sql",
         "sha256": "57e41657d75b57b9efc6fd0c12d8d62bf9ce1ccc76d6017eccdb4c6df5396c44"
+      },
+      {
+        "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
+        "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "006a973ae8b2ab9e9209cb0d869df10ce8977ba9085bbcdc415ceb4397c0d613"
+        "withRestore": "b496c96e9283d9f15784a265598e80db63a0752f8331315eebcb5d98ba418aab"
       },
       "separateMigrator": {
-        "withRestore": "43d6a28ec2c982f4be4a5aed05849e48215108ef2cd7e1d801f32fd83843c3a0"
+        "withRestore": "c180bdd4114098dc53ab086fd7177d9e9d3c338433b01b42cbbb49c6895a1050"
       }
     }
   },
@@ -3080,11 +3088,15 @@
       {
         "file": "db/platform/migrations/20261202180002_subscription_retention.sql",
         "sha256": "57e41657d75b57b9efc6fd0c12d8d62bf9ce1ccc76d6017eccdb4c6df5396c44"
+      },
+      {
+        "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
+        "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "be6c3c5b2b139c7ed20f93845b9da1e09701fc82ce8da64e3fd40e1e32bf3f6c",
-      "operatorProvisioned": "d9c39a3f5876989230229deb171bbb2ff3c91126a4dcc6c0931dd3accb42384f"
+      "installerManaged": "96550d50bcca078ca4f2d3891b2b2c19b34f32bc4a10eaca48ebb65edde2c636",
+      "operatorProvisioned": "0a11250af507656ee5302475abdb33c61cf8ce524930e3b5047180aa9a677c76"
     }
   }
 }

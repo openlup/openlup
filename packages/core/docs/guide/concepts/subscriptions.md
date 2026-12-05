@@ -25,11 +25,20 @@ created. A successful payment is not delivery evidence; the
 delivery-alignment boundary, described under "Subscription delivery alignment"
 below, owns arrival and persisted schedule alignment.
 
+## Exclude cancellation reasons from winback
+
+After applying the native winback exclusion migration, set
+`excludedCancelReasonCodes` in the
+[subscriber winback policy](../how-to/operate/settings-catalogue.md#subscriber_winback_policy)
+to a list of unique, non-empty reason codes from your store. The planner and
+the send-time recheck use exact matches against the stored cancellation reason.
+A missing reason passes this check. Omit the field or use an empty list to keep
+the existing eligibility rules.
+
 ## Freeze the edit window at activation
 
 In an extracted starter, pass `show subscriptionCreation.editWindowHours --json`
-to its settings script to find the owned edit window. For the installed policy,
-see [the subscriber winback policy](../how-to/operate/settings-catalogue.md#subscriber_winback_policy).
+to its settings script to find the owned edit window.
 
 In 1.2.0,
 `activateNativePurchaseWithRenewal` accepts the optional trusted host input
