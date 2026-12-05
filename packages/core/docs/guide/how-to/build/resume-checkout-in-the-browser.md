@@ -743,6 +743,10 @@ A tier is the caller's claim: the runner records it and does not verify it.
 Whether a scenario runs depends on the outcomes the driver declares, never on
 the tier.
 
+Playwright checks a required offer in several browser calls. It matches,
+measures and rechecks the same control, so it can miss page changes that are
+undone between calls.
+
 ## A local verdict is a claim
 
 Each scenario with a control runs twice: a clean run, then a control run under

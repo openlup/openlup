@@ -270,6 +270,8 @@ export type StorefrontObserver = {
  *   and dispatch no clicks. It returns one measurement per offer in input order.
  *   The clean run requires this capability for a visible offer and stops when
  *   an offer fails the check. `createPageHandle` supplies the capability on Playwright.
+ *   It uses separate browser calls to match, measure and recheck the same
+ *   elements. The check can miss page changes that are undone between calls.
  * - `perform` clicks, and resolves `false` without clicking when the target is
  *   absent or disabled; `fill` types a string and commits it as a buyer
  *   leaving the field does (the field is blurred, so a page that reacts on
