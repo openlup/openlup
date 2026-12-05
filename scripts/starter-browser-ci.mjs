@@ -511,6 +511,8 @@ export const fixtureStateTests = [
     'account.signed_in',
   ].map(id => `fixture address opens ${id}`),
   'exclusive fixture quotes render tax and payable',
+  'exclusive one-time review clears assent when tax changes at the same payable',
+  ...[320, 1280].map(width => `exclusive subscription merchandise-only revalidation clears assent at ${width} pixels`),
   'exclusive tax-added state sheet captures both widths',
   'exclusive embedded orders retain frozen tax and payable',
   'owned client uses shared transport on a supplied build',
@@ -523,6 +525,8 @@ export const fixtureStateTests = [
   'the card binding retains card-only options and waits for authority',
   'the fixture element reload and return scenario passes at 320 pixels',
 ];
+export const ownedExclusiveReviewTests = [320, 1280].map(width =>
+  `exclusive review displays supplied tax and revalidates assent at ${width} pixels`);
 const restartSpec = 'owned/browser/configurator.spec.ts';
 const restartTests = [
   'a lost checkout response survives restarting the host with an owned checkout build',
@@ -979,6 +983,29 @@ export async function runStarterBrowser(options) {
           run: () => command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', fixtureStatesSpec,
             '--retries=0', '--reporter=dot,json', '--output=.context/fixture-state-results'], app,
           { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }),
+        });
+        phase = 'owned_exclusive_review';
+        const ownedExample = join(scratch, 'storefront-fixture-ui');
+        const exampleSource = join(root, 'examples/storefront-fixture-ui');
+        await mkdir(ownedExample);
+        for (const file of ['index.html', 'main.jsx', 'styles.css', 'checkout.js', 'exclusive-fixture-host.js',
+          'playwright.config.js', 'storefront-adapter.js', 'storefront-proof.json', 'storefront.spec.js']) {
+          await copyFile(join(exampleSource, file), join(ownedExample, file));
+        }
+        const examplePackage = JSON.parse(await readFile(join(exampleSource, 'package.template.json'), 'utf8'));
+        for (const name of ['core', 'platform']) {
+          examplePackage.dependencies[`@openlup/${name}`] = `file:../app/artifacts/openlup-${name}.tgz`;
+        }
+        await writeFile(join(ownedExample, 'package.json'), JSON.stringify(examplePackage));
+        await command('npm', ['install', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'], ownedExample, env);
+        assertInstalledPackages(ownedExample, ['@openlup/core', '@openlup/platform']);
+        await command('npm', ['run', 'build'], ownedExample, env);
+        await runRequiredBrowserWitness({
+          label: 'owned exclusive review', report, requiredTitles: ownedExclusiveReviewTests, count: ownedExclusiveReviewTests.length, privateValues,
+          recheck: 'Run the React fixture storefront spec against the installed starter.',
+          run: () => command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', 'storefront.spec.js',
+            '--grep', 'exclusive review displays supplied tax and revalidates assent', '--retries=0', '--reporter=dot,json'], ownedExample,
+          { ...env, OPENLUP_FIXTURE_STARTER: app, PLAYWRIGHT_JSON_OUTPUT_FILE: report }),
         });
         phase = 'scaffold_fixture_proof';
         const declaration = join(app, 'owned/storefront-proof.json');

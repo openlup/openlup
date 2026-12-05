@@ -237,7 +237,9 @@ export function createQuoteAcceptance(
       if (disposed || previewOnly) return null;
       const matching = current?.binding === JSON.stringify(binding(input)) ? current : undefined;
       const reviewed = consent().checked ? matching : undefined;
-      if (context.getCart().mode === 'one_time') {
+      const oneTime = context.getCart().mode === 'one_time';
+      if (oneTime && !(context.config.purchase.taxBasis === 'tax_exclusive'
+        && document.querySelector('[data-openlup-fixture-banner]'))) {
         if (rendered && reviewed && form.isConnected) return { ...input, ...checkoutPaymentTerms(reviewed) };
         if (!matching && !reviewPending) await refresh(input);
         if (!previewOnly) summary.append(el('p', {}, copy.refresh));
@@ -246,6 +248,7 @@ export function createQuoteAcceptance(
       const refreshed = await refresh(input);
       if (!refreshed) return null;
       if (reviewed && reviewed === current && form.isConnected && consent().checked && reviewed.validUntil > Date.now()) {
+        if (oneTime) return { ...input, ...checkoutPaymentTerms(reviewed) };
         const requireDisclosure = Boolean(options?.disclosure) || context.config.purchase.taxBasis === 'tax_exclusive';
         if (requireDisclosure) {
           if (!disclosure || disclosure.byteLength < 1 || disclosure.byteLength > MAX_DISCLOSURE_BYTES) {
@@ -279,6 +282,10 @@ export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, t
 
 function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote): HTMLElement[] {
   if (!summaryNode || typeof summaryNode.querySelector !== 'function') return [];
+  if (quote.taxIncluded === false) {
+    const payable = summaryNode.querySelector('dl > div:last-child > dd');
+    if (payable?.textContent?.trim() === context.money(quote.totalMinor)) payable.setAttribute('data-quote-payable', '');
+  }
   if (quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0) appendQuoteTax(context, summaryNode, quote.taxMinor ?? 0);
   const products = [...(context.catalogueProducts ?? []), ...(context.config?.offer?.products ?? [])];
   const warnings = [...new Set(quote.lines

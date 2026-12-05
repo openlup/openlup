@@ -19,6 +19,7 @@ export function watchStarterHost(child: import('node:child_process').ChildProces
   defer: (release: () => Promise<void>) => void, recordLoss: (code: string) => void): () => boolean;
 
 export const fixtureStateTests: readonly string[];
+export const ownedExclusiveReviewTests: readonly string[];
 export function runRequiredBrowserWitness(options: {
   label: string; report: string; run: () => Promise<unknown>; recheck: string; privateValues: string[];
   requiredTitles: readonly string[]; count?: number;

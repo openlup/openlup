@@ -5,7 +5,7 @@ import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
 import { fixtureRefusal, type StoreConfig } from '../shared/config.ts';
-import { isExpectedTotal, isRecord, matchesExpectedTotal } from '../shared/offer.ts';
+import { isExpectedTotal, isRecord, matchesExpectedTotal, parseCart, validateCart, type Cart } from '../shared/offer.ts';
 import type { OperationValue } from '../shared/operation-types.ts';
 import { fixtureQuote } from './fixture-quote.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
@@ -19,18 +19,21 @@ const unavailable = () => refused('starter_recovery_unavailable');
 const expired = () => refused('starter_recovery_expired');
 const attemptState = (snapshot: Snapshot) =>
   snapshot.attemptStatus === 'failed' ? 'refused' : snapshot.attemptStatus === 'processing' ? 'indeterminate' : 'dispatched';
+const selectionKey = (cart: Cart) => JSON.stringify({
+  ...cart, lines: cart.lines.toSorted((a, b) => a.sku.localeCompare(b.sku)),
+});
 
 export function fixtureActions(script: Script, sessionId: string, config: StoreConfig, clock: number, resumesHandoff: boolean,
   elementSelection?: string) {
   const cardRetry = elementSelection === 'state:checkout.declined_retry_same_attempt';
-  const subjects = new Map<string, string>();
+  const commands = new Map<string, { subject: string; selection?: string }>();
   type Total = { amountMinor: number; currency: string };
   type Amounts = { total: Total; tax?: Total };
   const amountsOf = (value: Extract<Awaited<ReturnType<typeof fixtureQuote>>, { ok: true }>['value']): Amounts => ({
     total: value.expectedTotal,
     ...(value.taxIncluded ? {} : { tax: { amountMinor: value.taxMinor, currency: value.currency } }),
   });
-  const orders = new Map<string, { subject: string; orderId: string; amounts?: Amounts }>();
+  const orders = new Map<string, { subject: string; orderId: string; embedded: boolean; amounts?: Amounts }>();
   const byToken = new Map<string, string>();
   const paymentCommands = new Map<string, string>();
   let priceChanged = false;
@@ -41,8 +44,14 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   function present(snapshot: Snapshot, includeToken = false, includeElement = false, initialAmounts?: Amounts) {
     const orderRef = digest(snapshot.orderId);
     const token = 'rcv_' + createHash('sha256').update(JSON.stringify([sessionId, snapshot.orderId])).digest('base64url');
-    const amounts = orders.get(orderRef)?.amounts ?? initialAmounts;
-    orders.set(orderRef, { subject: snapshot.subject, orderId: snapshot.orderId, ...(amounts ? { amounts } : {}) });
+    const saved = orders.get(orderRef);
+    const amounts = saved?.amounts ?? initialAmounts;
+    const handoff = snapshot.action?.kind === 'embedded' && snapshot.attemptId && elementSelection
+      ? { kind: 'client-confirmed', clientSecret: `${elementSelection}:${snapshot.action.actionToken}`,
+        attemptRef: digest(snapshot.attemptId) }
+      : undefined;
+    const embedded = saved?.embedded === true || handoff !== undefined;
+    orders.set(orderRef, { subject: snapshot.subject, orderId: snapshot.orderId, embedded, ...(amounts ? { amounts } : {}) });
     byToken.set(token, orderRef);
     return {
       orderRef, ...(includeToken ? { token } : {}), createdAt: snapshot.createdAt, updatedAt: snapshot.updatedAt,
@@ -51,11 +60,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       ...(snapshot.state === 'paid_pending_activation' ? { activationPending: true } : {}),
       ...(snapshot.state === 'awaiting_authority' || snapshot.state === 'declined' ? { attemptState: attemptState(snapshot) } : {}),
       ...(!cardRetry && snapshot.action?.kind !== 'embedded' ? { sandboxPayment: true } : {}),
-      ...(includeElement && snapshot.action?.kind === 'embedded' && snapshot.attemptId && elementSelection ? {
-        ...amounts,
-        paymentHandoff: { kind: 'client-confirmed', clientSecret: `${elementSelection}:${snapshot.action.actionToken}`,
-          attemptRef: digest(snapshot.attemptId) },
-      } : {}),
+      ...(includeElement && (handoff || (embedded && amounts?.tax)) ? amounts : {}),
+      ...(includeElement && handoff ? { paymentHandoff: handoff } : {}),
     };
   }
 
@@ -111,9 +117,17 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   }
   actions['checkout.create'] = async (input, { commandKey, checkoutScope: reviewedScope }) => {
     if (reviewedScope !== undefined && reviewedScope !== checkoutScope) return refused('starter_checkout_review_session_changed');
-    const recorded = subjects.has(commandKey);
+    const recorded = commands.get(commandKey);
+    const exclusive = config.purchase.taxBasis === 'tax_exclusive';
+    const selection = exclusive ? parseCart(config.id, input.cart) : undefined;
+    if (selection && !selection.ok) return refused(selection.issues[0]!.code);
+    const selected = selection && selectionKey(selection.cart);
+    if (recorded && exclusive && selected !== recorded.selection) {
+      const admission = validateCart(config, input.cart);
+      if (!admission.ok) return refused(admission.issues[0]!.code);
+    }
     const acceptedPrice = priceChanged;
-    const resultQuote = recorded && config.purchase.taxBasis === 'tax_exclusive' ? undefined : await quote(input.cart);
+    const resultQuote = recorded && exclusive ? undefined : await quote(input.cart);
     if (resultQuote && !resultQuote.ok) return resultQuote;
     if ((resultQuote?.value.mode ?? (isRecord(input.cart) ? input.cart.mode : undefined)) === 'subscription'
       && input.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY)
@@ -121,7 +135,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     if (typeof input.email !== 'string' || input.email.length > config.purchase.inputLimits.email
       || !/^[\x21-\x7e]+@[\x21-\x7e]+$/u.test(input.email)) return refused('starter_email_invalid');
     if (input.termsAccepted !== true || input.termsRevision !== config.legal.revision) return refused('starter_terms_required');
-    const subject = subjects.get(commandKey) ?? input.email.trim().toLowerCase();
+    const subject = recorded?.subject ?? input.email.trim().toLowerCase();
     const fingerprint = digest(JSON.stringify(input, (_key, value: unknown) => isRecord(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value));
     // Once admitted, the fixture script owns replay and changed-payload policy.
@@ -148,14 +162,14 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       }
       return refused(result.code === 'storefront_fixture_payload_changed' ? 'starter_checkout_changed' : result.code);
     }
-    subjects.set(commandKey, subject);
+    if (!commands.has(commandKey)) commands.set(commandKey, selected === undefined ? { subject } : { subject, selection: selected });
     return success(present(result.value, true, true, resultQuote && amountsOf(resultQuote.value)), result.replayed);
   };
 
   actions['checkout.continuation'] = async (input, { commandKey }) => {
     if (input.checkoutScope !== undefined && input.checkoutScope !== checkoutScope) return refused('starter_checkout_session_changed');
     if (input.action !== 'resume' && input.action !== 'abandon') return refused('starter_input_invalid');
-    const subject = subjects.get(commandKey);
+    const subject = commands.get(commandKey)?.subject;
     const order = subject === undefined ? null : await script.status({ subject, commandKey });
     if (!order?.ok) return input.action === 'resume' ? refused('starter_checkout_not_found') : success({ abandoned: false, ...(input.checkoutScope === undefined ? {} : { checkoutScope }) });
     const view = present(order.value, input.action === 'resume', input.action === 'resume');

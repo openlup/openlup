@@ -810,6 +810,66 @@ test('exclusive embedded replay keeps the original pair when calculation overflo
   }
 });
 
+test('exclusive changed replay still validates the changed selection', requiresProof, async () => {
+  const owned = structuredClone(config);
+  owned.purchase.taxBasis = 'tax_exclusive';
+  owned.offer.maxUnits = 1;
+  const input = purchase();
+  const cart = { ...input.cart, lines: [{ sku: input.cart.lines[0]!.sku, quantity: 1 }] };
+  const clock = Date.UTC(2035, 0, 1);
+  const script = createFixtureBindings({ state: 'checkout.consent_required', identifierSeed: 'changed-replay', clock: { now: () => clock },
+    changedPayloadPolicy: 'update_in_place' });
+  const { bindings } = fixtureActions(script, randomUUID(), owned, clock, false);
+  const key = randomUUID();
+  const act = (operation: Parameters<typeof dispatchAction>[1], data: Parameters<typeof dispatchAction>[2], commandKey = key) =>
+    dispatchAction(bindings, operation, data, { config: owned, commandKey, actor: { customerRef: null, operatorRef: null } });
+  const quote = await act('offer.validate', { cart });
+  assert.ok(quote.ok && isOperationValue('offer.validate', quote.value) && 'expectedTotal' in quote.value);
+  const submitted = { ...input, cart, expectedTotal: quote.value.expectedTotal };
+  assert.equal((await act('checkout.create', submitted)).ok, true);
+  const changed = { ...submitted, cart: { ...cart, lines: [{ ...cart.lines[0]!, quantity: 2 }] } };
+  const invalid = { ok: false, code: 'quantity_invalid' };
+  assert.deepEqual(await act('checkout.create', changed, randomUUID()), invalid);
+  assert.deepEqual(await act('checkout.create', changed), invalid);
+  const replay = await act('checkout.create', submitted);
+  assert.ok(replay.ok && replay.replayed);
+});
+
+test('exclusive embedded replay and token read retain amounts after settlement', requiresProof, async () => {
+  const owned = structuredClone(config);
+  owned.purchase.taxBasis = 'tax_exclusive';
+  const scenario = 'client_action_pending_reload_return';
+  const clock = Date.UTC(2035, 0, 1);
+  const script = createFixtureBindings({ scenario, clock: { now: () => clock }, identifierSeed: scenario });
+  const { bindings } = fixtureActions(script, randomUUID(), owned, clock, false, `scenario:${scenario}`);
+  const key = randomUUID();
+  const act = (operation: Parameters<typeof dispatchAction>[1], data: Parameters<typeof dispatchAction>[2]) =>
+    dispatchAction(bindings, operation, data, { config: owned, commandKey: key, actor: { customerRef: null, operatorRef: null } });
+  const input = purchase();
+  const quote = await act('offer.validate', { cart: input.cart });
+  assert.ok(quote.ok && isOperationValue('offer.validate', quote.value) && 'expectedTotal' in quote.value);
+  const submitted = { ...input, expectedTotal: quote.value.expectedTotal };
+  const create = await act('checkout.create', submitted);
+  assert.ok(create.ok && isOperationValue('checkout.create', create.value));
+  const { orderRef, paymentHandoff, token, tax, total } = create.value;
+  assert.ok(paymentHandoff && token && tax && total);
+  const settled = await act('checkout.paymentSimulate', { token, orderRef, outcome: 'captured', attemptRef: paymentHandoff.attemptRef });
+  assert.ok(settled.ok);
+  const replay = await act('checkout.create', submitted);
+  assert.ok(replay.ok && replay.replayed);
+  for (const result of [replay, await act('checkout.read', { orderRef, token }),
+    await act('checkout.continuation', { action: 'resume' })]) {
+    assert.ok(result.ok && isOperationValue('checkout.read', result.value));
+    const paid = result.value;
+    assert.equal(paid.status, 'paid');
+    assert.equal(paid.orderRef, orderRef);
+    assert.deepEqual('tax' in paid && paid.tax, tax);
+    assert.deepEqual('total' in paid && paid.total, total);
+    assert.equal('paymentHandoff' in paid, false);
+  }
+  assert.equal((await script.observer.ledger(subject)).orders, 1);
+});
+
 test('fixture subscription selection matches seeded prices and acquisition pricing', requiresProof, async () => {
   const { cart } = purchase('subscription');
   assert.equal(cart.mode, 'subscription');

@@ -49,6 +49,23 @@ function money(minor, currency) {
   return formatter.format(minor / 10 ** formatter.resolvedOptions().maximumFractionDigits);
 }
 
+function reviewTerms(quote) {
+  return JSON.stringify([
+    quote.lines.map(line => [line.sku, line.quantity, line.title ?? line.name, line.unitMinor, line.lineMinor]),
+    quote.subtotalMinor, quote.discountMinor, quote.shippingMinor, quote.taxIncluded, quote.taxMinor,
+    quote.totalMinor, quote.currency, quote.expectedTotal?.amountMinor, quote.expectedTotal?.currency,
+  ]);
+}
+
+async function fetchReview(cart, buyer, termsRevision) {
+  const quoted = await action('offer.validate', { cart });
+  if (!quoted.ok) return null;
+  const quote = quoted.value;
+  const purchase = await reviewedPurchase({ cart, ...buyer, termsAccepted: true,
+    termsRevision, expectedTotal: quote.expectedTotal });
+  return { buyer, quote, purchase };
+}
+
 function Details({ details, setDetails, onReview, busy }) {
   const inputs = [
     { key: 'email', id: 'email', label: 'Email', type: 'email', autoComplete: 'email', anchor: field.email },
@@ -88,7 +105,7 @@ function Review({ review, consent, setConsent, detailsLocation, onPlace, busy })
     </div>
     <label className="consent">
       <input type="checkbox" required data-openlup-field={field.terms_accepted}
-        checked={consent} onChange={event => setConsent(event.target.checked)} />
+        checked={consent} disabled={busy} onChange={event => setConsent(event.target.checked)} />
       I accept the store’s terms.
     </label>
     <div className="buttons">
@@ -165,6 +182,7 @@ function Checkout({ recoveryToken }) {
   const [consent, setConsent] = useState(false);
   const [quoting, setQuoting] = useState(false);
   const [issue, setIssue] = useState('');
+  const placing = useRef(false);
   const heading = useRef(null);
   const step = recoveryToken ? 2 : paths.indexOf(pathname);
   const lines = readSelection(search);
@@ -197,15 +215,12 @@ function Checkout({ recoveryToken }) {
       if (!response.ok) throw new Error('Store configuration unavailable');
       const { config } = await response.json();
       const cart = { schemaVersion: 1, configuration: config.id, mode: 'one_time', lines };
-      const quoted = await action('offer.validate', { cart });
-      if (!quoted.ok) {
+      const next = await fetchReview(cart, buyer, config.legal.revision);
+      if (!next) {
         setIssue('This selection could not be quoted. Return to the cart and check your items.');
         return;
       }
-      const quote = quoted.value;
-      const purchase = await reviewedPurchase({ cart, ...buyer, termsAccepted: true,
-        termsRevision: config.legal.revision, expectedTotal: quote.expectedTotal });
-      setReview({ buyer, quote, purchase });
+      setReview(next);
       setConsent(false);
       navigate(locationFor(paths[1]));
     } catch {
@@ -215,11 +230,34 @@ function Checkout({ recoveryToken }) {
     }
   }
 
-  function placeOrder(event) {
+  async function placeOrder(event) {
     event.preventDefault();
-    if (!consent || controller.getSnapshot().busy) return;
-    void controller.submit({ payload: review.purchase });
-    navigate(locationFor(paths[2]), { replace: true });
+    if (!consent || placing.current || controller.getSnapshot().busy) return;
+    placing.current = true;
+    setQuoting(true);
+    setIssue('');
+    try {
+      if (review.quote.taxIncluded === false) {
+        const { cart, termsRevision } = review.purchase.body;
+        const next = await fetchReview(cart, review.buyer, termsRevision);
+        if (window.location.pathname !== pathname || window.location.search !== search) return;
+        if (!next) throw new Error('Review quote unavailable');
+        if (reviewTerms(next.quote) !== reviewTerms(review.quote)) {
+          setReview(next);
+          setConsent(false);
+          setIssue(refusals.starter_quote_price_changed);
+          return;
+        }
+      }
+      void controller.submit({ payload: review.purchase });
+      navigate(locationFor(paths[2]), { replace: true });
+    } catch {
+      setConsent(false);
+      setIssue('The order total is unavailable. Try reviewing your order again.');
+    } finally {
+      placing.current = false;
+      setQuoting(false);
+    }
   }
 
   if (step === 1 && !review) return <Navigate to={locationFor(paths[0])} replace />;
@@ -240,7 +278,7 @@ function Checkout({ recoveryToken }) {
         : <a href={startFixture}>Open the fixture cart</a>)}
       {step === 0 && snapshot.hasContinuation && <p><Link to={locationFor(paths[2])}>Check existing order</Link></p>}
       {step === 1 && <Review review={review} consent={consent} setConsent={setConsent} onPlace={placeOrder}
-        detailsLocation={locationFor(paths[0])} busy={snapshot.busy} />}
+        detailsLocation={locationFor(paths[0])} busy={quoting || snapshot.busy} />}
       {step === 2 && <PaymentStatus snapshot={snapshot} controller={controller} recovery={Boolean(recoveryToken)}
         detailsLocation={locationFor(paths[0])} onIssue={setIssue} />}
     </section>

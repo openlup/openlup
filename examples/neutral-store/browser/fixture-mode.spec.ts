@@ -417,7 +417,8 @@ test.describe(() => {
     if (exclusiveHost) await new Promise<void>(resolve => exclusiveHost.close(() => resolve()));
   });
 
-  async function expectQuote(page: Page, value: { taxMinor: number; totalMinor: number }, showsTax = true) {
+  async function expectQuote(page: Page, value: { taxMinor: number; totalMinor: number }, showsTax = true,
+    totalLabel = /^(Estimated total|Szacowana suma)$/u) {
     const summary = page.locator('.summary');
     const tax = summary.locator('[data-quote-tax]');
     if (showsTax) {
@@ -425,7 +426,7 @@ test.describe(() => {
       await expect(tax.locator('dd')).toHaveText(money(value.taxMinor));
       await expect(tax).toBeVisible();
     } else await expect(tax).toHaveCount(0);
-    const total = summary.locator('dl > div').filter({ has: page.locator('dt').filter({ hasText: /^(Estimated total|Szacowana suma)$/u }) });
+    const total = summary.locator('dl > div').filter({ has: page.locator('dt').filter({ hasText: totalLabel }) });
     await expect(total.locator('dd')).toHaveText(money(value.totalMinor));
     await expect(total).toBeVisible();
   }
@@ -523,11 +524,13 @@ test.describe(() => {
         small!.unitPrice.amountMinor = 6;
         small!.permittedPurchaseModes = ['one_time'];
         owned.offer.shippingMinor = 0;
-        await page.goto(stateAddress('browse.default'));
+        const freshSession = await page.request.get(stateAddress('browse.default'), { maxRedirects: 0 });
+        expect(freshSession.status()).toBe(303);
         await page.evaluate(() => localStorage.clear());
+        const zeroCart = base + `/cart?mode=one_time&line=${small!.sku}%3A1`;
         const zeroReply = page.waitForResponse(response => response.url().endsWith(quotePath)
           && response.request().postDataJSON().cart.lines[0]?.sku === small!.sku, { timeout: 10_000 }).then(response => response.json());
-        await page.goto(base + `/cart?mode=one_time&line=${small!.sku}%3A1`);
+        await page.goto(zeroCart);
         const { value: zero } = await zeroReply;
         expect(zero.taxMinor).toBe(0);
         await expectQuote(page, zero);
@@ -537,52 +540,86 @@ test.describe(() => {
     }
   });
 
-  test('exclusive subscription merchandise-only revalidation clears assent', async ({ page }) => {
-    const proof = await readFixtureProof();
-    const query = new URL(proof.routes!.selectionEntry!.subscription!, base).search;
-    await page.goto(stateAddress('browse.default'));
-    await page.goto(base + '/checkout' + query);
-    await page.locator('[name="email"]').fill('subscription@example.test');
-    const city = page.locator('[name="city"]');
-    await city.fill('Example');
-    const reviewed = reply(page, quotePath);
-    await city.blur();
-    expect((await (await reviewed).json()).ok).toBe(true);
-    await expect(page.locator('[data-checkout-quote-summary] .summary')).toBeVisible();
-    const disclosure = page.locator('[data-rosca-disclosure]');
-    await expect(disclosure).toBeVisible();
-    const original = await disclosure.innerText();
-    let creates = 0;
-    await page.route('**' + createPath, route => {
-      creates++;
-      return route.continue();
-    });
-    let acceptedTotal: unknown;
-    const supplied = 37;
-    await page.route('**' + quotePath, async route => {
-      const response = await route.fetch();
-      const answer = await response.json();
-      expect(answer.ok).toBe(true);
-      acceptedTotal = answer.value.expectedTotal;
-      answer.value.productPayableMinor = supplied;
-      await route.fulfill({ response, json: answer });
-    });
-    await terms(page).check();
-    await action(page, 'place_order').click();
-    await expect(disclosure).toContainText(money(supplied));
-    expect(await disclosure.innerText()).not.toBe(original);
-    await expect(terms(page)).not.toBeChecked();
-    expect(creates).toBe(0);
-    await terms(page).check();
-    const sent = reply(page, createPath);
-    await action(page, 'place_order').click();
-    const response = await sent;
-    expect((await response.json()).ok).toBe(true);
-    expect(response.request().postDataJSON()).toMatchObject({
-      renderedDisclosure: expect.stringContaining(money(supplied)), expectedTotal: acceptedTotal,
-    });
-    expect(creates).toBe(1);
+  test('exclusive one-time review clears assent when tax changes at the same payable', async ({ browser }) => {
+    const product = owned.offer.products[0]!;
+    for (const width of [320, 1280]) {
+      product.unitPrice.amountMinor = 4000;
+      owned.offer.shippingMinor = 6;
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      try {
+        const replyBefore = reply(page, quotePath);
+        await page.goto(stateAddress('checkout.tax_added'));
+        const { value: initial } = await (await replyBefore).json();
+        await expectQuote(page, initial);
+        await terms(page).check();
+        product.unitPrice.amountMinor = 3998;
+        owned.offer.shippingMinor = 7;
+        const creates: Request[] = [];
+        page.on('request', request => { if (request.url().endsWith(createPath)) creates.push(request); });
+        await action(page, 'place_order').click();
+        await expectQuote(page, { taxMinor: initial.taxMinor + 1, totalMinor: initial.totalMinor });
+        await expect(terms(page)).not.toBeChecked();
+        expect(creates).toHaveLength(0);
+        const placed = reply(page, createPath);
+        await terms(page).check();
+        await action(page, 'place_order').click();
+        const response = await placed;
+        expect(await response.json()).toMatchObject({ ok: true });
+        expect(response.request().postDataJSON().expectedTotal).toEqual(initial.expectedTotal);
+        expect(creates).toHaveLength(1);
+      } finally { await page.close(); }
+    }
   });
+
+  for (const width of [320, 1280]) {
+    test(`exclusive subscription merchandise-only revalidation clears assent at ${width} pixels`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const proof = await readFixtureProof();
+      const query = new URL(proof.routes!.selectionEntry!.subscription!, base).search;
+      await page.goto(stateAddress('browse.default'));
+      await page.goto(base + '/checkout' + query);
+      await page.locator('[name="email"]').fill('subscription@example.test');
+      const city = page.locator('[name="city"]');
+      await city.fill('Example');
+      const reviewed = reply(page, quotePath);
+      await city.blur();
+      expect((await (await reviewed).json()).ok).toBe(true);
+      await expect(page.locator('[data-checkout-quote-summary] .summary')).toBeVisible();
+      const disclosure = page.locator('[data-rosca-disclosure]');
+      await expect(disclosure).toBeVisible();
+      const original = await disclosure.innerText();
+      let creates = 0;
+      await page.route('**' + createPath, route => {
+        creates++;
+        return route.continue();
+      });
+      let acceptedTotal: unknown;
+      const supplied = 37;
+      await page.route('**' + quotePath, async route => {
+        const response = await route.fetch();
+        const answer = await response.json();
+        expect(answer.ok).toBe(true);
+        acceptedTotal = answer.value.expectedTotal;
+        answer.value.productPayableMinor = supplied;
+        await route.fulfill({ response, json: answer });
+      });
+      await terms(page).check();
+      await action(page, 'place_order').click();
+      await expect(disclosure).toContainText(money(supplied));
+      expect(await disclosure.innerText()).not.toBe(original);
+      await expect(terms(page)).not.toBeChecked();
+      expect(creates).toBe(0);
+      await terms(page).check();
+      const sent = reply(page, createPath);
+      await action(page, 'place_order').click();
+      const response = await sent;
+      expect((await response.json()).ok).toBe(true);
+      expect(response.request().postDataJSON()).toMatchObject({
+        renderedDisclosure: expect.stringContaining(money(supplied)), expectedTotal: acceptedTotal,
+      });
+      expect(creates).toBe(1);
+    });
+  }
 
   test('exclusive tax-added state sheet captures both widths', async ({ browser }) => {
     const proof = await readStorefrontProof(process.cwd(), 'fixture_preview');
@@ -602,9 +639,14 @@ test.describe(() => {
             screenshots++;
             expect(releaseQuote).toBe(true);
             expect(value).toBeDefined();
-            await expectQuote(page, value!);
+            await expectQuote(page, value!, true, /^Amount due$/u);
             return screenshot(options);
           };
+          await page.route(/\/assets\/index-[^/]+\.js$/u, async route => {
+            const response = await route.fetch();
+            const body = (await response.text()).replaceAll('Estimated total', 'Amount due').replaceAll('Szacowana suma', 'Amount due');
+            await route.fulfill({ response, body });
+          });
           await page.route('**' + quotePath, async route => {
             const response = await route.fetch();
             value = (await response.json()).value;

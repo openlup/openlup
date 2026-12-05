@@ -108,12 +108,13 @@ export async function captureState(browser: Browser, origin: string, proof: Awai
     const anchors = await createPageHandle(page, { origin }).anchors();
     if (state.id === 'checkout.tax_added') {
       const summary = page.locator('[data-checkout-quote-summary]');
+      const label = page.locator('dt:visible').filter({ hasText: /\S/u });
       const amounts = [
-        summary.locator('[data-quote-tax]').filter({ has: page.locator('dt:visible').filter({ hasText: /^(Sales tax|Podatek)$/u }) }),
-        summary.locator('dl > div').filter({ has: page.locator('dt:visible').filter({ hasText: /^(Estimated total|Szacowana suma)$/u }) }),
+        summary.locator('[data-quote-tax]').filter({ has: label }).locator('dd'),
+        summary.locator('dl > div').filter({ has: label }).locator('dd[data-quote-payable]'),
       ];
       try {
-        await Promise.all(amounts.map(row => row.locator('dd').filter({ hasText: /[0-9]/u })
+        await Promise.all(amounts.map(amount => amount.filter({ hasText: /[0-9]/u })
           .waitFor({ state: 'visible', timeout: 5_000 })));
       } catch (error) {
         if (!(error instanceof errors.TimeoutError)) throw error;

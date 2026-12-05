@@ -1500,6 +1500,11 @@ it.each([true, false])("upgrades the operation map and client import checks and 
   assert.equal(typeof finish, "function");
   if (finish) finish();
   expect(evidence.phases.some(({ name }) => name === "owned-client-import-reconciliation")).toBe(!pristine);
+  if (!pristine) {
+    expect(evidence.phases).toContainEqual({ name: "owned-client-boundary-reconciliation", result: "PASS" });
+    expect(readFileSync(join(app, "owned/upgrade-notes/client-operation-types.ts.txt"), "utf8"))
+      .toContain("// Local client boundary customization.");
+  }
   for (const path of checks) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
   expect(readFileSync(join(app, client), "utf8")).toBe(source);
   const expected = starterUpgradeSnapshot(target, "999999.0.0");
@@ -1513,6 +1518,8 @@ it.each([
   { files: starterFixtureQuoteFiles, phase: "fixture-quote", customization: "quote", pristine: false },
   { files: starterFixtureCheckoutFiles, phase: "fixture-checkout", customization: "fixture checkout", pristine: true },
   { files: starterFixtureCheckoutFiles, phase: "fixture-checkout", customization: "fixture checkout", pristine: false },
+  { files: ["client/quote-acceptance.ts", "browser/states-sheet.ts"], phase: "fixture-checkout",
+    customization: "fixture checkout", pristine: false },
 ])("upgrades $phase with owned seed bytes intact, pristine=$pristine", ({ files, phase, customization, pristine }) => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
   const ownedSeed = "owned/demo-seed.ts";
