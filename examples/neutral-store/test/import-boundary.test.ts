@@ -12,6 +12,12 @@ import { ownedClientExcludedDirectories, ownedClientImportViolations } from './o
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const nativeComposition = resolve(root, 'host/native-composition.ts');
 const ownedRail = '../owned/payment-rail.ts';
+const storeOperations = resolve(root, 'host/store-operations.ts');
+const ownedMount = '../owned/host-mount.ts';
+const optionalOwnedImports = new Map([
+  [nativeComposition, { name: 'ownedRail', specifier: ownedRail }],
+  [storeOperations, { name: 'ownedMount', specifier: ownedMount }],
+]);
 const { ownedClient } = JSON.parse(readFileSync(resolve(root, 'ownership.json'), 'utf8')) as { ownedClient: { directory: string } };
 const ownedClientDirectory = resolve(root, ownedClient.directory);
 
@@ -171,8 +177,8 @@ test('starter test discovery leaves the owned client suite to its own runner', a
 });
 
 // A small lexical scan keeps this boundary test dependency-free in materialized copies.
-// Strings/comments are single tokens. The optional rail URL is the only computed import resolved here.
-function imports(source: string, fromNativeComposition = false): string[] {
+// Strings/comments are single tokens. Computed imports must match a known optional owned URL.
+function imports(source: string, optionalImport?: { name: string; specifier: string }): string[] {
   const tokens = source.match(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]/g)
     ?.filter(token => !token.startsWith('//') && !token.startsWith('/*')) ?? [];
   const result: string[] = [];
@@ -188,10 +194,10 @@ function imports(source: string, fromNativeComposition = false): string[] {
     const next = tokens[index + 1];
     if (token === 'import' && next === '.') continue; // import.meta
     if (token === 'import' && next === '(') {
-      if (fromNativeComposition && tokens.slice(index + 2, index + 6).join(' ') === 'ownedRail . href )'
+      if (optionalImport && tokens.slice(index + 2, index + 6).join(' ') === `${optionalImport.name} . href )`
         && tokens.some((part, start) => part === 'const' && tokens.slice(start, start + 15).join(' ')
-          === `const ownedRail = new URL ( '${ownedRail}' , import . meta . url ) ;`)) {
-        result.push(ownedRail);
+          === `const ${optionalImport.name} = new URL ( '${optionalImport.specifier}' , import . meta . url ) ;`)) {
+        result.push(optionalImport.specifier);
         continue;
       }
       const specifier = literal(tokens[index + 2]);
@@ -228,7 +234,8 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
     const source = files.get(path);
     if (source === undefined) throw new Error(`starter_import_unresolved: ${path}`);
     if (runtime === 'client') assert.doesNotMatch(source, /\brandomUUID\b/u, `Client must use the browser identifier helper: ${path}`);
-    for (const specifier of imports(source, path === nativeComposition)) {
+    const optionalImport = optionalOwnedImports.get(path);
+    for (const specifier of imports(source, optionalImport)) {
       const imported = specifier.split(/[?#]/, 1)[0]!;
       if (runtime === 'client') assert.notEqual(imported, '@openlup/platform/storefront/testing', `Client import reaches fixture package: ${path}`);
       if (!imported.startsWith('.') && !imported.startsWith('/')) continue;
@@ -237,7 +244,7 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
       const resolved = [target, ...sourceExtensions.map(extension => target + extension),
         ...sourceExtensions.map(extension => resolve(target, 'index' + extension))]
         .find(candidate => files.has(candidate));
-      if (resolved === undefined && path === nativeComposition && specifier === ownedRail) continue;
+      if (resolved === undefined && specifier === optionalImport?.specifier) continue;
       visit(resolved ?? target);
     }
   }
@@ -322,6 +329,15 @@ test('the optional rail remains subject to the runtime import boundary when pres
   assert.doesNotThrow(() => assertRuntimeBoundary(files, [nativeComposition], 'host'));
   files.set(rail, "import '../installation/install.ts';");
   assert.throws(() => assertRuntimeBoundary(files, [nativeComposition], 'host'), /starter_runtime_install_import_forbidden/);
+});
+
+test('the optional store mount remains subject to the runtime import boundary when present', () => {
+  const mount = resolve(root, 'owned/host-mount.ts');
+  const files = new Map([[storeOperations,
+    `const ownedMount = new URL('${ownedMount}', import.meta.url);\nconst load = () => import(ownedMount.href);`]]);
+  assert.doesNotThrow(() => assertRuntimeBoundary(files, [storeOperations], 'host'));
+  files.set(mount, "import '../installation/install.ts';");
+  assert.throws(() => assertRuntimeBoundary(files, [storeOperations], 'host'), /starter_runtime_install_import_forbidden/);
 });
 
 // `./lifecycle` runs before `npm ci` (`./lifecycle candidate` writes the lock the install reads, and `ownership` and

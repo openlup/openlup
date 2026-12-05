@@ -585,6 +585,74 @@ test('a scaffolded client passes fixture proof and a missing anchor refuses the 
     && verdict.findings.some((item: { code: string }) => item.code === 'adapter_anchor_missing')));
 }));
 
+test('typechecks the extracted starter with an owned market and operation and starts after upgrade', () => withExtractedMarket(async target => {
+  const owned = {
+    'owned/operation-types.ts': `export type { StoreOperation } from '../host/store-operations.ts';
+declare module '../shared/operation-types.ts' {
+  interface StoreOperationTypes {
+    'store.proposal': { input: { answer: string }; result: { proposal: string } };
+  }
+}
+`,
+    'owned/host-mount.ts': `import type { StoreOperation } from './operation-types.ts';
+export const storeOperations = [{
+  name: 'store.proposal',
+  admission: 'public',
+  parseInput: input => typeof input.answer === 'string' ? { answer: input.answer } : undefined,
+  handler: ({ answer }, _actor, context) => {
+    // @ts-expect-error The operation has no access to the connection pool.
+    void context.pool;
+    // @ts-expect-error The operation has no access to the session store.
+    void context.sessions;
+    // @ts-expect-error The operation has no access to the managed bindings.
+    void context.bindings;
+    return { ok: true, value: { proposal: answer } };
+  },
+}] satisfies StoreOperation<{ answer: string }, { proposal: string }>[];
+`,
+  };
+  for (const [path, bytes] of Object.entries(owned)) await writeFile(resolve(target, path), bytes);
+  await writeFile(resolve(target, 'owned/act-types.ts'), `import { act } from '../shared/transport.ts';
+export async function witness() {
+  const result = await act('store.proposal', { answer: 'yes' }, 'example-command-key');
+  if (result.ok) result.value.proposal.toUpperCase();
+  // @ts-expect-error The registered input must not fall through to the untyped overload.
+  await act('store.proposal', { answer: 42 }, 'example-command-key');
+}
+`);
+
+  const to = starterUpgradeSnapshot(target, '1.0.1');
+  const managed = 'shared/api.ts';
+  const previous = to.files[managed] + '\n// Previous managed file.\n';
+  const from = { ...to, version: '1.0.0', files: { ...to.files, [managed]: previous } };
+  const upgrade = { root: await realpath(target), from, to, schemaVersion: 0 };
+  for (const path of Object.keys(owned)) assert.equal(Object.hasOwn(to.files, path), false);
+  await writeFile(resolve(target, managed), previous + '// Local edit.\n');
+  assert.deepEqual((await planAppUpgrade(upgrade)).conflicts.map(conflict => conflict.path), [managed]);
+  await writeFile(resolve(target, managed), previous);
+  assert.deepEqual((await planAppUpgrade(upgrade)).conflicts, []);
+  assert.deepEqual((await applyAppUpgrade(upgrade)).applied, [managed]);
+  for (const [path, bytes] of Object.entries(owned)) assert.deepEqual(await readFile(resolve(target, path)), Buffer.from(bytes));
+
+  execFileSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8', stdio: 'pipe' });
+  const child = spawn(process.execPath, ['host/server.ts', '--port', '0', '--listen', '127.0.0.1'], { cwd: target });
+  const closed = once(child, 'close');
+  let diagnostic = '';
+  child.stderr.on('data', chunk => { diagnostic += String(chunk); });
+  try {
+    const origin = await Promise.race([
+      once(child.stdout, 'data').then(([chunk]) => String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/u)?.[0]),
+      closed.then(() => assert.fail(diagnostic || 'Host exited before accepting requests.')),
+    ]);
+    assert.ok(origin);
+    const response = await fetch(origin + '/api/actions/store.proposal', { method: 'POST',
+      headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': 'store-upgrade-witness' },
+      body: JSON.stringify({ answer: 'yes' }) });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, value: { proposal: 'yes' } });
+  } finally { child.kill(); await closed; }
+}));
+
 test('an extracted client unit owns its dependencies, build and served paths', { timeout: 120_000 }, async () => {
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);

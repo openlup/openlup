@@ -44,7 +44,7 @@ async function application(files: Record<string, string | Buffer> = {}): Promise
   return directory;
 }
 
-type StarterRefusal = Error & { code: string; observed: string; causeText: string; fix: string; recheck: string };
+type StarterRefusal = Error & { code: string; path: string; observed: string; causeText: string; fix: string; recheck: string };
 async function refusalOf(run: () => Promise<unknown> | unknown): Promise<StarterRefusal> {
   try { await run(); } catch (error) { return error as StarterRefusal; }
   assert.fail('expected a refusal');
@@ -662,6 +662,24 @@ test('K8 T8 rows 1-10: create and read match only their POST paths', () => {
   // Exactly the four status reads match among every starter operation.
   assert.deepEqual(operations.filter(operation => read({ method: 'POST', path: actionPath(operation) })).sort(), [...readOperations].sort());
   assert.deepEqual(operations.filter(operation => create({ method: 'POST', path: actionPath(operation) })), ['checkout.create']);
+});
+
+test('the owned proof file can name the store action that sends the create command', async () => {
+  const create = { method: 'POST', path: actionPath('store.create') };
+  const contents = JSON.parse(await shippedText());
+  const read = async (command: typeof create) => readStorefrontProof(await application({
+    'owned/storefront-proof.json': JSON.stringify({ ...contents, host: { commands: { create: command } } }),
+  }));
+  const proof = await read(create);
+  assert.equal(proof.createCommand?.(create), true);
+  assert.equal(proof.createCommand?.({ method: 'POST', path: actionPath('checkout.create') }), false);
+  assert.equal(proof.createCommand?.({ ...create, method: 'GET' }), false);
+  assert.equal(starterStorefrontCommands.create(create), false);
+  for (const path of [create.path + '?extra=1', '/another-route', actionPath('checkout.create')]) {
+    const error = await refusalOf(() => read({ ...create, path }));
+    assert.equal(error.code, 'starter_storefront_create_matcher_invalid');
+    assert.equal(error.path, 'owned/storefront-proof.json#host.commands.create');
+  }
 });
 
 /** Each request the managed pages send: the operation and the source text of its call, up to the next request. */
