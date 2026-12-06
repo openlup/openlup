@@ -8,7 +8,7 @@ import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { request as playwrightRequest } from '@playwright/test';
 import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
@@ -105,6 +105,14 @@ async function start(t: { after(fn: () => Promise<void>): void }, args: string[]
   } };
 }
 
+// Default CLI journeys select fresh fixture sessions on a single listener.
+let defaultFixture: ReturnType<typeof start> | undefined;
+let closeDefaultFixture: (() => Promise<void>) | undefined;
+after(async () => { await closeDefaultFixture?.(); });
+function defaultFixtureHost() {
+  return defaultFixture ??= start({ after(close) { closeDefaultFixture = close; } }, fixtureArgs);
+}
+
 function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   const entry = proof?.routes?.selectionEntry?.[mode];
   assert.ok(entry, `The proof file needs a selection entry for ${mode}.`);
@@ -114,8 +122,20 @@ function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   return { cart: parsed.candidate, email: subject, termsAccepted: true, termsRevision: config.legal.revision };
 }
 
-test('fixture buy-path and account results satisfy the owned-client schemas', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('default fixture journeys share one listener and open isolated sessions', requiresProof, async () => {
+  const first = await defaultFixtureHost();
+  const second = await defaultFixtureHost();
+  assert.equal(first.origin, second.origin);
+  const path = '/api/fixtures/state/browse.default';
+  const one = await first.open(path);
+  const two = await second.open(path);
+  assert.notEqual(one.cookie, two.cookie);
+  await second.open(path, two.cookie);
+  assert.deepEqual(await first.observe(one.cookie), ledger);
+});
+
+test('fixture buy-path and account results satisfy the owned-client schemas', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   const { cookie } = await host.open('/api/fixtures/state/checkout.declined');
   async function result<K extends TypedOperation>(operation: K, input: unknown, session = cookie) {
     assert.ok(operationTypes[operation].input.safeParse(input).success, operation);
@@ -170,7 +190,7 @@ test('the signed-in fixture account names the missing subscription product', asy
 });
 
 test('HTTP admission refusals explain the remedy before action dispatch', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+  const host = await defaultFixtureHost();
   const path = '/api/actions/account.read';
   const headers = { origin: host.origin, 'content-type': 'application/json' };
   const marker = { ...headers, 'x-starter-request': '1' };
@@ -197,13 +217,13 @@ test('HTTP admission refusals explain the remedy before action dispatch', requir
   assert.deepEqual(await act('account.read', {}, randomUUID()), sameOriginRefusal);
 });
 
-test('the offline state list matches the catalogue and its addresses resolve', requiresProof, async t => {
+test('the offline state list matches the catalogue and its addresses resolve', requiresProof, async () => {
   const command = spawnSync(process.execPath, ['lifecycle.mjs', 'preview', '--states', '--json'], { cwd: root, encoding: 'utf8' });
   assert.equal(command.status, 0, command.stderr);
   const states: ReturnType<typeof import('../host/fixture-mode.ts').fixtureStateList> = JSON.parse(command.stdout);
   assert.deepEqual(states, storefrontFixtureStates.map(({ clock: _clock, seed: _seed, ...state }) =>
     ({ ...state, address: `/api/fixtures/state/${state.id}` })));
-  const host = await start(t, fixtureArgs);
+  const host = await defaultFixtureHost();
   for (const { id, address } of states) {
     const response = await host.get(address);
     if (id === 'checkout.tax_added') {
@@ -312,8 +332,8 @@ test('fixture proof reads survive a socket reset while a separate session switch
   assert.equal(observerReads, 4);
 });
 
-test('a fixture checkout retries a declined payment and settles the new attempt', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('a fixture checkout retries a declined payment and settles the new attempt', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   const scenario = '/api/fixtures/scenario/decline_retry';
   const { cookie } = await host.open(scenario);
   const input = purchase();
@@ -362,8 +382,8 @@ test('a fixture checkout retries a declined payment and settles the new attempt'
   assert.deepEqual(await host.observe(cookie), { ...ledger, orders: 1, attempts: 2, captures: 1 });
 });
 
-test('every runner scenario uses starter actions and reports a subject ledger', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('every runner scenario uses starter actions and reports a subject ledger', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   for (const scenario of storefrontScenarios) {
     const { cookie, target } = await host.open(`/api/fixtures/scenario/${scenario.id}`);
     const mode = scenario.purchaseMode === 'one_time' ? 'one_time' : scenario.purchaseMode === 'subscription' ? 'subscription' : undefined;
@@ -418,7 +438,7 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
 });
 
 test('selection refusals are named and ordinary preview leaves the native quote unbound', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+  const host = await defaultFixtureHost();
   for (const [path, status, code] of [
     ['state/unknown', 404, 'starter_fixture_state_unknown'],
     ['scenario/unknown', 404, 'starter_fixture_scenario_unknown'],
@@ -554,8 +574,8 @@ test('host exits with its listen error when the requested port is occupied', asy
   assert.equal(result.stdout, '');
 });
 
-test('fixture returns Quote V2 money for both modes with and without a session', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('fixture returns Quote V2 money for both modes with and without a session', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   const { cookie } = await host.open('/');
   for (const mode of ['one_time', 'subscription'] as const) {
     const input = { ...purchase(mode), acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
@@ -585,8 +605,8 @@ test('fixture returns Quote V2 money for both modes with and without a session',
   }
 });
 
-test('fixture quotes add a requested checkout scope only for an active session', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('fixture quotes add a requested checkout scope only for an active session', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   const { cart } = purchase();
   const headers = { origin: host.origin, 'content-type': 'application/json', 'x-starter-request': '1',
     'idempotency-key': randomUUID() };
@@ -1091,8 +1111,8 @@ test('fixture matches inclusive display VAT and keeps Quote V2 component tax evi
   assert.equal(disabled.value.taxMinor, 1490);
 });
 
-test('fixture price review updates both the Quote V2 estimate and the accepted total', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('fixture price review updates both the Quote V2 estimate and the accepted total', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   const { cookie } = await host.open('/api/fixtures/state/checkout.price_changed');
   const input = purchase();
   const before = (await host.action('offer.validate', input, cookie)).value;

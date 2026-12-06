@@ -36,6 +36,7 @@ const createInput = { cart: { ...cart, lines: [...cart.lines] }, locale: config.
 } satisfies OperationInput<'checkout.create'>;
 
 test('mapped action inputs pass the database composition’s request checks', async t => {
+  const requestConfig = { ...config, purchase: { ...config.purchase, responseFloorMs: 0 } };
   const statements: string[] = [];
   const settings = { inventory_renewal_protection: config.inventory.renewalProtection,
     checkout_recovery_reminders: config.checkoutRecoveryReminders };
@@ -51,7 +52,7 @@ test('mapped action inputs pass the database composition’s request checks', as
   }
   t.mock.method(pg.Pool.prototype, 'query', query);
   t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
-  const bindings = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null }, config);
+  const bindings = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null }, requestConfig);
   try {
     const cases = {
       'offer.validate': { input: { cart: createInput.cart }, query: 'FROM public.catalog_skus' },
@@ -72,7 +73,7 @@ test('mapped action inputs pass the database composition’s request checks', as
         const parsed = operationTypes[operation].input.parse(input);
         const actor = operation === 'account.read' ? { ...context.actor, principalRef: reference, customerRef: reference } : context.actor;
         const cookies: string[] = [];
-        const result = await dispatchAction(bindings, operation, parsed, { ...context, actor, setCookie: cookie => { cookies.push(cookie); } });
+        const result = await dispatchAction(bindings, operation, parsed, { ...context, actor, config: requestConfig, setCookie: cookie => { cookies.push(cookie); } });
         if (expectedQuery) {
           assert.ok(statements.some(sql => sql.includes(expectedQuery)), JSON.stringify(result));
         } else {

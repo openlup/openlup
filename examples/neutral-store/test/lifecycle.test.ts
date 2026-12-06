@@ -1495,7 +1495,7 @@ test('proof postgres T5 rows 1 and 9: refusals of the proof file, the scenario o
 });
 
 test('a supplied database is marked, installed and served without starting a container or rebuilding the client',
-  { timeout: 240_000 }, async context => {
+  { timeout: 240_000, skip: extractionSharesDependencies && 'The packed starter suite runs the PostgreSQL witness.' }, async context => {
     const image = readFileSync(join(root, 'compose.yaml'), 'utf8').match(/^\s*image: (postgres:16@sha256:[a-f0-9]{64})$/mu)?.[1];
     assert.ok(image, 'the starter must pin its PostgreSQL image');
     if (spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status !== 0) {

@@ -405,6 +405,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
       cwd: target, encoding: 'utf8', stdio: 'pipe', env: {},
     });
     assert.match(tests, /fail 0/);
+    assert.match(tests, /a supplied database is marked, installed and served .*The packed starter suite runs the PostgreSQL witness\./u);
     for (const [args, code] of [
       [['--unknown', 'value'], 'starter_argument_unknown'],
       [['--configuration'], 'starter_argument_value_required'],

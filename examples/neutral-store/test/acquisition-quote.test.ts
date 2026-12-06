@@ -24,7 +24,9 @@ import { isRecord, validateCart } from '../shared/offer.ts';
 import { assertConfig } from '../shared/config.ts';
 import { range } from '../shared/policy.ts';
 
-const config = Object.values(configurations)[0]!;
+const original = Object.values(configurations)[0]!;
+// The native PostgreSQL tests check the privacy delay. These fixtures assert outcomes and effects.
+const config = { ...original, purchase: { ...original.purchase, responseFloorMs: 0 } };
 const cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
   lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] };
 const context = { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'fictional-command-0001' };

@@ -253,14 +253,15 @@ test('the bound is measured from request receipt', async t => {
   // Authentication waits on the same pool before the handler starts; the HTTP host starts the clock earlier.
   const slow = lateCreate();
   const server = createApplication({ actions: { 'checkout.create': slow.actions['checkout.create']! },
-    async authenticate() { clock += checkoutLateCreateMs + 1; return signedIn; }, async close() {} }).listen(0, '127.0.0.1');
+    async authenticate() { clock += checkoutLateCreateMs + 1; return signedIn; }, async close() {} }, config, 0).listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
     const address = server.address();
     assert.ok(address && typeof address !== 'string');
+    const origin = `http://127.0.0.1:${address.port}`;
     const response = await new Promise<{ status: number; value: unknown }>((resolve, reject) => {
-      const outgoing = request({ host: '127.0.0.1', port: address.port, path: '/api/actions/checkout.create', method: 'POST',
-        headers: { Host: '127.0.0.1:4319', Origin: 'http://127.0.0.1:4319', 'X-Starter-Request': '1', 'Content-Type': 'application/json',
+      const outgoing = request(origin + '/api/actions/checkout.create', { method: 'POST',
+        headers: { Origin: origin, 'X-Starter-Request': '1', 'Content-Type': 'application/json',
           'Idempotency-Key': commandKey } }, incoming => {
         let body = '';
         incoming.on('data', chunk => { body += String(chunk); });
