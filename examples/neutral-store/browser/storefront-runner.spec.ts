@@ -757,6 +757,26 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     expect(requests.filter(({ url }) => url.includes(token))).toEqual([]);
   });
 
+  // A host that serves only checkout with this client: completion is the other client's page, so its link loads a document.
+  test('scaffold completion link loads the page the host serves when only checkout is owned', async ({ page, baseURL }) => {
+    const { action, attribute } = storefrontAnchor;
+    const locale = configurations[proof.configuration]!.market.defaultLocale;
+    await page.route('**/api/config', async route => {
+      const response = await route.fetch();
+      const body = await response.json().catch(() => null);
+      // A document that navigated away while its configuration was read has nothing left to answer.
+      if (body) await route.fulfill({ response, json: { ...body, ownedClientPaths: [routes.checkout[locale]] } }).catch(() => undefined);
+    });
+    await nonCardOrder(page, baseURL!);
+    const link = page.locator(`[${attribute.action}="${action.continue_payment}"]`);
+    await expect(link).toHaveText('Complete payment');
+    const completion = new URL(routes.completion[locale], baseURL).href;
+    const loaded = page.waitForRequest(request => request.isNavigationRequest() && request.url() === completion);
+    await link.click();
+    await loaded;
+    await expect(page).toHaveURL(completion);
+  });
+
   // A stale subscription review: the buyer reviews again and accepts again without editing valid details.
   for (const cause of ['the reviewed total expires', 'a create is refused for a refresh'] as const) {
     test(`scaffold subscription review refreshes on request after ${cause}`, async ({ page, baseURL }) => {

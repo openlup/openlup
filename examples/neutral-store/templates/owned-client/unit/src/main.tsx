@@ -11,10 +11,12 @@ captureCompletionEntry();
 const root = createRoot(document.getElementById('root')!);
 const current = () => location.pathname.replace(/\/+$/u, '');
 
-void configuration().then(({ config, sandboxPayments }) => {
+void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   const sandbox = sandboxPayments === true;
+  // A page of this client that the host also serves with this client: no list means every path, a list names its prefixes.
   const owned = (path: string) => config.market.locales.some(item => path === routes.completion[item]
-    || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`);
+    || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`)
+    && (ownedClientPaths === undefined || ownedClientPaths.some(prefix => path === prefix || path.startsWith(`${prefix}/`)));
   function render() {
     const path = current();
     const locale = config.market.locales.find(item => path === routes.completion[item]
@@ -25,8 +27,9 @@ void configuration().then(({ config, sandboxPayments }) => {
         title={path === routes.completion[locale] ? 'Complete payment' : 'Payment status'} />);
     } else root.render(<CheckoutView key={path} config={config} locale={locale} sandboxPayments={sandbox} />);
   }
-  // A link to another page of this client opens in this document, as the managed pages do, so the purchase credential
-  // this document holds reaches completion even when tab storage cannot keep it. It never travels in the address.
+  // A link to another page this client serves opens in this document, as the managed pages do, so the purchase credential
+  // this document holds reaches completion even when tab storage cannot keep it. It never travels in the address. A link
+  // to a path the host serves with another client navigates normally.
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const target = event.target instanceof Element ? event.target.closest('a') : null;
