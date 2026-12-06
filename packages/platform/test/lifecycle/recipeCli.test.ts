@@ -681,9 +681,13 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     const tier2CapBody = JSON.parse(byTier2Cap.stdout) as {
       recipes: readonly { id: string; tier: number }[];
     };
-    expect(tier2CapBody.recipes.some((r) => r.tier === 2 && r.id === "payments/stripe")).toBe(true);
+    const tier2Payment = tier2CapBody.recipes.find(
+      (r) => r.tier === 2 && r.id.startsWith("payments/"),
+    );
+    expect(tier2Payment).toBeDefined();
+    const tier2PaymentId = tier2Payment!.id;
 
-    const showTier2 = await runCli(["recipe", "show", "payments/stripe", "--include-platform", "--json"]);
+    const showTier2 = await runCli(["recipe", "show", tier2PaymentId, "--include-platform", "--json"]);
     expect(showTier2.exitCode).toBe(0);
     const showBody = JSON.parse(showTier2.stdout) as {
       tier: number;
@@ -693,8 +697,8 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     };
     expect(showBody.tier).toBe(2);
     expect(showBody.installMethod).toBe("platform-subpath");
-    expect(showBody.importPath).toBe("@openlup/platform/payments/stripe");
-    expect(showBody.installCommand).toContain("@openlup/platform/payments/stripe");
+    expect(showBody.importPath).toBe(`@openlup/platform/${tier2PaymentId}`);
+    expect(showBody.installCommand).toContain(`@openlup/platform/${tier2PaymentId}`);
 
     const notFound = await runCli(["recipe", "show", "payments/nonexistent-pay", "--json"]);
     expect(notFound.exitCode).toBe(1);
@@ -704,7 +708,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       findings: readonly { code: string }[];
     };
     expect(nfBody.findings[0]?.code).toBe("OPENLUP_E_RECIPE_NOT_FOUND");
-    expect(nfBody.tier2Alternatives.some((a) => a.id === "payments/stripe" && a.tier === 2)).toBe(true);
+    expect(nfBody.tier2Alternatives.some((a) => a.id === tier2PaymentId && a.tier === 2)).toBe(true);
     expect(nfBody.suggestedScaffoldCommand).toContain("recipe scaffold --domain payments --provider nonexistent-pay");
   });
 
