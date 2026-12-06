@@ -2806,6 +2806,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/recipes-e2e.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/recovery-entry.test.ts",
       "class": "public-output"
     },

@@ -8,7 +8,9 @@ export interface OwnedPaymentElement {
 
 export interface PaymentElementCspDirectives {
   readonly scriptSrc?: readonly string[];
+  readonly styleSrc?: readonly string[];
   readonly frameSrc?: readonly string[];
+  readonly childSrc?: readonly string[];
   readonly connectSrc?: readonly string[];
   readonly imgSrc?: readonly string[];
 }

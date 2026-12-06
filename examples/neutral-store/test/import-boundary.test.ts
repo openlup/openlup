@@ -14,11 +14,19 @@ import { browserAssetExtension, browserModuleExtension, browserModuleExtensions,
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const nativeComposition = resolve(root, 'host/native-composition.ts');
 const ownedRail = '../owned/payment-rail.ts';
+const ownedFulfillment = '../owned/fulfillment-adapter.ts';
+const ownedEmail = '../owned/email-transport.ts';
+const ownedInvoice = '../owned/invoice-provider.ts';
 const storeOperations = resolve(root, 'host/store-operations.ts');
 const ownedMount = '../owned/host-mount.ts';
-const optionalOwnedImports = new Map([
-  [nativeComposition, { name: 'ownedRail', specifier: ownedRail }],
-  [storeOperations, { name: 'ownedMount', specifier: ownedMount }],
+const optionalOwnedImports = new Map<string, readonly { name: string; specifier: string }[]>([
+  [nativeComposition, [
+    { name: 'ownedRail', specifier: ownedRail },
+    { name: 'ownedFulfillment', specifier: ownedFulfillment },
+    { name: 'ownedEmail', specifier: ownedEmail },
+    { name: 'ownedInvoice', specifier: ownedInvoice },
+  ]],
+  [storeOperations, [{ name: 'ownedMount', specifier: ownedMount }]],
 ]);
 const { ownedClient } = JSON.parse(readFileSync(resolve(root, 'ownership.json'), 'utf8')) as { ownedClient: { directory: string } };
 const ownedClientDirectory = resolve(root, ownedClient.directory);
@@ -282,7 +290,7 @@ test('starter test discovery leaves the owned client suite to its own runner', a
 
 // TypeScript is already an installed starter dependency. Parse modules so erased type edges
 // and executable imports are distinguished in the same way for TS, JSX and JS.
-function imports(source: string, optionalImport?: { name: string; specifier: string }, browserPath?: string): string[] {
+function imports(source: string, optionalImports?: readonly { name: string; specifier: string }[], browserPath?: string): string[] {
   const file = ts.createSourceFile(browserPath ?? 'module.ts', source, ts.ScriptTarget.Latest, true);
   const result: string[] = [];
   function visit(node: ts.Node): void {
@@ -304,13 +312,16 @@ function imports(source: string, optionalImport?: { name: string; specifier: str
       if (loader) {
         const specifier = node.arguments[0];
         if (specifier && ts.isStringLiteralLike(specifier)) result.push(specifier.text);
-        else if (optionalImport && specifier?.getText(file) === `${optionalImport.name}.href`
-          && source.includes(`const ${optionalImport.name} = new URL('${optionalImport.specifier}', import.meta.url);`)) {
-          result.push(optionalImport.specifier);
-        } else {
-          throw new Error(browserPath ? importFinding('starter_import_dynamic_unresolved', `${browserPath} uses ${node.getText(file)}.`,
-            'The browser check needs a literal module specifier.', 'Use a literal import for the browser module.')
-            : 'starter_import_dynamic_unresolved');
+        else {
+          const matchedOptional = optionalImports?.find(opt => specifier?.getText(file) === `${opt.name}.href`
+            && source.includes(`const ${opt.name} = new URL('${opt.specifier}', import.meta.url);`));
+          if (matchedOptional) {
+            result.push(matchedOptional.specifier);
+          } else {
+            throw new Error(browserPath ? importFinding('starter_import_dynamic_unresolved', `${browserPath} uses ${node.getText(file)}.`,
+              'The browser check needs a literal module specifier.', 'Use a literal import for the browser module.')
+              : 'starter_import_dynamic_unresolved');
+          }
         }
       }
     }
@@ -342,8 +353,8 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
     const source = files.get(path);
     if (source === undefined) throw new Error(`starter_import_unresolved: ${path}`);
     if (runtime === 'client') assert.doesNotMatch(source, /\brandomUUID\b/u, `Client must use the browser identifier helper: ${path}`);
-    const optionalImport = optionalOwnedImports.get(path);
-    for (const specifier of imports(source, optionalImport, runtime === 'client' ? path : undefined)) {
+    const optionalImportList = optionalOwnedImports.get(path);
+    for (const specifier of imports(source, optionalImportList, runtime === 'client' ? path : undefined)) {
       const imported = specifier.split(/[?#]/, 1)[0]!;
       if (runtime === 'client') assert.notEqual(imported, '@openlup/platform/storefront/testing', `Client import reaches fixture package: ${path}`);
       if (runtime === 'client' && imported === '@openlup/core/pricing') {
@@ -363,7 +374,7 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
       const resolved = [target, ...(tsTarget ? [target.slice(0, -extname(target).length) + tsTarget] : []), ...browserModuleExtensions.map(extension => target + extension),
         ...browserModuleExtensions.map(extension => resolve(target, 'index' + extension))]
         .find(candidate => files.has(candidate));
-      if (resolved === undefined && specifier === optionalImport?.specifier) continue;
+      if (resolved === undefined && optionalImportList?.some(opt => opt.specifier === specifier)) continue;
       visit(resolved ?? target, path);
     }
   }
