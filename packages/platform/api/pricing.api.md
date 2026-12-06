@@ -1891,6 +1891,13 @@ export interface DbBackedCommerceQuotePortDeps<Request extends CreateQuoteReques
      * Hosts verifying mixed-VAT quotes via `createCommerceQuoteSchemas` must pass `allowMixedVatRates: true`.
      */
     resolveLineTaxProfile?: (item: Item, line: CartLineInput) => CommerceTaxProfile;
+    /**
+     * How a mixed-VAT quote treats an `order_total` discount. `"refuse"`, the default, rejects
+     * the quote with `mixed_vat_order_discount_unsupported`, as in 1.6.0. `"allocate"` splits the
+     * discount across the VAT rates; choose it only when the host's order-draft writer stores that
+     * allocation, such as the platform writer from `20261206140001_promoted_mixed_vat_order_draft.sql`.
+     */
+    mixedVatOrderDiscounts?: "refuse" | "allocate";
     regionCode: string;
     currency: string;
     now?: () => string;

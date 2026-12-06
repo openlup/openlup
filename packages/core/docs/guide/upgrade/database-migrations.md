@@ -47,6 +47,11 @@ VAT rates in proportion to effective post-discount item gross (falling back to
 catalog gross when merchandise is fully discounted), with any spare minor unit
 assigned by largest remainder and then lower VAT rate. Mixed-rate drafts allow
 `order_total` and `shipping` discounts and refuse untargeted `line` discounts.
+After applying the second migration, pass `mixedVatOrderDiscounts: "allocate"`
+to `createDbBackedCommerceQuotePort` so quotes carry `order_total` discounts on
+mixed-rate carts. The default, `"refuse"`, keeps the 1.6.0 refusal
+`mixed_vat_order_discount_unsupported` for an order-draft writer that does not
+store this allocation.
 A mixed-rate renewal must omit shipping totals entirely and have zero order
 discount.
 
