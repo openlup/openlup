@@ -243,6 +243,7 @@
     "test/storefront-proof-kit.test.ts",
     "test/status-reread.test.ts",
     "client/quote-acceptance.ts",
+    "shared/checkout-review.ts",
     "host/quote-secret.ts",
     "test/acquisition-quote.test.ts",
     "test/payment-webhook-tax.test.ts",

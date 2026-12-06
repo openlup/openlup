@@ -2430,6 +2430,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/checkout-review.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/config.ts",
       "class": "public-output"
     },

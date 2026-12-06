@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { createCheckoutReview } from '../shared/checkout-review.ts';
+import { isOfferQuoteView } from '../client/live-quote.ts';
+import type { ActionInput, ActionResult } from '../shared/api.ts';
+import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { createQuoteAcceptance } from '../client/quote-acceptance.ts';
 import { actionForm, readPanel } from '../client/forms.ts';
 import { button } from '../client/dom.ts';
@@ -13,7 +17,7 @@ import { dispatchAction, pendingBindings } from '../host/bindings.ts';
 const config = Object.values(configurations)[0]!;
 const now = Date.parse('2026-01-01T10:00:00Z');
 const quote = {
-  mode: 'subscription', cadenceDays: 28, currency: config.market.currency,
+  mode: 'subscription' as const, cadenceDays: 28, currency: config.market.currency,
   lines: [{ sku: config.offer.products[0]!.sku, quantity: 1, unitMinor: 100, lineMinor: 100, baseUnitMinor: 120 }],
   subtotalMinor: 100, discountMinor: 10, modeDiscountMinor: 20, shippingMinor: 0, totalMinor: 90,
   expectedTotal: { amountMinor: 90, currency: config.market.currency }, secondTotalMinor: 95,
@@ -64,7 +68,7 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
     Node: Element, FormData: class extends FormData {
       constructor(_form: unknown) { super(); if (email) this.set('email', email); }
     },
-    document: { createElement: () => new Element(), createTextNode: () => new Element() },
+    document: { createElement: () => new Element(), createTextNode: () => new Element(), querySelector: () => null },
   })) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -86,6 +90,12 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
     fields: [{ name: 'email', label: 'email', value: email }, { name: 'termsAccepted', label: 'termsAccept', type: 'checkbox' }],
   }) as unknown as Element : new Element();
   const consent = form.querySelector();
+  function accept() {
+    consent.checked = true;
+    const event = new Event('change');
+    Object.defineProperty(event, 'target', { value: { name: 'termsAccepted' } });
+    form.dispatchEvent(event);
+  }
   const input = { ...controller.input(), termsAccepted: true, ...(email ? { email } : {}) };
   const reply = (index: number, value: unknown) => requests[index]!.resolve(Response.json({ ok: true, value }));
   controller.attach(form as unknown as HTMLElement);
@@ -93,9 +103,9 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
   if (render) {
     reply(0, initial);
     await setImmediate();
-    consent.checked = true;
+    accept();
   }
-  return { form, controller, consent, input, reply, requests, displayed,
+  return { form, controller, consent, accept, input, reply, requests, displayed,
     editEmail(value: string) {
       email = value;
       const field = form.control('email');
@@ -107,87 +117,244 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
   };
 }
 
-test('equal observations submit the reviewed token and payable until the original deadline', async t => {
-  const { controller, consent, input, reply } = await fixture(t);
-  const prepared = controller.prepare(input);
-  reply(1, equal);
-  assert.deepEqual(await prepared, { ...input, quoteAcceptance: quote.quoteAcceptance, expectedTotal: quote.expectedTotal });
-  assert.equal(consent.checked, true);
-  t.mock.timers.setTime(now + 1000);
-  const expired = controller.prepare(input);
-  assert.equal(consent.checked, false);
-  reply(2, equal);
-  assert.equal(await expired, null);
+function headless(t: TestContext, overrides: Partial<Parameters<typeof createCheckoutReview>[0]> = {}) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  type Options = Parameters<typeof createCheckoutReview>[0];
+  const views: Parameters<Options['render']>[0][] = [];
+  const states: Parameters<Options['onStateChange']>[0][] = [];
+  const requests: { input: ActionInput; resolve: (result: ActionResult) => void }[] = [];
+  const disclosure = { locale: config.market.defaultLocale, legalRevision: config.legal.revision,
+    money: String, cancelPath: '/account#subscriptions' };
+  const review = createCheckoutReview({
+    currency: config.market.currency, bindCheckoutScope: true, requireDisclosure: false, revalidateOneTime: false,
+    disclosure, isQuote: isOfferQuoteView, isActive: () => true,
+    validate: input => new Promise(resolve => requests.push({ input, resolve })),
+    render: view => { views.push(view); }, onStateChange: state => { states.push(state); }, onClear() {},
+    ...overrides,
+  });
+  const reply = (index: number, value: unknown) => requests[index]!.resolve({ ok: true, value });
+  const ready = () => {
+    const view = [...views].reverse().find(item => item.kind !== 'refresh_notice');
+    assert.ok(view?.kind === 'ready');
+    return view;
+  };
+  function present() {
+    const { revision } = ready();
+    review.markPresented(revision);
+    return revision;
+  }
+  function accept() {
+    const revision = present();
+    review.setConsent(revision, true);
+    return revision;
+  }
+  return { review, views, requests, reply, disclosure, ready, present, accept, states };
+}
+
+const input = { email: '  buyer@example.test ', termsAccepted: true, locale: config.market.defaultLocale };
+
+test('one-time submit binds presentation and consent to normalized buyer input, without refreshing', async t => {
+  const { review, reply, ready, requests } = headless(t);
+  const loaded = review.refresh(input);
+  assert.deepEqual(requests[0]!.input, { email: 'buyer@example.test', checkoutScope: true });
+  reply(0, { ...oneTime, checkoutScope: 'reviewed-scope' });
+  assert.equal(await loaded, true);
+  const { revision } = ready();
+  review.setConsent(revision, true);
+  assert.equal(await review.prepare(input, 'one_time'), null);
+  review.markPresented(revision);
+  assert.equal(await review.prepare(input, 'one_time'), null);
+  review.setConsent(revision, true);
+  const submitted = { ...input, email: 'buyer@example.test' };
+  assert.deepEqual(await review.prepare(submitted, 'one_time'), {
+    ...submitted, expectedTotal: oneTime.expectedTotal, checkoutScope: 'reviewed-scope',
+  });
+  assert.equal(requests.length, 1);
+
+  const changed = review.prepare({ ...input, email: 'other@example.test' }, 'one_time');
+  assert.equal(requests.length, 2);
+  reply(1, oneTime);
+  assert.equal(await changed, null);
+  const refreshed = ready();
+  assert.notEqual(refreshed.revision, revision);
+  review.markPresented(refreshed.revision);
+  review.setConsent(revision, true);
+  assert.equal(await review.prepare({ ...input, email: 'other@example.test' }, 'one_time'), null);
+});
+
+test('tax-exclusive fixture one-time reviews revalidate at submit', async t => {
+  const { review, reply, accept, present, requests } = headless(t, { revalidateOneTime: true });
+  const loaded = review.refresh(input);
+  reply(0, oneTime);
+  await loaded;
+  const revision = accept();
+  const unpresented = review.prepare(input, 'one_time');
+  assert.equal(requests.length, 2);
+  reply(1, oneTime);
+  assert.equal(await unpresented, null);
+
+  const prepared = review.prepare(input, 'one_time');
+  reply(2, oneTime);
+  await Promise.resolve();
+  present();
+  assert.equal(await prepared, null);
+  // A refresh begun without presentation cannot reuse assent for that submission.
+  // The equivalent review keeps the same revision and can be acknowledged for a repeat.
+  review.markPresented(revision);
+  const retry = review.prepare(input, 'one_time');
+  reply(3, oneTime);
+  await Promise.resolve();
+  assert.equal(present(), revision);
+  assert.deepEqual(await retry, { ...input, expectedTotal: oneTime.expectedTotal });
+});
+
+for (const validity of [500, 2000]) test(`equivalent refresh at ${validity} ms retains reviewed fields and original deadline`, async t => {
+  const { review, reply, accept, present, ready, views, disclosure, states } = headless(t, { requireDisclosure: true });
+  const scoped = { ...quote, checkoutScope: 'reviewed-scope' };
+  const loaded = review.refresh(input);
+  reply(0, scoped);
+  await loaded;
+  const revision = accept();
+  const shown = buildRoscaDisclosure({ ...disclosure, quote: scoped });
+  assert.deepEqual(ready().disclosure, shown);
+  const prepared = review.prepare(input, 'subscription');
+  reply(1, { ...equal, checkoutScope: scoped.checkoutScope, validUntil: new Date(now + validity).toISOString() });
+  await Promise.resolve();
+  assert.equal(present(), revision);
+  assert.deepEqual(await prepared, {
+    ...input, quoteAcceptance: quote.quoteAcceptance, expectedTotal: quote.expectedTotal, checkoutScope: scoped.checkoutScope,
+    disclosureVersion: shown.disclosureVersion, renderedDisclosure: shown.renderedDisclosure,
+  });
+  t.mock.timers.tick(999);
+  assert.equal(states.at(-1)!.consentChecked, true);
+  t.mock.timers.tick(1);
+  assert.equal(views.at(-1)!.kind, 'refresh');
+  assert.equal(states.at(-1)!.consentChecked, false);
 });
 
 for (const [label, value] of [
+  ['money', { ...equal, totalMinor: 91, shippingMinor: 1, expectedTotal: { ...equal.expectedTotal, amountMinor: 91 } }],
+  ['line amounts', { ...equal, lines: [{ ...equal.lines[0]!, unitMinor: 101, lineMinor: 101 }], subtotalMinor: 101, discountMinor: 11 }],
+  ['mode', { ...equal, mode: 'one_time' }],
   ['cadence', { ...equal, cadenceDays: 56 }],
+  ['tax basis', { ...equal, taxIncluded: false }],
+  ['tax amount', { ...equal, taxMinor: 1 }],
+  ['scope', { ...equal, checkoutScope: 'new-scope' }],
   ['second total', { ...equal, secondTotalMinor: 94 }],
-  ['operative policy', { ...equal, acquisitionTerms: { ...equal.acquisitionTerms, effectiveTo: '2026-02-01T00:00:00Z' } }],
+  ['acquisition policy', { ...equal, acquisitionTerms: { ...equal.acquisitionTerms, effectiveTo: '2026-02-01T00:00:00Z' } }],
+] as const) test(`changed ${label} demands fresh presentation and assent`, async t => {
+  const { review, reply, accept, present, states } = headless(t);
+  const loaded = review.refresh(input);
+  reply(0, quote);
+  await loaded;
+  const initial = accept();
+  const prepared = review.prepare(input, 'subscription');
+  reply(1, value);
+  await Promise.resolve();
+  assert.notEqual(present(), initial);
+  review.setConsent(initial, true);
+  assert.equal(await prepared, null);
+  assert.equal(states.at(-1)!.consentChecked, false);
+});
+
+for (const [label, value] of [
   ['missing token', { ...equal, quoteAcceptance: undefined }],
   ['invalid payable', { ...equal, expectedTotal: { ...equal.expectedTotal, amountMinor: 89 } }],
-] as const) test(`${label} clears consent before submit`, async t => {
-  const { controller, consent, input, reply } = await fixture(t);
-  const prepared = controller.prepare(input);
-  reply(1, value);
-  assert.equal(await prepared, null);
-  assert.equal(consent.checked, false);
+  ['wrong currency', { ...oneTime, currency: 'XXX', expectedTotal: { ...oneTime.expectedTotal, currency: 'XXX' } }],
+  ['fractional total', { ...oneTime, totalMinor: 90.5, expectedTotal: { ...oneTime.expectedTotal, amountMinor: 90.5 } }],
+] as const) test(`${label} withholds acceptance`, async t => {
+  const { review, reply, views } = headless(t);
+  const loaded = review.refresh(input);
+  reply(0, value);
+  assert.equal(await loaded, false);
+  assert.equal(views.at(-1)!.kind, 'unavailable');
 });
 
-test('stale completion, disconnect and expiry during a refresh cannot revive consent', async t => {
-  const { controller, consent, input, reply, form } = await fixture(t);
-  const stale = controller.prepare(input);
-  const latest = controller.prepare(input);
-  reply(2, { ...equal, secondTotalMinor: 94 });
-  assert.equal(await latest, null);
-  reply(1, equal);
-  assert.equal(await stale, null);
-  assert.equal(consent.checked, false);
+test('stale replies, expiry during refresh and disposal cannot revive a review', async t => {
+  const { review, reply, accept, ready, views } = headless(t);
+  const old = review.refresh(input);
+  const latest = review.refresh({ ...input, email: 'other@example.test' });
+  reply(1, quote);
+  assert.equal(await latest, true);
+  const revision = accept();
+  reply(0, { ...quote, secondTotalMinor: 97 });
+  assert.equal(await old, false);
+  assert.equal(ready().revision, revision);
+  const expiring = review.prepare({ ...input, email: 'other@example.test' }, 'subscription');
+  t.mock.timers.tick(1000);
+  reply(2, equal);
+  await Promise.resolve();
+  assert.notEqual(ready().revision, revision);
+  assert.equal(await expiring, null);
 
-  consent.checked = true;
-  const disconnected = controller.prepare(input);
-  form.isConnected = false;
+  const disposed = review.refresh(input);
+  review.dispose();
+  const before = views.length;
   reply(3, equal);
-  assert.equal(await disconnected, null);
-  assert.equal(consent.checked, false);
-
-  form.isConnected = true;
-  const fresh = controller.prepare(input);
-  reply(4, equal);
-  assert.equal(await fresh, null);
-  consent.checked = true;
-  const expiredInFlight = controller.prepare(input);
-  t.mock.timers.tick(2000);
-  reply(5, { ...equal, validUntil: new Date(now + 3000).toISOString() });
-  assert.equal(await expiredInFlight, null);
-  assert.equal(consent.checked, false);
+  assert.equal(await disposed, false);
+  t.mock.timers.tick(5000);
+  assert.equal(views.length, before);
+  assert.equal(await review.prepare(input, 'subscription'), null);
 });
 
-test('one-time submit requires a matching rendered review and consent', async t => {
-  const { controller, consent, input, reply, requests, editEmail } = await fixture(t, { initial: oneTime, render: false });
-  consent.checked = true;
-  assert.equal(await controller.prepare(input), null);
-  reply(0, oneTime);
-  await setImmediate();
-  assert.equal(await controller.prepare(input), null);
-  editEmail('  buyer@example.test  ');
-  assert.deepEqual(JSON.parse(requests[1]!.body), { ...controller.input(), email: 'buyer@example.test' });
-  consent.checked = true;
-  const reviewedInput = { ...input, email: 'buyer@example.test', locale: 'en', quoteAcceptance: null };
-  assert.equal(await controller.prepare(reviewedInput), null);
-  reply(1, oneTime);
-  await setImmediate();
-  assert.equal(await controller.prepare(reviewedInput), null);
-  consent.checked = true;
-  assert.deepEqual(await controller.prepare(reviewedInput), { ...reviewedInput, expectedTotal: oneTime.expectedTotal });
-  assert.equal(requests.length, 2);
-});
-
-test('term-less subscriptions submit the displayed payable and null signed acceptance', async t => {
-  const { controller, input, reply } = await fixture(t, { initial: unsigned });
-  const prepared = controller.prepare(input);
+test('term-less subscriptions keep null acceptance and the displayed payable', async t => {
+  const { review, reply, accept, present } = headless(t);
+  const loaded = review.refresh(input);
+  reply(0, unsigned);
+  await loaded;
+  accept();
+  const prepared = review.prepare(input, 'subscription');
   reply(1, unsigned);
+  await Promise.resolve();
+  present();
   assert.deepEqual(await prepared, { ...input, quoteAcceptance: null, expectedTotal: unsigned.expectedTotal });
+});
+
+test('oversized UTF-8 disclosure withholds subscription acceptance', async t => {
+  const { review, reply, views } = headless(t, { requireDisclosure: true, disclosure: {
+    locale: config.market.defaultLocale, legalRevision: 'v1', cancelPath: '/account#subscriptions', money: () => 'é'.repeat(33_000),
+  } });
+  const loaded = review.refresh(input);
+  reply(0, unsigned);
+  assert.equal(await loaded, false);
+  assert.equal(views.at(-1)!.kind, 'unavailable');
+});
+
+for (const code of ['starter_expected_total_required', 'starter_quote_price_changed',
+  'starter_checkout_review_session_changed', 'starter_quote_refresh_required', 'acquisition_terms_changed']) {
+  test(`${code} retires consent and supersedes pending replies`, async t => {
+    const { review, requests, reply, accept, states, views } = headless(t);
+    const loaded = review.refresh(input);
+    reply(0, quote);
+    await loaded;
+    accept();
+    const stale = review.refresh(input);
+    review.refused(code, 'subscription', () => input);
+    assert.equal(states.at(-1)!.consentChecked, false);
+    reply(1, equal);
+    assert.equal(await stale, false);
+    if (code === 'starter_quote_refresh_required' || code.startsWith('acquisition_terms_')) {
+      assert.equal(views.at(-1)!.kind, 'refresh');
+      assert.equal(requests.length, 2);
+    } else {
+      assert.deepEqual(requests[2]!.input, requests[0]!.input);
+      reply(2, equal);
+      await Promise.resolve();
+      assert.equal(views.at(-1)!.kind, 'ready');
+      assert.equal(states.at(-1)!.consentChecked, false);
+    }
+  });
+}
+
+test('a headless estimate stays displayable and withholds prepared checkout fields', async t => {
+  const { review, reply, views, requests } = headless(t);
+  const estimate = { ...oneTime, quoteAcceptance: undefined, expectedTotal: undefined };
+  const loaded = review.refresh(input);
+  reply(0, estimate);
+  assert.equal(await loaded, false);
+  assert.deepEqual(views.at(-1), { kind: 'estimate', quote: estimate });
+  assert.equal(await review.prepare(input, 'one_time'), null);
+  assert.equal(requests.length, 1);
 });
 
 test('the database-free checkout displays its estimate without submitting a purchase', async t => {
@@ -234,28 +401,28 @@ test('one-time quote refresh refusal clears consent and refreshes review', async
 for (const code of ['starter_expected_total_required', 'starter_quote_price_changed']) {
   test(`a definitive ${code} clears consent and refreshes review`, async t => {
     const { controller, consent, requests } = await fixture(t, { initial: oneTime });
-    consent.checked = true;
     controller.refused(code);
     assert.equal(consent.checked, false);
     assert.ok(requests.at(-1)!.url.endsWith('offer.validate'));
   });
 
   test(`a stale definitive ${code} keeps the key of the exact uncertain retry and refreshes review`, async t => {
-    const { consent, editEmail, reply, requests, submit } = await fixture(t, { initial: oneTime, integrated: true });
+    const { consent, accept, editEmail, reply, requests, submit } = await fixture(t, { initial: oneTime, integrated: true });
     await submit();
     editEmail('another@example.test');
     editEmail('buyer@example.test');
-    reply(3, oneTime);
+    reply(3, { ...oneTime, shippingMinor: 5, totalMinor: 95,
+      expectedTotal: { ...oneTime.expectedTotal, amountMinor: 95 } });
     requests[1]!.reject(new Error('transport lost'));
     await setImmediate();
-    consent.checked = true;
+    accept();
     await submit();
     assert.deepEqual([requests[4]!.url, requests[4]!.body, requests[4]!.key], [requests[1]!.url, requests[1]!.body, requests[1]!.key]);
     editEmail('another@example.test');
     editEmail('buyer@example.test');
     reply(6, oneTime);
     await setImmediate();
-    consent.checked = true;
+    accept();
     requests[4]!.resolve(Response.json({ ok: false, code }, { status: 409 }));
     await setImmediate();
     assert.equal(consent.checked, false);
@@ -273,7 +440,7 @@ for (const code of ['starter_expected_total_required', 'starter_quote_price_chan
     await setImmediate();
     await submit();
     assert.equal(requests.filter(request => request.url.endsWith('checkout.create')).length, 2);
-    consent.checked = true;
+    accept();
     await submit();
     const renewed = requests.at(-1)!;
     assert.ok(renewed.url.endsWith('checkout.create'));
@@ -286,7 +453,7 @@ for (const code of ['starter_expected_total_required', 'starter_quote_price_chan
 
 for (const code of ['starter_expected_total_required', 'starter_quote_price_changed']) {
   test(`a form without a continuation reconfirms a changed total after ${code} under the same key`, async t => {
-    const { consent, reply, requests, submit } = await fixture(t, { initial: oneTime, integrated: true });
+    const { consent, accept, reply, requests, submit } = await fixture(t, { initial: oneTime, integrated: true });
     await submit();
     const refused = requests[1]!;
     assert.ok(refused.url.endsWith('checkout.create'));
@@ -299,7 +466,7 @@ for (const code of ['starter_expected_total_required', 'starter_quote_price_chan
     reply(2, changed);
     await setImmediate();
     await setImmediate();
-    consent.checked = true;
+    accept();
     await submit();
     const reconfirmed = requests.at(-1)!;
     assert.ok(reconfirmed.url.endsWith('checkout.create'));

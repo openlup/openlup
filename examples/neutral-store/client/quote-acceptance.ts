@@ -1,11 +1,10 @@
 import { isOfferQuoteView } from './live-quote.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
-import { checkoutPaymentTerms, checkoutQuoteReview } from '../shared/operation-types.ts';
-import type { ActionInput } from '../shared/api.ts';
+import { createCheckoutReview, type CheckoutReviewState } from '../shared/checkout-review.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
 import { resolveProp65Warning } from '../shared/config.ts';
 import type { OfferQuote } from '../shared/offer.ts';
-import { buildRoscaDisclosure, MAX_DISCLOSURE_BYTES, type RoscaDisclosure } from '../shared/rosca-disclosure.ts';
+import type { RoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { routes } from '../shared/routes.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import type { PageContext } from './context.ts';
@@ -17,95 +16,53 @@ const installedHostRequired = {
   pl: 'Złożenie zamówienia wymaga uruchomienia zainstalowanego hosta sklepu.',
 } satisfies LocaleCopy<string>;
 
-function observe(quote: OfferQuote & Record<string, unknown>, binding: string) {
-  const review = checkoutQuoteReview(quote);
-  if (!review || (quote.mode === 'subscription' && (!Number.isSafeInteger(quote.cadenceDays) || quote.cadenceDays! <= 0))) return;
-  const terms = JSON.stringify([
-    quote.mode, quote.cadenceDays, quote.currency,
-    quote.lines.map(line => [line.sku, line.quantity, line.unitMinor, line.lineMinor, line.baseUnitMinor]),
-    quote.subtotalMinor, quote.productPayableMinor ?? null, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
-    review.total.amountMinor, review.total.currency, review.terms, quote.secondTotalMinor,
-  ]);
-  return { ...review, binding, terms };
-}
-
-export interface QuoteAcceptanceState {
-  readonly quoteRendered: boolean;
-  readonly consentChecked: boolean;
-  readonly disclosure: RoscaDisclosure | null;
-}
-
-/** Equal observations retain the acceptance and deadline the customer reviewed. */
+/** Adapts the managed form and its summary fragments to the shared review. */
 export function createQuoteAcceptance(
   context: PageContext,
   summary: HTMLElement,
   options?: {
     disclosure?: HTMLElement;
     bindCheckoutScope?: boolean;
-    onStateChange?: (state: QuoteAcceptanceState) => void;
+    onStateChange?: (state: CheckoutReviewState) => void;
   },
 ) {
   let form: HTMLFormElement;
-  let generation = 0;
-  let current: ReturnType<typeof observe>;
-  let disclosure: RoscaDisclosure | null = null;
-  let rendered = false;
-  let reviewPending = false;
+  let presentedRevision: number | undefined;
   let previewOnly = false;
   let cardConfirmation = false;
   let pricing: HTMLElement | undefined;
   let productWarnings: HTMLElement[] = [];
+  let disposed = false;
+  const copy = quoteCopy[context.locale];
+  const base = () => ({ cart: context.getCart(), configuration: context.config.id, country: context.config.market.country,
+    termsRevision: context.config.legal.revision, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY });
+  const values = () => ({ ...Object.fromEntries(new FormData(form).entries()), ...base() });
+  const consent = () => form.querySelector<HTMLInputElement>('input[name="termsAccepted"]')!;
+
   function showQuotePricing() {
     if (!pricing || pricing.parentElement !== summary) return;
     pricing.hidden = cardConfirmation;
     if (productWarnings.length) (cardConfirmation ? summary : pricing).append(...productWarnings);
   }
-  let disposed = false;
-  let expiry: ReturnType<typeof setTimeout> | undefined;
-  const copy = quoteCopy[context.locale];
-  const base = () => ({ cart: context.getCart(), configuration: context.config.id, country: context.config.market.country,
-    termsRevision: context.config.legal.revision, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY });
-  const binding = (input: ActionInput) => Object.fromEntries(Object.entries(input)
-    .filter(([key]) => !['termsAccepted','quoteAcceptance','expectedTotal','disclosureVersion','renderedDisclosure','locale'].includes(key))
-    .sort(([a],[b]) => a.localeCompare(b))
-    .map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value]));
-  const values = () => ({ ...Object.fromEntries(new FormData(form).entries()), ...base() });
-  const consent = () => form.querySelector<HTMLInputElement>('input[name="termsAccepted"]')!;
-  function notify() {
-    options?.onStateChange?.({
-      quoteRendered: rendered,
-      consentChecked: Boolean(form && consent()?.checked),
-      disclosure,
-    });
-  }
-  function renderDisclosure(quote: OfferQuote | null) {
-    if (!quote || quote.mode !== 'subscription') {
-      disclosure = null;
-      if (options?.disclosure) {
-        options.disclosure.replaceChildren();
-        options.disclosure.hidden = true;
-      }
+
+  function renderDisclosure(disclosure: RoscaDisclosure | null) {
+    const target = options?.disclosure;
+    if (!target) return;
+    if (!disclosure) {
+      target.replaceChildren();
+      target.hidden = true;
       return;
     }
-    const built = buildRoscaDisclosure({
-      quote,
-      locale: context.locale,
-      legalRevision: context.config.legal.revision,
-      money: context.money,
-      cancelPath: `${routes.account[context.locale]}#subscriptions`,
-    });
-    disclosure = built;
-    if (options?.disclosure) {
-      options.disclosure.setAttribute('data-disclosure-version', built.disclosureVersion);
-      options.disclosure.setAttribute('data-disclosure-bytes', String(built.byteLength));
-      options.disclosure.setAttribute('data-pricing-mode', built.pricingMode);
-      options.disclosure.replaceChildren(
-        el('h2', {}, context.locale === 'pl' ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'),
-        el('p', { 'data-rosca-disclosure-text': '' }, built.renderedDisclosure),
-      );
-      options.disclosure.hidden = false;
-    }
+    target.setAttribute('data-disclosure-version', disclosure.disclosureVersion);
+    target.setAttribute('data-disclosure-bytes', String(disclosure.byteLength));
+    target.setAttribute('data-pricing-mode', disclosure.pricingMode);
+    target.replaceChildren(
+      el('h2', {}, context.locale === 'pl' ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'),
+      el('p', { 'data-rosca-disclosure-text': '' }, disclosure.renderedDisclosure),
+    );
+    target.hidden = false;
   }
+
   function setPreviewOnly(active: boolean) {
     if (previewOnly === active) return;
     previewOnly = active;
@@ -113,93 +70,76 @@ export function createQuoteAcceptance(
     if (consentField) consentField.hidden = active;
     form.querySelector('button[type="submit"]')?.setAttribute('aria-disabled', String(active));
   }
-  function clear() {
-    clearTimeout(expiry);
-    expiry = undefined;
-    current = undefined;
-    rendered = false;
-    reviewPending = false;
-    if (form) consent().checked = false;
-    renderDisclosure(null);
-    notify();
-  }
+
+  const taxExclusive = context.config.purchase.taxBasis === 'tax_exclusive';
+  const review = createCheckoutReview({
+    currency: context.config.market.currency,
+    bindCheckoutScope: Boolean(options?.bindCheckoutScope),
+    revalidateOneTime: taxExclusive && Boolean(document.querySelector('[data-openlup-fixture-banner]')),
+    requireDisclosure: Boolean(options?.disclosure) || taxExclusive,
+    disclosure: {
+      locale: context.locale,
+      legalRevision: context.config.legal.revision,
+      money: context.money,
+      cancelPath: `${routes.account[context.locale]}#subscriptions`,
+    },
+    validate: input => actWithNewKey('offer.validate', input),
+    isQuote: isOfferQuoteView,
+    isActive: () => Boolean(form?.isConnected),
+    onClear() {
+      presentedRevision = undefined;
+      const checkbox = form && consent();
+      if (checkbox) checkbox.checked = false;
+      renderDisclosure(null);
+    },
+    onStateChange: state => options?.onStateChange?.(state),
+    render(view) {
+      switch (view.kind) {
+        case 'loading':
+          summary.replaceChildren(el('p', {}, copy.loading));
+          break;
+        case 'refresh':
+          summary.replaceChildren(el('p', {}, copy.refresh));
+          break;
+        case 'refresh_notice':
+          summary.append(el('p', {}, copy.refresh));
+          break;
+        case 'unavailable':
+          setPreviewOnly(false);
+          summary.replaceChildren(el('p', {}, copy.unavailable), ...(view.code === undefined ? [] : [el('code', {}, view.code)]));
+          break;
+        case 'estimate':
+          setPreviewOnly(true);
+          summary.replaceChildren(context.fragments.checkoutSummary(context, view.quote), el('p', {}, installedHostRequired[context.locale]));
+          break;
+        case 'ready': {
+          setPreviewOnly(false);
+          const { quote, revision, disclosure } = view;
+          pricing = context.fragments.checkoutSummary(context, quote);
+          productWarnings = decorateCheckoutSummary(context, pricing, quote);
+          summary.replaceChildren(pricing);
+          if (typeof quote.secondTotalMinor === 'number' && Number.isSafeInteger(quote.secondTotalMinor)) {
+            summary.append(el('p', {}, `${copy.second}: ${context.money(quote.secondTotalMinor)}`));
+          }
+          showQuotePricing();
+          renderDisclosure(disclosure);
+          presentedRevision = revision;
+          review.markPresented(revision);
+          break;
+        }
+      }
+    },
+  });
+
   function dispose() {
     if (disposed) return;
     disposed = true;
-    ++generation;
-    clearTimeout(expiry);
-    expiry = undefined;
-    current = undefined;
-    rendered = false;
-    reviewPending = false;
-    if (form) {
-      const checkbox = consent();
-      if (checkbox) checkbox.checked = false;
-    }
-    renderDisclosure(null);
+    review.dispose();
   }
   context.onDispose?.(dispose);
-  async function refresh(input: ActionInput) {
-    if (disposed) return false;
-    const ownGeneration = ++generation;
-    const review = binding(input);
-    const scope = JSON.stringify(review);
-    if (current && (current.binding !== scope || current.validUntil <= Date.now())) clear();
-    const reviewed = consent().checked ? current : undefined;
-    rendered = false;
-    reviewPending = true;
-    summary.replaceChildren(el('p', {}, copy.loading));
-    const result = await actWithNewKey('offer.validate', options?.bindCheckoutScope ? { ...review, checkoutScope: true } : review);
-    if (disposed || ownGeneration !== generation) return false;
-    reviewPending = false;
-    if (!form.isConnected) { clear(); return false; }
-    const quote = result.ok && isOfferQuoteView(result.value) ? result.value : undefined;
-    if (!quote || quote.currency !== context.config.market.currency) {
-      setPreviewOnly(false);
-      clear();
-      summary.replaceChildren(el('p', {},copy.unavailable),el('code', {},result.ok ? 'starter_quote_unavailable' : result.code));
-      return false;
-    }
-    const next = observe(quote, scope);
-    if (!next) {
-      const estimate = quote.mode === 'one_time' && quote.expectedTotal === undefined
-        && quote.quoteAcceptance === undefined && quote.acquisitionTerms === undefined;
-      if (!previewOnly || !estimate) clear();
-      setPreviewOnly(estimate);
-      if (estimate) summary.replaceChildren(context.fragments.checkoutSummary(context,quote), el('p', {}, installedHostRequired[context.locale]));
-      else summary.replaceChildren(el('p', {},copy.unavailable));
-      return false;
-    }
-    setPreviewOnly(false);
-    if (!reviewed || reviewed !== current || reviewed.terms !== next.terms || reviewed.checkoutScope !== next.checkoutScope ||
-      reviewed.validUntil <= Date.now() || !consent().checked) {
-      clear();
-      current = next;
-      if (Number.isFinite(next.validUntil)) expiry = setTimeout(() => {
-        if (disposed || current !== next) return;
-        clear();
-        if (form.isConnected) summary.replaceChildren(el('p', {},copy.refresh));
-      }, Math.max(0,next.validUntil - Date.now()));
-    }
-    pricing = context.fragments.checkoutSummary(context, quote);
-    productWarnings = decorateCheckoutSummary(context, pricing, quote);
-    summary.replaceChildren(pricing);
-    if (typeof quote.secondTotalMinor === 'number' && Number.isSafeInteger(quote.secondTotalMinor)) {
-      summary.append(el('p', {},`${copy.second}: ${context.money(quote.secondTotalMinor)}`));
-    }
-    showQuotePricing();
-    try {
-      renderDisclosure(quote);
-    } catch {
-      clear();
-      summary.replaceChildren(el('p', {}, copy.unavailable));
-      return false;
-    }
-    rendered = true;
-    notify();
-    return true;
-  }
-  return { input: base,
+
+  return {
+    input: base,
     dispose,
     setCardConfirmation(active: boolean) {
       cardConfirmation = active;
@@ -207,68 +147,21 @@ export function createQuoteAcceptance(
     },
     attach(element: HTMLElement) {
       if (disposed) return;
-      if (form) clear();
-      ++generation;
+      if (form) review.reset();
       const attached = form = element as HTMLFormElement;
       previewOnly = false;
-      attached.addEventListener('change',event => {
+      attached.addEventListener('change', event => {
         if (disposed || attached !== form) return;
         if ((event.target as HTMLInputElement).name === 'termsAccepted') {
-          notify();
+          if (presentedRevision !== undefined) review.setConsent(presentedRevision, consent().checked);
           return;
         }
-        void refresh(values());
+        void review.refresh(values());
       });
-      queueMicrotask(() => { if (!disposed && attached === form && form.isConnected) void refresh(values()); });
+      queueMicrotask(() => { if (!disposed && attached === form && form.isConnected) void review.refresh(values()); });
     },
-    // A total refusal writes nothing, so the command keeps its key: a repeat under it cannot create a second order.
-    refused(code: string) {
-      if (disposed) return;
-      const totalRefused = code === 'starter_expected_total_required' || code === 'starter_quote_price_changed';
-      if (totalRefused || code === 'starter_checkout_review_session_changed' || (code === 'starter_quote_refresh_required' && context.getCart().mode === 'one_time')) {
-        ++generation;
-        clear();
-        void refresh(values());
-      } else if (code === 'starter_quote_refresh_required' || code.startsWith('acquisition_terms_')) {
-        ++generation; clear(); summary.replaceChildren(el('p', {},copy.refresh));
-      }
-    },
-    async prepare(input: ActionInput): Promise<ActionInput | null> {
-      if (disposed || previewOnly) return null;
-      const matching = current?.binding === JSON.stringify(binding(input)) ? current : undefined;
-      const reviewed = consent().checked ? matching : undefined;
-      const oneTime = context.getCart().mode === 'one_time';
-      if (oneTime && !(context.config.purchase.taxBasis === 'tax_exclusive'
-        && document.querySelector('[data-openlup-fixture-banner]'))) {
-        if (rendered && reviewed && form.isConnected) return { ...input, ...checkoutPaymentTerms(reviewed) };
-        if (!matching && !reviewPending) await refresh(input);
-        if (!previewOnly) summary.append(el('p', {}, copy.refresh));
-        return null;
-      }
-      const refreshed = await refresh(input);
-      if (!refreshed) return null;
-      if (reviewed && reviewed === current && form.isConnected && consent().checked && reviewed.validUntil > Date.now()) {
-        if (oneTime) return { ...input, ...checkoutPaymentTerms(reviewed) };
-        const requireDisclosure = Boolean(options?.disclosure) || context.config.purchase.taxBasis === 'tax_exclusive';
-        if (requireDisclosure) {
-          if (!disclosure || disclosure.byteLength < 1 || disclosure.byteLength > MAX_DISCLOSURE_BYTES) {
-            summary.append(el('p', {}, copy.refresh));
-            return null;
-          }
-          return {
-            ...input,
-            quoteAcceptance: reviewed.acceptance,
-            ...checkoutPaymentTerms(reviewed),
-            disclosureVersion: disclosure.disclosureVersion,
-            renderedDisclosure: disclosure.renderedDisclosure,
-          };
-        }
-        return { ...input, quoteAcceptance: reviewed.acceptance, ...checkoutPaymentTerms(reviewed) };
-      }
-      if (current && current.validUntil <= Date.now()) clear();
-      summary.append(el('p', {},copy.refresh));
-      return null;
-    },
+    refused: (code: string) => review.refused(code, context.getCart().mode, values),
+    prepare: (input: Parameters<typeof review.prepare>[0]) => review.prepare(input, context.getCart().mode),
   };
 }
 
