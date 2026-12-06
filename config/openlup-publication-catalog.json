@@ -9466,6 +9466,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront-registry/scenarioControl.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront-registry/scenarioValidation.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront-registry/types.ts",
       "class": "public-output"
     },
@@ -9599,10 +9607,6 @@
     },
     {
       "path": "packages/platform/src/storefront/testing/runnerValidation.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/storefront/testing/scenarioValidation.ts",
       "class": "public-output"
     },
     {

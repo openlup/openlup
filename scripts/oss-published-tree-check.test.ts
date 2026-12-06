@@ -32,6 +32,7 @@ import {
   assertMaterializedOutputInventory,
   assertNoAbsoluteFilesystemPaths,
   assertMaterializedPublicationCatalog,
+  liveSourceInventory,
   materializedOutputPaths,
   policyVerdict,
   publicInventoryVerdict,
@@ -1484,6 +1485,12 @@ describe("the materialized output inventory", () => {
 });
 
 describe("the materialized public catalogue", () => {
+  it("matches the publication catalogue to the tracked checkout", () => {
+    const catalogue = readFileSync(join(ROOT, PUBLICATION_CATALOG_PATH), "utf8");
+    const paths = liveSourceInventory(ROOT).map(({ path }) => path);
+    expect(() => assertMaterializedPublicationCatalog(ROOT, catalogue, paths)).not.toThrow();
+  }, 30_000);
+
   it("refuses a duplicate JSON key in a publication catalogue entry", () => {
     const { contents } = createPublicPublicationCatalog([{ path: "README.md", class: "entrypoint" }], []);
     const duplicate = contents.replace('"path": "README.md"', '"path": false, "path": "README.md"');
