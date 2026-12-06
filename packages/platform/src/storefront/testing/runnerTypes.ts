@@ -3,6 +3,7 @@ import type { PageHandle, StorefrontAdapter, StorefrontObserver, StorefrontScena
 import type { CauseOf, FindingCode, FindingFacts } from "./findings.js";
 import { knownOutcomes } from "./outcomes.js";
 import type { Operation } from "./requestClass.js";
+export type { EffectiveControl } from "../registry/index.js";
 
 export type CommandMatcher = NonNullable<NonNullable<StorefrontAdapter["commands"]>["create"]>;
 export type VerdictStep = StorefrontVerdict["steps"][number];
@@ -50,12 +51,9 @@ export const DEFAULT_QUIET_MS = 3_000;
 export const DEFAULT_KEY_HEADER = "idempotency-key";
 export const CATALOGUE_VERSION = 1;
 export const RUN_ID = /^[A-Za-z0-9-]{8,40}$/;
-export const NAME = /^[a-z][a-z0-9_]*$/;
 export const ERROR_CODE = /^([a-z][a-z0-9_]*): ([^\n]*?\.)(?: |$)/;
 /** Anything URL-like in a fault message: a scheme and everything up to the next space, credentials and query included. */
 export const URL_LIKE = /\b[a-z][a-z0-9+.-]*:\/\/\S*/giu;
-export const STEP_KINDS: ReadonlySet<string> = new Set(["arrange", "rearrange", "withhold", "act", "reload", "expect", "outcome"]);
-export const CONTROL_KINDS: ReadonlySet<string> = new Set(["none", "block_read", "omit_action", "other_policy"]);
 /** The outcome kinds this runner knows. Each implies a payment attempt in the ledger after it is produced. */
 export const KNOWN_OUTCOMES: ReadonlySet<string> = new Set(knownOutcomes);
 /** Outcomes that capture the payment: the ledger must then show more captures than at the end of the previous outcome. */
@@ -69,8 +67,6 @@ export const RUN_FAULTS: ReadonlySet<string> = new Set([
   "page_failed", "observer_failed:rejected", "arrange_failed", "outcome_failed:rejected", "outcome_failed:no_attempt", "outcome_failed:no_effect",
   "auto_progress_not_performed", "stimulus_not_applied", "stimulus_not_create",
 ]);
-/** The changed-payload policies; an absent or unknown policy reads as the first. */
-export const POLICIES = ["refuse_changed", "update_in_place"] as const;
 export const STOP_PREFIX = "checkout.";
 /** States that say the payment settled: the ledger must then show a capture and no payable order. */
 export const PAID_STATES: ReadonlySet<string> = new Set(["state:paid", "state:paid_pending_activation"]);
@@ -86,17 +82,6 @@ export type FieldSeen = "absent" | "hidden" | "gone" | "filled";
 export const FIELD_OUTCOME: Readonly<Record<FieldNeed, Readonly<Record<FieldSeen, "filled" | "skipped" | "adapter_anchor_missing" | "anchor_hidden" | "arrange_failed">>>> = {
   needed: { absent: "adapter_anchor_missing", hidden: "anchor_hidden", gone: "arrange_failed", filled: "filled" },
   best_effort: { absent: "skipped", hidden: "anchor_hidden", gone: "arrange_failed", filled: "filled" },
-};
-
-export type EffectiveControl = {
-  readonly kind: string;
-  readonly action?: string;
-  readonly negates: string | null;
-  readonly start: number;
-  readonly blocked: readonly Operation[];
-  readonly omit: number | null;
-  readonly skipOutcomesFrom: number;
-  readonly cleanSkip: number | null;
 };
 
 export type Judged = {

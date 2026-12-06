@@ -1155,9 +1155,11 @@
     },
     {
       "id": "platform-storefront-verification",
-      "when": "Storefront verdict and proof-file contracts, the verdict field walker, the client-build digest and the storefront capability list",
+      "when": "Storefront verdict and proof-file contracts, the verdict field walker, the client-build digest and the installed storefront registry",
       "paths": [
         "packages/platform/src/lifecycle/storefront*.ts",
+        "packages/platform/src/lifecycle/purchaseContinuationFlow.ts",
+        "packages/platform/src/storefront/registry/**",
         "packages/platform/test/lifecycle/storefront*.test.ts",
         "packages/platform/scripts/storefront-verdict-fields.ts"
       ],

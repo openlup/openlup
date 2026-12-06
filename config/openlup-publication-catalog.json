@@ -9510,6 +9510,26 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/registry/definition.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/registry/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/registry/scenarioControl.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/registry/scenarioValidation.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/registry/types.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/testing/anchorVisibility.ts",
       "class": "public-output"
     },
@@ -12571,6 +12591,14 @@
     },
     {
       "path": "packages/platform/test/storefront/testing/postgresObserver.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/registryConformance.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/registryConformance.ts",
       "class": "public-output"
     },
     {

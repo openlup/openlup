@@ -1,10 +1,11 @@
 import type { StorefrontVerdict } from "../../lifecycle/index.js";
 
+import type { StorefrontScenario } from "../registry/index.js";
+
+export type { StorefrontScenario } from "../registry/index.js";
+
 /** The run subject's ledger, with the meanings of the verdict's step ledger. */
 type StorefrontLedger = NonNullable<StorefrontVerdict["steps"][number]["ledger"]>;
-
-/** A buyer action or state the scenario expects, with the actions that state must offer. */
-type StorefrontExpectedProgress = { readonly state: string; readonly offers: readonly string[] };
 
 /**
  * A request as a command matcher sees it: the method and the request path,
@@ -22,107 +23,6 @@ type StorefrontPageTarget =
 
 /** What `intercept` does with one request: let it through, deliver it and fail the page's response, or never send it. */
 type StorefrontRequestDecision = "pass" | "withhold" | "block";
-
-/**
- * One storefront proof scenario: a buyer journey with a stimulus, the ledger
- * safety it must keep, the progress it must reach and the control that must
- * keep that progress from being reached.
- *
- * Step kinds, safety rules and control kinds are run by the storefront runner.
- * This step, safety and control language is public at `testing` maturity, so
- * its shape may change in a minor release with an upgrade note.
- *
- * - `requires.outcomes` lists the outcomes a run's outcome driver must declare
- *   for the scenario to be admitted; empty means none. It names no tier: the
- *   highest tier at which a store can prove the scenario is the highest tier
- *   whose driver declares these outcomes.
- * - `budget.creates` is the number of distinct create commands one run may
- *   send: creates under a command key no earlier create of the run sent, or
- *   without a key. A create under a key an earlier create sent is a replay.
- *   Whether a buyer action sends a create is stated by its act step's
- *   `submitsCreate`, never inferred from the page. The first create of a step
- *   whose act submits a create is the action's own request: under a new key
- *   it is a distinct create, under a kept key it is free, unless a distinct
- *   create follows it in the same step, which makes it a replay. The slot of
- *   the own request is the step's alone and closes when the step ends, sent
- *   or not. Besides it, each action that submits a create may send one
- *   replay, the controller's single exact replay, blocked or not, counted
- *   with every replay up to the next such action (an act that sends no
- *   create, a reload or a wait opens no new allowance), and the run is
- *   stopped with `request_budget_exceeded` past it.
- * - `text` holds one sentence each on the stimulus, the safety rule, the
- *   progress and the control.
- * - Step, `noAttemptAfter` and `control.from` indices
- *   count from 0 within `steps`.
- *
- * @experimental
- */
-export type StorefrontScenario = {
-  readonly id: string;
-  readonly title: string;
-  readonly purchaseMode: "one_time" | "subscription" | (string & {});
-  readonly requires: { readonly outcomes: readonly string[] };
-  readonly budget: { readonly creates: number };
-  readonly text: { readonly stimulus: string; readonly safety: string; readonly progress: string; readonly control: string };
-  readonly steps: readonly (
-    /** Store-owned steps up to the first buyer action. */
-    | { readonly kind: "arrange" }
-    /** After a reload: arrange again, or re-type the details only; `edit` names a field to change. */
-    | { readonly kind: "rearrange"; readonly edit?: string }
-    /** Withhold the response to the first create the next `act` sends. */
-    | { readonly kind: "withhold" }
-    /**
-     * Perform a buyer action. `submitsCreate` states whether the action sends the create command (placing the
-     * order) or not (continuing or retrying a payment): it is required, because only such an action holds the slot
-     * of its own request and opens a new replay allowance (see `budget.creates`). `twice` performs it twice and
-     * holds the first create until the second was attempted, so it needs `submitsCreate: true`.
-     */
-    | { readonly kind: "act"; readonly action: string; readonly submitsCreate: boolean; readonly twice?: boolean }
-    | { readonly kind: "reload" }
-    /** Wait for a state and the actions it must offer; `byPolicy` replaces both per changed-payload policy. */
-    | (StorefrontExpectedProgress & { readonly kind: "expect"; readonly byPolicy?: Readonly<Record<string, StorefrontExpectedProgress>> })
-    /** Ask the outcome driver for one outcome. */
-    | { readonly kind: "outcome"; readonly outcome: string }
-  )[];
-  readonly safety: {
-    readonly maxPayableOrders?: number;
-    readonly maxHolds?: number;
-    readonly maxAttempts?: number;
-    readonly maxCaptures?: number;
-    /** No payment attempt after the step at this index: every later ledger read shows the attempts read when that step ended. */
-    readonly noAttemptAfter?: number;
-    /** Attempts never exceed the declines the outcome driver produced so far plus one. */
-    readonly attemptsPerDecline?: boolean;
-    /**
-     * States that must not be shown, per run. `control`: forbidden in the control
-     * run from its first sample on: outcomes a page whose status reads are blocked
-     * cannot know (awaiting states stay allowed; the state the control negates is
-     * left to `vacuous_progress`). `clean.ruledOut`: forbidden in
-     * the clean run from its first sample on: outcomes the scenario rules out.
-     * `clean.afterShowing`: once the clean run has shown `state`, each of
-     * `regressions` (a pre-outcome state) is forbidden too.
-     */
-    readonly forbiddenStates?: {
-      readonly control: readonly string[];
-      readonly clean: {
-        readonly ruledOut: readonly string[];
-        readonly afterShowing?: { readonly state: string; readonly regressions: readonly string[] };
-      };
-    };
-  };
-  readonly control: {
-    readonly kind: "none" | "block_read" | "omit_action" | "other_policy" | (string & {});
-    /** The state the control must keep from being reached; `null` for `none` and for `other_policy`, whose state follows the declared policy. */
-    readonly negates: string | null;
-    /** `block_read`: the commands blocked, from the step at index `from`. */
-    readonly commands?: readonly ("create" | "read")[];
-    readonly from?: number;
-    /** `omit_action`: the omitted action. */
-    readonly action?: string;
-    /** Whether outcome steps from the control's start run (`kept`, the default) or not (`skipped`); an `omit_action` control starts at the omitted action. */
-    readonly outcomes?: "kept" | "skipped";
-  };
-};
 
 /**
  * A store's departures from the default proof harness. Every field is

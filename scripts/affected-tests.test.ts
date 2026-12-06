@@ -415,6 +415,17 @@ describe("affected-tests", () => {
     ).toEqual([{ path: pinned, reasons: ["contract-pin"] }]);
   });
 
+  it.each([
+    "packages/platform/src/storefront/registry/definition.ts",
+    "packages/platform/src/lifecycle/storefrontVerification.ts",
+    "packages/platform/src/storefront/testing/scenarios.ts",
+  ])("pins %s to the built storefront reference witness", changed => {
+    const pinned = "packages/platform/test/storefront/testing/storefrontReference.test.ts";
+    const dir = createTempRepo({ [changed]: "// source\n", [pinned]: "// exists\n" });
+    expect(findAffectedTests({ changedFiles: [changed], rootDir: dir }).affectedTests)
+      .toEqual([{ path: pinned, reasons: ["contract-pin"] }]);
+  });
+
   it("pins canonical SQL and migration documentation to their contract tests", () => {
     const dir = createTempRepo(Object.fromEntries([
       "scripts/platform-migration-manifest.test.ts",
