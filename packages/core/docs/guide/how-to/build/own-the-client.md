@@ -14,6 +14,44 @@ Confirm that `lifecycle.mjs` dispatches both proof commands and `package.json`
 lists both proof scripts. Run `./lifecycle preview --states --json` to check state
 listing.
 
+## Copy the checkout client
+
+After `npm ci` at the application root, run `./lifecycle scaffold client`.
+The command copies checkout, payment status and recovery to `owned/client/`
+and declares them in `owned/storefront-proof.json` if it is absent or matches
+the exact shipped bytes. If you have edited the file, merge the printed
+`host` entries. Use `./lifecycle scaffold client --list --json` to see the
+available blocks and their anchors.
+
+Run `npm run dev -- --data-mode fixture`, then open
+`/api/fixtures/state/cart.with_selection` on the printed development origin.
+Continue from the managed cart to the owned checkout. Fixture pages display
+“Fixture preview. Orders and payments are simulated.” Run `npm run proof:fixture`
+to check the built client against the installed fixture catalogue. The copied
+client uses the application's root npm install.
+
+### Recover a partial scaffold
+
+Use exclusive access for in-place edits during scaffold and while resolving
+retained directory entries. If scaffold stops after copying the client, keep
+the copy and inspect the printed recovery directory under `owned/.scaffold-<id>/`.
+From the application root, if `owned/storefront-proof.json` is absent and
+`original-proof` is a regular file, restore it using the printed path.
+
+```sh
+node -e 'require("node:fs").linkSync(process.argv[1], "owned/storefront-proof.json")' -- 'owned/.scaffold-<id>/original-proof'
+```
+
+If the destination is absent and there is no original, use the same command
+with the staged `proof.json`. The link fails if another save occupies the
+destination. When a regular destination exists, keep it, reconcile any
+retained edits and merge `host` from the staged proposal. Inspect a
+nonregular entry without following it and resolve it under exclusive access
+before publishing a regular proof file. Run `npm run proof:fixture` before
+removing the recovery directory.
+
+## Supply your own client
+
 Put your source under `owned/client/`. Build with your framework and include
 `index.html`. To serve a one-off build, pass `--static-root <build-directory>`
 to the starter's `start` npm script from the application root.
@@ -22,7 +60,7 @@ For a database-less fixture preview, provide the
 add `--data-mode fixture` and include an explicit `<body>` in each HTML page so
 the host can insert the fixture banner.
 
-## Declare a client build
+### Declare a client build
 
 Give `owned/client/` its own
 `package.json`, npm lockfile, `tsconfig.json` and `typecheck` script. List the

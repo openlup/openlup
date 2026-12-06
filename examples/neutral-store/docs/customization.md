@@ -5,13 +5,23 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 `dev.mjs` owns the source build/watch and host restart loop.
 
 Run `./lifecycle scaffold client` to copy the unstyled React checkout, payment
-status and recovery views into `owned/client/`. The command adds their build
-and route prefixes under `host` in a complete `owned/storefront-proof.json` when the file is
-absent. If the file exists, merge the printed `host` entries before building
-or running the proof. Use `./lifecycle scaffold client --list --json` to inspect
-the available blocks.
-Install with `npm --prefix owned/client ci` and run `npm run proof:fixture`
-before editing.
+status and recovery views into `owned/client/` after running `npm ci` at the
+application root. The command adds `host` to an absent or byte-pristine
+`owned/storefront-proof.json`. If you edited the proof file, merge the printed
+`host` entries before building or running proof. Use
+`./lifecycle scaffold client --list --json` to inspect the available blocks.
+
+Run `npm run dev -- --data-mode fixture` and open
+`/api/fixtures/state/cart.with_selection` on the printed development origin.
+The managed cart opens the owned checkout on that origin. Fixture pages label
+orders and payments as simulated. Run `npm run proof:fixture` before editing.
+
+Use exclusive access for in-place edits during scaffold and while resolving
+retained directory entries. If activation stops after copying, follow the
+recovery command and retain `owned/.scaffold-<id>/` until proof passes. The
+[client guide](https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/how-to/build/own-the-client.md#recover-a-partial-scaffold)
+covers an interrupted copy of the declaration and reconciliation of concurrent
+saves.
 
 The scaffold binds assent to the buyer details, the host’s checkout scope and
 the current quote. Its completion route uses the purchase selected by the
@@ -40,7 +50,7 @@ Keep those files and entries out of the browser source. Use `import type` for
 `shared/locales.ts`. `npm run typecheck` checks the managed project and delegates
 to the declared unit's TypeScript project, which can configure JSX independently.
 
-A manually declared React/Vite client can set `host.client.dependencyMode` to
+A manually declared React/Vite client can also set `host.client.dependencyMode` to
 `"application"`. Keep `owned/client/tsconfig.json` and use `"vite build"` for
 `buildCommand` and `"vite"` for an optional development command. Run `npm ci`
 at the application root. If admission reports a missing root lock entry, run

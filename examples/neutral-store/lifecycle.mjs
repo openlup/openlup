@@ -454,10 +454,10 @@ if (command === 'refusals') {
 } else if (command === 'browser') {
   await databaseBrowserRecipe(args);
 } else if (command === 'scaffold') {
-  const { scaffoldClient } = await import('./scaffold-client.mjs');
+  const { scaffoldClient, writeScaffoldGuidance } = await import('./scaffold-client.mjs');
   try { await scaffoldClient(root, args); }
   catch (error) {
-    writeProofRefusal(error);
+    writeProofRefusal(error, writeScaffoldGuidance);
     process.exitCode = 2;
   }
 } else if (command === 'preview') {
@@ -1037,9 +1037,9 @@ async function starterOrigin(directory = root) {
 }
 
 /** Prints a kit refusal's code and four parts on stderr. */
-function writeProofRefusal(error) {
+function writeProofRefusal(error, write = output => process.stderr.write(output)) {
   if (typeof error?.observed !== 'string') throw error;
-  process.stderr.write(`${error.code}\nPath: ${error.path ?? 'owned/storefront-proof.json'}\nObserved: ${error.observed}\nCause: ${error.causeText}\nFix: ${error.fix}\nRecheck: ${error.recheck}\n`);
+  write(`${error.code}\nPath: ${error.path ?? 'owned/storefront-proof.json'}\nObserved: ${error.observed}\nCause: ${error.causeText}\nFix: ${error.fix}\nRecheck: ${error.recheck}\n`);
 }
 
 function fixtureProofRefusal(code, observed, causeText, fix, recheck = fix) {

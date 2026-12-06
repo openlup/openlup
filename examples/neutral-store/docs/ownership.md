@@ -16,7 +16,10 @@ environment boundary and direct whole-page and route changes to the owned client
 
 `ownedClient` reserves `owned/client/` for the store. Extraction leaves it for
 the store to create. The managed `templates/owned-client/` files supply
-`./lifecycle scaffold client`. The copy belongs to the store. Starter snapshots
+`./lifecycle scaffold client`. The copy and its proof declaration belong to the
+store. Scaffold activates an absent or byte-pristine declaration, and prints a
+manual merge for edited bytes. Retain any reported `owned/.scaffold-<id>/`
+recovery directory until `npm run proof:fixture` passes. Starter snapshots
 exclude `owned/client/`, and upgrade planning refuses
 a managed path that overlaps it. An owned client keeps working across upgrades
 while it uses the modules and operations listed in

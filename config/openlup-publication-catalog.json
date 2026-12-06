@@ -2450,6 +2450,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/fixture-banner.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/limits.ts",
       "class": "public-output"
     },
@@ -2551,14 +2555,6 @@
     },
     {
       "path": "examples/neutral-store/templates/owned-client/unit/index.html",
-      "class": "public-output"
-    },
-    {
-      "path": "examples/neutral-store/templates/owned-client/unit/package-lock.json",
-      "class": "public-output"
-    },
-    {
-      "path": "examples/neutral-store/templates/owned-client/unit/package.json",
       "class": "public-output"
     },
     {
@@ -2923,14 +2919,6 @@
     },
     {
       "path": "examples/storefront-fixture-ui/blocks/index.html",
-      "class": "public-output"
-    },
-    {
-      "path": "examples/storefront-fixture-ui/blocks/package-lock.json",
-      "class": "public-output"
-    },
-    {
-      "path": "examples/storefront-fixture-ui/blocks/package.json",
       "class": "public-output"
     },
     {
@@ -33268,15 +33256,7 @@
       "digest": "sha256-470a56209613f0de2bb69c92065204cc17630215cb7b77b271279ee24726f34e"
     },
     {
-      "path": "examples/neutral-store/templates/owned-client/unit/package.json",
-      "digest": "sha256-8b92173e95a131fc15ebde54bbcd4e4a5333a49ddba5d3fa28cd93d18f78d978"
-    },
-    {
       "path": "examples/neutral-store/test/fixtures/client-unit/package.json",
-      "digest": "sha256-8b92173e95a131fc15ebde54bbcd4e4a5333a49ddba5d3fa28cd93d18f78d978"
-    },
-    {
-      "path": "examples/storefront-fixture-ui/blocks/package.json",
       "digest": "sha256-8b92173e95a131fc15ebde54bbcd4e4a5333a49ddba5d3fa28cd93d18f78d978"
     },
     {

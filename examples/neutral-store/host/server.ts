@@ -1,3 +1,4 @@
+import { addFixtureBanner } from '../shared/fixture-banner.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
@@ -27,7 +28,6 @@ const fixturePaymentFile = resolve(fixturePaymentRoot, 'fixture-payment-element.
 const defaultStaticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
 type ApplicationMode = { dataMode: 'preview' | 'database' }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
-const fixtureBanner = '<aside class="demo-banner" data-openlup-fixture-banner role="status">Fixture preview. Orders and payments are simulated.</aside>';
 const rawHostArgs = process.argv.slice(2);
 const isCliHostInvocation = Boolean(process.argv[1]
   && (process.argv[1] === '-' || resolve(process.argv[1]) === fileURLToPath(import.meta.url)));
@@ -99,28 +99,6 @@ async function assertPrivateHostFiles(files: readonly (string | undefined)[]): P
       throw fixtureStartupError(fixtureRefusal('starter_host_credential_file_exposed',
         'A host credential file is inside the supplied static root.', 'Files in the static root can be served over HTTP.',
         'Keep host credential files outside the directory passed to --static-root.'));
-    }
-  }
-}
-
-function addFixtureBanner(html: string): string | undefined {
-  // Match whole tags so comments and quoted attribute values cannot supply the body tag.
-  const tag = /[^<]+|<!--[\s\S]*?(?:-->|$)|<[!?][^>]*>|<(\/?[a-z][^\t\n\f\r /<>"']*)(?=[\t\n\f\r />])(?:[^"'<>]|"[^"]*"|'[^']*')*>/iuy;
-  let templateDepth = 0;
-  for (let match = tag.exec(html); match; match = tag.exec(html)) {
-    const name = match[1]?.toLowerCase();
-    if (name === 'template') templateDepth++;
-    if (name === '/template' && templateDepth > 0) templateDepth--;
-    if (name === 'body' && templateDepth === 0) {
-      const offset = tag.lastIndex;
-      return html.slice(0, offset) + fixtureBanner + html.slice(offset);
-    }
-    if (name === 'plaintext' || name === 'frameset') return;
-    if (name && /^(?:script|style|title|textarea|xmp|iframe|noembed|noframes|noscript)$/u.test(name)) {
-      const closingTag = new RegExp(`</${name}[\\t\\n\\f\\r ]*>`, 'giu');
-      closingTag.lastIndex = tag.lastIndex;
-      if (!closingTag.exec(html)) return;
-      tag.lastIndex = closingTag.lastIndex;
     }
   }
 }

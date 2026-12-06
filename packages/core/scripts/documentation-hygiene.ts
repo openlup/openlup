@@ -177,6 +177,6 @@ export function assertAgentsFileSize(root: string, file: string, violations: str
 }
 
 export function scriptsForPage(label: string, scripts?: Record<string, string>, starterScripts?: Record<string, string>): Record<string, string> | undefined {
-  return /^docs\/guide\/how-to\/(?:build\/customize-the-starter|extend\/catalogue-extension)\.md$/.test(label)
+  return /^docs\/guide\/how-to\/(?:build\/(?:customize-the-starter|own-the-client)|extend\/catalogue-extension)\.md$/.test(label)
     ? starterScripts : scripts;
 }

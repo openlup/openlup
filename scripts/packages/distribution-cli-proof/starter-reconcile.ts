@@ -348,6 +348,7 @@ export const starterClientImportFiles = ["test/owned-client-imports.ts", "test/i
 export const starterClientBoundaryFiles = [
   ...starterClientImportFiles, "client-unit.mjs", "dev.mjs", "package.json",
   "tsconfig.client-types.json", "shared/operation-types.ts", "host/store-operations.ts", "lifecycle-refusals.mjs",
+  "scaffold-client.mjs",
 ] as const;
 
 export function reconcileClientBoundaryCustomization(
@@ -531,21 +532,41 @@ export function proveStarterFixtureCommands(app: string) {
     if (existsSync(client)) return;
     const proofPath = join(app, "owned/storefront-proof.json");
     const existing = existsSync(proofPath) ? readFileSync(proofPath) : null;
-    const scaffold = spawnSync(process.execPath, [starterLifecycle, "scaffold", "client"], options);
-    assert.ifError(scaffold.error);
-    assert.equal(scaffold.status, 0, scaffold.stderr);
-    if (existing) {
-      assert.match(scaffold.stdout, /Merge these entries into owned\/storefront-proof\.json/u);
-      assert.deepEqual(readFileSync(proofPath), existing);
-    } else {
-      const declaration = JSON.parse(readFileSync(proofPath, "utf8"));
-      assert.equal(declaration.routes.surfaces.checkout, "/checkout");
-      assert.equal(declaration.host.client.directory, "owned/client");
-      rmSync(proofPath);
+    const manifest = JSON.parse(readFileSync(join(app, "templates/owned-client/manifest.json"), "utf8"));
+    const scaffold = () => {
+      const result = spawnSync(process.execPath, [starterLifecycle, "scaffold", "client"], options);
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      assert(existsSync(join(client, "src/checkout.tsx")));
+      return result.stdout;
+    };
+    const manual = (bytes: Buffer) => {
+      const output = scaffold();
+      assert.match(output, /Merge these entries into owned\/storefront-proof\.json/u);
+      assert.deepEqual(readFileSync(proofPath), bytes);
+    };
+    try {
+      const pristine = existing && createHash("sha256").update(existing).digest("hex") === manifest.proofDefaultsSha256;
+      if (existing && !pristine) manual(existing);
+      else {
+        scaffold();
+        assert.deepEqual(JSON.parse(readFileSync(proofPath, "utf8")), { ...manifest.proofDefaults, host: manifest.host });
+        if (typeof manifest.proofDefaultsSha256 === "string") {
+          assert.equal(manifest.host.client.dependencyMode, "application");
+          for (const file of ["package.json", "package-lock.json", "node_modules"]) assert(!existsSync(join(client, file)));
+        }
+        if (pristine) {
+          rmSync(client, { recursive: true });
+          const edited = Buffer.concat([existing, Buffer.from("\n")]);
+          writeFileSync(proofPath, edited);
+          manual(edited);
+        }
+      }
+    } finally {
+      // The next phase uses the upgraded store in its original state.
+      if (existing) writeFileSync(proofPath, existing); else rmSync(proofPath, { force: true });
+      rmSync(client, { recursive: true, force: true });
     }
-    assert(existsSync(join(client, "src/checkout.tsx")));
-    // This witness runs before other checks in the same disposable upgraded store.
-    rmSync(client, { recursive: true });
   }
 }
 

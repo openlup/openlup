@@ -21,6 +21,7 @@ import { fixtureScenarioAddress, fixtureStateList } from '../host/fixture-mode.t
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
+import { routes } from '../shared/routes.ts';
 import { actionPath } from '../shared/transport.ts';
 import { checkoutScopeHeader, type ManagedOperation } from '../shared/api.ts';
 import { managedOperations, operationTypes } from '../shared/operation-types.ts';
@@ -390,7 +391,23 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
   test('scaffold sends a host-valid subscription create after displaying renewal terms', async ({ page, baseURL }) => {
     const { action, attribute, field } = storefrontAnchor;
     const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
-    await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    const checkoutPaths = Object.values(routes.checkout);
+    const pathsByClient = {
+      managed: [...Object.values(routes.catalog), ...Object.values(routes.cart)],
+      owned: [...checkoutPaths, ...checkoutPaths.map(path => `${path}/status`), ...Object.values(routes.completion)],
+    };
+    for (const [client, paths] of Object.entries(pathsByClient)) {
+      const digest = identity.build.clients.find(entry => entry.name === client)?.digest;
+      for (const path of paths) {
+        const response = await page.request.get(baseURL! + path);
+        expect(response.status(), path).toBe(200);
+        expect(response.headers()[clientBuildHeader], path).toBe(`${client}:${digest}`);
+        expect((await response.text()).match(/data-openlup-fixture-banner/gu), path).toHaveLength(1);
+      }
+    }
+    const selection = await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    const managed = identity.build.clients.find(client => client.name === 'managed');
+    expect(selection?.headers()[clientBuildHeader]).toBe(`managed:${managed?.digest}`);
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
     const quote = page.waitForRequest(request => request.url().endsWith(actionPath('offer.validate'))
       && request.postDataJSON().email === 'scaffold@example.test');

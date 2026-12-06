@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { env as processEnvironment } from 'node:process';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { isDeepStrictEqual, promisify, stripVTControlCharacters } from 'node:util';
 import pg from 'pg';
 import { runPostgresContainer, waitForPostgresTcpReady } from '../tests/helpers/postgresContainer.ts';
 import { imageIo, imageReference, pullWithRetry, readCiImage } from './ci-image-pull.mjs';
@@ -336,6 +336,53 @@ export async function reportFixtureProof(output, privateValues, failedReport, lo
   for (const line of timedOut ? lines.slice(-20) : lines) log(line);
 }
 
+const scaffoldBrowserTitles = [
+  'scaffold sends a host-valid subscription create after displaying renewal terms',
+  'scaffold status reload reads a settled order from the saved reference',
+];
+
+const livePreviewSpec = 'browser/dev-loop.proof.ts';
+const livePreviewTitle = 'scaffold preview serves live owned checkout with the fixture label';
+// These messages are fixed by the spec and carry no assertion values or locations.
+const livePreviewMessages = new Set([
+  'The checkout source edit must change the heading',
+  'Timed out: printed owned development origin',
+  'Timed out: proxied host',
+  'Fixture state opens the managed cart',
+  'Managed cart stays on the preview origin',
+  'Managed cart selection is visible',
+  'Managed cart selection has the fixture quantity',
+  'Managed fixture preview banner count',
+  'Managed fixture preview banner is visible',
+  'Owned checkout stays on the preview origin',
+  'Owned fixture checkout is visible',
+  'Owned checkout shows the live source edit',
+  'Owned fixture preview banner count',
+  'Owned fixture preview banner is visible',
+  'Owned fixture preview banner has the simulation label',
+  'Owned normal checkout is visible',
+  'Normal preview banner count',
+  'Timed out: npm and preview pipes close',
+  'Owned preview listener stops',
+  'Managed host listener stops',
+]);
+
+function livePreviewDiagnostic(status, output) {
+  const failures = stripVTControlCharacters(output).matchAll(/^not ok \d+ - ([^\r\n]+)\r?\n  ---\r?\n([\s\S]*?)^  \.\.\.\r?$/gmu);
+  const checks = Array.from(failures, ([, name, details]) => {
+    // TAP quotes single-line errors and uses a block for multiline assertions.
+    const error = /^  error: (?:(['"`])([^\r\n]*)\1\r?$|\|-\r?\n    ([^\r\n]*))/mu.exec(details);
+    const firstLine = (error?.[2] ?? error?.[3] ?? '').trim();
+    const classification = classifyTestFailure({ error: { message: firstLine } });
+    const message = livePreviewMessages.has(firstLine) ? firstLine
+      : classification.startsWith('expect.') ? `${classification} failed` : 'See the selected preview spec for details';
+    const title = name === livePreviewTitle ? livePreviewTitle : livePreviewSpec;
+    return `\nFailed test: ${title}\nFailure: ${message}`;
+  });
+  return new FixtureDiagnostic('starter_scaffold_live_preview', `Node test exited with ${status}.${checks.join('')}`,
+    'The live preview did not satisfy its browser checks.', `Run ${livePreviewSpec} with OPENLUP_TEST_SCAFFOLD_BROWSER=1 in the scaffolded store.`);
+}
+
 /** Prove the shipped scaffold on an installed, disposable app. */
 export async function proveScaffoldFixture(app, run) {
   const declaration = join(app, 'owned/storefront-proof.json');
@@ -348,28 +395,57 @@ export async function proveScaffoldFixture(app, run) {
     }
     return output;
   };
-  await rm(declaration);
+  const shipped = JSON.parse(await readFile(declaration, 'utf8'));
+  const lockPath = join(app, 'package-lock.json');
+  const lock = await readFile(lockPath);
   await requireExit('create', process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], 0);
-  await requireExit('install', 'npm', ['--prefix', 'owned/client', 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'], 0);
+  const { host, ...current } = JSON.parse(await readFile(declaration, 'utf8'));
+  assert.deepEqual(current, shipped);
+  assert.equal(host.client.dependencyMode, 'application');
+  const scaffoldEnvironment = { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' };
+  const preview = await run(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=scaffold preview', livePreviewSpec],
+    scaffoldEnvironment);
+  if (preview.status !== 0) throw livePreviewDiagnostic(preview.status, preview.output);
   await rm(verdictDir, { recursive: true, force: true });
   const verdicts = async () => Promise.all((await readdir(verdictDir))
     .filter(name => name.endsWith('.json') && !name.startsWith('run-'))
     .map(async name => JSON.parse(await readFile(join(verdictDir, name), 'utf8'))));
-  await requireExit('fixture_proof', 'npm', ['run', 'proof:fixture'], 0, { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' });
+  const report = join(app, '.context', browserReportName);
+  await rm(report, { force: true });
+  await requireExit('fixture_proof', 'npm', ['run', 'proof:fixture'], 0, { ...scaffoldEnvironment, PLAYWRIGHT_JSON_OUTPUT_FILE: report });
+  const tests = testDurationSummaries(JSON.parse(await readFile(report, 'utf8')));
+  for (const title of scaffoldBrowserTitles) {
+    const matched = tests.filter(test => test.title === title);
+    if (matched.length !== shipped.configurations.length || matched.some(test => test.status !== 'passed')) {
+      throw new FixtureDiagnostic('starter_scaffold_named_witness_missing', `The browser report lacks a pass for "${title}" in each configuration.`,
+        'The scaffold proof did not complete the named checkout or status witness.', 'Run the scaffold fixture proof and check the named browser cases.');
+    }
+  }
   const clean = await verdicts();
+  const { storefrontProofMatrix } = await import(pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href);
+  const matrix = await storefrontProofMatrix(app, 'fixture_preview');
+  const slot = ({ profile, scenario, width }) => `${profile}:${scenario}:${width}`;
+  assert.deepEqual(clean.map(slot).sort(), matrix.map(slot).sort());
+  assert(clean.every(verdict => verdict.harness.adapter.kind === 'default'));
   for (const [scenario, result] of [
     ['client_action_pending_reload_return', 'passed'], ['paid_pending_activation', 'passed'], ['duplicate_submit', 'safety_only'],
   ]) {
-    const verdict = clean.find(item => item.scenario === scenario && item.result === result && item.harness.adapter.kind === 'default');
-    const owned = verdict?.build.clients.find(client => client.name === 'owned');
-    const submit = verdict?.steps.find(step => step.run === 'clean' && step.action === 'place_order'
-      && step.commands.some(command => command.operation === 'create'));
-    if (!owned || submit?.clientBuild !== `owned:${owned.digest}`) {
-      throw new FixtureDiagnostic('starter_scaffold_owned_submit_missing', `No scaffold-owned checkout submit was proved for ${scenario}.`,
-        'The fixture verdict lacks a create command attributed to the scaffold build.',
-        'Check the checkout submit handler and the serving build recorded in the fixture verdict.');
+    for (const expected of matrix.filter(slot => slot.scenario === scenario)) {
+      const verdict = clean.find(item => slot(item) === slot(expected) && item.result === result);
+      const owned = verdict?.build.clients.find(client => client.name === 'owned');
+      const submit = verdict?.steps.find(step => step.run === 'clean' && step.action === 'place_order'
+        && step.commands.some(command => command.operation === 'create'));
+      if (!owned || submit?.clientBuild !== `owned:${owned.digest}`) {
+        throw new FixtureDiagnostic('starter_scaffold_owned_submit_missing', `No scaffold-owned checkout submit was proved for ${slot(expected)}.`,
+          'The fixture verdict lacks a create command attributed to the scaffold build.',
+          'Check the checkout submit handler and the serving build recorded in the fixture verdict.');
+      }
     }
   }
+  assert.deepEqual(await readFile(lockPath), lock);
+  const unitEntries = await readdir(join(app, 'owned/client'), { recursive: true, withFileTypes: true });
+  assert(!unitEntries.some(file => ['package.json', 'package-lock.json', 'node_modules'].includes(file.name)));
+  const builds = [...new Set(clean.map(verdict => JSON.stringify(verdict.build.clients)))].map(serialized => JSON.parse(serialized));
   const view = join(app, 'owned/client/src/checkout.tsx');
   const source = await readFile(view, 'utf8');
   const removed = source.replace('data-openlup-action={action.place_order}', '');
@@ -398,6 +474,7 @@ export async function proveScaffoldFixture(app, run) {
       !proven.findings.some(finding => finding.observed === refusal.observed && finding.cause === refusal.cause))
       throw new Error('starter_scaffold_anchor_control_readiness_credit');
   } finally { await writeFile(view, source); }
+  return { slots: clean.length, builds };
 }
 
 /** Every test in the report with its final attempt's duration and status; the dot reporter prints no durations. */
@@ -598,10 +675,11 @@ async function withNativeScaffold(app, scratch, command, env, run) {
   const unit = join(app, 'owned/client');
   const saved = await mkdtemp(join(scratch, 'native-scaffold-'));
   const original = join(saved, 'storefront-proof.json');
+  // The database matrix has already adjusted the proof widths. Keep that
+  // declaration while the native scaffold witness uses the shipped defaults.
   await rename(declaration, original);
   try {
     await command(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], app, env);
-    await command('npm', ['--prefix', 'owned/client', 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'], app, env);
     await command('npm', ['run', 'build'], app, env);
     await run();
   } finally {
@@ -801,7 +879,7 @@ export async function runCatalogueUpgrade({ tier, groups, manifest, commit, loca
 }
 
 export function starterBrowserFailure(error, phase, privateValues = []) {
-  // Never publish assertion bodies, SQL details, connection strings or child errors.
+  // Never publish raw assertion bodies, SQL details, connection strings or child errors.
   if (error instanceof FixtureDiagnostic) {
     try { scanPrivateOutput(error.message, privateValues); }
     catch { return new Error(error.code); }
@@ -1093,7 +1171,7 @@ export function proveIncompleteStarterLock(application, prepare, run) {
 
 export async function runStarterBrowser(options) {
   const started = performance.now(), outputs = [], privateValues = [];
-  let phase = 'inputs', image;
+  let phase = 'inputs', image, failure;
   const cancellation = new AbortController();
   const interrupt = () => cancellation.abort();
   process.once('SIGINT', interrupt);
@@ -1239,22 +1317,20 @@ export async function runStarterBrowser(options) {
         const declaration = join(app, 'owned/storefront-proof.json');
         const shippedDeclaration = await readFile(declaration);
         await rename(join(app, storefrontVerdictDirectory), join(scratch, 'managed-fixture-verdicts'));
-        try {
-          await proveScaffoldFixture(app, async (file, args, extraEnv) => {
-            try {
-              const output = await command(file, args, app, { ...env, ...extraEnv, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, fixtureProofTimeoutMs);
-              if (extraEnv) await reportFixtureProof(output, privateValues);
-              return { status: 0, output };
-            } catch (error) {
-              if (typeof error.cause?.code !== 'number') throw error;
-              return { status: error.cause.code, output: error.cause.stdout ?? '' };
-            }
-          });
-          console.log('Starter scaffold fixture proof and missing-anchor control PASS');
-        } catch (error) {
-          await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, report, console.log, error.cause);
-          throw error;
-        }
+        const evidence = await proveScaffoldFixture(app, async (file, args, extraEnv) => {
+          const fixtureReport = extraEnv?.PLAYWRIGHT_JSON_OUTPUT_FILE;
+          let output;
+          try {
+            output = await command(file, args, app, { ...env, ...extraEnv }, fixtureProofTimeoutMs);
+          } catch (error) {
+            if (fixtureReport) await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, fixtureReport, console.log, error.cause);
+            if (typeof error.cause?.code !== 'number') throw error;
+            return { status: error.cause.code, output: error.cause.stdout ?? '' };
+          }
+          if (fixtureReport) await reportFixtureProof(output, privateValues);
+          return { status: 0, output };
+        });
+        console.log(`Starter scaffold live preview and fixture proof PASS (${evidence.slots} verdicts): ${JSON.stringify(evidence.builds)}`);
         await rename(join(app, 'owned/client'), join(scratch, 'scaffold-client'));
         await rename(join(app, storefrontVerdictDirectory), join(scratch, 'scaffold-fixture-verdicts'));
         await writeFile(declaration, shippedDeclaration);
@@ -1527,14 +1603,19 @@ ${error.cause?.stderr ?? ''}` };
       provePublishedCatalogueUpgrade(manifest, commit, browser);
     });
   } catch (error) {
-    throw starterBrowserFailure(error, phase, privateValues);
+    failure = starterBrowserFailure(error, phase, privateValues);
   } finally {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);
     console.log(`Starter browser total: ${Math.round(performance.now() - started)} ms (including cleanup)`);
     try { scanPrivateOutput(outputs.join('\n'), privateValues); }
-    catch { throw new Error(`starter_browser_private_output_detected_during_${phase}`); }
+    catch {
+      const code = `starter_browser_private_output_detected_during_${phase}`;
+      // The preview diagnostic has already been checked and contains only public labels.
+      throw new Error(failure?.code === 'starter_scaffold_live_preview' ? `${failure.message}\n${code}` : code);
+    }
   }
+  if (failure) throw failure;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
