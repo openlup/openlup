@@ -175,7 +175,7 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
           if (!validated.success) return { ok: false, code: 'starter_input_invalid', status: 400 };
           const result = await dispatchAction(bindings, 'offer.validate', validated.data, context);
           if (!result.ok) return result;
-          const prepared = prepareActionSuccess('offer.validate', result, validated.data);
+          const prepared = prepareActionSuccess('offer.validate', result, validated.data, Boolean(bindings.actions['offer.validate']));
           return prepared.ok && isOperationValue('offer.validate', prepared.value)
             ? { ...result, value: prepared.value } : { ok: false, code: 'starter_response_invalid' };
         },

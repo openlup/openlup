@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { createHash } from 'node:crypto';
 import type { StoreConfig } from '../shared/config.ts';
 import { managedOperations, operations } from '../shared/operation-types.ts';
@@ -13,6 +14,7 @@ import type { installationFinding } from '../shared/refusals.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import type { composeCatalogueStorefront } from './catalogue-storefront.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
+import { sandboxDisabledRefusal } from './checkout-recovery.ts';
 
 export interface VerifiedActor {
   kind?: 'anonymous' | 'customer' | 'operator' | 'delegate';
@@ -62,8 +64,8 @@ export interface ApplicationBindings {
   paymentWebhook?: PaymentWebhookBinding;
   /** Optional Payment Element CSP directive additions when an interactive card rail is mounted. */
   paymentElement?: OwnedPaymentElement;
-  /** Opts the owned client into the sandbox payment commands. */
-  sandboxPayments?: true;
+  /** Native compositions declare sandbox write admission. A true value also opts the owned client in. */
+  sandboxPayments?: boolean;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
@@ -115,7 +117,25 @@ export const customerOperations = new Set(operations.filter(name => managedOpera
 type Success = Extract<ActionResult, { ok: true }>;
 type Refusal = Extract<ActionResult, { ok: false }>;
 
-export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput):
+const safeFields = new Set([
+  'action', 'attemptRef', 'cart', 'checkoutScope', 'configuration', 'country', 'email', 'expectedAttemptRef', 'expectedTotal',
+  'expiresAt', 'firstName', 'lastName', 'lines', 'locale', 'methodKey', 'orderRef', 'outcome', 'quote',
+  'replayed', 'retryRequestId', 'tax', 'termsRevision', 'token', 'total',
+]);
+const safePath = (path: readonly PropertyKey[]) =>
+  path.filter(part => typeof part === 'number' || (typeof part === 'string' && safeFields.has(part)));
+
+export function validateActionInput(operation: ManagedOperation, input: ActionInput): Refusal | undefined {
+  const parsed = managedOperations[operation].request?.safeParse(input, { jitless: true });
+  if (parsed && !parsed.success) {
+    const field = safePath(parsed.error.issues[0]?.path ?? []).join('.');
+    return { ok: false, code: 'starter_input_invalid', status: 400,
+      fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
+      docs: actionAdmissionDocs, ...(field ? { field } : {}) };
+  }
+}
+
+export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput, bound = true):
   { ok: true; bytes: string; value: unknown } | Refusal {
   const fix = 'Return a JSON value matching the starter operation’s success schema.';
   const invalid = (cause: string, field?: string): Refusal => {
@@ -136,10 +156,17 @@ export function prepareActionSuccess(operation: ManagedOperation, result: Succes
     const parsed = schema?.safeParse(wire.value, { jitless: true });
     if (parsed && !parsed.success) {
       // Union failures name the common prefix. Avoid arbitrary keys and validator messages.
-      const path = parsed.error.issues[0]?.path ?? [];
-      const safeKeys = new Set(['checkoutScope', 'expiresAt', 'expectedTotal', 'lines', 'quote', 'replayed', 'tax', 'total']);
-      const safe = path.filter(part => typeof part === 'number' || (typeof part === 'string' && safeKeys.has(part)));
-      return invalid('The serialized value does not match the operation’s success schema.', ['value', ...safe].join('.'));
+      const path = safePath(parsed.error.issues[0]?.path ?? []);
+      return invalid('The serialized value does not match the operation’s success schema.', ['value', ...path].join('.'));
+    }
+    if (operation === 'offer.validate' && isRecord(wire.value)) {
+      if (bound && input.checkoutScope === true && !Object.hasOwn(wire.value, 'checkoutScope')) {
+        return invalid('The bound quote is missing the requested checkout scope.', 'value.checkoutScope');
+      }
+      const quote = wire.value.quote;
+      if (isRecord(quote) && quote.contractVersion === 'commerce.v1' && !commerceQuoteV2Schema.safeParse(quote).success) {
+        return invalid('The serialized quote fails the platform’s Quote V2 contract.', 'value.quote');
+      }
     }
     return { ok: true, bytes, value: wire.value };
   } catch {
@@ -165,6 +192,7 @@ export async function dispatchAction(
   input: ActionInput,
   context: ActionContext,
 ): Promise<ActionResult> {
+  const originalInput = input;
   const admission = managedOperations[operation].admission;
   const refusal = actionAdmission(admission, context.actor);
   if (refusal) return refusal;
@@ -204,11 +232,6 @@ export async function dispatchAction(
       && input.acquisitionCapability !== 'subscription-acquisition.v1') return { ok: false,code: 'acquisition_terms_capability_required' };
     if (selected.cart.mode === 'subscription' && operation === 'offer.validate' && !bindings.actions[operation]) return { ok: false,code: 'host_binding_required' };
   }
-  if (operation === 'offer.validate' && bindings.actions[operation]) return bindings.actions[operation]!(input, context);
-  if (operation === 'offer.validate') {
-    const result = evaluateOffer(context.config, input.cart);
-    return result.ok ? { ok: true, value: result.quote } : { ok: false, code: result.issues[0]!.code };
-  }
   if (operation === 'checkout.create' && !bindings.actions[operation]) {
     const offer = evaluateOffer(context.config, input.cart);
     if (!offer.ok) return { ok: false, code: offer.issues[0]!.code };
@@ -217,6 +240,16 @@ export async function dispatchAction(
     }
   }
   const action = bindings.actions[operation];
+  if (action && bindings.sandboxPayments === false
+    && (operation === 'checkout.inlineRetry' || operation === 'checkout.tokenPay')) return sandboxDisabledRefusal;
+  if (action || operation === 'offer.validate') {
+    const invalid = validateActionInput(operation, originalInput);
+    if (invalid) return invalid;
+  }
+  if (!action && operation === 'offer.validate') {
+    const result = evaluateOffer(context.config, input.cart);
+    return result.ok ? { ok: true, value: result.quote } : { ok: false, code: result.issues[0]!.code };
+  }
   if (!action) return { ok: false, code: 'host_binding_required' };
   if (operation !== 'operator.catalogDrafts' || !['create', 'revise', 'prepare'].some(value => value === input.action))
     return action(input, context);

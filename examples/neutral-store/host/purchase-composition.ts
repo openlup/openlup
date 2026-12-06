@@ -727,7 +727,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   };
   actions['payment.simulate'] = async (payload, context) => {
     if (quoteOptions.sandboxWrites === false) return sandboxDisabledRefusal;
-    if (!only(payload, ['orderRef', 'token', 'outcome']) || !operationTypes['payment.simulate'].input.options[0].shape.outcome.safeParse(String(payload.outcome), { jitless: true }).success)
+    if (!only(payload, ['orderRef', 'token', 'outcome']) || !operationTypes['payment.simulate'].input.options[0].shape.outcome.safeParse(payload.outcome, { jitless: true }).success)
       return refused('starter_input_invalid');
     const order = await authorizedOrder(payload, context);
     if (!order) return refused('starter_order_not_found');

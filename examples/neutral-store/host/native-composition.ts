@@ -625,7 +625,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       },
     } : {}),
     ...(paymentElement ? { paymentElement } : {}),
-    ...(!activePaymentRail && channelKey === 'sandbox' ? { sandboxPayments: true as const } : {}),
+    sandboxPayments: sandboxWrites,
     resolveCatalogue: storefront.resolveCatalogue,
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,

@@ -274,7 +274,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
       const attempt = executionAttempt;
       if (!matchesRecreatedPaymentReceipt(latest, attempt) || !sameUuid(payload.attemptRef, attempt.id)
         || !recreatedExecutionForInspection(latest, attempt, { recoverable: false, fallback: 'fresh_checkout' })) return refuse('unavailable');
-      if (!operationTypes['checkout.recoverySimulate'].input.shape.outcome.safeParse(String(payload.outcome), { jitless: true }).success)
+      if (!operationTypes['checkout.recoverySimulate'].input.shape.outcome.safeParse(payload.outcome, { jitless: true }).success)
         return refuse('unavailable');
       const outcome = payload.outcome as 'captured' | 'refused' | 'expired' | 'indeterminate';
       const acceptedQuote = latest.quoteSnapshot as CreateQuoteResponse;
@@ -415,7 +415,7 @@ export function composeSandboxRecoveryPayments(pool: Pool, lane: Pick<PostgresRo
       }
       if (!attempt || !sameUuid(payload.attemptRef,attempt.id) || order.status !== 'pending_payment' || order.technicallyExpired
         || attempt.state === 'captured' || attempt.latestObservation?.outcome === 'captured'
-        || !operationTypes['checkout.paymentSimulate'].input.options[0].shape.outcome.safeParse(String(payload.outcome), { jitless: true }).success)
+        || !operationTypes['checkout.paymentSimulate'].input.options[0].shape.outcome.safeParse(payload.outcome, { jitless: true }).success)
         return refused();
       const outcome = payload.outcome as 'captured'|'refused'|'expired'|'indeterminate';
       const acceptedQuote = order.quoteSnapshot as CreateQuoteResponse;

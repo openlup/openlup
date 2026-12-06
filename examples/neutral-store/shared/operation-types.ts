@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
 import type { StoreOperationName } from './api.ts';
-import { isRecord } from './offer.ts';
+import { isRecord, matchesExpectedTotal } from './offer.ts';
 import { configuredLocales } from './locales.ts';
 
 const text = z.string();
@@ -45,6 +45,21 @@ const checkoutInput = z.strictObject({ ...quoteOptions, ...destination, country:
 }).refine(hasPurchaseCapability, capabilityIssue)
   .refine(input => input.configuration === input.cart.configuration, { path: ['configuration'] })
   .refine(input => input.country !== 'US' || Boolean(input.subdivisionCode), { path: ['subdivisionCode'] });
+// The cart gate already checks cadence and preserves historical one-time bodies
+// that omit it or carry an ignored value.
+const requestCart = z.object({ ...cart.shape, cadenceDays: z.unknown().optional() });
+// Destination details may be absent in fixture requests. Producers own legal
+// assent, contact admission and reviewed-total checks, including retained replay.
+const checkoutRequest = z.object({
+  ...z.object(destination).partial().shape, cart: requestCart,
+  locale: text.optional(), email: z.unknown().optional(), termsAccepted: z.unknown().optional(),
+  disclosureVersion: text.optional(), renderedDisclosure: text.optional(), quoteAcceptance: text.nullish(),
+  acquisitionCapability: z.unknown().optional(), promoCodes: z.unknown().optional(), expectedTotal: z.unknown().optional(),
+}).refine(value => value.configuration !== undefined || value.email !== undefined || value.termsRevision !== undefined,
+  { path: ['configuration'] });
+const offerRequest = z.object({ ...offerInput.shape, cart: requestCart, promoCodes: z.unknown().optional(),
+  checkoutScope: z.unknown().optional(), acquisitionCapability: z.unknown().optional() });
+
 const quoteEstimate = z.object({
   lines: z.array(selectionLine.extend({ baseUnitMinor: minor, unitMinor: minor, lineMinor: minor })).min(1),
   subtotalMinor: minor, discountMinor: minor, modeDiscountMinor: minor, shippingMinor: minor,
@@ -86,6 +101,13 @@ const checkoutReference = z.union([z.strictObject({ orderRef: uuid, locale: text
   z.strictObject({ token: recoveryToken, orderRef: orderRef.optional(), locale: text.optional() })]);
 const outcome = z.enum(['captured', 'refused', 'expired', 'indeterminate']);
 const paymentReference = { orderRef: uuid, token: recoveryToken.optional(), locale: text.optional() };
+// Authority and retained-attempt checks own the reference and outcome refusals.
+const deferredReference = { orderRef: z.unknown().optional(), token: z.unknown().optional(), locale: text.optional() };
+const deferredAttempt = { attemptRef: z.unknown().optional(), outcome: z.unknown().optional() };
+const readRequest = z.strictObject(deferredReference);
+const simulationRequest = z.object({ ...deferredReference, ...deferredAttempt });
+const recoveryRequest = simulationRequest.extend({ action: z.enum(['inspect', 'pay', 'simulate']) });
+const paymentRequest = simulationRequest.extend({ action: z.enum(['inspect', 'simulate']) });
 const attempt = z.object({ orderRef: id, attemptRef: id.nullable(), state: text.nullable() });
 const payment = z.union([
   attempt.extend({
@@ -180,65 +202,41 @@ const publicQuoteV0 = z.object({
   subtotalGross: payable, discountTotalGross: payable, shippingGross: payable.optional(),
   shippingDiscountGross: payable.optional(), totalGross: payable, netTotal: payable, taxTotal: payable }),
 });
-const position = z.object({ positionRef: id, jurisdictionRef: id, level: id, taxKind: id, rateDecimal: text.optional(),
-  taxableMinor: minor, taxMinor: minor, taxabilityReason: id, ruleRef: id, resolutionDigest: id,
-  resolution: z.object({ assignmentRef: id, policyRevision: id, sourceRef: id, sourceDigest: id.optional(),
-    effective: z.object({ from: date, until: date.optional() }) }), providerLineRef: id.optional() });
-const componentState = z.object({ basisMinor: minor, netMinor: minor, taxMinor: minor, taxPositions: z.array(position) });
-const allocation = z.object({ allocationId: id, adjustmentRef: id, sequence: minor, source: z.literal('legacy_promotion'),
-  basisReductionMinor: minor, netReductionMinor: minor, taxReductionMinor: minor, evidenceRef: id,
-  before: componentState, after: componentState });
-const component = z.object({ preDiscountMinor: minor, effectiveMinor: minor, discountAllocations: z.array(allocation),
-  taxPositions: z.array(position), netMinor: minor, taxMinor: minor, lineTotalMinor: minor });
+// The host checks Quote V2 against the platform's integrity validator.
 const publicQuoteV2 = z.object({
   contractVersion: z.literal('commerce.v1'), schemaVersion: z.literal(2),
-  quoteId: id, moneyDigest: id, quoteDigest: id, status: z.enum(['estimate', 'final']), currency, mode,
-  amountBasis: z.enum(['inclusive', 'exclusive']),
-  cadence: z.object({ schemaVersion: z.literal(1), kind: z.literal('fixed_days'), days: count }).optional(),
-  price: z.object({ priceListRef: id, priceContextDigest: id, priceEvidenceRef: id, classMapRevision: id }),
-  catalogueEvidenceRef: id, deliverySelectionRef: id, coverageDigest: id,
-  destination: z.object({ snapshotRef: id, schemaVersion: z.literal(2), destinationDigest: id, policyRevision: id }),
-  lines: z.array(component.extend({ lineKey: id, sourceOrdinal: minor, sku: id, mode, quantity: count,
-    unitBasisMinor: minor, taxClassKey: id, assignmentRef: id })).min(1),
-  deliveryBuckets: z.array(z.object({ bucketKey: id, kind: z.enum(['shipping', 'handling']), taxClassKey: id,
-    assignmentRef: id, carrierRef: id, serviceRef: id, cost: payable.extend({ ref: id }), separatelyStated: z.boolean(),
-    parts: z.array(component.extend({ sourceOrdinal: minor.optional() })).min(1) })),
-  feeLines: z.array(z.object({ feeKey: id, jurisdictionRef: id, feeKind: id, amountMinor: minor,
-    scope: z.discriminatedUnion('kind', [z.object({ kind: z.literal('order') }),
-      z.object({ kind: z.literal('delivery'), bucketKey: id })]),
-    refundRule: z.object({ ref: id, revision: id }), providerPositionRef: id.optional() })),
-  netTotal: minor, taxTotal: minor, feeTotal: minor, payableMinor: minor,
-  paymentLimits: z.object({ profileRef: id, revision: id, channelKey: id, currency, minMinor: minor, maxMinor: minor }),
-  promotion: z.object({ engine: z.enum(['promotion-engine.v1', 'promotion-engine.v2']),
-    rankingRuleRef: z.enum(['lowest_payable_gross', 'lowest_pre_tax.v1']) }),
-  taxEvidence: z.object({ calculationId: id, evidenceDigest: id, taxDate: text, expiresAt: date,
-    kind: z.enum(['fiscal_profile', 'tax_calculation']) }),
+  payableMinor: minor, currency,
 });
 const offerWire = z.union([
-  checkoutReadyQuote.extend({ quote: z.discriminatedUnion('contractVersion', [publicQuoteV0, publicQuoteV2]), expectedTotal: payable }),
+  checkoutReadyQuote.extend({ quote: z.discriminatedUnion('contractVersion', [publicQuoteV0, publicQuoteV2]), expectedTotal: payable })
+    .refine(({ quote, expectedTotal, totalMinor, currency }) => matchesExpectedTotal(expectedTotal, { amountMinor: totalMinor, currency })
+      && matchesExpectedTotal(expectedTotal, quote.contractVersion === 'commerce.v0' ? quote.quote.totalGross
+        : { amountMinor: quote.payableMinor, currency: quote.currency }), { path: ['expectedTotal'] }),
   quoteEstimate.extend({ quote: z.never().optional(), expectedTotal: z.never().optional(),
     quoteAcceptance: z.never().optional(), checkoutScope: z.never().optional() }),
 ]);
 
 const guidance = z.object({ version: z.literal(1), paymentAttemptId: id, purchaseContext: id, cause: id,
-  methodKind: id.nullable(), methodKey: id.nullable(), operation: id, restriction: z.enum(['method', 'instrument', 'operation']).nullable(),
+  methodKind: id.nullable(), methodKey: id.nullable(),
+  operation: z.enum(['one_time_payment', 'recurring_setup', 'stored_method_payment']).nullable(), restriction: z.enum(['method', 'instrument', 'operation']).nullable(),
   actions: z.array(z.enum(['change_instrument', 'change_method', 'correct_data', 'authenticate'])),
   consecutiveRefusals: minor.max(2).nullable(), emphasis: z.enum(['normal', 'recommended']) });
-const nativeOrder = z.object({ orderRef: uuid, status: id, total: payable, createdAt: z.never().optional(), updatedAt: z.never().optional() });
+const nativeOrder = z.object({ orderRef: uuid, status: id, total: payable, tax: payable.optional(), createdAt: z.never().optional(), updatedAt: z.never().optional() });
 const nativeCreate = nativeOrder.extend({ token: recoveryToken.optional(), paymentHandoff: handoff.optional() });
 const fixtureOrder = z.object({ ...timedOrder.shape, orderRef: fixtureOrderRef,
   status: z.enum(['pending_payment', 'paid', 'expired']), token: recoveryToken.optional(), total: payable.optional(),
   tax: payable.optional(), paymentHandoff: handoff.optional(), sandboxPayment: z.literal(true).optional() });
 const retainedAmounts = (value: { total?: z.output<typeof payable> | undefined; tax?: z.output<typeof payable> | undefined }) =>
   value.tax === undefined || value.tax.currency === value.total?.currency;
-const fixtureRead = fixtureOrder.refine(retainedAmounts, { path: ['tax'] });
-const fixtureCreate = fixtureOrder.extend({ token: recoveryToken }).refine(retainedAmounts, { path: ['tax'] });
-const createWire = z.union([nativeCreate, fixtureCreate]);
+const taxCurrencyIssue = { path: ['tax'] };
+const fixtureRead = fixtureOrder.refine(retainedAmounts, taxCurrencyIssue);
+const fixtureCreate = fixtureOrder.extend({ token: recoveryToken }).refine(retainedAmounts, taxCurrencyIssue);
+const createWire = z.union([nativeCreate.refine(retainedAmounts, taxCurrencyIssue), fixtureCreate]);
 const terminalOrder = z.object({ orderRef: uuid, status: z.enum(['paid', 'cancelled', 'expired']),
-  total: z.never().optional(), createdAt: z.never().optional(), updatedAt: z.never().optional(),
+  total: z.never().optional(), tax: z.never().optional(), createdAt: z.never().optional(), updatedAt: z.never().optional(),
   mode: z.never().optional(), cadenceDays: z.never().optional(), recoveryGuidance: z.never().optional() });
 const readWire = z.union([nativeOrder.extend({ mode: z.enum(['one_time_order', 'subscription_cycle']).nullish(),
-  cadenceDays: cadence.optional(), recoveryGuidance: guidance.optional() }), fixtureRead, terminalOrder]);
+  cadenceDays: cadence.optional(), recoveryGuidance: guidance.optional() }).refine(retainedAmounts, taxCurrencyIssue), fixtureRead, terminalOrder]);
 const continuation = z.discriminatedUnion('action', [
   z.object({ action: z.literal('resume'), checkoutScope: checkoutScope.optional(), locale: text.optional() }),
   z.object({ action: z.literal('abandon'), checkoutScope: checkoutScope.optional(), locale: text.optional() }),
@@ -285,7 +283,7 @@ const recoveryInspectionWire = z.union([
   recovery.options[4],
 ]);
 const fixturePay = fixtureOrder.extend({ action: fixtureAction.nullable().optional(), attemptRef: fixtureOrderRef.optional(),
-  state: id.optional() }).refine(retainedAmounts, { path: ['tax'] });
+  state: id.optional() }).refine(retainedAmounts, taxCurrencyIssue);
 const nativeRetry = nativeAttempt.extend({ clientAction: z.object({ kind: id, provider: id.optional(),
   clientSecret: id.optional(), url: id.optional() }) });
 const fixtureReference = z.object({ token: recoveryToken, orderRef: fixtureOrderRef.optional() });
@@ -306,35 +304,35 @@ const recoveryStartWire = z.discriminatedUnion('recoverable', [
 type Admission = 'public' | 'customer' | 'operator';
 
 const checked = <Input extends z.ZodType, Result extends z.ZodType, Wire extends z.ZodType = Result>(
-  admission: Admission, schemas: { input: Input; result: Result; wire?: Wire; select?: (input: Record<string, unknown>) => z.ZodType },
-) => ({ admission, ...schemas, wire: (schemas.wire ?? schemas.result) as Wire });
+  admission: Admission, schemas: { input: Input; result: Result; request?: z.ZodType; wire?: Wire; select?: (input: Record<string, unknown>) => z.ZodType },
+) => ({ admission, ...schemas, request: schemas.request ?? schemas.input, wire: (schemas.wire ?? schemas.result) as Wire });
 
 // Temporary until the remaining managed routes have wire checks.
 const unchecked = <Client extends { input: z.ZodType; result: z.ZodType } | undefined = undefined>(
   admission: Admission, client?: Client,
-) => ({ admission, ...(client === undefined ? {} : client), wire: undefined, select: undefined } as { admission: Admission; wire: undefined; select: undefined } & (Client extends undefined ? object : Client));
+) => ({ admission, ...(client === undefined ? {} : client), wire: undefined, request: undefined, select: undefined } as { admission: Admission; wire: undefined; request: undefined; select: undefined } & (Client extends undefined ? object : Client));
 
 /** Ordered operation declarations own admission and the starter's wire schemas. */
 const declarations = [
   ['checkout.tokenPay', checked('public', { input: z.union([z.object({ token: recoveryToken, methodKey: id, executionRail: text.optional() }), fixtureReference]), result: z.union([nativeAttempt, fixturePay]) })],
-  ['checkout.inlineRetry', checked('public', { input: z.union([z.object({ orderRef: uuid, expectedAttemptRef: uuid, retryRequestId: uuid, methodKey: id, executionRail: text.optional() }), z.object({ orderRef: fixtureOrderRef, expectedAttemptRef: fixtureOrderRef, retryRequestId: id })]), result: z.union([nativeRetry, fixturePay]) })],
+  ['checkout.inlineRetry', checked('public', { input: z.union([z.object({ orderRef: uuid, expectedAttemptRef: uuid, retryRequestId: uuid, methodKey: id, executionRail: text.optional() }), z.object({ orderRef: fixtureOrderRef, expectedAttemptRef: fixtureOrderRef, retryRequestId: id.refine(value => Boolean(value.trim())) })]), result: z.union([nativeRetry, fixturePay]) })],
   ['checkout.payment', checked('public', { input: z.union([
-    z.strictObject({ action: z.literal('inspect'), ...paymentReference }),
-    z.strictObject({ action: z.literal('inspect'), ...paymentReference, orderRef: fixtureOrderRef, token: recoveryToken }),
+    z.strictObject({ action: z.literal('inspect'), ...paymentReference, attemptRef: z.unknown().optional(), outcome: z.unknown().optional() }),
+    z.object({ action: z.literal('inspect'), token: recoveryToken, orderRef: fixtureOrderRef.optional() }),
     z.strictObject({ action: z.literal('simulate'), ...paymentReference, attemptRef: uuid, outcome }),
-  ]), result: payment, select: input => input.action === 'inspect' ? inspectPaymentWire : simulatedAttempt })],
-  ['checkout.paymentSimulate', checked('public', { input: z.union([z.object({ ...paymentReference, attemptRef: uuid, outcome }), fixtureReference.extend({ attemptRef: fixtureOrderRef.optional(), outcome })]), result: z.union([simulatedAttempt, fixtureRead]) })],
+  ]), request: paymentRequest, result: payment, select: input => input.action === 'inspect' ? inspectPaymentWire : simulatedAttempt })],
+  ['checkout.paymentSimulate', checked('public', { input: z.union([z.object({ ...paymentReference, attemptRef: uuid, outcome }), fixtureReference.extend({ attemptRef: fixtureOrderRef.optional(), outcome })]), request: simulationRequest, result: z.union([simulatedAttempt, fixtureRead]) })],
   ['checkout.paymentLink', checked('public', { input: z.strictObject({ locale: text.optional() }), result: z.object({ sent: z.literal(true) }) })],
   ['checkout.recovery', checked('public', { input: z.discriminatedUnion('action', [
-    z.strictObject({ action: z.literal('inspect'), ...recoveryReference, orderRef: orderRef.optional() }),
-    z.strictObject({ action: z.literal('pay'), ...recoveryReference }),
+    z.strictObject({ action: z.literal('inspect'), ...recoveryReference, orderRef: orderRef.optional(), attemptRef: z.unknown().optional(), outcome: z.unknown().optional() }),
+    z.strictObject({ action: z.literal('pay'), ...recoveryReference, attemptRef: z.unknown().optional(), outcome: z.unknown().optional() }),
     z.strictObject({ action: z.literal('simulate'), ...recoveryReference, orderRef: uuid, attemptRef: uuid, outcome }),
-  ]), result: recovery, select: input => input.action === 'inspect' ? recoveryInspectionWire : input.action === 'pay' ? recoveryExecution : recoverySimulation })],
-  ['checkout.recoverySimulate', checked('public', { input: z.object({ ...recoveryReference, orderRef: uuid, attemptRef: uuid, outcome }), result: recoverySimulation })],
-  ['checkout.create', checked('public', { input: checkoutInput, result: checkoutCreate, wire: createWire })],
-  ['checkout.continuation', checked('public', { input: continuation, result: z.union([createWire, abandonment]), select: continuationWire })],
-  ['checkout.read', checked('public', { input: checkoutReference, result: checkoutRead, wire: readWire })],
-  ['payment.simulate', checked('public', { input: z.union([z.object({ ...paymentReference, orderRef: uuid.optional(), outcome }), fixtureReference.extend({ attemptRef: fixtureOrderRef.optional(), outcome })]), result: z.union([nativeOrder.extend({ renewalAttachment: z.enum(['complete', 'pending']).optional() }), fixtureRead]) })],
+  ]), request: recoveryRequest, result: recovery, select: input => input.action === 'inspect' ? recoveryInspectionWire : input.action === 'pay' ? recoveryExecution : recoverySimulation })],
+  ['checkout.recoverySimulate', checked('public', { input: z.object({ ...recoveryReference, orderRef: uuid, attemptRef: uuid, outcome }), request: simulationRequest, result: recoverySimulation })],
+  ['checkout.create', checked('public', { input: checkoutInput, request: checkoutRequest, result: checkoutCreate, wire: createWire })],
+  ['checkout.continuation', checked('public', { input: continuation, request: z.object({ ...continuation.options[0].shape, action: z.enum(['resume', 'abandon']), checkoutScope: z.unknown().optional() }), result: z.union([createWire, abandonment]), select: continuationWire })],
+  ['checkout.read', checked('public', { input: checkoutReference, request: readRequest, result: checkoutRead, wire: readWire })],
+  ['payment.simulate', checked('public', { input: z.union([z.object({ ...paymentReference, orderRef: uuid.optional(), outcome }), fixtureReference.extend({ attemptRef: fixtureOrderRef.optional(), outcome })]), request: simulationRequest, result: z.union([nativeOrder.extend({ renewalAttachment: z.enum(['complete', 'pending']).optional() }).refine(retainedAmounts, taxCurrencyIssue), fixtureRead]) })],
   ['payment.recover', checked('public', { input: z.object({ token: text.regex(/^(?:rcv_)?[A-Za-z0-9_-]{43}$/u), action: z.enum(['authorize', 'read']).nullish(), orderRef: uuid.optional(), caseRef: uuid.optional(), operationRef: uuid.optional(), locale: text.optional() }), result: z.object({ state: z.enum(['recovered', 'awaiting_confirmation', 'authorized_retry', 'method_unavailable', 'exhausted']) }) })],
   ['account.billing', unchecked('customer')],
   ['account.defaults', unchecked('customer')],
@@ -400,7 +398,7 @@ const declarations = [
   ['partners.submit', unchecked('public')],
   ['ingest.submit', unchecked('operator')],
   ['application.status', checked('public', { input: record, result: statusWire })],
-  ['offer.validate', checked('public', { input: offerInput, result: offerQuote, wire: offerWire })],
+  ['offer.validate', checked('public', { input: offerInput, request: offerRequest, result: offerQuote, wire: offerWire })],
   ['storefront.catalogue', unchecked('public')],
   ['catalogue.demoTarget', unchecked('public')],
 ] as const;

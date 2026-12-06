@@ -13,7 +13,7 @@ import { managedOperations } from '../shared/operation-types.ts';
 import type { ActionResult, ManagedOperation } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, pendingBindings, prepareActionSuccess, requesterKeyFor, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { dispatchAction, pendingBindings, prepareActionSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreOperations, storeMountPath } from './store-operations.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
@@ -298,7 +298,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     let actionCookie: string | undefined;
     const sendActionSuccess = (name: ManagedOperation, result: Extract<ActionResult, { ok: true }>) => {
       if (response.writableEnded) return;
-      const prepared = prepareActionSuccess(name, result, input);
+      const prepared = prepareActionSuccess(name, result, input, Boolean(activeBindings.actions[name]));
       if (!prepared.ok) {
         sendJson(response, 503, prepared);
         return;
@@ -307,6 +307,11 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       sendJsonBytes(response, 200, prepared.bytes);
     };
     if (operation === 'application.status') {
+      const invalid = validateActionInput(operation, input);
+      if (invalid) {
+        sendJson(response, invalid.status ?? 400, invalid);
+        return;
+      }
       sendActionSuccess(operation, { ok: true, value: {
         artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: mode.dataMode,
         clients: clientBuilds.map(({ name, digest }) => ({ name, digest })),

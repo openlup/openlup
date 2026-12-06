@@ -122,7 +122,11 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
   }
 
   const defaultBindings = pendingBindings();
-  defaultBindings.actions['offer.validate'] = async input => fixtureQuote(config, input.cart, initial!.clock);
+  const anonymousScope = createHash('sha256').update(JSON.stringify([config.id, null])).digest('hex');
+  defaultBindings.actions['offer.validate'] = async input => {
+    const result = await fixtureQuote(config, input.cart, initial!.clock);
+    return result.ok && input.checkoutScope === true ? { ...result, value: { ...result.value, checkoutScope: anonymousScope } } : result;
+  };
   return {
     frameAncestor,
     selection(request: IncomingMessage, origin: string) {
