@@ -12594,6 +12594,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/storefront/testing/fixtures/adapter-migration.json",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/storefront/testing/pageHandle.test.ts",
       "class": "public-output"
     },
