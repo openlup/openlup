@@ -52,11 +52,12 @@ type ExclusiveBinding = {
   readTaxFacts: (owner: QuoteOwnerContext, plan: CommerceQuoteMoneyV2Plan, service: DestinationServicePinV2, document: CheckoutDestinationRead) =>
     Promise<Pick<TaxInput, "market" | "shipFromRef" | "policyRevision" | "required">>;
   /** @experimental Resolve merchandise tax classes for fresh exclusive quotes after plan admission. */
-  publishedTaxClasses?: {
-    runtime: Parameters<typeof readPublishedSkuTaxAssignments>[0];
-    readSelection: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, skus: readonly string[]) =>
-      Promise<{ skuIdsByCode: ReadonlyMap<string, string>; expectedSelectionDigest: string | null }>;
-  };
+  publishedTaxClasses?: PublishedTaxClassBinding;
+};
+type PublishedTaxClassBinding = {
+  runtime: Parameters<typeof readPublishedSkuTaxAssignments>[0];
+  readSelection: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, skus: readonly string[]) =>
+    Promise<{ skuIdsByCode: ReadonlyMap<string, string>; expectedSelectionDigest: string | null }>;
 };
 
 /** @experimental Trusted host-authorized checkout owner. */
@@ -77,6 +78,8 @@ export interface DbBackedCommerceQuotePortV2Deps {
   readLimits: (rail: Rail) => Promise<LimitsReadResult>;
   clockToleranceMs: number;
   readFiscal?: (owner: QuoteOwnerContext) => Promise<Fiscal>;
+  /** @experimental Resolve merchandise tax classes for fresh inclusive quotes after plan admission. */
+  publishedTaxClasses?: PublishedTaxClassBinding;
   exclusive?: ExclusiveBinding;
 }
 /** @experimental Server quote entry for the opt-in native installation. */
@@ -136,6 +139,47 @@ function paymentLimits(read: LimitsReadResult, { rail, bounds, planInput }: Fres
   if (minMinor <= max) return { ...installed, mode: rail.mode, revision: read.revision, effective: { minMinor, maxMinor: max } };
 }
 
+function validFiscalClassRates(classRates: Fiscal["classRates"]): boolean {
+  if (classRates === undefined) return true;
+  if (!Array.isArray(classRates) || classRates.length === 0 || classRates.length > 256) return false;
+  for (let index = 0; index < classRates.length; index += 1) {
+    const entry = classRates[index];
+    if (!entry || typeof entry !== "object") return false;
+    const keys = Object.keys(entry);
+    if (keys.length !== 4) return false;
+    const { taxClass, category, vatRateBps, legalBasis } = entry;
+    if (typeof taxClass !== "string" || taxClass.length < 1 || taxClass.length > 256) return false;
+    if (typeof category !== "string" || category.length < 1 || category.length > 256) return false;
+    if (typeof legalBasis !== "string" || legalBasis.length < 1 || legalBasis.length > 256) return false;
+    if (!Number.isInteger(vatRateBps) || vatRateBps < 0 || vatRateBps > 10_000) return false;
+    if (index > 0 && Buffer.compare(Buffer.from(classRates[index - 1]!.taxClass, "utf8"), Buffer.from(taxClass, "utf8")) >= 0) return false;
+  }
+  return true;
+}
+
+async function resolveLineTaxAssignments(published: PublishedTaxClassBinding | undefined, owner: QuoteOwnerContext,
+  request: CommerceQuoteV2Request, planned: CommerceQuoteMoneyV2Plan, planInput: Composition["planInput"],
+  { dependency }: Pick<QuoteFrames, "dependency">) {
+  const result = published ? await dependency("/plan", async () => {
+    const codes = Object.freeze([...new Set(planned.lines.map(line => line.sku))]);
+    const { skuIdsByCode, expectedSelectionDigest } = await published.readSelection(owner, request, codes);
+    const ids = new Map(skuIdsByCode);
+    const skus = codes.map(sku => ({ sku, skuId: ids.get(sku)! }));
+    return readPublishedSkuTaxAssignmentOutcome({ query: (sql, values) => published.runtime.query(sql, values) },
+      { expectedSelectionDigest, skus });
+  }) : undefined;
+  if (result?.kind === "refused") return { refusal: refused(result.code, result.field, result.remedy) };
+  if (!result) return { updatedPlanInput: undefined, taxPlan: planned };
+  const bySku = new Map(result.assignments.map(row => [row.sku, row]));
+  const lines = Object.freeze(planInput.lines.map(line => {
+    const { taxClassKey, assignmentRef } = bySku.get(line.sku)!;
+    return Object.freeze({ ...line, taxClassKey, assignmentRef });
+  }));
+  const updatedPlanInput = Object.freeze({ ...planInput, lines });
+  const taxPlan = Object.freeze({ ...planned, lines });
+  return { updatedPlanInput, taxPlan };
+}
+
 async function freshPin(deps: DbBackedCommerceQuotePortV2Deps, owner: QuoteOwnerContext, request: CommerceQuoteV2Request, ctx: DestinationContextV2,
   { snapshot, invalid, dependency, infrastructure }: QuoteFrames) {
   const command = await dependency("/destination/snapshot", () => deps.snapshotCommand(owner, request));
@@ -176,36 +220,35 @@ async function freshPin(deps: DbBackedCommerceQuotePortV2Deps, owner: QuoteOwner
   const composition = { planInput, catalogueEvidenceRef, evidenceExpiresAt: doc.evidenceExpiresAt, selection, service, limits };
   if (planned.moneyInput.amountBasis === "inclusive") {
     if (!deps.readFiscal) throw infrastructure("/fiscalProfile", new Error("Missing installed fiscal profile binding"));
+    let published: PublishedTaxClassBinding | undefined;
+    try { published = planInput.listBasis === "inclusive" ? deps.publishedTaxClasses : undefined; }
+    catch (cause) { throw infrastructure("/plan", cause); }
+    const assigned = published ? await resolveLineTaxAssignments(published, owner, request, planned, planInput, { dependency }) : undefined;
+    if (assigned && "refusal" in assigned) return assigned.refusal;
+    const taxPlan = assigned?.taxPlan ?? planned;
     const fiscal = await dependency("/fiscalProfile", async () => snapshot(await deps.readFiscal!(owner)));
     if (fiscal.coordinates.installationRef !== owner.installationRef || !Number.isInteger(fiscal.facts.vatRateBps) ||
-      fiscal.facts.vatRateBps < 0 || fiscal.facts.vatRateBps > 10_000) return invalid("/pin/composition/fiscal");
+      fiscal.facts.vatRateBps < 0 || fiscal.facts.vatRateBps > 10_000 || !validFiscalClassRates(fiscal.classRates)) {
+      return invalid("/pin/composition/fiscal");
+    }
+    if (fiscal.classRates !== undefined) {
+      const byClass = new Set(fiscal.classRates.map(entry => entry.taxClass));
+      if (taxPlan.lines.some(line => !byClass.has(line.taxClassKey))) {
+        return refused("tax_rule_missing", "/planInput/lines", "Have the fiscal profile owner supply a rate rule for every merchandise tax class, then obtain a fresh quote.");
+      }
+    }
     return { pin: { kind: "fiscal_profile", destination, request: { basis: "inclusive", taxDate }, coverage: null, recovery: null,
-      validUntil, composition: { ...composition, fiscal } } satisfies Pin };
+      validUntil, composition: { ...(assigned?.updatedPlanInput ? { ...composition, planInput: assigned.updatedPlanInput } : composition), fiscal } } satisfies Pin };
   }
   const tax = deps.exclusive;
   if (!tax) throw infrastructure("/taxEvidence", new Error("Missing scoped tax binding"));
-  let published: ExclusiveBinding["publishedTaxClasses"];
+  let published: PublishedTaxClassBinding | undefined;
   try { published = planInput.listBasis === "exclusive" ? tax.publishedTaxClasses : undefined; }
   catch (cause) { throw infrastructure("/plan", cause); }
-  const result = published ? await dependency("/plan", async () => {
-    const codes = Object.freeze([...new Set(planned.lines.map(line => line.sku))]);
-    const { skuIdsByCode, expectedSelectionDigest } = await published.readSelection(owner, request, codes);
-    const ids = new Map(skuIdsByCode);
-    const skus = codes.map(sku => ({ sku, skuId: ids.get(sku)! }));
-    return readPublishedSkuTaxAssignmentOutcome({ query: (sql, values) => published.runtime.query(sql, values) },
-      { expectedSelectionDigest, skus });
-  }) : undefined;
-  if (result?.kind === "refused") return refused(result.code, result.field, result.remedy);
-  let taxPlan = planned;
-  if (result) {
-    const bySku = new Map(result.assignments.map(row => [row.sku, row]));
-    const lines = Object.freeze(planInput.lines.map(line => {
-      const { taxClassKey, assignmentRef } = bySku.get(line.sku)!;
-      return Object.freeze({ ...line, taxClassKey, assignmentRef });
-    }));
-    planInput = Object.freeze({ ...planInput, lines });
-    taxPlan = Object.freeze({ ...planned, lines });
-  }
+  const assigned = published ? await resolveLineTaxAssignments(published, owner, request, planned, planInput, { dependency }) : undefined;
+  if (assigned && "refusal" in assigned) return assigned.refusal;
+  if (assigned?.updatedPlanInput) planInput = assigned.updatedPlanInput;
+  const taxPlan = assigned?.taxPlan ?? planned;
   const installed = await dependency("/coverage", () => tax.readCoverage(owner.installationRef, tax.scope.accountRef));
   if (!installed?.coverage.declarations.length) return missingCoverage();
   if (installed.installationRef !== owner.installationRef || installed.accountRef !== tax.scope.accountRef ||
@@ -227,7 +270,7 @@ async function freshPin(deps: DbBackedCommerceQuotePortV2Deps, owner: QuoteOwner
   try {
     return { pin: { kind: "tax_calculation", destination, request: makeTaxQuoteRequest(request.key, input), validUntil, recovery: tax.recovery,
       coverage: { accountRef: installed.accountRef, revision: installed.revision, digest: installed.coverageDigest },
-      composition: result ? { ...composition, planInput } : composition } satisfies Pin };
+      composition: assigned?.updatedPlanInput ? { ...composition, planInput } : composition } satisfies Pin };
   } catch (error) {
     if (error instanceof Error && "field" in error && "code" in error) return refused(String(error.code), String(error.field), error.message);
     return invalid("/pin/request");
@@ -305,20 +348,28 @@ async function finish(deps: DbBackedCommerceQuotePortV2Deps, context: Destinatio
     const fiscal = pin.composition?.fiscal;
     if (!fiscal) return integrity();
     ({ taxDate } = pin.request as { taxDate: string });
-    const policyRevision = evaluationDigest("fiscal-profile", [fiscal.facts, fiscal.coordinates]);
+    const classRateMap = fiscal.classRates ? new Map(fiscal.classRates.map(entry => [entry.taxClass, entry])) : undefined;
+    const ruleForClass = (taxClassKey: string) => classRateMap?.get(taxClassKey) ?? fiscal.facts;
+    const policyRevision = evaluationDigest("fiscal-profile",
+      fiscal.classRates ? [fiscal.facts, fiscal.coordinates, fiscal.classRates] : [fiscal.facts, fiscal.coordinates]);
     coverageDigest = evaluationDigest("fiscal-coverage", coverageTag);
     disposition = "no_provider_posting";
     evidence = { ...fiscal, policyRevision, calculationId, coverage: coverageTag, posting: disposition };
     const shipping = new Set(planned.winner.delivery.filter(row => row.kind === "shipping").map(row => row.bucketKey));
+    const lineForComponent = (ref: typeof planned.plan.components[number]["ref"]) =>
+      ref.kind === "merchandise" ? planned.lines.find(line => line.lineKey === ref.lineKey)! :
+        planned.winner.delivery.find(bucket => bucket.bucketKey === ref.bucketKey)!;
     const rates = planned.plan.components.flatMap(({ ref }) => ref.kind === "delivery" && shipping.has(ref.bucketKey)
-      ? [] : [{ ref, rateBps: fiscal.facts.vatRateBps }]);
+      ? [] : [{ ref, rateBps: ruleForClass(lineForComponent(ref).taxClassKey).vatRateBps }]);
     const positions = planned.plan.components.flatMap(({ ref, preDiscountMinor }) => {
       if (!preDiscountMinor) return [];
-      const row = ref.kind === "merchandise" ? planned.lines.find(line => line.lineKey === ref.lineKey)! :
-        planned.winner.delivery.find(bucket => bucket.bucketKey === ref.bucketKey)!;
-      const resolution = { assignmentRef: row.assignmentRef, policyRevision, sourceRef: fiscal.facts.legalBasis, effective: { from: taxDate } };
+      const row = lineForComponent(ref);
+      const sourceRow = ref.kind === "delivery" && ref.sourceOrdinal !== undefined
+        ? planned.lines.find(line => line.sourceOrdinal === ref.sourceOrdinal)! : row;
+      const rule = ruleForClass(sourceRow.taxClassKey);
+      const resolution = { assignmentRef: row.assignmentRef, policyRevision, sourceRef: rule.legalBasis, effective: { from: taxDate } };
       return [{ ref, position: { positionRef: randomUUID(), jurisdictionRef: fiscal.facts.country, level: "country", taxKind: "vat",
-        taxabilityReason: fiscal.facts.category, ruleRef: fiscal.facts.legalBasis, resolution, resolutionDigest: evaluationDigest("resolution", resolution) } }];
+        taxabilityReason: rule.category, ruleRef: rule.legalBasis, resolution, resolutionDigest: evaluationDigest("resolution", resolution) } }];
     });
     positionFacts = { fiscal: rates, positions };
     try { payable = calculateCatalogueMoneyV2(planned.moneyInput, { kind: "inclusive", components: rates }).payableMinor; }

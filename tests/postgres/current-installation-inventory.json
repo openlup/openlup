@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 254,
-        "exactTailCount": 144,
-        "objectInventorySha256": "69c50f0fc74270685025affde80f7a8c6f80a045a0f39d77a7e524ff11bdb72f",
+        "count": 255,
+        "exactTailCount": 145,
+        "objectInventorySha256": "169f968de243b56c385dc9a4627f6a830aef0663a30373371894af6afc3c808f",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+            "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+          },
           {
             "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
             "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
@@ -1025,10 +1029,14 @@
         ]
       },
       "bootstrap": {
-        "count": 260,
-        "exactTailCount": 145,
-        "objectInventorySha256": "dbb7d3957180f05e5a42d16e38bef0ea2692ca15595b32530c4c6a261293a9f9",
+        "count": 261,
+        "exactTailCount": 146,
+        "objectInventorySha256": "418a920ee3ff862f79069f04532b66d0ba666b1dcac73e9bb42f0e82fec7fbb3",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+            "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+          },
           {
             "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
             "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
@@ -2072,10 +2080,14 @@
         ]
       },
       "separate": {
-        "count": 260,
-        "exactTailCount": 145,
-        "objectInventorySha256": "a01d87f17eef6a119cd847ca9646b799e63a5764efacb9393ed1f389af8b1df4",
+        "count": 261,
+        "exactTailCount": 146,
+        "objectInventorySha256": "c0a891c39c8054435592b607a7fbca36d0e3c8fc1f07bd55f2bbd890f3c38d2d",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+            "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+          },
           {
             "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
             "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
@@ -3119,10 +3131,14 @@
         ]
       },
       "admin-managed": {
-        "count": 258,
-        "exactTailCount": 144,
-        "objectInventorySha256": "a312b1323eec1a50c0427aac2de743c7e2a111d375f3c5c336cfc99298867d43",
+        "count": 259,
+        "exactTailCount": 145,
+        "objectInventorySha256": "bbfa294f6e72d0c4ab7fb0e1a3ae5abff916a5e88011239973d408baf6e9a8a4",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+            "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+          },
           {
             "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
             "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
@@ -4158,10 +4174,14 @@
         ]
       },
       "admin-operator": {
-        "count": 258,
-        "exactTailCount": 144,
-        "objectInventorySha256": "0c8c44ba82bb6c020af2f8fd58dc2d3231b288d7b93e5e2d1b6d5415ea1ab375",
+        "count": 259,
+        "exactTailCount": 145,
+        "objectInventorySha256": "1dd6213c1ddf09af6c3f6eff54ccb57e08cda459bee0a4816c26ac59c0911e2d",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+            "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+          },
           {
             "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
             "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"

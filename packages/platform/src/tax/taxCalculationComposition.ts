@@ -21,9 +21,11 @@ type Adjustment = { amountOffMinor: number; adjustmentRef: string; evidenceRef: 
 );
 type Candidate = { amountBasis: Basis; deliverySelectionRef: string; delivery: readonly Delivery[]; feeLines: readonly Fee[] };
 
+export type FiscalClassRate = { taxClass: string; category: string; vatRateBps: number; legalBasis: string };
 type FiscalDetails = {
   facts: { country: string; category: string; vatRateBps: number; legalBasis: string };
   coordinates: { installationRef: string; marketRef: string; packId: string; packVersion: string };
+  classRates?: readonly FiscalClassRate[];
 };
 export type FiscalSuccessEvidence = FiscalDetails & { policyRevision: string; calculationId: string;
   coverage: { kind: "not_applicable" }; posting: "no_provider_posting" };
@@ -96,9 +98,18 @@ const limits = z.strictObject({ installationRef: limitsRef, channelKey: limitsRe
   accountRef: limitsRef, mode: z.enum(["test", "live"]), currency, profileRef: limitsRef,
   revision: positive.max(int32), minMinor: minor, maxMinor: minor,
   effective: z.strictObject({ minMinor: minor, maxMinor: minor }) });
+const fiscalClassRate = z.strictObject({ taxClass: ref, category: ref, vatRateBps: minor.max(10_000), legalBasis: ref });
+const fiscalClassRates = z.array(fiscalClassRate).min(1).max(256).superRefine((items, ctx) => {
+  for (let index = 1; index < items.length; index += 1) {
+    if (Buffer.compare(Buffer.from(items[index - 1]!.taxClass, "utf8"), Buffer.from(items[index]!.taxClass, "utf8")) >= 0) {
+      ctx.addIssue({ code: "custom", path: [index, "taxClass"], message: "Supply strictly ascending distinct taxClass values." });
+    }
+  }
+});
 const fiscalDetails = {
   facts: z.strictObject({ country: z.string().length(2).regex(/^[A-Z]{2}$/u), category: ref, vatRateBps: minor.max(10_000), legalBasis: ref }),
   coordinates: z.strictObject({ installationRef: ref, marketRef: ref, packId: ref, packVersion: ref }),
+  classRates: fiscalClassRates.optional(),
 };
 const composition = z.strictObject({ planInput, catalogueEvidenceRef: ref, evidenceExpiresAt: instant,
   selection: z.strictObject({ kind: z.literal("checkout"), scopeRef: uuid, selectionRevision: uuid }),

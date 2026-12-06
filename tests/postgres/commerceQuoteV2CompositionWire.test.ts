@@ -427,4 +427,47 @@ describe("native composition wrapper wire", () => {
     expect(() => evaluationDigest(tag, payload + "x")).toThrow("draft_payload_too_large");
     expect(requests).toHaveLength(2);
   });
+
+  it("pins optional fiscal classRates into domain validation and policyRevision while keeping single-rate pins unchanged", async () => {
+    const value = await fixture(store);
+    const lane = runtimeLane();
+    const classRates = [
+      { taxClass: "class-a", category: "standard", vatRateBps: 2300, legalBasis: "rule-std" },
+      { taxClass: "class-b", category: "reduced", vatRateBps: 800, legalBasis: "rule-red" },
+    ];
+    const valid = value.begin(fiscalKind, true);
+    const validFiscal = { ...valid.pin.composition!.fiscal!, classRates };
+    const withRates = { ...valid, pin: { ...valid.pin, composition: { ...valid.pin.composition!, fiscal: validFiscal } } };
+    expect(await fieldFor(withRates.pin)).toBeNull();
+
+    for (const [badRates, expectedField] of [
+      [[], "/pin/composition/fiscal/classRates"],
+      [[classRates[1], classRates[0]], "/pin/composition/fiscal/classRates/1/taxClass"],
+      [[classRates[0], classRates[0]], "/pin/composition/fiscal/classRates/1/taxClass"],
+      [[{ ...classRates[0], vatRateBps: 10_001 }], "/pin/composition/fiscal/classRates/0/vatRateBps"],
+    ] as const) {
+      const badPin = { ...withRates.pin, composition: { ...withRates.pin.composition!, fiscal: { ...validFiscal, classRates: badRates } } };
+      expect(await fieldFor(badPin)).toBe("/pin");
+      expectRefusal(await beginTaxCalculation(lane, bytes(wrappedClaim(value, { ...withRates, pin: badPin }))), expectedField);
+    }
+
+    const grant = await invoke<Parameters<typeof seal>[2]>(store.runtime, beginSql, withRates);
+    expect(grant).toMatchObject({ kind: "claimed", generation: 1 });
+    const baseSql = seal(value, withRates, grant);
+    const { calculationId } = grant;
+    const legacyPolicy = evaluationDigest("fiscal-profile", [validFiscal.facts, validFiscal.coordinates]);
+    const tamperedSeal = bindEditedSeal(baseSql, grant, { ...baseSql.seal.evidence, classRates, policyRevision: legacyPolicy });
+    expectError(await rejected(store.runtime, completeSql, tamperedSeal), "tax_reference_conflict", "/taxEvidence", "22023",
+      "Replay the original invocation and evidence.");
+    expectRefusal(await completeTaxCalculation(lane, wrappedSeal(tamperedSeal)), "/taxEvidence", "tax_reference_conflict",
+      "Replay the original invocation and evidence.");
+
+    const boundPolicy = evaluationDigest("fiscal-profile", [validFiscal.facts, validFiscal.coordinates, classRates]);
+    const validEvidence = { ...validFiscal, policyRevision: boundPolicy, calculationId,
+      coverage: { kind: "not_applicable" as const }, posting: "no_provider_posting" as const,
+      compositionDigest: (baseSql.seal.evidence as { compositionDigest: string }).compositionDigest };
+    const validSeal = bindEditedSeal(baseSql, grant, validEvidence);
+    expect(await fieldFor({ ...withRates.pin, ...grant.pin }, validSeal.seal)).toBeNull();
+    expect(await completeTaxCalculation(lane, wrappedSeal(validSeal))).toMatchObject({ kind: "terminal", outcome: validSeal.seal.outcome });
+  });
 });
