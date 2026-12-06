@@ -212,8 +212,9 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       await writeFile(join(directory, 'package-lock.json'), '{}');
       await writeFile(join(directory, 'browser/dev-loop.proof.ts'), `
         import assert from 'node:assert/strict';
+        import { env } from 'node:process';
         import test from 'node:test';
-        assert.equal(process.env.CI, 'true');
+        assert.equal(env.CI, 'true');
         assert(!process.stdout.isTTY && !process.stderr.isTTY);
         console.error(${JSON.stringify(directory)});
         test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(messages[0])}));
@@ -242,6 +243,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         expect(failure.message).not.toContain(directory);
         for (const message of messages)
           expect(failure.message).toContain(`Failed test: ${title}\nFailure: ${message}`);
+        expect(failure.message).toContain('Failed test: browser/dev-loop.proof.ts\nFailure: See the selected preview spec for details');
         throw failure;
       })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: Node test exited with 1\./u);
       expect(run).toHaveBeenCalledTimes(2);
