@@ -10,9 +10,11 @@ import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
 import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
+import { managedOperations } from '../shared/operation-types.ts';
+import type { ActionResult, ManagedOperation } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, pendingBindings, requesterKeyFor, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { dispatchAction, pendingBindings, prepareActionSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreOperations, storeMountPath } from './store-operations.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
@@ -271,8 +273,25 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     const fixture = mode.dataMode === 'fixture' ? mode.fixture.selection(request, origin) : undefined;
     const activeBindings = fixture?.bindings ?? bindings;
+    let actionCookie: string | undefined;
+    const sendActionSuccess = (name: ManagedOperation, result: Extract<ActionResult, { ok: true }>) => {
+      if (response.writableEnded) return;
+      const quoteCanScope = fixture?.hasCheckoutSession ?? Boolean(activeBindings.actions['offer.validate']);
+      const prepared = prepareActionSuccess(name, result, input, quoteCanScope);
+      if (!prepared.ok) {
+        sendJson(response, 503, prepared);
+        return;
+      }
+      if (actionCookie !== undefined) response.setHeader('Set-Cookie', actionCookie);
+      sendJsonBytes(response, 200, prepared.bytes);
+    };
     if (operation === 'application.status') {
-      sendJson(response, 200, { ok: true, value: {
+      const invalid = validateActionInput(operation, input);
+      if (invalid) {
+        sendJson(response, invalid.status ?? 400, invalid);
+        return;
+      }
+      sendActionSuccess(operation, { ok: true, value: {
         artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: mode.dataMode,
         clients: clientBuilds.map(({ name, digest }) => ({ name, digest })),
         bindings: [
@@ -285,17 +304,27 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     const actor = await activeBindings.authenticate(request);
     const scope = request.headers[checkoutScopeHeader];
+    const checkedOperation = !isStoreOperation(operation) && managedOperations[operation].wire !== undefined;
     const context: ActionContext = { actor, commandKey, receivedAt, config: activeConfig,
       ...(operation === 'checkout.create' && typeof scope === 'string' ? { checkoutScope: scope } : {}),
       ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
-      setCookie: cookie => response.setHeader('Set-Cookie', cookie),
-      accept: async () => { sendJson(response, 200, { ok: true, value: { accepted: true } }); } };
+      setCookie: cookie => {
+        if (checkedOperation) actionCookie = cookie;
+        else response.setHeader('Set-Cookie', cookie);
+      },
+      accept: async () => {
+        if (checkedOperation) sendActionSuccess(operation, { ok: true, value: { accepted: true } });
+        else if (!response.writableEnded) sendJson(response, 200, { ok: true, value: { accepted: true } });
+      } };
     const peer = isStoreOperation(operation) && mode.dataMode !== 'database' && !actor.requesterKey ? requesterKeyFor(request) : undefined;
     if (peer) context.actor = { ...actor, requesterKey: peer };
     const result = isStoreOperation(operation)
       ? await storeOperations.dispatch(operation, input, context, activeBindings, fixture?.state)
       : await dispatchAction(activeBindings, operation, input, context);
-    if (!response.writableEnded) sendJson(response, result.ok ? 200 : result.status ?? 409, result);
+    if (!response.writableEnded) {
+      if (checkedOperation && result.ok) sendActionSuccess(operation, result);
+      else sendJson(response, result.ok ? 200 : result.status ?? 409, result);
+    }
     return;
   }
   if (url.pathname.startsWith('/api/')) { sendJson(response, 404, { ok: false, code: 'starter_route_unknown' }); return; }
@@ -352,10 +381,14 @@ async function body(request: IncomingMessage, limit = maxBodyBytes): Promise<unk
   catch { return null; }
 }
 
-function sendJson(response: ServerResponse, status: number, value: unknown): void {
+function sendJsonBytes(response: ServerResponse, status: number, bytes: string | undefined): void {
   response.statusCode = status;
   response.setHeader('Content-Type', 'application/json; charset=utf-8');
-  response.end(JSON.stringify(value));
+  response.end(bytes);
+}
+
+function sendJson(response: ServerResponse, status: number, value: unknown): void {
+  sendJsonBytes(response, status, JSON.stringify(value));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

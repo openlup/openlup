@@ -1,35 +1,30 @@
 // Both tiers drive the declared pages and run the catalogue's controls. The database tier retains one worker and
 // resets its attempt quota. The fixture tier uses an independent scripted session for each clean and control run.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { env } from 'node:process';
 import pg from 'pg';
-import { test, expect, type Frame, type Page, type Request, type Response } from '@playwright/test';
+import { test, expect, type Frame, type APIRequestContext, type Page, type Request, type Response } from '@playwright/test';
+import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { createFixtureBindings, createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
-import { ACQUISITION_TERMS_CAPABILITY, type CommerceQuoteV2 } from '@openlup/platform/pricing';
+import { createPageHandle, runStorefrontScenario, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
+import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
   failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes, storefrontProofWidths,
-  starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
+  starterStorefrontCommands, starterStorefrontKeyHeader, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
   type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
 import { purchaseRecordKey } from '../shared/storefront-bindings.ts';
-import { installedAcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
-import { dispatchAction } from '../host/bindings.ts';
-import { fixtureActions } from '../host/fixture-actions.ts';
-import { fixtureScenarioAddress } from '../host/fixture-mode.ts';
+import { fixtureScenarioAddress, fixtureStateList } from '../host/fixture-mode.ts';
 import { clientBuildHeader } from '../host/client-builds.ts';
-import { createNativeQuoteService, quoteFailure } from '../host/quote-composition.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { routes } from '../shared/routes.ts';
 import { actionPath } from '../shared/transport.ts';
-import { checkoutScopeHeader } from '../shared/api.ts';
-import { operationTypes } from '../shared/operation-types.ts';
-import type { OfferQuote } from '../shared/offer.ts';
+import { checkoutScopeHeader, type ManagedOperation } from '../shared/api.ts';
+import { managedOperations, operationTypes } from '../shared/operation-types.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string; state: string; runtimeUrl?: string }
 const root = process.cwd();
@@ -86,7 +81,7 @@ test.afterAll(async () => { await observer?.close(); observer = undefined; });
 
 const fixtureProject = env.OPENLUP_STOREFRONT_FIXTURE_PROJECT === '1';
 for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) {
-  test(`storefront proof price parity ${mode}`, async ({ baseURL }, info) => {
+  test(`storefront proof price parity ${mode}`, async ({ baseURL, playwright }, info) => {
     test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
     const config = configurations[proof.configuration]!;
     test.skip(config.purchase.taxBasis === 'tax_exclusive', 'needs_provider: exclusive fixture tax is fictional and has no native destination-tax parity');
@@ -96,44 +91,130 @@ for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) 
     expect(parsed.kind === 'read' && parsed.candidate.mode, `The ${mode} selection entry must select ${mode} lines`).toBe(mode);
     if (parsed.kind !== 'read') return;
     const cart = parsed.candidate;
-    const context = { config, commandKey: randomUUID(), actor: { customerRef: null, operatorRef: null } };
-    // Both quotes use the same pricing instant and the same fresh buyer context.
-    const clock = Date.now();
-    const input = { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
-    const state = storefrontFixtureStates.find(({ id }) => id === 'browse.default')!;
-    const script = createFixtureBindings({ state: state.id, clock: { now: () => clock }, identifierSeed: state.seed });
-    const { bindings } = fixtureActions(script, context.commandKey, config, clock, false);
-    const fixture = await dispatchAction(bindings, 'offer.validate', input, context);
-    const runtimeUrl = material.runtimeUrl ?? (await readFile(join(material.state, 'runtime-url'), 'utf8')).trim();
-    const runtime = new pg.Pool({ connectionString: runtimeUrl });
-    const quotes = createNativeQuoteService(runtime, installedAcquisitionPredecessors(), { current: randomBytes(32).toString('base64url') });
-    const native = await quotes.quote(input, context, undefined, new Date(clock).toISOString())
-      .then(value => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, code: quoteFailure(error) }))
-      .finally(() => runtime.end());
-    const lineNames = cart.lines.map(({ sku }) => sku).join(', ');
-    expect(fixture.ok, `${mode} ${lineNames}: fixture quote ${fixture.ok ? '' : fixture.code}`).toBe(true);
-    expect(native.ok, `${mode} ${lineNames}: PostgreSQL quote ${native.ok ? '' : native.code}`).toBe(true);
-    if (!fixture.ok || !native.ok) return;
-    const fixtureView = fixture.value as OfferQuote & { quote: CommerceQuoteV2 };
-    const fixtureQuote = fixtureView.quote;
-    const nativeQuote = native.value.projection;
-    for (const { sku, quantity } of cart.lines) {
-      const actual = fixtureQuote.lines.find(line => line.sku === sku);
-      const expected = nativeQuote.lines.find(line => line.sku === sku);
-      expect(expected, `${mode} ${sku}: PostgreSQL line`).toBeDefined();
-      expect(actual, `${mode} ${sku}: fixture amount differs from PostgreSQL`).toMatchObject({
-        quantity, unitBasisMinor: expected!.unitMinor, preDiscountMinor: expected!.lineMinor,
-      });
+    const host = await startFixtureHost(root, config.id);
+    const fixture = await playwright.request.newContext();
+    const native = await playwright.request.newContext();
+    try {
+      const browse = fixtureStateList().find(state => state.id === 'browse.default');
+      if (!browse) throw new Error('fixture browse state missing');
+      const session = await fixture.get(host.origin + browse.address, { maxRedirects: 0 });
+      expect(session.status()).toBe(303);
+      const input = { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+      const quote = async (client: APIRequestContext, origin: string) => {
+        const response = await client.post(origin + actionPath('offer.validate'), {
+          data: input, headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+        });
+        expect(response.status(), `${mode} quote for ${cart.lines.map(({ sku }) => sku).join(', ')}`).toBe(200);
+        const answer = await response.json();
+        expect(answer.ok).toBe(true);
+        const parsed = managedOperations['offer.validate'].wire.options[0].parse(answer.value, { jitless: true });
+        return { parsed, originalQuote: answer.value.quote as unknown };
+      };
+      const [fixtureAnswer, nativeAnswer] = await Promise.all([quote(fixture, host.origin), quote(native, baseURL!)]);
+      const fixtureView = fixtureAnswer.parsed;
+      const nativeView = nativeAnswer.parsed;
+      expect(fixtureView.quote.contractVersion).toBe('commerce.v1');
+      expect(nativeView.quote.contractVersion).toBe('commerce.v0');
+      if (fixtureView.quote.contractVersion !== 'commerce.v1' || nativeView.quote.contractVersion !== 'commerce.v0') return;
+      expect(fixtureView.quoteAcceptance).toBeNull();
+      if (nativeView.acquisitionTerms) expect(nativeView.quoteAcceptance).toEqual(expect.any(String));
+      else expect(nativeView.quoteAcceptance).toBeNull();
+      const quoteV2 = commerceQuoteV2Schema.parse(fixtureAnswer.originalQuote);
+      const snapshot = nativeView.quote.quote;
+      expect(snapshot.lines).toHaveLength(cart.lines.length);
+      expect(nativeView.lines).toHaveLength(cart.lines.length);
+      expect(fixtureView.lines).toHaveLength(cart.lines.length);
+      for (const { sku, quantity } of cart.lines) {
+        const nativeLine = nativeView.lines.find(line => line.sku === sku);
+        const fixtureLine = fixtureView.lines.find(line => line.sku === sku);
+        expect(nativeLine?.quantity).toBe(quantity);
+        expect(fixtureLine).toStrictEqual(nativeLine);
+        expect(quoteV2.lines.find(line => line.sku === sku)).toMatchObject({
+          quantity, unitBasisMinor: nativeLine!.unitMinor, preDiscountMinor: nativeLine!.lineMinor,
+        });
+      }
+      for (const amount of ['subtotalMinor', 'discountMinor', 'modeDiscountMinor', 'shippingMinor', 'totalMinor', 'currency'] as const) {
+        expect(fixtureView[amount], `${mode}: ${amount}`).toBe(nativeView[amount]);
+      }
+      expect(fixtureView.taxMinor, `${mode}: included VAT`).toBe(snapshot.taxTotal.amountMinor);
+      expect(fixtureView.expectedTotal).toStrictEqual(nativeView.expectedTotal);
+      expect({ amountMinor: quoteV2.payableMinor, currency: quoteV2.currency }).toStrictEqual(snapshot.totalGross);
+    } finally {
+      await Promise.all([fixture.dispose(), native.dispose(), host.close()]);
     }
-    const deliveryMinor = fixtureQuote.deliveryBuckets.filter(bucket => bucket.kind === 'shipping')
-      .flatMap(bucket => bucket.parts).reduce((sum, part) => sum + part.lineTotalMinor, 0);
-    expect(deliveryMinor, `${mode}: delivery amount (shippingMinor)`).toBe(nativeQuote.shippingMinor);
-    expect(fixtureView.discountMinor, `${mode}: discount (discountMinor)`).toBe(nativeQuote.discountMinor);
-    expect(fixtureView.taxMinor, `${mode}: included VAT (taxMinor)`).toBe(native.value.snapshot.quote.taxTotal.amountMinor);
-    expect({ amountMinor: fixtureQuote.payableMinor, currency: fixtureQuote.currency }, `${mode}: total (expectedTotal)`)
-      .toStrictEqual(native.value.snapshot.quote.totalGross);
   });
 }
+
+if (!fixtureProject) test('storefront proof replays a historical checkout without a reviewed total', async ({ request, baseURL }, info) => {
+  test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
+  const config = configurations[proof.configuration]!;
+  const entry = proof.proofFile.routes?.selectionEntry?.one_time;
+  expect(entry).toBeDefined();
+  const selection = parseSelectionEntry(config, new URL(entry!, baseURL).searchParams);
+  if (selection.kind !== 'read' || selection.candidate.mode !== 'one_time') throw new Error('invalid one-time proof selection');
+  const input = {
+    cart: selection.candidate, locale: config.market.defaultLocale, configuration: config.id,
+    firstName: 'Example', lastName: 'Buyer', email: `legacy-${randomUUID()}@example.test`,
+    country: config.market.country, line1: '1 Example Lane',
+    city: 'Example', postalCode: '00-001', phone: '123456789', termsRevision: config.legal.revision,
+  };
+  const post = async (operation: ManagedOperation, data: unknown, key: string = randomUUID()) => {
+    const response = await request.post(baseURL! + actionPath(operation), {
+      data, headers: { origin: baseURL!, 'X-Starter-Request': '1', 'Idempotency-Key': key },
+    });
+    return { status: response.status(), answer: await response.json() };
+  };
+  const quote = await post('offer.validate', input);
+  expect(quote.status).toBe(200);
+  const expectedTotal = quote.answer.value.expectedTotal as { amountMinor: number; currency: string };
+  const historical = { ...input, termsAccepted: true };
+  for (const [body, code] of [[historical, 'starter_expected_total_required'],
+    [{ ...historical, expectedTotal: null }, 'starter_expected_total_required'],
+    [{ ...historical, expectedTotal: { ...expectedTotal, amountMinor: expectedTotal.amountMinor + 1 } }, 'starter_quote_price_changed']] as const) {
+    expect(await post('checkout.create', body)).toEqual({ status: 409, answer: { ok: false, code } });
+  }
+  const key = randomUUID();
+  const submitted = { ...historical, expectedTotal };
+  const created = await post('checkout.create', submitted, key);
+  expect(created.status).toBe(200);
+  const { orderRef, token } = created.answer.value;
+  const owner = new pg.Client({ connectionString: material.ownerUrl });
+  await owner.connect();
+  try {
+    const readStamp = await owner.query<{ stamp: Record<string, unknown> }>(
+      "SELECT metadata->'catalogAdmissionSubmit' AS stamp FROM public.commerce_orders WHERE id=$1", [orderRef]);
+    const { submitDigest, legacyReviewEvidence: _reviewEvidence, ...scope } = readStamp.rows[0]!.stamp;
+    expect(typeof submitDigest).toBe('string');
+    const digest = (body: unknown) => createHash('sha256')
+      .update(canonicalCatalogDraftJson(['catalog.checkout-submit.v1', scope, body])).digest('hex');
+    expect(digest(submitted), 'the historical witness reproduces the scope of the modern stamp').toBe(submitDigest);
+    // Seed the historical stamp as the owner of this disposable database. Restore the
+    // immutable-header constraint in the same transaction, before the runtime replays it.
+    await owner.query('BEGIN');
+    try {
+      await owner.query('ALTER TABLE public.commerce_orders DISABLE TRIGGER trg_commerce_orders_line_sum');
+      expect((await owner.query(`UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,
+        '{catalogAdmissionSubmit,submitDigest}', to_jsonb($2::text)) WHERE id=$1`, [orderRef, digest(historical)])).rowCount).toBe(1);
+      await owner.query('ALTER TABLE public.commerce_orders ENABLE TRIGGER trg_commerce_orders_line_sum');
+      await owner.query('COMMIT');
+    } catch (error) {
+      await owner.query('ROLLBACK');
+      throw error;
+    }
+    const effects = () => observer!.observer.ledger(input.email);
+    const before = await effects();
+    expect(before.orders).toBe(1);
+    expect(before.holds).toBe(1);
+    const replay = await post('checkout.create', historical, key);
+    expect(replay.status).toBe(200);
+    expect(replay.answer).toMatchObject({ ok: true, replayed: true, value: { orderRef, total: expectedTotal } });
+    expect(await post('checkout.create', submitted, key))
+      .toEqual({ status: 409, answer: { ok: false, code: 'starter_checkout_changed' } });
+    expect((await post('checkout.read', { orderRef, token })).answer)
+      .toMatchObject({ ok: true, value: { orderRef, total: expectedTotal } });
+    expect(await effects()).toEqual(before);
+  } finally { await owner.end(); }
+});
 
 /**
  * A harness check of the late answer against this database, before its first settle: inside a transaction that is

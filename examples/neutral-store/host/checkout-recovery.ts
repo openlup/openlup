@@ -1,3 +1,4 @@
+import { operationTypes } from '../shared/operation-types.ts';
 import type { Locale } from '../shared/locales.ts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
 import type { PostgresCheckoutRecoveryTokenPort } from '@openlup/platform/commerce/server';
@@ -138,7 +139,8 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
   const recovery = async (payload: ActionInput, context: ActionContext, action: 'inspect' | 'pay' | 'simulate'): Promise<ActionResult> => {
     if (action === 'simulate' && !sandboxWrites) return sandboxDisabledRefusal;
     if (Object.keys(payload).some(key => !['locale','token','orderRef','attemptRef','outcome'].includes(key))
-      || typeof payload.token !== 'string' || !/^rcv_(?:[A-Za-z0-9_-]{43}|[a-f0-9]{64})$/.test(payload.token)) return refuse('unavailable');
+      || typeof payload.token !== 'string'
+      || !operationTypes['checkout.recovery'].input.options[0].shape.token.safeParse(payload.token, { jitless: true }).success) return refuse('unavailable');
     const predecessors = installedAcquisitionPredecessors();
     const service = createExpiredCheckoutRecoveryService({
       supports: supportsRecovery,
@@ -272,7 +274,8 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
       const attempt = executionAttempt;
       if (!matchesRecreatedPaymentReceipt(latest, attempt) || !sameUuid(payload.attemptRef, attempt.id)
         || !recreatedExecutionForInspection(latest, attempt, { recoverable: false, fallback: 'fresh_checkout' })) return refuse('unavailable');
-      if (!['captured','refused','expired','indeterminate'].includes(String(payload.outcome))) return refuse('unavailable');
+      if (!operationTypes['checkout.recoverySimulate'].input.shape.outcome.safeParse(payload.outcome, { jitless: true }).success)
+        return refuse('unavailable');
       const outcome = payload.outcome as 'captured' | 'refused' | 'expired' | 'indeterminate';
       const acceptedQuote = latest.quoteSnapshot as CreateQuoteResponse;
       if (outcome === 'captured') activation.assertCaptureAvailable(acceptedQuote);
@@ -412,7 +415,8 @@ export function composeSandboxRecoveryPayments(pool: Pool, lane: Pick<PostgresRo
       }
       if (!attempt || !sameUuid(payload.attemptRef,attempt.id) || order.status !== 'pending_payment' || order.technicallyExpired
         || attempt.state === 'captured' || attempt.latestObservation?.outcome === 'captured'
-        || !['captured','refused','expired','indeterminate'].includes(String(payload.outcome))) return refused();
+        || !operationTypes['checkout.paymentSimulate'].input.options[0].shape.outcome.safeParse(payload.outcome, { jitless: true }).success)
+        return refused();
       const outcome = payload.outcome as 'captured'|'refused'|'expired'|'indeterminate';
       const acceptedQuote = order.quoteSnapshot as CreateQuoteResponse;
       // Validate the retained renewal binding before payment truth can become paid.

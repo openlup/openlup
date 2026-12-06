@@ -5,7 +5,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 import { starterDiagnostic } from '../shared/refusals.ts';
-import { actionAdmission, dispatchAction, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { actionAdmission, dispatchAction, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type Result<T> = (Extract<ActionResult, { ok: true }> & { value: T }) | Extract<ActionResult, { ok: false }>;
@@ -175,8 +175,9 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
           if (!validated.success) return { ok: false, code: 'starter_input_invalid', status: 400 };
           const result = await dispatchAction(bindings, 'offer.validate', validated.data, context);
           if (!result.ok) return result;
-          return isOperationValue('offer.validate', result.value)
-            ? { ...result, value: result.value } : { ok: false, code: 'starter_response_invalid' };
+          const prepared = prepareActionSuccess('offer.validate', result, validated.data, Boolean(bindings.actions['offer.validate']));
+          return prepared.ok && isOperationValue('offer.validate', prepared.value)
+            ? { ...result, value: prepared.value } : { ok: false, code: 'starter_response_invalid' };
         },
       };
       try {
