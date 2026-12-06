@@ -496,14 +496,15 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     expect((await read).postDataJSON()).toEqual(saved);
   });
 
-  for (const host of ['sandbox', 'provider-only'] as const) {
+  // The host's answer decides the rail; the sandbox display setting never does.
+  for (const host of ['sandbox', 'provider-only', 'provider-only with sandbox controls shown'] as const) {
     test(`scaffold recovery continues an existing provider action on a ${host} host`, async ({ page, baseURL }) => {
       const sandbox = host === 'sandbox';
       if (!sandbox) {
-        // A provider-only host: no sandbox payments in its configuration and no sandbox eligibility in its order answers.
+        // A provider-only host: no sandbox eligibility in its order answers, with or without sandbox controls shown.
         await page.route('**/api/config', async route => {
           const response = await route.fetch();
-          await route.fulfill({ response, json: { ...await response.json(), sandboxPayments: false } });
+          await route.fulfill({ response, json: { ...await response.json(), sandboxPayments: host !== 'provider-only' } });
         });
         await page.route(`**${actionPath('checkout.read')}`, async route => {
           const response = await route.fetch();

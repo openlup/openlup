@@ -1422,11 +1422,12 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       showState({ kind: 'refused', anchor: null, copy: 'recoveryUnavailable', details: { orderRef: inspected.orderRef }, next: null });
       return finalAnswer;
     }
-    // A provider action continues the payment. Where the host admits the sandbox rail its address is ignored and the
-    // sandbox payment continues it. On a provider rail the address is the buyer's continuation, shown only from an answer
-    // bound to this order and its attempt; an unbound answer is refused like a read of another order.
+    // A provider action continues the payment. The host's answer decides the rail, in managed and owned pages alike; the
+    // sandbox display setting never does. Where the answer admits the sandbox rail the address is ignored and the sandbox
+    // payment continues it. On a provider rail the address is the buyer's continuation, shown only from an answer bound
+    // to this order and its attempt; an unbound answer is refused like a read of another order.
     if (inspected.token && isRecord(value?.action) && value.action.kind === 'redirect') {
-      if (sandboxOffered(eligibility)) {
+      if (isRecord(eligibility.answer) && eligibility.answer.sandboxPayment === true) {
         showState({ kind: 'awaiting_payment', anchor: storefrontAnchor.state.awaiting_payment, view: 'redirect', guidance: false,
           actions: [freshPay(inspected, 'pay', storefrontAnchor.action.continue_payment)] });
         return finalAnswer;

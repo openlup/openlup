@@ -406,13 +406,17 @@ test('a provider address reaches the buyer only from an answer bound to this ord
     const payment = flow.getSnapshot().payment;
     return [payment.kind, 'code' in payment ? payment.code : undefined, 'destination' in payment];
   };
+  // The host's answer decides the rail; the sandbox display setting, which the managed pages always turn on, never does.
   const providerOnly = [
     ['a provider-only owned host', { sandboxPayments: false, sandboxEligibility: 'answer' as const }, {}],
     ['a managed host without sandbox payments', { sandboxPayments: false }, {}],
+    ['an owned page showing sandbox controls on a provider-only host', { sandboxPayments: true, sandboxEligibility: 'answer' as const }, {}],
+    ['a managed page showing sandbox controls on a provider-only host', { sandboxPayments: true }, {}],
   ] as const;
   const sandboxRail = [
     ['an owned host that admits the sandbox rail', { sandboxPayments: false, sandboxEligibility: 'answer' as const }, { sandboxPayment: true }],
-    ['a managed host with sandbox payments', { sandboxPayments: true }, {}],
+    ['a managed host that admits the sandbox rail', { sandboxPayments: true }, { sandboxPayment: true }],
+    ['a managed page hiding sandbox controls on a sandbox host', { sandboxPayments: false }, { sandboxPayment: true }],
   ] as const;
   const run = (t: TestContext, sandbox: Pick<CheckoutFlowOptions, 'sandboxPayments' | 'sandboxEligibility'>, read: object, payment: object,
     tokenPay?: Reply) => harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, sandbox, replies: {
@@ -460,7 +464,7 @@ test('a provider address reaches the buyer only from an answer bound to this ord
   // A sandbox payment's answer naming a provider address, for this order or another, is ignored: the page reads again.
   for (const [name, orderRef] of [['this order', latest], ['another order', native(9)]] as const) {
     await t.test(`a sandbox payment answer naming a provider address for ${name} leads to a read`, async t => {
-      const { flow, ops } = run(t, { sandboxPayments: true }, {}, inspection,
+      const { flow, ops } = run(t, { sandboxPayments: true }, { sandboxPayment: true }, inspection,
         { ok: true, value: { orderRef, status: 'pending_payment', attemptRef: attempt, action: { kind: 'redirect', url: destination } } });
       flow.begin();
       await settle();
