@@ -136,13 +136,16 @@ const dateStyles: readonly DateStyle[] = [
   [String.raw`(\d{2})\.(\d{2})\.(\d{4,}) ${clock} ${zone}${era}`, ([, d, mo, y, h, mi, s]) => [[y, mo, d, h, mi, s]]],
 ];
 // PostgreSQL uses the proleptic Gregorian calendar with no year zero, so 1 BC is astronomical year 0.
-// Its timestamptz range runs from 4713 BC to 294276 AD; a zone shift can move the shown year by one.
+// Its timestamptz range runs from 4713-11-24 BC to 294276-12-31 AD in UTC; a zone shift can show at
+// most one day beyond either end, so the bounds hold to the day and finer limits stay PostgreSQL's.
 const monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const realInstant = (beforeCommonEra: boolean) => (reading: readonly (string | undefined)[]) => {
   const [year = NaN, month = NaN, day = NaN, hour = NaN, minute = NaN, second = NaN] = reading.map(Number);
   const astronomical = beforeCommonEra ? 1 - year : year, leap = (divisor: number) => astronomical % divisor === 0;
   const days = (monthDays[month - 1] ?? 0) + (month === 2 && leap(4) && (!leap(100) || leap(400)) ? 1 : 0);
-  return year >= 1 && year <= (beforeCommonEra ? 4714 : 294277) && day >= 1 && day <= days
+  const inRange = beforeCommonEra ? year < 4713 || year === 4713 && (month > 11 || month === 11 && day >= 23)
+    : year < 294277 || year === 294277 && month === 1 && day === 1;
+  return year >= 1 && inRange && day >= 1 && day <= days
     && hour <= 23 && minute <= 59 && second <= 59;
 };
 const databaseTimestamp = (value: string) => value === 'infinity' || value === '-infinity'
