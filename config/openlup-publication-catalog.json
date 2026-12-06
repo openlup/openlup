@@ -1810,6 +1810,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/checkout-wiring.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/context.ts",
       "class": "public-output"
     },
@@ -1932,6 +1936,10 @@
     {
       "path": "examples/neutral-store/dev.mjs",
       "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/docs/checkout-flow.md",
+      "class": "platform-documentation"
     },
     {
       "path": "examples/neutral-store/docs/customization.md",
@@ -2446,6 +2454,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/checkout-browser.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/checkout-credentials.ts",
       "class": "public-output"
     },
@@ -2666,6 +2678,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/checkout-flow-boundary.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/checkout-flow.test.ts",
       "class": "public-output"
     },
@@ -2726,7 +2742,23 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/checkout-wiring.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/fixture-checkout.tsx.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/frame-submit.tsx.txt",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/fixtures/client-unit/src/main.tsx.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/resume-purchase.tsx.txt",
       "class": "public-output"
     },
     {

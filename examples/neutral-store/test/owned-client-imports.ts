@@ -7,7 +7,7 @@ export const forbiddenManagedPlatformEntry = /^@openlup\/platform(?!\/(?:(?:[a-z
 
 export const ownedClientExcludedDirectories = ['node_modules', 'dist', 'build', 'out', 'coverage'];
 
-const shared = ['routes', 'api', 'transport', 'operation-types', 'storefront-bindings', 'cart-draft'].map(name => `shared/${name}`);
+const shared = ['routes', 'api', 'transport', 'operation-types', 'storefront-bindings', 'cart-draft', 'checkout-flow', 'checkout-browser'].map(name => `shared/${name}`);
 const owned = ['store.config', 'market.config', 'copy', 'editor-copy', 'quote-copy'].map(name => `owned/${name}`);
 // Audit each entry before admitting it. Entries that compute amounts use exact value names.
 const contractModules = [

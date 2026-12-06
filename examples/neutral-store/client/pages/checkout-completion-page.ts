@@ -5,9 +5,9 @@ import { append, button, el, link, renderValue } from '../dom.ts';
 import { field, refusal, type ActionAnchor } from '../forms.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import type { CopyKey } from '../../owned/copy.ts';
-import { sandboxOutcomeAttribute } from '../../shared/storefront-bindings.ts';
-import type {
-  CheckoutFlow, FormOutput, PaymentAction, PaymentActionOutput, PaymentMethodKey, PaymentSnapshot, SimulatedOutcome,
+import {
+  sandboxOutcomeAttribute, type CheckoutFlow, type FormOutput, type PaymentAction, type PaymentActionOutput, type PaymentMethodKey,
+  type PaymentSnapshot, type SimulatedOutcome,
 } from '../../shared/checkout-flow.ts';
 import { buyerLinkControl, mountCardView, pageFlow, stateLine } from './checkout-continuation-view.ts';
 
@@ -163,7 +163,13 @@ export function completionPage(context: PageContext): HTMLElement {
             : payment.next === 'builder' ? [link(context.t('builder'), routes.builder[context.locale])] : []));
         return;
       case storefrontAnchor.state.awaiting_payment:
-        if (payment.view === 'redirect') { state.replaceChildren(...actionNodes(payment.actions)); return; }
+        if (payment.view === 'redirect') {
+          // The provider's address is the buyer's continuation; a sandbox payment, where the host admits one, follows it.
+          state.replaceChildren(...(payment.destination ? [el('a', { href: payment.destination,
+            [storefrontAnchor.attribute.action]: storefrontAnchor.action.continue_payment }, context.t('recoveryPay'))] : []),
+          ...actionNodes(payment.actions));
+          return;
+        }
         if (payment.view === 'recreate') { state.replaceChildren(renderValue(payment.details), ...actionNodes(payment.actions)); return; }
         state.replaceChildren(el('p', {}, context.t('sandboxOnly')), renderValue(payment.details),
           ...(payment.guidance ? [guidance()] : []), el('h2', {}, context.t('payment')), ...actionNodes(payment.actions));

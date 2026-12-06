@@ -1,12 +1,9 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createPurchaseContinuation, storefrontAnchor } from '@openlup/platform/storefront';
-import { createCheckoutBindings, rememberCheckoutPurchase, type CheckoutPayload } from '@starter/shared/storefront-bindings';
-import type { StoreConfig } from '@starter/shared/config';
-import type { Locale } from '@starter/shared/locales';
-import type { Cart, ExpectedTotal } from '@starter/shared/offer';
-import { isOperationValue } from '@starter/shared/operation-types';
-import { act, configuration, actionPath } from '@starter/shared/transport';
+import { configuration } from '@starter/shared/transport';
+import { FixtureCheckout } from './fixture-checkout';
+import { FrameCheckout } from './frame-submit';
+import { ResumePurchase } from './resume-purchase';
 import './style.css';
 
 function App() {
@@ -19,85 +16,8 @@ function App() {
   </main>;
 }
 
-function ResumePurchase() {
-  const [status, setStatus] = useState('');
-  const resume = async () => {
-    const { config } = await configuration();
-    const wrongStorage = new URLSearchParams(location.search).has('different-storage');
-    const storage = wrongStorage ? {
-      getItem: (key: string) => sessionStorage.getItem('other:' + key),
-      setItem: (key: string, value: string) => sessionStorage.setItem('other:' + key, value),
-      removeItem: (key: string) => sessionStorage.removeItem('other:' + key),
-    } : sessionStorage;
-    const { bindings } = createCheckoutBindings({ configuration: config.id, storage, act, now: Date.now,
-      nextId: () => crypto.randomUUID(), token: () => null, locale: () => config.market.defaultLocale });
-    const checkout = createPurchaseContinuation(bindings);
-    const payload: CheckoutPayload = JSON.parse(sessionStorage.getItem('witness:reviewed-purchase') ?? 'null');
-    const { snapshot } = await checkout.submit({ payload });
-    if (snapshot.result?.ok) rememberCheckoutPurchase(sessionStorage, config.id, snapshot.result.value);
-    setStatus(snapshot.status);
-  };
-  return <main>
-    <h1>Continue checkout</h1>
-    <button onClick={resume}>Submit reviewed purchase</button>
-    <output>{status}</output>
-  </main>;
-}
-
-// The fixture proof visits this separate surface to test the owned submit.
-function FixtureCheckout({ config }: { config: StoreConfig }) {
-  const [expectedTotal, setExpectedTotal] = useState<ExpectedTotal>();
-  const [controls] = useState(() => new URLSearchParams(location.search));
-  const frame = useRef<HTMLIFrameElement>(null);
-  const [status, setStatus] = useState('');
-  const locale: Locale = config.market.defaultLocale;
-  const cart: Cart = { schemaVersion: 1, configuration: config.id, cadenceDays: null, mode: 'one_time',
-    lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] };
-  const [checkout] = useState(() => createPurchaseContinuation(createCheckoutBindings({
-    configuration: config.id, storage: sessionStorage, act: controls.has('frame-submit') ? actFromFrame : act, now: Date.now,
-    nextId: () => crypto.randomUUID(), token: () => null, locale: () => locale,
-  }).bindings));
-  async function actFromFrame(...args: Parameters<typeof act>) {
-    const [operation, input, commandKey] = args;
-    const source = frame.current?.contentWindow;
-    const response = await source!.fetch(actionPath(operation), {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': commandKey },
-      body: JSON.stringify(input),
-    });
-    return response.json();
-  }
-  if (!expectedTotal) return <><button data-openlup-action={storefrontAnchor.action.proceed_to_checkout}
-    onClick={async () => {
-      if (controls.has('leave-owned')) history.replaceState(null, '', '/checkout');
-      const quote = await act('offer.validate', { cart }, crypto.randomUUID());
-      if (quote.ok && isOperationValue('offer.validate', quote.value) && 'expectedTotal' in quote.value) {
-        setExpectedTotal(quote.value.expectedTotal);
-      } else {
-        setStatus(quote.ok ? 'Checkout total unavailable' : quote.code);
-      }
-    }}>Proceed to checkout</button><output>{status}</output></>;
-  return <>{controls.has('frame-submit') && <iframe title="Checkout witness" srcDoc="" ref={frame} />}
-  <form onSubmit={async event => {
-    event.preventDefault();
-    if (controls.has('broken-submit') || controls.has('frame-submit') && !frame.current) return;
-    const data = new FormData(event.currentTarget);
-    const body = {
-      cart, expectedTotal,
-      email: String(data.get('email')), termsAccepted: data.has('terms'), termsRevision: config.legal.revision,
-    };
-    const { snapshot } = await checkout.submit({ payload: { body, reviewed: JSON.stringify(body) } });
-    if (snapshot.result?.ok) rememberCheckoutPurchase(sessionStorage, config.id, snapshot.result.value);
-    setStatus(snapshot.status);
-  }}>
-    <p>Total: {expectedTotal.amountMinor} {expectedTotal.currency} (minor units)</p>
-    <label>Email <input name="email" type="email" required data-openlup-field={storefrontAnchor.field.email} /></label>
-    <label><input name="terms" type="checkbox" required data-openlup-field={storefrontAnchor.field.terms_accepted} /> Accept terms</label>
-    <button data-openlup-action={storefrontAnchor.action.place_order}>Place order</button>
-    <output>{status}</output>
-  </form></>;
-}
-
 const root = createRoot(document.getElementById('root')!);
 if (['/configure/fixture', '/configure/sibling'].includes(location.pathname)) {
-  void configuration().then(({ config }) => root.render(<FixtureCheckout config={config} />));
+  void configuration().then(({ config }) => root.render(new URLSearchParams(location.search).has('frame-submit')
+    ? <FrameCheckout config={config} /> : <FixtureCheckout config={config} />));
 } else root.render(location.pathname === '/configure' ? <App /> : <ResumePurchase />);

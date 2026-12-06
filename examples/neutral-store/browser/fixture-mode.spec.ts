@@ -315,6 +315,33 @@ test('fixture price change requires a second review before creating an order', a
   expect(await (await accepted).json()).toMatchObject({ ok: true });
 });
 
+// The managed pages always show sandbox controls, but the host's answer decides the rail: an order the host does not
+// admit to the sandbox rail continues at the provider's address, with no sandbox payment.
+test('a resumed provider action on a provider-only host links its address and sends no sandbox payment', async ({ page }) => {
+  await page.route('**/api/actions/checkout.read', async route => {
+    const response = await route.fetch();
+    const answer = await response.json();
+    if (answer.ok) delete answer.value.sandboxPayment;
+    await route.fulfill({ response, json: answer });
+  });
+  const tokenPays: unknown[] = [];
+  page.on('request', request => { if (request.url().endsWith('/api/actions/checkout.tokenPay')) tokenPays.push(request.postDataJSON()); });
+  const inspection = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.payment'));
+  await page.goto(`${origin}/api/fixtures/state/checkout.handoff_resumed`);
+  const answer = await (await inspection).json();
+  expect(answer).toMatchObject({ ok: true, value: { orderRef: expect.any(String), attemptRef: expect.any(String),
+    action: { kind: 'redirect', url: expect.stringMatching(/^https:\/\//u) } } });
+  const destination: string = answer.value.action.url;
+  const { action, attribute } = storefrontAnchor;
+  const continuation = page.locator(`[${attribute.action}="${action.continue_payment}"]`);
+  await expect(continuation).toHaveCount(1);
+  await expect(continuation).toHaveAttribute('href', destination);
+  await page.route(destination, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Provider</title>' }));
+  await continuation.click();
+  await expect(page).toHaveURL(destination);
+  expect(tokenPays).toEqual([]);
+});
+
 test('a failed element load remounts without sending a payment command', async ({ page }) => {
   const { action, attribute, state } = storefrontAnchor;
   await page.goto(`${origin}/api/fixtures/state/checkout.payment_form_failed`);

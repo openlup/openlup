@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
 import { assertCanaryImage, assertDatabaseAccountCatalogueContracts, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
-import { ownedExclusiveReviewTests, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness } from './starter-browser-ci.mjs';
+import { assertScaffoldVerdictBinding, ownedExclusiveReviewTests, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, reportFixtureProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
@@ -249,6 +249,59 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: Node test exited with 1\./u);
       expect(run).toHaveBeenCalledTimes(2);
     } finally { await rm(directory, { recursive: true }); }
+  });
+
+  it('binds each admitted scaffold verdict to its manifest run, the candidate build and an owned create and read', async () => {
+    const { storefrontScenarios } = await import('@openlup/platform/storefront/testing');
+    const identity = { packages: [{ name: '@openlup/platform', version: '1.0.0', integrity: 'sha512-candidate' }],
+      clients: [{ name: 'managed', digest: 'sha256:managed' }, { name: 'owned', digest: 'sha256:owned' }] };
+    const owned = 'owned:sha256:owned';
+    const step = (run: string, index: number, phase: string, values: { action?: string; expectedAnchor?: string; observed?: string[]; operations?: string[] } = {}) => ({
+      run, index, phase, action: values.action ?? null, expectedAnchor: values.expectedAnchor ?? null, observedAnchors: values.observed ?? [],
+      commands: (values.operations ?? []).map((operation, ordinal) => ({ operation, ordinal, key: { present: true, sameAs: null } })),
+      clientBuild: values.operations?.length ? owned : null });
+    const fresh = () => [{
+      runId: 'run-1', scenario: 'reload_pending_attempt', profile: 'supplements', tier: 'fixture_preview', width: 320, result: 'passed',
+      control: { kind: 'block_read', negates: 'paid', applied: true }, build: structuredClone(identity), findings: [],
+      steps: [
+        step('clean', 1, 'stimulus', { action: 'place_order', observed: ['state:awaiting_payment'], operations: ['create'] }),
+        step('clean', 9, 'observe', { expectedAnchor: 'state:paid', observed: ['state:paid'], operations: ['read'] }),
+        step('control', 1, 'stimulus', { action: 'place_order', operations: ['create'] }),
+        step('control', 9, 'control', { expectedAnchor: 'state:paid', operations: ['read'] }),
+      ],
+    }];
+    const runs = [{ runId: 'run-1', scenario: 'reload_pending_attempt', width: 320, configuration: 'supplements', tier: 'fixture_preview' }];
+    // The control a verdict owes comes from the installed scenario definitions and the declared autoProgress.
+    const catalogue = { scenarios: storefrontScenarios, autoProgress: [] };
+    expect(() => assertScaffoldVerdictBinding({ verdicts: fresh(), runs, identity, ...catalogue })).not.toThrow();
+    const refusals: [string, (verdicts: ReturnType<typeof fresh>) => unknown][] = [
+      ['It names 0 runs', () => undefined],
+      ['Its run manifest record does not match', verdicts => { verdicts[0]!.width = 1280; }],
+      ['another served build', verdicts => { verdicts[0]!.build.clients[1]!.digest = 'sha256:other'; }],
+      ['other packages', verdicts => { verdicts[0]!.build.packages[0]!.integrity = 'sha512-installed-elsewhere'; }],
+      ['No clean place_order create came from the owned build', verdicts => { verdicts[0]!.steps[0]!.clientBuild = 'managed:sha256:managed'; }],
+      ['through a read from the owned build', verdicts => { verdicts[0]!.steps[1]!.commands = []; }],
+      ['under an applied control', verdicts => { verdicts[0]!.control.applied = false; }],
+      ['A controlled step observed state:paid', verdicts => { verdicts[0]!.steps[3]!.observedAnchors = ['state:paid']; }],
+      // The applied flag without the control run's own trace earns nothing.
+      ['The control run recorded no read', verdicts => { verdicts[0]!.steps = verdicts[0]!.steps.filter(item => item.run !== 'control'); }],
+      ['The control run recorded no read', verdicts => { verdicts[0]!.steps[3]!.commands = []; }],
+      ['The control run recorded no read', verdicts => { verdicts[0]!.steps[3]!.expectedAnchor = null; }],
+      // A verdict cannot choose a control that owes less evidence: the scenario's read block is required whatever it reports.
+      ['It reports a omit_action control where the scenario requires block_read', verdicts => {
+        verdicts[0]!.control.kind = 'omit_action'; verdicts[0]!.steps = verdicts[0]!.steps.filter(item => item.run !== 'control'); }],
+      ['It reports a none control where the scenario requires block_read', verdicts => { verdicts[0]!.control.kind = 'none'; }],
+      ['It reports a block_read control where the scenario requires block_read', verdicts => { verdicts[0]!.control.negates = 'awaiting_payment'; }],
+      ['Its scenario is not in the installed catalogue', verdicts => { verdicts[0]!.scenario = 'synthetic'; }],
+    ];
+    for (const [observed, mutate] of refusals) {
+      const verdicts = fresh();
+      const manifest = structuredClone(runs);
+      mutate(verdicts);
+      if (observed.startsWith('Its scenario')) manifest[0]!.scenario = 'synthetic';
+      expect(() => assertScaffoldVerdictBinding({ verdicts, runs: observed.startsWith('It names') ? [] : manifest, identity, ...catalogue }), observed)
+        .toThrow(new RegExp(`^starter_scaffold_verdict_unbound\nObserved: .*${observed}`, 'u'));
+    }
   });
 
   it('requires each owned exclusive review title to pass', async () => {
