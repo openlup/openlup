@@ -5,15 +5,27 @@
   "providerKind": "adyen",
   "displayName": "Adyen Checkout (v71)",
   "summary": "Zero-SDK Adyen Checkout v71 recipe supporting interactive Drop-in sessions, bank redirects, unattended ContAuth subscription renewals, async cancels, and canonical HMAC-SHA256 webhook verification.",
+  "providerApiVersion": "Checkout v71",
   "regions": [
     "global",
     "US",
     "EU",
     "APAC"
   ],
+  "capabilityTags": [
+    "dropin",
+    "redirect",
+    "cards",
+    "wallets",
+    "bank-redirect",
+    "recurring-unattended",
+    "async-cancel",
+    "refund-observation",
+    "webhooks"
+  ],
   "status": "exemplar",
   "openlupPlatformRange": "^1.3.0",
-  "testedAgainstPlatformVersion": "1.3.0",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/core/payment",
     "@openlup/platform/http",
@@ -82,6 +94,83 @@
     "refundCreate": "unsupported",
     "authorizationCaptureSplit": "unsupported"
   },
+  "wiring": {
+    "factoryExport": "createAdyenPaymentAdapter",
+    "configTypeExport": "AdyenPaymentAdapterConfig",
+    "webhookVerifierExport": "createAdyenWebhookVerifier",
+    "starterSeam": "owned/payment-rail.ts",
+    "starterMountSymbol": "createOwnedPaymentRail",
+    "webhookRoute": {
+      "method": "POST",
+      "suggestedPath": "/api/bff/payment/webhooks/adyen",
+      "ackStatus": 200,
+      "ackBody": {
+        "notificationResponse": "[accepted]"
+      },
+      "transportAuthNote": "Adyen canonical HMAC signs 8 core fields only; enable HTTP Basic Auth or mTLS on the host route to authenticate additionalData and eventDate."
+    },
+    "browser": {
+      "mountExport": "mountAdyenDropin",
+      "loaderTypeExport": "AdyenWebCheckoutLoader",
+      "starterMountTarget": "ownedPaymentElement"
+    }
+  },
+  "credentials": [
+    {
+      "configKey": "merchantAccount",
+      "envSuggestion": "ADYEN_MERCHANT_ACCOUNT",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "apiKey",
+      "envSuggestion": "ADYEN_API_KEY",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "liveUrlPrefix",
+      "envSuggestion": "ADYEN_LIVE_URL_PREFIX",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "live"
+      ]
+    },
+    {
+      "configKey": "hmacKeysHex",
+      "envSuggestion": "ADYEN_HMAC_KEY_HEX",
+      "secret": true,
+      "required": true,
+      "target": "webhook",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "clientKey",
+      "envSuggestion": "ADYEN_CLIENT_KEY",
+      "secret": false,
+      "required": true,
+      "target": "browser",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"

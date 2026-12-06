@@ -110,6 +110,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./pricing/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/pricing-contracts.api.md) |
 | `./promotions` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/promotions.api.md) |
 | `./promotions/contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/promotions-contracts.api.md) |
+| `./recipe-guardrails` | rail | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/recipe-guardrails.api.md) |
 | `./risk` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/risk.api.md) |
 | `./risk/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/risk-contracts.api.md) |
 | `./risk/server` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/risk-server.api.md) |

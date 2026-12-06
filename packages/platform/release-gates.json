@@ -1108,6 +1108,16 @@
       "entrypoint": "dist/adapter-kit/index.d.ts",
       "snapshot": "api/adapter-kit.api.md"
     },
+    "./recipe-guardrails": {
+      "role": "rail",
+      "maturity": "experimental",
+      "compatibilityPolicy": "experimental",
+      "packageSmokeEvidence": [
+        "test/recipe-guardrails/recipeGuardrails.test.ts"
+      ],
+      "entrypoint": "dist/recipe-guardrails/index.d.ts",
+      "snapshot": "api/recipe-guardrails.api.md"
+    },
     "./accounting": {
       "role": "capability",
       "maturity": "experimental",

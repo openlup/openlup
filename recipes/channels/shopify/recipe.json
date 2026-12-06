@@ -5,6 +5,7 @@
   "providerKind": "shopify",
   "displayName": "Shopify Storefront Channel (Admin REST & Webhooks)",
   "summary": "Exemplar zero-SDK Shopify Admin REST & Webhooks channel connector with strict shopDomain pinning, auth-before-parse HMAC-SHA256 verification, page_info cursor pagination, Retry-After cooldowns, and B3 unmapped signal preservation.",
+  "providerApiVersion": "Admin REST 2025-01",
   "regions": [
     "global",
     "US",
@@ -12,9 +13,16 @@
     "EU",
     "APAC"
   ],
+  "capabilityTags": [
+    "order-pull",
+    "order-webhooks",
+    "cursor-pagination",
+    "quarantine-unmapped",
+    "webhooks"
+  ],
   "status": "exemplar",
   "openlupPlatformRange": "^1.4.0",
-  "testedAgainstPlatformVersion": "1.4.0-dev",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/platform/channels",
     "@openlup/platform/channels/contracts",
@@ -52,6 +60,52 @@
       "emailIsAlwaysMasked": false
     }
   },
+  "wiring": {
+    "factoryExport": "createShopifyChannelAdapter",
+    "configTypeExport": "ShopifyChannelAdapterConfig",
+    "starterSeam": "owned/sales-channels.ts",
+    "starterMountSymbol": "createOwnedSalesChannel",
+    "webhookRoute": {
+      "method": "POST",
+      "suggestedPath": "/api/bff/channels/webhooks/shopify",
+      "ackStatus": 200
+    }
+  },
+  "credentials": [
+    {
+      "configKey": "shopDomain",
+      "envSuggestion": "SHOPIFY_SHOP_DOMAIN",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "accessToken",
+      "envSuggestion": "SHOPIFY_ADMIN_ACCESS_TOKEN",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "webhookSecrets",
+      "envSuggestion": "SHOPIFY_WEBHOOK_SECRET",
+      "secret": true,
+      "required": true,
+      "target": "webhook",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"

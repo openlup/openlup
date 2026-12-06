@@ -16,6 +16,7 @@ import {
   type EmailFaultCertificationHarness,
   type ScriptedCommunicationsOutcome,
 } from "@openlup/platform/communications/testing";
+import { validateRecipeManifest } from "@openlup/platform/recipe-guardrails";
 import {
   POSTMARK_API_ORIGIN,
   POSTMARK_EMAIL_ENDPOINT,
@@ -46,7 +47,6 @@ import {
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const RECIPE_ROOT = resolve(THIS_DIR, "..");
-const RECIPES_ROOT = resolve(RECIPE_ROOT, "..", "..");
 
 function collectRelativeFiles(dir: string, root: string): string[] {
   const entries = readdirSync(dir, { withFileTypes: true });
@@ -60,118 +60,6 @@ function collectRelativeFiles(dir: string, root: string): string[] {
     }
   }
   return collected.sort();
-}
-
-interface JsonSchemaNode {
-  type?: string;
-  const?: unknown;
-  enum?: readonly unknown[];
-  pattern?: string;
-  format?: string;
-  minLength?: number;
-  maxLength?: number;
-  minItems?: number;
-  uniqueItems?: boolean;
-  required?: readonly string[];
-  additionalProperties?: boolean;
-  properties?: Record<string, JsonSchemaNode>;
-  items?: JsonSchemaNode;
-  allOf?: readonly JsonSchemaNode[];
-  if?: JsonSchemaNode;
-  then?: JsonSchemaNode;
-}
-
-const RFC3339_DATE_TIME_REGEX =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/u;
-
-function validateAgainstJsonSchema(
-  value: unknown,
-  schema: JsonSchemaNode,
-  pointer = "$",
-): string[] {
-  const errors: string[] = [];
-  if (schema.const !== undefined && value !== schema.const) {
-    errors.push(`${pointer}: expected const ${JSON.stringify(schema.const)}`);
-  }
-  if (schema.enum && !schema.enum.includes(value)) {
-    errors.push(`${pointer}: value ${JSON.stringify(value)} not in enum`);
-  }
-  if (schema.type) {
-    const actualType = Array.isArray(value) ? "array" : value === null ? "null" : typeof value;
-    if (actualType !== schema.type) {
-      errors.push(`${pointer}: expected type ${schema.type}, got ${actualType}`);
-      return errors;
-    }
-  }
-  if (typeof value === "string") {
-    if (schema.minLength !== undefined && value.length < schema.minLength) {
-      errors.push(`${pointer}: string shorter than minLength ${schema.minLength}`);
-    }
-    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
-      errors.push(`${pointer}: string longer than maxLength ${schema.maxLength}`);
-    }
-    if (schema.pattern !== undefined && !new RegExp(schema.pattern, "u").test(value)) {
-      errors.push(`${pointer}: string ${JSON.stringify(value)} does not match ${schema.pattern}`);
-    }
-    if (
-      schema.format === "date-time"
-      && (!RFC3339_DATE_TIME_REGEX.test(value) || !Number.isFinite(Date.parse(value)))
-    ) {
-      errors.push(`${pointer}: invalid date-time ${JSON.stringify(value)}`);
-    }
-  }
-  if (Array.isArray(value)) {
-    if (schema.minItems !== undefined && value.length < schema.minItems) {
-      errors.push(`${pointer}: array length ${value.length} < minItems ${schema.minItems}`);
-    }
-    if (schema.uniqueItems) {
-      const seen = new Set(value.map((item) => JSON.stringify(item)));
-      if (seen.size !== value.length) {
-        errors.push(`${pointer}: duplicate items violate uniqueItems`);
-      }
-    }
-    if (schema.items) {
-      value.forEach((item, idx) => {
-        errors.push(...validateAgainstJsonSchema(item, schema.items!, `${pointer}[${idx}]`));
-      });
-    }
-  }
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const record = value as Record<string, unknown>;
-    if (schema.required) {
-      for (const key of schema.required) {
-        if (!(key in record)) {
-          errors.push(`${pointer}: missing required property ${JSON.stringify(key)}`);
-        }
-      }
-    }
-    if (schema.additionalProperties === false && schema.properties) {
-      for (const key of Object.keys(record)) {
-        if (!(key in schema.properties)) {
-          errors.push(`${pointer}: unexpected additional property ${JSON.stringify(key)}`);
-        }
-      }
-    }
-    if (schema.properties) {
-      for (const [key, propSchema] of Object.entries(schema.properties)) {
-        if (key in record) {
-          errors.push(...validateAgainstJsonSchema(record[key], propSchema, `${pointer}.${key}`));
-        }
-      }
-    }
-  }
-  if (schema.allOf) {
-    for (const branch of schema.allOf) {
-      if (branch.if && branch.then) {
-        if (validateAgainstJsonSchema(value, branch.if, pointer).length === 0) {
-          errors.push(...validateAgainstJsonSchema(value, branch.then, pointer));
-        }
-      } else {
-        errors.push(...validateAgainstJsonSchema(value, branch, pointer));
-      }
-    }
-  }
-  return errors;
 }
 
 type PostmarkHttpCalls = {
@@ -359,23 +247,22 @@ function buildConformanceSubject(
 
 describe("recipes/communications/postmark — Stage 1 manifest, cold-import & schema parity", () => {
   it("validates recipe.json against recipes/schema/recipe.schema.json and rejects invalid manifests", () => {
-    const schema = JSON.parse(
-      readFileSync(resolve(RECIPES_ROOT, "schema/recipe.schema.json"), "utf8"),
-    ) as JsonSchemaNode;
     const manifest = JSON.parse(readFileSync(resolve(RECIPE_ROOT, "recipe.json"), "utf8"));
-    expect(validateAgainstJsonSchema(manifest, schema)).toEqual([]);
+    expect(validateRecipeManifest(manifest)).toEqual({ ok: true, errors: [] });
 
     const badManifest = {
       ...manifest,
       egressOrigins: ["http://insecure.example.com"],
-      unexpectedKey: true,
+      extraKey: true,
       liveQualification: {
         status: "dated-sandbox-receipt",
         checklist: "LIVE_QUALIFICATION.md",
         qualifiedAt: "not-a-timestamp",
       },
     };
-    expect(validateAgainstJsonSchema(badManifest, schema).length).toBeGreaterThanOrEqual(3);
+    const badResult = validateRecipeManifest(badManifest);
+    expect(badResult.ok).toBe(false);
+    expect(badResult.errors.length).toBeGreaterThanOrEqual(3);
   });
 
   it("matches recipe.json staticCapabilities and exact sorted disk allFiles inventory", () => {
