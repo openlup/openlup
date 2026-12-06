@@ -642,6 +642,188 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     });
   }
 
+  // A replacement's provider action without a method still continues at the provider, as the earlier owned recovery did.
+  test('scaffold recovery follows the provider redirect of a replacement without a method', async ({ page, baseURL }) => {
+    const { latestOrderRef } = recoveryAttempt;
+    const redirect = 'https://provider.example.test/replacement';
+    await page.route(`**${actionPath('checkout.recovery')}`, route => route.fulfill({ json: { ok: true,
+      value: { originalOrderRef: recoveryOrderRef, latestOrderRef, recoverable: false, recreatedExecution: recoveryAttempt } } }));
+    await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({ json: { ok: false, code: 'starter_recovery_expired' } }));
+    await page.route(`**${actionPath('checkout.payment')}`, route => route.fulfill({ json: { ok: true,
+      value: { ...replacementInspection, action: { kind: 'redirect', url: redirect } } } }));
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
+    const { action, attribute } = storefrontAnchor;
+    await expect(page.locator(`[${attribute.action}="${action.continue_payment}"]`)).toHaveAttribute('href', redirect);
+  });
+
+  // A provider continuation whose address is not a provider address is refused with its code, never an empty payment.
+  test('scaffold recovery refuses a provider continuation without a provider address', async ({ page, baseURL }) => {
+    await page.route('**/api/config', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), sandboxPayments: false } });
+    });
+    await page.route(`**${actionPath('checkout.read')}`, async route => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      if (answer.ok) delete answer.value.sandboxPayment;
+      await route.fulfill({ response, json: answer });
+    });
+    await page.route(`**${actionPath('checkout.payment')}`, async route => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      // The provider's own address reduced to a path on this origin: not an absolute provider address.
+      if (answer.ok && answer.value.action) answer.value.action.url = new URL(answer.value.action.url).pathname;
+      await route.fulfill({ response, json: answer });
+    });
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
+    const { action, attribute } = storefrontAnchor;
+    await expect(page.locator('code').filter({ hasText: /^starter_recovery_unavailable$/u })).toBeVisible();
+    await expect(page.locator(`[${attribute.action}="${action.continue_payment}"]`)).toHaveCount(0);
+  });
+
+  /** A one-time owned checkout of a non-card order: each order answer drops its card handoff. */
+  async function nonCardOrder(page: Page, baseURL: string, { refuseTabWrites = false } = {}) {
+    const { action, attribute, field } = storefrontAnchor;
+    for (const operation of ['checkout.create', 'checkout.continuation'] as const) {
+      await page.route(`**${actionPath(operation)}`, async route => {
+        const response = await route.fetch();
+        const answer = await response.json();
+        if (answer.ok && answer.value) delete answer.value.paymentHandoff;
+        await route.fulfill({ response, json: answer });
+      });
+    }
+    await page.goto(`${baseURL}${fixtureScenarioAddress('client_action_pending_reload_return')}`);
+    // From the owned checkout document on, tab storage reads but refuses every write.
+    if (refuseTabWrites) await page.addInitScript(() => {
+      const write = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+        if (this === window.sessionStorage) throw new DOMException('The tab refused storage.', 'QuotaExceededError');
+        write.call(this, key, value);
+      };
+    });
+    await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+    const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
+    const reviewed = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
+    for (const [name, value] of [
+      [field.email, `non-card-${randomUUID()}@example.test`], [field.first_name, 'Example'], [field.last_name, 'Buyer'],
+      [field.phone, '555123456'], [field.address_line1, '12 Main Street'], [field.city, 'Example City'], [field.postal_code, '00-001'],
+    ] as const) await input(name).fill(value);
+    await input(field.postal_code).blur();
+    await reviewed;
+    await expect(page.locator('[data-review-total]')).toBeVisible();
+    await input(field.terms_accepted).check();
+    const submit = page.locator(`[${attribute.action}="${action.place_order}"]`);
+    const created = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.create')));
+    await submit.click();
+    const answer = await (await created).json();
+    expect(answer).toMatchObject({ ok: true, value: { orderRef: expect.any(String), token: expect.any(String) } });
+    return answer.value as { orderRef: string; token: string };
+  }
+
+  test('scaffold resumed order carries the continue-payment action on its payment link', async ({ page, baseURL }) => {
+    const { action, attribute } = storefrontAnchor;
+    await nonCardOrder(page, baseURL!);
+    const continuation = page.locator(`[${attribute.action}="${action.continue_payment}"]`);
+    await expect(continuation).toHaveText('Complete payment');
+    await page.reload();
+    await expect(continuation).toHaveCount(1);
+    const resumed = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.continuation')));
+    await continuation.click();
+    await resumed;
+    // The resumed answer's payment link is the one continuation control, as on the managed page.
+    await expect(page.locator('[data-checkout-continuation] a').filter({ hasText: /^Complete payment$/u })).toBeVisible();
+    await expect(continuation).toHaveCount(1);
+    expect(await continuation.evaluate(node => [node.tagName, node.getAttribute('href')]))
+      .toEqual(['A', routes.completion[configurations[proof.configuration]!.market.defaultLocale]]);
+  });
+
+  test('scaffold completion keeps the purchase credential when tab storage writes throw', async ({ page, baseURL }) => {
+    const { action, attribute } = storefrontAnchor;
+    const requests: { url: string; body: string }[] = [];
+    page.on('request', request => { requests.push({ url: request.url(), body: request.postData() ?? '' }); });
+    const { orderRef, token } = await nonCardOrder(page, baseURL!, { refuseTabWrites: true });
+    const link = page.locator(`[${attribute.action}="${action.continue_payment}"]`);
+    await expect(link).toHaveText('Complete payment');
+    const read = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.read')));
+    await link.click();
+    const locale = configurations[proof.configuration]!.market.defaultLocale;
+    await expect(page).toHaveURL(new URL(routes.completion[locale], baseURL).href);
+    // Completion reads the order with the credential the create just issued; it never travels in an address.
+    const answer = await read;
+    expect(answer.request().postDataJSON()).toMatchObject({ token });
+    expect(await answer.json()).toMatchObject({ ok: true, value: { orderRef } });
+    await expect(page.locator('main h1')).toHaveText('Complete payment');
+    expect(requests.filter(({ url }) => url.includes(token))).toEqual([]);
+  });
+
+  // A stale subscription review: the buyer reviews again and accepts again without editing valid details.
+  for (const cause of ['the reviewed total expires', 'a create is refused for a refresh'] as const) {
+    test(`scaffold subscription review refreshes on request after ${cause}`, async ({ page, baseURL }) => {
+      const { action, attribute, field } = storefrontAnchor;
+      const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
+      const expiry = cause === 'the reviewed total expires';
+      let shortened = false;
+      if (expiry) await page.route(`**${actionPath('offer.validate')}`, async route => {
+        const response = await route.fetch();
+        const answer = await response.json();
+        // The first complete review carries acquisition terms that expire shortly; later reviews are the host's own.
+        if (!shortened && answer.ok && route.request().postDataJSON().postalCode === '00-001') {
+          shortened = true;
+          Object.assign(answer.value, { quoteAcceptance: 'expiring-review', secondTotalMinor: answer.value.totalMinor,
+            acquisitionTerms: { schemaVersion: ACQUISITION_TERMS_CAPABILITY, revision: 'offer-v1', initialDiscountBps: 0,
+              delivery2DiscountBps: 0, effectiveFrom: '2026-01-01T00:00:00Z', effectiveTo: null },
+            validUntil: new Date(Date.now() + 4_000).toISOString() });
+        }
+        await route.fulfill({ response, json: answer });
+      });
+      let refused = false;
+      if (!expiry) await page.route(`**${actionPath('checkout.create')}`, async route => {
+        if (refused) { await route.continue(); return; }
+        refused = true;
+        await route.fulfill({ status: 409, json: { ok: false, code: 'starter_quote_refresh_required' } });
+      });
+      await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+      await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+      const reviewed = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+        && response.request().postDataJSON().postalCode === '00-001');
+      for (const [name, value] of [
+        [field.email, `stale-${randomUUID()}@example.test`], [field.first_name, 'Example'], [field.last_name, 'Buyer'],
+        [field.phone, '555123456'], [field.address_line1, '12 Main Street'], [field.city, 'Example City'], [field.postal_code, '00-001'],
+      ] as const) await input(name).fill(value);
+      await input(field.postal_code).blur();
+      await reviewed;
+      await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
+      const consent = input(field.terms_accepted);
+      const submit = page.locator(`[${attribute.action}="${action.place_order}"]`);
+      await consent.check();
+      await expect(submit).toBeEnabled();
+      if (!expiry) {
+        const create = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.create')));
+        await submit.click();
+        await create;
+      }
+      // Assent was withdrawn; Place order stays available to read a fresh review of the same details.
+      await expect(page.locator('[data-checkout-quote-summary]')).toContainText('Review it and accept the terms again', { timeout: 15_000 });
+      await expect(consent).not.toBeChecked();
+      await expect(submit).toBeEnabled();
+      const creates: unknown[] = [];
+      page.on('request', request => { if (request.url().endsWith(actionPath('checkout.create'))) creates.push(request.postDataJSON()); });
+      const fresh = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate')));
+      await submit.click();
+      const quote = await (await fresh).json();
+      expect(quote.ok).toBe(true);
+      await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
+      expect(creates).toEqual([]);
+      await expect(consent).not.toBeChecked();
+      // Fresh assent to the fresh review places the order with its acceptance.
+      await consent.check();
+      const create = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.create')));
+      await submit.click();
+      expect((await create).postDataJSON().quoteAcceptance ?? null).toBe(quote.value.quoteAcceptance ?? null);
+    });
+  }
+
   test('scaffold card shows the frozen order pair, never the current quote, for a fresh, resumed and recovered card', async ({ page, baseURL }) => {
     const { action, attribute, field } = storefrontAnchor;
     const locale = configurations[proof.configuration]!.market.defaultLocale;

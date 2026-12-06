@@ -89,8 +89,10 @@ function Review({ review, locale }: { review: ReviewSnapshot; locale: Locale }) 
 }
 
 /** An order answer: its code and texts, the order's own total and tax, then the way to pay it. */
-function OrderLines({ lines, withLink, text, locale }: {
+function OrderLines({ lines, withLink, text, locale, link = {} }: {
   lines: AnswerLines; withLink: boolean; text: (key: CheckoutContinuationText) => string; locale: Locale;
+  /** The payment link's anchor attributes: the continue-payment action when this link carries it. */
+  link?: Record<string, string>;
 }) {
   if (lines.uncertain || (lines.code && !lines.order && !lines.text && !lines.copy)) {
     return <Refusal code={lines.code ?? 'starter_response_invalid'} text={lines.text ? text(lines.text) : undefined} />;
@@ -105,7 +107,7 @@ function OrderLines({ lines, withLink, text, locale }: {
       {order.status !== undefined && <p>{order.status}</p>}
       {order.total && order.tax && <p data-order-tax="">Sales tax {displayAmount(order.tax.amountMinor, order.tax.currency, locale)}</p>}
       {order.total && <p data-order-total="">{displayAmount(order.total.amountMinor, order.total.currency, locale)}</p>}
-      {withLink && <a className="button-link" href={routes.completion[locale]}>Complete payment</a>}
+      {withLink && <a className="button-link" href={routes.completion[locale]} {...link}>Complete payment</a>}
     </>}
   </div>;
 }
@@ -130,10 +132,10 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
   useEffect(() => listen(flow, form.current!, consent, cart), [cart, flow]);
   // Assent was withdrawn: the consent control clears.
   useLayoutEffect(() => { if (consent.current) consent.current.checked = false; }, [review.clears]);
-  // The amount and any disclosure are on screen: assent may now apply to this revision.
+  // The amount and any disclosure are on screen, with or without the refresh notice: assent may now apply to this revision.
   useLayoutEffect(() => {
-    if (review.kind === 'ready' && !review.notice) flow.markReviewPresented(review.revision);
-  }, [flow, review.kind, review.notice, review.render, review.revision]);
+    if (review.kind === 'ready') flow.markReviewPresented(review.revision);
+  }, [flow, review.kind, review.render, review.revision]);
   const view = snapshot.checkout;
   const focus = view?.panel.focus ?? 0;
   useEffect(() => { if (focus > 0) panel.current?.focus(); }, [focus]);
@@ -182,7 +184,9 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
           I accept the <a href={routes.terms[locale]}>store’s terms</a>.
         </label>
         <div className="actions">
-          <button type="submit" data-openlup-action={action.place_order} disabled={view.submitDisabled || !review.previewOnly && !review.canPlaceOrder}
+          {/* A stale review leaves Place order enabled: placing reads a fresh review, which the buyer accepts again. */}
+          <button type="submit" data-openlup-action={action.place_order}
+            disabled={view.submitDisabled || !review.previewOnly && !review.canPlaceOrder && review.kind !== 'refresh_required'}
             aria-disabled={review.previewOnly ? 'true' : undefined}>Place order</button>
         </div>
         <div className="action-result" role="status" aria-live="polite">
@@ -212,11 +216,12 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
         <button type="button" className="secondary" disabled={view.controlsBusy} onClick={() => void flow.startDifferent()}>{text('different')}</button>
         <p className="small">{text(separate === 'check' ? 'abandonDetail' : 'differentDetail')}</p>
       </>}
-      <div role="status" aria-live="polite" {...continueOn('panel')}>
+      <div role="status" aria-live="polite">
         {status.kind === 'loading' && <p>Loading…</p>}
         {status.kind === 'different_started' && <p>{text('differentStarted')}</p>}
         {status.kind === 'cancelled' && <p>This order was cancelled.</p>}
-        {status.kind === 'answer' && <OrderLines lines={status.lines} withLink={status.withLink} text={text} locale={locale} />}
+        {status.kind === 'answer' && <OrderLines lines={status.lines} withLink={status.withLink} text={text} locale={locale}
+          link={continueOn('panel')} />}
       </div>
     </section>}
   </>;

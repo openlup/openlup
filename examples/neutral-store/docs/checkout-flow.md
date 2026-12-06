@@ -42,7 +42,11 @@ input with `updateReview`, then call `placeOrder()`.
 - When the review amount and any disclosure are on screen, call
   `markReviewPresented(review.revision)`. Pass the terms checkbox to
   `setConsent(review.revision, checked)`. Enable the order control only while
-  `review.canPlaceOrder` is true. A changed total clears assent.
+  `review.canPlaceOrder` is true, or while `review.kind` is `refresh_required`.
+  In that state the reviewed total expired or a create was refused for a
+  refresh, and `placeOrder()` reads a fresh review of the same details instead
+  of creating an order. A changed total clears assent, so the buyer accepts the
+  fresh review before any create.
 - For a card view, pass the card's `recordReturn` to `attachPaymentElement`
   from `@openlup/platform/storefront` unchanged. Show the card's frozen
   `amount` and `tax`, never a current quote.
@@ -51,7 +55,13 @@ input with `updateReview`, then call `placeOrder()`.
 - On a provider rail, a `redirect` payment view carries the provider's
   `destination`. Link it as the buyer's continuation with the
   `continue_payment` anchor. The flow shows a destination only from a reply
-  that names this order and its attempt, and refuses an unbound reply.
+  that names this order and its attempt. It refuses an unbound reply, and a
+  reply whose address is not an absolute `https:` or `http:` address, with
+  `starter_recovery_unavailable`.
+- Open links between your client's own checkout and completion routes in the
+  same document. The purchase credential lives in the document's memory when
+  tab storage refuses writes, and it never travels in an address. The scaffold's
+  `main.tsx` does this for its routes.
 - Where the host's answer admits the sandbox rail, the flow ignores a provider
   address. The view offers the sandbox payment under `continue_payment`
   instead, and the flow reads the payment again after it.

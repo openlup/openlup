@@ -388,8 +388,10 @@ function livePreviewDiagnostic(status, output) {
  * same scenario, width, configuration and fixture tier; it carries the candidate's installed packages and the served
  * build; its clean run creates the order from the owned build; and a read-block control earns no credit: the clean run
  * reaches the blocked state through the authoritative command on that build, and no controlled step observes it.
+ * The control a verdict owes comes from the scenario definition and the declared `autoProgress`, never from the
+ * verdict's own report of the control it ran.
  */
-export function assertScaffoldVerdictBinding({ verdicts, runs, identity }) {
+export function assertScaffoldVerdictBinding({ verdicts, runs, identity, scenarios, autoProgress }) {
   const owned = identity.clients.find(client => client.name === 'owned');
   const ownedBuild = owned && `owned:${owned.digest}`;
   const unbound = (slot, observed) => new FixtureDiagnostic('starter_scaffold_verdict_unbound', `${slot}: ${observed}`,
@@ -407,11 +409,16 @@ export function assertScaffoldVerdictBinding({ verdicts, runs, identity }) {
     const clean = verdict.steps.filter(step => step.run === 'clean');
     if (!clean.some(step => step.action === 'place_order' && step.clientBuild === ownedBuild
       && step.commands.some(command => command.operation === 'create'))) throw unbound(slot, 'No clean place_order create came from the owned build.');
-    if (verdict.control?.kind !== 'block_read') continue;
-    const blocked = `state:${verdict.control.negates}`;
+    const scenario = scenarios.find(item => item.id === verdict.scenario);
+    if (!scenario) throw unbound(slot, 'Its scenario is not in the installed catalogue.');
+    const required = requiredControl(scenario, autoProgress);
+    if (verdict.control?.kind !== required.kind || (required.negates !== undefined && verdict.control.negates !== required.negates))
+      throw unbound(slot, `It reports a ${String(verdict.control?.kind)} control where the scenario requires ${required.kind}.`);
+    if (required.kind !== 'block_read') continue;
+    const blocked = `state:${required.negates}`;
     const at = clean.findIndex(step => step.expectedAnchor === blocked && step.observedAnchors.includes(blocked));
     const authority = at < 0 ? undefined : clean.slice(0, at + 1).reverse().find(step => step.commands.length > 0);
-    const operation = verdict.control.negates === 'awaiting_payment' ? 'create' : 'read';
+    const operation = required.negates === 'awaiting_payment' ? 'create' : 'read';
     if (verdict.result !== 'passed' || verdict.control.applied !== true || authority?.clientBuild !== ownedBuild
       || !authority.commands.some(command => command.operation === operation))
       throw unbound(slot, `The clean run did not reach ${blocked} through a ${operation} from the owned build under an applied control.`);
@@ -424,6 +431,16 @@ export function assertScaffoldVerdictBinding({ verdicts, runs, identity }) {
       || !controlled.some(step => step.expectedAnchor === blocked && !step.observedAnchors.includes(blocked)))
       throw unbound(slot, `The control run recorded no ${operation} from the owned build under the block that withheld ${blocked}.`);
   }
+}
+
+/**
+ * The control a scenario's verdict must have run: its own control, except that an `omit_action` of an action the proof
+ * declares in `autoProgress` runs as a `block_read`. `negates` is checked where the scenario fixes it.
+ */
+function requiredControl(scenario, autoProgress) {
+  const { kind, negates, action } = scenario.control;
+  if (kind === 'block_read' || (kind === 'omit_action' && autoProgress.includes(action))) return { kind: 'block_read', negates };
+  return kind === 'omit_action' ? { kind, negates } : { kind };
 }
 
 /** Prove the shipped scaffold on an installed, disposable app. */
@@ -470,7 +487,9 @@ export async function proveScaffoldFixture(app, run) {
   const manifests = (await readdir(verdictDir)).filter(name => name.startsWith('run-') && name.endsWith('.json'));
   const runs = manifests.length === 1 ? await kit.readStorefrontRunManifest(app, manifests[0].slice(4, -5), 'fixture_preview') : [];
   const { build: identity } = await kit.storefrontBuildIdentity(app, await kit.readStorefrontProof(app, 'fixture_preview'), undefined, 'fixture_preview');
-  assertScaffoldVerdictBinding({ verdicts: clean, runs, identity });
+  // The scenario definitions come from the installed candidate package, as the runner that wrote the verdicts read them.
+  const testing = await import(installedPlatformEntry(app, 'storefront/testing').href);
+  assertScaffoldVerdictBinding({ verdicts: clean, runs, identity, scenarios: testing.storefrontScenarios, autoProgress: shipped.autoProgress ?? [] });
   const slot = ({ profile, scenario, width }) => `${profile}:${scenario}:${width}`;
   assert.deepEqual(clean.map(slot).sort(), matrix.map(slot).sort());
   assert(clean.every(verdict => verdict.harness.adapter.kind === 'default'));

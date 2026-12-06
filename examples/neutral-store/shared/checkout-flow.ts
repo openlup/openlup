@@ -512,6 +512,7 @@ export interface CheckoutEntryView {
   readonly links: { readonly hidden: boolean; readonly content: LinksContent };
   readonly output: FormOutput;
   readonly stateAnchor: StateAnchor | null;
+  /** Place order takes no command. A stale review (`refresh_required`) leaves it enabled: placing reads a fresh review. */
   readonly submitDisabled: boolean;
   readonly formBusy: boolean;
   /** The continuation controls take no command while the controller is busy. */
@@ -1107,9 +1108,16 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     } as unknown as ActionInput;
   }
 
+  /**
+   * A review that expired or that a create refused for a refresh: placing the order reads a fresh review of the same
+   * details instead, which the buyer accepts again before any create.
+   */
+  const reviewStale = () => checkoutEntry !== null && reviewView.kind === 'refresh_required' && !formBusy && !unknownStorage
+    && !instance?.controller.getSnapshot().busy;
+
   async function placeOrder(): Promise<void> {
     if (!checkoutEntry || !review || disposed || !begun) return;
-    if (formBusy || submitDisabled || reviewView.previewOnly) return;
+    if (formBusy || (submitDisabled && !reviewStale()) || reviewView.previewOnly) return;
     const requestGeneration = ++formGeneration;
     const isCurrent = () => !disposed && formGeneration === requestGeneration;
     let values = orderBody();
@@ -1425,7 +1433,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     // A provider action continues the payment. The host's answer decides the rail, in managed and owned pages alike; the
     // sandbox display setting never does. Where the answer admits the sandbox rail the address is ignored and the sandbox
     // payment continues it. On a provider rail the address is the buyer's continuation, shown only from an answer bound
-    // to this order and its attempt; an unbound answer is refused like a read of another order.
+    // to this order and its attempt. An unbound answer, or one whose address is not a provider address, is refused like
+    // a read of another order, so the buyer never waits on a payment section with nothing to do.
     if (inspected.token && isRecord(value?.action) && value.action.kind === 'redirect') {
       if (isRecord(eligibility.answer) && eligibility.answer.sandboxPayment === true) {
         showState({ kind: 'awaiting_payment', anchor: storefrontAnchor.state.awaiting_payment, view: 'redirect', guidance: false,
@@ -1434,8 +1443,9 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       }
       if (!sameOrderRef(value.orderRef, inspected.orderRef) || typeof value.attemptRef !== 'string') return unauthorized();
       const destination = providerDestination(value);
+      if (!destination) return unauthorized();
       showState({ kind: 'awaiting_payment', anchor: storefrontAnchor.state.awaiting_payment, view: 'redirect', guidance: false,
-        ...(destination ? { destination } : {}), actions: [] });
+        destination, actions: [] });
       return finalAnswer;
     }
     if (value && paymentStatusView(value, inspected.token) === 'attempt' && typeof value.attemptRef === 'string') {
@@ -1528,7 +1538,10 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         const admittedExecution = value.recoverable === true && value.recoveryKind !== 'recreate_expired'
           || isRecord(value.recreatedExecution) || execution?.continuationAvailable === true;
         // The attempt a recovery payment started, without a method, is shown below with the recovery controls that settle it.
-        const recreatedAttempt = isRecord(value.recreatedExecution) && execution?.methodKey === null && execution.paymentBlocked !== true;
+        // A provider action on a provider rail is the buyer's continuation instead, with or without a method.
+        const providerAction = isRecord(execution?.action) && execution.action.kind === 'redirect' && value.sandboxPayment !== true;
+        const recreatedAttempt = isRecord(value.recreatedExecution) && execution?.methodKey === null && execution.paymentBlocked !== true
+          && !providerAction;
         const shown = admittedExecution && !recreatedAttempt
           ? renderExecution({ orderRef: value.latestOrderRef, token: credential.token }, execution,
             { answer: value, replacement: isRecord(value.recreatedExecution) }, keep) : null;
@@ -1810,7 +1823,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         links,
         output,
         stateAnchor,
-        submitDisabled,
+        submitDisabled: submitDisabled && !reviewStale(),
         formBusy,
         controlsBusy: Boolean(controller?.busy),
       },

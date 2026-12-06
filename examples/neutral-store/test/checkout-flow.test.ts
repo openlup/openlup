@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
-import { createCheckoutFlow, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction } from '../shared/checkout-flow.ts';
+import { createCheckoutFlow, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction, type ReviewInput } from '../shared/checkout-flow.ts';
 import { completionHandoffPath, createCredentialStore, handoffToCompletion, purchaseRecordKey } from '../shared/checkout-credentials.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
@@ -102,7 +102,7 @@ function harness(t: TestContext, options: {
 }
 
 /** Review, present and assent, as the managed form does before its first submit. */
-async function reviewed(flow: CheckoutFlow, input = { cart, buyer }) {
+async function reviewed(flow: CheckoutFlow, input: ReviewInput = { cart, buyer }) {
   await flow.updateReview(input);
   await settle();
   const review = flow.getSnapshot().review;
@@ -264,6 +264,55 @@ test('a definite price refusal re-reviews and needs fresh assent before a create
   assert.equal(sent.length, 2);
   assert.equal(sent[1]!.key, sent[0]!.key);
   assert.deepEqual(JSON.parse(sent[1]!.body).expectedTotal, repriced.expectedTotal);
+});
+
+// A stale subscription review: the reviewed acquisition total expired, or a create was refused for a refresh.
+const subscriptionCart = { ...cart, mode: 'subscription' as const, cadenceDays: 28 };
+const subscriptionQuote = {
+  ...quote, mode: 'subscription', cadenceDays: 28, secondTotalMinor: 95, quoteAcceptance: 'reviewed-token',
+  acquisitionTerms: { schemaVersion: 'subscription-acquisition.v1', revision: 'offer-v1', initialDiscountBps: 1000,
+    delivery2DiscountBps: 500, effectiveFrom: '2026-01-01T00:00:00Z', effectiveTo: null },
+  validUntil: new Date(now + 1000).toISOString(),
+};
+
+test('a stale subscription review lets Place order read a fresh review, which needs fresh assent before a create', async t => {
+  const fresh = { ...subscriptionQuote, quoteAcceptance: 'fresh-token', validUntil: new Date(now + 120_000).toISOString() };
+  for (const cause of ['the reviewed total expires', 'a create is refused for a refresh'] as const) {
+    await t.test(cause, async t => {
+      const refusal = cause === 'a create is refused for a refresh';
+      const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'subscription' }, replies: {
+        // A refused create was prepared by one more read of the same review.
+        'offer.validate': [...refusal ? [{ ok: true, value: subscriptionQuote } as const] : [], { ok: true, value: subscriptionQuote }, { ok: true, value: fresh }],
+        'checkout.create': [...refusal ? [{ ok: false, code: 'starter_quote_refresh_required', status: 409 } as const] : [],
+          { ok: true, value: pending('order-1') }],
+      } });
+      flow.begin();
+      const first = await reviewed(flow, { cart: subscriptionCart, buyer });
+      if (refusal) await flow.placeOrder();
+      else t.mock.timers.tick(1001);
+      await settle();
+      const stale = flow.getSnapshot();
+      assert.equal(stale.review.kind, 'refresh_required');
+      assert.equal(stale.review.consent, false, 'assent was withdrawn');
+      assert.equal(stale.checkout!.submitDisabled, false, 'Place order stays available to read a fresh review');
+      const sent = creates(calls).length;
+      // The buyer edits nothing: Place order reads a fresh review of the same details and creates nothing.
+      await flow.placeOrder();
+      await settle();
+      const review = flow.getSnapshot().review;
+      assert.equal(review.kind, 'ready');
+      assert.ok(review.revision > first, 'a new revision');
+      assert.deepEqual([review.consent, review.canPlaceOrder], [false, false]);
+      assert.equal(creates(calls).length, sent, 'no create before fresh assent');
+      flow.markReviewPresented(review.revision);
+      flow.setConsent(review.revision, true);
+      await flow.placeOrder();
+      await settle();
+      const created = creates(calls);
+      assert.equal(created.length, sent + 1);
+      assert.equal(JSON.parse(created.at(-1)!.body).quoteAcceptance, 'fresh-token');
+    });
+  }
 });
 
 // Completion: the read sequence and its authority.
@@ -475,6 +524,65 @@ test('a provider address reaches the buyer only from an answer bound to this ord
       assert.ok(!('destination' in payment), JSON.stringify(payment));
       assert.deepEqual(ops().filter(operation => operation === 'checkout.payment').length, 2);
     });
+  }
+});
+
+test('a provider continuation keeps a replacement payable and refuses an address that is not a provider address', async t => {
+  const destination = 'https://provider.example.test/replacement';
+  const replacement = { latestOrderRef: latest, attemptRef: attempt, state: 'dispatched' };
+  const inspection = (url: string) => ({ orderRef: latest, attemptRef: attempt, state: 'dispatched', paymentBlocked: false, canTokenPay: false,
+    continuationAvailable: false, methodKey: null, canInlineRetry: false, action: { kind: 'redirect', url } });
+  const pages = [['owned', { sandboxPayments: false, sandboxEligibility: 'answer' as const }], ['managed', { sandboxPayments: true }]] as const;
+  // A replacement whose provider action has no method: the provider address is the buyer's continuation.
+  for (const [page, sandbox] of pages) await t.test(`a replacement on a provider rail, ${page}`, async t => {
+    const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+      'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement })],
+      'checkout.payment': [{ ok: true, value: inspection(destination) }],
+    } });
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.deepEqual(payment.kind === 'awaiting_payment' && [payment.view, payment.destination], ['redirect', destination], JSON.stringify(payment));
+  });
+  // The sandbox rail keeps the replacement's settlement controls.
+  await t.test('a replacement on the sandbox rail', async t => {
+    const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, replies: {
+      'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement, sandboxPayment: true })],
+      'checkout.payment': [{ ok: true, value: inspection(destination) }],
+    } });
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.equal(payment.kind === 'attempt' && payment.view, 'recreated');
+    assert.ok('actions' in payment && payment.actions.some(action => action.kind === 'simulate'));
+  });
+  // An address that is not an absolute provider address is refused, never shown as a payment with nothing to do.
+  for (const [page, sandbox] of pages) {
+    for (const url of ['/provider', 'javascript:void(0)']) {
+      await t.test(`an order with ${url}, ${page}`, async t => {
+        const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, sandbox, replies: {
+          'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+          'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+          'checkout.payment': [{ ok: true, value: { ...inspection(url), methodKey: 'primary' } }],
+        } });
+        flow.begin();
+        await settle();
+        const payment = flow.getSnapshot().payment;
+        assert.deepEqual(payment.kind === 'refused' && [payment.copy, payment.code], ['recoveryUnavailable', 'starter_recovery_unavailable'],
+          JSON.stringify(payment));
+      });
+      await t.test(`a replacement with ${url}, ${page}`, async t => {
+        const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+          'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement })],
+          'checkout.payment': [{ ok: true, value: inspection(url) }],
+        } });
+        flow.begin();
+        await settle();
+        const payment = flow.getSnapshot().payment;
+        assert.deepEqual(payment.kind === 'refused' && [payment.copy, payment.code], ['recoveryUnavailable', 'starter_recovery_unavailable'],
+          JSON.stringify(payment));
+      });
+    }
   }
 });
 
