@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
+import { z } from 'zod';
 import { isStoreOperation, operations, type ActionInput, type ActionResult, type StoreOperationName } from '../shared/api.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 import { starterDiagnostic } from '../shared/refusals.ts';
-import { actionAdmission, dispatchAction, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { actionAdmission, dispatchAction, isActionRefusal, isActionSuccess, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type Result<T> = (Extract<ActionResult, { ok: true }> & { value: T }) | Extract<ActionResult, { ok: false }>;
@@ -35,6 +36,21 @@ export interface StoreOperation<Input extends ActionInput = ActionInput, Value =
   handler(input: Input, actor: StoreOperationActor, context: StoreOperationContext): Result<Value> | Promise<Result<Value>>;
   fixtures?: Readonly<Record<string, Result<Value>>>;
 }
+
+export interface SchemaStoreOperation<InputSchema extends z.ZodType, ResultSchema extends z.ZodType>
+  extends Omit<StoreOperation<ActionInput, z.input<ResultSchema>>, 'parseInput' | 'handler'> {
+  input: z.input<InputSchema> extends ActionInput ? InputSchema : never;
+  result: ResultSchema;
+  handler(input: z.output<InputSchema>, actor: StoreOperationActor, context: StoreOperationContext):
+    Result<z.input<ResultSchema>> | Promise<Result<z.input<ResultSchema>>>;
+}
+
+type MountedOperation = Omit<StoreOperation, 'parseInput' | 'handler'> & {
+  handler(input: unknown, actor: StoreOperationActor, context: StoreOperationContext): ReturnType<StoreOperation['handler']>;
+} & (
+  | { parseInput: StoreOperation['parseInput']; input?: never; result?: never }
+  | { parseInput?: never; input: z.ZodType; result: z.ZodType }
+);
 
 export const storeMountPath = 'owned/host-mount.ts';
 const quoteWindowMs = 60_000;
@@ -78,12 +94,12 @@ export async function loadStoreOperations(): Promise<unknown> {
 export function composeStoreOperations(source: unknown, managed: ApplicationBindings['actions']) {
   if (!Array.isArray(source)) throw invalidMount('The storeOperations export is missing or is not an array.',
     'Export a storeOperations array from owned/host-mount.ts.');
-  const entries = new Map<StoreOperationName, StoreOperation>();
+  const entries = new Map<StoreOperationName, MountedOperation>();
   const reserved = new Set<string>(operations);
   for (const [index, definition] of (source as unknown[]).entries()) {
     if (!isRecord(definition) || typeof definition.name !== 'string') throw invalidMount('The operation definition lacks a string name.',
       'Use an operation object with a name in the store.* namespace.', `storeOperations[${index}]`);
-    const { name, admission, quotes, parseInput, handler, fixtures } = definition;
+    const { name, admission, quotes, parseInput, handler, fixtures, input, result } = definition;
     if (reserved.has(name) || Object.hasOwn(managed, name)) {
       throw mountRefusal('starter_store_operation_collision', name, mountGuidance.starter_store_operation_collision);
     }
@@ -94,7 +110,12 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
     if (quotes !== undefined && typeof quotes !== 'boolean') {
       throw invalidMount('The quotes field must be a boolean when present.', 'Set quotes to true or false, or omit it.', name);
     }
-    if (typeof parseInput !== 'function') throw invalidMount('The parseInput field is missing or is not a function.',
+    const schemaBacked = 'input' in definition || 'result' in definition;
+    if (schemaBacked && ('parseInput' in definition || !(input instanceof z.ZodType) || !(result instanceof z.ZodType))) {
+      throw invalidMount('A schema-backed mount requires input and result schemas and cannot declare parseInput.',
+        'Provide both synchronous Zod schemas or use only a legacy parseInput function.', name);
+    }
+    if (!schemaBacked && typeof parseInput !== 'function') throw invalidMount('The parseInput field is missing or is not a function.',
       'Provide a parseInput function that validates the operation input.', name);
     if (typeof handler !== 'function') throw invalidMount('The handler field is missing or is not a function.',
       'Provide a handler function that returns an operation result.', name);
@@ -103,7 +124,8 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
     }
     reserved.add(name);
     entries.set(name, { name, admission, ...(quotes === undefined ? {} : { quotes }),
-      parseInput: parseInput as StoreOperation['parseInput'], handler: handler as StoreOperation['handler'],
+      ...(schemaBacked ? { input: input as z.ZodType, result: result as z.ZodType } : { parseInput: parseInput as StoreOperation['parseInput'] }),
+      handler: handler as MountedOperation['handler'],
       ...(fixtures === undefined ? {} : { fixtures: fixtures as NonNullable<StoreOperation['fixtures']> }) });
   }
 
@@ -123,25 +145,44 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
     counts.set(key, (count ?? 0) + 1);
   }
 
+  function parseSchemaInput(name: StoreOperationName, input: ActionInput) {
+    const schema = entries.get(name)?.input;
+    if (!schema) return;
+    const checked = schema.safeParse(input, { jitless: true });
+    return checked.success ? { ok: true as const, value: checked.data } : { ok: false as const,
+      code: 'starter_input_invalid', status: 400 as const, fix: 'Send a JSON object matching the input schema in owned/host-mount.ts.' };
+  }
+
   return {
     names: [...entries.keys()],
     has: (name: StoreOperationName) => entries.has(name),
+    resultSchema: (name: StoreOperationName) => entries.get(name)?.result,
+    parseSchemaInput,
     async dispatch(name: StoreOperationName, input: ActionInput, context: ActionContext, bindings: ApplicationBindings,
-      fixtureState?: string): Promise<ActionResult> {
+      fixtureState?: string, ownedInput?: Extract<ReturnType<typeof parseSchemaInput>, { ok: true }>): Promise<ActionResult> {
       const operation = entries.get(name);
       if (!operation) return { ok: false, code: 'starter_operation_unknown', status: 400 };
       const refusal = actionAdmission(operation.admission, context.actor);
       if (refusal) return refusal;
-      const parsed = operation.parseInput(input);
-      if (parsed === undefined) return { ok: false, code: 'starter_input_invalid', status: 400 };
+      let parsed: unknown;
+      if (operation.input) {
+        const checked = ownedInput ?? parseSchemaInput(name, input)!;
+        if (!checked.ok) return checked;
+        parsed = checked.value;
+      } else {
+        parsed = operation.parseInput(input);
+        if (parsed === undefined) return { ok: false, code: 'starter_input_invalid', status: 400 };
+      }
       if (operation.quotes && operation.admission === 'public') {
         const quota = admitPublicQuote(context.actor.requesterKey);
         if (quota) return quota;
       }
       if (fixtureState !== undefined) {
-        return operation.fixtures && Object.hasOwn(operation.fixtures, fixtureState)
-          ? structuredClone(operation.fixtures[fixtureState]!)
-          : { ok: false, code: 'starter_store_fixture_answer_missing', path: storeMountPath, subject: name };
+        if (!operation.fixtures || !Object.hasOwn(operation.fixtures, fixtureState)) {
+          return { ok: false, code: 'starter_store_fixture_answer_missing', path: storeMountPath, subject: name };
+        }
+        const answer = operation.fixtures[fixtureState]!;
+        return operation.result ? answer : structuredClone(answer);
       }
       const { customerRef, operatorRef, principalRef } = context.actor;
       const actor: StoreOperationActor = { customerRef, operatorRef,
@@ -174,7 +215,10 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
           const validated = operationTypes['offer.validate'].input.safeParse(payload, { jitless: true });
           if (!validated.success) return { ok: false, code: 'starter_input_invalid', status: 400 };
           const result = await dispatchAction(bindings, 'offer.validate', validated.data, context);
-          if (!result.ok) return result;
+          // The host's request handler answers any thrown error with 503 starter_dependency_unavailable, as before.
+          if (result === undefined) throw new Error('The offer.validate binding returned no result.');
+          if (isActionRefusal(result)) return result;
+          if (!isActionSuccess(result)) return { ok: false, code: 'starter_response_invalid' };
           const prepared = prepareActionSuccess('offer.validate', result, validated.data, Boolean(bindings.actions['offer.validate']));
           return prepared.ok && isOperationValue('offer.validate', prepared.value)
             ? { ...result, value: prepared.value } : { ok: false, code: 'starter_response_invalid' };

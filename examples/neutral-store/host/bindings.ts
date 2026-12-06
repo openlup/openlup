@@ -1,10 +1,12 @@
 import type { IncomingMessage } from 'node:http';
 import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
+import { catalogDraftPageSchema, catalogDraftPayloadV3Schema, catalogDraftPublicationStoredRecordSchema } from '@openlup/platform/catalog';
 import { createHash } from 'node:crypto';
+import type { ZodType } from 'zod';
 import type { StoreConfig } from '../shared/config.ts';
 import { managedOperations, operations } from '../shared/operation-types.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
-import type { ActionInput, ActionResult, ManagedOperation } from '../shared/api.ts';
+import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { evaluateOffer, isRecord, parseCart, validateCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -137,13 +139,52 @@ export function validateActionInput(operation: ManagedOperation, input: ActionIn
   }
 }
 
-export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput, quoteCanScope = true):
+const successFix = 'Return a JSON value matching the starter operation’s success schema.';
+const envelopeFix = 'Return { ok: true, value } with a value matching the operation’s success schema, or refuse with '
+  + '{ ok: false, code } and a status of 400, 403, 409, 429 or 503.';
+
+export function invalidActionResponse(operation: Operation, cause: string, field?: string, fix = successFix): Refusal {
+  console.error(`starter_response_invalid\nObserved: ${operation}${field ? ` at ${field}` : ''}.\nCause: ${cause}\nFix: ${fix}\nRecheck: Run the action’s contract witness.`);
+  return { ok: false, code: 'starter_response_invalid', status: 503, fix, docs: actionAdmissionDocs, ...(field ? { field } : {}) };
+}
+
+export function malformedEnvelopeResponse(operation: Operation): Refusal {
+  return invalidActionResponse(operation, 'The binding returned a malformed action envelope.', undefined, envelopeFix);
+}
+
+export function isActionRefusal(result: unknown): result is Refusal {
+  return isRecord(result) && Object.hasOwn(result, 'ok') && result.ok === false
+    && Object.hasOwn(result, 'code') && typeof result.code === 'string' && result.code.length > 0
+    && (result.status === undefined || result.status === 400 || result.status === 403 || result.status === 409
+      || result.status === 429 || result.status === 503)
+    && ['fix', 'docs', 'field', 'message', 'reason', 'path', 'subject'].every(key => result[key] === undefined || typeof result[key] === 'string')
+    && (result.issues === undefined || Array.isArray(result.issues) && result.issues.every(issue => isRecord(issue)
+      && typeof issue.path === 'string' && typeof issue.code === 'string'
+      && (issue.message === undefined || typeof issue.message === 'string')
+      && (issue.subject === undefined || typeof issue.subject === 'string')
+      && (issue.failedJobs === undefined || Array.isArray(issue.failedJobs) && issue.failedJobs.every(job => typeof job === 'string'))));
+}
+
+export function isActionSuccess(result: unknown): result is Success {
+  return isRecord(result) && Object.hasOwn(result, 'ok') && result.ok === true && Object.hasOwn(result, 'value')
+    && (!Object.hasOwn(result, 'replayed') || result.replayed === undefined || typeof result.replayed === 'boolean');
+}
+
+export function prepareWireRefusal(operation: Operation, result: Refusal): { ok: true; bytes: string; status: number } | Refusal {
+  try {
+    const bytes = JSON.stringify(result);
+    const wire: unknown = JSON.parse(bytes);
+    if (isActionRefusal(wire)) return { ok: true, bytes, status: wire.status ?? 409 };
+  } catch {
+    return invalidActionResponse(operation, 'The refusal could not be serialized.', undefined, envelopeFix);
+  }
+  return invalidActionResponse(operation, 'The serialized refusal does not match the action envelope.', undefined, envelopeFix);
+}
+
+export function prepareWireSuccess(operation: Operation, result: Success, schema: () => ZodType,
+  checkValue?: (value: unknown) => { cause: string; field: string } | undefined):
   { ok: true; bytes: string; value: unknown } | Refusal {
-  const fix = 'Return a JSON value matching the starter operation’s success schema.';
-  const invalid = (cause: string, field?: string): Refusal => {
-    console.error(`starter_response_invalid\nObserved: ${operation}${field ? ` at ${field}` : ''}.\nCause: ${cause}\nFix: ${fix}\nRecheck: Run the action’s contract witness.`);
-    return { ok: false, code: 'starter_response_invalid', status: 503, fix, docs: actionAdmissionDocs, ...(field ? { field } : {}) };
-  };
+  const invalid = (cause: string, field?: string) => invalidActionResponse(operation, cause, field);
   try {
     const bytes = JSON.stringify(result);
     const wire: unknown = JSON.parse(bytes);
@@ -153,27 +194,41 @@ export function prepareActionSuccess(operation: ManagedOperation, result: Succes
     if (Object.hasOwn(wire, 'replayed') && typeof wire.replayed !== 'boolean') {
       return invalid('The serialized replay indicator must be boolean.', 'replayed');
     }
-    const contract = managedOperations[operation];
-    const schema = contract.select?.(input) ?? contract.wire;
-    const parsed = schema?.safeParse(wire.value, { jitless: true });
-    if (parsed && !parsed.success) {
+    const parsed = schema().safeParse(wire.value, { jitless: true });
+    if (!parsed.success) {
       // Union failures name the common prefix. Avoid arbitrary keys and validator messages.
       const path = safePath(parsed.error.issues[0]?.path ?? []);
       return invalid('The serialized value does not match the operation’s success schema.', ['value', ...path].join('.'));
     }
-    if (operation === 'offer.validate' && isRecord(wire.value)) {
-      if (quoteCanScope && input.checkoutScope === true && !Object.hasOwn(wire.value, 'checkoutScope')) {
-        return invalid('The quote is missing the requested checkout scope.', 'value.checkoutScope');
-      }
-      const quote = wire.value.quote;
-      if (isRecord(quote) && quote.contractVersion === 'commerce.v1' && !commerceQuoteV2Schema.safeParse(quote).success) {
-        return invalid('The serialized quote fails the platform’s Quote V2 contract.', 'value.quote');
-      }
-    }
+    const issue = checkValue?.(wire.value);
+    if (issue) return invalid(issue.cause, issue.field);
     return { ok: true, bytes, value: wire.value };
   } catch {
     return invalid('The success could not be serialized or checked.');
   }
+}
+
+export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput, quoteCanScope = true,
+  context?: Pick<ActionContext, 'commandKey' | 'actor'>) {
+  const contract = managedOperations[operation];
+  return prepareWireSuccess(operation, result, () => contract.select?.(input, context && { commandKey: context.commandKey, operatorRef: context.actor.operatorRef }) ?? contract.wire, value => {
+    if (!isRecord(value)) return;
+    if (operation === 'operator.catalogDrafts') {
+      const field = input.action === 'example' && !catalogDraftPayloadV3Schema.safeParse(value).success ? 'value'
+        : value.outcome === 'listed' && !catalogDraftPageSchema.safeParse(value.page).success ? 'value.page'
+        : value.record !== undefined && value.record !== null && !catalogDraftPublicationStoredRecordSchema.safeParse(value.record).success
+          ? 'value.record' : undefined;
+      if (field) return { cause: 'The serialized draft fails the platform’s catalogue draft contract.', field };
+    }
+    if (operation !== 'offer.validate') return;
+    if (quoteCanScope && input.checkoutScope === true && !Object.hasOwn(value, 'checkoutScope')) {
+      return { cause: 'The quote is missing the requested checkout scope.', field: 'value.checkoutScope' };
+    }
+    const quote = value.quote;
+    if (isRecord(quote) && quote.contractVersion === 'commerce.v1' && !commerceQuoteV2Schema.safeParse(quote).success) {
+      return { cause: 'The serialized quote fails the platform’s Quote V2 contract.', field: 'value.quote' };
+    }
+  });
 }
 
 export interface ActionAdmissionClasses {
@@ -258,6 +313,6 @@ export async function dispatchAction(
   let check: (() => ReturnType<typeof installationFinding>) | undefined;
   const result = await action(input, { ...context, registerCatalogueBuildCheck: registered => { check = registered; } });
   const trigger = input.action === 'prepare' ? 'candidate_dependency_unavailable' : 'catalog_draft_dependency_unavailable';
-  const finding = !result.ok && result.code === trigger ? check?.() : undefined;
+  const finding = isActionRefusal(result) && result.code === trigger ? check?.() : undefined;
   return finding ? { ok: false, ...finding, message: finding.observed } : result;
 }

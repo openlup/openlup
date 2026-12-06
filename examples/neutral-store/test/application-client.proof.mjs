@@ -204,8 +204,13 @@ declare module '../shared/operation-types.ts' {
 `);
       await writeFile(join(unit, 'src/application-mode-types.ts'), `
 import { act } from '@starter/shared/transport';
+import type { OperationInput } from '@starter/shared/operation-types';
 const answer = await act('store.proposal', { answer: 'yes' }, 'example-command-key');
 if (answer.ok) answer.value.proposal.toUpperCase();
+export async function create(input: OperationInput<'checkout.create'>) {
+  const result = await act('checkout.create', input, 'example-command-key');
+  if (result.ok) return result.value.orderRef.toUpperCase();
+}
 `);
       invoke('typecheck');
       await writeFile(registration, originalRegistration);

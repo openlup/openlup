@@ -315,7 +315,9 @@ test('native support roster, catalogue administration, replay and operator admis
   await prepareDraft.locator('[name=draftId]').fill(exampleId);
   const preparedExample = page.waitForResponse(response => response.url().endsWith('/api/actions/operator.catalogDrafts'));
   await prepareDraft.locator('button[type=submit]').click();
-  expect(await (await preparedExample).json()).toMatchObject({ ok: true, value: { structural: { outcome: 'unknown' } } });
+  expect(await (await preparedExample).json()).toMatchObject({ ok: true, value: {
+    candidateRef: expect.any(String), expectedHead: null, preparation: { structural: { outcome: 'staged' } },
+  } });
   expect((await action('operator.catalogDrafts', { action: 'create', draftId: randomUUID(), expectedRevision: 0, payload: {} })).code).toBe('catalog_draft_input_invalid');
   expect((await action('operator.catalogDrafts', { actorRef: principal })).code).toBe('starter_input_invalid');
   await action('auth.signOut');

@@ -295,6 +295,14 @@ can be `null` for a SKU without a reported quantity. Public quote operations
 share a limit of 10 requests per requester per minute. Each action request
 can call `context.quote` once.
 
+In starter 1.7.0 and later, use `SchemaStoreOperation` to define the
+mount with synchronous Zod `input` and `result` schemas. Use
+`z.input<typeof input>` and `z.input<typeof result>` for the
+`StoreOperationTypes` entry. The input must describe a JSON object request.
+The live handler receives `z.output<typeof input>`. Both live and fixture
+successes must match the result schema as serialized. Set the reply value in
+the handler or fixture answer.
+
 For fixture preview, provide an answer in `fixtures` keyed by fixture state ID.
 The fixture host checks admission and input, then returns that state's answer.
 `application.status` lists the bound operation and its mount location. Upgrades

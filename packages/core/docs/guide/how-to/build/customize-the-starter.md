@@ -959,6 +959,7 @@ Both optional fields belong to your owned configuration.
 | `starter_same_origin_required` | Ambiguous Origin, or a write without the exact Origin, `X-Starter-Request: 1` and JSON content type |
 | `starter_command_identity_required` | Supply an `Idempotency-Key` of 16–100 ASCII letters, digits or hyphens. Reuse it for the same intent. |
 | `starter_input_invalid` | Send a JSON object with the fields and formats the action accepts. |
+| `starter_response_invalid` | Correct the binding's serialized success. Keep the command key and reread the affected state before repeating an action that can write. |
 | `starter_operation_unknown` | Choose an action from the installed starter's operation list. |
 | `starter_fixture_subscription_product_required` | Use a configuration with a product that permits subscription purchases to preview the signed-in fixture account. |
 
