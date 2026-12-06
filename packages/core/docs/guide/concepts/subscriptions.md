@@ -86,7 +86,8 @@ Use the retention entry to resolve offers from host policy, validate managed
 vocabularies, and read pause durations as calendar-month or day descriptors.
 Pass each row from `customer_self_service_account_retention` to
 `parseAccountRetentionFacts`. A successful parse preserves the RPC's timestamp
-strings and returns a null preview when the RPC supplies no forecast.
+strings in PostgreSQL's JSON format, including historical offsets and infinity
+values. It returns a null preview when the RPC supplies no forecast.
 
 ## Admit application subscription terms
 

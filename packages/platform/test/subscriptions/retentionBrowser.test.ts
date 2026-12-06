@@ -126,6 +126,14 @@ const withNudges = (value: unknown) => ({ ...active, retention: { nudges: value 
 const withForecast = (value: unknown) => ({ ...active, pause_resume_preview: value });
 const withFirstPreset = (value: unknown) => withForecast({ ...forecast, "2_weeks": value });
 
+it("accepts the first and last finite PostgreSQL instants in their session offsets", () => {
+  const row = withFirstPreset({
+    resumesAt: "4714-11-23T23:59:59-00:00:01 BC",
+    nextCycleAt: "294277-01-01T00:00:00.999999+00:00:01",
+  });
+  expect(parseAccountRetentionFacts(row)).toEqual({ ok: true, value: row });
+});
+
 it.each([
   ["non-object row", null],
   ["array of rows", [active]],
@@ -152,8 +160,38 @@ it.each([
   ["numeric forecast instant", withFirstPreset({ ...forecast["2_weeks"], nextCycleAt: 123 })],
   ["date without time", withFirstPreset({ ...forecast["2_weeks"], resumesAt: "2030-02-14" })],
   ["time without zone", withFirstPreset({ ...forecast["2_weeks"], resumesAt: "2030-02-14T00:00:00" })],
-  ["invalid calendar date", withFirstPreset({ ...forecast["2_weeks"], nextCycleAt: "2030-02-30T00:00:00Z" })],
-  ["non-finite timestamp", withFirstPreset({ ...forecast["2_weeks"], nextCycleAt: "infinity" })],
 ])("refuses %s", (_name, input) => {
   expect(parseAccountRetentionFacts(input)).toEqual({ ok: false, error: expect.stringMatching(/\S/u) });
+});
+
+it.each([
+  ["seven fractional digits", "2030-02-14T00:00:00.1234567+00:00"],
+  ["a trailing fractional zero", "2030-02-14T00:00:00.120+00:00"],
+  ["a Z suffix", "2030-02-14T00:00:00Z"],
+  ["missing seconds", "2030-02-14T00:00+00:00"],
+  ["month 13", "2030-13-14T00:00:00+00:00"],
+  ["an invalid calendar date", "2030-02-30T00:00:00+00:00"],
+  ["hour 24", "2030-02-14T24:00:00+00:00"],
+  ["minute 60", "2030-02-14T00:60:00+00:00"],
+  ["second 60", "2030-02-14T00:00:60+00:00"],
+  ["an hour-only offset", "2030-02-14T00:00:00+00"],
+  ["offset minute 60", "2030-02-14T00:00:00+00:60"],
+  ["offset second 60", "2030-02-14T00:00:00+00:00:60"],
+  ["an explicit zero offset second", "2030-02-14T00:00:00+00:00:00"],
+  ["a negative zero offset", "2030-02-14T00:00:00-00:00"],
+  ["an out-of-range POSIX offset", "2030-02-14T00:00:00+169:01"],
+  ["year zero", "0000-02-14T00:00:00+00:00"],
+  ["a padded five-digit year", "02030-02-14T00:00:00+00:00"],
+  ["a signed BC year", "-0001-02-14T00:00:00+00:00"],
+  ["an instant before the finite range", "4714-11-23T23:59:58.999999-00:00:01 BC"],
+  ["an instant after the finite range", "294277-01-01T00:00:00+00:00"],
+  ["trailing garbage", "2030-02-14T00:00:00+00:00junk"],
+  ["a trailing newline", "2030-02-14T00:00:00+00:00\n"],
+  ["a lowercase t", "2030-02-14t00:00:00+00:00"],
+  ["an empty string", ""],
+])("refuses %s in either forecast timestamp", (_name, timestamp) => {
+  for (const field of ["resumesAt", "nextCycleAt"]) {
+    const row = withFirstPreset({ ...forecast["2_weeks"], [field]: timestamp });
+    expect(parseAccountRetentionFacts(row)).toEqual({ ok: false, error: expect.stringContaining(field) });
+  }
 });
