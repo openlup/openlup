@@ -129,13 +129,35 @@ describe('installed starter browser CI', () => {
       expect(withoutCatalogue).not.toBe(testingSource);
       // Substitute package installation and record any attempt to run the browser installer.
       await writeFile(join(directory, 'npm'), `#!/usr/bin/env node
-const { appendFileSync, cpSync, mkdirSync, symlinkSync, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { appendFileSync, cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } = require('node:fs');
+const { dirname, join } = require('node:path');
 const { argv, exit } = require('node:process');
 const commands = ${JSON.stringify(commands)};
 const workspace = ${JSON.stringify(workspace)};
+const lockfile = 'package-lock.json';
+const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
+if (argv[2] === 'install' && argv.includes('--package-lock-only')) {
+  appendFileSync(commands, 'install --package-lock-only\\n');
+  const application = readJson('package.json');
+  const react = application.devDependencies.react;
+  const manifest = ${JSON.stringify(manifest)};
+  const packages = { '': application, 'node_modules/react': {
+    version: react, resolved: 'https://registry.npmjs.org/react/-/react-' + react + '.tgz',
+  } };
+  for (const { name, version, filename, integrity } of readJson(manifest).packages) {
+    packages['node_modules/' + name] = {
+      version, integrity, resolved: 'file:' + realpathSync(join(dirname(manifest), filename)),
+    };
+  }
+  writeFileSync(lockfile, JSON.stringify({ lockfileVersion: 3, packages }));
+  exit(0);
+}
 appendFileSync(commands, argv[2] + '\\n');
-if (argv[2] !== 'install') exit(1);
+if (argv[2] !== 'ci') exit(1);
+if (!readJson(lockfile).packages['node_modules/react']) {
+  console.error('Missing: react@' + readJson('package.json').devDependencies.react + ' from lock file');
+  exit(1);
+}
 for (const name of ['core', 'outbox', 'platform']) {
   const installed = join('node_modules/@openlup', name);
   mkdirSync(installed, { recursive: true });
@@ -153,7 +175,7 @@ writeFileSync('node_modules/@playwright/test/cli.js', ${JSON.stringify(
         '--manifest', manifest, '--expected-commit', commit, '--tier', 'fixture'],
       { encoding: 'utf8', env: { ...env, PATH: directory + delimiter + env.PATH } });
       expect(status).toBe(1);
-      expect.soft(await readFile(commands, 'utf8')).toBe('install\n');
+      expect.soft(await readFile(commands, 'utf8')).toBe('install --package-lock-only\nci\ninstall --package-lock-only\nci\n');
       expect(stderr).toContain(`starter_browser_fixture_catalogue_missing
 Observed: @openlup/platform/storefront/testing does not export a storefrontFixtureStates array.
 Cause: The installed @openlup/platform package is missing the fixture state catalogue.

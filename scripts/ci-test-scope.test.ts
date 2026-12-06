@@ -904,6 +904,21 @@ describe('PostgreSQL AST closure soundness', () => {
     expect(violations).toEqual([]);
   });
 
+  it('retains the neutral-store PostgreSQL suites for client-unit edits within the starter scope', () => {
+    const clientUnit = 'examples/neutral-store/client-unit.mjs';
+    const starterEdit = excludedToolingTests([clientUnit]);
+    const unrelatedEdit = excludedToolingTests(['examples/storefront-fixture-ui/main.jsx']);
+    const { collectClosure } = createAstClosureScanner(process.cwd());
+    for (const name of ['PurchaseContinuation', 'Quote', 'Recovery', 'Renewal', 'Uuid']) {
+      const suite = `tests/postgres/neutralStore${name}.test.ts`;
+      const closure = collectClosure(suite);
+      expect(closure, suite).toContain(clientUnit);
+      expect(closure, suite).not.toContain('examples/');
+      expect(starterEdit).not.toContain(suite);
+      expect(unrelatedEdit).toContain(suite);
+    }
+  });
+
   it('seeded falsifier: detects odd-quote regex doc reads, bare root directory scans, TemplateHead SQL reads, same-dir ./ URL/tsImport/resolve paths, and narrowed package barrel re-exports', () => {
     const dir = scratch();
     mkdirSync(join(dir, 'tests/postgres/sub'), { recursive: true });

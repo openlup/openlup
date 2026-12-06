@@ -175,9 +175,9 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_checkout_attempt_ledger_execute_required: { fix: 'Restore the qualified runtime grant for the checkout attempt ledger routine.', recheck: up },
   starter_checkout_attempt_ledger_missing: { fix: 'Install the qualified migration for the checkout attempt ledger routine.', recheck: up },
   starter_client_declaration_invalid: fixtureStartup('Correct host.client in owned/storefront-proof.json.'),
-  starter_client_dependencies_missing: fixtureStartup('Run `npm --prefix owned/client ci`.'),
+  starter_client_dependencies_missing: fixtureStartup('Run `npm ci` at the application root for application mode, or `npm --prefix owned/client ci` for an isolated client.'),
   starter_client_inline_script: fixtureStartup('Move inline scripts in the build entry to external JavaScript assets.'),
-  starter_client_manifest_invalid: fixtureStartup('Provide the owned package, lockfile, TypeScript project and typecheck script.'),
+  starter_client_manifest_invalid: fixtureStartup('For application mode, keep the owned TypeScript project and remove the unit npm files and local node_modules. For an isolated client, supply its package, lockfile, TypeScript project and typecheck script.'),
   starter_client_path_collision: fixtureStartup('Choose owned prefixes that leave the managed assets reachable.'),
   starter_client_platform_dependency: fixtureStartup('Remove @openlup dependencies and aliases from the unit and regenerate its lockfile.'),
   starter_client_scaffold_all_unavailable: {

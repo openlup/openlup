@@ -2590,6 +2590,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/application-client.proof.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/bindings.test.ts",
       "class": "public-output"
     },
@@ -33241,7 +33245,7 @@
   "packageExecutionSurfaces": [
     {
       "path": "examples/neutral-store/package.json",
-      "digest": "sha256-8ba76e0eef96d6f7a13b083f211a5e33f79588c981c87a53f7c9dc574d2f558a"
+      "digest": "sha256-470a56209613f0de2bb69c92065204cc17630215cb7b77b271279ee24726f34e"
     },
     {
       "path": "examples/neutral-store/templates/owned-client/unit/package.json",
