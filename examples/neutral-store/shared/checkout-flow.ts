@@ -1362,22 +1362,12 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     value?.continuationAvailable === true && typeof orderRef === 'string' && options.embeddedBrowser;
 
   /**
-   * After a refused attempt, paying again is the buyer's retry; the first payment is not. A success that names a provider
-   * address shows it only when it names this order; for another order it is refused and nothing from it is kept.
+   * After a refused attempt, paying again is the buyer's retry; the first payment is not. The payment runs on the sandbox
+   * rail, so a provider address in its answer is ignored and the page reads the payment again.
    */
   const freshPay = (inspected: { orderRef?: unknown; token?: string | undefined }, kind: 'pay' | 'retry_token', anchor?: ActionAnchor): PaymentAction => {
     const id = formAction({ operation: 'checkout.tokenPay', input: extra => ({ ...extra, token: inspected.token, executionRail: 'sandbox' }),
-      onSuccess: value => {
-        const destination = providerDestination(value);
-        if (destination && !(isRecord(value) && sameOrderRef(value.orderRef, inspected.orderRef))) { unauthorized(); return; }
-        if (destination) {
-          showState({ kind: 'awaiting_payment', anchor: storefrontAnchor.state.awaiting_payment, view: 'redirect', guidance: false,
-            destination, actions: [] });
-          return;
-        }
-        showState(loadingState());
-        reread.action();
-      } });
+      onSuccess: () => { showState(loadingState()); reread.action(); } });
     return { id, kind, methods: paymentMethodKeys, ...(anchor ? { anchor } : {}), state: actionState(id) };
   };
 
@@ -1432,13 +1422,19 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       showState({ kind: 'refused', anchor: null, copy: 'recoveryUnavailable', details: { orderRef: inspected.orderRef }, next: null });
       return finalAnswer;
     }
-    // A provider action is the buyer's continuation: its address, and the sandbox payment only where the host admits it.
+    // A provider action continues the payment. Where the host admits the sandbox rail its address is ignored and the
+    // sandbox payment continues it. On a provider rail the address is the buyer's continuation, shown only from an answer
+    // bound to this order and its attempt; an unbound answer is refused like a read of another order.
     if (inspected.token && isRecord(value?.action) && value.action.kind === 'redirect') {
+      if (sandboxOffered(eligibility)) {
+        showState({ kind: 'awaiting_payment', anchor: storefrontAnchor.state.awaiting_payment, view: 'redirect', guidance: false,
+          actions: [freshPay(inspected, 'pay', storefrontAnchor.action.continue_payment)] });
+        return finalAnswer;
+      }
+      if (!sameOrderRef(value.orderRef, inspected.orderRef) || typeof value.attemptRef !== 'string') return unauthorized();
       const destination = providerDestination(value);
-      const actions = sandboxOffered(eligibility)
-        ? [freshPay(inspected, 'pay', destination ? undefined : storefrontAnchor.action.continue_payment)] : [];
       showState({ kind: 'awaiting_payment', anchor: storefrontAnchor.state.awaiting_payment, view: 'redirect', guidance: false,
-        ...(destination ? { destination } : {}), actions });
+        ...(destination ? { destination } : {}), actions: [] });
       return finalAnswer;
     }
     if (value && paymentStatusView(value, inspected.token) === 'attempt' && typeof value.attemptRef === 'string') {

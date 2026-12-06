@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import type { ActionInput, ActionResult, Operation } from '../shared/api.ts';
+import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
 import { createCheckoutFlow, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction } from '../shared/checkout-flow.ts';
 import { completionHandoffPath, createCredentialStore, handoffToCompletion, purchaseRecordKey } from '../shared/checkout-credentials.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
 import { isOfferQuoteView } from '../client/live-quote.ts';
-import { configurations } from '../owned/store.config.ts';
+import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { createFixtureBindings } from '@openlup/platform/storefront/testing';
+import { dispatchAction } from '../host/bindings.ts';
+import { fixtureActions } from '../host/fixture-actions.ts';
+import { readFixtureProof } from '../host/fixture-mode.ts';
+import { parseSelectionEntry } from '../shared/selection-entry.ts';
+import { isRecord } from '../shared/offer.ts';
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 
 const config = Object.values(configurations)[0]!;
 const locale = config.market.defaultLocale;
@@ -385,7 +393,7 @@ test('a refused attempt offers the card retry with the token first, then the inl
   }
 });
 
-test('a provider action gives the buyer its address and offers the sandbox payment only where the host admits it', async t => {
+test('a provider address reaches the buyer only from an answer bound to this order on a provider rail', async t => {
   const destination = 'https://provider.example.test/pay/1';
   const inspection = { orderRef: latest, attemptRef: attempt, state: 'awaiting_payment', methodKey: 'primary', canInlineRetry: false,
     action: { kind: 'redirect', url: destination } };
@@ -394,44 +402,126 @@ test('a provider action gives the buyer its address and offers the sandbox payme
     assert.ok(payment.kind === 'awaiting_payment' && payment.view === 'redirect', JSON.stringify(payment));
     return payment;
   };
-  for (const [name, sandbox, read, offered] of [
-    ['a provider-only owned host', { sandboxPayments: false, sandboxEligibility: 'answer' as const }, {}, false],
-    ['a managed host without sandbox payments', { sandboxPayments: false }, {}, false],
-    ['an owned host that admits the sandbox rail', { sandboxPayments: false, sandboxEligibility: 'answer' as const }, { sandboxPayment: true }, true],
-    ['a managed host with sandbox payments', { sandboxPayments: true }, {}, true],
-  ] as const) {
-    await t.test(name, async t => {
-      const { flow, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, sandbox, replies: {
-        'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
-        'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment', ...read } }],
-        'checkout.payment': [{ ok: true, value: inspection }],
-      } });
+  const refusedOf = (flow: CheckoutFlow) => {
+    const payment = flow.getSnapshot().payment;
+    return [payment.kind, 'code' in payment ? payment.code : undefined, 'destination' in payment];
+  };
+  const providerOnly = [
+    ['a provider-only owned host', { sandboxPayments: false, sandboxEligibility: 'answer' as const }, {}],
+    ['a managed host without sandbox payments', { sandboxPayments: false }, {}],
+  ] as const;
+  const sandboxRail = [
+    ['an owned host that admits the sandbox rail', { sandboxPayments: false, sandboxEligibility: 'answer' as const }, { sandboxPayment: true }],
+    ['a managed host with sandbox payments', { sandboxPayments: true }, {}],
+  ] as const;
+  const run = (t: TestContext, sandbox: Pick<CheckoutFlowOptions, 'sandboxPayments' | 'sandboxEligibility'>, read: object, payment: object,
+    tokenPay?: Reply) => harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, sandbox, replies: {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+    'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment', ...read } }],
+    'checkout.payment': [{ ok: true, value: payment }, { ok: true, value: { orderRef: latest, methodKey: null } }],
+    ...(tokenPay ? { 'checkout.tokenPay': [tokenPay] } : {}),
+  } });
+  // A provider rail: the bound answer's address is the buyer's continuation, with no sandbox payment.
+  for (const [name, sandbox, read] of providerOnly) await t.test(`${name} links the address of a bound answer`, async t => {
+    const { flow, ops } = run(t, sandbox, read, inspection);
+    flow.begin();
+    await settle();
+    const payment = redirectOf(flow);
+    assert.equal(payment.destination, destination);
+    assert.deepEqual(payment.actions, []);
+    assert.ok(!ops().includes('checkout.tokenPay'));
+  });
+  // An answer that names no order, or no attempt, is not bound to this payment: on a provider rail it is refused.
+  for (const [name, sandbox, read] of providerOnly) {
+    for (const [unbound, payment] of [
+      ['no order or attempt', { state: 'awaiting_payment', methodKey: 'primary', action: inspection.action }],
+      ['no attempt', { orderRef: latest, state: 'awaiting_payment', methodKey: 'primary', action: inspection.action }],
+    ] as const) await t.test(`${name} refuses an answer naming ${unbound}`, async t => {
+      const { flow } = run(t, sandbox, read, payment);
       flow.begin();
       await settle();
-      const payment = redirectOf(flow);
-      assert.equal(payment.destination, destination);
-      // The address carries the continuation; a sandbox payment beside it is only the sandbox's alternative.
-      assert.deepEqual(payment.actions.map(action => [action.kind, 'anchor' in action ? action.anchor : undefined]), offered ? [['pay', undefined]] : []);
-      assert.ok(!ops().includes('checkout.tokenPay'));
+      assert.deepEqual(refusedOf(flow), ['refused', 'starter_recovery_unavailable', false]);
     });
   }
-  // A sandbox payment that answers with the provider's address for this order shows it; for another order it is refused.
-  for (const [name, orderRef, shown] of [['this order', latest, true], ['another order', native(9), false]] as const) {
-    await t.test(`a payment answer naming the provider address for ${name}`, async t => {
-      const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' },
-        sandbox: { sandboxPayments: true }, replies: {
-          'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
-          'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
-          'checkout.payment': [{ ok: true, value: { ...inspection, action: { kind: 'redirect', url: 'https://provider.example.test/pay/0' } } }],
-          'checkout.tokenPay': [{ ok: true, value: { orderRef, status: 'pending_payment', attemptRef: attempt, action: { kind: 'redirect', url: destination } } }],
-        } });
+  // The sandbox rail ignores the address, bound or not: the sandbox payment continues, as the hosted scenarios need.
+  for (const [name, sandbox, read] of sandboxRail) {
+    for (const [binding, payment] of [['a bound', inspection], ['an unbound', { state: 'awaiting_payment', methodKey: 'primary', action: inspection.action }]] as const) {
+      await t.test(`${name} offers the sandbox payment for ${binding} answer and shows no address`, async t => {
+        const { flow, ops } = run(t, sandbox, read, payment);
+        flow.begin();
+        await settle();
+        const shown = redirectOf(flow);
+        assert.ok(!('destination' in shown), JSON.stringify(shown));
+        assert.deepEqual(shown.actions.map(action => [action.kind, 'anchor' in action ? action.anchor : undefined]), [['pay', 'continue_payment']]);
+        assert.ok(!ops().includes('checkout.tokenPay'));
+      });
+    }
+  }
+  // A sandbox payment's answer naming a provider address, for this order or another, is ignored: the page reads again.
+  for (const [name, orderRef] of [['this order', latest], ['another order', native(9)]] as const) {
+    await t.test(`a sandbox payment answer naming a provider address for ${name} leads to a read`, async t => {
+      const { flow, ops } = run(t, { sandboxPayments: true }, {}, inspection,
+        { ok: true, value: { orderRef, status: 'pending_payment', attemptRef: attempt, action: { kind: 'redirect', url: destination } } });
       flow.begin();
       await settle();
       const pay = redirectOf(flow).actions.find(action => action.kind === 'pay')!;
       await flow.performPaymentAction({ id: pay.id, kind: 'pay', methodKey: 'primary' });
+      await settle();
       const payment = flow.getSnapshot().payment;
-      if (shown) assert.equal(redirectOf(flow).destination, destination);
-      else assert.deepEqual([payment.kind, 'code' in payment ? payment.code : undefined], ['refused', 'starter_recovery_unavailable']);
+      assert.ok(!('destination' in payment), JSON.stringify(payment));
+      assert.deepEqual(ops().filter(operation => operation === 'checkout.payment').length, 2);
+    });
+  }
+});
+
+// The repository's fixture answers a sandbox payment with its scripted provider address; on the sandbox rail that address
+// is ignored, and the page reads the attempt again and offers its settlement, as the hosted scenarios need.
+const proofFile = new URL('../owned/storefront-proof.json', import.meta.url);
+test('a sandbox payment of a fixture order reads the attempt again and settles it, whatever address its answer names',
+  { skip: !existsSync(proofFile) && 'Fixture journeys require the owned proof file.' }, async t => {
+  const proof = await readFixtureProof(proofFile);
+  const store = selectConfiguration(proof.configurations[0]);
+  const clock = Date.UTC(2035, 0, 1);
+  for (const [scenario, mode, outcomes, end] of [
+    ['paid_pending_activation', 'subscription', ['captured'], 'paid_pending_activation'],
+    ['reload_pending_attempt', 'one_time', ['indeterminate', 'captured'], 'paid'],
+  ] as const) {
+    for (const owned of [false, true]) await t.test(`${scenario}, ${owned ? 'owned' : 'managed'}`, async t => {
+      const script = createFixtureBindings({ scenario, clock: { now: () => clock }, identifierSeed: scenario });
+      const { bindings } = fixtureActions(script, `session-${scenario}`, store, clock, false, `scenario:${scenario}`);
+      const act = (operation: ManagedOperation, input: ActionInput, commandKey: string) =>
+        dispatchAction(bindings, operation, input, { config: store, commandKey, actor: { customerRef: null, operatorRef: null } });
+      const parsed = parseSelectionEntry(store, new URL(proof.routes!.selectionEntry![mode]!, 'https://example.test').searchParams);
+      assert.ok(parsed.kind === 'read');
+      const selection = { cart: parsed.candidate, email: 'buyer@example.test', termsAccepted: true, termsRevision: store.legal.revision,
+        acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+      const quote = await act('offer.validate', selection, 'quote-key');
+      assert.ok(quote.ok && isRecord(quote.value), JSON.stringify(quote));
+      const created = await act('checkout.create', { ...selection, expectedTotal: quote.value.expectedTotal }, 'create-key');
+      assert.ok(created.ok && isRecord(created.value), JSON.stringify(created));
+      const { orderRef, token } = created.value as { orderRef: string; token: string };
+      const host: Reply = (input, call) => act(call.operation as ManagedOperation, input, call.key);
+      const { flow, ops } = harness(t, { entry: { kind: 'completion' }, config: store, credential: { orderRef, token },
+        ...(owned ? { sandbox: { sandboxPayments: true, sandboxEligibility: 'answer' as const } } : {}),
+        replies: Object.fromEntries(['checkout.recovery', 'checkout.read', 'checkout.payment', 'checkout.tokenPay',
+          'checkout.paymentSimulate', 'payment.simulate'].map(operation => [operation, [host]])) });
+      flow.begin();
+      await settle();
+      const form = flow.getSnapshot().payment;
+      const pay = 'actions' in form ? form.actions.find(action => action.kind === 'pay') : undefined;
+      assert.ok(pay, JSON.stringify(form));
+      await flow.performPaymentAction({ id: pay.id, kind: 'pay', methodKey: 'primary' });
+      await settle();
+      for (const outcome of outcomes) {
+        const shown = flow.getSnapshot().payment;
+        assert.ok(shown.kind === 'attempt' && !('destination' in shown), JSON.stringify(shown));
+        const simulate = shown.actions.find(action => action.kind === 'simulate');
+        assert.ok(simulate, 'the attempt offers its sandbox settlement');
+        await flow.performPaymentAction({ id: simulate.id, kind: 'simulate', outcome });
+        await settle();
+      }
+      assert.equal(flow.getSnapshot().payment.kind, end);
+      assert.ok(ops().filter(operation => operation === 'checkout.read').length >= 2, 'the payment answer is followed by a read');
     });
   }
 });

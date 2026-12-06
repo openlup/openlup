@@ -497,7 +497,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
   });
 
   for (const host of ['sandbox', 'provider-only'] as const) {
-    test(`scaffold recovery continues an existing provider action at its address on a ${host} host`, async ({ page, baseURL }) => {
+    test(`scaffold recovery continues an existing provider action on a ${host} host`, async ({ page, baseURL }) => {
       const sandbox = host === 'sandbox';
       if (!sandbox) {
         // A provider-only host: no sandbox payments in its configuration and no sandbox eligibility in its order answers.
@@ -520,12 +520,26 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       const destination: string = answer.value.action.url;
       expect(answer).toMatchObject({ ok: true, value: { action: { kind: 'redirect', url: expect.stringMatching(/^https:\/\//u) } } });
       const { action, attribute } = storefrontAnchor;
-      // The provider's address carries the buyer's continuation; the sandbox payment appears only where the host admits it.
       const continuation = page.locator(`[${attribute.action}="${action.continue_payment}"]`);
       await expect(continuation).toHaveCount(1);
-      await expect(continuation).toHaveAttribute('href', destination);
-      await expect(page.locator('button').filter({ hasText: /^Continue to payment$/u })).toHaveCount(sandbox ? 1 : 0);
       await page.route(destination, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Provider</title>' }));
+      if (sandbox) {
+        // The sandbox rail ignores the provider's address: the sandbox payment continues, and the page reads the payment
+        // again. This fixture answers each payment with a new provider action, so the continuation is offered again.
+        await expect(page.locator(`a[href="${destination}"]`)).toHaveCount(0);
+        await expect(continuation).toHaveText('Continue to payment');
+        const reread = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.payment')) && tokenPays.length === 1);
+        await continuation.click();
+        await reread;
+        expect(tokenPays).toEqual([expect.objectContaining({ token: expect.stringMatching(/^rcv_/u), executionRail: 'sandbox', methodKey: 'primary' })]);
+        await expect(continuation).toHaveText('Continue to payment');
+        await expect(page.locator('a[href^="https://"]')).toHaveCount(0);
+        expect(page.url()).not.toBe(destination);
+        return;
+      }
+      // A provider rail: the address of the bound answer is the buyer's continuation, with no sandbox payment.
+      await expect(continuation).toHaveAttribute('href', destination);
+      await expect(page.locator('button').filter({ hasText: /^Continue to payment$/u })).toHaveCount(0);
       await continuation.click();
       await expect(page).toHaveURL(destination);
       expect(tokenPays).toEqual([]);

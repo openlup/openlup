@@ -49,9 +49,13 @@ input with `updateReview`, then call `placeOrder()`.
   `amount` and `tax`, never a current quote.
 - Send payment actions with `performPaymentAction`. Sandbox outcome controls
   appear only when the flow offers them.
-- A `redirect` payment view carries the provider's `destination`. Link it as
-  the buyer's continuation with the `continue_payment` anchor. The flow offers
-  a sandbox payment beside it only where the host admits the sandbox rail.
+- On a provider rail, a `redirect` payment view carries the provider's
+  `destination`. Link it as the buyer's continuation with the
+  `continue_payment` anchor. The flow shows a destination only from a reply
+  that names this order and its attempt, and refuses an unbound reply.
+- Where the host admits the sandbox rail, the flow ignores a provider address.
+  The view offers the sandbox payment under `continue_payment` instead, and
+  the flow reads the payment again after it.
 
 ## Refused authority
 
