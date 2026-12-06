@@ -1,3 +1,0 @@
-- Managed subscriptions support a 61-day pause, customer date edits, attributed skip and reschedule outcomes, and optional history-based account nudges and pause forecasts.
-
-Migration: Apply `supabase/migrations/20261202180001_subscription_retention.sql` before exposing the commands. Timed auto-resume shifts the original anchor by the full pause window with an execution-time floor. An in-flight pause can have a previously sent reminder with the earlier cadence-stepped date and resume using the shifted date. Matching legacy reminders remain recorded and prevent duplicates for the same end. Existing receipts and pause rows carry forward. The widened outcomes source feeds both existing analytics views with unchanged predicates.

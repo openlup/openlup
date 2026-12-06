@@ -26,6 +26,12 @@ For an application-owned chain, compare its schema and applied identities with
 the selected catalogue and prepare compatible forwards. Use the package baseline
 for new installs. The runner refuses mismatched ledgers.
 
+If your application already owns equivalent retention or mixed-VAT migrations,
+do not apply OpenLup's forwards on top of them without reconciliation. Compare
+applied identities, SQL definitions and data behaviour, then rehearse a compatible
+forward in your own chain on a restored copy. Preserve the existing ledger and
+verify the resulting capabilities before enabling the matching package code.
+
 ## Enable mixed VAT in managed checkout
 
 For applications using this repository's managed Supabase chain, apply
