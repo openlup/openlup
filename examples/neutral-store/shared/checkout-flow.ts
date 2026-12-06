@@ -564,6 +564,8 @@ export interface CheckoutFlow {
   performPaymentAction(input: PerformPaymentAction): Promise<void>;
   /** Forgets an action form's command key, so its next send is a new command. */
   forgetPaymentAction(input: { id: string; outcome?: SimulatedOutcome }): void;
+  /** Records a buyer edit of an action form: the answer to a send that started before it applies nothing. */
+  editPaymentAction(input: { id: string; outcome?: SimulatedOutcome }): void;
   markReviewPresented(revision: number): void;
   setConsent(revision: number, checked: boolean): void;
 }
@@ -1690,6 +1692,12 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     publish();
   }
 
+  function editPaymentAction(input: { id: string; outcome?: SimulatedOutcome }): void {
+    // The send in flight is no longer current: its answer renders nothing and runs no follow-up read.
+    const slot = slots.get(slotKey(input.id, input.outcome));
+    if (slot) slot.generation += 1;
+  }
+
   // -------------------------------------------------------------------------------------------------------------
   // Snapshot.
   // -------------------------------------------------------------------------------------------------------------
@@ -1788,6 +1796,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     async checkStatus() { if (completionEntry && !disposed) reread.action(); },
     performPaymentAction,
     forgetPaymentAction,
+    editPaymentAction,
     markReviewPresented(revision) {
       if (!review || disposed || revision !== presentedRevision) return;
       review.markPresented(revision);

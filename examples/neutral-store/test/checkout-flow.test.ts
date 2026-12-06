@@ -409,6 +409,43 @@ test('an action form keeps its key for the same input, takes a new one for a cha
   assert.equal(new Set(keys).size, 3);
 });
 
+test('an answer to a send the buyer edited after dispatch applies nothing and reads nothing', async t => {
+  for (const [label, editAfterSend] of [['edited', true], ['unedited', false]] as const) {
+    await t.test(label, async t => {
+      let release: (result: ActionResult) => void = () => {};
+      const { flow, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+        'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+        'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+        'checkout.payment': [{ ok: true, value: { methodKey: null } }],
+        'checkout.tokenPay': [() => new Promise<ActionResult>(resolve => { release = resolve; })],
+      } });
+      flow.begin();
+      await settle();
+      const before = flow.getSnapshot();
+      const pay = before.payment.kind === 'awaiting_payment' ? before.payment.actions.find(action => action.kind === 'pay')! : undefined;
+      assert.ok(pay);
+      const sent = flow.performPaymentAction({ id: pay.id, kind: 'pay', methodKey: 'primary' });
+      await settle();
+      // The buyer selects another method while the payment is held; then the earlier answer arrives.
+      if (editAfterSend) flow.editPaymentAction({ id: pay.id });
+      release({ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched' } });
+      await sent;
+      await settle();
+      const after = flow.getSnapshot();
+      if (editAfterSend) {
+        assert.deepEqual(ops(), ['checkout.recovery', 'checkout.read', 'checkout.payment', 'checkout.tokenPay'], 'no follow-up read');
+        assert.equal(after.paymentView, before.paymentView, 'the view is not replaced');
+        const kept = after.payment.kind === 'awaiting_payment' ? after.payment.actions.find(action => action.id === pay.id) : undefined;
+        assert.deepEqual(kept && 'state' in kept && kept.state, { busy: false, output: { kind: 'loading' } });
+      } else {
+        // The control: an answer to the unedited send replaces the view and reads the status again.
+        assert.deepEqual(ops().slice(3), ['checkout.tokenPay', 'checkout.recovery', 'checkout.read', 'checkout.payment']);
+        assert.notEqual(after.paymentView, before.paymentView);
+      }
+    });
+  }
+});
+
 test('each buyer-link send and send again carries a fresh key and an empty payload', async t => {
   const { flow, calls } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, embeddedBrowser: true, replies: {
     'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],

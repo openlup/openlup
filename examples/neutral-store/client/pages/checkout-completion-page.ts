@@ -18,7 +18,7 @@ const simulateLabels: Record<SimulatedOutcome, CopyKey> = {
 /** One action form of the payment-status page: its fields, submit, reset and output, dispatched through the flow. */
 function actionView(context: PageContext, options: {
   submit: CopyKey; anchor?: ActionAnchor; outcome?: SimulatedOutcome; methods?: readonly PaymentMethodKey[];
-  send(methodKey: PaymentMethodKey | undefined): void; reset(): void;
+  send(methodKey: PaymentMethodKey | undefined): void; reset(): void; edit(): void;
 }) {
   const form = el('form', { class: 'action-form' });
   const output = el('div', { class: 'action-result', role: 'status', 'aria-live': 'polite' });
@@ -34,6 +34,9 @@ function actionView(context: PageContext, options: {
   if (options.outcome) submit.setAttribute(sandboxOutcomeAttribute, options.outcome);
   const reset = button(context.t('newAction'), () => { options.reset(); }, 'secondary');
   append(form, el('p', { class: 'muted small' }, context.t('idempotency')), el('div', { class: 'actions' }, submit, reset), output);
+  // A buyer edit while a send is in flight makes its answer stale: the flow ignores it, with no follow-up read.
+  form.addEventListener('input', () => { options.edit(); });
+  form.addEventListener('change', () => { options.edit(); });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (submit.disabled || !form.isConnected || !form.reportValidity()) return;
@@ -72,6 +75,7 @@ function actionControls(context: PageContext, flow: CheckoutFlow, action: Paymen
         submit: simulateLabels[outcome], outcome,
         send: () => { void flow.performPaymentAction({ id: action.id, kind: 'simulate', outcome }); },
         reset: () => { flow.forgetPaymentAction({ id: action.id, outcome }); },
+        edit: () => { flow.editPaymentAction({ id: action.id, outcome }); },
       })] as const);
       const update = (next: PaymentAction) => {
         if (next.kind !== 'simulate') return;
@@ -91,6 +95,7 @@ function actionControls(context: PageContext, flow: CheckoutFlow, action: Paymen
           } else void flow.performPaymentAction({ id: action.id, kind: action.kind });
         },
         reset: () => { flow.forgetPaymentAction({ id: action.id }); },
+        edit: () => { flow.editPaymentAction({ id: action.id }); },
       });
       view.update(action.state);
       return { nodes: [view.form], update: next => { if ('state' in next) view.update(next.state); } };
