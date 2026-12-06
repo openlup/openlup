@@ -120,7 +120,8 @@ function localInstall(unit) {
   for (const file of ['package.json', 'package-lock.json', 'npm-shrinkwrap.json']) {
     if (lstatSync(resolve(unit.directory, file), { throwIfNoEntry: false })) return true;
   }
-  if (lstatSync(resolve(unit.directory, '../node_modules'), { throwIfNoEntry: false })) return true;
+  const owned = dirname(resolve(unit.directory));
+  if (lstatSync(resolve(owned, 'node_modules'), { throwIfNoEntry: false })) return true;
   const directories = [unit.directory];
   for (const directory of directories) {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -192,7 +193,8 @@ export function admitApplicationClient(root, unit) {
 }
 
 export function checkClientInstall(unit, install = false) {
-  if (admitApplicationClient(resolve(unit.directory, '../..'), unit)) return 0;
+  const root = dirname(dirname(resolve(unit.directory)));
+  if (admitApplicationClient(root, unit)) return 0;
   const installCommand = 'npm --prefix owned/client ci';
   function json(file) {
     try {
