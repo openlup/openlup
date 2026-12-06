@@ -71,6 +71,11 @@ retrying the same intent. A proposal that adds an item must offer the revised
 cart and quote for review. Clear prior consent when the buyer accepts the
 proposal, and require fresh consent before create.
 
+Find the managed quote, checkout, payment and sign-in shapes in
+`shared/operation-types.ts`. A 503 `starter_response_invalid` leaves the command
+outcome uncertain. Keep its original command key and read the authoritative
+checkout state before deciding whether to repeat the operation.
+
 Put the input and result types in `owned/operation-types.ts` as a
 `StoreOperationTypes` augmentation. See “Propose an order bump” in
 `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`. The example

@@ -5,8 +5,8 @@ import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
 import { fixtureRefusal, type StoreConfig } from '../shared/config.ts';
-import { isExpectedTotal, isRecord, matchesExpectedTotal, parseCart, type Cart } from '../shared/offer.ts';
-import type { OperationValue } from '../shared/operation-types.ts';
+import { isRecord, matchesExpectedTotal, parseCart, type Cart } from '../shared/offer.ts';
+import { operationTypes, type OperationValue } from '../shared/operation-types.ts';
 import { fixtureQuote } from './fixture-quote.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
 
@@ -122,6 +122,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     const selection = exclusive ? parseCart(config.id, input.cart) : undefined;
     if (selection && !selection.ok) return refused(selection.issues[0]!.code);
     const selected = selection && selectionKey(selection.cart);
+    // A changed selection follows current admission, even under update_in_place.
+    // Pricing for the latest accepted selection cannot replace its frozen amounts.
     const retainedSelection = recorded && exclusive && selected === recorded.selection;
     const acceptedPrice = priceChanged;
     const resultQuote = retainedSelection ? undefined : await quote(input.cart);
@@ -137,16 +139,17 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value));
     // Once admitted, the fixture script owns replay and changed-payload policy.
     if (!recorded && resultQuote) {
-      if (!isExpectedTotal(input.expectedTotal)) {
+      const reviewedTotal = operationTypes['checkout.create'].input.shape.expectedTotal.safeParse(input.expectedTotal, { jitless: true });
+      if (!reviewedTotal.success) {
         return { ok: false, ...fixtureRefusal('starter_expected_total_required',
           'Checkout received a missing or invalid expectedTotal.',
           'A fresh checkout requires the displayed amountMinor as a nonnegative safe integer and currency as three uppercase letters.',
           'Submit the displayed amountMinor and currency in expectedTotal.', 'Retry checkout with the corrected request.') };
       }
       const total = resultQuote.value.expectedTotal;
-      if (!matchesExpectedTotal(input.expectedTotal, total)) {
+      if (!matchesExpectedTotal(reviewedTotal.data, total)) {
         return { ok: false, ...fixtureRefusal('starter_quote_price_changed',
-          `Checkout received ${input.expectedTotal.amountMinor} ${input.expectedTotal.currency}; the current quote is ${total.amountMinor} ${total.currency} (minor units).`,
+          `Checkout received ${reviewedTotal.data.amountMinor} ${reviewedTotal.data.currency}; the current quote is ${total.amountMinor} ${total.currency} (minor units).`,
           'The submitted total differs from the payable quote.',
           'Refresh the quote and re-accept the displayed total.', 'Retry checkout after accepting the refreshed total.') };
       }

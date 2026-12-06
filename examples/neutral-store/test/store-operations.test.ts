@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import ts from 'typescript';
-import { pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
+import { dispatchAction, pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { createApplication } from '../host/server.ts';
 import type { StoreOperation } from '../host/store-operations.ts';
@@ -132,6 +132,23 @@ test('public store quote calls share a requester quota and the host enforces dec
   for (let count = 0; count < 9; count++) assert.equal((await action('store.quote')).status, 200);
   assert.partialDeepStrictEqual(await action('store.otherQuote'), { status: 429, body: { code: 'starter_store_quote_throttled' } });
   assert.equal((await action('store.otherQuote', undefined, { cookie: 'other-requester' })).status, 200);
+});
+
+test('internal quotes check the serialized public response before returning a value', async t => {
+  const operation = { ...proposal, name: 'store.serializedQuote', quotes: true,
+    handler: ((_, __, context) => context.quote({ cart: { schemaVersion: 1, configuration: config.id,
+      mode: 'one_time', cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] } })) satisfies StoreOperation['handler'],
+  } as const;
+  const bindings = pendingBindings();
+  const preview = await dispatchAction(bindings, 'offer.validate', { cart: { schemaVersion: 1, configuration: config.id,
+    mode: 'one_time', cadenceDays: null, lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] } },
+  { actor: { customerRef: null, operatorRef: null }, commandKey: 'internal-quote-command', config });
+  assert.ok(preview.ok && typeof preview.value === 'object' && preview.value !== null);
+  bindings.actions['offer.validate'] = async () => ({ ...preview, value: Object.defineProperty(
+    { ...preview.value as object }, 'toJSON', { value: () => ({ ...preview.value as object, totalMinor: null }) },
+  ) });
+  const { action } = await host(t, [operation], bindings);
+  assert.deepEqual((await action(operation.name)).body, { ok: false, code: 'starter_response_invalid' });
 });
 
 test('fixture mode selects an owned answer for the active state without invoking the handler', {

@@ -698,6 +698,11 @@ export const storeOperations = [{
 export async function witness() {
   const result = await act('store.proposal', { answer: 'yes' }, 'example-command-key');
   if (result.ok) result.value.proposal.toUpperCase();
+  const continuation = await act('checkout.continuation', { action: 'abandon', locale: 'pl' }, 'example-command-key');
+  if (continuation.ok && 'abandoned' in continuation.value) {
+    const abandoned: boolean = continuation.value.abandoned;
+    void abandoned;
+  }
   // @ts-expect-error The registered input must not fall through to the untyped overload.
   await act('store.proposal', { answer: 42 }, 'example-command-key');
 }

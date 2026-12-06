@@ -1,3 +1,4 @@
+import { operationTypes } from '../shared/operation-types.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { composeSandboxRecoveryPayments, composeExpiredRecovery } from './checkout-recovery.ts';
@@ -497,10 +498,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     });
   };
   const email = (value: unknown, limit: number): value is string => typeof value === 'string' && value.trim().length <= limit
-    && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+    && operationTypes['auth.request'].input.shape.email.safeParse(value, { jitless: true }).success;
   const pad = (started: number) => setTimeout(Math.max(0, 400 - (Date.now() - started)));
   const verify = (kind: 'customer' | 'operator'): ActionBinding => async (payload, context) => {
-    if (typeof payload.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(payload.token) || !context.setCookie) return refused('starter_input_invalid');
+    if (typeof payload.token !== 'string' || !operationTypes['auth.verify'].input.shape.token.safeParse(payload.token, { jitless: true }).success || !context.setCookie) return refused('starter_input_invalid');
     const session = await (kind === 'customer' ? customer.verifyChallenge(payload.token) : operator.verifyChallenge(payload.token));
     if (!session) return refused('starter_auth_invalid');
     sessions.revoke(context.actor.sessionToken);
@@ -525,7 +526,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   actions['auth.verify'] = verify('customer');
   actions['auth.callback'] = verify('customer');
   actions['auth.operator'] = async (payload, context) => {
-    if (payload.token !== undefined) return verify('operator')(payload, context);
+    if (Object.hasOwn(payload, 'token')) return verify('operator')(payload, context);
     if (!email(payload.email, context.config.purchase.inputLimits.email)) return refused('starter_input_invalid');
     const started = Date.now();
     await operator.requestChallenge(payload.email.trim(), async () => { await pad(started); await context.accept?.(); });

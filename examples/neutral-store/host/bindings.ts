@@ -1,9 +1,11 @@
 import type { IncomingMessage } from 'node:http';
 import { createHash } from 'node:crypto';
 import type { StoreConfig } from '../shared/config.ts';
+import { managedOperations, operations } from '../shared/operation-types.ts';
+import { actionAdmissionDocs } from './origin-policy.ts';
 import type { ActionInput, ActionResult, ManagedOperation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
-import { evaluateOffer, parseCart, validateCart } from '../shared/offer.ts';
+import { evaluateOffer, isRecord, parseCart, validateCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
 import type { PgQueryExecutor } from '@openlup/platform/data';
@@ -108,13 +110,42 @@ export function pendingBindings(): ApplicationBindings {
   };
 }
 
-export const customerOperations = new Set<ManagedOperation>([
-  'account.billing', 'account.defaults', 'account.addresses', 'account.paymentPreference', 'account.deliveryPreference', 'subscription.savedAddress',
-  'account.profile', 'account.invoiceCorrection', 'checkout.recoveryStart',
-  'account.read', 'account.orders', 'account.invoice', 'account.consent',
-  'subscription.cancelDirect', 'subscription.cancelFeedback', 'subscription.acceptSaveOffer',
-  'subscription.command', 'subscription.preview', 'subscription.catalog', 'subscription.address', 'return.request',
-]);
+export const customerOperations = new Set(operations.filter(name => managedOperations[name].admission === 'customer'));
+
+type Success = Extract<ActionResult, { ok: true }>;
+type Refusal = Extract<ActionResult, { ok: false }>;
+
+export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput):
+  { ok: true; bytes: string; value: unknown } | Refusal {
+  const fix = 'Return a JSON value matching the starter operation’s success schema.';
+  const invalid = (cause: string, field?: string): Refusal => {
+    console.error(`starter_response_invalid\nObserved: ${operation}${field ? ` at ${field}` : ''}.\nCause: ${cause}\nFix: ${fix}\nRecheck: Run the action’s contract witness.`);
+    return { ok: false, code: 'starter_response_invalid', status: 503, fix, docs: actionAdmissionDocs, ...(field ? { field } : {}) };
+  };
+  try {
+    const bytes = JSON.stringify(result);
+    const wire: unknown = JSON.parse(bytes);
+    if (!isRecord(wire) || wire.ok !== true || !Object.hasOwn(wire, 'value')) {
+      return invalid('The serialized success is missing its value.', 'value');
+    }
+    if (Object.hasOwn(wire, 'replayed') && typeof wire.replayed !== 'boolean') {
+      return invalid('The serialized replay indicator must be boolean.', 'replayed');
+    }
+    const contract = managedOperations[operation];
+    const schema = contract.select?.(input) ?? contract.wire;
+    const parsed = schema?.safeParse(wire.value, { jitless: true });
+    if (parsed && !parsed.success) {
+      // Union failures name the common prefix. Avoid arbitrary keys and validator messages.
+      const path = parsed.error.issues[0]?.path ?? [];
+      const safeKeys = new Set(['checkoutScope', 'expiresAt', 'expectedTotal', 'lines', 'quote', 'replayed', 'tax', 'total']);
+      const safe = path.filter(part => typeof part === 'number' || (typeof part === 'string' && safeKeys.has(part)));
+      return invalid('The serialized value does not match the operation’s success schema.', ['value', ...safe].join('.'));
+    }
+    return { ok: true, bytes, value: wire.value };
+  } catch {
+    return invalid('The success could not be serialized or checked.');
+  }
+}
 
 export interface ActionAdmissionClasses {
   public: true;
@@ -134,8 +165,7 @@ export async function dispatchAction(
   input: ActionInput,
   context: ActionContext,
 ): Promise<ActionResult> {
-  const admission = operation.startsWith('operator.') || operation === 'ingest.submit' ? 'operator'
-    : customerOperations.has(operation) ? 'customer' : 'public';
+  const admission = managedOperations[operation].admission;
   const refusal = actionAdmission(admission, context.actor);
   if (refusal) return refusal;
   const limit = operationLimits[operation];

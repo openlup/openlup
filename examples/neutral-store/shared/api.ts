@@ -1,32 +1,13 @@
 import type { StoreConfig } from './config.ts';
 
-/** Host operations compose existing public ports; this is an application wire contract. */
-export const operations = [
-  'checkout.tokenPay', 'checkout.inlineRetry', 'checkout.payment', 'checkout.paymentSimulate', 'checkout.paymentLink',
-  'checkout.recovery', 'checkout.recoverySimulate', 'checkout.create', 'checkout.continuation', 'checkout.read', 'payment.simulate', 'payment.recover',
-  'account.billing', 'account.defaults', 'account.addresses', 'account.paymentPreference', 'account.deliveryPreference', 'subscription.savedAddress',
-  'account.profile', 'account.invoiceCorrection', 'checkout.recoveryStart', 'operator.paymentLink', 'operator.replacement', 'operator.cancelFulfillment',
-  'account.read', 'account.orders', 'account.invoice', 'account.consent',
-  'subscription.cancelDirect', 'subscription.cancelFeedback', 'subscription.acceptSaveOffer',
-  'subscription.command', 'subscription.preview', 'subscription.catalog', 'subscription.address', 'return.request',
-  'auth.request', 'auth.verify', 'auth.callback', 'auth.signOut', 'auth.operator',
-  'operator.orders', 'operator.order', 'operator.hold', 'operator.release',
-  'operator.cancelUnpaid', 'operator.externalRefund', 'operator.customerSearch',
-  'operator.customer', 'operator.recovery', 'operator.shipments', 'operator.shipment',
-  'operator.label', 'operator.handoff', 'operator.delivery', 'operator.invoice',
-  'operator.returnApprove', 'operator.returnReject',
-  'operator.bundles', 'operator.bundle', 'operator.bundleCommand', 'operator.catalogDrafts', 'operator.catalogPublication',
-  'operator.reviews', 'operator.reviewModerate', 'operator.partners', 'operator.partnerTransition',
-  'review.read', 'review.submit', 'unsubscribe.apply',
-  'tracking.read', 'acquisition.submit', 'research.submit', 'partners.submit',
-  'ingest.submit', 'application.status', 'offer.validate', 'storefront.catalogue', 'catalogue.demoTarget',
-] as const;
+import { managedOperations, operations } from './operation-types.ts';
 
+export { operations };
 export type ManagedOperation = typeof operations[number];
 export type StoreOperationName = `store.${string}`;
 export type Operation = ManagedOperation | StoreOperationName;
 
-/** A fresh `checkout.create` that obtains its key lock later than this after the
+/** A fresh checkout creation that obtains its key lock later than this after the
  * host received it is refused, so "no order under this key" becomes final once a
  * caller's own request timeout plus this bound have passed. A code constant. */
 export const checkoutLateCreateMs = 15_000;
@@ -50,7 +31,7 @@ export interface AppConfigurationResponse {
 }
 
 export function isOperation(value: string): value is Operation {
-  return isStoreOperation(value) || (operations as readonly string[]).includes(value);
+  return isStoreOperation(value) || Object.hasOwn(managedOperations, value);
 }
 
 export function isStoreOperation(value: string): value is StoreOperationName {

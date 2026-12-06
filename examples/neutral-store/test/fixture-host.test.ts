@@ -857,6 +857,70 @@ test('exclusive replay retains the latest accepted selection and the original em
   assert.deepEqual(await script.observer.ledger(subject), before);
 });
 
+test('exclusive HTTP replay admits changed selection before applying update policy', requiresProof, async t => {
+  const owned = structuredClone(config);
+  owned.purchase.taxBasis = 'tax_exclusive';
+  owned.offer.maxUnits = 1;
+  const clock = Date.UTC(2035, 0, 1);
+  const scenario = 'client_action_pending_reload_return';
+  const script = createFixtureBindings({ scenario, identifierSeed: scenario, clock: { now: () => clock },
+    changedPayloadPolicy: 'update_in_place' });
+  const { bindings } = fixtureActions(script, randomUUID(), owned, clock, false, `scenario:${scenario}`);
+  const key = randomUUID();
+  const server = createApplication(bindings, owned, 0).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const send = async (operation: Parameters<typeof dispatchAction>[1], input: unknown, commandKey = key) => {
+    const response = await fetch(origin + '/api/actions/' + operation, { method: 'POST',
+      headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': commandKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input) });
+    return { status: response.status, answer: await response.json() };
+  };
+  const input = purchase();
+  const cart = { ...input.cart, lines: [{ sku: input.cart.lines[0]!.sku, quantity: 1 }] };
+  const quote = await send('offer.validate', { cart });
+  assert.equal(quote.status, 200);
+  const submitted = { ...input, cart, expectedTotal: quote.answer.value.expectedTotal };
+  const first = await send('checkout.create', submitted);
+  assert.equal(first.status, 200);
+  const { token, orderRef, paymentHandoff, tax, total } = first.answer.value;
+  assert.ok(paymentHandoff && tax);
+  const prior = await script.observer.ledger(subject);
+  assert.deepEqual(prior, { ...ledger, orders: 1, payableOrders: 1, holds: 1, attempts: 1 });
+
+  const changed = { ...submitted, cart: { ...cart, lines: [{ sku: cart.lines[0]!.sku, quantity: 2 }] } };
+  const invalid = { status: 409, answer: { ok: false, code: 'quantity_invalid' } };
+  assert.deepEqual(await send('checkout.create', changed, randomUUID()), invalid);
+  assert.deepEqual(await send('checkout.create', changed), invalid);
+  assert.deepEqual(await send('checkout.create', submitted), { ...first, answer: { ...first.answer, replayed: true } });
+
+  const requests = [
+    ['checkout.create', submitted],
+    ['checkout.read', { orderRef, token }],
+    ['checkout.continuation', { action: 'resume' }],
+  ] as const;
+  for (const [operation, body] of requests) {
+    const action = bindings.actions[operation]!;
+    for (const badTax of [{ ...tax, amountMinor: -1 }, { ...tax, currency: 'USD' }]) {
+      bindings.actions[operation] = async (input, call) => {
+        const result = await action(input, call);
+        assert.ok(result.ok);
+        return { ...result, value: { ...(result.value as object), tax: badTax } };
+      };
+      const corrupt = await send(operation, body);
+      assert.equal(corrupt.status, 503, operation);
+      assert.equal(corrupt.answer.code, 'starter_response_invalid');
+    }
+    bindings.actions[operation] = action;
+    const valid = await send(operation, body);
+    assert.equal(valid.status, 200, operation);
+    assert.deepEqual({ orderRef: valid.answer.value.orderRef, paymentHandoff: valid.answer.value.paymentHandoff,
+      total: valid.answer.value.total, tax: valid.answer.value.tax }, { orderRef, paymentHandoff, total, tax });
+  }
+  assert.deepEqual(await script.observer.ledger(subject), prior);
+});
+
 test('exclusive embedded replay and token read retain amounts after settlement', requiresProof, async () => {
   const owned = structuredClone(config);
   owned.purchase.taxBasis = 'tax_exclusive';

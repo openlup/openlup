@@ -1,3 +1,4 @@
+import { operationTypes } from '../shared/operation-types.ts';
 import { isConfiguredLocale } from '../shared/locales.ts';
 import { mintSandboxContinuation, sandboxDisabledRefusal } from './checkout-recovery.ts';
 import { isInitialCheckoutOrder, sameUuid } from './recurring-fence.ts';
@@ -25,7 +26,7 @@ import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { ApplicationBindings, ActionContext } from './bindings.ts';
-import { checkoutOfferContext, parseCart, isRecord, isExpectedTotal, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
+import { checkoutOfferContext, parseCart, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
@@ -194,7 +195,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (!uuid(id)) return null;
     return checkoutHost.readOrder(id);
   };
-  const token = (value: unknown): value is string => typeof value === 'string' && /^rcv_(?:[A-Za-z0-9_-]{43}|[a-f0-9]{64})$/.test(value);
+  const token = (value: unknown): value is string =>
+    operationTypes['checkout.read'].input.options[1].shape.token.safeParse(value, { jitless: true }).success;
   const requester = (context: ActionContext) => ({ headers: {}, ...(context.actor.requesterKey ? { requesterKey: context.actor.requesterKey } : {}) });
   /** Every repeat under an existing key is metered in the repeat bucket before it has any effect. */
   const admitRepeat = (session: PoolClient, context: ActionContext, key: string) => admitCheckoutReplay(
@@ -351,8 +353,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             });
           }
         }
-        if (!isExpectedTotal(payload.expectedTotal)) return refused('starter_expected_total_required');
-        expectedTotal = payload.expectedTotal;
+        const reviewedTotal = operationTypes['checkout.create'].input.shape.expectedTotal.safeParse(payload.expectedTotal, { jitless: true });
+        if (!reviewedTotal.success) return refused('starter_expected_total_required');
+        expectedTotal = reviewedTotal.data;
       }
       // The intent is opened after destination, stock hold and provisional activation.
       // Only a completed checkout can bypass resuming those installation-bound steps.
@@ -724,7 +727,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   };
   actions['payment.simulate'] = async (payload, context) => {
     if (quoteOptions.sandboxWrites === false) return sandboxDisabledRefusal;
-    if (!only(payload, ['orderRef', 'token', 'outcome']) || !['captured', 'refused', 'expired', 'indeterminate'].includes(String(payload.outcome))) return refused('starter_input_invalid');
+    if (!only(payload, ['orderRef', 'token', 'outcome']) || !operationTypes['payment.simulate'].input.options[0].shape.outcome.safeParse(String(payload.outcome), { jitless: true }).success)
+      return refused('starter_input_invalid');
     const order = await authorizedOrder(payload, context);
     if (!order) return refused('starter_order_not_found');
     // Replacement payments belong exclusively to the recovery transition and its durable attempt receipt.
