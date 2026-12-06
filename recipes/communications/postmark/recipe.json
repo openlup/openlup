@@ -5,6 +5,7 @@
   "providerKind": "postmark",
   "displayName": "Postmark Transactional Email (REST API)",
   "summary": "Zero-SDK Postmark Transactional Email REST API recipe with pinned HTTPS egress, X-Postmark-Server-Token auth, streaming byte caps, MessageStream support, and constant-time Basic Auth webhook normalization.",
+  "providerApiVersion": "REST API",
   "regions": [
     "global",
     "US",
@@ -12,9 +13,15 @@
     "EU",
     "APAC"
   ],
+  "capabilityTags": [
+    "transactional-email",
+    "message-streams",
+    "delivery-observations",
+    "webhooks"
+  ],
   "status": "verified",
   "openlupPlatformRange": "^1.4.0",
-  "testedAgainstPlatformVersion": "1.4.0-dev",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/platform/communications"
   ],
@@ -46,6 +53,55 @@
       "SubscriptionChange"
     ]
   },
+  "wiring": {
+    "factoryExport": "createPostmarkEmailTransport",
+    "configTypeExport": "CreatePostmarkEmailTransportOptions",
+    "webhookVerifierExport": "createPostmarkWebhookHandler",
+    "starterSeam": "owned/email-transport.ts",
+    "starterMountSymbol": "createOwnedEmailTransport",
+    "webhookRoute": {
+      "method": "POST",
+      "suggestedPath": "/api/bff/communications/webhooks/postmark",
+      "ackStatus": 200,
+      "ackBody": "ok",
+      "transportAuthNote": "Postmark authenticates webhooks via HTTP Basic Auth credentials embedded in the registered HTTPS webhook URL."
+    }
+  },
+  "credentials": [
+    {
+      "configKey": "serverToken",
+      "envSuggestion": "POSTMARK_SERVER_TOKEN",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "username",
+      "envSuggestion": "POSTMARK_WEBHOOK_USERNAME",
+      "secret": false,
+      "required": true,
+      "target": "webhook",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "password",
+      "envSuggestion": "POSTMARK_WEBHOOK_PASSWORD",
+      "secret": true,
+      "required": true,
+      "target": "webhook",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"

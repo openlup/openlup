@@ -1133,6 +1133,17 @@
       "anchor": "#provider-recipe-contract"
     },
     {
+      "id": "platform-recipe-guardrails",
+      "when": "Single-source provider recipe JSON schemas, manifest/CSP validators, ast-grep rule packs, ESLint flat config, and Tier 2 provider descriptors",
+      "paths": [
+        "packages/platform/src/recipe-guardrails/**",
+        "packages/platform/test/recipe-guardrails/**",
+        "packages/platform/api/recipe-guardrails.api.md"
+      ],
+      "doc": "docs/platform/ARCHITECTURE_AND_EXTENSIONS.md",
+      "anchor": "#provider-recipe-contract"
+    },
+    {
       "id": "platform-internal-helpers",
       "when": "Package-private internal helpers shared across @openlup/platform server modules and conformance harnesses",
       "paths": [

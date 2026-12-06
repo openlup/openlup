@@ -1,18 +1,35 @@
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import {
+  validateAgainstJsonSchema,
+  validateRecipeCspManifest,
+  validateRecipeManifest,
+  type JsonSchemaNode,
+} from "@openlup/platform/recipe-guardrails";
 
 export interface RecipeIndexEntry {
   readonly id: string;
   readonly domain: string;
   readonly providerKind: string;
   readonly displayName: string;
+  readonly summary: string;
+  readonly providerApiVersion?: string;
   readonly status: string;
   readonly regions?: readonly string[];
+  readonly capabilityTags?: readonly string[];
+  readonly contractImports: readonly string[];
+  readonly browserSurfaceKind: string;
+  readonly webhookAuth: string;
+  readonly liveQualificationStatus: string;
+  readonly starterSeam?: string;
+  readonly credentialKeys?: readonly string[];
   readonly openlupPlatformRange: string;
   readonly testedAgainstPlatformVersion: string;
   readonly manifestPath: string;
+  readonly fileDigests: Readonly<Record<string, string>>;
 }
 
 export interface RecipeIndexDocument {
@@ -43,49 +60,8 @@ export interface SyncRecipeIndexResult {
   readonly document?: RecipeIndexDocument;
 }
 
-interface JsonSchemaNode {
-  readonly type?: string;
-  readonly const?: unknown;
-  readonly enum?: readonly unknown[];
-  readonly pattern?: string;
-  readonly format?: string;
-  readonly minLength?: number;
-  readonly maxLength?: number;
-  readonly minItems?: number;
-  readonly uniqueItems?: boolean;
-  readonly required?: readonly string[];
-  readonly additionalProperties?: boolean;
-  readonly properties?: Readonly<Record<string, JsonSchemaNode>>;
-  readonly items?: JsonSchemaNode;
-  readonly allOf?: readonly {
-    readonly if?: JsonSchemaNode;
-    readonly then?: JsonSchemaNode;
-  }[];
-}
-
 const IGNORED_TOP_LEVEL_DIRS = new Set(["schema", "scripts", "node_modules"]);
 const SEMVER_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/u;
-const RFC3339_DATE_TIME_PATTERN =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
-const SUPPORTED_SCHEMA_TYPES = new Set([
-  "object",
-  "array",
-  "string",
-  "integer",
-  "number",
-  "boolean",
-  "null",
-]);
-const regexCache = new Map<string, RegExp>();
-
-function getCompiledRegex(pattern: string): RegExp {
-  let compiled = regexCache.get(pattern);
-  if (!compiled) {
-    compiled = new RegExp(pattern, "u");
-    regexCache.set(pattern, compiled);
-  }
-  return compiled;
-}
 
 function asciiCompare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -101,128 +77,16 @@ function hasUnsafePathSegments(relPath: string): boolean {
   return segments.some((seg) => seg === "" || seg === "." || seg === ".." || seg.startsWith("."));
 }
 
-function validateSchemaNode(
-  value: unknown,
-  schema: JsonSchemaNode,
-  pointer: string,
-  errors: string[],
-): void {
-  if (schema.const !== undefined && value !== schema.const) {
-    errors.push(`${pointer}: expected const ${JSON.stringify(schema.const)}`);
-    return;
+function computeFileDigests(
+  recipeDir: string,
+  allFiles: readonly string[],
+): Readonly<Record<string, string>> {
+  const digests: Record<string, string> = {};
+  for (const rel of [...allFiles].sort(asciiCompare)) {
+    const content = readFileSync(path.join(recipeDir, rel));
+    digests[rel] = `sha256:${createHash("sha256").update(content).digest("hex")}`;
   }
-
-  if (schema.enum && !schema.enum.includes(value)) {
-    errors.push(`${pointer}: expected one of ${JSON.stringify(schema.enum)}`);
-    return;
-  }
-
-  if (schema.type !== undefined) {
-    if (!SUPPORTED_SCHEMA_TYPES.has(schema.type)) {
-      errors.push(`${pointer}: unsupported schema type ${JSON.stringify(schema.type)}`);
-      return;
-    }
-    if (schema.type === "object" && !isPlainObject(value)) {
-      errors.push(`${pointer}: expected object`);
-      return;
-    }
-    if (schema.type === "array" && !Array.isArray(value)) {
-      errors.push(`${pointer}: expected array`);
-      return;
-    }
-    if (schema.type === "string" && typeof value !== "string") {
-      errors.push(`${pointer}: expected string`);
-      return;
-    }
-    if (schema.type === "integer" && (typeof value !== "number" || !Number.isInteger(value))) {
-      errors.push(`${pointer}: expected integer`);
-      return;
-    }
-    if (schema.type === "number" && (typeof value !== "number" || !Number.isFinite(value))) {
-      errors.push(`${pointer}: expected number`);
-      return;
-    }
-    if (schema.type === "boolean" && typeof value !== "boolean") {
-      errors.push(`${pointer}: expected boolean`);
-      return;
-    }
-    if (schema.type === "null" && value !== null) {
-      errors.push(`${pointer}: expected null`);
-      return;
-    }
-  }
-
-  if (isPlainObject(value)) {
-    for (const key of schema.required ?? []) {
-      if (!Object.hasOwn(value, key)) {
-        errors.push(`${pointer}.${key}: missing required property`);
-      }
-    }
-    if (schema.additionalProperties === false) {
-      const allowedProps = schema.properties;
-      for (const key of Object.keys(value)) {
-        if (!allowedProps || !Object.hasOwn(allowedProps, key)) {
-          errors.push(`${pointer}.${key}: unexpected property`);
-        }
-      }
-    }
-    if (schema.properties) {
-      for (const [key, propSchema] of Object.entries(schema.properties)) {
-        if (Object.hasOwn(value, key)) {
-          validateSchemaNode(value[key], propSchema, `${pointer}.${key}`, errors);
-        }
-      }
-    }
-  }
-
-  if (Array.isArray(value)) {
-    if (schema.minItems !== undefined && value.length < schema.minItems) {
-      errors.push(`${pointer}: expected at least ${schema.minItems} items`);
-    }
-    if (schema.uniqueItems) {
-      const seen = new Set<string>();
-      for (const item of value) {
-        const key = JSON.stringify(item);
-        if (seen.has(key)) {
-          errors.push(`${pointer}: duplicate item ${key}`);
-        }
-        seen.add(key);
-      }
-    }
-    if (schema.items) {
-      for (let idx = 0; idx < value.length; idx += 1) {
-        validateSchemaNode(value[idx], schema.items, `${pointer}[${idx}]`, errors);
-      }
-    }
-  }
-
-  if (typeof value === "string") {
-    if (schema.minLength !== undefined && value.length < schema.minLength) {
-      errors.push(`${pointer}: length ${value.length} < minLength ${schema.minLength}`);
-    }
-    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
-      errors.push(`${pointer}: length ${value.length} > maxLength ${schema.maxLength}`);
-    }
-    if (schema.pattern && !getCompiledRegex(schema.pattern).test(value)) {
-      errors.push(`${pointer}: value ${JSON.stringify(value)} does not match /${schema.pattern}/`);
-    }
-    if (schema.format === "date-time") {
-      if (!RFC3339_DATE_TIME_PATTERN.test(value) || Number.isNaN(Date.parse(value))) {
-        errors.push(`${pointer}: value ${JSON.stringify(value)} is not a valid RFC 3339 date-time`);
-      }
-    }
-  }
-
-  if (schema.allOf) {
-    for (const branch of schema.allOf) {
-      if (!branch.if || !branch.then) continue;
-      const condErrors: string[] = [];
-      validateSchemaNode(value, branch.if, pointer, condErrors);
-      if (condErrors.length === 0) {
-        validateSchemaNode(value, branch.then, pointer, errors);
-      }
-    }
-  }
+  return digests;
 }
 
 export function collectRecipeDiskFiles(
@@ -281,7 +145,7 @@ export function discoverRecipeDirectories(recipesRoot: string): string[] {
 export function validateRecipeDirectory(
   recipesRoot: string,
   recipeDir: string,
-  recipeSchema: JsonSchemaNode,
+  recipeSchema?: JsonSchemaNode,
 ): { entry?: RecipeIndexEntry; issues: RecipeValidationIssue[] } {
   const relDir = path.relative(recipesRoot, recipeDir).split(path.sep).join("/");
   const manifestPath = `${relDir}/recipe.json`;
@@ -309,13 +173,20 @@ export function validateRecipeDirectory(
     return { issues };
   }
 
-  const schemaErrors: string[] = [];
-  validateSchemaNode(parsed, recipeSchema, "$", schemaErrors);
+  const schemaErrors = recipeSchema
+    ? validateAgainstJsonSchema(parsed, recipeSchema, recipeSchema, "$")
+    : validateRecipeManifest(parsed).errors;
   for (const message of schemaErrors) {
     issues.push({ manifestPath, field: "schema", message });
   }
   if (!isPlainObject(parsed)) {
     return { issues };
+  }
+  const semanticErrors = validateRecipeManifest(parsed).errors;
+  for (const message of semanticErrors) {
+    if (!schemaErrors.includes(message)) {
+      issues.push({ manifestPath, field: "schema", message });
+    }
   }
 
   const [expectedDomain] = relDir.split("/");
@@ -404,6 +275,22 @@ export function validateRecipeDirectory(
           });
         }
       }
+      const cspRel = parsed.browserSurface.cspManifest;
+      if (typeof cspRel === "string" && diskFilesSet.has(cspRel)) {
+        try {
+          const cspJson = JSON.parse(readFileSync(path.join(recipeDir, cspRel), "utf8"));
+          const cspCheck = validateRecipeCspManifest(cspJson);
+          for (const err of cspCheck.errors) {
+            issues.push({ manifestPath, field: "browserSurface.cspManifest", message: err });
+          }
+        } catch (error) {
+          issues.push({
+            manifestPath,
+            field: "browserSurface.cspManifest",
+            message: `invalid CSP JSON: ${error instanceof Error ? error.message : String(error)}`,
+          });
+        }
+      }
     }
   }
 
@@ -414,17 +301,57 @@ export function validateRecipeDirectory(
   const regions = Array.isArray(parsed.regions)
     ? parsed.regions.filter((r): r is string => typeof r === "string")
     : undefined;
+  const capabilityTags = Array.isArray(parsed.capabilityTags)
+    ? parsed.capabilityTags.filter((t): t is string => typeof t === "string")
+    : undefined;
+  const contractImports = Array.isArray(parsed.contractImports)
+    ? parsed.contractImports.filter((c): c is string => typeof c === "string")
+    : [];
+  const browserSurfaceKind =
+    isPlainObject(parsed.browserSurface) && typeof parsed.browserSurface.kind === "string"
+      ? parsed.browserSurface.kind
+      : "none";
+  const liveQualificationStatus =
+    isPlainObject(parsed.liveQualification) && typeof parsed.liveQualification.status === "string"
+      ? parsed.liveQualification.status
+      : "offline-protocol-only";
+  const starterSeam =
+    isPlainObject(parsed.wiring) && typeof parsed.wiring.starterSeam === "string"
+      ? parsed.wiring.starterSeam
+      : undefined;
+  const credentialKeys = Array.isArray(parsed.credentials)
+    ? parsed.credentials
+        .map((c) => (isPlainObject(c) && typeof c.envSuggestion === "string" ? c.envSuggestion : null))
+        .filter((k): k is string => k !== null)
+    : undefined;
+  const providerApiVersion =
+    typeof parsed.providerApiVersion === "string" ? parsed.providerApiVersion : undefined;
+  const allFiles =
+    isPlainObject(parsed.files) && Array.isArray(parsed.files.allFiles)
+      ? parsed.files.allFiles.filter((f): f is string => typeof f === "string")
+      : [];
+  const fileDigests = computeFileDigests(recipeDir, allFiles);
 
   const entry: RecipeIndexEntry = {
     id: String(parsed.id),
     domain: String(parsed.domain),
     providerKind: String(parsed.providerKind),
     displayName: String(parsed.displayName),
+    summary: String(parsed.summary),
+    ...(providerApiVersion !== undefined ? { providerApiVersion } : {}),
     status: String(parsed.status),
     ...(regions !== undefined ? { regions } : {}),
+    ...(capabilityTags !== undefined ? { capabilityTags } : {}),
+    contractImports,
+    browserSurfaceKind,
+    webhookAuth: String(parsed.webhookAuth),
+    liveQualificationStatus,
+    ...(starterSeam !== undefined ? { starterSeam } : {}),
+    ...(credentialKeys !== undefined ? { credentialKeys } : {}),
     openlupPlatformRange: String(parsed.openlupPlatformRange),
     testedAgainstPlatformVersion: String(parsed.testedAgainstPlatformVersion),
     manifestPath,
+    fileDigests,
   };
 
   return { entry, issues };
@@ -465,7 +392,7 @@ function resolvePlatformVersion(
     return highest;
   }
 
-  return "1.3.0";
+  return "1.6.0";
 }
 
 export function buildRecipeIndex(

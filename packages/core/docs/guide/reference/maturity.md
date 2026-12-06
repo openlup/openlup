@@ -205,6 +205,7 @@ No symbol of this package differs from its subpath's maturity or is deprecated.
 | `./pricing/contracts` | capability | stable |
 | `./promotions` | capability | stable |
 | `./promotions/contracts` | capability | experimental |
+| `./recipe-guardrails` | rail | experimental |
 | `./risk` | capability | stable |
 | `./risk/contracts` | capability | stable |
 | `./risk/server` | capability | stable |

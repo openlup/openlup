@@ -169,6 +169,7 @@ Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualifie
 | `./pricing/contracts` | capability | stable |
 | `./promotions` | capability | stable |
 | `./promotions/contracts` | capability | experimental |
+| `./recipe-guardrails` | rail | experimental |
 | `./risk` | capability | stable |
 | `./risk/contracts` | capability | stable |
 | `./risk/server` | capability | stable |

@@ -7,6 +7,10 @@ import {
   ScriptedPaymentTransportError,
 } from "@openlup/platform/payments/testing";
 import {
+  validateRecipeCspManifest,
+  validateRecipeManifest,
+} from "@openlup/platform/recipe-guardrails";
+import {
   ADYEN_TEST_CHECKOUT_ORIGIN,
   AdyenTransportError,
   createAdyenHttpClient,
@@ -25,127 +29,6 @@ import {
 } from "./fixtures.js";
 
 const RECIPE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-interface JsonSchemaNode {
-  $ref?: string;
-  $defs?: Record<string, JsonSchemaNode>;
-  type?: string;
-  const?: unknown;
-  enum?: readonly unknown[];
-  pattern?: string;
-  minLength?: number;
-  maxLength?: number;
-  minItems?: number;
-  uniqueItems?: boolean;
-  required?: readonly string[];
-  additionalProperties?: boolean;
-  properties?: Record<string, JsonSchemaNode>;
-  items?: JsonSchemaNode;
-  allOf?: readonly JsonSchemaNode[];
-  if?: JsonSchemaNode;
-  then?: JsonSchemaNode;
-}
-
-/** Lightweight Draft 2020-12 JSON Schema validator (zero external dependencies). */
-function validateAgainstJsonSchema(
-  value: unknown,
-  schema: JsonSchemaNode,
-  root: JsonSchemaNode = schema,
-  pointer = "$",
-): string[] {
-  if (schema.$ref) {
-    const refName = schema.$ref.replace(/^#\/\$defs\//u, "");
-    const target = root.$defs?.[refName];
-    if (!target) return [`${pointer}: unresolved $ref ${schema.$ref}`];
-    return validateAgainstJsonSchema(value, target, root, pointer);
-  }
-
-  const errors: string[] = [];
-
-  if (schema.const !== undefined && value !== schema.const) {
-    errors.push(`${pointer}: expected const ${JSON.stringify(schema.const)}, got ${JSON.stringify(value)}`);
-  }
-
-  if (schema.enum && !schema.enum.includes(value)) {
-    errors.push(`${pointer}: value ${JSON.stringify(value)} not in enum ${JSON.stringify(schema.enum)}`);
-  }
-
-  if (schema.type) {
-    const actualType = Array.isArray(value) ? "array" : value === null ? "null" : typeof value;
-    if (actualType !== schema.type) {
-      errors.push(`${pointer}: expected type ${schema.type}, got ${actualType}`);
-      return errors;
-    }
-  }
-
-  if (typeof value === "string") {
-    if (schema.minLength !== undefined && value.length < schema.minLength) {
-      errors.push(`${pointer}: string shorter than minLength ${schema.minLength}`);
-    }
-    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
-      errors.push(`${pointer}: string longer than maxLength ${schema.maxLength}`);
-    }
-    if (schema.pattern !== undefined && !new RegExp(schema.pattern, "u").test(value)) {
-      errors.push(`${pointer}: string ${JSON.stringify(value)} does not match pattern ${schema.pattern}`);
-    }
-  }
-
-  if (Array.isArray(value)) {
-    if (schema.minItems !== undefined && value.length < schema.minItems) {
-      errors.push(`${pointer}: array length ${value.length} < minItems ${schema.minItems}`);
-    }
-    if (schema.uniqueItems) {
-      const seen = new Set(value.map((item) => JSON.stringify(item)));
-      if (seen.size !== value.length) {
-        errors.push(`${pointer}: duplicate items violate uniqueItems`);
-      }
-    }
-    if (schema.items) {
-      value.forEach((item, idx) => {
-        errors.push(...validateAgainstJsonSchema(item, schema.items!, root, `${pointer}[${idx}]`));
-      });
-    }
-  }
-
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const record = value as Record<string, unknown>;
-    if (schema.required) {
-      for (const key of schema.required) {
-        if (!(key in record)) {
-          errors.push(`${pointer}: missing required property ${JSON.stringify(key)}`);
-        }
-      }
-    }
-    if (schema.additionalProperties === false && schema.properties) {
-      for (const key of Object.keys(record)) {
-        if (!(key in schema.properties)) {
-          errors.push(`${pointer}: unexpected additional property ${JSON.stringify(key)}`);
-        }
-      }
-    }
-    if (schema.properties) {
-      for (const [key, propSchema] of Object.entries(schema.properties)) {
-        if (key in record) {
-          errors.push(...validateAgainstJsonSchema(record[key], propSchema, root, `${pointer}.${key}`));
-        }
-      }
-    }
-  }
-
-  if (schema.allOf) {
-    for (const branch of schema.allOf) {
-      if (branch.if && branch.then) {
-        if (validateAgainstJsonSchema(value, branch.if, root, pointer).length === 0) {
-          errors.push(...validateAgainstJsonSchema(value, branch.then, root, pointer));
-        }
-      } else {
-        errors.push(...validateAgainstJsonSchema(value, branch, root, pointer));
-      }
-    }
-  }
-
-  return errors;
-}
 
 function listRecipeFilesOnDisk(dir: string, prefix = ""): string[] {
   const results: string[] = [];
@@ -200,12 +83,6 @@ describe("recipes/payments/adyen — Stage 1 & Stage 2 conformance + anti-slop g
   });
 
   it("validates recipe.json and browser/csp.json against JSON Schemas, exact disk inventory, and staticCapabilities parity", () => {
-    const recipeSchema = JSON.parse(
-      readFileSync(path.resolve(RECIPE_DIR, "../../schema/recipe.schema.json"), "utf8"),
-    ) as JsonSchemaNode;
-    const cspSchema = JSON.parse(
-      readFileSync(path.resolve(RECIPE_DIR, "../../schema/csp.schema.json"), "utf8"),
-    ) as JsonSchemaNode;
     const manifest = JSON.parse(readFileSync(path.join(RECIPE_DIR, "recipe.json"), "utf8")) as Record<string, unknown>;
     const csp = JSON.parse(readFileSync(path.join(RECIPE_DIR, "browser/csp.json"), "utf8")) as Record<string, unknown>;
     const index = JSON.parse(readFileSync(path.resolve(RECIPE_DIR, "../../index.json"), "utf8")) as {
@@ -213,16 +90,17 @@ describe("recipes/payments/adyen — Stage 1 & Stage 2 conformance + anti-slop g
     };
 
     // Full JSON Schema validation (including egressOrigins regex with {liveUrlPrefix} and if/then browserSurface).
-    expect(validateAgainstJsonSchema(manifest, recipeSchema)).toEqual([]);
-    expect(validateAgainstJsonSchema(csp, cspSchema)).toEqual([]);
+    expect(validateRecipeManifest(manifest)).toEqual({ ok: true, errors: [] });
+    expect(validateRecipeCspManifest(csp)).toEqual({ ok: true, errors: [] });
 
     // Negative control: invalid egress origin or unexpected extra property must fail schema validation.
-    expect(
-      validateAgainstJsonSchema(
-        { ...manifest, egressOrigins: ["http://insecure.example.com"], extraKey: true },
-        recipeSchema,
-      ).length,
-    ).toBeGreaterThanOrEqual(2);
+    const invalidResult = validateRecipeManifest({
+      ...manifest,
+      egressOrigins: ["http://insecure.example.com"],
+      extraKey: true,
+    });
+    expect(invalidResult.ok).toBe(false);
+    expect(invalidResult.errors.length).toBeGreaterThanOrEqual(2);
 
     expect(manifest.staticCapabilities).toEqual(projectAdyenStaticCapabilities());
 

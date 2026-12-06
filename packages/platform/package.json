@@ -87,7 +87,8 @@
   },
   "imports": {
     "#catalog/schema": "./dist/catalog/catalogSchemaDescription.js",
-    "#catalog-testing/projector": "./dist/catalog/testing/catalogExtensionConformance.js"
+    "#catalog-testing/projector": "./dist/catalog/testing/catalogExtensionConformance.js",
+    "#recipe-guardrails": "./dist/recipe-guardrails/index.js"
   },
   "exports": {
     "./package.json": "./package.json",
@@ -105,6 +106,11 @@
       "types": "./dist/adapter-kit/index.d.ts",
       "import": "./dist/adapter-kit/index.js",
       "default": "./dist/adapter-kit/index.js"
+    },
+    "./recipe-guardrails": {
+      "types": "./dist/recipe-guardrails/index.d.ts",
+      "import": "./dist/recipe-guardrails/index.js",
+      "default": "./dist/recipe-guardrails/index.js"
     },
     "./accounting": {
       "types": "./dist/accounting/index.d.ts",

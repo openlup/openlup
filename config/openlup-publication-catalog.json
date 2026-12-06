@@ -4466,6 +4466,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/api/recipe-guardrails.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/api/risk-contracts.api.md",
       "class": "public-output"
     },
@@ -9238,6 +9242,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/recipe-guardrails/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/recipe-guardrails/schemas.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/risk/contracts/index.ts",
       "class": "public-output"
     },
@@ -12486,6 +12498,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/recipe-guardrails/recipeGuardrails.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/risk/adapters.test.ts",
       "class": "public-output"
     },
@@ -12959,6 +12975,10 @@
     },
     {
       "path": "public/platform/og/social-preview.png",
+      "class": "public-output"
+    },
+    {
+      "path": "recipes/AGENTS.template.md",
       "class": "public-output"
     },
     {

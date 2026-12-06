@@ -190,6 +190,7 @@ const sourceFiles = (prefix = "") => [`${prefix}**/*.${SOURCE_EXTENSIONS}`];
 export const PLATFORM_MODULE_GRAPH = {
   accounting: { contracts: true, values: [], types: [] },
   "adapter-kit": { values: ["http"], types: [] },
+  "recipe-guardrails": { values: [], types: [] },
   channels: { contracts: true, values: [], types: [] },
   observability: { contracts: true, values: [], types: [] },
   "channels/server": { values: ["channels", "bff", "inventory", "http"], types: [] },

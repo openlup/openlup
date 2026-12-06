@@ -5,6 +5,7 @@
   "providerKind": "quickbooks_online",
   "displayName": "QuickBooks Online (Accounting REST v3)",
   "summary": "Zero-SDK QuickBooks Online Accounting v3 ledger-export recipe with OAuth2 refresh-token auth, strict numeric realmId pinning, exact BigInt minor-unit conversion, Request-Id idempotency, and DocNumber readback.",
+  "providerApiVersion": "Accounting REST v3",
   "regions": [
     "global",
     "US",
@@ -12,9 +13,16 @@
     "EU",
     "APAC"
   ],
+  "capabilityTags": [
+    "ledger-export",
+    "journal-entries",
+    "oauth2-refresh",
+    "idempotency-key",
+    "readback"
+  ],
   "status": "exemplar",
   "openlupPlatformRange": "^1.4.0",
-  "testedAgainstPlatformVersion": "1.4.0-dev",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/platform/accounting",
     "@openlup/platform/accounting/contracts",
@@ -52,6 +60,58 @@
     "supportsIdempotencyKey": true,
     "requiresCredentials": true
   },
+  "wiring": {
+    "factoryExport": "createQuickBooksOnlineAdapter",
+    "configTypeExport": "CreateQuickBooksOnlineAdapterOptions",
+    "starterSeam": "owned/accounting-exporter.ts",
+    "starterMountSymbol": "createOwnedAccountingExporter"
+  },
+  "credentials": [
+    {
+      "configKey": "realmId",
+      "envSuggestion": "QUICKBOOKS_REALM_ID",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "clientId",
+      "envSuggestion": "QUICKBOOKS_CLIENT_ID",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "clientSecret",
+      "envSuggestion": "QUICKBOOKS_CLIENT_SECRET",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "refreshToken",
+      "envSuggestion": "QUICKBOOKS_REFRESH_TOKEN",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"

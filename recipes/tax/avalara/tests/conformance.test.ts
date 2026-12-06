@@ -9,6 +9,7 @@ import {
   type TaxConformanceSubjectV1,
 } from "@openlup/platform/tax";
 import type { TaxCalculationPortV1, TaxReverseRequestV1 } from "@openlup/platform/tax/contracts";
+import { validateRecipeManifest } from "@openlup/platform/recipe-guardrails";
 import {
   AVALARA_ORIGINS,
   AvalaraTransportError,
@@ -58,127 +59,6 @@ function collectRelativeFiles(dir: string, root: string): string[] {
     }
   }
   return collected.sort();
-}
-
-interface JsonSchemaNode {
-  $ref?: string;
-  $defs?: Record<string, JsonSchemaNode>;
-  type?: string;
-  const?: unknown;
-  enum?: readonly unknown[];
-  pattern?: string;
-  format?: string;
-  minLength?: number;
-  maxLength?: number;
-  minItems?: number;
-  uniqueItems?: boolean;
-  required?: readonly string[];
-  additionalProperties?: boolean;
-  properties?: Record<string, JsonSchemaNode>;
-  items?: JsonSchemaNode;
-  allOf?: readonly JsonSchemaNode[];
-  if?: JsonSchemaNode;
-  then?: JsonSchemaNode;
-}
-
-const RFC3339_DATE_TIME_REGEX =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/u;
-
-function validateAgainstJsonSchema(
-  value: unknown,
-  schema: JsonSchemaNode,
-  root: JsonSchemaNode = schema,
-  pointer = "$",
-): string[] {
-  if (schema.$ref) {
-    const refName = schema.$ref.replace(/^#\/\$defs\//u, "");
-    const target = root.$defs?.[refName];
-    if (!target) return [`${pointer}: unresolved $ref ${schema.$ref}`];
-    return validateAgainstJsonSchema(value, target, root, pointer);
-  }
-  const errors: string[] = [];
-  if (schema.const !== undefined && value !== schema.const) {
-    errors.push(`${pointer}: expected const ${JSON.stringify(schema.const)}, got ${JSON.stringify(value)}`);
-  }
-  if (schema.enum && !schema.enum.includes(value)) {
-    errors.push(`${pointer}: value ${JSON.stringify(value)} not in enum`);
-  }
-  if (schema.type) {
-    const actualType = Array.isArray(value) ? "array" : value === null ? "null" : typeof value;
-    if (actualType !== schema.type) {
-      errors.push(`${pointer}: expected type ${schema.type}, got ${actualType}`);
-      return errors;
-    }
-  }
-  if (typeof value === "string") {
-    if (schema.minLength !== undefined && value.length < schema.minLength) {
-      errors.push(`${pointer}: string shorter than minLength ${schema.minLength}`);
-    }
-    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
-      errors.push(`${pointer}: string longer than maxLength ${schema.maxLength}`);
-    }
-    if (schema.pattern !== undefined && !new RegExp(schema.pattern, "u").test(value)) {
-      errors.push(`${pointer}: string ${JSON.stringify(value)} does not match pattern ${schema.pattern}`);
-    }
-    if (
-      schema.format === "date-time" &&
-      (!RFC3339_DATE_TIME_REGEX.test(value) || !Number.isFinite(Date.parse(value)))
-    ) {
-      errors.push(`${pointer}: string ${JSON.stringify(value)} is not a valid date-time`);
-    }
-  }
-  if (Array.isArray(value)) {
-    if (schema.minItems !== undefined && value.length < schema.minItems) {
-      errors.push(`${pointer}: array length ${value.length} < minItems ${schema.minItems}`);
-    }
-    if (schema.uniqueItems) {
-      const seen = new Set(value.map((item) => JSON.stringify(item)));
-      if (seen.size !== value.length) {
-        errors.push(`${pointer}: duplicate items violate uniqueItems`);
-      }
-    }
-    if (schema.items) {
-      value.forEach((item, idx) => {
-        errors.push(...validateAgainstJsonSchema(item, schema.items!, root, `${pointer}[${idx}]`));
-      });
-    }
-  }
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const record = value as Record<string, unknown>;
-    if (schema.required) {
-      for (const key of schema.required) {
-        if (!(key in record)) {
-          errors.push(`${pointer}: missing required property ${JSON.stringify(key)}`);
-        }
-      }
-    }
-    if (schema.additionalProperties === false && schema.properties) {
-      for (const key of Object.keys(record)) {
-        if (!(key in schema.properties)) {
-          errors.push(`${pointer}: unexpected additional property ${JSON.stringify(key)}`);
-        }
-      }
-    }
-    if (schema.properties) {
-      for (const [key, propSchema] of Object.entries(schema.properties)) {
-        if (key in record) {
-          errors.push(...validateAgainstJsonSchema(record[key], propSchema, root, `${pointer}.${key}`));
-        }
-      }
-    }
-  }
-  if (schema.allOf) {
-    for (const branch of schema.allOf) {
-      if (branch.if && branch.then) {
-        if (validateAgainstJsonSchema(value, branch.if, root, pointer).length === 0) {
-          errors.push(...validateAgainstJsonSchema(value, branch.then, root, pointer));
-        }
-      } else {
-        errors.push(...validateAgainstJsonSchema(value, branch, root, pointer));
-      }
-    }
-  }
-  return errors;
 }
 
 const EXPECTED_BASIC_AUTH = `Basic ${Buffer.from(
@@ -892,18 +772,17 @@ function createAvalaraConformanceSubject(
 
 describe("recipes/tax/avalara — manifest, schema & inventory parity", () => {
   it("validates recipe.json against recipes/schema/recipe.schema.json (Draft 2020-12) and rejects invalid manifests", () => {
-    const schema = JSON.parse(
-      readFileSync(resolve(RECIPES_ROOT, "schema/recipe.schema.json"), "utf8"),
-    ) as JsonSchemaNode;
     const manifest = JSON.parse(readFileSync(resolve(RECIPE_ROOT, "recipe.json"), "utf8"));
-    expect(validateAgainstJsonSchema(manifest, schema)).toEqual([]);
+    expect(validateRecipeManifest(manifest)).toEqual({ ok: true, errors: [] });
 
     const invalidManifest = {
       ...manifest,
       egressOrigins: ["http://insecure.avatax.example"],
-      extraField: true,
+      extraKey: true,
     };
-    expect(validateAgainstJsonSchema(invalidManifest, schema).length).toBeGreaterThanOrEqual(2);
+    const invalidResult = validateRecipeManifest(invalidManifest);
+    expect(invalidResult.ok).toBe(false);
+    expect(invalidResult.errors.length).toBeGreaterThanOrEqual(2);
   });
 
   it("matches recipe.json staticCapabilities, exact disk allFiles inventory, and recipes/index.json catalog entry", () => {

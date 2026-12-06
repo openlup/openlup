@@ -5,6 +5,7 @@
   "providerKind": "easypost",
   "displayName": "EasyPost Multi-Carrier Rates (REST v2)",
   "summary": "Zero-SDK EasyPost REST v2 multi-carrier shipping rate quote recipe with HTTP Basic auth, strict HTTPS origin pinning, exact BigInt decimal money parsing, and zero-I/O capability pre-flight.",
+  "providerApiVersion": "REST v2",
   "regions": [
     "global",
     "US",
@@ -12,9 +13,14 @@
     "EU",
     "APAC"
   ],
+  "capabilityTags": [
+    "multi-carrier",
+    "rate-quoting",
+    "courier"
+  ],
   "status": "exemplar",
   "openlupPlatformRange": "^1.4.0",
-  "testedAgainstPlatformVersion": "1.4.0-dev",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/platform/shipping",
     "@openlup/platform/shipping/contracts"
@@ -46,6 +52,25 @@
     ],
     "requiresCredentials": true
   },
+  "wiring": {
+    "factoryExport": "createEasyPostCarrierRateAdapter",
+    "configTypeExport": "EasyPostCarrierRateAdapterConfig",
+    "starterSeam": "owned/quote-shipping.ts",
+    "starterMountSymbol": "createQuoteShipping"
+  },
+  "credentials": [
+    {
+      "configKey": "apiKey",
+      "envSuggestion": "EASYPOST_API_KEY",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"
