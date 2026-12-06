@@ -346,9 +346,22 @@ ${current.slice(predecessor.length)}`;
 
 export const starterClientImportFiles = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"] as const;
 export const starterClientBoundaryFiles = [
-  ...starterClientImportFiles, "client-unit.mjs",
+  ...starterClientImportFiles, "client-unit.mjs", "dev.mjs", "package.json",
   "tsconfig.client-types.json", "shared/operation-types.ts", "host/store-operations.ts", "lifecycle-refusals.mjs",
 ] as const;
+
+export function reconcileClientBoundaryCustomization(
+  app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0],
+  path: typeof starterClientBoundaryFiles[number],
+) {
+  const edit = path === "package.json" ? (previous: string) => {
+    const manifest = JSON.parse(previous);
+    manifest.scripts = { ...manifest.scripts, "local:check": "node --version" };
+    return JSON.stringify(manifest, null, 2) + "\n";
+  } : "\n// Local client boundary customization.\n";
+  return reconcileManagedCustomization(app, predecessor, applyRefused, path,
+    `owned/upgrade-notes/client-${path.split("/").at(-1)}.txt`, edit);
+}
 
 export function proveStarterMountCollision(app: string) {
   const path = join(app, "owned/host-mount.ts");
@@ -388,16 +401,16 @@ export function reconcileDocumentCustomization(app: string, predecessor: string,
 
 export function reconcileManagedCustomization(
   app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0],
-  managedPath: string, path: string, edit: string,
+  managedPath: string, path: string, edit: string | ((previous: string) => string),
 ) {
   const managed = join(app, managedPath);
-  const customized = Buffer.from(predecessor + edit);
+  const customized = Buffer.from(typeof edit === "string" ? predecessor + edit : edit(predecessor));
   writeFileSync(managed, customized);
   assertUpgradeConflict(applyRefused(), managedPath);
   const current = readFileSync(managed);
   assert.deepEqual(current, customized, `refused upgrade changed ${managedPath}`);
 
-  const bytes = current.subarray(Buffer.byteLength(predecessor));
+  const bytes = typeof edit === "string" ? current.subarray(Buffer.byteLength(predecessor)) : current;
   mkdirSync(dirname(join(app, path)), { recursive: true });
   writeFileSync(join(app, path), bytes, { flag: "wx" });
   writeFileSync(managed, predecessor);

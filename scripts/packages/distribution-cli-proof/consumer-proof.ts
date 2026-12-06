@@ -37,6 +37,7 @@ import {
   starterCheckoutCopy,
   starterCheckoutFiles,
   starterClientBoundaryFiles,
+  reconcileClientBoundaryCustomization,
   starterClientImportFiles,
   starterCompose,
   starterDisplayFiles,
@@ -302,8 +303,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   });
   if (!pair.pristine && clientBoundaryReplacements.length) phase("owned-client-boundary-reconciliation", () => {
     for (const path of clientBoundaryReplacements) {
-      recordPlanReconciliation(reconcileManagedCustomization(app, from.files[path]!, applyRefused, path,
-        `owned/upgrade-notes/client-${path.split("/").at(-1)}.txt`, "\n// Local client boundary customization.\n"));
+      recordPlanReconciliation(reconcileClientBoundaryCustomization(app, from.files[path]!, applyRefused, path));
     }
   });
   for (const path of pair.pristine ? [] : readinessChanges.filter(path => Object.hasOwn(from.files, path))) {

@@ -40,6 +40,15 @@ Keep those files and entries out of the browser source. Use `import type` for
 `shared/locales.ts`. `npm run typecheck` checks the managed project and delegates
 to the declared unit's TypeScript project, which can configure JSX independently.
 
+A manually declared React/Vite client can set `host.client.dependencyMode` to
+`"application"`. Keep `owned/client/tsconfig.json` and use `"vite build"` for
+`buildCommand` and `"vite"` for an optional development command. Run `npm ci`
+at the application root. If admission reports a missing root lock entry, run
+`npm install` at the application root and commit the lockfile. Remove the unit's
+npm manifest, lock or shrinkwrap, and any `node_modules` under the unit or
+directly under `owned/`. Leave
+`dependencyMode` unset for a client with its own complete npm recipe.
+
 ## Add a store operation
 
 Export `storeOperations` from `owned/host-mount.ts`. Each entry names a

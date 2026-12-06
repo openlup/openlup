@@ -344,6 +344,7 @@
     "AGENTS.template.md",
     "README.template.md",
     "extract.mjs",
+    "test/application-client.proof.mjs",
     "test/extract.test.ts",
     "test/fixtures/client-unit/README.md",
     "test/fixtures/client-unit/configurator.spec.ts.txt",
