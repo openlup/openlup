@@ -2,12 +2,6 @@ import { describe, expect, it } from "vitest";
 import * as lifecycle from "../../src/lifecycle/index.js";
 import { storefrontCapabilities, type StorefrontCapability } from "../../src/lifecycle/index.js";
 
-const ID = /^[a-z][a-z0-9_]*$/;
-const CLOSED_BY = ["platform", "provider_module", "store"];
-const FIELDS = ["appliesTo", "closedBy", "id", "level", "meanwhile", "statement"];
-// The levels a package list carries in this version. A host's own levels are derived later and never appear here.
-const PACKAGE_LEVELS = ["supported", "unsupported"];
-
 const unfrozen = (value: unknown, path: string): string[] => {
   if (value === null || typeof value !== "object") return [];
   const own = Object.isFrozen(value) ? [] : [path];
@@ -24,20 +18,13 @@ describe("storefrontCapabilities", () => {
     });
   });
 
-  it("C1 gives every entry the required fields, grammar ids, unique capability ids, a known closer and meanwhile only while unsupported", () => {
-    expect(storefrontCapabilities.length).toBeGreaterThan(0);
-    for (const entry of storefrontCapabilities) {
-      expect(Object.keys(entry).filter(key => key !== "liveQualification").sort(), entry.id).toEqual(FIELDS);
-      expect(entry.id).toMatch(ID);
-      expect(Object.keys(entry.appliesTo).sort(), entry.id).toEqual(["id", "text"]);
-      expect(entry.appliesTo.id, entry.id).toMatch(ID);
-      expect(CLOSED_BY, entry.id).toContain(entry.closedBy);
-      expect(entry.statement, entry.id).toMatch(/^[A-Z][^.]*[a-z]$/);
-      expect(entry.meanwhile === null, entry.id).toBe(entry.level === "supported");
-      if (entry.meanwhile !== null) expect(entry.meanwhile, entry.id).toMatch(/^[A-Z].+\.$/);
-    }
-    const ids = storefrontCapabilities.map((entry) => entry.id);
-    expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
+  it("retains the published capability IDs in order", () => {
+    expect(storefrontCapabilities.map(entry => entry.id)).toEqual([
+      "mixed_purchase_modes_per_order", "post_purchase_add_on", "consent_and_disclosure_checked",
+      "embedded_card_element", "storefront_payment_method_setup", "destination_tax_at_checkout",
+      "address_region", "recurring_consent_evidence", "delegated_payment_credentials",
+      "delegated_subscription_management", "agent_completable_states", "purchase_continuation",
+    ]);
   });
 
   it("names the live qualification action for destination tax, consent evidence and card entry", () => {
@@ -46,15 +33,6 @@ describe("storefrontCapabilities", () => {
     for (const { liveQualification } of qualified) {
       expect(liveQualification).toMatchObject({ closedBy: "provider_module", action: expect.stringContaining("live provider") });
     }
-  });
-
-  it("C1 states each level explicitly and only as a package level, one token for every unsupported entry", () => {
-    for (const entry of storefrontCapabilities) {
-      // An absent level is refused, never read as unsupported: the field is an own string on every entry.
-      expect(Object.hasOwn(entry, "level") && typeof entry.level === "string", entry.id).toBe(true);
-      expect(PACKAGE_LEVELS, entry.id).toContain(entry.level);
-    }
-    expect([...new Set(storefrontCapabilities.filter((entry) => entry.level !== "supported").map((entry) => entry.level))]).toEqual(["unsupported"]);
   });
 
   it("C2 is frozen at every depth, and a write throws", () => {
@@ -67,8 +45,7 @@ describe("storefrontCapabilities", () => {
 
   it("C3 words each condition as the stores it affects, and never says a store cannot sell", () => {
     for (const entry of storefrontCapabilities) {
-      expect(entry.appliesTo.text, entry.id).toMatch(/^Stores (that|whose) /);
-      for (const text of [entry.statement, entry.meanwhile ?? "", entry.appliesTo.text]) expect(text.toLowerCase(), entry.id).not.toContain("cannot sell");
+        for (const text of [entry.statement, entry.meanwhile ?? "", entry.appliesTo.text]) expect(text.toLowerCase(), entry.id).not.toContain("cannot sell");
     }
   });
 

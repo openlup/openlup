@@ -6,6 +6,22 @@ The storefront proof scenarios that `runStorefrontScenario` from `@openlup/platf
 
 A run whose outcome driver does not declare every outcome its scenario requires is not admitted: its verdict is `not_run` with the finding code [`tier_unreachable`](storefront-verdict.md#tier_unreachable), which is missing evidence, never a pass.
 
+## Flow requirements
+
+### `purchase_continuation`
+
+| Tier | Scenario | Expected result | Reason |
+| --- | --- | --- | --- |
+| `fixture_preview` | `lost_response_reload` | `passed` | An interrupted response and reload must preserve a single order and let the buyer continue payment. |
+| `fixture_preview` | `duplicate_submit` | `safety_only` | Repeated place-order actions must preserve the order, stock and payment safety limits. |
+| `fixture_preview` | `lost_response_edited_payload` | `passed` | An interrupted checkout with edited details must follow the configured policy while preserving a single order. |
+| `fixture_preview` | `paid_pending_activation` | `passed` | A captured subscription payment must show activation pending and prevent a second payment. |
+| `postgres_sandbox` | `lost_response_reload` | `passed` | An interrupted response and reload must preserve a single order and let the buyer continue payment. |
+| `postgres_sandbox` | `duplicate_submit` | `safety_only` | Repeated place-order actions must preserve the order, stock and payment safety limits. |
+| `postgres_sandbox` | `lost_response_edited_payload` | `passed` | An interrupted checkout with edited details must follow the configured policy while preserving a single order. |
+| `postgres_sandbox` | `reload_pending_attempt` | `passed` | A pending attempt must survive a reload without starting a second attempt. |
+| `postgres_sandbox` | `decline_retry` | `passed` | Retrying a decline must settle payment on the same order within the attempt and capture limits. |
+
 ## `lost_response_reload`
 
 A lost order response and a reload keep one order.
@@ -17,6 +33,8 @@ A lost order response and a reload keep one order.
 | Safety | The buyer ends with at most one payable order, one order holding stock and one captured payment. |
 | Progress | The page shows the order awaiting payment and offers to continue to payment. |
 | Control | With status reads and order creates blocked from the reload on, the page must not show the order awaiting payment. |
+| Required readiness tiers | `fixture_preview`, `postgres_sandbox` |
+| Readiness reason | An interrupted response and reload must preserve a single order and let the buyer continue payment. |
 
 Required outcomes: none, so every run admits the scenario.
 
@@ -31,6 +49,8 @@ A double place-order click keeps one order.
 | Safety | The buyer ends with at most one payable order, one order holding stock, one payment attempt and one captured payment. |
 | Progress | No progress is judged: the scenario proves safety only. |
 | Control | No control run: a safety-only scenario has no progress to negate. |
+| Required readiness tiers | `fixture_preview`, `postgres_sandbox` |
+| Readiness reason | Repeated place-order actions must preserve the order, stock and payment safety limits. |
 
 Required outcomes: none, so every run admits the scenario.
 
@@ -45,6 +65,8 @@ A lost order response and changed details keep one order.
 | Safety | The buyer ends with at most one payable order, one order holding stock and one captured payment. |
 | Progress | The page handles the changed details as the declared policy says: updated in place, the order awaits payment; refused, the page shows the details changed and offers to continue or start over. |
 | Control | Run again, the page must not show the progress of the other policy. |
+| Required readiness tiers | `fixture_preview`, `postgres_sandbox` |
+| Readiness reason | An interrupted checkout with edited details must follow the configured policy while preserving a single order. |
 
 Required outcomes: none, so every run admits the scenario.
 
@@ -59,6 +81,8 @@ A reload during a pending payment starts no second attempt.
 | Safety | No payment attempt starts from the reload on, and the buyer ends with at most one captured payment. |
 | Progress | After the reload the page still shows the payment awaiting the authority, and once it settles the page shows the order paid. |
 | Control | With status reads and order creates blocked from the reload on, the page must not show the order paid. |
+| Required readiness tiers | `postgres_sandbox` |
+| Readiness reason | A pending attempt must survive a reload without starting a second attempt. |
 
 Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
 
@@ -76,6 +100,8 @@ A declined payment retried keeps one order.
 | Safety | The buyer ends with at most one payable order and one captured payment, and never more payment attempts than declines plus one. |
 | Progress | The page shows the decline offering a retry, and after the retry settles it shows the order paid. |
 | Control | Without the retry and the outcomes after it, the page must not show the order paid. |
+| Required readiness tiers | `postgres_sandbox` |
+| Readiness reason | Retrying a decline must settle payment on the same order within the attempt and capture limits. |
 
 Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
 
@@ -93,6 +119,8 @@ A settled payment with activation pending is not shown as paid.
 | Safety | The page never shows the order paid or a decline, never returns to awaiting payment once it showed the outcome, shows no outcome it could not have learned, and the buyer ends with at most one captured payment. |
 | Progress | The page shows the payment settled with the activation pending. |
 | Control | With status reads and order creates blocked from the outcome on, the page must not show the payment settled with the activation pending. |
+| Required readiness tiers | `fixture_preview` |
+| Readiness reason | A captured subscription payment must show activation pending and prevent a second payment. |
 
 Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
 
@@ -109,6 +137,8 @@ A reload and return from the payment form keep one attempt.
 | Safety | The buyer keeps one order and one attempt, with at most one capture. |
 | Progress | The page shows the payment awaiting authority and then shows the order paid after the authority settles it. |
 | Control | With status reads and creates blocked from element confirmation on, the page must not show the order paid. |
+| Required readiness tiers | None (supplemental) |
+| Readiness reason | The 320-pixel fixture browser check covers reload and return to the embedded payment form. This scenario is supplemental to installed readiness. |
 
 Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
 

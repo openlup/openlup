@@ -20,6 +20,19 @@ import { isHostedCi, reportFlakyRetries } from './ci-flaky-retry.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const execute = promisify(execFile);
+const fixtureRecheck = 'Rerun the starter browser command with --tier fixture.';
+
+class FixtureDiagnostic extends Error {
+  constructor(code, observed, cause, fix) {
+    super(`${code}
+Observed: ${observed}
+Cause: ${cause}
+Fix: ${fix}
+Recheck: ${fixtureRecheck}`);
+    this.code = code;
+  }
+}
+
 const visibilityCheck = `const fs = require('node:fs');
 for (const path of ['/run/secrets/starter_runtime_password', ...process.argv.slice(1)]) {
   try { fs.closeSync(fs.openSync(path, 'r')); } catch (error) {
@@ -329,7 +342,10 @@ export async function proveScaffoldFixture(app, run) {
   const verdictDir = join(app, '.context/storefront-verdicts');
   const requireExit = async (label, file, args, expected, environment) => {
     const { status, output } = await run(file, args, environment);
-    if (status !== expected) throw new Error(`starter_scaffold_${label}: exit ${status}, expected ${expected}`);
+    if (status !== expected) {
+      throw new FixtureDiagnostic(`starter_scaffold_${label}`, `The scaffold step exited with ${status}; expected ${expected}.`,
+        'The installed scaffold command did not complete as expected.', 'Check the scaffold step and its installed dependencies.');
+    }
     return output;
   };
   await rm(declaration);
@@ -348,7 +364,11 @@ export async function proveScaffoldFixture(app, run) {
     const owned = verdict?.build.clients.find(client => client.name === 'owned');
     const submit = verdict?.steps.find(step => step.run === 'clean' && step.action === 'place_order'
       && step.commands.some(command => command.operation === 'create'));
-    if (!owned || submit?.clientBuild !== `owned:${owned.digest}`) throw new Error(`starter_scaffold_owned_submit_missing: ${scenario}`);
+    if (!owned || submit?.clientBuild !== `owned:${owned.digest}`) {
+      throw new FixtureDiagnostic('starter_scaffold_owned_submit_missing', `No scaffold-owned checkout submit was proved for ${scenario}.`,
+        'The fixture verdict lacks a create command attributed to the scaffold build.',
+        'Check the checkout submit handler and the serving build recorded in the fixture verdict.');
+    }
   }
   const view = join(app, 'owned/client/src/checkout.tsx');
   const source = await readFile(view, 'utf8');
@@ -532,28 +552,7 @@ export function browserArguments(app, reference, name, localImage, proofRun, { s
 }
 
 const fixtureStatesSpec = 'browser/fixture-mode.spec.ts';
-export const fixtureStateTests = [
-  // Keep the required states independent of the catalogue that generates their tests.
-  ...[
-    'browse.default',
-    'cart.with_selection',
-    'checkout.declined',
-    'checkout.awaiting_authority',
-    'checkout.pending_attempt',
-    'checkout.paid_pending_activation',
-    'checkout.expired',
-    'checkout.recovery_link_expired',
-    'checkout.consent_required',
-    'checkout.price_changed',
-    'checkout.tax_added',
-    'checkout.declined_retry_same_attempt',
-    'checkout.handoff_resumed',
-    'checkout.payment_form_unavailable',
-    'checkout.payment_form_loading',
-    'checkout.payment_form_ready',
-    'checkout.payment_form_failed',
-    'account.signed_in',
-  ].map(id => `fixture address opens ${id}`),
+const fixtureBehaviorTests = [
   'exclusive fixture quotes render tax and payable',
   'exclusive one-time review clears assent when tax changes at the same payable',
   ...[320, 1280].map(width => `exclusive subscription merchandise-only revalidation clears assent at ${width} pixels`),
@@ -623,6 +622,34 @@ Fix: check the selected specs, host inputs and pinned Chromium shell.
 Recheck: ${recheck}`);
     throw error;
   }
+}
+
+function installedPlatformEntry(app, entry) {
+  const installed = createRequire(join(app, 'package.json'));
+  return pathToFileURL(installed.resolve(`@openlup/platform/${entry}`));
+}
+
+export async function readInstalledFixtureCatalogue(app) {
+  const { storefrontFixtureStates } = await import(installedPlatformEntry(app, 'storefront/testing').href);
+  if (!Array.isArray(storefrontFixtureStates)) {
+    throw new FixtureDiagnostic('starter_browser_fixture_catalogue_missing',
+      '@openlup/platform/storefront/testing does not export a storefrontFixtureStates array.',
+      'The installed @openlup/platform package is missing the fixture state catalogue.',
+      'Use a candidate package that exports storefrontFixtureStates from @openlup/platform/storefront/testing.');
+  }
+  return storefrontFixtureStates;
+}
+
+export async function runFixtureStateWitness(storefrontFixtureStates, { report, run, privateValues }) {
+  await runRequiredBrowserWitness({
+    label: 'named fixture states', report, privateValues,
+    requiredTitles: [...storefrontFixtureStates.map(({ id }) => `fixture address opens ${id}`), ...fixtureBehaviorTests],
+    recheck: fixtureRecheck,
+    run: async () => {
+      try { await run(); }
+      catch (error) { throw new Error('starter_browser_fixture_states_failed', { cause: error }); }
+    },
+  });
 }
 
 async function stageOwnedRestart(app, defer, command, env) {
@@ -763,8 +790,13 @@ export async function runCatalogueUpgrade({ tier, groups, manifest, commit, loca
   await prove(manifest, commit, { reference, localImage, containerArguments: browserContainerArguments });
 }
 
-export function starterBrowserFailure(error, phase) {
+export function starterBrowserFailure(error, phase, privateValues = []) {
   // Never publish assertion bodies, SQL details, connection strings or child errors.
+  if (error instanceof FixtureDiagnostic) {
+    try { scanPrivateOutput(error.message, privateValues); }
+    catch { return new Error(error.code); }
+    return error;
+  }
   if (phase === 'catalogue_upgrade') {
     const code = error?.code;
     if (code === 'starter_catalogue_browser_server_not_ready') return new Error(code);
@@ -781,6 +813,113 @@ export function starterBrowserFailure(error, phase) {
   return new Error(/^starter_[A-Za-z_]+$/u.test(error.message) ? error.message : `starter_browser_${phase}_failed${refusal ? `_${refusal}` : ''}`);
 }
 
+function fixtureSlotKey({ scenario, tier, profile, channel, width }) {
+  return JSON.stringify([scenario, tier, profile, channel, width ?? null]);
+}
+
+/** Exercise ordinary installed verification with older positives and a real newer rejection. */
+export async function proveRetainedFixtureHistory(app, rejected, verify) {
+  const testing = installedPlatformEntry(app, 'storefront/testing');
+  const { storefrontScenarios } = await import(testing.href);
+  const { purchaseContinuationFlow } = await import(installedPlatformEntry(app, 'lifecycle').href);
+  // This CI witness sits outside the public package API. Use the runner's installed control calculation.
+  const { controlIdentity, effectiveControl, POLICIES } = await import(new URL('../registry/scenarioControl.js', testing).href);
+  const {
+    expectedStorefrontResult, fixtureOutcomes, judgeStorefrontVerdict, proofOwnsCheckout, readStorefrontProof,
+    recordStorefrontRun, storefrontBuildIdentity, storefrontVerdictBasename, writeStorefrontVerdict,
+  } = await import(pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href);
+  const tier = 'fixture_preview';
+  const proof = await readStorefrontProof(app, tier);
+  const identity = await storefrontBuildIdentity(app, proof, undefined, tier);
+  const clientBuild = 'owned:' + identity.build.clients.find(item => item.name === 'owned').digest;
+  const { surfaces } = proof.proofFile.routes;
+  const checkoutPath = proofOwnsCheckout(proof) ? surfaces.checkout : surfaces.cart;
+  const { configurations, changedPayloadPolicy = POLICIES[0], autoProgress = [] } = proof.proofFile;
+  const requirements = purchaseContinuationFlow.tiers.find(item => item.id === tier).scenarios;
+  const slots = new Map();
+  for (const { id: scenario, result } of requirements) {
+    for (const profile of configurations) {
+      for (const { id: channel, widths = [undefined] } of purchaseContinuationFlow.channels) {
+        for (const width of widths) {
+          const slot = { scenario, tier, profile, channel, width };
+          slots.set(fixtureSlotKey(slot), { slot, result });
+        }
+      }
+    }
+  }
+  const plantedKey = fixtureSlotKey({ scenario: 'duplicate_submit', tier, profile: proof.configuration, channel: 'browser_ui', width: 1280 });
+  if (fixtureSlotKey(rejected) !== plantedKey || !slots.has(plantedKey))
+    throw new Error('starter_owned_fixture_rejected_slot_missing');
+
+  // Retained support records isolate admission and precedence. The browser runs supply the checkout evidence.
+  const supportTag = `support-${randomBytes(12).toString('hex')}`;
+  for (const [index, { slot, result }] of [...slots.values()].entries()) {
+    const { scenario, width, profile } = slot;
+    const target = storefrontScenarios.find(item => item.id === scenario);
+    const expected = expectedStorefrontResult(target, fixtureOutcomes);
+    const control = controlIdentity(effectiveControl(target, changedPayloadPolicy, autoProgress));
+    const runId = `${supportTag}-${index}`;
+    const row = {
+      ...slot, formatVersion: 1, runId,
+      completedAt: '2000-01-01T00:00:00.000Z', result, findings: [], build: identity.build,
+      control: { ...control, applied: control.kind !== 'none' },
+      harness: { ...identity.harness, catalogueVersion: 1, observer: 'fixture', declaredOutcomes: expected.declared,
+        autoProgress, adapter: { kind: 'default', fields: [], digest: null } },
+      steps: [{ index: 0, run: 'clean', phase: 'stimulus', action: 'place_order', expectedAnchor: null, observedAnchors: [],
+        path: checkoutPath, clientBuild, elapsedMs: 1, ledger: null,
+        commands: [{ operation: 'create', ordinal: 0, key: { present: true, sameAs: null } }] }],
+      checkoutCreates: [{ path: checkoutPath, build: clientBuild }],
+      stimulus: { create: 1 }, durations: { totalMs: 1, byPhase: {} },
+    };
+    const judged = judgeStorefrontVerdict(expected, row, { runId, scenario, width, proof: { ...proof, configuration: profile }, identity, tier });
+    if (!judged.ok) {
+      throw new FixtureDiagnostic('starter_owned_fixture_support_verdict',
+        `The supporting verdict for ${fixtureSlotKey(slot)} failed judgement: ${judged.reason}.`,
+        'The supporting verdict does not match the installed fixture proof.',
+        'Check its build identity, control and recorded outcome against the declared slot.');
+    }
+    await writeStorefrontVerdict(app, row);
+    await recordStorefrontRun(app, supportTag, { runId, scenario, width, tier, configuration: profile });
+  }
+
+  const check = async withRejection => {
+    const { storefront } = await verify();
+    const flow = storefront.flows.find(item => item.id === continuationId);
+    const fixture = flow.proven.tiers.find(item => item.id === tier);
+    const present = new Map(fixture.present.map(item => [fixtureSlotKey(item), item]));
+    const invalid = [...slots].filter(([key, { result }]) => {
+      const row = present.get(key);
+      const rejectedSlot = withRejection && key === plantedKey;
+      return row?.freshness !== 'current' || row.result !== (rejectedSlot ? 'failed' : result) || Boolean(row.refusal) !== rejectedSlot;
+    }).map(([key]) => key);
+    const extra = [...present.keys()].filter(key => !slots.has(key));
+    if (fixture.state !== (withRejection ? 'unmet' : 'met') || invalid.length || extra.length || fixture.present.length !== slots.size) {
+      const observed = `${fixture.state}; invalid or missing slots: ${invalid.join(', ') || 'none'}; unexpected slots: ${extra.join(', ') || 'none'}.`;
+      if (withRejection) {
+        throw new FixtureDiagnostic('starter_owned_fixture_rejected_verification_credit', observed,
+          'Installed verification did not give the newer wrong-build rejection precedence in exactly its slot.',
+          'Check the restored rejection and the effective verdict for each slot in lifecycle.mjs verify --json.');
+      }
+      throw new FixtureDiagnostic('starter_owned_fixture_support_not_credited', observed,
+        'Installed verification did not credit the full set of current supporting fixture verdicts.',
+        'Check the listed slots, their retained verdicts and run manifests in lifecycle.mjs verify --json.');
+    }
+    return present;
+  };
+  const basename = storefrontVerdictBasename(rejected);
+  const rejectedPath = join(app, storefrontVerdictDirectory, basename);
+  const saved = await mkdtemp(join(dirname(app), 'owned-fixture-rejection-'));
+  const savedPath = join(saved, basename);
+  await rename(rejectedPath, savedPath);
+  try { await check(false); }
+  finally { await rename(savedPath, rejectedPath); }
+
+  const refusal = (await check(true)).get(plantedKey).refusal;
+  if (!refusal?.observed.startsWith('failed —') || !refusal.cause.includes('clients_mismatch') ||
+    !refusal.fix.includes('serving build') || !refusal.recheck.includes('proof:fixture'))
+    throw new Error('starter_owned_fixture_rejected_verification_diagnostic');
+}
+
 /** Run the documented owned-submit witness against the installed starter. */
 export async function proveOwnedFixtureCheckout(app, run) {
   const relative = 'owned/storefront-proof.json';
@@ -793,7 +932,12 @@ export async function proveOwnedFixtureCheckout(app, run) {
     await copyFile(join(unit, file + '.txt'), join(unit, file));
   const requireExit = async (label, file, args, expected, pattern, environment) => {
     const { status, output } = await run(file, args, environment);
-    if (status !== expected || pattern && !pattern.test(output)) throw new Error(`starter_owned_fixture_${label}: exit ${status}, expected ${expected}`);
+    if (status !== expected || pattern && !pattern.test(output)) {
+      const observed = status === expected ? 'The expected diagnostic was missing.' : `The command exited with ${status}; expected ${expected}.`;
+      throw new FixtureDiagnostic(`starter_owned_fixture_${label}`, observed,
+        'The installed command did not produce the exit or diagnostic required by the owned checkout witness.',
+        'Check the selected fixture scenario and its command status and diagnostics.');
+    }
     return output;
   };
   await requireExit('install', 'npm', ['--prefix', 'owned/client', 'ci', '--ignore-scripts', '--no-audit', '--fund=false'], 0);
@@ -826,8 +970,12 @@ export async function proveOwnedFixtureCheckout(app, run) {
     return JSON.parse(await readFile(join(directory, `duplicate_submit.1280.${runId}.json`), 'utf8'));
   };
   const assertVerdict = (row, result, code) => {
-    if (row.result !== result || code && !row.findings.some(item => item.code === code))
-      throw new Error(`starter_owned_fixture_verdict: ${row.result}, expected ${result} ${code ?? ''}`);
+    if (row.result !== result || code && !row.findings.some(item => item.code === code)) {
+      throw new FixtureDiagnostic('starter_owned_fixture_verdict',
+        `The fixture verdict was ${row.result}; expected ${result}${code ? ` with ${code}` : ''}.`,
+        'The recorded checkout result or finding differs from the witness expectation.',
+        'Check the fixture verdict and the browser actions that produced it.');
+    }
   };
 
   await declare(undefined);
@@ -839,63 +987,10 @@ export async function proveOwnedFixtureCheckout(app, run) {
   await rename(directory, join(history, 'mixed-client'));
   await declare(checkout + '?leave-owned=1', false);
 
-  const installed = createRequire(join(app, 'package.json'));
-  const { purchaseContinuationFlow } = await import(pathToFileURL(installed.resolve('@openlup/platform/lifecycle')).href);
-  const { storefrontScenarios } = await import(pathToFileURL(installed.resolve('@openlup/platform/storefront/testing')).href);
-  const {
-    expectedStorefrontResult, fixtureOutcomes, judgeStorefrontVerdict, proofOwnsCheckout, readStorefrontProof,
-    recordStorefrontRun, storefrontBuildIdentity, writeStorefrontVerdict,
-  } = await import(pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href);
-  const tier = 'fixture_preview';
-  const proof = await readStorefrontProof(app, tier);
-  const identity = await storefrontBuildIdentity(app, proof, undefined, tier);
-  const clientBuild = 'owned:' + identity.build.clients.find(item => item.name === 'owned').digest;
-  const supports = purchaseContinuationFlow.tiers.find(item => item.id === tier).scenarios;
-  for (const { id } of supports) {
-    const scenario = storefrontScenarios.find(item => item.id === id);
-    const expected = expectedStorefrontResult(scenario, fixtureOutcomes);
-    const { kind, action, negates } = scenario.control;
-    const policies = scenario.steps.find(step => step.kind === 'expect' && step.byPolicy)?.byPolicy;
-    const alternate = policies && Object.keys(policies).find(policy => policy !== proof.proofFile.changedPayloadPolicy);
-    const checkoutPath = proofOwnsCheckout(proof) ? proof.proofFile.routes.surfaces.checkout : checkout;
-    for (const width of [320, 1280]) {
-      const runId = `support-${id}-${width}`;
-      const row = {
-        formatVersion: 1, runId, scenario: id, width, tier, channel: 'browser_ui', profile: proof.configuration,
-        completedAt: '2000-01-01T00:00:00.000Z', result: expected.result, findings: [], build: identity.build,
-        control: { kind, negates: alternate ? policies[alternate].state : negates, applied: kind !== 'none', ...(action ? { action } : {}) },
-        harness: { ...identity.harness, catalogueVersion: 1, observer: 'fixture', declaredOutcomes: expected.declared,
-          autoProgress: proof.proofFile.autoProgress ?? [], adapter: { kind: 'default', fields: [], digest: null } },
-        steps: [{ index: 0, run: 'clean', phase: 'stimulus', action: 'place_order', expectedAnchor: null, observedAnchors: [],
-          path: checkoutPath, clientBuild, elapsedMs: 1, ledger: null,
-          commands: [{ operation: 'create', ordinal: 0, key: { present: true, sameAs: null } }] }],
-        checkoutCreates: [{ path: checkoutPath, build: clientBuild }],
-        stimulus: { create: 1 }, durations: { totalMs: 1, byPhase: {} },
-      };
-      const judged = judgeStorefrontVerdict(expected, row, { runId, scenario: id, width, proof, identity, tier });
-      if (!judged.ok) throw new Error(`starter_owned_fixture_support_verdict: ${id} ${width} ${judged.reason}`);
-      await writeStorefrontVerdict(app, row);
-      await recordStorefrontRun(app, 'support-fixture', { runId, scenario: id, width, tier, configuration: proof.configuration });
-    }
-  }
-  const verify = async () => JSON.parse(await requireExit('verify', process.execPath, ['lifecycle.mjs', 'verify', '--json'], 2))
-    .storefront.flows[0].proven.tiers.find(item => item.id === tier);
-  const before = await verify();
-  if (before.state !== 'met' || before.present.length !== supports.length * 2)
-    throw new Error('starter_owned_fixture_support_not_credited');
-
   const rejected = await runBrowser('wrong_build', 1, /clients_mismatch/u);
   assertVerdict(rejected, 'failed', 'clients_mismatch');
-  const fixture = await verify();
-  const failures = fixture.present.filter(row => row.result === 'failed' && row.freshness === 'current');
-  if (fixture.state !== 'unmet' || fixture.present.length !== before.present.length || failures.length !== 1 ||
-    fixture.present.some(row => row.freshness !== 'current') ||
-    failures[0].scenario !== 'duplicate_submit' || failures[0].width !== 1280)
-    throw new Error('starter_owned_fixture_rejected_verification_credit');
-  const refusal = failures[0].refusal;
-  if (!refusal?.observed.startsWith('failed —') || !refusal.cause.includes('clients_mismatch') ||
-    !refusal.fix.includes('serving build') || !refusal.recheck.includes('proof:fixture'))
-    throw new Error('starter_owned_fixture_rejected_verification_diagnostic');
+  await proveRetainedFixtureHistory(app, rejected, async () =>
+    JSON.parse(await requireExit('verify', process.execPath, ['lifecycle.mjs', 'verify', '--json'], 2)));
   await requireExit('verify_text', process.execPath, ['lifecycle.mjs', 'verify'], 2, /Observed: failed — .*duplicate_submit.*\nCause: .*clients_mismatch/u);
 
   await declare(checkout);
@@ -1071,6 +1166,7 @@ export async function runStarterBrowser(options) {
       }
       assertInstalledPackages(app, ['@openlup/core', '@openlup/outbox', '@openlup/platform']);
       if (options.tier === 'fixture') {
+        const fixtureCatalogue = await readInstalledFixtureCatalogue(app);
         console.log(`Starter fixture install: ${Math.round(performance.now() - installStarted)} ms`);
         phase = 'fixture_browser_download';
         const downloadStarted = performance.now();
@@ -1099,9 +1195,8 @@ export async function runStarterBrowser(options) {
         }
         await assertOrdinaryFixtureReadiness(app, command, env);
         phase = 'fixture_states';
-        await runRequiredBrowserWitness({
-          label: 'named fixture states', report, requiredTitles: fixtureStateTests, privateValues,
-          recheck: 'Rerun the starter browser command with --tier fixture.',
+        await runFixtureStateWitness(fixtureCatalogue, {
+          report, privateValues,
           run: () => command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', fixtureStatesSpec,
             '--retries=0', '--reporter=dot,json', '--output=.context/fixture-state-results'], app,
           { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }),
@@ -1420,7 +1515,7 @@ ${error.cause?.stderr ?? ''}` };
       provePublishedCatalogueUpgrade(manifest, commit, browser);
     });
   } catch (error) {
-    throw starterBrowserFailure(error, phase);
+    throw starterBrowserFailure(error, phase, privateValues);
   } finally {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);

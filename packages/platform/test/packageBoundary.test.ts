@@ -84,10 +84,10 @@ function specifiers(source: string, contracts = false): string[] {
   return found;
 }
 
-type ModuleGraph = Record<string, { contracts?: unknown }>;
+type ModuleGraph = Record<string, { contracts?: unknown; internal?: unknown; entries?: string[] }>;
 
 // Read the declaration without importing repository tooling across the package
-// boundary. Only the fixed contracts flag is relevant to this package proof.
+// boundary. Read the flags and dependency entries used by this package proof.
 function readModuleGraph(source: string): ModuleGraph {
   const file = ts.createSourceFile("eslint.config.js", source, ts.ScriptTarget.Latest, true);
   const declaration = file.statements.filter(ts.isVariableStatement).flatMap((statement) => [...statement.declarationList.declarations])
@@ -96,11 +96,23 @@ function readModuleGraph(source: string): ModuleGraph {
   return Object.fromEntries(declaration.initializer.properties.map((module) => {
     if (!ts.isPropertyAssignment(module) || !ts.isObjectLiteralExpression(module.initializer)
       || !(ts.isIdentifier(module.name) || ts.isStringLiteral(module.name))) throw new Error("Expected a literal module declaration");
-    const contracts = module.initializer.properties.filter((property) => ts.isPropertyAssignment(property)
-      && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === "contracts");
-    if (contracts.length > 1) throw new Error("Duplicate contracts declaration");
-    const flag = contracts[0] as ts.PropertyAssignment | undefined;
-    return [module.name.text, flag ? { contracts: flag.initializer.kind === ts.SyntaxKind.TrueKeyword ? true : flag.initializer.getText(file) } : {}];
+    const properties = module.initializer.properties.filter(ts.isPropertyAssignment);
+    const initializer = (key: string) => {
+      const matches = properties.filter(({ name }) => (ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === key);
+      if (matches.length > 1) throw new Error(`Duplicate ${key} declaration`);
+      return matches[0]?.initializer;
+    };
+    const flag = (key: string) => {
+      const value = initializer(key);
+      return value?.kind === ts.SyntaxKind.TrueKeyword ? true : value?.getText(file);
+    };
+    const entries = ["values", "types"].flatMap((key) => {
+      const value = initializer(key);
+      if (!value) return [];
+      if (!ts.isArrayLiteralExpression(value) || !value.elements.every(ts.isStringLiteral)) throw new Error(`Expected literal ${key} entries`);
+      return value.elements.map((entry) => entry.text);
+    });
+    return [module.name.text, { contracts: flag("contracts"), internal: flag("internal"), entries }];
   }));
 }
 
@@ -133,8 +145,17 @@ function sourceImportAllowed(file: string, specifier: string, graph: ModuleGraph
 function assertModuleExports(modules: string[], graph: ModuleGraph, manifestExports: Record<string, unknown>, hasFile: (path: string) => boolean, nestedEntries: string[] = []): void {
   // `./package.json` exports the manifest for tooling; it is not a module entry.
   const { "./package.json": _manifestExport, ...exports } = manifestExports;
+  const internalEntries = Object.keys(graph).filter((entry) => graph[entry]!.internal !== undefined);
+  for (const entry of internalEntries) {
+    expect(graph[entry]!.internal, `${entry} internal declaration`).toBe(true);
+    expect(graph[entry]!.contracts, `${entry} contracts declaration`).toBeUndefined();
+    expect(/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(entry), `${entry} is a nested internal entry`).toBe(true);
+    expect(modules.includes(entry.split("/")[0]!), `${entry} belongs to an existing module`).toBe(true);
+    expect(nestedEntries).not.toContain(entry);
+    expect(hasFile(`${entry}/index.ts`), `${entry}/index.ts`).toBe(true);
+  }
   expect(Object.keys(graph).sort()).toEqual([
-    ...modules, ...nestedEntries.filter((entry) => Object.hasOwn(graph, entry)),
+    ...modules, ...nestedEntries.filter((entry) => Object.hasOwn(graph, entry)), ...internalEntries,
   ].sort());
   const entries = modules.flatMap((module) => {
     expect(graph[module]!.contracts === undefined || graph[module]!.contracts === true, `${module} contracts declaration`).toBe(true);
@@ -194,6 +215,11 @@ function relativeImportAllowed(path: string, specifier: string): boolean {
   // into a nested public entry require that exact manifest declaration.
   const callerEntry = path.split("/").slice(0, 2).join("/");
   const targetEntry = target.split("/").slice(0, 2).join("/");
+  if (graph[targetEntry]?.internal === true) {
+    const caller = Object.hasOwn(graph, callerEntry) ? callerEntry : ownModule;
+    return caller === targetEntry
+      || (target === `${targetEntry}/index.js` && graph[caller]?.entries?.includes(targetEntry) === true);
+  }
   // Internal directories are not new public entries. Keep declared nested
   // entry implementations isolated while allowing ordinary same-module files.
   if (ownModule === targetModule && !target.endsWith("/index.js") && (!declared(targetEntry) || targetEntry === callerEntry)) return true;
@@ -469,10 +495,24 @@ describe("package source boundary", () => {
     expect(inputs.filter(path => /commerce\/index\.ts$|(?:^|\/)(?:payments?|subscriptions?)\//u.test(path))).toEqual([]);
   });
 
-  it.each(files)("$path reaches another module only through that module's public entry", ({ path, source }) => {
+  it.each(files)("$path reaches another module only through a permitted entry", ({ path, source }) => {
     for (const specifier of specifiers(source).filter((value) => value.startsWith("."))) {
       expect(relativeImportAllowed(path, specifier), `${path} imports ${specifier}`).toBe(true);
     }
+  });
+
+  it("keeps the storefront registry private and exposes only its entry to proof consumers", () => {
+    expect(Object.hasOwn(platformExports, "./storefront/registry")).toBe(false);
+    expect(graph["storefront/registry"]?.internal).toBe(true);
+    for (const [file, entry] of [
+      ["lifecycle/storefrontVerification.ts", "../storefront/registry/index.js"],
+      ["storefront/testing/scenarios.ts", "../registry/index.js"],
+    ] as const) {
+      expect(relativeImportAllowed(file, entry)).toBe(true);
+      expect(relativeImportAllowed(file, entry.replace("index.js", "definition.js"))).toBe(false);
+    }
+    expect(relativeImportAllowed("storefront/index.ts", "./registry/index.js")).toBe(false);
+    expect(relativeImportAllowed("payments/index.ts", "../storefront/registry/index.js")).toBe(false);
   });
 
   it.each(files.filter(({ path }) => path.startsWith("blob/")))("$path has no data-module imports, including types", ({ source }) => {

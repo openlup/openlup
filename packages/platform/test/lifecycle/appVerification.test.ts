@@ -1,10 +1,13 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { ReadinessInput, StorefrontReadinessObservation } from "@openlup/core/readiness";
 import { verifyApp } from "../../src/lifecycle/appVerification.js";
-import { storefrontScenarioControls } from "../../src/lifecycle/purchaseContinuationFlow.js";
-import { POLICIES, type EffectiveControl } from "../../src/storefront/testing/runnerTypes.js";
-import { effectiveControl } from "../../src/storefront/testing/runnerValidation.js";
-import { storefrontCapabilities, storefrontSellStatus, type StorefrontVerdict } from "../../src/lifecycle/index.js";
+import { effectiveControl, POLICIES, storefrontRegistry, type EffectiveControl } from "../../src/storefront/registry/index.js";
+import { purchaseContinuationFlow as lifecycleFlow, storefrontCapabilities, storefrontSellStatus, type StorefrontVerdict } from "../../src/lifecycle/index.js";
 import { evaluateStorefrontFlow, purchaseContinuationFlow, storefrontScenarios } from "../../src/storefront/testing/index.js";
 
 function composition(): ReadinessInput {
@@ -126,6 +129,72 @@ function verdicts(): StorefrontVerdict[] {
 }
 
 describe("storefront verification", () => {
+  it("retains the exact installed flow requirements, gap and shared frozen aliases", () => {
+    const recovery = [
+      { id: "lost_response_reload", result: "passed" },
+      { id: "duplicate_submit", result: "safety_only" },
+      { id: "lost_response_edited_payload", result: "passed" },
+    ];
+    expect(lifecycleFlow).toBe(purchaseContinuationFlow);
+    expect(purchaseContinuationFlow).toEqual({
+      id: "purchase_continuation", supported: true,
+      operations: ["checkout.create", "checkout.read", "checkout.continuation", "checkout.payment", "checkout.recovery"],
+      channels: [{ id: "browser_ui", widths: [320, 1280] }],
+      tiers: [
+        { id: "fixture_preview", scenarios: [...recovery, { id: "paid_pending_activation", result: "passed" }] },
+        { id: "postgres_sandbox", scenarios: [...recovery, { id: "reload_pending_attempt", result: "passed" }, { id: "decline_retry", result: "passed" }] },
+      ],
+      gaps: [{ observed: "paid_pending_activation is outside the required postgres_sandbox coverage.",
+        cause: "The starter PostgreSQL driver does not produce activation_pending.",
+        fix: expect.any(String), recheck: expect.any(String) }],
+    });
+    const frozen = (value: unknown): boolean => value === null || typeof value !== "object"
+      || Object.isFrozen(value) && Object.values(value).every(frozen);
+    expect(frozen(purchaseContinuationFlow)).toBe(true);
+    expect(purchaseContinuationFlow.tiers[0]!.scenarios[0]).toBe(purchaseContinuationFlow.tiers[1]!.scenarios[0]);
+  });
+
+  it("prints the nonblocking PostgreSQL activation gap in verify text and JSON when both tiers qualify", () => {
+    const directory = mkdtempSync(join(tmpdir(), "openlup-storefront-gap-"));
+    const application = join(directory, "app.mjs");
+    const cli = fileURLToPath(new URL("../../src/lifecycle/openlup.mjs", import.meta.url));
+    const evidence = verdicts();
+    const activation = evidence.find(row => row.scenario === "paid_pending_activation")!;
+    evidence.push({
+      ...activation, tier: "postgres_sandbox", result: "not_run", control: { ...activation.control, applied: false },
+      harness: { ...activation.harness, observer: "package" },
+    });
+    writeFileSync(application, `export const createVerificationInput = () => (${JSON.stringify({
+      ...composition(), storefront: { ...storefront, judgedVerdicts: evidence },
+    })});\n`);
+    try {
+      const verify = (...options: string[]) => {
+        const run = spawnSync(process.execPath, [cli, "verify", "--app", application, ...options], { encoding: "utf8", timeout: 15_000 });
+        expect(run.error).toBeUndefined();
+        expect(run.stderr).toBe("");
+        return run.stdout;
+      };
+      const json = JSON.parse(verify("--json"));
+      expect(json.storefront.flows[0].proven).toMatchObject({
+        state: "met",
+        tiers: [
+          { id: "fixture_preview", state: "met" },
+          { id: "postgres_sandbox", state: "met", present: expect.arrayContaining([
+            expect.objectContaining({ scenario: "paid_pending_activation", result: "not_run" }),
+          ]) },
+        ],
+        gaps: [{ observed: "paid_pending_activation is outside the required postgres_sandbox coverage." }],
+      });
+      const output = verify();
+      expect(output).toContain("proven met.");
+      expect(output).toContain("Observed: paid_pending_activation is outside the required postgres_sandbox coverage.");
+      expect(output).toContain("Cause: The starter PostgreSQL driver does not produce activation_pending.");
+    } finally {
+      unlinkSync(application);
+      rmdirSync(directory);
+    }
+  });
+
   it("uses the control identities from the scenario catalogue", () => {
     const identity = ({ kind, action, negates }: EffectiveControl) => ({ kind, ...(action === undefined ? {} : { action }), negates });
     const projected = Object.fromEntries(storefrontScenarios.map(scenario => {
@@ -135,7 +204,7 @@ describe("storefront verification", () => {
       const autoProgress = action ? { action, expected: identity(effectiveControl(scenario, POLICIES[0], [action])) } : undefined;
       return [scenario.id, { expected: unique, ...(autoProgress ? { autoProgress } : {}) }];
     }));
-    expect(storefrontScenarioControls).toEqual(projected);
+    expect(storefrontRegistry.scenarioControls).toEqual(projected);
   });
 
   it("reports a missing operation with its composition file and accepts a checked recipe receipt only as host evidence", () => {
@@ -185,6 +254,9 @@ describe("storefront verification", () => {
     const item = evidence[0]!;
     const retry = evidence.find(row => row.control.kind === "omit_action")!;
     retry.control.applied = false;
+    const tiedAdverse = { ...item, runId: "run-0002", result: "failed" };
+    expect(evaluateStorefrontFlow(purchaseContinuationFlow, { ...storefront, verdicts: [tiedAdverse, ...evidence] }).proven.state).toBe("unmet");
+    expect(evaluateStorefrontFlow(purchaseContinuationFlow, { ...storefront, verdicts: [...evidence, tiedAdverse] }).proven.state).toBe("unmet");
     const newer = { ...item, completedAt: "2026-01-02T00:00:00.000Z", result: "vacuous" };
     const report = evaluateStorefrontFlow(purchaseContinuationFlow, { ...storefront, verdicts: [newer, ...evidence] });
     expect(report.proven.state).toBe("unmet");

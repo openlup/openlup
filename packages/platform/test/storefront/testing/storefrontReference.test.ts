@@ -1,7 +1,8 @@
+import type { ReadinessInput } from "@openlup/core/readiness";
 import { existsSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import { parseStorefrontVerdict, type StorefrontVerdict } from "../../../src/lifecycle/index.js";
+import { parseStorefrontVerdict, verifyApp as verifyBaseline, type StorefrontVerdict } from "../../../src/lifecycle/index.js";
 import * as commerce from "../../../src/commerce/index.js";
 import * as storefront from "../../../src/storefront/index.js";
 import { renderStorefrontReference, storefrontReferencePages, storefrontReferencePath } from "../../../scripts/storefront-reference.js";
@@ -13,6 +14,10 @@ import { findingTextKeys, partLabels } from "../../../src/storefront/testing/fin
 import { knownOutcomes, outcomeMeanings } from "../../../src/storefront/testing/outcomes.js";
 import { storefrontScenarios } from "../../../src/storefront/testing/scenarios.js";
 import { storefrontFixtureStates } from "../../../src/storefront/testing/fixtureStates.js";
+
+import { storefrontRegistryDefinition } from "../../../src/storefront/registry/definition.js";
+import type { StorefrontRegistryDefinition } from "../../../src/storefront/registry/types.js";
+import { assertStorefrontRegistryDefinition } from "./registryConformance.js";
 
 const rendered = renderStorefrontReference();
 const committed = Object.fromEntries(storefrontReferencePages.map((name) => [name, readFileSync(storefrontReferencePath(name), "utf8")])) as Record<(typeof storefrontReferencePages)[number], string>;
@@ -36,6 +41,100 @@ const anchor = (heading: string) => heading.trim().toLowerCase().replace(/[^\p{L
 const anchors = (markdown: string) => [...markdown.matchAll(/^#{1,6} (.+)$/gmu)].map(([, heading]) => anchor(heading!));
 const ticked = (value: string) => `\`${value}\``;
 const firstColumn = (markdown: string) => rows(markdown).map(([first]) => first);
+
+it("projects a second declaration through built verification, runner lookup, sell status and reference", async () => {
+  const flowId = "reference_flow";
+  const scenarioId = "reference_reload";
+  const capabilityId = "mixed_purchase_modes_per_order";
+  const reason = "A second flow can require its own reload evidence.";
+  const base = storefrontRegistryDefinition.flows[0]!;
+  const scenario = { ...base.scenarios[0]!.scenario, id: scenarioId };
+  const selection = storefrontRegistryDefinition.fixtureStates.find(state => state.id === "cart.with_selection")!;
+  const definition: StorefrontRegistryDefinition = {
+    ...storefrontRegistryDefinition,
+    flows: [...storefrontRegistryDefinition.flows, {
+      id: flowId, supported: true, operations: ["checkout.reference"],
+      channels: [{ id: "browser_ui", widths: [640] }],
+      scenarios: [{ scenario, requiredTiers: ["fixture_preview"], readinessReason: ` ${reason} ` }],
+    }],
+    fixtureStates: [...storefrontRegistryDefinition.fixtureStates, {
+      ...selection, id: "cart.reference_selection", seed: "cart-reference-selection", scenarios: { flow: flowId },
+    }],
+    capabilities: storefrontRegistryDefinition.capabilities.map(capability => capability.id === capabilityId
+      ? { ...capability, level: "supported", meanwhile: null } : capability),
+  };
+  assertStorefrontRegistryDefinition(definition);
+
+  const storefront = {
+    configurations: ["local"], bindingFile: "host.ts", recheck: "Run the fixture proof.",
+    declaredOperations: { "checkout.reference": "host.ts" }, boundOperations: ["checkout.reference"],
+    build: { packages: [{ name: "@openlup/platform", version: "1.5.1" }],
+      clients: [{ name: "web", digest: `sha256:${"ab".repeat(32)}` }], proofFile: null },
+    conditions: { mixed_purchase_modes: true },
+  };
+  // A format-1 fixture verdict already admitted by the host. The platform still checks its slot and control.
+  const verdict: StorefrontVerdict = {
+    formatVersion: 1, runId: "reference-run", completedAt: "2026-01-01T00:00:00.000Z",
+    tier: "fixture_preview", scenario: scenarioId, profile: "local", channel: "browser_ui", width: 640, result: "passed",
+    control: { kind: "block_read", negates: "awaiting_payment", applied: true },
+    build: { source: "ci", ...storefront.build }, stimulus: {}, steps: [], findings: [],
+    harness: { runnerVersion: "1.5.1", catalogueVersion: 1, adapter: { kind: "default", digest: null, fields: [] },
+      observer: "fixture", autoProgress: [], declaredOutcomes: [] },
+    durations: { totalMs: 0, byPhase: {} },
+  };
+  const input: ReadinessInput = {
+    candidate: { artifact: "app", configuration: "local", environment: "fixture", database: "fixture", schema: "none" },
+    inventoryComplete: true, loadedPackages: [], contributions: [], vocabulary: [], exemptions: [],
+    schemaProbe: { observe: async () => ({ database: "fixture", version: null, objects: [] }) },
+    bindings: { ports: {}, routes: {}, triggers: {}, env: {} }, storefront,
+  };
+  const baseline = (await verifyBaseline(input)).storefront!.flows[0]!;
+
+  vi.resetModules();
+  vi.doMock("../../../dist/storefront/registry/definition.js", () => ({ storefrontRegistryDefinition: definition }));
+  try {
+    const { verifyApp, storefrontSellStatus } = await import("../../../dist/lifecycle/index.js");
+    const { resolveScenario } = await import("../../../dist/storefront/testing/runnerValidation.js");
+    const { storefrontScenarios, storefrontFixtureStates } = await import("../../../dist/storefront/testing/index.js");
+    const { renderStorefrontReference } = await import("../../../scripts/storefront-reference.js");
+    const observation = { ...storefront, judgedVerdicts: [verdict] };
+    const report = (await verifyApp({ ...input, storefront: observation })).storefront!;
+    expect(report.flows.map(flow => flow.id)).toEqual(["purchase_continuation", flowId]);
+    expect(report.flows[0]!.proven.tiers).toEqual(baseline.proven.tiers);
+    expect(report.flows[0]!.plantedDefects).toEqual([]);
+    expect(report.flows[1]).toMatchObject({
+      supported: { state: "met" }, bound: { state: "met" },
+      proven: { state: "met", channels: [{ id: "browser_ui", widths: [640] }], configurations: ["local"], tiers: [{
+        id: "fixture_preview", required: [scenarioId],
+        present: [{ scenario: scenarioId, result: "passed", freshness: "current", width: 640, profile: "local", channel: "browser_ui" }],
+      }] },
+    });
+    expect(resolveScenario(scenarioId)).toEqual(scenario);
+    expect(resolveScenario(scenarioId)).toBe(storefrontScenarios.at(-1));
+    expect(storefrontFixtureStates.at(-1)?.scenarios).toEqual([scenarioId]);
+
+    const status = storefrontSellStatus(observation);
+    const capability = status.capabilities.find(row => row.id === capabilityId);
+    expect(capability).toMatchObject({ level: "supported", meanwhile: null, condition: "applies", proof: "not_run" });
+    expect(report.sellStatus.capabilities.find(row => row.id === capabilityId)).toEqual(capability);
+    const pages = renderStorefrontReference();
+    const [unsupported, supported] = pages["storefront-capabilities.md"].split("## What is supported");
+    expect(sections(unsupported!, "###").has(ticked(capabilityId))).toBe(false);
+    const capabilitySection = sections(supported!, "###").get(ticked(capabilityId));
+    expect(capabilitySection?.trimStart()).toMatch(/^One order holds a subscription and a one-time product\./u);
+    expect(rows(capabilitySection!)).toContainEqual(["Applies to", `${capability!.appliesTo.text} (${ticked(capability!.appliesTo.id)}).`]);
+
+    expect(rows(capabilitySection!)).toContainEqual(["Level", ticked("supported")]);
+
+    const requirements = sections(pages["storefront-scenarios.md"], "###").get(ticked(flowId));
+    expect(rows(requirements ?? "")).toEqual([[ticked("fixture_preview"), ticked(scenarioId), ticked("passed"), reason]]);
+    expect(rows(sections(pages["storefront-scenarios.md"], "##").get(ticked(scenarioId))!))
+      .toContainEqual(["Readiness reason", reason]);
+  } finally {
+    vi.doUnmock("../../../dist/storefront/registry/definition.js");
+    vi.resetModules();
+  }
+});
 
 describe("generated storefront reference pages", () => {
   it("R1 commits every page exactly as the package data renders it", () => {

@@ -698,6 +698,12 @@ This includes type imports and supported literal dynamic imports or `require`.
 An alias or re-export must not conceal a deep import or a forbidden capability
 implementation dependency. Not every internal module needs an npm export.
 
+The storefront proof registry lives at `storefront/registry`. The platform
+module graph marks its nested entry `internal: true`, and the package boundary
+check requires it to stay outside the npm export map. Lifecycle and storefront
+test support reach it through its `index.ts` via their declared graph edges.
+The stable storefront browser entry is isolated from the registry.
+
 The later foundation implementation must enforce these boundaries through
 existing ESLint and import-map tests, using ast-grep only for a gap those cannot
 express. Prove allowed own-internal and permitted neighbour-entry imports,
