@@ -2,7 +2,7 @@ import type { ReadinessInput } from "@openlup/core/readiness";
 import { existsSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import { parseStorefrontVerdict, verifyApp as verifyBaseline, type StorefrontVerdict } from "../../../src/lifecycle/index.js";
+import { digestStorefrontFiles, parseStorefrontProofFile, parseStorefrontVerdict, verifyApp as verifyBaseline, type StorefrontVerdict } from "../../../src/lifecycle/index.js";
 import * as commerce from "../../../src/commerce/index.js";
 import * as storefront from "../../../src/storefront/index.js";
 import { renderStorefrontReference, storefrontReferencePages, storefrontReferencePath } from "../../../scripts/storefront-reference.js";
@@ -14,6 +14,7 @@ import { findingTextKeys, partLabels } from "../../../src/storefront/testing/fin
 import { knownOutcomes, outcomeMeanings } from "../../../src/storefront/testing/outcomes.js";
 import { storefrontScenarios } from "../../../src/storefront/testing/scenarios.js";
 import { storefrontFixtureStates } from "../../../src/storefront/testing/fixtureStates.js";
+import type { runStorefrontScenario } from "../../../src/storefront/testing/index.js";
 
 import { storefrontRegistryDefinition } from "../../../src/storefront/registry/definition.js";
 import type { StorefrontRegistryDefinition } from "../../../src/storefront/registry/types.js";
@@ -305,6 +306,34 @@ describe("browser resume guide fences", () => {
     const minted = bindings!.identifier.next();
     expect(commerce.checkoutContinuationJourneyIdSchema.safeParse(minted).success, minted).toBe(true);
     expect(bindings!.identifier.accepts(minted)).toBe(true);
+  });
+
+  it("passes the guide's state selectors and sibling header through the testing contract", async () => {
+    type Options = Parameters<typeof runStorefrontScenario>[0];
+    const drive = vi.fn((_options: Options) => undefined);
+    const observer = { kind: "package" };
+    const modules: Record<string, unknown> = {
+      "@openlup/platform/storefront/testing": { runStorefrontScenario: drive, createPostgresStorefrontObserver: () => observer },
+      "@openlup/platform/lifecycle": { digestStorefrontFiles, parseStorefrontProofFile },
+    };
+    const { proveScenario } = runFence("export async function proveScenario", {
+      require: (name: string) => modules[name],
+    }) as { proveScenario: (scenario: string, page: object, session: object, proof: string, client: Uint8Array) => Promise<void> };
+    const proof = { formatVersion: 1, configurations: ["example"], widths: [320] };
+    await proveScenario("lost_response_reload", {}, {}, JSON.stringify(proof), new Uint8Array([0]));
+    expect(drive).toHaveBeenCalledOnce();
+    expect(drive.mock.calls[0]?.[0]).toMatchObject({
+      profile: "example", width: 320, proofFile: proof, observer,
+      adapter: {
+        states: { awaiting_payment: "#payment-panel" },
+        actions: { place_order: "#checkout-submit" },
+        commands: { create: { method: "POST", path: "/api/checkout" }, read: expect.any(Function) },
+        keyHeader: "x-command-key",
+      },
+    });
+    const adapter = drive.mock.calls[0]?.[0].adapter;
+    expect(Object.keys(adapter?.commands ?? {}).sort()).toEqual(["create", "read"]);
+    expect(Object.keys(adapter?.actions ?? {})).toEqual(["place_order"]);
   });
 });
 

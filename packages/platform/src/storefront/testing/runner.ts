@@ -1,14 +1,13 @@
 import { type StorefrontProofFile, type StorefrontVerdict } from "../../lifecycle/index.js";
-import type { PageHandle, StorefrontAdapter, StorefrontObserver, StorefrontScenario } from "./contracts.js";
+import type { PageHandle, StorefrontAdapter, StorefrontCommandMatcher, StorefrontObserver, StorefrontScenario } from "./contracts.js";
 import { executeStorefrontScenario } from "./runnerExecute.js";
-
-type CommandMatcher = NonNullable<NonNullable<StorefrontAdapter["commands"]>["create"]>;
 
 /**
  * Options of one scenario run. `page` is a `PageHandle` (from
- * `createPageHandle`); `commands` are the host proof kit's create and read
- * matchers and the command key header (default `idempotency-key`), each
- * overridden by the adapter's. `width` is required for `browser_ui` and must
+ * `createPageHandle`); `commands` are named request matchers. The first
+ * match wins in this order: create, read, then other names in ascending
+ * code-unit order. The adapter overrides matchers by name and can override
+ * `keyHeader` (default `idempotency-key`). `width` is required for `browser_ui` and must
  * equal `page.width()` when that is known. `clock.now()` returns integer epoch
  * milliseconds; it times the steps and gives `completedAt`. `runId` matches
  * `^[A-Za-z0-9-]{8,40}$`; the run subjects are
@@ -29,7 +28,8 @@ type StorefrontRunOptions = {
   readonly profile: string;
   readonly width?: number;
   readonly channel?: StorefrontVerdict["channel"];
-  readonly commands?: { readonly create?: CommandMatcher; readonly read?: CommandMatcher; readonly keyHeader?: string };
+  readonly commands?: Readonly<Record<string, StorefrontCommandMatcher>>;
+  readonly keyHeader?: string;
   readonly proofFile?: StorefrontProofFile;
   readonly adapter?: StorefrontAdapter;
   readonly build: Omit<StorefrontVerdict["build"], "source"> & { readonly source?: StorefrontVerdict["build"]["source"] };
@@ -56,8 +56,8 @@ type StorefrontRunResult =
  * `{ kind: "stopped", stoppedAt, steps }`.
  *
  * The clean run reads the subject's ledger (an earlier order ends `not_run`),
- * installs one interceptor that classifies requests by the create and read
- * matchers, records each command's key reuse (key values are compared in
+ * installs one interceptor that classifies requests by the named matchers,
+ * records each command's key reuse (key values are compared in
  * memory, never stored) and applies the armed withhold or hold, then runs the
  * steps. Wherever the runner types the buyer's details (the default
  * arrangement, its repeat after a reload, an edited payload, and the re-typing

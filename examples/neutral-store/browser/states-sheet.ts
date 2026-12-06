@@ -7,7 +7,7 @@ import { storefrontAnchor } from '@openlup/platform/storefront';
 import { errors, type Browser } from '@playwright/test';
 import { fixtureStateList } from '../host/fixture-mode.ts';
 import { isInstallationRefusal, refusal } from '../shared/refusals.ts';
-import { fixtureScenarioSession, readStorefrontProof, startFixtureHost, starterStorefrontCommands, storefrontBuildIdentity,
+import { fixtureScenarioSession, readStorefrontProof, startFixtureHost, starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity,
   storefrontProofReadiness } from './storefront-proof-kit.ts';
 
 const directory = '.context/storefront-states';
@@ -107,7 +107,7 @@ export async function captureState(browser: Browser, origin: string, proof: Awai
       const { handle, observer, outcomes } = fixtureScenarioSession(page, origin, scenario.id, proof.configuration);
       try {
         await runStorefrontScenario({ scenario, profile: proof.configuration, width, page: handle, observer, tier, outcomes,
-          stopAt: `checkout.${state.anchor}`, commands: starterStorefrontCommands, proofFile: proof.proofFile,
+          stopAt: `checkout.${state.anchor}`, commands: starterStorefrontCommands, keyHeader: starterStorefrontKeyHeader, proofFile: proof.proofFile,
           build: identity.build, harness: identity.harness, runId: randomUUID(), clock: { now: () => Date.now() } });
       } catch (error) {
         if (!(error instanceof TypeError) || !error.message.startsWith('storefront_stop_state_unreached:')) throw error;

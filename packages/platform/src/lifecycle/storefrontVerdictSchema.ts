@@ -1,11 +1,11 @@
 import { z } from "zod";
+import { OPEN_SET_PATTERN } from "../storefront/registry/index.js";
 
 // Internal: imported only by implementation, so no public declaration (and no
 // zod type) reaches the API report. `StorefrontVerdict` is checked against
 // `verdictSchema` by test/lifecycle/storefrontVerdictTypes.test.ts.
 
-/** Grammar of every open-set value. */
-export const OPEN_SET_PATTERN = /^[a-z][a-z0-9_]*$/;
+export { OPEN_SET_PATTERN };
 
 // Known members of each open set; the type test checks each list exhaustively.
 export const knownTiers = ["fixture_preview", "postgres_sandbox"] as const;

@@ -554,7 +554,7 @@ export type StorefrontVerdict = {
             key: {
                 /**
                  * Whether the request carried a non-empty value in the command key header: the adapter's
-                 * `commands.keyHeader`, else the caller's, else `idempotency-key`.
+                 * `keyHeader`, else the caller's, else `idempotency-key`.
                  */
                 present: boolean;
                 /** The ordinal of the first earlier matched request of the run with the same key, or `null`; the key value is never recorded. */
@@ -733,7 +733,7 @@ export {};
 import { controlIdentity } from "./scenarioControl.js";
 import type { StorefrontFixtureState, StorefrontFlowDescriptor, StorefrontRegistryDefinition, StorefrontScenario } from "./types.js";
 export { controlIdentity, effectiveControl, POLICIES, progressOf, type EffectiveControl } from "./scenarioControl.js";
-export { isName, isRecord, scenarioProblem } from "./scenarioValidation.js";
+export { isName, isRecord, OPEN_SET_PATTERN, scenarioProblem } from "./scenarioValidation.js";
 export type { Finding, StorefrontCapability, StorefrontFixtureState, StorefrontFlowDescriptor, StorefrontScenario, } from "./types.js";
 type ScenarioControl = ReturnType<typeof controlIdentity>;
 type ScenarioControls = {
@@ -809,6 +809,8 @@ export {};
 
 ```ts
 import type { StorefrontScenario } from "./types.js";
+/** Name grammar shared by scenario declarations and verdict v1 open sets. */
+export declare const OPEN_SET_PATTERN: RegExp;
 export declare const isRecord: (value: unknown) => value is Record<string, unknown>;
 export declare const isName: (value: unknown) => value is string;
 /** The first way a scenario object is malformed, or `null`. Nothing about it is trusted before this check. */

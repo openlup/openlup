@@ -70,6 +70,59 @@ const codes = (verdict: StorefrontVerdict) => verdict.findings.map((finding) => 
 const finding = (verdict: StorefrontVerdict, code: string) => verdict.findings.find((entry) => entry.code === code);
 const stepsOf = (verdict: StorefrontVerdict, run: string) => verdict.steps.filter((step) => step.run === run);
 
+describe("testing harness inputs", () => {
+  const predicate = vi.fn(() => false);
+  const legacy = { commands: { ...commands, keyHeader: "x-old" }, keyHeader: "x-valid" };
+  const brokenMethod = { ...commands.create, method: "NO TOKEN" };
+  const brokenPath = { ...commands.read, path: "/status?details" };
+  const grammar = "^[a-z][a-z0-9_]*$";
+
+  it.each([
+    [{ commands: [], keyHeader: " " }, "commands", "as a record"],
+    [{ commands: { ...commands, create: brokenMethod }, adapter: { commands } }, "commands.create", "HTTP method token"],
+    [{ ...legacy, adapter: { commands } }, "commands.keyHeader", "Move it to keyHeader beside commands"],
+    [{ commands: { ...commands, "bad-name": predicate }, adapter: { commands } }, "commands.bad-name", grammar],
+    [{ commands, keyHeader: " x-key", adapter: { keyHeader: "x-key", states: null } }, "keyHeader", "without whitespace"],
+    [{ commands, adapter: { states: { "state:ready": "#ready" }, actions: null } }, "adapter.states.state:ready", grammar],
+    [{ commands, adapter: { states: { ready: " 	" }, actions: null } }, "adapter.states.ready", "nonblank CSS selectors"],
+    [{ commands, adapter: { actions: { "action:place_order": "#place" } } }, "adapter.actions.action:place_order", grammar],
+    [{ commands, adapter: { actions: { go: false }, commands: [] } }, "adapter.actions.go", "nonblank CSS selectors"],
+    [{ commands, adapter: { commands: { ...commands, read: brokenPath }, keyHeader: "" } }, "adapter.commands.read", "without query or fragment"],
+    [{ commands, adapter: { commands: { ...commands, read: { method: "GET", path: "/status#details" } } } }, "adapter.commands.read", "without query or fragment"],
+    [{ commands, adapter: legacy }, "adapter.commands.keyHeader", "Move it to adapter.keyHeader beside adapter.commands"],
+    [{ commands, adapter: { commands: { ...commands, "bad-name": predicate } } }, "adapter.commands.bad-name", grammar],
+    [{ commands, adapter: { commands: { ...commands, z: false, a: null } } }, "adapter.commands.a", "as a predicate"],
+    [{ commands, keyHeader: "x-key", adapter: { keyHeader: "" } }, "adapter.keyHeader", "without whitespace"],
+  ] as const)("refuses malformed input at %s", async (input, path, fix) => {
+    const effect = vi.fn(() => { throw new Error("unexpected effect"); });
+    const double = storeDouble();
+    const page = { ...double.page, width: effect, intercept: effect, navigate: effect, clearClientState: effect };
+    const observer = { ...double.observer, ledger: effect };
+    const outcomes = { capabilities: ALL_OUTCOMES, produce: effect };
+    const adapter = { arrange: effect, ...("adapter" in input ? input.adapter : {}) };
+    const invalidInput = {
+      ...options(double, "lost_response_reload"), page, observer, outcomes, clock: { now: effect },
+      ...input, adapter,
+    } as RunOptions;
+    const refusal = runStorefrontScenario(invalidInput);
+    await expect(refusal).rejects.toThrow(`storefront_run_input_invalid: ${path} is`);
+    await expect(refusal).rejects.toThrow(fix);
+    expect(effect).not.toHaveBeenCalled();
+    expect(predicate).not.toHaveBeenCalled();
+    expect(double.calls).toHaveLength(0);
+  });
+
+  it("counts no configured commands on a refused admission", async () => {
+    const { verdict } = await run("reload_pending_attempt", {}, {
+      commands: { ...commands, monitor: predicate }, outcomes: undefined,
+    });
+    expect(verdict.result).toBe("not_run");
+    expect(verdict.stimulus).toEqual({});
+    expect(finalTrace().passes).toHaveLength(0);
+    expect(predicate).not.toHaveBeenCalled();
+  });
+});
+
 describe.each([["synchronous", false], ["asynchronous", true]] as const)("a correct double, %s (R1)", (_mode, async) => {
   it("passes lost_response_reload with no adapter field, the control applied and one answer withheld per run", async () => {
     const { verdict, double } = await run("lost_response_reload", { async });
@@ -1761,6 +1814,7 @@ describe("final trace judgement", () => {
   it.each([["state", "awaiting_payment", 6], ["action", "place_order", 2]] as const)(
     "replays missing %s findings with the recorded locator source", async (namespace, name, step) => {
       const selector = "#private-selector";
+      const field = namespace === "state" ? "states" : "actions";
       for (const custom of [false, true]) {
         const double = storeDouble();
         const page = {
@@ -1775,20 +1829,20 @@ describe("final trace judgement", () => {
           },
         };
         const scenario = storefrontScenarios.find(item => item.id === "lost_response_reload")!;
-        const input = options(double, scenario, { page, ...(custom ? { adapter: { actions: { [name]: selector } } } : {}) });
+        const input = options(double, scenario, { page, ...(custom ? { adapter: { [field]: { [name]: selector } } } : {}) });
         const { judgement } = validateRunOptions({ ...input, clock: { now: () => 1_000_007 } });
         const live = verdictOf(await runStorefrontScenario(input));
         const trace = frozenTrace(finalTrace());
         expect(JSON.stringify(trace)).not.toContain(selector);
         expect(trace.passes[0]?.observations).toContainEqual({
-          kind: "lookup", step, target: { name, namespace, source: custom ? "actions" : "markup" }, measurement: null,
+          kind: "lookup", step, target: { name, namespace, source: custom ? field : "markup" }, measurement: null,
         });
         const replay = verdictOf(judgeRunTrace(trace, scenario, judgement) as Awaited<ReturnType<typeof runStorefrontScenario>>);
         const witness = finding(replay, "adapter_anchor_missing")!;
         expect(witness).toMatchObject({ run: "clean", step });
         expect(witness).toEqual(finding(live, "adapter_anchor_missing"));
         expect(Object.hasOwn(witness, "field")).toBe(custom);
-        if (custom) expect(witness.field).toBe("actions");
+        if (custom) expect(witness.field).toBe(field);
       }
     },
   );

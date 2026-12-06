@@ -3,7 +3,7 @@ import { controlIdentity, effectiveControl, POLICIES } from "./scenarioControl.j
 import type { StorefrontFixtureState, StorefrontFlowDescriptor, StorefrontRegistryDefinition, StorefrontScenario } from "./types.js";
 
 export { controlIdentity, effectiveControl, POLICIES, progressOf, type EffectiveControl } from "./scenarioControl.js";
-export { isName, isRecord, scenarioProblem } from "./scenarioValidation.js";
+export { isName, isRecord, OPEN_SET_PATTERN, scenarioProblem } from "./scenarioValidation.js";
 export type {
   Finding, StorefrontCapability, StorefrontFixtureState, StorefrontFlowDescriptor, StorefrontScenario,
 } from "./types.js";

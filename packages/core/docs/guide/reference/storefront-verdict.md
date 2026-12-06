@@ -53,7 +53,7 @@ Every field at every depth, each parent before its members. A path with `[]` nam
 | `steps[].commands[].operation` | `string` | `create` or `read`: the matcher the request matched; a request both match counts as `create`. | Computed by the runner |
 | `steps[].commands[].ordinal` | `number` | The request's position among the matched requests of its run, counted from 0. | Computed by the runner |
 | `steps[].commands[].key` | `object` | The request's command key, described without its value. | Computed by the runner |
-| `steps[].commands[].key.present` | `boolean` | Whether the request carried a non-empty value in the command key header: the adapter's `commands.keyHeader`, else the caller's, else `idempotency-key`. | Computed by the runner |
+| `steps[].commands[].key.present` | `boolean` | Whether the request carried a non-empty value in the command key header: the adapter's `keyHeader`, else the caller's, else `idempotency-key`. | Computed by the runner |
 | `steps[].commands[].key.sameAs` | `number`, or `null` | The ordinal of the first earlier matched request of the run with the same key, or `null`; the key value is never recorded. | Computed by the runner |
 | `steps[].ledger` | `object`, or `null` | The run subject's counts read after the step, as the observer reports them; not verified. `null` when no counts were read. | Reported by the observer |
 | `steps[].ledger.orders` | `number` | The subject's orders in any status, as the observer reports them; not verified. | Reported by the observer |

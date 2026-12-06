@@ -13,7 +13,7 @@ import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { purchaseRecordKey } from '../client/purchase.ts';
-import { readStorefrontProof, starterStorefrontCommands, storefrontBuildIdentity, storefrontTestTimeoutMs } from './storefront-proof-kit.ts';
+import { readStorefrontProof, starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontTestTimeoutMs } from './storefront-proof-kit.ts';
 import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { createApplication } from '../host/server.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
@@ -343,7 +343,7 @@ test('the fixture element reload and return scenario passes at 320 pixels', asyn
       },
     },
     proofFile: configured.proofFile, adapter: { routes: { selectionEntry: { one_time: address } } },
-    commands: starterStorefrontCommands, ...identity, runId: randomUUID(), clock: { now: Date.now }, quietMs: 100, timeoutMs: 5_000,
+    commands: starterStorefrontCommands, keyHeader: starterStorefrontKeyHeader, ...identity, runId: randomUUID(), clock: { now: Date.now }, quietMs: 100, timeoutMs: 5_000,
     observer: {
       kind: 'fixture',
       async ledger(subject) {

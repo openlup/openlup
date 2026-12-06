@@ -1,4 +1,4 @@
-import { classifyRequest, REPLAYS_PER_ACTION, type Operation, type RequestFacts } from "./requestClass.js";
+import { classifyRequest, REPLAYS_PER_ACTION, type RequestFacts } from "./requestClass.js";
 import type { Arrival, DecisionReason, Disposition } from "./runnerTrace.js";
 import type { EffectiveControl, Ledger, RunName, VerdictStep } from "./runnerTypes.js";
 
@@ -21,7 +21,7 @@ export function requestFold(run: RunName, control: EffectiveControl, createLimit
   let blockedObservations = 0;
   let exceededAt: number | null = null;
   let replayExceededAt: number | null = null;
-  const matched: Record<Operation, number> = { create: 0, read: 0 };
+  const matched = new Map<string, number>();
   const createSteps = new Set<number>();
   const observedAt = new Map<number, number>();
   const counters = { creates: 0, replays: 0 };
@@ -31,7 +31,8 @@ export function requestFold(run: RunName, control: EffectiveControl, createLimit
     return counters.replays > REPLAYS_PER_ACTION;
   };
   const controlEligible = (step: number, facts: RequestFacts, observationChannel: boolean) =>
-    step >= control.start && (control.blocked.includes(facts.operation) || (observationChannel && control.blocked.includes("read")));
+    step >= control.start && ((facts.operation === "create" && control.blocked.includes("create"))
+      || (observationChannel && control.blocked.includes("read")));
   const decide = (step: number, facts: RequestFacts, armed: boolean, active: boolean, count: typeof counters): Exclude<DecisionReason, "observer_fault"> => {
     const kind = classifyRequest(facts);
     const eligible = controlEligible(step, facts, kind.observationChannel);
@@ -56,7 +57,7 @@ export function requestFold(run: RunName, control: EffectiveControl, createLimit
       if (submitsCreate) counters.replays = 0;
     },
     arrive(step: number, request: Arrival) {
-      matched[request.operation] += 1;
+      matched.set(request.operation, (matched.get(request.operation) ?? 0) + 1);
       if (request.operation === "create") createSteps.add(step);
     },
     evaluate(step: number, facts: RequestFacts, armed: boolean) {

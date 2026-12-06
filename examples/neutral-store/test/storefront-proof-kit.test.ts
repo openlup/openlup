@@ -12,12 +12,13 @@ import { fileURLToPath } from 'node:url';
 import { request } from 'node:http';
 import { once } from 'node:events';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { serializeStorefrontVerdict, storefrontFixtureStates, storefrontScenarios, type StorefrontScenario } from '@openlup/platform/storefront/testing';
+import { runStorefrontScenario, serializeStorefrontVerdict, storefrontFixtureStates, storefrontScenarios,
+  type PageHandle, type StorefrontAdapter, type StorefrontCommandMatcher, type StorefrontScenario } from '@openlup/platform/storefront/testing';
 import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, verifyApp, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
   judgeStorefrontVerdict, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
-  starterStorefrontCommands, storefrontBuildIdentity, storefrontProofReadiness, storefrontProofReport, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
+  starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontProofReadiness, storefrontProofReport, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
 } from '../browser/storefront-proof-kit.ts';
 import { assertFixtureMarker, writeStatesSheet } from '../browser/states-sheet.ts';
 import { operations, type Operation } from '../shared/api.ts';
@@ -1202,7 +1203,8 @@ test('K7: the kit declares exactly declined, pending, settled and settled_after_
 const readOperations: Operation[] = ['checkout.read', 'checkout.continuation', 'checkout.recovery', 'checkout.payment'];
 test('K8 T8 rows 1-10: create and read match only their POST paths', () => {
   const create = starterStorefrontCommands.create, read = starterStorefrontCommands.read;
-  assert.equal(starterStorefrontCommands.keyHeader, 'idempotency-key');
+  assert.deepEqual(Object.keys(starterStorefrontCommands), ['create', 'read']);
+  assert.equal(starterStorefrontKeyHeader, 'idempotency-key');
   assert.equal(create({ method: 'POST', path: actionPath('checkout.create') }), true);
   assert.equal(read({ method: 'POST', path: actionPath('checkout.create') }), false);
   for (const operation of readOperations) {
@@ -1220,6 +1222,142 @@ test('K8 T8 rows 1-10: create and read match only their POST paths', () => {
   // Exactly the four status reads match among every starter operation.
   assert.deepEqual(operations.filter(operation => read({ method: 'POST', path: actionPath(operation) })).sort(), [...readOperations].sort());
   assert.deepEqual(operations.filter(operation => create({ method: 'POST', path: actionPath(operation) })), ['checkout.create']);
+});
+
+test('installed runner resolves independent selectors and ordered named matchers', async () => {
+  const { proofFile } = await readStorefrontProof(await application(), 'fixture_preview');
+  const base = storefrontScenarios.find(item => item.id === 'lost_response_reload')!;
+  const name = 'review_ready';
+  const scenario: StorefrontScenario = {
+    ...base, id: name,
+    steps: [
+      { kind: 'arrange' }, { kind: 'act', action: name, submitsCreate: true },
+      { kind: 'reload' }, { kind: 'expect', state: name, offers: [name] },
+    ],
+    control: { ...base.control, from: 2, commands: ['read'], negates: name },
+  };
+  const measure = { width: 10, height: 10, insideScrollArea: true, hidden: false, transparent: false, coveredAtCentre: false };
+  const create: StorefrontCommandMatcher = { method: 'post', path: '/submit' };
+  const read: StorefrontCommandMatcher = request => {
+    assert.deepEqual(Object.keys(request), ['method', 'path']);
+    return request.path === '/submit' || request.path === '/status';
+  };
+  const extra = ((request) => ['/submit', '/status', '/telemetry'].includes(request.path)) satisfies StorefrontCommandMatcher;
+  const extraCalls: string[] = [];
+  const callerKeyHeader = 'x-caller-key';
+  const adapterKeyHeader = 'x-adapter-key';
+
+  async function run(keyHeader: string | undefined, override: string | undefined, stateSelector: string, sendControlRead = true) {
+    let orders = 0, ready = false, pass = 0;
+    let decide: Parameters<PageHandle['intercept']>[0];
+    const headers: string[] = [];
+    const clicked: unknown[] = [];
+    const dispositions: string[][] = [];
+    const send = async (method: string, path: string) => {
+      const decision = await decide({ method, path, header: header => {
+        headers.push(header);
+        return 'synthetic-key';
+      } });
+      dispositions[pass - 1]!.push(decision);
+      return decision;
+    };
+    const page: PageHandle = {
+      async clearClientState() { orders = 0; ready = false; pass += 1; dispositions.push([]); },
+      async intercept(callback) { decide = callback; return async () => {}; },
+      async navigate() {},
+      path: () => '/review',
+      width: () => null,
+      async find(target) {
+        if (!('locator' in target)) return null;
+        return target.locator === '#submit' || (target.locator === '#ready' && ready) ? measure : null;
+      },
+      async observeOffers(state, offers, options) {
+        const stateVisible = await page.find(state, options) !== null;
+        const measurements = await Promise.all(offers.map(target => page.find(target, options)));
+        return { stateVisible, offers: measurements.map(found => found === null ? null : { ...found, actionable: true }) };
+      },
+      async perform(target) {
+        clicked.push(target);
+        // A matched extra precedes the own create but shares its key. It cannot consume the slot.
+        await send('GET', '/telemetry');
+        await send('GET', '/telemetry');
+        if (await send('POST', '/submit') === 'pass') orders = 1;
+        await send('POST', '/submit-not-exact');
+        return true;
+      },
+      async reload() {
+        await send('GET', '/telemetry');
+        ready = (pass === 1 || sendControlRead) && await send('GET', '/status') === 'pass';
+      },
+      async fill() { return false; },
+      async settled() {},
+      async anchors(locators) {
+        return Object.entries(locators ?? {}).filter(([, selector]) =>
+          selector === '#submit' || (selector === '#ready' && ready)).map(([anchor]) => anchor);
+      },
+    };
+    const adapter: StorefrontAdapter = {
+      states: { [name]: stateSelector }, actions: { [name]: '#submit' },
+      async arrange() {},
+      commands: Object.assign(Object.create({ inherited: extra, 'bad-name': extra }), {
+        create, read: undefined,
+        event_1: (request: Parameters<typeof extra>[0]) => {
+          extraCalls.push(request.path);
+          return extra(request);
+        },
+      }),
+      ...(override === undefined ? {} : { keyHeader: override }),
+    };
+    const result = await runStorefrontScenario({
+      page, scenario, adapter, profile: proofFile.configurations[0]!, width: proofFile.widths[0]!, tier: 'fixture_preview',
+      commands: {
+        create: () => false, read, eventa: extra,
+        unused: () => { throw new Error('No matching request'); },
+      },
+      ...(keyHeader === undefined ? {} : { keyHeader }),
+      observer: { kind: 'fixture', async ledger(subject) {
+        const count = pass === 1 && subject.endsWith('-control@example.test') ? 0 : orders;
+        return { orders: count, payableOrders: count, holds: count, attempts: 0, captures: 0 };
+      } },
+      build: { packages: [{ name: '@openlup/platform', version: '1.6.0' }], clients: [], proofFile: null },
+      harness: { runnerVersion: '1.6.0' }, runId: 'distinct-locators', clock: { now: () => 1_000 },
+    });
+    assert.equal(result.kind, 'verdict');
+    assert.ok(headers.length > 0);
+    assert.deepEqual([...new Set(headers)], [override ?? keyHeader ?? 'idempotency-key']);
+    assert.deepEqual(clicked, dispositions.map(() => ({ locator: '#submit' })));
+    return { verdict: result.verdict, dispositions };
+  }
+
+  for (const [caller, adapter] of [[callerKeyHeader, adapterKeyHeader], [callerKeyHeader, undefined], [undefined, undefined]]) {
+    extraCalls.length = 0;
+    const { verdict, dispositions } = await run(caller, adapter, '#ready');
+    assert.equal(verdict.result, 'passed', JSON.stringify(verdict.findings));
+    assert.deepEqual(verdict.findings, []);
+    assert.equal(verdict.control.applied, true);
+    assert.deepEqual(verdict.stimulus, { create: 1, read: 1, event_1: 3, eventa: 0, unused: 0 });
+    assert.deepEqual(dispositions, [
+      ['pass', 'pass', 'pass', 'pass', 'pass', 'pass'],
+      ['pass', 'pass', 'pass', 'pass', 'pass', 'block'],
+    ]);
+    assert.deepEqual(extraCalls, Array.from({ length: 2 }, () => ['/telemetry', '/telemetry', '/submit-not-exact', '/telemetry']).flat());
+    for (const pass of ['clean', 'control']) {
+      assert.deepEqual(verdict.steps.filter(step => step.run === pass).flatMap(step => step.commands),
+        ['event_1', 'event_1', 'create', 'event_1', 'read'].map((operation, ordinal) => ({
+          operation, ordinal, key: { present: true, sameAs: ordinal === 0 ? null : 0 },
+        })));
+    }
+    assert.ok(verdict.steps.find(step => step.run === 'clean' && step.index === 3)?.observedAnchors.includes(`state:${name}`));
+    assert.deepEqual(parseStorefrontVerdict(serializeStorefrontVerdict(verdict)), { ok: true, verdict });
+  }
+  const missing = await run(undefined, undefined, '#missing');
+  assert.equal(missing.verdict.result, 'not_run');
+  assert.deepEqual(missing.verdict.findings.map(({ code, run, step, field }) => ({ code, run, step, field })),
+    [{ code: 'adapter_anchor_missing', run: 'clean', step: 3, field: 'states' }]);
+  const extraOnly = await run(undefined, undefined, '#ready', false);
+  assert.equal(extraOnly.verdict.control.applied, false);
+  assert.ok(extraOnly.verdict.findings.some(({ code }) => code === 'control_not_applied'));
+  assert.equal(extraOnly.dispositions[1]?.at(-1), 'pass');
 });
 
 test('the owned proof file can name the store action that sends the create command', async () => {

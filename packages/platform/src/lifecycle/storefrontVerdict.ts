@@ -214,7 +214,7 @@ export type StorefrontVerdict = {
       key: {
         /**
          * Whether the request carried a non-empty value in the command key header: the adapter's
-         * `commands.keyHeader`, else the caller's, else `idempotency-key`.
+         * `keyHeader`, else the caller's, else `idempotency-key`.
          */
         present: boolean;
         /** The ordinal of the first earlier matched request of the run with the same key, or `null`; the key value is never recorded. */

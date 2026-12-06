@@ -28,7 +28,7 @@ export function createPageInteraction(input: {
     const locator = namespace === "field" ? undefined : locators[`${namespace}:${name}`];
     return locator === undefined
       ? { observed: { namespace, name, source: "markup" }, target: { attribute: namespace, value: name } }
-      : { observed: { namespace, name, source: "actions" }, target: { locator } };
+      : { observed: { namespace, name, source: namespace === "state" ? "states" : "actions" }, target: { locator } };
   };
 
   const sampleAnchors = async (step: number, sample: "diagnostic" | "settled") => {
