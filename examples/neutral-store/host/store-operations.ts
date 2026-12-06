@@ -6,7 +6,8 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 import { starterDiagnostic } from '../shared/refusals.ts';
-import { actionAdmission, dispatchAction, isActionRefusal, isActionSuccess, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { actionAdmission, dispatchAction, inspectActionEnvelope, malformedEnvelopeResponse, prepareActionSuccess, prepareWireRefusal,
+  type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type Result<T> = (Extract<ActionResult, { ok: true }> & { value: T }) | Extract<ActionResult, { ok: false }>;
@@ -195,18 +196,29 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
       let quoteCalled = false;
       let finished = false;
       let quoteRefusal: Extract<ActionResult, { ok: false }> | undefined;
+      let catalogueRefusal: Extract<ActionResult, { ok: false }> | undefined;
       const operationContext: StoreOperationContext = {
         configuration: structuredClone(context.config),
         commandKey: context.commandKey,
         async readCatalogue() {
           const result = await readCatalogue();
-          return result.ok ? { ok: true, value: structuredClone(result.value.products) } : structuredClone(result);
+          try {
+            return result.ok ? { ok: true, value: structuredClone(result.value.products) } : structuredClone(result);
+          } catch {
+            return catalogueRefusal = malformedEnvelopeResponse(name);
+          }
         },
         async readAvailability(sku) {
           if (!bindings.readAvailability) return null;
           const result = await readCatalogue();
-          return result.ok && result.value.products.some(product => product.sku === sku)
-            ? bindings.readAvailability(context.config, sku) : null;
+          let known: boolean;
+          try {
+            known = result.ok && result.value.products.some(product => product.sku === sku);
+          } catch {
+            catalogueRefusal = malformedEnvelopeResponse(name);
+            return null;
+          }
+          return known ? bindings.readAvailability(context.config, sku) : null;
         },
         async quote(payload) {
           if (finished || quoteCalled) return quoteRefusal = { ok: false, code: 'starter_store_quote_limit' };
@@ -217,16 +229,23 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
           const result = await dispatchAction(bindings, 'offer.validate', validated.data, context);
           // The host's request handler answers any thrown error with 503 starter_dependency_unavailable, as before.
           if (result === undefined) throw new Error('The offer.validate binding returned no result.');
-          if (isActionRefusal(result)) return result;
-          if (!isActionSuccess(result)) return { ok: false, code: 'starter_response_invalid' };
-          const prepared = prepareActionSuccess('offer.validate', result, validated.data, Boolean(bindings.actions['offer.validate']));
-          return prepared.ok && isOperationValue('offer.validate', prepared.value)
-            ? { ...result, value: prepared.value } : { ok: false, code: 'starter_response_invalid' };
+          const envelope = inspectActionEnvelope(result);
+          if (envelope.kind === 'unreadable') return malformedEnvelopeResponse('offer.validate');
+          if (envelope.kind === 'refusal') {
+            const prepared = prepareWireRefusal('offer.validate', envelope.result);
+            return prepared.ok ? prepared.wire : prepared;
+          }
+          if (envelope.kind !== 'success') return { ok: false, code: 'starter_response_invalid' };
+          const prepared = prepareActionSuccess('offer.validate', envelope.result, validated.data, Boolean(bindings.actions['offer.validate']));
+          if (!prepared.ok) return prepared.unreadable ? prepared.refusal : { ok: false, code: 'starter_response_invalid' };
+          const { value } = prepared.wire;
+          return isOperationValue('offer.validate', value)
+            ? { ...prepared.wire, value } : { ok: false, code: 'starter_response_invalid' };
         },
       };
       try {
         const result = await operation.handler(parsed, actor, operationContext);
-        return quoteRefusal ?? result;
+        return catalogueRefusal ?? quoteRefusal ?? result;
       } finally {
         finished = true;
       }

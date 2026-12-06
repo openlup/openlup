@@ -148,12 +148,45 @@ test('internal quotes check the serialized public response before returning a va
   bindings.actions['offer.validate'] = async () => ({ ...preview, value: Object.defineProperty(
     { ...preview.value as object }, 'toJSON', { value: () => ({ ...preview.value as object, totalMinor: null }) },
   ) });
-  const { action } = await host(t, [operation], bindings);
+  const { action, origin } = await host(t, [operation], bindings);
   assert.deepEqual((await action(operation.name)).body, { ok: false, code: 'starter_response_invalid' });
   bindings.actions['offer.validate'] = async () => ({ value: preview.value }) as typeof preview;
   assert.deepEqual((await action(operation.name)).body, { ok: false, code: 'starter_response_invalid' });
+  for (const field of ['replayed', 'value'] as const) {
+    bindings.actions['offer.validate'] = async (_, context) => {
+      context.setCookie?.('quote-test=staged');
+      return Object.defineProperty({ ...preview }, field, {
+        enumerable: true, get() { throw new Error('test getter'); },
+      });
+    };
+    const response = await fetch(`${origin}/api/actions/${operation.name}`, { method: 'POST',
+      headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': commandKey },
+      body: JSON.stringify({ answer: 'yes' }) });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('set-cookie'), null);
+    const unreadable = await response.json();
+    assert.equal(unreadable.code, 'starter_response_invalid');
+    assert.match(unreadable.fix, /Return .*success schema/u);
+  }
   bindings.actions['offer.validate'] = async () => undefined as unknown as typeof preview;
   assert.deepEqual(await action(operation.name), { status: 503, body: { ok: false, code: 'starter_dependency_unavailable' } });
+});
+
+test('owned catalogue reads refuse unreadable binding results', async t => {
+  const bindings = pendingBindings();
+  bindings.resolveCatalogue = async () => ({ get ok(): true { throw new Error('test getter'); }, value: { products: [] } });
+  bindings.readAvailability = async () => assert.fail('Unreadable catalogue reached the availability binding');
+  const readCatalogue = { ...proposal, name: 'store.catalogue',
+    handler: (_, __, context) => context.readCatalogue() } satisfies StoreOperation<{ answer: string }>;
+  const readAvailability = { ...proposal, name: 'store.availability', async handler(_, __, context) {
+    return { ok: true, value: await context.readAvailability(config.offer.products[0]!.sku) } as const;
+  } } satisfies StoreOperation<{ answer: string }>;
+  const { action } = await host(t, [readCatalogue, readAvailability], bindings);
+  for (const { name } of [readCatalogue, readAvailability]) {
+    const response = await action(name);
+    assert.equal(response.status, 503);
+    assert.equal(response.body.code, 'starter_response_invalid');
+  }
 });
 
 test('fixture mode selects an owned answer for the active state without invoking the handler', {

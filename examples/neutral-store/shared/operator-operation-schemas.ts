@@ -135,7 +135,8 @@ export function paymentLinkWire(input: Record<string, unknown>) {
 export function replacementWire(input: Record<string, unknown>) {
   const request = replacementInput.safeParse(input);
   return request.success ? replacementResult.refine(value => value.replacement.orderId === request.data.orderRef.toLowerCase()
-    && value.replacement.reason === request.data.reason) : z.never();
+    && value.replacement.reason === request.data.reason)
+    .refine(value => value.replacement.status === 'created', { path: ['replacement', 'status'] }) : z.never();
 }
 
 export function cancelFulfillmentWire(input: Record<string, unknown>) {
@@ -144,30 +145,36 @@ export function cancelFulfillmentWire(input: Record<string, unknown>) {
     && value.status === 'cancelled') : z.never();
 }
 
-export function returnDecisionWire(input: Record<string, unknown>) {
+export function returnDecisionWire(input: Record<string, unknown>, freshStatus: 'approved' | 'rejected') {
   const target = guid.safeParse(input.returnRef);
-  return target.success ? returnResult.refine(value => value.returnRequestId === target.data.toLowerCase()) : z.never();
+  return target.success ? returnResult.refine(value => value.returnRequestId === target.data.toLowerCase())
+    .refine(value => value.replayed || value.status === freshStatus, { path: ['status'] }) : z.never();
 }
 
 export function holdWire(input: Record<string, unknown>) {
   const request = holdInput.safeParse(input);
   return request.success ? holdResult.refine(({ hold }) => hold.orderId === request.data.orderRef.toLowerCase()
-    && hold.reason === request.data.reason, { path: ['hold'] }) : z.never();
+    && hold.reason === request.data.reason, { path: ['hold'] })
+    .refine(value => value.replayed || value.hold.status === 'active', { path: ['hold', 'status'] }) : z.never();
 }
 
 export function releaseWire(input: Record<string, unknown>) {
   const request = releaseInput.safeParse(input);
-  return request.success ? holdResult.refine(({ hold }) => hold.id === request.data.holdRef.toLowerCase(), { path: ['hold'] }) : z.never();
+  return request.success ? holdResult.refine(({ hold }) => hold.id === request.data.holdRef.toLowerCase(), { path: ['hold'] })
+    .refine(value => value.replayed || value.hold.status === 'released', { path: ['hold', 'status'] }) : z.never();
 }
 
-export function orderTransitionWire(input: Record<string, unknown>) {
+export function orderTransitionWire(input: Record<string, unknown>, freshStatus: 'cancelled' | 'refunded') {
   const request = orderTransitionInput.safeParse(input);
-  return request.success ? orderTransitionResult.refine(value => value.orderId === request.data.orderRef.toLowerCase(), { path: ['orderId'] }) : z.never();
+  return request.success ? orderTransitionResult.refine(value => value.orderId === request.data.orderRef.toLowerCase(), { path: ['orderId'] })
+    .refine(value => value.replayed || value.status === freshStatus, { path: ['status'] }) : z.never();
 }
 
-export function shipmentMutationWire(input: Record<string, unknown>) {
+export function shipmentMutationWire(input: Record<string, unknown>, kind: 'label' | 'handoff' | 'tracking') {
   const target = guid.safeParse(input.shipmentRef);
+  const freshStatus = kind === 'label' ? 'label_created' : kind === 'handoff' ? 'handed_over' : input.status;
   // Evidence replays can return the original parcel even on a changed selector.
   return target.success ? fulfillmentMutation.refine(value => value.replayed || value.fulfillmentOrderId === target.data.toLowerCase(),
-    { path: ['fulfillmentOrderId'] }) : z.never();
+    { path: ['fulfillmentOrderId'] })
+    .refine(value => value.replayed || value.status === freshStatus, { path: ['status'] }) : z.never();
 }

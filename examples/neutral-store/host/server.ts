@@ -13,7 +13,7 @@ import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '
 import type { ActionResult } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, isActionRefusal, malformedEnvelopeResponse, isActionSuccess, pendingBindings, prepareActionSuccess, prepareWireRefusal,
+import { dispatchAction, inspectActionEnvelope, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreOperations, storeMountPath } from './store-operations.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
@@ -285,16 +285,12 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     const ownedResult = isStoreOperation(operation) ? storeOperations.resultSchema(operation) : undefined;
     const sendActionSuccess = (result: Extract<ActionResult, { ok: true }>, actor?: ActionContext['actor']) => {
       if (response.writableEnded) return;
-      if (isStoreOperation(operation) && !ownedResult) {
-        sendJson(response, 200, result);
-        return;
-      }
       const quoteCanScope = fixture?.hasCheckoutSession ?? Boolean(activeBindings.actions['offer.validate']);
       const prepared = isStoreOperation(operation)
         ? prepareWireSuccess(operation, result, () => ownedResult!)
         : prepareActionSuccess(operation, result, input, quoteCanScope, actor && { commandKey, actor });
       if (!prepared.ok) {
-        sendJson(response, 503, prepared);
+        sendJson(response, 503, prepared.refusal);
         return;
       }
       if (actionCookie !== undefined) response.setHeader('Set-Cookie', actionCookie);
@@ -323,11 +319,15 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     const context: ActionContext = { actor, commandKey, receivedAt, config: activeConfig,
       ...(operation === 'checkout.create' && typeof scope === 'string' ? { checkoutScope: scope } : {}),
       ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
-      setCookie: cookie => {
-        if (checkedOperation) actionCookie = cookie;
-        else response.setHeader('Set-Cookie', cookie);
-      },
-      accept: async () => sendActionSuccess({ ok: true, value: { accepted: true } }) };
+      setCookie: cookie => { actionCookie = cookie; },
+      accept: async () => {
+        const accepted = { ok: true, value: { accepted: true } } as const;
+        if (checkedOperation) sendActionSuccess(accepted);
+        else if (!response.writableEnded) {
+          if (actionCookie !== undefined) response.setHeader('Set-Cookie', actionCookie);
+          sendJson(response, 200, accepted);
+        }
+      } };
     const peer = isStoreOperation(operation) && mode.dataMode !== 'database' && !actor.requesterKey ? requesterKeyFor(request) : undefined;
     if (peer) context.actor = { ...actor, requesterKey: peer };
     const result = isStoreOperation(operation)
@@ -335,12 +335,23 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       : await dispatchAction(activeBindings, operation, input, context);
     if (!response.writableEnded) {
       if (!checkedOperation) {
-        if (result.ok) sendActionSuccess(result);
-        else sendJson(response, result.status ?? 409, result);
-      } else if (isActionSuccess(result)) {
-        sendActionSuccess(result, context.actor);
-      } else if (isActionRefusal(result)) {
-        const prepared = prepareWireRefusal(operation, result);
+        try {
+          const status = result.ok ? 200 : result.status ?? 409;
+          const bytes = JSON.stringify(result);
+          if (actionCookie !== undefined && (result.ok || result.code !== 'starter_response_invalid')) {
+            response.setHeader('Set-Cookie', actionCookie);
+          }
+          sendJsonBytes(response, status, bytes);
+        } catch {
+          sendJson(response, 503, malformedEnvelopeResponse(operation));
+        }
+        return;
+      }
+      const envelope = inspectActionEnvelope(result);
+      if (envelope.kind === 'success') {
+        sendActionSuccess(envelope.result, context.actor);
+      } else if (envelope.kind === 'refusal') {
+        const prepared = prepareWireRefusal(operation, envelope.result);
         if (prepared.ok) sendJsonBytes(response, prepared.status, prepared.bytes);
         else sendJson(response, 503, prepared);
       } else {

@@ -975,6 +975,10 @@ For complete layouts, new workflows, navigation or application-specific routes,
 follow [Own the client](own-the-client.md). The store owns accessibility,
 testing, and compatibility for the client and any localized routes it adds.
 
+The schema-backed store operation mount is available from the next starter
+release after 1.7.0. Retained 1.7.0 hosts use the legacy `parseInput` mount.
+See the [examples for both mount forms](own-the-client.md#choose-the-mount-form-for-your-starter).
+
 <a id="propose-an-order-bump"></a>
 
 For a store-owned action that proposes a revised cart and quote, see

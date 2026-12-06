@@ -646,8 +646,8 @@ test('managed success refuses malformed native tax and incomplete or inconsisten
     await t.test(`in memory: ${label}`, () => {
       const prepared = prepareActionSuccess(operation, corrupt, body);
       assert.ok(!prepared.ok);
-      assert.equal(prepared.status, 503);
-      assert.equal(prepared.code, 'starter_response_invalid');
+      assert.equal(prepared.refusal.status, 503);
+      assert.equal(prepared.refusal.code, 'starter_response_invalid');
     });
     await t.test(`HTTP: ${label}`, async () => {
       bindings.actions[operation] = async () => corrupt;
@@ -683,6 +683,8 @@ test('HTTP success validates serialized values before releasing a cookie', async
   const bad = [
     { ...valid, value: undefined }, { ...valid, replayed: null }, { ...valid, value: cyclic },
     { ...valid, value: 1n }, { ...valid, value: { toJSON: () => ({ expiresAt: challenge }) } },
+    { ...valid, get replayed() { throw new Error(challenge); } },
+    { ...valid, get value() { throw new Error(challenge); } },
   ];
   for (result of bad) {
     const response = await invoke();
@@ -743,9 +745,27 @@ test('HTTP status and early acceptance use the same success path and preserve re
   const quote = await actionOn(port, 'offer.validate', { cart });
   assert.equal(quote.status, 200);
   assert.equal(quote.bytes, JSON.stringify(await dispatchAction(bindings, 'offer.validate', { cart }, context)));
-  assert.equal(JSON.parse((await actionOn(port, 'unsubscribe.apply', { token: false })).bytes).code, 'host_binding_required');
-  bindings.actions['unsubscribe.apply'] = async input => ({ ok: true, value: [input, null] });
-  assert.equal((await actionOn(port, 'unsubscribe.apply', { token: false })).bytes, '{"ok":true,"value":[{"token":false},null]}');
+  const unsubscribe = { token: 'example', extension: null };
+  const malformed = [{}, { token: false }, { token: null }];
+  for (const input of [unsubscribe, ...malformed]) {
+    const response = await actionOn(port, 'unsubscribe.apply', input);
+    assert.equal(response.status, 409);
+    assert.equal(JSON.parse(response.bytes).code, 'host_binding_required');
+  }
+  let unsubscribed = 0;
+  bindings.actions['unsubscribe.apply'] = async input => {
+    unsubscribed++;
+    return { ok: true, value: [input, null] };
+  };
+  for (const input of malformed) {
+    const response = await actionOn(port, 'unsubscribe.apply', input);
+    assert.equal(response.status, 400, response.bytes);
+    assert.equal(JSON.parse(response.bytes).code, 'starter_input_invalid');
+  }
+  assert.equal(unsubscribed, 0);
+  assert.equal((await actionOn(port, 'unsubscribe.apply', unsubscribe)).bytes,
+    '{"ok":true,"value":[{"token":"example","extension":null},null]}');
+  assert.equal(unsubscribed, 1);
 });
 
 test('all declared managed wire contracts are enforced', async t => {
@@ -782,7 +802,7 @@ test('all declared managed wire contracts are enforced', async t => {
     'operator.orders': { ignored: true },
     'operator.reviews': {},
     'operator.partners': {},
-    'unsubscribe.apply': { token: null },
+    'unsubscribe.apply': { token: 'example' },
   };
   const atBinding = operations.filter(name => managedOperations[name].request === null);
   const limits = Object.keys(operationLimits);
@@ -920,6 +940,8 @@ test('HTTP validates the binding envelope before routing and releasing cookies',
     ['nonboolean discriminator', () => ({ ok: 1, value: null }), 'starter_response_invalid'],
     ['refusal without code', () => ({ ok: false }), 'starter_response_invalid'],
     ['refusal with invalid status', () => ({ ok: false, code: 'example', status: 201 }), 'starter_response_invalid'],
+    ['unreadable discriminator', () => ({ get ok() { throw new Error('test getter'); } }), 'starter_response_invalid'],
+    ['unreadable refusal', () => ({ ok: false, get code() { throw new Error('test getter'); } }), 'starter_response_invalid'],
     ['success without value', () => ({ ok: true }), 'starter_response_invalid'],
     ['undefined result', () => undefined, 'starter_response_invalid'],
     ['throwing binding', () => { throw new Error('test binding unavailable'); }, 'starter_dependency_unavailable'],
@@ -937,6 +959,21 @@ test('HTTP validates the binding envelope before routing and releasing cookies',
       assert.equal(response.cookie, undefined);
     });
   }
+  bindings.actions['operator.catalogDrafts'] = async (_, current) => {
+    current.setCookie?.('response-test=staged');
+    return { ok: false, get code(): string { throw new Error('test getter'); } };
+  };
+  const draft = await actionOn(port, 'operator.catalogDrafts', { action: 'prepare', draftId: reference, expectedRevision: 1 });
+  assert.equal(draft.status, 503);
+  assert.equal(JSON.parse(draft.bytes).code, 'starter_response_invalid');
+  assert.equal(draft.cookie, undefined);
+
+  bindings.resolveCatalogue = async () => ({ get ok(): true { throw new Error('test getter'); }, value: { products: [] } });
+  bindings.actions['offer.validate'] = async () => assert.fail('Unreadable catalogue reached the quote binding');
+  const quote = await actionOn(port, 'offer.validate', { cart: { ...cart, lines: [{ sku: 'UNKNOWN', quantity: 1 }] } });
+  assert.equal(quote.status, 503);
+  assert.equal(JSON.parse(quote.bytes).code, 'starter_response_invalid');
+  assert.equal(quote.cookie, undefined);
 });
 
 test('native payment link preserves its refusal after operator admission', async t => {
@@ -986,6 +1023,21 @@ test('operator receipts reject malformed native bounds and command echoes over H
     impact: { productId: reference, skuIds: [], priceOperationCount: 0 }, expectedHead: draftHead };
   const bundleList = { total: 1, bundles: [{ code: 'test-bundle', title: 'Bundle', status: 'draft', fulfillmentMode: 'virtual',
     componentCount: 0, hasActiveTargetPrice: false, updatedAt: amount.validFrom }] };
+  const transitionInput = { orderRef: reference, confirmed: true, reason: 'Reviewed' };
+  const transition = { contractVersion: 'commerce.v0', orderId: reference, replayed: false };
+  const returnReceipt = { returnRequestId: reference, replayed: false };
+  const shipmentInput = { shipmentRef: reference, confirmed: true };
+  const shipment = { contractVersion: 'commerce.fulfillment.v0', fulfillmentOrderId: reference, orderId: reference, replayed: false };
+  const hold = { id: reference, orderId: reference, reason: 'manual_support', note: null, createdAt: amount.validFrom, releasedAt: null };
+  const holdReceipt = { contractVersion: 'commerce.v0', operationId: alternate, replayed: false };
+  const activeHold = { ...holdReceipt, hold: { ...hold, status: 'active' } };
+  const releasedHold = { ...holdReceipt, hold: { ...hold, status: 'released', releasedAt: amount.validFrom } };
+  const replacementInput = { ...transitionInput, reason: 'damaged' };
+  const replacementReceipt = { ...holdReceipt, releasedHoldIds: [],
+    operation: { id: alternate, orderId: reference, type: 'replacement_shipment_requested', holdId: null,
+      actorUserId: reference, occurredAt: amount.validFrom, payload: {} },
+    replacement: { fulfillmentOrderId: alternate, orderId: reference, sequenceNo: 1, replacesFulfillmentOrderId: reference,
+      reason: replacementInput.reason, status: 'created' } };
   const cases: ReadonlyArray<readonly [string, ManagedOperation, ActionInput, unknown, unknown]> = [
     ['discount bound', 'operator.catalogPublication', previewInput, pricePreview,
       { ...pricePreview, priceSetup: { ...preview, subscription: { ...subscription, discountBps: 10_001 } } }],
@@ -1017,14 +1069,31 @@ test('operator receipts reject malformed native bounds and command echoes over H
       payment, { ...payment, emailQueued: true }],
     ['return target', 'operator.returnReject', { returnRef: reference },
       { returnRequestId: reference, status: 'rejected', replayed: false }, { returnRequestId: alternate, status: 'rejected', replayed: false }],
-
+    ['fresh cancellation status', 'operator.cancelUnpaid', transitionInput,
+      { ...transition, status: 'cancelled' }, { ...transition, status: 'pending_payment' }],
+    ['fresh external refund status', 'operator.externalRefund', transitionInput,
+      { ...transition, status: 'refunded' }, { ...transition, status: 'paid' }],
+    ['fresh return approval status', 'operator.returnApprove', { returnRef: reference },
+      { ...returnReceipt, status: 'approved' }, { ...returnReceipt, status: 'requested' }],
+    ['fresh return rejection status', 'operator.returnReject', { returnRef: reference },
+      { ...returnReceipt, status: 'rejected' }, { ...returnReceipt, status: 'requested' }],
+    ['fresh hold status', 'operator.hold', { orderRef: reference, reason: hold.reason }, activeHold, releasedHold],
+    ['fresh release status', 'operator.release', { holdRef: reference }, releasedHold, activeHold],
+    ['fresh label status', 'operator.label', { ...shipmentInput, providerKind: 'test', providerTrackingId: 'test-tracking' },
+      { ...shipment, status: 'label_created' }, { ...shipment, status: 'packed' }],
+    ['fresh handoff status', 'operator.handoff', shipmentInput,
+      { ...shipment, status: 'handed_over' }, { ...shipment, status: 'label_created' }],
+    ['fresh delivery status', 'operator.delivery', { ...shipmentInput, status: 'delivered' },
+      { ...shipment, status: 'delivered' }, { ...shipment, status: 'in_transit' }],
+    ['fresh replacement status', 'operator.replacement', replacementInput,
+      replacementReceipt, { ...replacementReceipt, replacement: { ...replacementReceipt.replacement, status: 'packed' } }],
   ];
   for (const [label, operation, input, good, bad] of cases) {
     await t.test(label, async () => {
       for (const [value, status] of [[good, 200], [bad, 503]] as const) {
         bindings.actions[operation] = async (_, current) => {
           current.setCookie?.('response-test=staged');
-          return { ok: true, value };
+          return { ok: true, value, ...(isRecord(value) && typeof value.replayed === 'boolean' ? { replayed: value.replayed } : {}) };
         };
         const response = await actionOn(port, operation, input);
         assert.equal(response.status, status, response.bytes);
@@ -1032,6 +1101,17 @@ test('operator receipts reject malformed native bounds and command echoes over H
         if (status === 503) assert.equal(JSON.parse(response.bytes).code, 'starter_response_invalid');
       }
     });
+  }
+  for (const [operation, input, value] of [
+    ['operator.cancelUnpaid', transitionInput, { ...transition, status: 'paid', replayed: true }],
+    ['operator.externalRefund', transitionInput, { ...transition, status: 'fulfilled', replayed: true }],
+    ['operator.hold', { orderRef: reference, reason: hold.reason }, { ...releasedHold, replayed: true }],
+    ['operator.label', { ...shipmentInput, providerKind: 'test', providerTrackingId: 'test-tracking' },
+      { ...shipment, fulfillmentOrderId: alternate, status: 'delivered', replayed: true }],
+  ] as const) {
+    const replay = { ok: true, value, replayed: true } as const;
+    bindings.actions[operation] = async () => replay;
+    assert.deepEqual(await actionOn(port, operation, input), { status: 200, bytes: JSON.stringify(replay), cookie: undefined });
   }
 });
 

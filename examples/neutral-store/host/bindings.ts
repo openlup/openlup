@@ -144,7 +144,7 @@ type Refusal = Extract<ActionResult, { ok: false }>;
 const safeFields = new Set([
   'action', 'attemptRef', 'cart', 'checkoutScope', 'configuration', 'country', 'email', 'expectedAttemptRef', 'expectedTotal',
   'expiresAt', 'firstName', 'lastName', 'lines', 'locale', 'methodKey', 'orderRef', 'outcome', 'quote',
-  'replayed', 'retryRequestId', 'tax', 'termsRevision', 'token', 'total', 'subscriptionRef', 'saveOfferFor',
+  'replayed', 'retryRequestId', 'status', 'tax', 'termsRevision', 'token', 'total', 'subscriptionRef', 'saveOfferFor',
   'request', 'subscriptionId', 'subscriptionEditors', 'accountEvents', 'orders', 'products', 'candidates', 'documents',
   'addresses', 'ordererProfiles', 'preferences', 'preference', 'profile', 'buyerSnapshot', 'quantity', 'currentParcel',
 ]);
@@ -174,7 +174,7 @@ export function malformedEnvelopeResponse(operation: Operation): Refusal {
   return invalidActionResponse(operation, 'The binding returned a malformed action envelope.', undefined, envelopeFix);
 }
 
-export function isActionRefusal(result: unknown): result is Refusal {
+function isActionRefusal(result: unknown): result is Refusal {
   return isRecord(result) && Object.hasOwn(result, 'ok') && result.ok === false
     && Object.hasOwn(result, 'code') && typeof result.code === 'string' && result.code.length > 0
     && (result.status === undefined || result.status === 400 || result.status === 403 || result.status === 409
@@ -187,16 +187,25 @@ export function isActionRefusal(result: unknown): result is Refusal {
       && (issue.failedJobs === undefined || Array.isArray(issue.failedJobs) && issue.failedJobs.every(job => typeof job === 'string'))));
 }
 
-export function isActionSuccess(result: unknown): result is Success {
-  return isRecord(result) && Object.hasOwn(result, 'ok') && result.ok === true && Object.hasOwn(result, 'value')
-    && (!Object.hasOwn(result, 'replayed') || result.replayed === undefined || typeof result.replayed === 'boolean');
+export function inspectActionEnvelope(result: unknown) {
+  try {
+    if (isRecord(result) && Object.hasOwn(result, 'ok') && result.ok === true && Object.hasOwn(result, 'value')) {
+      const replayed = Object.hasOwn(result, 'replayed') ? result.replayed : undefined;
+      if (replayed === undefined || typeof replayed === 'boolean') return { kind: 'success', result: result as Success } as const;
+    } else if (isActionRefusal(result)) {
+      return { kind: 'refusal', result, code: result.code } as const;
+    }
+    return { kind: 'malformed' } as const;
+  } catch {
+    return { kind: 'unreadable' } as const;
+  }
 }
 
-export function prepareWireRefusal(operation: Operation, result: Refusal): { ok: true; bytes: string; status: number } | Refusal {
+export function prepareWireRefusal(operation: Operation, result: Refusal): { ok: true; bytes: string; status: number; wire: Refusal } | Refusal {
   try {
     const bytes = JSON.stringify(result);
     const wire: unknown = JSON.parse(bytes);
-    if (isActionRefusal(wire)) return { ok: true, bytes, status: wire.status ?? 409 };
+    if (isActionRefusal(wire)) return { ok: true, bytes, status: wire.status ?? 409, wire };
   } catch {
     return invalidActionResponse(operation, 'The refusal could not be serialized.', undefined, envelopeFix);
   }
@@ -205,10 +214,15 @@ export function prepareWireRefusal(operation: Operation, result: Refusal): { ok:
 
 export function prepareWireSuccess(operation: Operation, result: Success, schema: () => ZodType,
   checkValue?: (value: unknown) => { cause: string; field: string } | undefined):
-  { ok: true; bytes: string; value: unknown } | Refusal {
-  const invalid = (cause: string, field?: string) => invalidActionResponse(operation, cause, field);
+  { ok: true; bytes: string; wire: Success } | { ok: false; refusal: Refusal; unreadable?: true } {
+  const invalid = (cause: string, field?: string) => ({ ok: false, refusal: invalidActionResponse(operation, cause, field) }) as const;
+  let bytes: string;
   try {
-    const bytes = JSON.stringify(result);
+    bytes = JSON.stringify(result);
+  } catch {
+    return { ...invalid('The success could not be serialized.'), unreadable: true };
+  }
+  try {
     const wire: unknown = JSON.parse(bytes);
     if (!isRecord(wire) || wire.ok !== true || !Object.hasOwn(wire, 'value')) {
       return invalid('The serialized success is missing its value.', 'value');
@@ -224,7 +238,7 @@ export function prepareWireSuccess(operation: Operation, result: Success, schema
     }
     const issue = checkValue?.(wire.value);
     if (issue) return invalid(issue.cause, issue.field);
-    return { ok: true, bytes, value: wire.value };
+    return { ok: true, bytes, wire: wire as Success };
   } catch {
     return invalid('The success could not be serialized or checked.');
   }
@@ -283,8 +297,12 @@ export async function dispatchAction(
       if (parsed.ok && parsed.cart.lines.some(({ sku }) => !context.config.offer.products.some(item => item.sku === sku)
         && !context.config.subscriptionEditing.catalogue.some(item => item.sku === sku))) {
         const result = await bindings.resolveCatalogue(context.config);
-        if (!result.ok) return result;
-        context = { ...context, quoteProducts: result.value.products };
+        try {
+          if (!result.ok) return result;
+          context = { ...context, quoteProducts: result.value.products };
+        } catch {
+          return malformedEnvelopeResponse(operation);
+        }
         if (operation === 'offer.validate') input = { ...input, cart: parsed.cart };
       }
     }
@@ -335,6 +353,8 @@ export async function dispatchAction(
   let check: (() => ReturnType<typeof installationFinding>) | undefined;
   const result = await action(input, { ...context, registerCatalogueBuildCheck: registered => { check = registered; } });
   const trigger = input.action === 'prepare' ? 'candidate_dependency_unavailable' : 'catalog_draft_dependency_unavailable';
-  const finding = isActionRefusal(result) && result.code === trigger ? check?.() : undefined;
+  const envelope = inspectActionEnvelope(result);
+  if (envelope.kind === 'unreadable') return malformedEnvelopeResponse(operation);
+  const finding = envelope.kind === 'refusal' && envelope.code === trigger ? check?.() : undefined;
   return finding ? { ok: false, ...finding, message: finding.observed } : result;
 }

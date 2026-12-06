@@ -63,12 +63,13 @@ directly under `owned/`. Leave
 
 Export `storeOperations` from `owned/host-mount.ts`. Each entry names a
 `store.*` action, declares `public`, `customer` or `operator` admission,
-and supplies a `handler` and one input definition. A legacy `StoreOperation`
-uses `parseInput` and returns `undefined` from that parser to refuse invalid
-input. A `SchemaStoreOperation` supplies both `input` and `result` synchronous
-Zod schemas. The host checks both live and fixture inputs before dispatch and
-checks each serialized success against the result schema. Its result checks
-preserve the serialized value, including any extra fields.
+and supplies a `handler` and one input definition. Retained 1.7.0 hosts use
+the legacy `StoreOperation` mount with `parseInput`, which returns `undefined`
+to refuse invalid input. The schema-backed mount is available from the next
+starter release after 1.7.0. A `SchemaStoreOperation` supplies synchronous Zod
+`input` and `result` schemas. The host checks both live and fixture inputs
+before dispatch and checks each serialized success against the result schema.
+Its result checks preserve the serialized value, including any extra fields.
 
 The handler receives its parsed input, verified
 actor references and the configuration, command key, catalogue, availability
@@ -94,8 +95,9 @@ to repeat the operation.
 
 Put the input and result types in `owned/operation-types.ts` as a
 `StoreOperationTypes` augmentation. See “Propose an order bump” in
-`node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`. The example
-shows both owned files. Startup refuses names outside `store.*` and collisions.
+`node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
+“Choose the mount form for your starter” shows working definitions for both
+forms. Startup refuses names outside `store.*` and collisions.
 Read `application.status` to see each mounted operation and its source file.
 
 Add a `fixtures` map to an operation to provide a scripted action result by
