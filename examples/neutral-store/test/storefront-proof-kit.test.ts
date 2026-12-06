@@ -328,9 +328,16 @@ test('verification reports database-less bindings and compares the newest worksp
     v.width = 1280;
     v.build = { source: 'ci', packages: [...observed.packages], clients: [...observed.clients], proofFile: observed.proofFile };
   });
-  const older = { ...newest, runId: 'earlier-run', result: 'failed', completedAt: '2026-01-01T00:00:00.000Z' };
+  const older = { ...newest, runId: 'earlier-run', result: 'failed', completedAt: '2026-01-01T00:00:00.000Z',
+    upgrade: { from: '1.1.0', to: '1.2.0' }, retainedAnnotation: { source: 'upgrade rehearsal' } };
+  const retainedBytes = serializeStorefrontVerdict(older);
+  const retained = parseStorefrontVerdict(retainedBytes);
+  assert.ok(retained.ok);
+  assert.deepEqual(retained.verdict.upgrade, older.upgrade);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(retained.verdict, 'retainedAnnotation')?.value, older.retainedAnnotation);
+  assert.equal(serializeStorefrontVerdict(retained.verdict), retainedBytes);
   await retain(app, newest);
-  await retain(app, older);
+  const retainedPath = await retain(app, older);
   await retain(app, { ...newest, width: 320, runId: 'narrow-postgres' });
   await retain(app, { ...newest, width: 320, runId: 'narrow-fixture', tier: 'fixture_preview',
     harness: { ...newest.harness, observer: 'fixture', declaredOutcomes: [...fixtureOutcomes].sort() } });
@@ -349,6 +356,7 @@ test('verification reports database-less bindings and compares the newest worksp
   flow = (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!;
   assert.ok(flow.proven.tiers[1]!.present.every(item => item.freshness === 'stale'));
   assert.ok(flow.proven.findings.some(item => item.observed.includes('stale') && item.recheck === 'npm run proof:postgres -- --scenario lost_response_reload'));
+  assert.equal(await readFile(retainedPath, 'utf8'), retainedBytes);
 });
 
 const verificationPackages = Object.fromEntries(identity.build.packages.map(({ name, version }) =>
@@ -1729,6 +1737,8 @@ test('final fixture reporting persists a repair for the unapplied negative contr
   assert.deepEqual(report.verdictFiles, [name]);
   const stored = JSON.parse(await readFile(join(directory, '.context/storefront-verdicts', name), 'utf8'));
   assert.deepEqual(stored.upgrade, row.upgrade);
+  assert.equal(stored.runId, row.runId);
+  assert.deepEqual(stored.build, row.build);
   assert.equal(stored.result, 'failed');
   const finding = stored.findings.find((item: { code: string }) => item.code === 'control_not_applied');
   assert.match(finding.fix, /apply the .*negative control/iu);

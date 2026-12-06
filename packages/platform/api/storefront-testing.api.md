@@ -1130,8 +1130,9 @@ type StorefrontRunResult = {
  * skipped and the settle window still samples the page. Anchors and the ledger
  * are sampled after each step settles and in the settle window. Positive
  * control state lookups and diagnostic samples can produce findings about
- * states omitted from the settled `observedAnchors`. A fault's text keeps its code and
- * first sentence with every URL replaced.
+ * states omitted from the settled `observedAnchors`. Runner findings use fixed
+ * fault diagnostics. A settle timeout keeps its code, unfinished request count
+ * and time bound.
  *
  * @experimental
  */
@@ -1207,6 +1208,8 @@ export declare const storefrontScenarios: readonly StorefrontScenario[];
 
 ```ts
 import { type StorefrontVerdict } from "../../lifecycle/index.js";
+/** Copy an evidence value with the same JSON rules as a format-1 verdict. */
+export declare function copyVerdictJson(value: unknown): unknown;
 /**
  * Serializes a verdict as two-space JSON with every object's keys sorted by
  * UTF-16 code units, and a line feed, after `parseStorefrontVerdict` accepts

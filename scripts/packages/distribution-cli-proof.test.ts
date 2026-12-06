@@ -12,6 +12,8 @@ import { env } from "node:process";
 import { imageReference, readCiImage } from "../ci-image-pull.mjs";
 import { readToolchainPins, resolveNpmCli } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
+import { parseStorefrontVerdict } from "@openlup/platform/lifecycle";
+import { serializeStorefrontVerdict } from "@openlup/platform/storefront/testing";
 import { encodeStarterSnapshot, readStarterCarrierSnapshot } from "./starter-snapshot.ts";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
 import { retainedVerdictSlotArgs, retainedVerdictSlotPass } from "./distribution-cli-proof/consumer-proof.ts";
@@ -1566,13 +1568,28 @@ it.each([true, false])("upgrades storefront readiness with the owned proof intac
     save("owned/store.config.ts", "#3d6657");
     save("owned/fragments.ts", "offer-intro");
   }
-  const localProof = '{ "formatVersion": 1, "widths": [320, 1280] }\n';
+  const declaration = { formatVersion: 1, configurations: ["retained_profile"], widths: [320, 1280] };
+  const localProof = `${JSON.stringify(declaration)}\n`;
   write(proof, localProof);
   candidate(proof, '{ "formatVersion": 1, "widths": [1280] }\n');
   for (const path of files) {
     write(path, "// Previous storefront proof checks.\n");
     candidate(path, readFileSync(resolve("examples/neutral-store", path), "utf8"));
   }
+  const retainedVerdict = {
+    build: { clients: [], packages: [], proofFile: null, source: "claimed" },
+    channel: "browser_ui", completedAt: "2026-01-01T00:00:00.000Z",
+    control: { applied: false, kind: "block_read", negates: "awaiting_payment" },
+    durations: { byPhase: {}, totalMs: 0 }, findings: [], formatVersion: 1,
+    harness: { adapter: { digest: null, fields: [], kind: "default" }, autoProgress: [],
+      catalogueVersion: 1, declaredOutcomes: [], observer: "fixture", runnerVersion: "1.2.0" },
+    profile: declaration.configurations[0]!, result: "not_run", retainedAnnotation: { source: "upgrade rehearsal" },
+    runId: "retained-verdict", scenario: "lost_response_reload", steps: [], stimulus: {}, tier: "fixture_preview",
+    upgrade: { from: "1.1.0", to: "1.2.0" }, width: declaration.widths[0]!,
+  };
+  const path = `.context/storefront-verdicts/${retainedVerdict.scenario}.${retainedVerdict.width}.${retainedVerdict.runId}.json`;
+  const retainedBytes = `${JSON.stringify(retainedVerdict, null, 2)}\n`;
+  write(path, retainedBytes);
   candidate("z.ts", "// Another managed replacement for the interrupted upgrade rehearsal.\n");
   mkdirSync(join(target, "node_modules/.bin"));
   symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
@@ -1585,6 +1602,11 @@ it.each([true, false])("upgrades storefront readiness with the owned proof intac
     expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
   }
   expect(readFileSync(join(app, proof), "utf8")).toBe(localProof);
+  const after = readFileSync(join(app, path), "utf8");
+  expect(after).toBe(retainedBytes);
+  const parsed = parseStorefrontVerdict(after);
+  expect(parsed).toMatchObject({ ok: true, verdict: retainedVerdict });
+  if (parsed.ok) expect(serializeStorefrontVerdict(parsed.verdict)).toBe(retainedBytes);
   if (!pristine)
     expect(readFileSync(join(app, "owned/upgrade-notes/storefront-proof-kit.test.ts"), "utf8")).toContain("// Local storefront verification notes.");
 });

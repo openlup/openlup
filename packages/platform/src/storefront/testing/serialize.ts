@@ -39,6 +39,11 @@ function canonical(value: unknown, path: string, open: Set<object>): unknown {
   }
 }
 
+/** Copy an evidence value with the same JSON rules as a format-1 verdict. */
+export function copyVerdictJson(value: unknown): unknown {
+  return canonical(value, "", new Set());
+}
+
 /**
  * Serializes a verdict as two-space JSON with every object's keys sorted by
  * UTF-16 code units, and a line feed, after `parseStorefrontVerdict` accepts
@@ -54,7 +59,7 @@ function canonical(value: unknown, path: string, open: Set<object>): unknown {
  * @experimental
  */
 export function serializeStorefrontVerdict(verdict: StorefrontVerdict): string {
-  const text = `${JSON.stringify(canonical(verdict, "", new Set()), null, 2)}\n`;
+  const text = `${JSON.stringify(copyVerdictJson(verdict), null, 2)}\n`;
   const parsed = parseStorefrontVerdict(text);
   if (!parsed.ok) {
     const { code, observed, cause, fix, recheck } = parsed.refusal;
