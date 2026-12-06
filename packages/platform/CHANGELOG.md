@@ -61,8 +61,9 @@ keep byte-identical hashes and payloads.
 Migration: Existing callers of `createDbBackedCommerceQuotePortV2` and single-rate
 `readFiscal` bindings continue working without changes. To enable per-SKU VAT
 classes on inclusive composed quotes, provide `publishedTaxClasses` on
-`DbBackedCommerceQuotePortV2Deps`, return sorted ascending `classRates` entries
-from `readFiscal`, and apply the additive platform SQL migration
+`DbBackedCommerceQuotePortV2Deps`, return `classRates` entries from `readFiscal`
+sorted by `taxClass` in strictly ascending UTF-8 byte order, one entry per class,
+and apply the additive platform SQL migration
 `20261206150000_tax_calculation_inclusive_class_rates.sql`.
 
 ### Provider recipe CLI remote registry, Store Wiring Plan, and isolated verification
@@ -80,11 +81,13 @@ to `@openlup/platform/adapter-kit` with dynamic platform versioning and
 isolated TypeScript typecheck (`--skip-typecheck`) plus bounded Vitest stderr
 capture during `openlup recipe verify`.
 
-Migration: No action required for existing `openlup recipe` invocations.
-Standalone `openlup recipe verify` now exits `1`
+Migration: `openlup recipe verify` now runs an isolated TypeScript typecheck and
+exits `74` (`OPENLUP_E_RECIPE_TSC_MISSING`) when TypeScript is not installed
+locally; install TypeScript in the application or pass `--skip-typecheck`.
+Standalone `openlup recipe verify` also exits `1`
 (`OPENLUP_E_RECIPE_SCAFFOLD_UNIMPLEMENTED`) on unimplemented scaffold skeletons
 unless `--allow-scaffold` is passed; `openlup recipe scaffold --verify` exits
-`0` with `state: "scaffold-only"`.
+`0` with `state: "scaffold-only"`. Other existing invocations need no action.
 
 ### Provider recipe guardrails subpath and forward-tolerant manifest v1.1
 
