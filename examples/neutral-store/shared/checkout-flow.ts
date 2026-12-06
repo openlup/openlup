@@ -1538,8 +1538,12 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         const admittedExecution = value.recoverable === true && value.recoveryKind !== 'recreate_expired'
           || isRecord(value.recreatedExecution) || execution?.continuationAvailable === true;
         // The attempt a recovery payment started, without a method, is shown below with the recovery controls that settle it.
-        // A provider action on a provider rail is the buyer's continuation instead, with or without a method.
-        const providerAction = isRecord(execution?.action) && execution.action.kind === 'redirect' && value.sandboxPayment !== true;
+        // A provider action on a provider rail is the buyer's continuation instead, with or without a method, but only from a
+        // reply naming the order and attempt this recovery names. Any other reply leaves the named attempt waiting.
+        const named = isRecord(value.recreatedExecution) ? value.recreatedExecution : null;
+        const providerAction = isRecord(execution?.action) && execution.action.kind === 'redirect' && value.sandboxPayment !== true
+          && (named === null || sameOrderRef(execution.orderRef, named.latestOrderRef)
+            && typeof execution.attemptRef === 'string' && execution.attemptRef === named.attemptRef);
         const recreatedAttempt = isRecord(value.recreatedExecution) && execution?.methodKey === null && execution.paymentBlocked !== true
           && !providerAction;
         const shown = admittedExecution && !recreatedAttempt

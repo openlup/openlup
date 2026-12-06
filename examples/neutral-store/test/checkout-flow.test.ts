@@ -544,6 +544,33 @@ test('a provider continuation keeps a replacement payable and refuses an address
     const payment = flow.getSnapshot().payment;
     assert.deepEqual(payment.kind === 'awaiting_payment' && [payment.view, payment.destination], ['redirect', destination], JSON.stringify(payment));
   });
+  // A reply that names another attempt, or another order, than the recovery names is never the buyer's continuation: the
+  // named attempt stays waiting with no link, and a reply of another order is refused like any read of another order.
+  for (const [page, sandbox] of pages) {
+    for (const url of [destination, '/provider']) {
+      await t.test(`a replacement whose reply names another attempt, ${url}, ${page}`, async t => {
+        const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+          'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement })],
+          'checkout.payment': [{ ok: true, value: { ...inspection(url), attemptRef: 'attempt-other' } }],
+        } });
+        flow.begin();
+        await settle();
+        const payment = flow.getSnapshot().payment;
+        assert.deepEqual(payment.kind === 'attempt' && [payment.view, payment.attempt.attemptRef], ['recreated', attempt], JSON.stringify(payment));
+        assert.ok(!('destination' in payment), JSON.stringify(payment));
+      });
+    }
+    await t.test(`a replacement whose reply names another order, ${page}`, async t => {
+      const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+        'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement })],
+        'checkout.payment': [{ ok: true, value: { ...inspection(destination), orderRef: native(9) } }],
+      } });
+      flow.begin();
+      await settle();
+      const payment = flow.getSnapshot().payment;
+      assert.deepEqual(payment.kind === 'refused' && payment.code, 'starter_recovery_unavailable', JSON.stringify(payment));
+    });
+  }
   // The sandbox rail keeps the replacement's settlement controls.
   await t.test('a replacement on the sandbox rail', async t => {
     const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, replies: {
