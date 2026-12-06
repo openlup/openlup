@@ -1064,7 +1064,7 @@ it("dispatches a verified paid renewal parcel once and recovers only identical p
     contactRevision: { schemaVersion: 2, source: "destination_binding", revision: 1 },
     selection: { providerRef: "provider", carrierRef: "carrier", serviceRef: "service", deliveryKind: "courier", pickupPoint: null },
     recipient: { name: "West Recipient", phone: "+15550100102", email: null, line1: "Sample Avenue", line2: null, city: "Sacramento",
-      postalCode: "95814", country: "US", deliveryInstructions: null, courierInstructions: null } };
+      subdivision: "CA", postalCode: "95814", country: "US", deliveryInstructions: null, courierInstructions: null } };
   expect(seen.prepared).toEqual([request]);
   expect(seen.sent).toEqual([request]);
   expect(seen.sql.filter(sql => sql.includes("capture_parcel_contact"))).toEqual([]);
