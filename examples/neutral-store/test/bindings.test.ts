@@ -893,7 +893,8 @@ test('account and catalogue HTTP contracts preserve response bytes and reject ma
   // Shapes PostgreSQL can never emit as timestamptz text: impossible calendar dates and clock values.
   const impossibleStamps = ['2035-13-01 00:00:00+00', '2035-00-00 99:99:99+00', '2035-02-29 00:00:00+00',
     '30.02.2035 00:00:00 UTC', '31/31/2035 00:00:00 UTC', 'Mon Feb 30 00:00:00 2035 UTC', '2035-01-01 24:00:00+00',
-    '0004-02-29 00:00:00+00 BC', '1900-02-29 00:00:00+00', '0000-01-01 00:00:00+00'];
+    '0004-02-29 00:00:00+00 BC', '1900-02-29 00:00:00+00', '0000-01-01 00:00:00+00',
+    '9007199254740993-02-29 00:00:00+00'];
   const method = { scope: 'any', methodKind: 'test', lastSelectedAt: date };
   const delivery = { scope: 'any', deliveryKind: 'courier', providerKind: 'test', carrierKind: 'test',
     carrierCode: 'test', serviceCode: 'test', pickupPoint: null, lastSelectedAt: date };

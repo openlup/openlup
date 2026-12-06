@@ -129,15 +129,15 @@ const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const month = `(${months.join('|')})`, weekday = '(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)';
 const named = (name = '') => String(months.indexOf(name) + 1);
 const dateStyles: readonly DateStyle[] = [
-  [String.raw`(\d{4,})-(\d{2})-(\d{2}) ${clock}[+-]\d{2}(?::\d{2}){0,2}${era}`, ([, y, mo, d, h, mi, s]) => [[y, mo, d, h, mi, s]]],
-  [String.raw`(\d{2})/(\d{2})/(\d{4,}) ${clock} ${zone}${era}`, ([, a, b, y, h, mi, s]) => [[y, a, b, h, mi, s], [y, b, a, h, mi, s]]],
-  [String.raw`${weekday} ${month} (\d{2}) ${clock} (\d{4,}) ${zone}${era}`, ([, mo, d, h, mi, s, y]) => [[y, named(mo), d, h, mi, s]]],
-  [String.raw`${weekday} (\d{2}) ${month} ${clock} (\d{4,}) ${zone}${era}`, ([, d, mo, h, mi, s, y]) => [[y, named(mo), d, h, mi, s]]],
-  [String.raw`(\d{2})\.(\d{2})\.(\d{4,}) ${clock} ${zone}${era}`, ([, d, mo, y, h, mi, s]) => [[y, mo, d, h, mi, s]]],
+  [String.raw`(\d{4,6})-(\d{2})-(\d{2}) ${clock}[+-]\d{2}(?::\d{2}){0,2}${era}`, ([, y, mo, d, h, mi, s]) => [[y, mo, d, h, mi, s]]],
+  [String.raw`(\d{2})/(\d{2})/(\d{4,6}) ${clock} ${zone}${era}`, ([, a, b, y, h, mi, s]) => [[y, a, b, h, mi, s], [y, b, a, h, mi, s]]],
+  [String.raw`${weekday} ${month} (\d{2}) ${clock} (\d{4,6}) ${zone}${era}`, ([, mo, d, h, mi, s, y]) => [[y, named(mo), d, h, mi, s]]],
+  [String.raw`${weekday} (\d{2}) ${month} ${clock} (\d{4,6}) ${zone}${era}`, ([, d, mo, h, mi, s, y]) => [[y, named(mo), d, h, mi, s]]],
+  [String.raw`(\d{2})\.(\d{2})\.(\d{4,6}) ${clock} ${zone}${era}`, ([, d, mo, y, h, mi, s]) => [[y, mo, d, h, mi, s]]],
 ];
 // PostgreSQL uses the proleptic Gregorian calendar with no year zero, so 1 BC is astronomical year 0.
 // PostgreSQL itself enforces the timestamptz range; a zone offset can display days beyond it, so the
-// check proves the shape and a real date, not the range.
+// check proves the shape and a real date, not the range. Its years never exceed six digits.
 const monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const realInstant = (beforeCommonEra: boolean) => (reading: readonly (string | undefined)[]) => {
   const [year = NaN, month = NaN, day = NaN, hour = NaN, minute = NaN, second = NaN] = reading.map(Number);
