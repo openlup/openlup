@@ -36,8 +36,12 @@ export function createPostgresCustomerOrderHistoryReadStore(
         JOIN owned_orders o ON o.id=item.order_id
         WHERE o.id=$3::uuid ORDER BY item.line_ordinal,item.id`, [orderId]);
       // The existing projector owns aggregate reconciliation and its diagnostic-only
-      // read fallback. Derived per-line VAT rounding is not a snapshot refusal.
-      return result.map(line);
+      // read fallback. Derived per-line VAT rounding on single-rate carts is preserved;
+      // promoted mixed-VAT split rows sharing source_line_ordinal coalesce to the unsplit
+      // line effective gross so effective_net_cents matches quote and invoicing math.
+      const mapped = result.map(line);
+      if (!isMixedVatPromotedSplit(result)) return mapped;
+      return coalescePromotedSplitLines(result, mapped);
     },
     async readPaymentStatuses(orderIds) {
       const result = await rows(`SELECT DISTINCT ON(intent.order_id) intent.order_id,intent.status
@@ -165,4 +169,31 @@ function line(row: CustomerOrderHistoryRow): CustomerOrderHistoryRow {
     total_cents: catalogTotal, vat_rate_bps: rate, discount_allocated_cents: discount,
     effective_total_cents: effective, effective_net_cents: Math.round(effective * 10000 / (10000 + rate)),
     product_snapshot: { quoteLine: captured }, variant_snapshot: { sku: captured.sku } };
+}
+function isMixedVatPromotedSplit(rows: readonly CustomerOrderHistoryRow[]): boolean {
+  if (rows.length < 2 || !rows.some(row => row.source_line_ordinal != null)) return false;
+  const quote = record(record(record(rows[0]!.metadata).quoteSnapshot).quote);
+  const lines = Array.isArray(quote.lines) ? quote.lines : [];
+  return new Set(lines.map(item => minor(record(record(item).tax).vatRateBps))).size > 1;
+}
+function coalescePromotedSplitLines(
+  rawRows: readonly CustomerOrderHistoryRow[],
+  mappedRows: readonly CustomerOrderHistoryRow[],
+): CustomerOrderHistoryRow[] {
+  const bySource = new Map<number, CustomerOrderHistoryRow>();
+  for (let index = 0; index < rawRows.length; index++) {
+    const raw = rawRows[index]!, mapped = mappedRows[index]!;
+    const key = raw.source_line_ordinal != null ? minor(raw.source_line_ordinal) : -(index + 1);
+    const existing = bySource.get(key);
+    if (!existing) { bySource.set(key, mapped); continue; }
+    const effective = minor(existing.effective_total_cents) + minor(mapped.effective_total_cents);
+    const rate = minor(existing.vat_rate_bps);
+    bySource.set(key, { ...existing,
+      quantity: minor(existing.quantity) + minor(mapped.quantity),
+      total_cents: minor(existing.total_cents) + minor(mapped.total_cents),
+      discount_allocated_cents: minor(existing.discount_allocated_cents) + minor(mapped.discount_allocated_cents),
+      effective_total_cents: effective,
+      effective_net_cents: Math.round(effective * 10000 / (10000 + rate)) });
+  }
+  return [...bySource.values()];
 }

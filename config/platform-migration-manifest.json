@@ -1012,9 +1012,13 @@
     {
       "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
       "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"
+    },
+    {
+      "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+      "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
     }
   ],
-  "objectInventorySha256": "d6992e9f19512f4d14bff29b03dde2f04d28ebc89bd1c18818a5270ebca40a3a",
+  "objectInventorySha256": "69c50f0fc74270685025affde80f7a8c6f80a045a0f39d77a7e524ff11bdb72f",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2052,14 +2056,18 @@
       {
         "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
         "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"
+      },
+      {
+        "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+        "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "b496c96e9283d9f15784a265598e80db63a0752f8331315eebcb5d98ba418aab"
+        "withRestore": "dbb7d3957180f05e5a42d16e38bef0ea2692ca15595b32530c4c6a261293a9f9"
       },
       "separateMigrator": {
-        "withRestore": "c180bdd4114098dc53ab086fd7177d9e9d3c338433b01b42cbbb49c6895a1050"
+        "withRestore": "a01d87f17eef6a119cd847ca9646b799e63a5764efacb9393ed1f389af8b1df4"
       }
     }
   },
@@ -3092,11 +3100,15 @@
       {
         "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
         "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"
+      },
+      {
+        "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+        "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "96550d50bcca078ca4f2d3891b2b2c19b34f32bc4a10eaca48ebb65edde2c636",
-      "operatorProvisioned": "0a11250af507656ee5302475abdb33c61cf8ce524930e3b5047180aa9a677c76"
+      "installerManaged": "a312b1323eec1a50c0427aac2de743c7e2a111d375f3c5c336cfc99298867d43",
+      "operatorProvisioned": "0c8c44ba82bb6c020af2f8fd58dc2d3231b288d7b93e5e2d1b6d5415ea1ab375"
     }
   }
 }

@@ -188,7 +188,7 @@ it('admits mixed-VAT tax-inclusive quotes without an order discount in both nati
   idempotencyKey:'mixed-vat-native',quoteSnapshot:mixedSnapshot,
  })).resolves.toEqual(response);
 });
-it('refuses a stored mixed-VAT quote with an order discount as unavailable before provider, quote or write calls',async()=>{
+it('admits promoted mixed-VAT quotes with order discounts while refusing untargeted line discounts before provider, quote or write calls',async()=>{
  const base=fixture().order.quoteSnapshot as ReturnType<typeof quote>;
  const discounted={...base,quote:{...base.quote,
   lines:[
@@ -201,8 +201,15 @@ it('refuses a stored mixed-VAT quote with an order discount as unavailable befor
   context:{mode:'one_time' as const,cadenceDays:null,promoCodes:[]},
   subtotalGross:money(2310),discountTotalGross:money(231),shippingGross:money(200),shippingDiscountGross:money(0),
   totalGross:money(2279),netTotal:money(1973),taxTotal:money(306)}};
- expect(parseRecoveryRecreationQuote(discounted)).toBeNull();
- const f=fixture();f.order.quoteSnapshot=discounted;f.order.mode='one_time_order';f.order.cadenceDays=null;
+ expect(parseRecoveryRecreationQuote(discounted)).not.toBeNull();
+ const promotedFixture=fixture();promotedFixture.order.quoteSnapshot=discounted;promotedFixture.order.mode='one_time_order';promotedFixture.order.cadenceDays=null;
+ promotedFixture.deps.quotePort.createQuote.mockResolvedValue(structuredClone(discounted));
+ expect(await promotedFixture.service.validate(promotedFixture.order)).toBe(true);
+
+ const lineDiscounted={...discounted,quote:{...discounted.quote,
+  discounts:[{promotionId:'line-promo',appliesTo:'line' as const,amountOffMinor:231,reasonCode:'line'}]}};
+ expect(parseRecoveryRecreationQuote(lineDiscounted)).toBeNull();
+ const f=fixture();f.order.quoteSnapshot=lineDiscounted;f.order.mode='one_time_order';f.order.cadenceDays=null;
  expect(await f.service.validate(f.order)).toBe(false);
  await expect(f.recreate()).rejects.toMatchObject({name:'ExpiredCheckoutRecoveryError',reason:'unavailable'});
  expect(f.events).toEqual([]);

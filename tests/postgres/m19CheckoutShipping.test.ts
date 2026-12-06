@@ -19,6 +19,9 @@ let owner: Pool, runtime: Pool, denied: Pool;
 const pools: Pool[] = [];
 let checkout: typeof import("@openlup/platform/commerce/server/native-checkout");
 let invoicing: typeof import("@openlup/platform/invoicing");
+let pricing: typeof import("@openlup/platform/pricing");
+let accountSupport: typeof import("@openlup/platform/account-support");
+let commerce: typeof import("@openlup/platform/commerce");
 const money = (amountMinor: number) => ({ amountMinor, currency: "XXX" });
 const pool = (connectionString: string, options?: string) => { const db = new Pool({ connectionString, options }); pools.push(db); return db; };
 const native = (db: Pool | PoolClient = runtime) => checkout.createPostgresNativeCheckoutPersistence(db);
@@ -40,6 +43,9 @@ beforeAll(async () => {
   const installed = createRequire(join(consumer, "package.json")).resolve;
   checkout = await import(pathToFileURL(installed("@openlup/platform/commerce/server/native-checkout")).href);
   invoicing = await import(pathToFileURL(installed("@openlup/platform/invoicing")).href);
+  pricing = await import(pathToFileURL(installed("@openlup/platform/pricing")).href);
+  accountSupport = await import(pathToFileURL(installed("@openlup/platform/account-support")).href);
+  commerce = await import(pathToFileURL(installed("@openlup/platform/commerce")).href);
   container = await runPostgresContainer({ name: `m19-g8-shipping-${process.pid}`, password: "synthetic-conformance" });
   expect(await waitForPostgresTcpReady(container.connectionString)).toBe(true);
   owner = pool(container.connectionString);
@@ -226,4 +232,86 @@ it("conserves a shipping-scoped benefit at the restricted draft boundary", async
   expect((await runtime.query("SELECT kind,scope,amount_minor::int AS amount FROM public.commerce_order_adjustments WHERE order_id=$1 ORDER BY kind", [order])).rows)
     .toEqual([{ kind: "promotion_discount", scope: "shipping", amount: 217 }, { kind: "shipping_charge", scope: "shipping", amount: 217 }]);
   expect(await native().createOrderDraft(input, { clientId: id })).toEqual({ ...first, orderDraft: { ...first.orderDraft, replayed: true } });
+});
+
+it("persists promoted mixed-VAT quotes with zero minor-unit drift through order history reconciliation", async () => {
+  const clientRow = (await runtime.query("INSERT INTO public.clients(email,principal_id,acquisition_source,lifecycle_stage) VALUES($1,$2,'direct','lead') RETURNING id,principal_id", [`${randomUUID()}@example.invalid`, randomUUID()])).rows[0] as { id: string; principal_id: string };
+  const list = randomUUID();
+  const promoId = await promotion();
+  await owner.query("INSERT INTO public.price_lists(id,name,region_code,currency) VALUES($1,'Mixed VAT list','ZZ','XXX')", [list]);
+  const skus = [
+    { code: `MIX-STD-${randomUUID()}`, id: randomUUID(), unit: 50, qty: 2, rate: 2300, category: "standard" },
+    { code: `MIX-RED-${randomUUID()}`, id: randomUUID(), unit: 100, qty: 1, rate: 800, category: "reduced" },
+  ];
+  for (const s of skus) {
+    await owner.query("INSERT INTO public.catalog_products(id,slug,name) VALUES($1,$2,'Synthetic product')", [s.id, s.code.toLowerCase()]);
+    await owner.query("INSERT INTO public.catalog_skus(id,product_id,sku,title,sellable_in_subscription) VALUES($1,$1,$2,'Synthetic item',true)", [s.id, s.code]);
+    await owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,unit_price_minor) VALUES($1,$2,$3)", [list, s.id, s.unit]);
+  }
+  const rateProfiles = new Map(skus.map(s => [s.code, { included: true as const, country: "ZZ", category: s.category, vatRateBps: s.rate, legalBasis: `Rule ${s.rate}` }]));
+  const quotePort = pricing.createDbBackedCommerceQuotePort({
+    quoteCatalogReadPort: {
+      listQuoteCatalogItems: async () => skus.map(s => ({
+        skuId: s.id, skuCode: s.code, productSlug: s.code.toLowerCase(), variantId: s.id,
+        netWeightG: 400, isAddon: false, sellability: { oneTime: true, subscription: false },
+        documentRevision: { id: null, digest: null },
+      })),
+    },
+    isStrictD1Quote: false,
+    pricingResolverPort: {
+      resolvePrice: async ({ variantId }) => {
+        const s = skus.find(row => row.id === variantId)!;
+        return {
+          variantId, mode: "one_time", matchedMinQty: 1, unitPriceMinor: s.unit,
+          currency: "XXX", amountKind: "gross", priceListId: list, priceEntryId: randomUUID(),
+          validFrom: "2020-01-01T00:00:00.000Z", validTo: null, resolvedAt: "2020-01-01T00:00:00.000Z",
+        };
+      },
+    },
+    taxProfile: rateProfiles.get(skus[0].code)!,
+    supportedTaxProfiles: [...rateProfiles.values()],
+    resolveLineTaxProfile: (item) => rateProfiles.get(item.skuCode)!,
+    regionCode: "ZZ",
+    currency: "XXX",
+    shippingFlatMinor: async () => 20,
+    hasPromotionCodePort: false,
+    lineContext: () => ({}),
+    quoteContext: (req) => () => ({ mode: req.mode, cadenceDays: req.cadenceDays ?? null, promoCodes: req.promoCodes }),
+    resolveAutomaticQuotePromotions: async () => ({
+      discounts: [{ promotionId: promoId, appliesTo: "order_total", amountOffMinor: 1, reasonCode: "order_promo" }],
+      codeRejections: [],
+    }),
+    applyPromotionCodesV2: async ({ discounts, codeRejections }) => ({ discounts, codeRejections, codeRejectionDetails: [] }),
+  });
+  const quoteSnapshot = await quotePort.createServerAuthoritativeQuote({
+    mode: "one_time",
+    lines: skus.map(s => ({ sku: s.code, quantity: s.qty })),
+    promoCodes: [],
+  }, { clientId: clientRow.id });
+  // Equal line subtotals [100 @ 23%, 100 @ 8%], orderDiscount=1 -> discount goes to ordinal 1 ([99@23% (net 80), 100@8% (net 93)]).
+  // Shipping 20 splits [10@8% (net 9), 10@23% (net 8)] -> netTotal 190, totalGross 219, taxTotal 29.
+  expect(quoteSnapshot.quote.netTotal.amountMinor).toBe(190);
+  expect(quoteSnapshot.quote.taxTotal.amountMinor).toBe(29);
+  const draft = await native().createOrderDraft({ idempotencyKey: `mixed-promoted:${randomUUID()}`, quoteSnapshot }, { clientId: clientRow.id });
+  const orderId = uuid(draft);
+  const storedItems = (await runtime.query("SELECT source_line_ordinal,quantity,unit_amount_minor::int,line_amount_minor::int,promotion_discount_allocated_minor::int AS off FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_ordinal", [orderId])).rows;
+  expect(storedItems).toEqual([
+    { source_line_ordinal: 1, quantity: 1, unit_amount_minor: 49, line_amount_minor: 49, off: 1 },
+    { source_line_ordinal: 1, quantity: 1, unit_amount_minor: 50, line_amount_minor: 50, off: 0 },
+    { source_line_ordinal: 2, quantity: 1, unit_amount_minor: 100, line_amount_minor: 100, off: 0 },
+  ]);
+  const readStore = accountSupport.createPostgresCustomerOrderHistoryReadStore(
+    { query: (sql, values) => owner.query(sql, values ? [...values] : undefined) },
+    { principalId: clientRow.principal_id, clientId: clientRow.id, readInvoiceSummaries: async () => new Map() },
+  );
+  const header = await readStore.readCustomerOrder(clientRow.id, orderId);
+  const lines = await readStore.readOrderLines(orderId);
+  const derived = commerce.deriveOrderMoney(
+    accountSupport.toOrderMoneyHeader(header!),
+    lines.map(accountSupport.toOrderMoneyItem),
+  );
+  expect(derived.reconciled).toBe(true);
+  expect(derived.issueCodes).toEqual([]);
+  expect(derived.tax).toBe(29);
+  expect(derived.total).toBe(219);
 });

@@ -476,10 +476,9 @@ describe("db backed commerce quote port", () => {
       await expect(verifier.verifyQuoteSnapshot(response)).resolves.toEqual(response);
     });
 
-    it("refuses an order discount on a mixed-VAT basket, including a full merchandise discount", async () => {
-      // 1999 @ 8 %, 1999 @ 23 %, 499 @ 5 % with order discount 100: the quote would allocate
-      // effective lines [1954, 1955, 488] while the native promoted draft writer stores [1955, 1954, 488].
-      const examplePort = buildMultiRatePort({
+    it("quotes promoted mixed-VAT baskets including equal-price tie-breaks, multi-qty lines, and full-merchandise discounts", async () => {
+      // 1999 @ 8 %, 1999 @ 23 %, 499 @ 5 % with order discount 100 -> discounts [45, 44, 11] -> effective [1954, 1955, 488].
+      const promotedPort = buildMultiRatePort({
         prices: {
           "variant-reduced:one_time": 1999,
           "variant-standard:one_time": 1999,
@@ -487,51 +486,7 @@ describe("db backed commerce quote port", () => {
         },
         discounts: [{ promotionId: "order-off", appliesTo: "order_total", amountOffMinor: 100, reasonCode: "order_promo" }],
       });
-      await expect(
-        examplePort.createQuote({
-          mode: "one_time",
-          lines: [
-            { sku: "SKU-REDUCED", quantity: 1 },
-            { sku: "SKU-STANDARD", quantity: 1 },
-            { sku: "SKU-LOW", quantity: 1 },
-          ],
-          promoCodes: [],
-        }),
-      ).rejects.toMatchObject({
-        code: "PRICING_INVARIANT_VIOLATION",
-        details: { reason: "mixed_vat_order_discount_unsupported" },
-      });
-
-      const fullDiscountPort = buildMultiRatePort({
-        prices: {
-          "variant-reduced:one_time": 1000,
-          "variant-standard:one_time": 1000,
-        },
-        shippingFlatMinor: 200,
-        discounts: [{ promotionId: "all-off", appliesTo: "order_total", amountOffMinor: 2000, reasonCode: "full_discount" }],
-      });
-      await expect(
-        fullDiscountPort.createQuote({
-          mode: "one_time",
-          lines: [
-            { sku: "SKU-REDUCED", quantity: 1 },
-            { sku: "SKU-STANDARD", quantity: 1 },
-          ],
-          promoCodes: [],
-        }),
-      ).rejects.toMatchObject({
-        code: "PRICING_INVARIANT_VIOLATION",
-        details: { reason: "mixed_vat_order_discount_unsupported" },
-      });
-
-      const noDiscountPort = buildMultiRatePort({
-        prices: {
-          "variant-reduced:one_time": 1999,
-          "variant-standard:one_time": 1999,
-          "variant-low:one_time": 499,
-        },
-      });
-      const accepted = await noDiscountPort.createQuote({
+      const promoted = await promotedPort.createQuote({
         mode: "one_time",
         lines: [
           { sku: "SKU-REDUCED", quantity: 1 },
@@ -540,8 +495,80 @@ describe("db backed commerce quote port", () => {
         ],
         promoCodes: [],
       });
-      expect(mixedSchemas.createQuoteResponseSchema.parse(accepted)).toEqual(accepted);
-      expect(accepted.quote.totalGross.amountMinor).toBe(4497);
+      expect(mixedSchemas.createQuoteResponseSchema.parse(promoted)).toEqual(promoted);
+      expect(strictSchemas.createQuoteResponseSchema.safeParse(promoted).success).toBe(false);
+      // Nets: 1954@8% (1809) + 1955@23% (1589) + 488@5% (465) = 3863; gross = 4397; tax = 534.
+      expect(promoted.quote.totalGross.amountMinor).toBe(4397);
+      expect(promoted.quote.netTotal.amountMinor).toBe(3863);
+      expect(promoted.quote.taxTotal.amountMinor).toBe(534);
+
+      // Multi-qty line: 2 x 50 @ 23 % (100) + 1 x 100 @ 8 % (100), order discount 1 -> effective [99@23% (net 80), 100@8% (net 93)].
+      const multiQtyPort = buildMultiRatePort({
+        prices: {
+          "variant-standard:one_time": 50,
+          "variant-reduced:one_time": 100,
+        },
+        shippingFlatMinor: 20,
+        discounts: [{ promotionId: "order-off", appliesTo: "order_total", amountOffMinor: 1, reasonCode: "order_promo" }],
+      });
+      const multiQty = await multiQtyPort.createQuote({
+        mode: "one_time",
+        lines: [
+          { sku: "SKU-STANDARD", quantity: 2 },
+          { sku: "SKU-REDUCED", quantity: 1 },
+        ],
+        promoCodes: [],
+      });
+      expect(mixedSchemas.createQuoteResponseSchema.parse(multiQty)).toEqual(multiQty);
+      // Effective [99 @ 23%, 100 @ 8%] -> shipping 20 splits [10@8% (net 9), 10@23% (net 8)] -> net 80+93+17=190, gross 219, tax 29.
+      expect(multiQty.quote.totalGross.amountMinor).toBe(219);
+      expect(multiQty.quote.netTotal.amountMinor).toBe(190);
+      expect(multiQty.quote.taxTotal.amountMinor).toBe(29);
+
+      // 100% order discount with paid shipping falls back to catalog weights for delivery allocation.
+      const fullDiscountPort = buildMultiRatePort({
+        prices: {
+          "variant-reduced:one_time": 1000,
+          "variant-standard:one_time": 1000,
+        },
+        shippingFlatMinor: 200,
+        discounts: [{ promotionId: "all-off", appliesTo: "order_total", amountOffMinor: 2000, reasonCode: "full_discount" }],
+      });
+      const fullDiscount = await fullDiscountPort.createQuote({
+        mode: "one_time",
+        lines: [
+          { sku: "SKU-REDUCED", quantity: 1 },
+          { sku: "SKU-STANDARD", quantity: 1 },
+        ],
+        promoCodes: [],
+      });
+      expect(mixedSchemas.createQuoteResponseSchema.parse(fullDiscount)).toEqual(fullDiscount);
+      // Shipping 200 splits [100@8% (net 93), 100@23% (net 81)] = 174 net, 26 tax.
+      expect(fullDiscount.quote.totalGross.amountMinor).toBe(200);
+      expect(fullDiscount.quote.netTotal.amountMinor).toBe(174);
+      expect(fullDiscount.quote.taxTotal.amountMinor).toBe(26);
+
+      // Out-of-range discount emits explicit mixed_vat_discount_exceeds_basis reason.
+      const exceedingDiscountPort = buildMultiRatePort({
+        prices: {
+          "variant-reduced:one_time": 500,
+          "variant-standard:one_time": 500,
+        },
+        discounts: [{ promotionId: "too-big", appliesTo: "order_total", amountOffMinor: 1001, reasonCode: "excess" }],
+      });
+      await expect(
+        exceedingDiscountPort.createQuote({
+          mode: "one_time",
+          lines: [
+            { sku: "SKU-REDUCED", quantity: 1 },
+            { sku: "SKU-STANDARD", quantity: 1 },
+          ],
+          promoCodes: [],
+        }),
+      ).rejects.toMatchObject({
+        code: "PRICING_INVARIANT_VIOLATION",
+        details: { reason: "mixed_vat_discount_exceeds_basis" },
+      });
     });
 
     it("refuses zero-catalog mixed-VAT paid shipping, untargeted line discounts, and undeclared or null per-line profiles", async () => {

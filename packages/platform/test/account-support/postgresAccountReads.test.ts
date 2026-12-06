@@ -78,6 +78,28 @@ describe("native account persistence boundary", () => {
       { effective_total_cents: 100, effective_net_cents: 83 }, { effective_total_cents: 99, effective_net_cents: 83 },
     ]);
   });
+  it("coalesces promoted mixed-VAT split rows by source ordinal to avoid per-split VAT drift", async () => {
+    const mixedQuote = { subtotalGross: money(200), discountTotalGross: money(1), shippingGross: money(20),
+      shippingDiscountGross: money(0), netTotal: money(190), taxTotal: money(29), totalGross: money(219),
+      lines: [
+        { sku: "NEUTRAL-STD", productSlug: "std", quantity: 2, unitPriceGross: money(50), lineSubtotalGross: money(100), tax: { vatRateBps: 2300 } },
+        { sku: "NEUTRAL-RED", productSlug: "red", quantity: 1, unitPriceGross: money(100), lineSubtotalGross: money(100), tax: { vatRateBps: 800 } },
+      ] };
+    const meta = { quoteSnapshot: { quote: mixedQuote } };
+    const query = vi.fn(async (sql: string) => ({ rows: (sql.includes("item.line_ordinal") ? [
+      { id: "split-a", sku_id: "sku-std", quantity: 1, line_ordinal: 1, source_line_ordinal: 1, unit_amount_minor: "49", line_amount_minor: "49",
+        catalog_unit_amount_minor: "50", catalog_line_amount_minor: "50", promotion_discount_allocated_minor: "1", currency_code: "EUR", total_amount_minor: "219", metadata: meta },
+      { id: "split-b", sku_id: "sku-std", quantity: 1, line_ordinal: 2, source_line_ordinal: 1, unit_amount_minor: "50", line_amount_minor: "50",
+        catalog_unit_amount_minor: "50", catalog_line_amount_minor: "50", promotion_discount_allocated_minor: "0", currency_code: "EUR", total_amount_minor: "219", metadata: meta },
+      { id: "line-2", sku_id: "sku-red", quantity: 1, line_ordinal: 3, source_line_ordinal: 2, unit_amount_minor: "100", line_amount_minor: "100",
+        catalog_unit_amount_minor: "100", catalog_line_amount_minor: "100", promotion_discount_allocated_minor: "0", currency_code: "EUR", total_amount_minor: "219", metadata: meta },
+    ] : [{ ...order, total_amount_minor: "219", metadata: meta }]).map(row => ({ row })) }));
+    const port = createPostgresCustomerOrderHistoryReadStore({ query }, { ...scope, readInvoiceSummaries: async () => new Map() });
+    expect(await port.readOrderLines(orderId)).toMatchObject([
+      { quantity: 2, unit_price_cents: 50, total_cents: 100, discount_allocated_cents: 1, effective_total_cents: 99, effective_net_cents: 80, vat_rate_bps: 2300 },
+      { quantity: 1, unit_price_cents: 100, total_cents: 100, discount_allocated_cents: 0, effective_total_cents: 100, effective_net_cents: 93, vat_rate_bps: 800 },
+    ]);
+  });
   it("keeps recorded legacy summary/line facts and refuses only detail without captured money", async () => {
     const query = vi.fn(async (): Promise<{ rows: Record<string, unknown>[] }> => ({ rows: [{ row: { ...order, metadata: {} } }] }));
     const port = createPostgresCustomerOrderHistoryReadStore({ query }, { ...scope, readInvoiceSummaries: async () => new Map() });

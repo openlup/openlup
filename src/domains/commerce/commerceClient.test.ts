@@ -139,6 +139,29 @@ describe("commerce BFF client", () => {
     second.catalogFacts = catalogFacts(mixed.currency);
     await expect(createCommerceQuote(request, { fetcher: createFetcher(snapshot) })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
     await expect(createCommerceQuoteBatch({ quotes: [request] }, { fetcher: createFetcher(batch) })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+
+    // Promoted mixed-VAT equal-price tie-break (1490@8% + 1490@23%, discount=1 -> eff [1489@8% (net 1379), 1490@23% (net 1211)],
+    // shipping 1490 split [745@8% (net 690), 745@23% (net 606)] -> netTotal 3886, totalGross 4469, taxTotal 583).
+    const promoted = quote();
+    const secondPromoted = structuredClone(promoted.lines[0]!);
+    secondPromoted.sku = "MIXED-VAT-23";
+    secondPromoted.tax.vatRateBps = 2300;
+    secondPromoted.tax.netAmount.amountMinor = 1211;
+    secondPromoted.tax.vatAmount.amountMinor = 279;
+    promoted.lines.push(secondPromoted);
+    promoted.discounts = [{ promotionId: "order-1", appliesTo: "order_total", amountOffMinor: 1, reasonCode: "order" }];
+    promoted.subtotalGross.amountMinor = 2980;
+    promoted.discountTotalGross.amountMinor = 1;
+    promoted.shippingGross = { amountMinor: 1490, currency: promoted.currency };
+    promoted.totalGross.amountMinor = 4469;
+    promoted.netTotal.amountMinor = 3886;
+    promoted.taxTotal.amountMinor = 583;
+    const promotedSnapshot: CreateQuoteResponse = { contractVersion: COMMERCE_CONTRACT_VERSION, quote: promoted };
+    await expect(createCommerceQuote(request, { fetcher: createFetcher(promotedSnapshot) })).resolves.toEqual(promotedSnapshot);
+
+    const lineDiscounted = structuredClone(promoted);
+    lineDiscounted.discounts = [{ promotionId: "line-1", appliesTo: "line", amountOffMinor: 1, reasonCode: "line" }];
+    await expect(createCommerceQuote(request, { fetcher: createFetcher({ contractVersion: COMMERCE_CONTRACT_VERSION, quote: lineDiscounted }) })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
 
   it("reads the configurator offer layout through the typed BFF client", async () => {
