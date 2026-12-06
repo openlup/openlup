@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { createPageHandle } from "../../../src/storefront/testing/index.js";
+import { describe, expect, it, vi } from "vitest";
+import { createPageHandle, runStorefrontScenario } from "../../../src/storefront/testing/index.js";
+import * as traceRecorder from "../../../src/storefront/testing/runnerTrace.js";
 import { anchorVisibility } from "../../../src/storefront/testing/anchorVisibility.js";
 import { clientStorage } from "../../../src/storefront/testing/clientStorage.js";
 
@@ -807,4 +808,48 @@ describe("the visibility function is self-contained (H3)", () => {
       .toEqual([["paid", null], [null, "start_over"]]);
     expect(await rebuilt([], ["data-openlup-state"])).toEqual([]);
   });
+});
+
+it("projects the real settle timeout without storing intercepted request paths in the run", async () => {
+  const request = "https://shop.example.test/private-stream-sentinel?token=buyer-sentinel";
+  const rawPage = fakePage();
+  const raw = createPageHandle(rawPage.page);
+  const remove = await raw.intercept(() => "pass");
+  await rawPage.send("GET", request).handled;
+  const rawFault = raw.settled({ timeoutMs: 1_500, quietMs: 0 }).catch((error: unknown) => error);
+  rawPage.expire();
+  expect(await rawFault).toMatchObject({ message: expect.stringContaining("GET /private-stream-sentinel") });
+  await remove();
+
+  const fake = fakePage({ context: "full" });
+  const page = createPageHandle(fake.page);
+  const snapshot = vi.spyOn(traceRecorder, "snapshotRunTrace");
+  try {
+    const run = runStorefrontScenario({
+      page, scenario: "duplicate_submit", tier: "fixture_preview", width: 390, profile: "default",
+      timeoutMs: 1_500, quietMs: 0, build: { packages: [], clients: [], proofFile: null },
+      harness: { runnerVersion: "1.6.0" }, runId: "page-timeout-run", clock: { now: () => 1_000 },
+      commands: { create: { method: "POST", path: "/orders" } },
+      observer: { kind: "fixture", async ledger() { return { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 }; } },
+      adapter: { async arrange() { await fake.send("GET", request).handled; } },
+    });
+    await flush();
+    fake.expire();
+    const result = await run;
+    expect(result.kind).toBe("verdict");
+    if (result.kind !== "verdict") return;
+    const trace = snapshot.mock.results[0]?.value;
+    expect(trace.passes[0]?.observations).toContainEqual({
+      kind: "fault", source: "page", operation: "settled", step: 0,
+      diagnostic: "storefront_page_settle_timeout: 1 request did not finish within 1500 ms.",
+    });
+    expect(result.verdict.findings).toContainEqual(expect.objectContaining({
+      code: "page_failed", run: "clean", step: 0,
+      observed: expect.stringContaining("storefront_page_settle_timeout: 1 request did not finish within 1500 ms."),
+    }));
+    expect(JSON.stringify({ trace, result })).toContain("/checkout/pay");
+    expect(JSON.stringify({ trace, result })).not.toMatch(/private-stream-sentinel|buyer-sentinel/u);
+  } finally {
+    snapshot.mockRestore();
+  }
 });

@@ -4960,8 +4960,8 @@ clean run must never show; and once the clean run has shown
 forbidden too (cause `regression`). Each finding names its cause
 (`unknowable`, `ruled_out`, `regression`).
 The control's checks run over every recorded control step, also when the
-control run stopped. A fault's text keeps its code and first sentence with
-every URL replaced by `<url>`. `not_run` is missing evidence, never a pass.
+control run stopped. The runner records fault categories and recognized package error codes. A
+settle timeout also records the unfinished request count and time bound. `not_run` is missing evidence, never a pass.
 
 **Trust.** A verdict produced on a developer's machine is a claim about that
 build, not evidence for a release; only a verdict a CI run records for an equal

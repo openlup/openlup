@@ -2,7 +2,6 @@ import type { StorefrontProofFile, StorefrontVerdict } from "../../lifecycle/ind
 import type { PageHandle, StorefrontAdapter, StorefrontObserver, StorefrontScenario } from "./contracts.js";
 import type { CauseOf, FindingCode, FindingFacts } from "./findings.js";
 import { knownOutcomes } from "./outcomes.js";
-import type { Operation } from "./requestClass.js";
 export type { EffectiveControl } from "../registry/index.js";
 
 export type CommandMatcher = NonNullable<NonNullable<StorefrontAdapter["commands"]>["create"]>;
@@ -51,9 +50,6 @@ export const DEFAULT_QUIET_MS = 3_000;
 export const DEFAULT_KEY_HEADER = "idempotency-key";
 export const CATALOGUE_VERSION = 1;
 export const RUN_ID = /^[A-Za-z0-9-]{8,40}$/;
-export const ERROR_CODE = /^([a-z][a-z0-9_]*): ([^\n]*?\.)(?: |$)/;
-/** Anything URL-like in a fault message: a scheme and everything up to the next space, credentials and query included. */
-export const URL_LIKE = /\b[a-z][a-z0-9+.-]*:\/\/\S*/giu;
 /** The outcome kinds this runner knows. Each implies a payment attempt in the ledger after it is produced. */
 export const KNOWN_OUTCOMES: ReadonlySet<string> = new Set(knownOutcomes);
 /** Outcomes that capture the payment: the ledger must then show more captures than at the end of the previous outcome. */
@@ -91,29 +87,6 @@ export type Judged = {
   readonly order: number;
   readonly key: string;
   readonly finding: VerdictFinding;
-};
-
-export type RunRecord = {
-  readonly run: RunName;
-  readonly steps: VerdictStep[];
-  /** Positive snapshots and lookups on control steps, including evidence absent from the settled snapshot. */
-  readonly controlAnchors: Map<number, Set<string>>;
-  stopped: boolean;
-  readonly matched: Record<Operation, number>;
-  /** Distinct create commands (`classifyRequest` charge `creates`): the scenario's create budget counts these. */
-  creates: number;
-  /** Authoritative observations (`classifyRequest`'s `observes`) by step index: reads and replays answered with the existing order. */
-  readonly observedAt: Map<number, number>;
-  /** Requests the control blocked while they were observation channels: a read-blocking control is applied only by these. */
-  blockedObservations: number;
-  blockedSetSeen: number;
-  readonly createSteps: Set<number>;
-  databaseBefore: number | null;
-  databaseAfter: number | null;
-  /** Declines the outcome driver produced up to each recorded step, by step index. */
-  readonly declines: Map<number, number>;
-  /** With `stopAt`, the index of the step after which the state was visible. */
-  stoppedAt: number | null;
 };
 
 export type AddFinding = <C extends FindingCode>(

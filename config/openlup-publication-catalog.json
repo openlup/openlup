@@ -9602,6 +9602,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/testing/runnerRequests.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerTrace.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/testing/runnerTypes.ts",
       "class": "public-output"
     },

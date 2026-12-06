@@ -1130,8 +1130,9 @@ type StorefrontRunResult = {
  * skipped and the settle window still samples the page. Anchors and the ledger
  * are sampled after each step settles and in the settle window. Positive
  * control state lookups and diagnostic samples can produce findings about
- * states omitted from the settled `observedAnchors`. A fault's text keeps its code and
- * first sentence with every URL replaced.
+ * states omitted from the settled `observedAnchors`. Runner findings use fixed
+ * fault diagnostics. A settle timeout keeps its code, unfinished request count
+ * and time bound.
  *
  * @experimental
  */
