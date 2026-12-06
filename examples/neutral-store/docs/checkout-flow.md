@@ -1,22 +1,21 @@
 # Use the checkout flow
 
-Requires starter 1.7.0 or later; check `.starter-origin.json`.
+Status: current starter guidance for stable 1.x. It applies to an application
+whose starter holds `shared/checkout-browser.ts`.
 
-The starter checkout flow first ships in the 1.7.0 starter. The managed pages
-and the scaffolded checkout, payment status and recovery blocks use it. A view
-renders the flow's snapshot and calls its methods. The flow builds the quote
-acceptance, expected total and command keys, and decides which payment actions
-the buyer may take.
+The managed pages and the scaffolded checkout, payment status and recovery
+blocks run on one starter checkout flow. A view renders the flow's snapshot and
+calls its methods. The flow builds the quote acceptance, expected total and
+command keys, and decides which payment actions the buyer may take.
 
 ## Wire the flow
 
-Import the flow from `shared/checkout-browser.ts` in one wiring module that
-passes only the shared transport. Views import the flow from that module and
-never send an operation themselves. The scaffold's `bindings.ts` is that
-module.
+Import the flow from [`shared/checkout-browser.ts`](../shared/checkout-browser.ts)
+in one wiring module that passes only the shared transport. Views import the
+flow from that module and never send an operation themselves. The scaffold's
+`bindings.ts` is that module.
 
-```ts nocheck
-// Starter source: the `@starter/` alias resolves in the application, not in the packages.
+```ts
 import { act } from '@starter/shared/transport';
 import { createBrowserCheckoutFlow, type BrowserCheckoutFlowOptions } from '@starter/shared/checkout-browser';
 
@@ -35,7 +34,7 @@ in a request address.
 Create one flow for each mounted checkout or payment-status surface. Call
 `begin()` after the first render, render `getSnapshot()` on each `subscribe`
 notification and call `dispose()` when the surface unmounts or is replaced.
-The types are exported from `shared/checkout-flow.ts`.
+The types are exported from [`shared/checkout-flow.ts`](../shared/checkout-flow.ts).
 
 To migrate a view that called `act('checkout.create', …)`, record the buyer's
 input with `updateReview`, then call `placeOrder()`.
@@ -53,9 +52,9 @@ input with `updateReview`, then call `placeOrder()`.
   `destination`. Link it as the buyer's continuation with the
   `continue_payment` anchor. The flow shows a destination only from a reply
   that names this order and its attempt, and refuses an unbound reply.
-- Where the host admits the sandbox rail, the flow ignores a provider address.
-  The view offers the sandbox payment under `continue_payment` instead, and
-  the flow reads the payment again after it.
+- Where the host's answer admits the sandbox rail, the flow ignores a provider
+  address. The view offers the sandbox payment under `continue_payment`
+  instead, and the flow reads the payment again after it.
 
 ## Refused authority
 

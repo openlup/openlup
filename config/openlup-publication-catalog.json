@@ -1938,6 +1938,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/docs/checkout-flow.md",
+      "class": "platform-documentation"
+    },
+    {
       "path": "examples/neutral-store/docs/customization.md",
       "class": "platform-documentation"
     },

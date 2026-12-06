@@ -112,6 +112,7 @@
     "client/pages/storefront.ts",
     "client/style.css",
     "compose.yaml",
+    "docs/checkout-flow.md",
     "docs/customization.md",
     "docs/destinations.md",
     "docs/limits.md",

@@ -25,6 +25,8 @@ a managed path that overlaps it. An owned client keeps working across upgrades
 while it uses the modules and operations listed in
 `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
 Changes to a listed type or the shared transport appear in the upgrade notes.
+The scaffolded blocks run on the starter checkout flow; [Use the checkout flow](checkout-flow.md)
+explains how to move an owned view onto it.
 
 The extractor materializes both templates; its `sourceOnly` exclusions keep
 them out of the application's copied source inventory. `./lifecycle ownership`
