@@ -887,7 +887,11 @@ test('account and catalogue HTTP contracts preserve response bytes and reject ma
   // numeric and local-mean-time zones, fractions, BC and infinity.
   const databaseStamps = ['1997-12-07 13:07:16.5+05:30', '0044-03-15 04:07:02-07:52:58 BC', '12/06/1997 23:37:16.5 PST',
     '07/12/1997 11:37:16.5 +04', 'Sat Dec 06 23:37:16.5 1997 PST', 'Sun 07 Dec 13:07:16.5 1997 IST',
-    'Fri 15 Mar 04:07:02 0044 LMT BC', '17.12.2035 00:00:00 UTC', 'infinity'];
+    'Fri 15 Mar 04:07:02 0044 LMT BC', '17.12.2035 00:00:00 UTC', '01/02/2035 05:00:00 +5', '29.02.2024 23:59:59.999999 UTC',
+    '12345-06-01 00:00:00+00', 'infinity', '-infinity'];
+  // Shapes PostgreSQL can never emit as timestamptz text: impossible calendar dates and clock values.
+  const impossibleStamps = ['2035-13-01 00:00:00+00', '2035-00-00 99:99:99+00', '2035-02-29 00:00:00+00',
+    '30.02.2035 00:00:00 UTC', '31/31/2035 00:00:00 UTC', 'Mon Feb 30 00:00:00 2035 UTC', '2035-01-01 24:00:00+00'];
   const method = { scope: 'any', methodKind: 'test', lastSelectedAt: date };
   const delivery = { scope: 'any', deliveryKind: 'courier', providerKind: 'test', carrierKind: 'test',
     carrierCode: 'test', serviceCode: 'test', pickupPoint: null, lastSelectedAt: date };
@@ -942,6 +946,7 @@ test('account and catalogue HTTP contracts preserve response bytes and reject ma
     ['account.invoice', { orderRef: reference }, invoiceWithDatabaseDateStyle,
       { ...invoiceWithDatabaseDateStyle, documents: [{ ...invoiceWithDatabaseDateStyle.documents[0], issuedAt: '' }] }],
     ...databaseStamps.map(stamp => ['account.invoice', { orderRef: reference }, invoiceAt(stamp), invoiceAt('0')] as const),
+    ...impossibleStamps.map(stamp => ['account.invoice', { orderRef: reference }, invoice, invoiceAt(stamp)] as const),
     ['account.invoice', { orderRef: reference, documentRef: reference }, download, invoice],
     ['subscription.savedAddress', { subscriptionRef: reference, savedAddressId: 'retained' }, saved, { ...saved, eventId: null }],
     ['subscription.address', { subscriptionRef: reference, recipientName: 'Example', phone: '123456',

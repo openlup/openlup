@@ -119,19 +119,35 @@ export const invoiceInput = z.object({ orderRef: guid, documentRef: guid.optiona
 export const invoiceDownload = z.object({ contentType: id, fileName: id, base64: z.base64(), documents: z.never().optional(),
   kind: z.never().optional(), buyerSnapshot: z.never().optional() });
 // Native invoice history forwards timestamptz text in the session's DateStyle unchanged. Accept
-// exactly PostgreSQL's four output styles (ISO, SQL, Postgres and German, either field order),
-// an ISO 8601 instant from fixture producers, and the infinite values.
-const clock = String.raw`\d{2}:\d{2}:\d{2}(?:\.\d+)?`, zone = String.raw`(?:[A-Za-z][A-Za-z0-9/_+-]*|[+-]\d{2}(?::?\d{2}){0,2})`;
-const era = String.raw`(?: BC)?`, year = String.raw`\d{4,}`, day = String.raw`\d{2}`;
-const month = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)', weekday = '(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)';
-const dateStyles = [
-  String.raw`${year}-${day}-${day} ${clock}[+-]\d{2}(?::\d{2}){0,2}${era}`,
-  String.raw`${day}/${day}/${year} ${clock} ${zone}${era}`,
-  String.raw`${weekday} (?:${month} ${day}|${day} ${month}) ${clock} ${year} ${zone}${era}`,
-  String.raw`${day}\.${day}\.${year} ${clock} ${zone}${era}`,
-  '-?infinity',
-].map(style => new RegExp(`^${style}$`, 'u'));
-const invoiceDate = z.union([date, text.refine(value => dateStyles.some(style => style.test(value)))]);
+// exactly PostgreSQL's four output styles (ISO, SQL, Postgres and German, either field order) with a
+// real calendar date and clock, an ISO 8601 instant from fixture producers, and the infinite values.
+// Each style lists its candidate [year, month, day, hour, minute, second] readings of a match.
+type DateStyle = readonly [pattern: string, readings: (match: readonly string[]) => readonly (readonly (string | undefined)[])[]];
+const clock = String.raw`(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?`, era = String.raw`(?: BC)?`;
+const zone = String.raw`(?:[A-Za-z][A-Za-z0-9/_+-]*|[+-]\d{1,2}(?::?\d{2}){0,2})`;
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const month = `(${months.join('|')})`, weekday = '(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)';
+const named = (name = '') => String(months.indexOf(name) + 1);
+const dateStyles: readonly DateStyle[] = [
+  [String.raw`(\d{4,})-(\d{2})-(\d{2}) ${clock}[+-]\d{2}(?::\d{2}){0,2}${era}`, ([, y, mo, d, h, mi, s]) => [[y, mo, d, h, mi, s]]],
+  [String.raw`(\d{2})/(\d{2})/(\d{4,}) ${clock} ${zone}${era}`, ([, a, b, y, h, mi, s]) => [[y, a, b, h, mi, s], [y, b, a, h, mi, s]]],
+  [String.raw`${weekday} ${month} (\d{2}) ${clock} (\d{4,}) ${zone}${era}`, ([, mo, d, h, mi, s, y]) => [[y, named(mo), d, h, mi, s]]],
+  [String.raw`${weekday} (\d{2}) ${month} ${clock} (\d{4,}) ${zone}${era}`, ([, d, mo, h, mi, s, y]) => [[y, named(mo), d, h, mi, s]]],
+  [String.raw`(\d{2})\.(\d{2})\.(\d{4,}) ${clock} ${zone}${era}`, ([, d, mo, y, h, mi, s]) => [[y, mo, d, h, mi, s]]],
+];
+const realInstant = (reading: readonly (string | undefined)[]) => {
+  const [year = NaN, month = NaN, day = NaN, hour = NaN, minute = NaN, second = NaN] = reading.map(Number);
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(year, month - 1, day);
+  return calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day
+    && hour <= 23 && minute <= 59 && second <= 59;
+};
+const databaseTimestamp = (value: string) => value === 'infinity' || value === '-infinity'
+  || dateStyles.some(([pattern, readings]) => {
+    const match = new RegExp(`^${pattern}$`, 'u').exec(value);
+    return match !== null && readings([...match]).some(realInstant);
+  });
+const invoiceDate = z.union([date, text.refine(databaseTimestamp)]);
 const invoiceDocument = z.object({ documentRef: id, invoiceRef: id, parentDocumentRef: nullableText,
   role: z.enum(['original', 'correction', 'replacement']), status: id, issuedAt: invoiceDate.nullable(),
   clearance: z.object({ state: z.enum(['accepted', 'not_submitted', 'pending', 'rejected', 'not_required', 'unsupported']),
