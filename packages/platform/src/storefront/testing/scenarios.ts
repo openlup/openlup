@@ -1,4 +1,4 @@
-import { storefrontRegistry, type StorefrontScenario } from "../../storefront-registry/index.js";
+import { storefrontRegistry, type StorefrontScenario } from "../registry/index.js";
 
 /**
  * The storefront proof scenarios this runner knows, frozen. Scenario ids are

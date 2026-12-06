@@ -1,4 +1,4 @@
-import { controlIdentity, effectiveControl, POLICIES, progressOf } from "../../storefront-registry/index.js";
+import { controlIdentity, effectiveControl, POLICIES, progressOf } from "../registry/index.js";
 import { parseStorefrontVerdict, type StorefrontVerdict } from "../../lifecycle/index.js";
 import { findingText, type CauseOf, type FindingCode, type FindingFacts } from "./findings.js";
 import { JUDGEMENT } from "./judgement.js";

@@ -1,6 +1,6 @@
 import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
 import { evaluateObservedStorefrontFlow, hasStorefrontRecipeReceipt, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
-import { storefrontRegistry } from "../storefront-registry/index.js";
+import { storefrontRegistry } from "../storefront/registry/index.js";
 import { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 import { storefrontCapabilities, type StorefrontCapability } from "./storefrontCapabilities.js";
 import { parseStorefrontVerdict } from "./storefrontVerdict.js";

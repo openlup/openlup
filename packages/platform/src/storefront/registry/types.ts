@@ -1,4 +1,4 @@
-import type { storefrontAnchor } from "../storefront/index.js";
+import type { storefrontAnchor } from "../index.js";
 
 /** The installed requirements for one flow, independent of any workspace proof file. @experimental */
 export interface StorefrontFlowDescriptor {

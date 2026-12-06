@@ -1,4 +1,4 @@
-import { POLICIES, progressOf } from "../../storefront-registry/index.js";
+import { POLICIES, progressOf } from "../registry/index.js";
 import type { StorefrontProofFile } from "../../lifecycle/index.js";
 import type { PageHandle, StorefrontAdapter, StorefrontObserver, StorefrontScenario } from "./contracts.js";
 import { REPLAYS_PER_ACTION } from "./requestClass.js";

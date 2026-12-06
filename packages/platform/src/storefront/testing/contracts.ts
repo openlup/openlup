@@ -1,8 +1,8 @@
 import type { StorefrontVerdict } from "../../lifecycle/index.js";
 
-import type { StorefrontScenario } from "../../storefront-registry/index.js";
+import type { StorefrontScenario } from "../registry/index.js";
 
-export type { StorefrontScenario } from "../../storefront-registry/index.js";
+export type { StorefrontScenario } from "../registry/index.js";
 
 /** The run subject's ledger, with the meanings of the verdict's step ledger. */
 type StorefrontLedger = NonNullable<StorefrontVerdict["steps"][number]["ledger"]>;

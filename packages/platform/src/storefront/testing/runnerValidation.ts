@@ -1,7 +1,7 @@
 import { storefrontAnchor } from "../index.js";
 import type { StorefrontScenario } from "./contracts.js";
 import { storefrontScenarios } from "./scenarios.js";
-import { isName, progressOf, scenarioProblem } from "../../storefront-registry/index.js";
+import { isName, progressOf, scenarioProblem } from "../registry/index.js";
 import {
   ERROR_CODE,
   STOP_PREFIX,
@@ -11,7 +11,7 @@ import {
   type ScenarioStep,
 } from "./runnerTypes.js";
 
-export { isName, isRecord } from "../../storefront-registry/index.js";
+export { isName, isRecord } from "../registry/index.js";
 
 export function refuse(code: string, observed: string, cause: string, fix: string): TypeError {
   return new TypeError(`${code}: ${observed} Cause: ${cause} Fix: ${fix} Recheck: call runStorefrontScenario again with the corrected options.`);

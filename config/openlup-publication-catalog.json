@@ -9458,26 +9458,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/storefront-registry/definition.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/storefront-registry/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/storefront-registry/scenarioControl.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/storefront-registry/scenarioValidation.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/storefront-registry/types.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/storefront/ambiguousSubmit.ts",
       "class": "public-output"
     },
@@ -9527,6 +9507,26 @@
     },
     {
       "path": "packages/platform/src/storefront/purchaseContinuation.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/registry/definition.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/registry/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/registry/scenarioControl.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/registry/scenarioValidation.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/registry/types.ts",
       "class": "public-output"
     },
     {

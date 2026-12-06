@@ -15,8 +15,8 @@ import { knownOutcomes, outcomeMeanings } from "../../../src/storefront/testing/
 import { storefrontScenarios } from "../../../src/storefront/testing/scenarios.js";
 import { storefrontFixtureStates } from "../../../src/storefront/testing/fixtureStates.js";
 
-import { storefrontRegistryDefinition } from "../../../src/storefront-registry/definition.js";
-import type { StorefrontRegistryDefinition } from "../../../src/storefront-registry/types.js";
+import { storefrontRegistryDefinition } from "../../../src/storefront/registry/definition.js";
+import type { StorefrontRegistryDefinition } from "../../../src/storefront/registry/types.js";
 import { assertStorefrontRegistryDefinition } from "./registryConformance.js";
 
 const rendered = renderStorefrontReference();
@@ -91,7 +91,7 @@ it("projects a second declaration through built verification, runner lookup, sel
   const baseline = (await verifyBaseline(input)).storefront!.flows[0]!;
 
   vi.resetModules();
-  vi.doMock("../../../dist/storefront-registry/definition.js", () => ({ storefrontRegistryDefinition: definition }));
+  vi.doMock("../../../dist/storefront/registry/definition.js", () => ({ storefrontRegistryDefinition: definition }));
   try {
     const { verifyApp, storefrontSellStatus } = await import("../../../dist/lifecycle/index.js");
     const { resolveScenario } = await import("../../../dist/storefront/testing/runnerValidation.js");
@@ -131,7 +131,7 @@ it("projects a second declaration through built verification, runner lookup, sel
     expect(rows(sections(pages["storefront-scenarios.md"], "##").get(ticked(scenarioId))!))
       .toContainEqual(["Readiness reason", reason]);
   } finally {
-    vi.doUnmock("../../../dist/storefront-registry/definition.js");
+    vi.doUnmock("../../../dist/storefront/registry/definition.js");
     vi.resetModules();
   }
 });

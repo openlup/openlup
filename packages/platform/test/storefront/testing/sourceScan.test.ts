@@ -11,7 +11,7 @@ import { expect, it } from "vitest";
  * `../anchor.js`; this scan narrows the parent to its entry.
  */
 const directory = fileURLToPath(new URL("../../../src/storefront/testing/", import.meta.url));
-const ADMITTED = /^(?:\.\.\/index\.js|\.\.\/\.\.\/(?:lifecycle|storefront-registry)\/index\.js|\.\/[A-Za-z0-9]+\.js)$/;
+const ADMITTED = /^(?:\.\.\/(?:registry\/)?index\.js|\.\.\/\.\.\/lifecycle\/index\.js|\.\/[A-Za-z0-9]+\.js)$/;
 
 function specifiers(fileName: string, text: string): string[] {
   const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
@@ -47,17 +47,17 @@ it("refuses every other specifier form", () => {
     "import { readFileSync } from \"node:fs\";",
     "import { z } from \"zod\";",
     "export * from \"../../lifecycle/storefrontVerdict.js\";",
-    "export * from \"../../storefront-registry/definition.js\";",
+    "export * from \"../registry/definition.js\";",
     "const c = await import(\"./x.js\");",
     "const d = await import(name);",
     "type E = import(\"../bindings.js\").X;",
     "import { f } from \"../index.js\";",
     "import { g } from \"../../lifecycle/index.js\";",
-    "import { registry } from \"../../storefront-registry/index.js\";",
+    "import { registry } from \"../registry/index.js\";",
     "import { h } from \"./contracts.js\";",
   ].join("\n");
   expect(specifiers("probe.ts", probe).filter((specifier) => !ADMITTED.test(specifier))).toEqual([
-    "../anchor.js", "../../kernel/index.js", "node:fs", "zod", "../../lifecycle/storefrontVerdict.js", "../../storefront-registry/definition.js", "<computed>", "../bindings.js",
+    "../anchor.js", "../../kernel/index.js", "node:fs", "zod", "../../lifecycle/storefrontVerdict.js", "../registry/definition.js", "<computed>", "../bindings.js",
   ]);
 });
 

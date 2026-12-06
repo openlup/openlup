@@ -183,15 +183,15 @@ export declare function inspectLegacyPostgresInstallRoles(db: PostgresInstallQue
 ## dist/lifecycle/purchaseContinuationFlow.d.ts
 
 ```ts
-import { type StorefrontFlowDescriptor } from "../storefront-registry/index.js";
+import { type StorefrontFlowDescriptor } from "../storefront/registry/index.js";
 /** The installed purchase continuation operations and proof obligations. @experimental */
 export declare const purchaseContinuationFlow: StorefrontFlowDescriptor;
 ```
 ## dist/lifecycle/storefrontCapabilities.d.ts
 
 ```ts
-import { type StorefrontCapability } from "../storefront-registry/index.js";
-export type { StorefrontCapability } from "../storefront-registry/index.js";
+import { type StorefrontCapability } from "../storefront/registry/index.js";
+export type { StorefrontCapability } from "../storefront/registry/index.js";
 /**
  * The capabilities a selling store may need, each with its level in this
  * installed version, who closes it and the stores it affects. Frozen at every
@@ -228,9 +228,9 @@ export declare function digestStorefrontFiles(files: readonly {
 
 ```ts
 import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
-import { type Finding, type StorefrontFlowDescriptor } from "../storefront-registry/index.js";
+import { type Finding, type StorefrontFlowDescriptor } from "../storefront/registry/index.js";
 import type { StorefrontVerdict } from "./storefrontVerdict.js";
-export type { StorefrontFlowDescriptor } from "../storefront-registry/index.js";
+export type { StorefrontFlowDescriptor } from "../storefront/registry/index.js";
 type Result = "met" | "unmet" | "not_run";
 type Level = {
     state: Result;
@@ -727,7 +727,7 @@ export declare function storefrontSellStatus(input?: Partial<StorefrontReadiness
 export declare function describeStorefrontVerification(input: Partial<StorefrontReadinessObservation>): StorefrontVerificationReport;
 export {};
 ```
-## dist/storefront-registry/index.d.ts
+## dist/storefront/registry/index.d.ts
 
 ```ts
 import { controlIdentity } from "./scenarioControl.js";
@@ -774,7 +774,7 @@ export declare const storefrontRegistry: {
     };
 };
 ```
-## dist/storefront-registry/scenarioControl.d.ts
+## dist/storefront/registry/scenarioControl.d.ts
 
 ```ts
 import type { StorefrontScenario } from "./types.js";
@@ -805,7 +805,7 @@ export declare function controlIdentity({ kind, action, negates }: EffectiveCont
 export declare function effectiveControl(scenario: StorefrontScenario, policy: string, autoProgress: readonly string[]): EffectiveControl;
 export {};
 ```
-## dist/storefront-registry/scenarioValidation.d.ts
+## dist/storefront/registry/scenarioValidation.d.ts
 
 ```ts
 import type { StorefrontScenario } from "./types.js";
@@ -814,10 +814,10 @@ export declare const isName: (value: unknown) => value is string;
 /** The first way a scenario object is malformed, or `null`. Nothing about it is trusted before this check. */
 export declare function scenarioProblem(scenario: StorefrontScenario): string | null;
 ```
-## dist/storefront-registry/types.d.ts
+## dist/storefront/registry/types.d.ts
 
 ```ts
-import type { storefrontAnchor } from "../storefront/index.js";
+import type { storefrontAnchor } from "../index.js";
 /** The installed requirements for one flow, independent of any workspace proof file. @experimental */
 export interface StorefrontFlowDescriptor {
     id: string;

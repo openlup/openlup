@@ -1,9 +1,9 @@
 import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
-import { storefrontRegistry, type Finding, type StorefrontFlowDescriptor } from "../storefront-registry/index.js";
+import { storefrontRegistry, type Finding, type StorefrontFlowDescriptor } from "../storefront/registry/index.js";
 import { sameStorefrontBuild } from "./storefrontBuildIdentity.js";
 import type { StorefrontVerdict } from "./storefrontVerdict.js";
 
-export type { StorefrontFlowDescriptor } from "../storefront-registry/index.js";
+export type { StorefrontFlowDescriptor } from "../storefront/registry/index.js";
 
 type Result = "met" | "unmet" | "not_run";
 type Level = { state: Result; findings: readonly Finding[] };

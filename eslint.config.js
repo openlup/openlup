@@ -197,7 +197,7 @@ export const PLATFORM_MODULE_GRAPH = {
   "company-identity/server": { values: ["company-identity"], types: ["company-identity/contracts", "http", "bff"] },
   tax: { contracts: true, values: ["catalog/contracts"], types: [] },
   "market-packs": { values: [], types: [] },
-  lifecycle: { values: ["storefront-registry"], types: [] },
+  lifecycle: { values: ["storefront/registry"], types: [] },
   portability: { values: [], types: [] },
   operations: { contracts: true, values: [], types: [] },
   "operations/server": { values: ["operations", "bff", "tax/contracts"], types: ["http", "data", "operations/contracts"] },
@@ -234,9 +234,9 @@ export const PLATFORM_MODULE_GRAPH = {
   inventory: { contracts: true, values: [], types: [] },
   "account-support": { contracts: true, values: ["commerce", "invoicing", "shipping", "data"], types: ["commerce/contracts", "invoicing/contracts"] },
   storefront: { values: [], types: [] },
-  "storefront-registry": { values: [], types: ["storefront"] },
+  "storefront/registry": { internal: true, values: [], types: ["storefront"] },
   // Node-only test support for storefront proofs; after `storefront`, because later rules override.
-  "storefront/testing": { values: ["storefront", "lifecycle", "storefront-registry"], types: [] },
+  "storefront/testing": { values: ["storefront", "lifecycle", "storefront/registry"], types: [] },
 };
 const PLATFORM_SOURCE = "packages/platform/src";
 
@@ -285,7 +285,14 @@ function platformModuleBoundaries(module, depth, graph) {
   const parent = module.slice(0, module.lastIndexOf("/"));
   const toParent = `^(?:\\./)?(?:\\.\\./){${depth}}\\.\\./`;
   const toOwn = depth === 0 ? "^\\./" : `^(?:\\./)?(?:\\.\\./){${depth}}`;
-  const nestedEntries = Object.keys(graph).filter((entry) => entry.startsWith(`${module}/`));
+  const nestedEntries = Object.keys(graph).flatMap((target) => {
+    if (target.startsWith(`${module}/`)) return [{ target, local: `${toOwn}${escapeRegex(target.slice(module.length + 1))}` }];
+    // A parent entry edge must not allow deep imports into an internal sibling.
+    if (nestedDepth > 0 && target !== module && graph[target].internal === true && target.startsWith(`${parent}/`)) {
+      return [{ target, local: `${toParent}${escapeRegex(target.slice(parent.length + 1))}` }];
+    }
+    return [];
+  });
   const message = `packages/platform module "${module}" imports its own files and other modules only through their entry <module>/index.js: `
     + `${values.length > 0 ? values.join(", ") : "none"}${types.length > 0 ? `; types only from ${types.join(", ")}` : ""}.`;
   const internalHelper = module === "storefront" || module === "storefront/testing"
@@ -293,9 +300,9 @@ function platformModuleBoundaries(module, depth, graph) {
     : "|_internal/[A-Za-z0-9_-]+\\.js";
   return {
     graph: { message, regexes: [
-      ...nestedEntries.flatMap((target) => {
+      ...nestedEntries.flatMap(({ target, local }) => {
         const admitted = [...values, ...types].includes(target) ? "(?!index\\.js$)" : "";
-        return [`${toOwn}${escapeRegex(target.slice(module.length + 1))}/${admitted}`, `${toSource}${escapeRegex(target)}/${admitted}`];
+        return [`${local}/${admitted}`, `${toSource}${escapeRegex(target)}/${admitted}`];
       }),
       `${toSource}(?!${escapeRegex(module)}/|(?:${[...values, ...types].map(entry).join("|") || "(?!)"}${internalHelper})$)`,
       ...(nestedDepth > 0 && !values.includes(parent) ? [`${toParent}(?!(?:\\.\\./|${[...values, ...types].includes(parent) ? "index\\.js$" : "(?!)"}))`] : []),
@@ -304,7 +311,7 @@ function platformModuleBoundaries(module, depth, graph) {
     typeOnly: { message, regexes: types.length > 0 ? [
       `${toSource}(?:${types.map(entry).join("|")})$`,
       ...(nestedDepth > 0 && types.includes(parent) ? [`${toParent}index\\.js$`] : []),
-      ...nestedEntries.filter((entry) => types.includes(entry)).map((entry) => `${toOwn}${escapeRegex(entry.slice(module.length + 1))}/index\\.js$`),
+      ...nestedEntries.filter(({ target }) => types.includes(target)).map(({ local }) => `${local}/index\\.js$`),
     ] : [] },
   };
 }

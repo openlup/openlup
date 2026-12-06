@@ -9,7 +9,7 @@ import { knownFindingCodes, knownResults, knownTiers, resultMeanings, tierMeanin
 import { findingParts, findingText, findingTextKeys, partLabels, type FindingFacts } from "../dist/storefront/testing/findings.js";
 import { JUDGEMENT } from "../dist/storefront/testing/judgement.js";
 import { knownOutcomes, outcomeMeanings } from "../dist/storefront/testing/outcomes.js";
-import { storefrontRegistry } from "../dist/storefront-registry/index.js";
+import { storefrontRegistry } from "../dist/storefront/registry/index.js";
 import { storefrontFixtureStates } from "../dist/storefront/testing/fixtureStates.js";
 
 // The only writer of the three generated storefront reference pages of the reader guide. It renders them from

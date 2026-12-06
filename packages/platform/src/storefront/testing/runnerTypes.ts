@@ -3,7 +3,7 @@ import type { PageHandle, StorefrontAdapter, StorefrontObserver, StorefrontScena
 import type { CauseOf, FindingCode, FindingFacts } from "./findings.js";
 import { knownOutcomes } from "./outcomes.js";
 import type { Operation } from "./requestClass.js";
-export type { EffectiveControl } from "../../storefront-registry/index.js";
+export type { EffectiveControl } from "../registry/index.js";
 
 export type CommandMatcher = NonNullable<NonNullable<StorefrontAdapter["commands"]>["create"]>;
 export type VerdictStep = StorefrontVerdict["steps"][number];

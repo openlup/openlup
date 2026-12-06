@@ -416,7 +416,7 @@ describe("affected-tests", () => {
   });
 
   it.each([
-    "packages/platform/src/storefront-registry/definition.ts",
+    "packages/platform/src/storefront/registry/definition.ts",
     "packages/platform/src/lifecycle/storefrontVerification.ts",
     "packages/platform/src/storefront/testing/scenarios.ts",
   ])("pins %s to the built storefront reference witness", changed => {

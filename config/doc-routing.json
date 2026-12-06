@@ -1159,7 +1159,7 @@
       "paths": [
         "packages/platform/src/lifecycle/storefront*.ts",
         "packages/platform/src/lifecycle/purchaseContinuationFlow.ts",
-        "packages/platform/src/storefront-registry/**",
+        "packages/platform/src/storefront/registry/**",
         "packages/platform/test/lifecycle/storefront*.test.ts",
         "packages/platform/scripts/storefront-verdict-fields.ts"
       ],

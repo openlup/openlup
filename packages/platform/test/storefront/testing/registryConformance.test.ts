@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { storefrontRegistryDefinition } from "../../../src/storefront-registry/definition.js";
-import type { StorefrontRegistryDefinition } from "../../../src/storefront-registry/types.js";
+import { storefrontRegistryDefinition } from "../../../src/storefront/registry/definition.js";
+import type { StorefrontRegistryDefinition } from "../../../src/storefront/registry/types.js";
 import { assertStorefrontRegistryDefinition } from "./registryConformance.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: Mutable<T[K]> };

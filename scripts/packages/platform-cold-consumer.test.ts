@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -100,15 +100,14 @@ function fixture() {
   const consumer = scratch();
   writeFileSync(join(consumer, "package.json"), '{"type":"module"}');
   packageFixture(consumer, "@openlup/core", {
-    ".": "./index.js", "./payment": "./payment.js", "./pricing": { types: "./pricing.d.ts", default: "./index.js" },
+    ".": "./index.js", "./payment": { types: "./dist/payment/index.d.ts", default: "./payment.js" }, "./pricing": { types: "./pricing.d.ts", default: "./index.js" },
     "./readiness": { types: "./dist/readiness/index.d.ts", default: "./readiness.js" },
   });
   cpSync(join(root, "packages/core/dist/pricing/commerceMoneyV2.d.ts"), join(consumer, "node_modules/@openlup/core/pricing.d.ts"));
   writeFileSync(join(consumer, "node_modules/@openlup/core/payment.js"), "export {};\n");
-  writeFileSync(join(consumer, "node_modules/@openlup/core/payment.d.ts"), "export type PaymentIntentStatus = 'paid';\n");
   writeFileSync(join(consumer, "node_modules/@openlup/core/readiness.js"), 'export async function checkReadiness() { throw new Error("synthetic readiness is import-only"); }\n');
-  // The built lifecycle declarations depend on Core's readiness declaration graph.
-  for (const entry of ["readiness", "outbox"]) {
+  // The built lifecycle and storefront declarations depend on these Core types.
+  for (const entry of ["readiness", "outbox", "payment"]) {
     cpSync(join(root, "packages/core/dist", entry), join(consumer, "node_modules/@openlup/core/dist", entry), {
       recursive: true,
       filter: source => statSync(source).isDirectory() || source.endsWith(".d.ts"),
@@ -123,10 +122,8 @@ function fixture() {
   platformMetadata.exports["./account-support/contracts"].default = "./contracts.js";
   platformMetadata.exports["./marketing/server"].types = "./marketing-server.d.ts";
   writeFileSync(platformManifest, JSON.stringify(platformMetadata));
-  cpSync(join(root, "packages/platform/dist/_internal"), join(consumer, "node_modules/@openlup/platform/_internal"), { recursive: true });
-  cpSync(join(root, "packages/platform/dist/portability"), join(consumer, "node_modules/@openlup/platform/portability"), { recursive: true });
-  cpSync(join(root, "packages/platform/dist/lifecycle"), join(consumer, "node_modules/@openlup/platform/lifecycle"), { recursive: true });
-  for (const entry of ["commerce/contracts", "commerce/server/destinations"]) {
+  // The real lifecycle entry loads the internal registry, whose types reference the storefront anchors.
+  for (const entry of ["_internal", "portability", "lifecycle", "storefront", "commerce/contracts", "commerce/server/destinations"]) {
     cpSync(join(root, "packages/platform/dist", entry), join(consumer, "node_modules/@openlup/platform", entry), { recursive: true });
   }
   writeFileSync(join(consumer, "node_modules/@openlup/platform/contracts.js"), "export {};\n");
@@ -276,13 +273,17 @@ it("includes the complete channel group in runtime imports and both declaration 
   const consumer = channelFixture(channelEntries), entries = assertExportInventory(consumer);
   expect(entries.filter(entry => channelEntries.includes(entry as typeof channelEntries[number]))).toEqual(channelEntries);
   for (const entry of entries) consumerNode(consumer, `await import("@openlup/platform/${entry}");`);
+  expect(() => consumerNode(consumer, 'await import("@openlup/platform/storefront/registry");'))
+    .toThrow(/ERR_PACKAGE_PATH_NOT_EXPORTED/);
   const compiler = join(root, "node_modules/typescript/bin/tsc");
   compileConsumer(consumer, entries, compiler);
   const platform = join(consumer, "node_modules/@openlup/platform");
   writeFileSync(join(platform, "channel.js"), 'throw new Error("channel initialization refused");\n');
   for (const entry of channelEntries) expect(() => consumerNode(consumer, `await import("@openlup/platform/${entry}");`)).toThrow(/channel initialization refused/);
   writeFileSync(join(platform, "channel.d.ts"), 'import type { Pool } from "pg"; export type Leaked = Pool;\n');
-  expect(() => compileConsumer(consumer, entries, compiler)).toThrow();
+  expect(() => compileConsumer(consumer, entries, compiler)).toThrow(expect.objectContaining({
+    status: 2, stdout: expect.stringContaining("error TS2307: Cannot find module 'pg'"),
+  }));
 }, 45_000);
 it.each(channelEntries)("refuses a partial channel group missing %s", missing => {
   expect(() => assertExportInventory(channelFixture(channelEntries.filter(entry => entry !== missing)))).toThrow(/inventory needs classification/);
@@ -414,6 +415,15 @@ it("compiles actual declarations in both modes and refuses leaked peer types", (
   const nodeTypes = join(consumer, "node_modules/@types/node"); mkdirSync(nodeTypes, { recursive: true });
   writeFileSync(join(nodeTypes, "index.d.ts"), "export {};\n");
   compileConsumer(consumer, NON_ADAPTER_ENTRIES, compiler);
+  const registry = join(consumer, "node_modules/@openlup/platform/storefront/registry");
+  renameSync(registry, `${registry}.missing`);
+  try {
+    expect(() => compileConsumer(consumer, NON_ADAPTER_ENTRIES, compiler)).toThrow(expect.objectContaining({
+      status: 2, stdout: expect.stringMatching(/Cannot find module '\.\.\/storefront\/registry\/index\.js'/),
+    }));
+  } finally {
+    renameSync(`${registry}.missing`, registry);
+  }
   const declaration = join(consumer, "node_modules/@openlup/platform/index.d.ts");
   writeFileSync(declaration, readFileSync(declaration, "utf8") + 'import type { Pool } from "pg"; export type Leaked = Pool;\n');
   expect(() => compileConsumer(consumer, NON_ADAPTER_ENTRIES, compiler)).toThrow(expect.objectContaining({

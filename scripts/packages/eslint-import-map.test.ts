@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -484,17 +484,23 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
 
   it("declares exactly the package's module directories, each edge to another declared module", async () => {
     const { PLATFORM_MODULE_GRAPH: graph } = await import("../../eslint.config.js") as unknown as {
-      PLATFORM_MODULE_GRAPH: Record<string, { values: string[]; types: string[] }>;
+      PLATFORM_MODULE_GRAPH: Record<string, { values: string[]; types: string[]; internal?: true }>;
     };
     const entries = readdirSync(platformSource, { withFileTypes: true }).filter((entry) => entry.name !== "_internal");
     expect(entries.filter((entry) => !entry.isDirectory()).map(({ name }) => name)).toEqual([]);
-    expect(Object.keys(graph).sort()).toEqual([...entries.map(({ name }) => name), "commerce/server", "marketing/server", "operations/server", "risk/server", "company-identity/server", "channels/server", "catalog/testing", "storefront/testing"].sort());
+    const internalEntries = Object.keys(graph).filter((entry) => graph[entry]!.internal === true);
+    for (const entry of internalEntries) {
+      expect(entry).toMatch(/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/);
+      expect(entries.some(({ name }) => name === entry.split("/")[0])).toBe(true);
+      expect(existsSync(join(platformSource, entry, "index.ts"))).toBe(true);
+    }
+    expect(Object.keys(graph).sort()).toEqual([...entries.map(({ name }) => name), ...internalEntries, "commerce/server", "marketing/server", "operations/server", "risk/server", "company-identity/server", "channels/server", "catalog/testing", "storefront/testing"].sort());
     for (const [module, { values, types }] of Object.entries(graph)) {
       for (const target of [...values, ...types]) {
         const [owner, ...entry] = target.split("/");
         expect(Object.keys(graph)).toContain(owner);
         expect(owner).not.toBe(module);
-        if (entry.length) {
+        if (entry.length && graph[target]?.internal !== true) {
           expect(entry).toHaveLength(1);
           expect(["contracts", "server"]).toContain(entry[0]);
           expect(Reflect.get(graph[owner!]!, entry[0]!)).toBe(true);
@@ -783,23 +789,29 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
   });
 
   it("admits registry projections from lifecycle and test support while keeping the browser entry isolated", async () => {
+    const { PLATFORM_MODULE_GRAPH: graph } = await import("../../eslint.config.js");
+    expect(graph["storefront/registry"]?.internal).toBe(true);
     const config = await loadConfig();
     for (const [file, target] of [
-      ["lifecycle/usesRegistry.ts", "../storefront-registry/index.js"],
-      ["storefront/testing/usesRegistry.ts", "../../storefront-registry/index.js"],
+      ["lifecycle/usesRegistry.ts", "../storefront/registry/index.js"],
+      ["storefront/testing/usesRegistry.ts", "../registry/index.js"],
     ]) {
       const source = `import { storefrontRegistry } from "${target}"; export const flows = storefrontRegistry.flows;`;
       expect(await moduleMessages(config, source, `packages/platform/src/${file}`)).toEqual([]);
+      for (const deepImport of loadSources(target.replace("index.js", "definition.js"), "ts")) {
+        expect(await moduleMessages(config, deepImport, `packages/platform/src/${file}`))
+          .toContainEqual(expect.stringContaining("imports its own files and other modules only through their entry"));
+      }
     }
     const browser = "packages/platform/src/storefront/usesRegistry.ts";
-    for (const source of loadSources("../storefront-registry/index.js", "ts")) {
+    for (const source of loadSources("./registry/index.js", "ts")) {
       expect(await moduleMessages(config, source, browser)).toContainEqual(expect.stringContaining('packages/platform module "storefront"'));
     }
-    const registry = "packages/platform/src/storefront-registry/usesAnchor.ts";
-    const typeImport = 'import type { storefrontAnchor } from "../storefront/index.js"; export type State = keyof typeof storefrontAnchor.state;';
+    const registry = "packages/platform/src/storefront/registry/usesAnchor.ts";
+    const typeImport = 'import type { storefrontAnchor } from "../index.js"; export type State = keyof typeof storefrontAnchor.state;';
     expect(await moduleMessages(config, typeImport, registry)).toEqual([]);
-    for (const source of loadSources("../storefront/index.js", "ts").filter(source => !typeOnlyForm.test(source))) {
-      expect(await moduleMessages(config, source, registry)).toContainEqual(expect.stringContaining('packages/platform module "storefront-registry"'));
+    for (const source of loadSources("../index.js", "ts").filter(source => !typeOnlyForm.test(source))) {
+      expect(await moduleMessages(config, source, registry)).toContainEqual(expect.stringContaining('packages/platform module "storefront/registry"'));
     }
   });
 

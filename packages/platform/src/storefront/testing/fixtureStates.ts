@@ -1,6 +1,6 @@
-import { storefrontRegistry, type StorefrontFixtureState } from "../../storefront-registry/index.js";
+import { storefrontRegistry, type StorefrontFixtureState } from "../registry/index.js";
 
-export type { StorefrontFixtureState } from "../../storefront-registry/index.js";
+export type { StorefrontFixtureState } from "../registry/index.js";
 
 /**
  * The frozen fixture state catalogue. Obligations are facts plus offered
