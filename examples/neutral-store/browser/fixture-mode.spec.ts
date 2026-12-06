@@ -438,7 +438,12 @@ test.describe(() => {
   });
 
   test.afterEach(async () => {
-    if (exclusiveHost) await new Promise<void>(resolve => exclusiveHost.close(() => resolve()));
+    if (!exclusiveHost) return;
+    await new Promise<void>(resolve => {
+      exclusiveHost.close(() => resolve());
+      // Playwright tears down the page after this hook. Close its remaining fixture connections now.
+      exclusiveHost.closeAllConnections();
+    });
   });
 
   async function expectQuote(page: Page, value: { taxMinor: number; totalMinor: number }, showsTax = true,
