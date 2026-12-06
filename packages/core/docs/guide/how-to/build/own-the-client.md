@@ -241,6 +241,12 @@ Use the order and subscription references returned by the same host. The fixture
 returns scripted references for its reads. The database host uses UUIDs and
 checks the caller's session, recovery token or payment continuation as required.
 
+## Use the checkout flow
+
+From the 1.7.0 starter, the scaffolded blocks run checkout, payment status and
+recovery through one starter checkout flow. To move your own views onto it,
+follow [Use the checkout flow](use-the-checkout-flow.md).
+
 ## Preserve checkout and recovery behavior
 
 When a checkout response includes a card handoff, load the same-origin

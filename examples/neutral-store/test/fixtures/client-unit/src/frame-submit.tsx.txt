@@ -1,0 +1,57 @@
+import { useRef, useState } from 'react';
+import { createPurchaseContinuation, storefrontAnchor } from '@openlup/platform/storefront';
+import { createCheckoutBindings } from '@starter/shared/storefront-bindings';
+import type { StoreConfig } from '@starter/shared/config';
+import type { Cart, ExpectedTotal } from '@starter/shared/offer';
+import { isOperationValue } from '@starter/shared/operation-types';
+import { act, actionPath } from '@starter/shared/transport';
+
+// A deliberate negative control: the order is sent from a child frame, so the proof finds no main-frame create.
+export function FrameCheckout({ config }: { config: StoreConfig }) {
+  const [expectedTotal, setExpectedTotal] = useState<ExpectedTotal>();
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [status, setStatus] = useState('');
+  const locale = config.market.defaultLocale;
+  const cart: Cart = { schemaVersion: 1, configuration: config.id, cadenceDays: null, mode: 'one_time',
+    lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] };
+  const [checkout] = useState(() => createPurchaseContinuation(createCheckoutBindings({
+    configuration: config.id, storage: sessionStorage, act: actFromFrame, now: Date.now,
+    nextId: () => crypto.randomUUID(), token: () => null, locale: () => locale,
+  }).bindings));
+  async function actFromFrame(...args: Parameters<typeof act>) {
+    const [operation, input, commandKey] = args;
+    const source = frame.current?.contentWindow;
+    const response = await source!.fetch(actionPath(operation), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': commandKey },
+      body: JSON.stringify(input),
+    });
+    return response.json();
+  }
+  if (!expectedTotal) return <><button data-openlup-action={storefrontAnchor.action.proceed_to_checkout}
+    onClick={async () => {
+      const quote = await act('offer.validate', { cart }, crypto.randomUUID());
+      if (quote.ok && isOperationValue('offer.validate', quote.value) && 'expectedTotal' in quote.value) {
+        setExpectedTotal(quote.value.expectedTotal);
+      } else {
+        setStatus(quote.ok ? 'Checkout total unavailable' : quote.code);
+      }
+    }}>Proceed to checkout</button><output>{status}</output></>;
+  return <><iframe title="Checkout witness" srcDoc="" ref={frame} />
+  <form onSubmit={async event => {
+    event.preventDefault();
+    if (!frame.current) return;
+    const data = new FormData(event.currentTarget);
+    const body = {
+      cart, expectedTotal,
+      email: String(data.get('email')), termsAccepted: data.has('terms'), termsRevision: config.legal.revision,
+    };
+    const { snapshot } = await checkout.submit({ payload: { body, reviewed: JSON.stringify(body) } });
+    setStatus(snapshot.status);
+  }}>
+    <p>Total: {expectedTotal.amountMinor} {expectedTotal.currency} (minor units)</p>
+    <label>Email <input name="email" type="email" required data-openlup-field={storefrontAnchor.field.email} /></label>
+    <label><input name="terms" type="checkbox" required data-openlup-field={storefrontAnchor.field.terms_accepted} /> Accept terms</label>
+    <button data-openlup-action={storefrontAnchor.action.place_order}>Place order</button>
+    <output>{status}</output>
+  </form></>;
+}

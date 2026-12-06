@@ -44,6 +44,7 @@ function harness(t: TestContext, options: {
   tabFailure?: (method: 'get' | 'set' | 'remove', key: string) => boolean;
   embeddedBrowser?: boolean;
   config?: typeof config;
+  sandbox?: Pick<CheckoutFlowOptions, 'sandboxPayments' | 'sandboxEligibility'>;
 }) {
   const store = options.config ?? config;
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
@@ -82,7 +83,7 @@ function harness(t: TestContext, options: {
     events: { document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
       window: { addEventListener() {}, removeEventListener() {} } },
     embeddedBrowser: options.embeddedBrowser ?? false,
-    sandboxPayments: true,
+    ...options.sandbox ?? { sandboxPayments: true },
     isQuote: isOfferQuoteView,
   });
   t.after(() => flow.dispose());
@@ -566,6 +567,64 @@ test('each sandbox outcome group posts its own operation from its own branch, on
       assert.ok(after.every(item => ['checkout.recovery', 'checkout.read', 'checkout.payment'].includes(item)), after.join());
     });
   }
+});
+
+test('the owned gate offers sandbox outcomes when the host marks the payment eligible, and for a replacement only then', async t => {
+  const recreated = { latestOrderRef: latest, attemptRef: attempt, state: 'dispatched' };
+  const replacement = (flag: object) => ({
+    'checkout.recovery': [recovery({ recreatedExecution: recreated, ...flag })],
+    'checkout.payment': [{ ok: true, value: { orderRef: latest, methodKey: null } }],
+  });
+  const pending = (flag: object) => ({
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+    'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment', ...flag } }],
+    'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched', methodKey: 'primary' } }],
+  });
+  const eligible = { sandboxPayment: true };
+  const cases = [
+    ['a replacement the host marks eligible', true, replacement(eligible), true],
+    ['a replacement without the mark, whatever the configuration says', true, replacement({}), false],
+    ['a pending attempt the host marks eligible without sandbox configuration', false, pending(eligible), true],
+    ['a pending attempt under sandbox configuration', true, pending({}), true],
+    ['a pending attempt with neither', false, pending({}), false],
+  ] as const;
+  for (const [label, sandboxPayments, replies, offered] of cases) {
+    await t.test(label, async t => {
+      const credential = 'checkout.read' in replies ? { orderRef: latest, token: 'token-1' } : { token: 'token-1' };
+      const { flow } = harness(t, { entry: { kind: 'completion' }, credential,
+        replies: replies as unknown as Partial<Record<Operation, readonly Reply[]>>, sandbox: { sandboxPayments, sandboxEligibility: 'answer' } });
+      flow.begin();
+      await settle();
+      const payment = flow.getSnapshot().payment;
+      assert.equal(payment.kind, 'attempt');
+      assert.equal('actions' in payment && payment.actions.some(action => action.kind === 'simulate'), offered);
+    });
+  }
+  // The host recreates only with sandbox writes, so the attempt a recovery payment started offers its outcomes.
+  await t.test('the attempt a recovery payment started', async t => {
+    const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox: { sandboxPayments: false, sandboxEligibility: 'answer' },
+      replies: {
+        'checkout.recovery': [recovery({ recoverable: true, recoveryKind: 'recreate_expired' }), recovery({ attemptRef: attempt, state: 'dispatched' })],
+        'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: null, state: null, paymentBlocked: false, canTokenPay: false,
+          continuationAvailable: false, methodKey: null, canInlineRetry: false } }],
+      } as unknown as Partial<Record<Operation, readonly Reply[]>> });
+    flow.begin();
+    await settle();
+    const offered = flow.getSnapshot().payment;
+    const recreate = 'actions' in offered ? offered.actions.find(action => action.kind === 'recreate') : undefined;
+    assert.ok(recreate);
+    await flow.performPaymentAction({ id: recreate.id, kind: 'recreate' });
+    const started = flow.getSnapshot().payment;
+    assert.equal(started.kind === 'attempt' && started.view, 'recreated');
+    assert.ok('actions' in started && started.actions.some(action => action.kind === 'simulate'));
+  });
+  // The managed pages keep their policy: the configuration alone decides, for a replacement too.
+  const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' },
+    replies: replacement({}) as unknown as Partial<Record<Operation, readonly Reply[]>> });
+  flow.begin();
+  await settle();
+  const payment = flow.getSnapshot().payment;
+  assert.ok('actions' in payment && payment.actions.some(action => action.kind === 'simulate'));
 });
 
 test('an unresolved order simulation waits for authority and reads once more', async t => {

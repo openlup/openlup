@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, lstat, readlink, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { delimiter, resolve, dirname, posix, relative } from 'node:path';
-import { registerHooks } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { once } from 'node:events';
@@ -844,38 +843,6 @@ function runWithScaffoldFault(target: string, hook: string) {
     'lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
 }
 
-test('scaffold payments send only token payment fields and replay only an uncertain submission', async t => {
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    const prefix = '@starter/shared/';
-    return next(specifier.startsWith(prefix)
-      ? pathToFileURL(resolve(root, 'shared', `${specifier.slice(prefix.length)}.ts`)).href : specifier, context);
-  } });
-  try {
-    const { createPaymentSubmission } = await import(new URL('../templates/owned-client/unit/src/bindings.ts', import.meta.url).href);
-    const send = createPaymentSubmission();
-    const requests: { path: string; body: unknown; key: string | null }[] = [];
-    t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
-      requests.push({ path, body: JSON.parse(String(init.body)), key: new Headers(init.headers).get('idempotency-key') });
-      if (requests.length === 2 || requests.length === 4) throw new Error('Connection interrupted');
-      return Response.json({ ok: true, value: {} });
-    });
-    const token = 'payment-token';
-    assert.equal((await send(token, null, 'awaiting_payment')).ok, true);
-    assert.equal((await send(token, null, 'awaiting_payment')).ok, false);
-    assert.equal((await send(token, null, 'awaiting_payment')).ok, true);
-    assert.equal((await send(token, 'declined-attempt', 'declined')).ok, false);
-    assert.equal((await send(token, 'declined-attempt', 'awaiting_payment')).ok, true);
-    for (const { path, body, key } of requests) {
-      assert.equal(path, '/api/actions/checkout.tokenPay');
-      assert.deepEqual(body, { token, executionRail: 'sandbox', methodKey: 'primary' });
-      assert.ok(key);
-    }
-    const [first, uncertain, replay, declined, fresh] = requests.map(({ key }) => key);
-    assert.equal(uncertain, replay);
-    assert.equal(new Set([first, uncertain, declined, fresh]).size, 4);
-  } finally { hooks.deregister(); }
-});
-
 test('typechecks the extracted starter with an owned market and operation and starts after upgrade', () => withExtractedMarket(async target => {
   const owned = {
     'owned/operation-types.ts': `export type { StoreOperation } from '../host/store-operations.ts';
@@ -1070,8 +1037,8 @@ test('an extracted client unit owns its dependencies, build and served paths', {
     assert.equal(sha256(await readFile(resolve(target, 'package.json'))), ordinaryPackageHash);
     const from = starterUpgradeSnapshot(target, '1.0.0');
     await cp(resolve(root, 'test/fixtures/client-unit'), unit, { recursive: true });
-    const source = 'src/main.tsx';
-    for (const path of [source, 'vite.config.mjs']) {
+    const sources = (await readdir(resolve(unit, 'src'))).filter(name => name.endsWith('.txt')).map(name => `src/${name.slice(0, -4)}`);
+    for (const path of [...sources, 'vite.config.mjs']) {
       const fixture = resolve(unit, path + '.txt');
       await writeFile(resolve(unit, path), await readFile(fixture));
       await rm(fixture);

@@ -16,7 +16,7 @@ import {
   starterStorefrontCommands, starterStorefrontKeyHeader, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
   type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
-import { purchaseRecordKey } from '../shared/storefront-bindings.ts';
+import { purchaseRecordKey, sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
 import { fixtureScenarioAddress, fixtureStateList } from '../host/fixture-mode.ts';
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { configurations } from '../owned/store.config.ts';
@@ -423,7 +423,10 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     const create = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.create')));
     await page.locator(`[${attribute.action}="${action.place_order}"]`).click();
     const sent = await create;
-    const body = operationTypes['checkout.create'].input.parse(sent.postDataJSON());
+    // The shared flow sends a quote without an acceptance as null, as the managed page does; the host's request admits it.
+    const { quoteAcceptance, ...created } = sent.postDataJSON();
+    expect(quoteAcceptance ?? null).toBeNull();
+    const body = operationTypes['checkout.create'].input.parse(created);
     expect(body.cart.mode).toBe('subscription');
     expect(body.acquisitionCapability).toBe(ACQUISITION_TERMS_CAPABILITY);
     expect(body.disclosureVersion).toMatch(/^rosca-arl-v1:/u);
@@ -499,33 +502,48 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     const answer = await (await inspection).json();
     expect(answer).toMatchObject({ ok: true, value: { action: { kind: 'redirect', url: expect.any(String) } } });
     const { action, attribute } = storefrontAnchor;
+    // The shared flow pays a provider redirect with the recovery token, as the managed page does; the host answers
+    // with the provider's address.
     const continuation = page.locator(`[${attribute.action}="${action.continue_payment}"]`);
     await expect(continuation).toBeEnabled();
-    await expect(continuation).toHaveAttribute('href', answer.value.action.url);
+    const pay = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.tokenPay')));
+    await page.route(`**${actionPath('checkout.tokenPay')}`, route => route.fulfill({ json: { ok: false, code: 'starter_recovery_unavailable' } }));
+    await continuation.click();
+    expect((await pay).postDataJSON()).toMatchObject({ token: expect.stringMatching(/^rcv_/u), executionRail: 'sandbox', methodKey: 'primary' });
   });
 
   const recoveryOrderRef = '00000000-0000-4000-8000-000000000001';
   const recoveryAttempt = { latestOrderRef: '00000000-0000-4000-8000-000000000002',
     attemptRef: '00000000-0000-4000-8000-000000000003', state: 'dispatched' };
+  // The host's inspection of a replacement's method-less attempt, as the native recovery answers it.
+  const replacementInspection = { orderRef: recoveryAttempt.latestOrderRef, attemptRef: recoveryAttempt.attemptRef, state: 'dispatched',
+    paymentBlocked: false, canTokenPay: false, continuationAvailable: false, methodKey: null, canInlineRetry: false };
 
-  for (const [name, inspection] of [
-    ['expired checkout', { recoverable: true, recoveryKind: 'recreate_expired' }],
-    ['pending replacement', { recoverable: false, recreatedExecution: recoveryAttempt }],
+  for (const [name, inspection, payment] of [
+    ['expired checkout', { latestOrderRef: recoveryOrderRef, recoverable: true, recoveryKind: 'recreate_expired' },
+      { ...replacementInspection, orderRef: recoveryOrderRef, attemptRef: null, state: null }],
+    ['pending replacement', { latestOrderRef: recoveryAttempt.latestOrderRef, recoverable: false, recreatedExecution: recoveryAttempt },
+      replacementInspection],
   ] as const) {
-    test(`scaffold recovery hides sandbox actions for ${name} without sandbox eligibility`, async ({ page, baseURL }) => {
+    test(`scaffold recovery hides sandbox outcomes for ${name} without sandbox eligibility`, async ({ page, baseURL }) => {
+      const { attribute, state } = storefrontAnchor;
+      // A replacement shows them only when the host marks it eligible, even under a sandbox configuration.
+      const sandboxPayments = name === 'pending replacement';
       await page.route('**/api/config', async route => {
         const response = await route.fetch();
-        await route.fulfill({ response, json: { ...await response.json(), sandboxPayments: false } });
+        await route.fulfill({ response, json: { ...await response.json(), sandboxPayments } });
       });
       await page.route(`**${actionPath('checkout.recovery')}`, route => route.fulfill({ json: { ok: true,
-        value: { originalOrderRef: recoveryOrderRef, latestOrderRef: recoveryOrderRef, ...inspection } } }));
+        value: { originalOrderRef: recoveryOrderRef, ...inspection } } }));
+      await page.route(`**${actionPath('checkout.payment')}`, route => route.fulfill({ json: { ok: true, value: payment } }));
       await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({ json: { ok: false, code: 'starter_recovery_expired' } }));
       await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
-      await expect(page.locator('.payment-status [role="status"]')).toHaveText(name === 'expired checkout'
-        ? 'This payment link or order has expired.' : 'Waiting for payment confirmation…');
-      await expect(page.locator('button').filter({ hasText: /^Continue to payment$/u })).toHaveCount(0);
+      if (name === 'expired checkout') {
+        // Recreating the payment is the buyer's recovery, as on the managed page; the host admits or refuses it.
+        await expect(page.locator('button').filter({ hasText: /^Continue to payment$/u })).toBeEnabled();
+      } else await expect(page.locator(`[${attribute.state}="${state.awaiting_authority}"]`)).toBeVisible();
+      await expect(page.locator(`[${sandboxOutcomeAttribute}]`)).toHaveCount(0);
       await expect(page.locator('button').filter({ hasText: /^Settle payment$/u })).toHaveCount(0);
-      await expect(page.locator('.payment-status .refusal')).toContainText('Payment is unavailable here.');
     });
   }
 
@@ -540,24 +558,121 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       await page.route(`**${actionPath('checkout.recovery')}`, route => route.fulfill({ json: { ok: true,
         value: { originalOrderRef: recoveryOrderRef, latestOrderRef, recoverable: false, recreatedExecution: recoveryAttempt,
           ...(sandboxPayment ? { sandboxPayment: true } : {}) } } }));
-      await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({ json: sandboxPayment
-        ? { ok: false, code: 'starter_recovery_expired' }
-        : { ok: true, value: { orderRef: latestOrderRef, status: 'pending_payment' } } }));
-      if (!sandboxPayment) await page.route(`**${actionPath('checkout.payment')}`, route => route.fulfill({ json: { ok: true,
-        value: { orderRef: latestOrderRef, attemptRef, action: { kind: 'redirect', url: redirect } } } }));
+      await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({ json: { ok: false, code: 'starter_recovery_expired' } }));
+      await page.route(`**${actionPath('checkout.payment')}`, route => route.fulfill({ json: { ok: true, value: sandboxPayment
+        ? replacementInspection
+        : { ...replacementInspection, methodKey: 'primary', canTokenPay: true, action: { kind: 'redirect', url: redirect } } } }));
       await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
       const settle = page.locator('button').filter({ hasText: /^Settle payment$/u });
       if (sandboxPayment) {
         const simulation = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.recoverySimulate')));
-        await page.route(`**${actionPath('checkout.recoverySimulate')}`, route => route.fulfill({ json: { ok: true, value: null } }));
+        await page.route(`**${actionPath('checkout.recoverySimulate')}`, route => route.fulfill({ json: { ok: true,
+          value: { originalOrderRef: recoveryOrderRef, latestOrderRef, state: 'captured' } } }));
         await settle.click();
         expect((await simulation).postDataJSON()).toMatchObject({ orderRef: latestOrderRef, attemptRef, outcome: 'captured' });
       } else {
-        await expect(page.locator('a').filter({ hasText: /^Continue payment$/u })).toHaveAttribute('href', redirect);
+        // The configuration alone does not make a replacement sandbox-eligible: the provider's redirect is paid with the token.
+        const { action, attribute } = storefrontAnchor;
+        await expect(page.locator(`[${attribute.action}="${action.continue_payment}"]`)).toBeEnabled();
         await expect(settle).toHaveCount(0);
       }
     });
   }
+
+  test('scaffold card shows the frozen order pair, never the current quote, for a fresh, resumed and recovered card', async ({ page, baseURL }) => {
+    const { action, attribute, field } = storefrontAnchor;
+    const locale = configurations[proof.configuration]!.market.defaultLocale;
+    type Amount = { amountMinor: number; currency: string };
+    type Pair = { total: Amount; tax: Amount };
+    const money = ({ amountMinor, currency }: Amount) => new Intl.NumberFormat(locale, { style: 'currency', currency }).format(amountMinor / 100);
+    const shift = (pair: Pair, by: number): Pair => ({ total: { ...pair.total, amountMinor: pair.total.amountMinor + by * 101 },
+      tax: { ...pair.tax, amountMinor: pair.tax.amountMinor + by * 7 } });
+    const card = page.locator('[data-card-payment-element]');
+    const checkCard = async (pair: Pair) => {
+      await expect(card.locator('[data-order-tax]')).toHaveText('Sales tax ' + money(pair.tax));
+      await expect(card.locator('[data-card-payment-total]')).toHaveText('Amount to pay ' + money(pair.total));
+      // Both frozen values come before the card control.
+      expect(await card.evaluate(section => {
+        const mount = section.querySelector('[data-payment-element-mount]');
+        return ['[data-order-tax]', '[data-card-payment-total]'].every(selector => {
+          const value = section.querySelector(selector);
+          return Boolean(mount && value && value.compareDocumentPosition(mount) & Node.DOCUMENT_POSITION_FOLLOWING);
+        });
+      })).toBe(true);
+    };
+    // Each reply's own pair is replaced by a distinct one, so a value taken from anywhere else is visible.
+    const inject = async (operation: 'checkout.create' | 'checkout.continuation' | 'checkout.read', by: number) => {
+      const seen: { upstream: Record<string, unknown>; shown: Pair }[] = [];
+      await page.route(`**${actionPath(operation)}`, async route => {
+        const response = await route.fetch();
+        const answer = await response.json();
+        if (answer.ok && answer.value?.total) {
+          // A tax-inclusive market answers without tax, so the pair starts from a zero tax in the total's currency.
+          const upstream = { ...answer.value };
+          const shown = shift({ total: answer.value.total, tax: answer.value.tax ?? { amountMinor: 0, currency: answer.value.total.currency } }, by);
+          seen.push({ upstream, shown });
+          Object.assign(answer.value, shown);
+        }
+        await route.fulfill({ response, json: answer });
+      });
+      return seen;
+    };
+    const differsFromQuote = async (cart: unknown, pair: Pair) => {
+      const quote = await (await page.request.post(`${baseURL}${actionPath('offer.validate')}`, {
+        headers: { Origin: baseURL!, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, data: { cart } })).json();
+      expect(quote.ok).toBe(true);
+      expect(quote.value.taxMinor).not.toBe(pair.tax.amountMinor);
+      expect(quote.value.totalMinor).not.toBe(pair.total.amountMinor);
+    };
+
+    // A fresh checkout: the pair comes from checkout.create.
+    const created = await inject('checkout.create', 1);
+    await page.goto(`${baseURL}${fixtureScenarioAddress('client_action_pending_reload_return')}`);
+    await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+    const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
+    // Assent applies to the review on screen, so the buyer accepts the terms once the complete details are reviewed.
+    const reviewed = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
+    await expect(input(field.email)).toBeVisible();
+    for (const [name, value] of [
+      [field.email, `frozen-${randomUUID()}@example.test`], [field.first_name, 'Example'], [field.last_name, 'Buyer'],
+      [field.phone, '555123456'], [field.address_line1, '12 Main Street'], [field.city, 'Example City'], [field.postal_code, '00-001'],
+    ] as const) await input(name).fill(value);
+    await input(field.postal_code).blur();
+    await reviewed;
+    await expect(page.locator('[data-review-total]')).toBeVisible();
+    await input(field.terms_accepted).check();
+    const sent = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.create')));
+    await page.locator(`[${attribute.action}="${action.place_order}"]`).click();
+    const { cart } = (await sent).postDataJSON();
+    await expect.poll(() => created.length).toBe(1);
+    await checkCard(created[0]!.shown);
+    await differsFromQuote(cart, created[0]!.shown);
+    await page.unroute(`**${actionPath('checkout.create')}`);
+
+    // The resumed card: the pair comes from checkout.continuation for the same order and attempt, and stays after a remount.
+    const resumed = await inject('checkout.continuation', 2);
+    for (const remount of [false, true]) {
+      await page.reload();
+      await page.locator(`[${attribute.action}="${action.continue_payment}"]`).click();
+      await expect.poll(() => resumed.length).toBe(remount ? 2 : 1);
+      await checkCard(resumed[0]!.shown);
+    }
+    for (const { upstream } of resumed) {
+      expect(upstream.orderRef).toBe(created[0]!.upstream.orderRef);
+      expect((upstream.paymentHandoff as { attemptRef: string }).attemptRef)
+        .toBe((created[0]!.upstream.paymentHandoff as { attemptRef: string }).attemptRef);
+    }
+    await differsFromQuote(cart, resumed[0]!.shown);
+    await page.unroute(`**${actionPath('checkout.continuation')}`);
+
+    // Token recovery: the pair comes from checkout.read.
+    const read = await inject('checkout.read', 3);
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_ready`);
+    await expect.poll(() => read.length).toBeGreaterThan(0);
+    await checkCard(read.at(-1)!.shown);
+    await differsFromQuote(cart, read.at(-1)!.shown);
+  });
 
   test('scaffold status reload reads a settled order from the saved reference', async ({ page, baseURL }) => {
     const { attribute, state } = storefrontAnchor;

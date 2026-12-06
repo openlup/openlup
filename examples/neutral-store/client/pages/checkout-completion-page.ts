@@ -5,9 +5,9 @@ import { append, button, el, link, renderValue } from '../dom.ts';
 import { field, refusal, type ActionAnchor } from '../forms.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import type { CopyKey } from '../../owned/copy.ts';
-import { sandboxOutcomeAttribute } from '../../shared/storefront-bindings.ts';
-import type {
-  CheckoutFlow, FormOutput, PaymentAction, PaymentActionOutput, PaymentMethodKey, PaymentSnapshot, SimulatedOutcome,
+import {
+  sandboxOutcomeAttribute, type CheckoutFlow, type FormOutput, type PaymentAction, type PaymentActionOutput, type PaymentMethodKey,
+  type PaymentSnapshot, type SimulatedOutcome,
 } from '../../shared/checkout-flow.ts';
 import { buyerLinkControl, mountCardView, pageFlow, stateLine } from './checkout-continuation-view.ts';
 

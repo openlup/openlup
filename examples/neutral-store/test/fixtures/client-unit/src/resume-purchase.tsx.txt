@@ -1,0 +1,30 @@
+import { useState } from 'react';
+import { createPurchaseContinuation } from '@openlup/platform/storefront';
+import { createCheckoutBindings, rememberCheckoutPurchase, type CheckoutPayload } from '@starter/shared/storefront-bindings';
+import { act, configuration } from '@starter/shared/transport';
+
+// The low-level compatibility witness: an adopter that kept the continuation primitives and the credential writer.
+export function ResumePurchase() {
+  const [status, setStatus] = useState('');
+  const resume = async () => {
+    const { config } = await configuration();
+    const wrongStorage = new URLSearchParams(location.search).has('different-storage');
+    const storage = wrongStorage ? {
+      getItem: (key: string) => sessionStorage.getItem('other:' + key),
+      setItem: (key: string, value: string) => sessionStorage.setItem('other:' + key, value),
+      removeItem: (key: string) => sessionStorage.removeItem('other:' + key),
+    } : sessionStorage;
+    const { bindings } = createCheckoutBindings({ configuration: config.id, storage, act, now: Date.now,
+      nextId: () => crypto.randomUUID(), token: () => null, locale: () => config.market.defaultLocale });
+    const checkout = createPurchaseContinuation(bindings);
+    const payload: CheckoutPayload = JSON.parse(sessionStorage.getItem('witness:reviewed-purchase') ?? 'null');
+    const { snapshot } = await checkout.submit({ payload });
+    if (snapshot.result?.ok) rememberCheckoutPurchase(sessionStorage, config.id, snapshot.result.value);
+    setStatus(snapshot.status);
+  };
+  return <main>
+    <h1>Continue checkout</h1>
+    <button onClick={resume}>Submit reviewed purchase</button>
+    <output>{status}</output>
+  </main>;
+}

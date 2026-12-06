@@ -383,6 +383,44 @@ function livePreviewDiagnostic(status, output) {
     'The live preview did not satisfy its browser checks.', `Run ${livePreviewSpec} with OPENLUP_TEST_SCAFFOLD_BROWSER=1 in the scaffolded store.`);
 }
 
+/**
+ * The scaffold's admitted verdicts are bound to this candidate's run. Each is the one its run manifest names, with the
+ * same scenario, width, configuration and fixture tier; it carries the candidate's installed packages and the served
+ * build; its clean run creates the order from the owned build; and a read-block control earns no credit: the clean run
+ * reaches the blocked state through the authoritative command on that build, and no controlled step observes it.
+ */
+export function assertScaffoldVerdictBinding({ verdicts, runs, identity }) {
+  const owned = identity.clients.find(client => client.name === 'owned');
+  const ownedBuild = owned && `owned:${owned.digest}`;
+  const unbound = (slot, observed) => new FixtureDiagnostic('starter_scaffold_verdict_unbound', `${slot}: ${observed}`,
+    'An admitted scaffold verdict is not the evidence of this candidate\'s owned build.',
+    'Run the scaffold fixture proof once on the candidate and keep only its verdicts and run manifest.');
+  if (!ownedBuild) throw unbound('candidate', 'The candidate build has no owned client.');
+  if (runs.length !== verdicts.length) throw unbound('run manifest', `It names ${runs.length} runs for ${verdicts.length} verdicts.`);
+  for (const verdict of verdicts) {
+    const slot = `${verdict.profile}:${verdict.scenario}:${verdict.width}`;
+    const entry = runs.find(item => item.runId === verdict.runId);
+    if (!entry || entry.scenario !== verdict.scenario || entry.width !== verdict.width || entry.configuration !== verdict.profile
+      || entry.tier !== 'fixture_preview' || verdict.tier !== 'fixture_preview') throw unbound(slot, 'Its run manifest record does not match.');
+    if (!isDeepStrictEqual(verdict.build.packages, identity.packages) || !isDeepStrictEqual(verdict.build.clients, identity.clients))
+      throw unbound(slot, 'It names other packages or another served build.');
+    const clean = verdict.steps.filter(step => step.run === 'clean');
+    if (!clean.some(step => step.action === 'place_order' && step.clientBuild === ownedBuild
+      && step.commands.some(command => command.operation === 'create'))) throw unbound(slot, 'No clean place_order create came from the owned build.');
+    if (verdict.control?.kind !== 'block_read') continue;
+    const blocked = `state:${verdict.control.negates}`;
+    const at = clean.findIndex(step => step.expectedAnchor === blocked && step.observedAnchors.includes(blocked));
+    const authority = at < 0 ? undefined : clean.slice(0, at + 1).reverse().find(step => step.commands.length > 0);
+    const operation = verdict.control.negates === 'awaiting_payment' ? 'create' : 'read';
+    if (verdict.result !== 'passed' || verdict.control.applied !== true || authority?.clientBuild !== ownedBuild
+      || !authority.commands.some(command => command.operation === operation))
+      throw unbound(slot, `The clean run did not reach ${blocked} through a ${operation} from the owned build under an applied control.`);
+    const controlled = verdict.steps.filter(step => step.run === 'control' && step.phase === 'control');
+    if (controlled.some(step => step.observedAnchors.includes(blocked) || step.commands.length > 0 && step.clientBuild !== ownedBuild))
+      throw unbound(slot, `A controlled step observed ${blocked} or ran on another build.`);
+  }
+}
+
 /** Prove the shipped scaffold on an installed, disposable app. */
 export async function proveScaffoldFixture(app, run) {
   const declaration = join(app, 'owned/storefront-proof.json');
@@ -422,8 +460,12 @@ export async function proveScaffoldFixture(app, run) {
     }
   }
   const clean = await verdicts();
-  const { storefrontProofMatrix } = await import(pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href);
-  const matrix = await storefrontProofMatrix(app, 'fixture_preview');
+  const kit = await import(pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href);
+  const matrix = await kit.storefrontProofMatrix(app, 'fixture_preview');
+  const manifests = (await readdir(verdictDir)).filter(name => name.startsWith('run-') && name.endsWith('.json'));
+  const runs = manifests.length === 1 ? await kit.readStorefrontRunManifest(app, manifests[0].slice(4, -5), 'fixture_preview') : [];
+  const { build: identity } = await kit.storefrontBuildIdentity(app, await kit.readStorefrontProof(app, 'fixture_preview'), undefined, 'fixture_preview');
+  assertScaffoldVerdictBinding({ verdicts: clean, runs, identity });
   const slot = ({ profile, scenario, width }) => `${profile}:${scenario}:${width}`;
   assert.deepEqual(clean.map(slot).sort(), matrix.map(slot).sort());
   assert(clean.every(verdict => verdict.harness.adapter.kind === 'default'));
@@ -679,6 +721,12 @@ const nativeScaffoldTests = [
   'scaffold refuses native checkout after sign-in changes the buyer scope',
   'scaffold opens the account-selected native order after a recovery link',
   'en: recovery extension one_time expired-policy Pay creates one replacement and one attempt, then pays it',
+  'scaffold account handoff reaches completion with the just-issued credential while tab storage throws',
+];
+/** The reviewed-total money witnesses through the owned checkout, in both purchase modes. */
+const ownedMoneyTests = [
+  'owned client: one-time checkout reconfirms after changed total',
+  'owned client: subscription checkout refuses a total that moved after review and needs fresh assent before one order',
 ];
 
 async function withNativeScaffold(app, scratch, command, env, run) {
@@ -765,8 +813,9 @@ async function stageOwnedRestart(app, defer, command, env) {
     await copyFile(join(source, file), join(client, file));
   }
   await mkdir(join(client, 'src'));
-  for (const file of ['vite.config.mjs', 'src/main.tsx', 'src/style.css']) {
-    await copyFile(join(source, file.endsWith('.css') ? file : file + '.txt'), join(client, file));
+  await copyFile(join(source, 'vite.config.mjs.txt'), join(client, 'vite.config.mjs'));
+  for (const file of await readdir(join(source, 'src'))) {
+    await copyFile(join(source, 'src', file), join(client, 'src', file.replace(/\.txt$/u, '')));
   }
   await mkdir(dirname(spec));
   defer(() => rm(dirname(spec), { recursive: true, force: true }));
@@ -1027,8 +1076,8 @@ export async function proveOwnedFixtureCheckout(app, run) {
   const checkout = '/configure/fixture';
   const unit = join(app, 'owned/client');
   await cp(join(root, 'examples/neutral-store/test/fixtures/client-unit'), unit, { recursive: true });
-  for (const file of ['src/main.tsx', 'vite.config.mjs'])
-    await copyFile(join(unit, file + '.txt'), join(unit, file));
+  for (const file of ['vite.config.mjs.txt', ...(await readdir(join(unit, 'src'))).map(name => join('src', name))].filter(name => name.endsWith('.txt')))
+    await copyFile(join(unit, file), join(unit, file.slice(0, -'.txt'.length)));
   const requireExit = async (label, file, args, expected, pattern, environment) => {
     const { status, output } = await run(file, args, environment);
     if (status !== expected || pattern && !pattern.test(output)) {
@@ -1562,11 +1611,12 @@ ${error.cause?.stderr ?? ''}` };
                 await writeBrowserFixtures(app, [await startMixedProofHost()]);
                 await runRequiredBrowserWitness({
                   label: 'native scaffold checkout and recovery', report,
-                  requiredTitles: nativeScaffoldTests.map(title => `database subscription care › ${title}`),
-                  count: nativeScaffoldTests.length, privateValues,
+                  requiredTitles: [...nativeScaffoldTests.map(title => `database subscription care › ${title}`), ...ownedMoneyTests],
+                  count: nativeScaffoldTests.length + ownedMoneyTests.length, privateValues,
                   recheck: `Rerun the starter browser command with --groups ${storefrontProofGroupIndex}.`,
                   run: () => command('docker', [...browserArguments(app, image, name, options.localImage, undefined, { scaffold: true }),
-                    'browser/acquisition.spec.ts', '--grep', nativeScaffoldTests.join('|')], root, processEnvironment),
+                    'browser/acquisition.spec.ts', 'browser/checkout-expected-total.spec.ts', '--grep',
+                    [...nativeScaffoldTests, ...ownedMoneyTests].join('|')], root, processEnvironment),
                 });
               });
               // Restarts use the pristine group's fixtures.

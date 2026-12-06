@@ -27,6 +27,8 @@ import {
 } from './status-reread.ts';
 
 export type { PurchaseCredential } from './checkout-credentials.ts';
+/** The attribute a view puts on each sandbox outcome control. */
+export { sandboxOutcomeAttribute } from './storefront-bindings.ts';
 export type CheckoutContinuationText = keyof typeof checkoutContinuationCopy;
 export type StateAnchor = (typeof storefrontAnchor.state)[keyof typeof storefrontAnchor.state];
 export type ActionAnchor = (typeof storefrontAnchor.action)[keyof typeof storefrontAnchor.action];
@@ -539,6 +541,11 @@ export interface CheckoutFlowOptions {
   embeddedBrowser: boolean;
   /** Whether the view offers the sandbox outcome controls. The host still admits each one. */
   sandboxPayments: boolean;
+  /**
+   * `answer`: the owned client's gate. The controls also show when the host's answer marks the payment sandbox-eligible,
+   * and a recovery's replacement shows them only then. Without it `sandboxPayments` alone decides, as on the managed pages.
+   */
+  sandboxEligibility?: 'answer';
   /** The quote predicate of the review. */
   isQuote(value: unknown): value is OfferQuote & Record<string, unknown>;
   /** A one-time checkout reads its quote again right before create, as a subscription does. */
@@ -1301,16 +1308,21 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   const actionState = (id: string, outcome?: SimulatedOutcome) => outputOf(slots.get(slotKey(id, outcome)));
 
   /** The four sandbox outcome forms of one operation, under one descriptor. */
-  function simulateAction(operation: Operation, input: (outcome: SimulatedOutcome) => ActionInput, after: {
+  function simulateAction(operation: Operation, input: (outcome: SimulatedOutcome) => ActionInput,
+    eligibility: { answer: unknown; replacement: boolean }, after: {
     onSuccess?: () => void; onFailure?: (code: string) => void;
   }): PaymentAction | null {
-    if (!options.sandboxPayments) return null;
+    if (!sandboxOffered(eligibility)) return null;
     const id = `a${++actionIds}`;
     for (const outcome of simulatedOutcomes) {
       formAction({ operation, input: () => input(outcome), ...(after.onSuccess ? { onSuccess: after.onSuccess } : {}),
         ...(after.onFailure ? { onFailure: after.onFailure } : {}) }, id, outcome);
     }
     return simulateDescriptor(id);
+  }
+  function sandboxOffered({ answer, replacement }: { answer: unknown; replacement: boolean }): boolean {
+    if (options.sandboxEligibility !== 'answer') return options.sandboxPayments;
+    return isRecord(answer) && answer.sandboxPayment === true || !replacement && options.sandboxPayments;
   }
   const simulateDescriptor = (id: string): PaymentAction => ({
     id, kind: 'simulate', outcomes: simulatedOutcomes,
@@ -1336,8 +1348,11 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   const pendingAttempt = (orderRef: unknown, attemptRef: string, state: unknown): RereadAnswer | null =>
     state === 'dispatched' || state === 'indeterminate' ? { kind: 'pending', attempt: JSON.stringify([orderRef, attemptRef]) } : null;
 
-  /** The attempt a recovery payment started. `keep`: a re-read, which keeps the shown view of the same attempt and state. */
-  const showStarted = (result: unknown, keep = false): RereadAnswer => {
+  /**
+   * The attempt a recovery payment started. `keep`: a re-read, which keeps the shown view of the same attempt and state.
+   * `eligible`: the answer that marks it sandbox-eligible, the recovery inspection or the payment's own answer.
+   */
+  const showStarted = (result: unknown, keep = false, eligible: unknown = result): RereadAnswer => {
     if (!isRecord(result) || typeof result.latestOrderRef !== 'string' || typeof result.attemptRef !== 'string') return finalAnswer;
     if (result.state === 'captured') { showState(loadingState()); reread.action(); return finalAnswer; }
     const answer = pendingAttempt(result.latestOrderRef, result.attemptRef, result.state) ?? finalAnswer;
@@ -1348,7 +1363,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     if (result.state === 'refused' && result.canTokenPay === true) {
       actions.push(freshPay({ orderRef: result.latestOrderRef, token: credential.token }, 'retry_token', storefrontAnchor.action.retry_payment));
     }
-    const simulate = simulateAction('checkout.recoverySimulate', outcome => ({ ...started, outcome }), { onSuccess: () => { reread.action(); } });
+    const simulate = simulateAction('checkout.recoverySimulate', outcome => ({ ...started, outcome }), { answer: eligible, replacement: true },
+      { onSuccess: () => { reread.action(); } });
     if (simulate) actions.push(simulate);
     const view: PaymentSnapshot = { kind: 'attempt', anchor: paymentAttemptAnchor(result.state), view: 'recreated',
       attempt: { orderRef: result.latestOrderRef, attemptRef: result.attemptRef, state: result.state, guidance: false },
@@ -1359,7 +1375,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   };
 
   const renderExecution = (inspected: { orderRef?: unknown; token?: string | undefined }, value: Record<string, unknown> | null,
-    keep: boolean): RereadAnswer | null => {
+    eligibility: { answer: unknown; replacement: boolean }, keep: boolean): RereadAnswer | null => {
     // The signed-in client's own read, first: a pending attempt is shown waiting with no control, because settling it needs
     // the token or the continuation; any other such answer is read as no payment answer, so the page keeps its form.
     if (value?.readerAuthority === 'customer') {
@@ -1408,7 +1424,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
           }
         } else if (inspected.token) actions.push(freshPay(inspected, 'retry_token', storefrontAnchor.action.retry_payment));
       } else if (['dispatched', 'indeterminate'].includes(String(value.state))) {
-        const simulate = simulateAction('checkout.paymentSimulate', outcome => ({ ...inspected, attemptRef, outcome }),
+        const simulate = simulateAction('checkout.paymentSimulate', outcome => ({ ...inspected, attemptRef, outcome }), eligibility,
           { onSuccess: () => { reread.action(); } });
         if (simulate) actions.push(simulate);
       }
@@ -1477,15 +1493,20 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         // The attempt a recovery payment started, without a method, is shown below with the recovery controls that settle it.
         const recreatedAttempt = isRecord(value.recreatedExecution) && execution?.methodKey === null && execution.paymentBlocked !== true;
         const shown = admittedExecution && !recreatedAttempt
-          ? renderExecution({ orderRef: value.latestOrderRef, token: credential.token }, execution, keep) : null;
+          ? renderExecution({ orderRef: value.latestOrderRef, token: credential.token }, execution,
+            { answer: value, replacement: isRecord(value.recreatedExecution) }, keep) : null;
         if (shown) return shown;
       }
       if (!value.terminalStatus && isRecord(value.recreatedExecution) && value.recreatedExecution.state !== 'captured') {
-        return showStarted({ ...value.recreatedExecution, canTokenPay: execution?.canTokenPay === true }, keep);
+        return showStarted({ ...value.recreatedExecution, canTokenPay: execution?.canTokenPay === true }, keep, value);
       }
       if (canRecreateCheckout(value)) {
         const id = formAction({ operation: 'checkout.recovery', input: extra => ({ ...extra, token: credential.token, action: 'pay' }),
-          onSuccess: result => { const answer = showStarted(result); if (answer.kind === 'pending') reread.recreated(answer.attempt); },
+          // The host recreates only with sandbox writes enabled, so the attempt the recovery payment started is sandbox-eligible.
+          onSuccess: result => {
+            const answer = showStarted(result, false, { sandboxPayment: true });
+            if (answer.kind === 'pending') reread.recreated(answer.attempt);
+          },
           onFailure: code => {
             showState({ kind: 'refused', anchor: null, copy: code === 'starter_recovery_order_changed' ? 'recoveryChanged' : 'recoveryUnavailable', next: 'builder' });
           } });
@@ -1556,14 +1577,14 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     // the form below. Elsewhere the refusal keeps the form, and the host refuses a second attempt while one is pending.
     if (!execution.ok && loop && shownAttempt !== null) return refuseRead(execution.code);
     const value = execution.ok && isRecord(execution.value) ? execution.value : null;
-    const shown = renderExecution(inspected, value, keep);
+    const shown = renderExecution(inspected, value, { answer: result.value, replacement: false }, keep);
     if (shown) return shown;
     // A declined attempt without a method keeps the payment form; the state line names the decline and paying again is the retry.
     const declined = paymentStatusView(value, inspected.token) === 'declined';
     const actions: PaymentAction[] = [];
     if (inspected.token) actions.push(freshPay(inspected, declined ? 'retry_token' : 'pay', declined ? storefrontAnchor.action.retry_payment : undefined));
     if (offersBuyerLink(value, inspected.orderRef)) actions.push(buyerLinkAction(inspected.orderRef));
-    const simulate = simulateAction('payment.simulate', outcome => ({ ...inspected, outcome }), {
+    const simulate = simulateAction('payment.simulate', outcome => ({ ...inspected, outcome }), { answer: result.value, replacement: false }, {
       onSuccess: () => { reread.action(); },
       // An attempt whose outcome is not known yet refused this one: the payment is still waiting for its outcome, and
       // the page reads the status once more through the machine.

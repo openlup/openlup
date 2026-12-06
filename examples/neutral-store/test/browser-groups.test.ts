@@ -106,6 +106,9 @@ test('the pending-attempt journeys run in groups of their own, so subscription c
   // The subscription reviewed-total journey and its creates run in the second pending-attempt group's database.
   assert.deepEqual(groupsOf('supplements browser/checkout-expected-total.spec.ts subscription checkout refuses a total that moved after review'), [8]);
   assert.deepEqual(groupsOf('supplements browser/checkout-expected-total.spec.ts one-time checkout reconfirms after changed total'), [4]);
+  // Their owned-client copies run in the native scaffold invocation; in these groups they skip without the scaffold.
+  assert.deepEqual(groupsOf('supplements browser/checkout-expected-total.spec.ts owned client: subscription checkout refuses a total that moved after review'), [8]);
+  assert.deepEqual(groupsOf('supplements browser/checkout-expected-total.spec.ts owned client: one-time checkout reconfirms after changed total'), [4]);
   // The proof scenario of the same name stays in the proof group.
   assert.deepEqual(groupsOf('storefront proof reload_pending_attempt at 1280'), [storefrontProofGroupIndex]);
 });

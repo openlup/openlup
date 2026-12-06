@@ -42,6 +42,7 @@ Pin exact versions and upgrade all `@openlup/*` packages together.
 - [Read prices for a quote](how-to/build/quote-prices.md)
 - [Resume a checkout after a reload or lost response in the browser](how-to/build/resume-checkout-in-the-browser.md)
 - [Compose SEO and content slots](how-to/build/seo-and-content-slots.md)
+- [Use the checkout flow](how-to/build/use-the-checkout-flow.md)
 
 ### How-to: extend
 

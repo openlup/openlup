@@ -1,0 +1,57 @@
+# Use the checkout flow
+
+Requires starter 1.7.0 or later; check `.starter-origin.json`.
+
+The starter checkout flow first ships in the 1.7.0 starter. The managed pages
+and the scaffolded checkout, payment status and recovery blocks use it. A view
+renders the flow's snapshot and calls its methods. The flow builds the quote
+acceptance, expected total and command keys, and decides which payment actions
+the buyer may take.
+
+## Wire the flow
+
+Import the flow from `shared/checkout-browser.ts` in one wiring module that
+passes only the shared transport. Views import the flow from that module and
+never send an operation themselves. The scaffold's `bindings.ts` is that
+module.
+
+```ts nocheck
+// Starter source: the `@starter/` alias resolves in the application, not in the packages.
+import { act } from '@starter/shared/transport';
+import { createBrowserCheckoutFlow, type BrowserCheckoutFlowOptions } from '@starter/shared/checkout-browser';
+
+export const createCheckoutFlow = (options: Omit<BrowserCheckoutFlowOptions, 'transport'>) =>
+  createBrowserCheckoutFlow({ ...options, transport: act });
+```
+
+Call `captureCompletionEntry()` from `shared/checkout-browser.ts` at bootstrap,
+before anything renders. It moves a completion link token or the account
+handoff fragment into the document's credential store and scrubs the address.
+The fragment keeps the credential in the browser; the host never receives it
+in a request address.
+
+## Run one flow per surface
+
+Create one flow for each mounted checkout or payment-status surface. Call
+`begin()` after the first render, render `getSnapshot()` on each `subscribe`
+notification and call `dispose()` when the surface unmounts or is replaced.
+The types are exported from `shared/checkout-flow.ts`.
+
+To migrate a view that called `act('checkout.create', …)`, record the buyer's
+input with `updateReview`, then call `placeOrder()`.
+
+- When the review amount and any disclosure are on screen, call
+  `markReviewPresented(review.revision)`. Pass the terms checkbox to
+  `setConsent(review.revision, checked)`. Enable the order control only while
+  `review.canPlaceOrder` is true. A changed total clears assent.
+- For a card view, pass the card's `recordReturn` to `attachPaymentElement`
+  from `@openlup/platform/storefront` unchanged. Show the card's frozen
+  `amount` and `tax`, never a current quote.
+- Send payment actions with `performPaymentAction`. Sandbox outcome controls
+  appear only when the flow offers them.
+
+## Refused authority
+
+A recovery, order or payment reply that names an order or lineage the request
+did not authorize shows `starter_recovery_unavailable`, and the flow keeps
+nothing from that reply.

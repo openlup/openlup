@@ -1,0 +1,52 @@
+/**
+ * The browser adapter of the starter checkout flow, shared by the managed pages and owned clients. It supplies the
+ * document's credential store, tab storage, secure identifiers, the window's timers and lifecycle events, and the
+ * embedded-browser markers. The composition root passes only the bound action transport.
+ */
+import { embeddedCheckoutBrowserMarkers } from '../owned/quote-copy.ts';
+import { captureCompletionEntry, documentCredentials } from './checkout-credentials.ts';
+import { isOfferQuoteView } from './checkout-review.ts';
+import { createCheckoutFlow, type CheckoutFlow, type CheckoutFlowOptions } from './checkout-flow.ts';
+import { createBrowserIdentifier } from './transport.ts';
+import { checkoutContinuationCopy } from './limits.ts';
+import type { Locale } from './locales.ts';
+import type { CheckoutContinuationText } from './checkout-flow.ts';
+
+/**
+ * Run synchronously at bootstrap, before configuration is read, anything renders or a request is sent: it moves a
+ * completion query token or the account handoff fragment into the document's credential store and scrubs the address.
+ */
+export { captureCompletionEntry };
+
+/** The localized line each storefront state anchor shows. */
+export { checkoutStateCopy } from './limits.ts';
+
+/** A starter buyer text of the flow (`CheckoutContinuationText`), with its request-limit wait filled in. */
+export function continuationMessage(text: CheckoutContinuationText, locale: Locale, windowMs: number): string {
+  return checkoutContinuationCopy[text][locale].replaceAll('{minutes}', String(Math.ceil(windowMs / 60_000)));
+}
+
+export function isEmbeddedCheckoutBrowser(userAgent = navigator.userAgent): boolean {
+  return embeddedCheckoutBrowserMarkers.some(marker => userAgent.includes(marker));
+}
+
+/** What a view supplies; the adapter supplies the browser ports. */
+export type BrowserCheckoutFlowOptions = Pick<CheckoutFlowOptions,
+  'config' | 'locale' | 'money' | 'cancelPath' | 'entry' | 'transport' | 'sandboxPayments' | 'readConsent'>
+  & Partial<Pick<CheckoutFlowOptions, 'isQuote' | 'sandboxEligibility'>>;
+
+/** One flow for one mounted checkout or payment-status surface. Dispose it when the surface unmounts. */
+export function createBrowserCheckoutFlow(options: BrowserCheckoutFlowOptions): CheckoutFlow {
+  // The fixture preview's tax-exclusive review reads its quote again right before create.
+  const fixtureReview = options.entry.kind === 'checkout' && options.config.purchase.taxBasis === 'tax_exclusive'
+    && Boolean(document.querySelector('[data-openlup-fixture-banner]'));
+  return createCheckoutFlow({
+    ...options,
+    isQuote: options.isQuote ?? isOfferQuoteView,
+    credentials: documentCredentials, tabStorage: () => sessionStorage, nextId: createBrowserIdentifier,
+    timers: { setTimeout: (callback, ms) => window.setTimeout(callback, ms), clearTimeout: handle => { window.clearTimeout(handle as number); }, now: () => Date.now() },
+    events: { document, window },
+    embeddedBrowser: isEmbeddedCheckoutBrowser(),
+    revalidateOneTime: fixtureReview,
+  });
+}
