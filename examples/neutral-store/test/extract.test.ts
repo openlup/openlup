@@ -641,9 +641,7 @@ test('scaffold retains a symlink saved at displacement without following it', ()
   assert.equal(await readlink(resolve(target, stage, 'original-proof')), '../unrelated-proof.json');
   assert.deepEqual(await readFile(unrelated), bytes);
   assert(result.stderr.includes(stage + '/original-proof'));
-  const failure = result.stderr.indexOf('starter_client_scaffold_declaration_failed');
-  assert.notEqual(failure, -1, result.stderr);
-  assert.doesNotMatch(result.stderr.slice(failure), /linkSync/u);
+  assert.doesNotMatch(result.stderr, /linkSync/u);
 }));
 
 async function retainedScaffold(target: string) {
@@ -688,40 +686,59 @@ test('scaffold keeps its recovery command and files after interruption following
   assert.match(run().stderr, /starter_client_scaffold_exists/u);
 }));
 
-for (const interrupt of [false, true]) {
-  test(`scaffold restores an absent declaration after ${interrupt ? 'interruption' : 'ENOSPC'} at publication`, () => withScaffold(async (target, run) => {
-    const path = resolve(target, 'owned/storefront-proof.json');
-    await unlink(path);
+test('scaffold restores an absent declaration after ENOSPC at publication', () => withScaffold(async (target, run) => {
+  const path = resolve(target, 'owned/storefront-proof.json');
+  await unlink(path);
+  const result = runWithScaffoldFault(target, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const link = fs.link;
+    fs.link = async (from, to) => {
+      if (to === ${JSON.stringify(path)}) throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+      return link(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /starter_client_scaffold_declaration_failed[\s\S]*ENOSPC/u);
+  await assert.rejects(access(path), { code: 'ENOENT' });
+  await access(resolve(target, 'owned/client/src/checkout.tsx'));
+  assert.match(run().stderr, /starter_client_scaffold_exists/u);
+  const stage = await retainedScaffold(target);
+  const proposal = await readFile(resolve(target, stage, 'proof.json'));
+  const output = result.stderr.slice(result.stderr.indexOf('starter_client_scaffold_declaration_failed'));
+  const command = output.match(/(?:^|restore with: )(node -e [^\n]+)$/mu)?.[1];
+  assert(command, output);
+  const restore = spawnSync('/bin/sh', ['-c', command], { cwd: target, encoding: 'utf8' });
+  assert.equal(restore.status, 0, restore.stderr);
+  assert(output.split('\n').includes(command), 'restore command must occupy its own line');
+  assert.deepEqual(await readFile(path), proposal);
+}));
+
+for (const operation of ['mkdir', 'rename'] as const) {
+  test(`scaffold prints no restore command when interrupted before client ${operation}`, () => withScaffold(async target => {
+    const proof = resolve(target, 'owned/storefront-proof.json');
+    const destination = resolve(target, 'owned/client');
+    await unlink(proof);
     const result = runWithScaffoldFault(target, `
       import fs from 'node:fs/promises';
       import { syncBuiltinESMExports } from 'node:module';
-      const link = fs.link;
-      fs.link = async (from, to) => {
-        if (to === ${JSON.stringify(path)}) {
-          if (${interrupt}) process.kill(process.pid, 'SIGKILL');
-          throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
-        }
-        return link(from, to);
+      const operation = ${JSON.stringify(operation)};
+      const publish = fs[operation];
+      fs[operation] = (...args) => {
+        const path = operation === 'mkdir' ? args[0] : args[1];
+        if (path === ${JSON.stringify(destination)}) process.kill(process.pid, 'SIGKILL');
+        return publish(...args);
       };
       syncBuiltinESMExports();
     `);
-    if (interrupt) assert.equal(result.signal, 'SIGKILL', result.stderr);
-    else {
-      assert.equal(result.status, 2, result.stderr);
-      assert.match(result.stderr, /starter_client_scaffold_declaration_failed[\s\S]*ENOSPC/u);
-    }
-    await assert.rejects(access(path), { code: 'ENOENT' });
-    await access(resolve(target, 'owned/client/src/checkout.tsx'));
-    assert.match(run().stderr, /starter_client_scaffold_exists/u);
+    assert.equal(result.signal, 'SIGKILL', result.stderr);
+    await assert.rejects(access(proof), { code: 'ENOENT' });
+    if (operation === 'mkdir') await assert.rejects(access(destination), { code: 'ENOENT' });
+    else assert.deepEqual(await readdir(destination), []);
     const stage = await retainedScaffold(target);
-    const proposal = await readFile(resolve(target, stage, 'proof.json'));
-    const output = interrupt ? result.stderr : result.stderr.slice(result.stderr.indexOf('starter_client_scaffold_declaration_failed'));
-    const command = output.match(/(?:^|restore with: )(node -e [^\n]+)$/mu)?.[1];
-    assert(command, output);
-    const restore = spawnSync('/bin/sh', ['-c', command], { cwd: target, encoding: 'utf8' });
-    assert.equal(restore.status, 0, restore.stderr);
-    assert(output.split('\n').includes(command), 'restore command must occupy its own line');
-    assert.deepEqual(await readFile(path), proposal);
+    await access(resolve(target, stage, 'proof.json'));
+    assert.doesNotMatch(result.stdout + result.stderr, /linkSync/u);
   }));
 }
 

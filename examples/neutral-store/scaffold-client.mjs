@@ -42,9 +42,6 @@ export async function scaffoldClient(root, argv) {
     }
     const declaration = join(stage, 'proof.json');
     await writeFile(declaration, encode({ ...proofDefaults, host }), { flag: 'wx' });
-    const stagedProposal = relative(root, declaration);
-    await printRecovery(process.stderr, `Scaffold recovery proposal: ${stagedProposal}. If interrupted with no declaration and no retained original-proof, restore the proposal with:`,
-      stagedProposal);
     await publishClient(client, destination);
     copied = true;
     await publishDeclaration(root, stage, declaration, host, proofDefaultsSha256);
@@ -68,12 +65,6 @@ async function proofDigest(path) {
 
 function restoreCommand(path) {
   return `node -e 'require("node:fs").linkSync(require("node:process").argv[1], "${proofPath}")' -- '${path}'`;
-}
-
-function printRecovery(stream, instructions, path) {
-  return new Promise((resolve, reject) => {
-    stream.write(`${instructions}\n${restoreCommand(path)}\n`, error => error ? reject(error) : resolve());
-  });
 }
 
 async function publishDeclaration(root, stage, proposal, host, defaultsDigest) {
@@ -106,7 +97,10 @@ async function publishDeclaration(root, stage, proposal, host, defaultsDigest) {
     }
 
     // Flush the recovery instructions before moving the destination entry.
-    await printRecovery(process.stdout, `If interrupted and ${proofPath} is absent, restore the regular original with:`, stagedOriginal);
+    await new Promise((resolve, reject) => {
+      process.stdout.write(`Scaffold recovery proposal: ${stagedProposal}. If interrupted and ${proofPath} is absent, restore the regular original with:\n`
+        + `${restoreCommand(stagedOriginal)}\n`, error => error ? reject(error) : resolve());
+    });
     await rename(proof, original);
     displaced = true;
     if (!(await entry(original))?.isFile() || await proofDigest(original) !== defaultsDigest)
