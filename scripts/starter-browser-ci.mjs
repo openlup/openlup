@@ -341,6 +341,22 @@ const scaffoldBrowserTitles = [
   'scaffold status reload reads a settled order from the saved reference',
 ];
 
+const previewBannerChecks = new Set([
+  'Managed fixture preview banner count',
+  'Owned fixture preview banner count',
+  'Normal preview banner count',
+]);
+
+function livePreviewDiagnostic(status, output) {
+  // Only print an allowlisted check or matcher class, never TAP assertion values.
+  const firstLine = /^  error: \|-\r?\n    ([^\r\n]+)/mu.exec(output)?.[1]?.replace(/\x1b\[[0-9;]*m/gu, '').trim();
+  const classification = classifyTestFailure({ error: { message: firstLine } });
+  const check = previewBannerChecks.has(firstLine) ? firstLine
+    : classification.startsWith('expect.') ? classification : 'Live owned checkout preview';
+  return new FixtureDiagnostic('starter_scaffold_live_preview', `${check} failed (Node test exit ${status}).`,
+    'The live preview did not satisfy its browser checks.', 'Run browser/dev-loop.proof.ts with OPENLUP_TEST_SCAFFOLD_BROWSER=1 in the scaffolded store.');
+}
+
 /** Prove the shipped scaffold on an installed, disposable app. */
 export async function proveScaffoldFixture(app, run) {
   const declaration = join(app, 'owned/storefront-proof.json');
@@ -361,8 +377,9 @@ export async function proveScaffoldFixture(app, run) {
   assert.deepEqual(current, shipped);
   assert.equal(host.client.dependencyMode, 'application');
   const scaffoldEnvironment = { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' };
-  await requireExit('live_preview', process.execPath, ['--test', '--test-name-pattern=scaffold preview', 'browser/dev-loop.proof.ts'],
-    0, scaffoldEnvironment);
+  const preview = await run(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=scaffold preview', 'browser/dev-loop.proof.ts'],
+    scaffoldEnvironment);
+  if (preview.status !== 0) throw livePreviewDiagnostic(preview.status, preview.output);
   await rm(verdictDir, { recursive: true, force: true });
   const verdicts = async () => Promise.all((await readdir(verdictDir))
     .filter(name => name.endsWith('.json') && !name.startsWith('run-'))
@@ -1264,22 +1281,20 @@ export async function runStarterBrowser(options) {
         const declaration = join(app, 'owned/storefront-proof.json');
         const shippedDeclaration = await readFile(declaration);
         await rename(join(app, storefrontVerdictDirectory), join(scratch, 'managed-fixture-verdicts'));
-        try {
-          const evidence = await proveScaffoldFixture(app, async (file, args, extraEnv) => {
-            try {
-              const output = await command(file, args, app, { ...env, ...extraEnv, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, fixtureProofTimeoutMs);
-              if (extraEnv) await reportFixtureProof(output, privateValues);
-              return { status: 0, output };
-            } catch (error) {
-              if (typeof error.cause?.code !== 'number') throw error;
-              return { status: error.cause.code, output: error.cause.stdout ?? '' };
-            }
-          });
-          console.log(`Starter scaffold live preview and fixture proof PASS (${evidence.slots} verdicts): ${JSON.stringify(evidence.builds)}`);
-        } catch (error) {
-          await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, report, console.log, error.cause);
-          throw error;
-        }
+        const evidence = await proveScaffoldFixture(app, async (file, args, extraEnv) => {
+          const fixtureReport = extraEnv?.PLAYWRIGHT_JSON_OUTPUT_FILE;
+          let output;
+          try {
+            output = await command(file, args, app, { ...env, ...extraEnv }, fixtureProofTimeoutMs);
+          } catch (error) {
+            if (fixtureReport) await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, fixtureReport, console.log, error.cause);
+            if (typeof error.cause?.code !== 'number') throw error;
+            return { status: error.cause.code, output: error.cause.stdout ?? '' };
+          }
+          if (fixtureReport) await reportFixtureProof(output, privateValues);
+          return { status: 0, output };
+        });
+        console.log(`Starter scaffold live preview and fixture proof PASS (${evidence.slots} verdicts): ${JSON.stringify(evidence.builds)}`);
         await rename(join(app, 'owned/client'), join(scratch, 'scaffold-client'));
         await rename(join(app, storefrontVerdictDirectory), join(scratch, 'scaffold-fixture-verdicts'));
         await writeFile(declaration, shippedDeclaration);

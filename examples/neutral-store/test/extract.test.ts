@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, lstat, readlink, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, lstat, readlink, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { delimiter, resolve, dirname, posix, relative } from 'node:path';
 import { registerHooks } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -641,7 +641,9 @@ test('scaffold retains a symlink saved at displacement without following it', ()
   assert.equal(await readlink(resolve(target, stage, 'original-proof')), '../unrelated-proof.json');
   assert.deepEqual(await readFile(unrelated), bytes);
   assert(result.stderr.includes(stage + '/original-proof'));
-  assert.doesNotMatch(result.stderr, /linkSync/u);
+  const failure = result.stderr.indexOf('starter_client_scaffold_declaration_failed');
+  assert.notEqual(failure, -1, result.stderr);
+  assert.doesNotMatch(result.stderr.slice(failure), /linkSync/u);
 }));
 
 async function retainedScaffold(target: string) {
@@ -685,6 +687,43 @@ test('scaffold keeps its recovery command and files after interruption following
   await access(resolve(target, 'owned/client/src/checkout.tsx'));
   assert.match(run().stderr, /starter_client_scaffold_exists/u);
 }));
+
+for (const interrupt of [false, true]) {
+  test(`scaffold restores an absent declaration after ${interrupt ? 'interruption' : 'ENOSPC'} at publication`, () => withScaffold(async (target, run) => {
+    const path = resolve(target, 'owned/storefront-proof.json');
+    await unlink(path);
+    const result = runWithScaffoldFault(target, `
+      import fs from 'node:fs/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      const link = fs.link;
+      fs.link = async (from, to) => {
+        if (to === ${JSON.stringify(path)}) {
+          if (${interrupt}) process.kill(process.pid, 'SIGKILL');
+          throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+        }
+        return link(from, to);
+      };
+      syncBuiltinESMExports();
+    `);
+    if (interrupt) assert.equal(result.signal, 'SIGKILL', result.stderr);
+    else {
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, /starter_client_scaffold_declaration_failed[\s\S]*ENOSPC/u);
+    }
+    await assert.rejects(access(path), { code: 'ENOENT' });
+    await access(resolve(target, 'owned/client/src/checkout.tsx'));
+    assert.match(run().stderr, /starter_client_scaffold_exists/u);
+    const stage = await retainedScaffold(target);
+    const proposal = await readFile(resolve(target, stage, 'proof.json'));
+    const output = interrupt ? result.stderr : result.stderr.slice(result.stderr.indexOf('starter_client_scaffold_declaration_failed'));
+    const command = output.match(/(?:^|restore with: )(node -e [^\n]+)$/mu)?.[1];
+    assert(command, output);
+    const restore = spawnSync('/bin/sh', ['-c', command], { cwd: target, encoding: 'utf8' });
+    assert.equal(restore.status, 0, restore.stderr);
+    assert(output.split('\n').includes(command), 'restore command must occupy its own line');
+    assert.deepEqual(await readFile(path), proposal);
+  }));
+}
 
 test('scaffold reports an interrupted copy and leaves the destination available for retry', () => withScaffold(async (target, run) => {
   const hook = `

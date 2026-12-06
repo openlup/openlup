@@ -42,6 +42,9 @@ export async function scaffoldClient(root, argv) {
     }
     const declaration = join(stage, 'proof.json');
     await writeFile(declaration, encode({ ...proofDefaults, host }), { flag: 'wx' });
+    const stagedProposal = relative(root, declaration);
+    await printRecovery(process.stderr, `Scaffold recovery proposal: ${stagedProposal}. If interrupted with no declaration and no retained original-proof, restore the proposal with:`,
+      stagedProposal);
     await publishClient(client, destination);
     copied = true;
     await publishDeclaration(root, stage, declaration, host, proofDefaultsSha256);
@@ -65,6 +68,12 @@ async function proofDigest(path) {
 
 function restoreCommand(path) {
   return `node -e 'require("node:fs").linkSync(require("node:process").argv[1], "${proofPath}")' -- '${path}'`;
+}
+
+function printRecovery(stream, instructions, path) {
+  return new Promise((resolve, reject) => {
+    stream.write(`${instructions}\n${restoreCommand(path)}\n`, error => error ? reject(error) : resolve());
+  });
 }
 
 async function publishDeclaration(root, stage, proposal, host, defaultsDigest) {
@@ -97,10 +106,7 @@ async function publishDeclaration(root, stage, proposal, host, defaultsDigest) {
     }
 
     // Flush the recovery instructions before moving the destination entry.
-    await new Promise((resolve, reject) => {
-      process.stdout.write(`Scaffold recovery proposal: ${stagedProposal}. If interrupted and ${proofPath} is absent, restore the regular original with:\n`
-        + `${restoreCommand(stagedOriginal)}\n`, error => error ? reject(error) : resolve());
-    });
+    await printRecovery(process.stdout, `If interrupted and ${proofPath} is absent, restore the regular original with:`, stagedOriginal);
     await rename(proof, original);
     displaced = true;
     if (!(await entry(original))?.isFile() || await proofDigest(original) !== defaultsDigest)
@@ -122,16 +128,16 @@ async function publishDeclaration(root, stage, proposal, host, defaultsDigest) {
     const backup = await entry(original).catch(() => undefined);
     const staged = await entry(proposal).catch(() => undefined);
     const retained = [current && proofPath, backup && stagedOriginal, staged && stagedProposal].filter(Boolean).join(', ');
-    const restore = !current && (backup?.isFile() || !backup && staged?.isFile())
-      ? ` If ${proofPath} is absent, restore with: ${restoreCommand(backup ? stagedOriginal : stagedProposal)}.` : '';
     const reconcile = staged?.isFile()
       ? `Keep a regular destination and reconcile any retained edits before merging host from ${stagedProposal}.`
       : 'Check the destination declaration and remove any staging files after proof passes.';
+    const restore = !current && (backup?.isFile() || !backup && staged?.isFile())
+      ? `\nIf ${proofPath} is absent, restore with:\n${restoreCommand(backup ? stagedOriginal : stagedProposal)}` : '';
     throw Object.assign(clientRefusal('starter_client_scaffold_declaration_failed',
       `The client was copied into ${directory}/ but activation stopped (${error.code ?? error.message}). Entries: ${retained}.`,
       'The destination changed, is nonregular, or could not receive the declaration.',
-      `Inspect any nonregular entry without following it and resolve it under exclusive access.${restore} ${reconcile}`,
-      `Run npm run proof:fixture before removing ${relative(root, stage)}/.`), { path: proofPath });
+      `Inspect any nonregular entry without following it and resolve it under exclusive access. ${reconcile}${restore}`,
+      `Run \`npm run proof:fixture\` before removing ${relative(root, stage)}/.`), { path: proofPath });
   }
 }
 

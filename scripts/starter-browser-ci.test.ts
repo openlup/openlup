@@ -199,6 +199,38 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     } finally { await rm(directory, { recursive: true }); }
   });
 
+  it('reports the live preview banner check without publishing the assertion body', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'scaffold-diagnostic-'));
+    try {
+      await mkdir(join(directory, 'owned'));
+      const proof = join(directory, 'owned/storefront-proof.json');
+      await writeFile(proof, '{}');
+      await writeFile(join(directory, 'package-lock.json'), '{}');
+      const run = vi.fn(async (_file: string, args: string[]) => {
+        if (args[0] === 'lifecycle.mjs') {
+          await writeFile(proof, JSON.stringify({ host: { client: { dependencyMode: 'application' } } }));
+          return { status: 0, output: '' };
+        }
+        return { status: 1, output: `TAP version 13
+not ok 1 - scaffold preview serves live owned checkout with the fixture label
+  ---
+  error: |-
+    Owned fixture preview banner count
+
+    Expected: 1
+    Received: 0
+    private assertion body
+  ...` };
+      });
+      await expect(proveScaffoldFixture(directory, run).catch(error => {
+        const failure = starterBrowserFailure(error, 'scaffold_fixture_proof', ['private assertion body']);
+        expect(failure.message).not.toContain('private assertion body');
+        throw failure;
+      })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: .*Owned fixture preview banner count/u);
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally { await rm(directory, { recursive: true }); }
+  });
+
   it('requires each owned exclusive review title to pass', async () => {
     const required = ['exclusive review displays supplied tax and revalidates assent at 320 pixels',
       'exclusive review displays supplied tax and revalidates assent at 1280 pixels'];
