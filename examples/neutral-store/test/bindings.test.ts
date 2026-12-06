@@ -882,6 +882,12 @@ test('account and catalogue HTTP contracts preserve response bytes and reject ma
   const wrongDelta = { ...delta, amountMinor: 1 };
   const invoiceWithDatabaseDateStyle = { ...invoice, documents: [{ ...invoice.documents[0]!,
     issuedAt: '01/01/2035 00:00:00 UTC', createdAt: '01/01/2035 00:00:00 UTC' }] };
+  const invoiceAt = (stamp: string) => ({ ...invoice, documents: [{ ...invoice.documents[0]!, issuedAt: stamp, createdAt: stamp }] });
+  // Captured from PostgreSQL 16 timestamptz::text in each DateStyle and field order, with named,
+  // numeric and local-mean-time zones, fractions, BC and infinity.
+  const databaseStamps = ['1997-12-07 13:07:16.5+05:30', '0044-03-15 04:07:02-07:52:58 BC', '12/06/1997 23:37:16.5 PST',
+    '07/12/1997 11:37:16.5 +04', 'Sat Dec 06 23:37:16.5 1997 PST', 'Sun 07 Dec 13:07:16.5 1997 IST',
+    'Fri 15 Mar 04:07:02 0044 LMT BC', '17.12.2035 00:00:00 UTC', 'infinity'];
   const method = { scope: 'any', methodKind: 'test', lastSelectedAt: date };
   const delivery = { scope: 'any', deliveryKind: 'courier', providerKind: 'test', carrierKind: 'test',
     carrierCode: 'test', serviceCode: 'test', pickupPoint: null, lastSelectedAt: date };
@@ -935,6 +941,7 @@ test('account and catalogue HTTP contracts preserve response bytes and reject ma
       { ...invoiceWithDatabaseDateStyle, documents: [{ ...invoiceWithDatabaseDateStyle.documents[0], createdAt: 'not a timestamp' }] }],
     ['account.invoice', { orderRef: reference }, invoiceWithDatabaseDateStyle,
       { ...invoiceWithDatabaseDateStyle, documents: [{ ...invoiceWithDatabaseDateStyle.documents[0], issuedAt: '' }] }],
+    ...databaseStamps.map(stamp => ['account.invoice', { orderRef: reference }, invoiceAt(stamp), invoiceAt('0')] as const),
     ['account.invoice', { orderRef: reference, documentRef: reference }, download, invoice],
     ['subscription.savedAddress', { subscriptionRef: reference, savedAddressId: 'retained' }, saved, { ...saved, eventId: null }],
     ['subscription.address', { subscriptionRef: reference, recipientName: 'Example', phone: '123456',

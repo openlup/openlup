@@ -118,9 +118,20 @@ export const invoiceCorrectionResult = z.object({ contractVersion: z.literal('cu
 export const invoiceInput = z.object({ orderRef: guid, documentRef: guid.optional() });
 export const invoiceDownload = z.object({ contentType: id, fileName: id, base64: z.base64(), documents: z.never().optional(),
   kind: z.never().optional(), buyerSnapshot: z.never().optional() });
-// Native invoice history returns PostgreSQL timestamp text in the database's DateStyle, so accept
-// any nonempty text that parses as an instant rather than one style.
-const invoiceDate = id.refine(value => Number.isFinite(Date.parse(value)));
+// Native invoice history forwards timestamptz text in the session's DateStyle unchanged. Accept
+// exactly PostgreSQL's four output styles (ISO, SQL, Postgres and German, either field order),
+// an ISO 8601 instant from fixture producers, and the infinite values.
+const clock = String.raw`\d{2}:\d{2}:\d{2}(?:\.\d+)?`, zone = String.raw`(?:[A-Za-z][A-Za-z0-9/_+-]*|[+-]\d{2}(?::?\d{2}){0,2})`;
+const era = String.raw`(?: BC)?`, year = String.raw`\d{4,}`, day = String.raw`\d{2}`;
+const month = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)', weekday = '(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)';
+const dateStyles = [
+  String.raw`${year}-${day}-${day} ${clock}[+-]\d{2}(?::\d{2}){0,2}${era}`,
+  String.raw`${day}/${day}/${year} ${clock} ${zone}${era}`,
+  String.raw`${weekday} (?:${month} ${day}|${day} ${month}) ${clock} ${year} ${zone}${era}`,
+  String.raw`${day}\.${day}\.${year} ${clock} ${zone}${era}`,
+  '-?infinity',
+].map(style => new RegExp(`^${style}$`, 'u'));
+const invoiceDate = z.union([date, text.refine(value => dateStyles.some(style => style.test(value)))]);
 const invoiceDocument = z.object({ documentRef: id, invoiceRef: id, parentDocumentRef: nullableText,
   role: z.enum(['original', 'correction', 'replacement']), status: id, issuedAt: invoiceDate.nullable(),
   clearance: z.object({ state: z.enum(['accepted', 'not_submitted', 'pending', 'rejected', 'not_required', 'unsupported']),
