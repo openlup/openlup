@@ -6,7 +6,7 @@ import type { ZodType } from 'zod';
 import type { StoreConfig } from '../shared/config.ts';
 import { managedOperations, operations } from '../shared/operation-types.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
-import { isStoreOperation, type ActionInput, type ActionResult, type ManagedOperation, type Operation } from '../shared/api.ts';
+import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { evaluateOffer, isRecord, parseCart, validateCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -175,14 +175,11 @@ export function malformedEnvelopeResponse(operation: Operation): Refusal {
   return invalidActionResponse(operation, 'The binding returned a malformed action envelope.', undefined, envelopeFix);
 }
 
-function isRefusalStatus(status: unknown): status is Refusal['status'] {
-  return status === undefined || status === 400 || status === 403 || status === 409 || status === 429 || status === 503;
-}
-
 function isActionRefusal(result: unknown): result is Refusal {
   return isRecord(result) && Object.hasOwn(result, 'ok') && result.ok === false
     && Object.hasOwn(result, 'code') && typeof result.code === 'string' && result.code.length > 0
-    && isRefusalStatus(result.status)
+    && (result.status === undefined || result.status === 400 || result.status === 403 || result.status === 409
+      || result.status === 429 || result.status === 503)
     && ['fix', 'docs', 'field', 'message', 'reason', 'path', 'subject'].every(key => result[key] === undefined || typeof result[key] === 'string')
     && (result.issues === undefined || Array.isArray(result.issues) && result.issues.every(issue => isRecord(issue)
       && typeof issue.path === 'string' && typeof issue.code === 'string'
@@ -207,11 +204,9 @@ export function inspectActionEnvelope(result: unknown) {
 
 export function prepareWireRefusal(operation: Operation, result: Refusal): { ok: true; bytes: string; status: number } | Refusal {
   try {
-    // Owned mounts can forward a quote refusal with a non-enumerable status.
-    const ownedStatus = isStoreOperation(operation) ? result.status : undefined;
     const bytes = JSON.stringify(result);
     const wire: unknown = JSON.parse(bytes);
-    if (isRefusalStatus(ownedStatus) && isActionRefusal(wire)) return { ok: true, bytes, status: ownedStatus ?? wire.status ?? 409 };
+    if (isActionRefusal(wire)) return { ok: true, bytes, status: wire.status ?? 409 };
   } catch {
     return invalidActionResponse(operation, 'The refusal could not be serialized.', undefined, envelopeFix);
   }
@@ -303,12 +298,8 @@ export async function dispatchAction(
       if (parsed.ok && parsed.cart.lines.some(({ sku }) => !context.config.offer.products.some(item => item.sku === sku)
         && !context.config.subscriptionEditing.catalogue.some(item => item.sku === sku))) {
         const result = await bindings.resolveCatalogue(context.config);
-        try {
-          if (!result.ok) return result;
-          context = { ...context, quoteProducts: result.value.products };
-        } catch {
-          return malformedEnvelopeResponse(operation);
-        }
+        if (!result.ok) return result;
+        context = { ...context, quoteProducts: result.value.products };
         if (operation === 'offer.validate') input = { ...input, cart: parsed.cart };
       }
     }

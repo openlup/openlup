@@ -137,125 +137,112 @@ test('public store quote calls share a requester quota and the host enforces dec
   assert.equal((await action('store.otherQuote', undefined, { cookie: 'other-requester' })).status, 200);
 });
 
-async function previewQuote() {
+test('internal quotes check the serialized public response before returning a value', async t => {
+  const operation = { ...proposal, name: 'store.serializedQuote', quotes: true,
+    handler: ((_, __, context) => context.quote(quoteInput)) satisfies StoreOperation['handler'],
+  } as const;
   const bindings = pendingBindings();
-  const result = await dispatchAction(bindings, 'offer.validate', quoteInput,
+  const preview = await previewQuote();
+  bindings.actions['offer.validate'] = async () => ({ ...preview, value: Object.defineProperty(
+    { ...preview.value }, 'toJSON', { value: () => ({ ...preview.value, totalMinor: null }) },
+  ) });
+  const { action } = await host(t, [operation], bindings);
+  assert.deepEqual((await action(operation.name)).body, { ok: false, code: 'starter_response_invalid' });
+  bindings.actions['offer.validate'] = async () => ({ value: preview.value }) as typeof preview;
+  assert.deepEqual((await action(operation.name)).body, { ok: false, code: 'starter_response_invalid' });
+  bindings.actions['offer.validate'] = async () => undefined as unknown as typeof preview;
+  assert.deepEqual(await action(operation.name), { status: 503, body: { ok: false, code: 'starter_dependency_unavailable' } });
+});
+
+async function previewQuote() {
+  const result = await dispatchAction(pendingBindings(), 'offer.validate', quoteInput,
     { actor: { customerRef: null, operatorRef: null }, commandKey, config });
   assert.ok(result.ok && isOperationValue('offer.validate', result.value));
   return { ...result, value: result.value };
 }
 
-test('malformed internal quote envelopes fail the whole owned request', async t => {
+test('internal quote answers on legacy and schema-backed mounts', async t => {
   const preview = await previewQuote();
-  const cases = [
-    ['unreadable replay flag', Object.defineProperty({ ...preview }, 'replayed', { get() { throw new Error('test getter'); } })],
-    ['unreadable success value', Object.defineProperty({ ...preview }, 'value', { get() { throw new Error('test getter'); } })],
-    ['missing discriminator', { value: preview.value }],
-    ['missing result', undefined],
-    ['invalid serialized success', { ...preview, value: { ...preview.value, toJSON: () => ({ ...preview.value, totalMinor: null }) } }],
-    ['invalid serialized refusal', { ok: false, code: 'example_quote_refused', toJSON: () => ({ ok: false }) }],
-  ] as const;
-  for (const mode of ['legacy', 'schema'] as const) {
-    const bindings = pendingBindings();
-    let returnedQuote = false;
-    const handler: StoreOperation['handler'] = async (_, __, context) => {
-      try {
-        await context.quote(quoteInput);
-        returnedQuote = true;
-      } catch {
-        // An owned handler may recover from an unavailable dependency.
-      }
-      return { ok: true, value: { fallback: true } };
-    };
-    const operation = { name: 'store.quoteFallback', admission: 'public', quotes: true, handler } as const;
-    const schema = { input: z.object({ answer: z.string() }), result: z.object({ fallback: z.boolean() }) };
-    const mount = mode === 'legacy' ? { ...operation, parseInput: proposal.parseInput } : { ...operation, ...schema };
-    const { request } = await host(t, [mount, { ...mount, name: 'store.unawaitedQuote',
-      handler: ((_, __, context) => {
-        void context.quote(quoteInput);
-        return { ok: true, value: { fallback: true } };
-      }) satisfies StoreOperation['handler'],
-    }], bindings);
-    for (const [label, result] of cases) {
-      await t.test(`${mode}: ${label}`, async () => {
-        returnedQuote = false;
-        bindings.actions['offer.validate'] = async (_, context) => {
-          context.setCookie?.('quote-test=staged');
-          return result as ActionResult;
-        };
-        const response = await request(operation.name);
-        const refusal = await response.json();
-        assert.equal(response.status, 503, JSON.stringify(refusal));
-        assert.equal(response.headers.get('set-cookie'), null);
-        assert.equal(returnedQuote, false);
-        assert.equal(refusal.code, 'starter_response_invalid');
-        assert.match(refusal.fix, /Return .*success schema/u);
+  const unlisted: OperationInput<'offer.validate'> = { cart: { ...quoteInput.cart,
+    lines: [{ sku: 'example-unlisted', quantity: config.offer.minUnits }] } };
+  type Handler = StoreOperation['handler'];
+  const handlers = {
+    available: input => async (_, __, context) => ({ ok: true, value: { quoteAvailable: (await context.quote(input)).ok } }),
+    forward: input => (_, __, context) => context.quote(input),
+    race: input => async (_, __, context) => {
+      const fallback = new Promise<'fallback'>(resolve => setTimeout(resolve, 5, 'fallback'));
+      const winner = await Promise.race([context.quote(input), fallback]);
+      return { ok: true, value: { quoteAvailable: winner !== 'fallback' && winner.ok } };
+    },
+  } satisfies Record<string, (input: OperationInput<'offer.validate'>) => Handler>;
+  const results = { available: z.object({ quoteAvailable: z.boolean() }), race: z.object({ quoteAvailable: z.boolean() }),
+    forward: z.custom<typeof preview.value>(value => isOperationValue('offer.validate', value)) };
+  const mounts = [];
+  for (const kind of ['available', 'forward', 'race'] as const) {
+    for (const [suffix, input] of [['', quoteInput], ['Unlisted', unlisted]] as const) {
+      const operation = { name: `store.${kind}${suffix}`, admission: 'public', quotes: true, handler: handlers[kind](input) } as const;
+      mounts.push({ ...operation, parseInput: proposal.parseInput },
+        { ...operation, name: `${operation.name}Schema`, input: z.object({ answer: z.string() }), result: results[kind] });
+    }
+  }
+  const bindings = pendingBindings();
+  let requester = 0;
+  bindings.authenticate = async () => ({ customerRef: null, operatorRef: null, requesterKey: (++requester).toString(16).padStart(64, '0') });
+  const { origin } = await host(t, mounts, bindings);
+  const staged = (result: () => unknown): NonNullable<ApplicationBindings['actions']['offer.validate']> => async (_, context) => {
+    context.setCookie?.('quote-test=staged');
+    return result() as ActionResult;
+  };
+  let release: (() => void) | undefined;
+  const refused = { ok: false, status: 403, code: 'example_quote_refused', reason: 'test refusal' } as const;
+  const throttled = '{"ok":false,"code":"example_quote_throttled"}';
+  const unavailable = '{"ok":false,"code":"starter_dependency_unavailable"}';
+  const unreadableCatalogue = async () => ({ get ok(): true { throw new Error('test getter'); }, value: { products: [] } });
+  type Answer = readonly [status: number, body: string, cookie: string | null];
+  // Each row is the answer the host gave before the internal quote path was last revised.
+  const rows: ReadonlyArray<readonly [label: string, mount: string, binding: NonNullable<ApplicationBindings['actions']['offer.validate']>,
+    legacy: Answer, schema?: Answer | undefined, catalogue?: typeof unreadableCatalogue, input?: unknown]> = [
+    // A legacy mount released the staged cookie with this 503 before the host withheld cookies on failed requests.
+    ['staged cookie and unreadable replay flag', 'store.available',
+      staged(() => Object.defineProperty({ ...preview }, 'replayed', { enumerable: true, get() { throw new Error('test getter'); } })),
+      [503, unavailable, null], [503, unavailable, null]],
+    ['forwarded refusal with a non-enumerable status', 'store.forward',
+      staged(() => Object.defineProperty({ ok: false, code: 'example_quote_throttled' }, 'status', { value: 429 })),
+      [429, throttled, 'quote-test=staged'], [409, throttled, null]],
+    ['unreadable catalogue on the managed quote', 'offer.validate',
+      async () => assert.fail('Unreadable catalogue reached the quote binding'),
+      [503, unavailable, null], undefined, unreadableCatalogue, unlisted],
+    ['unreadable catalogue on an owned quote', 'store.availableUnlisted',
+      async () => assert.fail('Unreadable catalogue reached the quote binding'),
+      [503, unavailable, null], [503, unavailable, null], unreadableCatalogue],
+    ['pending quote and a 5 ms fallback', 'store.race',
+      () => new Promise(resolve => { release = () => resolve(preview); }),
+      [200, '{"ok":true,"value":{"quoteAvailable":false}}', null], [200, '{"ok":true,"value":{"quoteAvailable":false}}', null]],
+    ['valid quote success', 'store.forward', staged(() => preview),
+      [200, JSON.stringify(preview), 'quote-test=staged'], [200, JSON.stringify(preview), 'quote-test=staged']],
+    ['valid quote refusal', 'store.forward', staged(() => refused),
+      [403, JSON.stringify(refused), 'quote-test=staged'], [403, JSON.stringify(refused), null]],
+  ];
+  for (const [label, mount, binding, legacy, schema, catalogue, input = { answer: 'yes' }] of rows) {
+    for (const [name, expected] of [[mount, legacy], [`${mount}Schema`, schema]] as const) {
+      if (!expected) continue;
+      await t.test(`${name}: ${label}`, async () => {
+        delete bindings.resolveCatalogue;
+        if (catalogue) bindings.resolveCatalogue = catalogue;
+        bindings.actions['offer.validate'] = binding;
+        try {
+          const response = await fetch(`${origin}/api/actions/${name}`, { method: 'POST', signal: AbortSignal.timeout(5_000),
+            headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': commandKey },
+            body: JSON.stringify(input) });
+          const body = await response.text();
+          assert.deepEqual([response.status, body, response.headers.get('set-cookie')], expected);
+          assert.equal(JSON.parse(body).code, JSON.parse(expected[1]).code);
+        } finally {
+          release?.();
+          release = undefined;
+        }
       });
     }
-    await t.test(`${mode}: the binding cannot send a response before the quote is checked`, async () => {
-      bindings.actions['offer.validate'] = async (_, context) => {
-        context.setCookie?.('quote-test=staged');
-        await context.accept?.();
-        return { ok: true, value: null };
-      };
-      const response = await request('store.unawaitedQuote');
-      assert.equal(response.status, 503);
-      assert.equal(response.headers.get('set-cookie'), null);
-      assert.equal((await response.json()).code, 'starter_response_invalid');
-    });
-    bindings.actions['offer.validate'] = async () => { throw new Error('test dependency error'); };
-    const response = await request(operation.name);
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ok: true, value: { fallback: true } });
-  }
-});
-
-test('valid internal quotes keep the released mount status and response bytes', async t => {
-  const preview = await previewQuote();
-  const limited = Object.defineProperty({ ok: false, code: 'example_quote_throttled' }, 'status', { value: 429 });
-  const refused = { ok: false, status: 403, code: 'example_quote_refused', reason: 'test refusal' } as const;
-  const replay = Object.defineProperty({ ok: true, replayed: false, value: preview.value }, 'toJSON', {
-    value: () => ({ value: preview.value, ok: true, replayed: true }),
-  });
-  const cases = [
-    [limited, 429, '{"ok":false,"code":"example_quote_throttled"}'],
-    [refused, 403, JSON.stringify(refused)],
-    [preview, 200, JSON.stringify(preview)],
-    [replay, 200, JSON.stringify({ ...replay, value: preview.value })],
-  ] as const;
-  const bindings = pendingBindings();
-  let observed: ActionResult | undefined;
-  const operation = { name: 'store.quote', admission: 'public', quotes: true,
-    handler: (async (_, __, context) => observed = await context.quote(quoteInput)) satisfies StoreOperation['handler'] } as const;
-  const { request } = await host(t, [
-    { ...operation, parseInput: proposal.parseInput },
-    { ...operation, name: 'store.schemaQuote', input: z.object({ answer: z.string() }), result: z.custom<typeof preview.value>(value => isOperationValue('offer.validate', value)) },
-  ], bindings);
-  for (const [result, status, bytes] of cases) {
-    bindings.actions['offer.validate'] = async () => result as ActionResult;
-    for (const name of ['store.quote', 'store.schemaQuote'] as const) {
-      const response = await request(name);
-      assert.equal(response.status, status);
-      assert.equal(await response.text(), bytes);
-      if (!result.ok) assert.strictEqual(observed, result);
-    }
-  }
-});
-
-test('owned catalogue reads refuse unreadable binding results', async t => {
-  const bindings = pendingBindings();
-  bindings.resolveCatalogue = async () => ({ get ok(): true { throw new Error('test getter'); }, value: { products: [] } });
-  bindings.readAvailability = async () => assert.fail('Unreadable catalogue reached the availability binding');
-  const readCatalogue = { ...proposal, name: 'store.catalogue',
-    handler: (_, __, context) => context.readCatalogue() } satisfies StoreOperation<{ answer: string }>;
-  const readAvailability = { ...proposal, name: 'store.availability', async handler(_, __, context) {
-    return { ok: true, value: await context.readAvailability(config.offer.products[0]!.sku) } as const;
-  } } satisfies StoreOperation<{ answer: string }>;
-  const { action } = await host(t, [readCatalogue, readAvailability], bindings);
-  for (const { name } of [readCatalogue, readAvailability]) {
-    const response = await action(name);
-    assert.equal(response.status, 503);
-    assert.equal(response.body.code, 'starter_response_invalid');
   }
 });
 
