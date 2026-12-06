@@ -46,8 +46,11 @@ import { createPostgresDataGateway, createPostgresRoleFreeTransactionLane, type 
 import { createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubscriptionSnapshotPort,
   createPostgresCustomerNewsletterPreferencesPort } from '@openlup/platform/account-support';
 import { createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
-import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type NormalizedProviderPaymentWebhook, type PaymentWebhookControlPort, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
-import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type NormalizedProviderPaymentWebhook, type PaymentProviderExecutor, type PaymentWebhookControlPort, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
+import type { PaymentAdapter, PostgresPaymentTruthOptions } from '@openlup/platform/payments/contracts';
+import type { FulfillmentProviderAdapter, FulfillmentProviderRegistry } from '@openlup/platform/fulfillment/contracts';
+import type { EmailTransport } from '@openlup/platform/communications';
+import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation } from './acquisition-predecessors.ts';
@@ -156,6 +159,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     paymentAdapter?: PaymentAdapter;
     paymentRailMode?: 'test' | 'live';
     paymentElement?: ApplicationBindings['paymentElement'];
+    fulfillmentAdapters?: readonly FulfillmentProviderAdapter[];
+    emailTransport?: EmailTransport;
+    invoiceProvider?: InvoiceProviderPort;
   }): Promise<ApplicationBindings> {
   const requesterKey = options?.requesterKey === undefined ? requesterKeyFor : checkedRequesterKey(options.requesterKey);
   const readinessPrincipal = options?.readinessJobs === true && isRecord(config) ? catalogueWatchdogPrincipalId(config) : undefined;
@@ -167,12 +173,53 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       + 'Recheck: Rerun the same readiness check or startup after correcting the call.');
   }
   let paymentElement = options?.paymentElement;
-  // The computed specifier lets stores typecheck without the optional owned rail.
+  // Computed specifiers let upgraded stores typecheck without optional owned seam modules.
   const ownedRail = new URL('../owned/payment-rail.ts', import.meta.url);
-  if (!paymentElement && (options?.paymentRail || options?.paymentAdapter) && existsSync(ownedRail)) {
-    const owned = await import(ownedRail.href) as { ownedPaymentElement?: OwnedPaymentElement | undefined };
-    paymentElement = owned.ownedPaymentElement;
+  const ownedRailModule = existsSync(ownedRail)
+    ? await import(ownedRail.href) as {
+      ownedPaymentElement?: OwnedPaymentElement | undefined;
+      createOwnedPaymentRail?: (input?: {
+        adapters?: readonly PaymentAdapter[];
+        executor?: PaymentProviderExecutor;
+        railMode?: 'test' | 'live';
+        truth?: PostgresPaymentTruthOptions;
+        resolveMethodOwner?: Parameters<typeof createPostgresProviderPaymentRail>[0]['resolveMethodOwner'];
+        resolveSavedMethodOwner?: Parameters<typeof createPostgresProviderPaymentRail>[0]['resolveSavedMethodOwner'];
+        composeWebhook?: Parameters<typeof createPostgresProviderPaymentRail>[0]['composeWebhook'];
+        afterProcessed?: Parameters<typeof createPostgresProviderPaymentRail>[0]['afterProcessed'];
+      }) => { mode: 'sandbox' | 'provider'; rails: ReadonlyMap<string, PostgresProviderPaymentRail> };
+    }
+    : undefined;
+  if (!paymentElement && (options?.paymentRail || options?.paymentAdapter) && ownedRailModule) {
+    paymentElement = ownedRailModule.ownedPaymentElement;
   }
+  const ownedFulfillment = new URL('../owned/fulfillment-adapter.ts', import.meta.url);
+  const ownedFulfillmentComposition = existsSync(ownedFulfillment)
+    ? (await import(ownedFulfillment.href) as {
+      createOwnedFulfillmentRegistry?: (input?: { adapters?: readonly FulfillmentProviderAdapter[] }) => {
+        mode: 'sandbox' | 'provider';
+        registry: FulfillmentProviderRegistry | null;
+      };
+    }).createOwnedFulfillmentRegistry?.(options?.fulfillmentAdapters ? { adapters: options.fulfillmentAdapters } : {})
+    : undefined;
+  const ownedEmail = new URL('../owned/email-transport.ts', import.meta.url);
+  const ownedEmailComposition = existsSync(ownedEmail)
+    ? (await import(ownedEmail.href) as {
+      createOwnedEmailTransport?: (input?: { transport?: EmailTransport }) => {
+        mode: 'sandbox' | 'provider';
+        transport: EmailTransport;
+      };
+    }).createOwnedEmailTransport?.(options?.emailTransport ? { transport: options.emailTransport } : {})
+    : undefined;
+  const ownedInvoice = new URL('../owned/invoice-provider.ts', import.meta.url);
+  const ownedInvoiceComposition = existsSync(ownedInvoice)
+    ? (await import(ownedInvoice.href) as {
+      createOwnedInvoiceProvider?: (input?: { provider?: InvoiceProviderPort }) => {
+        mode: 'sandbox' | 'provider';
+        provider: InvoiceProviderPort | null;
+      };
+    }).createOwnedInvoiceProvider?.(options?.invoiceProvider ? { provider: options.invoiceProvider } : {})
+    : undefined;
   const pool = new pg.Pool({ connectionString, max: 4 });
   const publication = publicationPassword === undefined ? undefined : (() => {
     const url = new URL(connectionString);
@@ -321,7 +368,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             ? composeWebhookWithTaxLifecycle(pool, taxProcessor, renewalInner)(event, control)
             : renewalInner(event, control);
         };
-        const rail = createPostgresProviderPaymentRail({
+        const railConfig: Parameters<typeof createPostgresProviderPaymentRail>[0] = {
           executor: pool,
           adapter,
           mode,
@@ -410,7 +457,19 @@ export async function composeNativeBindings(connectionString: string, origin: Or
               templateId: `starter:${config.id}`,
             });
           },
+        };
+        const ownedComposed = ownedRailModule?.createOwnedPaymentRail?.({
+          adapters: [adapter],
+          executor: railConfig.executor,
+          railMode: railConfig.mode,
+          truth: railConfig.truth,
+          resolveMethodOwner: railConfig.resolveMethodOwner,
+          resolveSavedMethodOwner: railConfig.resolveSavedMethodOwner,
+          composeWebhook: railConfig.composeWebhook,
+          afterProcessed: railConfig.afterProcessed,
         });
+        const rail = ownedComposed?.rails.get(adapter.capabilities.providerKind)
+          ?? createPostgresProviderPaymentRail(railConfig);
         renewalRef.current = createPostgresProviderRenewalBinding({
           enabled: true,
           channelKey: adapter.capabilities.providerKind,
@@ -616,6 +675,20 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const value = await oms.getOrderDetail({ view: 'control_plane_v1', orderId });
     return value ? success(value) : refused('starter_order_not_found');
   };
+  const ownedPaymentSummary = activePaymentRail
+    ? { mode: 'provider' as const, providerKinds: [activePaymentRail.provider] }
+    : ownedRailModule?.createOwnedPaymentRail
+      ? (() => {
+        const sandbox = ownedRailModule.createOwnedPaymentRail();
+        return { mode: sandbox.mode, providerKinds: [...sandbox.rails.keys()] };
+      })()
+      : undefined;
+  const ownedSeams: NonNullable<ApplicationBindings['ownedSeams']> = {
+    ...(ownedPaymentSummary ? { paymentRail: ownedPaymentSummary } : {}),
+    ...(ownedFulfillmentComposition ? { fulfillment: ownedFulfillmentComposition } : {}),
+    ...(ownedEmailComposition ? { email: ownedEmailComposition } : {}),
+    ...(ownedInvoiceComposition ? { invoicing: ownedInvoiceComposition } : {}),
+  };
   const closeReadiness = readinessPrincipal && startCatalogueReadinessJobs(connectionString, readinessPrincipal);
   return {
     personalData,
@@ -626,6 +699,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       },
     } : {}),
     ...(paymentElement ? { paymentElement } : {}),
+    ...(Object.keys(ownedSeams).length > 0 ? { ownedSeams } : {}),
     sandboxPayments: sandboxWrites,
     resolveCatalogue: storefront.resolveCatalogue,
     async readAvailability(config, sku) {
