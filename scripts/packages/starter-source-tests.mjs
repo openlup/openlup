@@ -1,9 +1,10 @@
 /** Run each starter source-only test file as its own bounded command and report its duration. */
 import { execFileSync } from "node:child_process";
 
-// The slowest file, test/extract.test.ts, took 161-231 s in passing hosted runs and over 236 s in a
-// timed-out one; every other source-only file took under 15 s. The bound is about twice the slowest.
-export const STARTER_SOURCE_TEST_BOUND_MS = 500_000;
+// The slowest file, test/extract.test.ts, took 319-419 s in passing hosted runs and over 500 s in a
+// timed-out one; every other source-only file took under 15 s. The bound is about 1.7 times the
+// slowest passing run so the whole install-packages job still fits its 25-minute limit.
+export const STARTER_SOURCE_TEST_BOUND_MS = 720_000;
 
 /**
  * @param {string} starter
