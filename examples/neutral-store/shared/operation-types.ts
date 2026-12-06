@@ -3,6 +3,7 @@ import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
 import type { StoreOperationName } from './api.ts';
 import { isRecord, matchesExpectedTotal } from './offer.ts';
 import { configuredLocales } from './locales.ts';
+import * as accountSchemas from './account-operation-schemas.ts';
 
 const text = z.string();
 const id = text.min(1);
@@ -304,13 +305,45 @@ const recoveryStartWire = z.discriminatedUnion('recoverable', [
 type Admission = 'public' | 'customer' | 'operator';
 
 const checked = <Input extends z.ZodType, Result extends z.ZodType, Wire extends z.ZodType = Result>(
-  admission: Admission, schemas: { input: Input; result: Result; request?: z.ZodType; wire?: Wire; select?: (input: Record<string, unknown>) => z.ZodType },
-) => ({ admission, ...schemas, request: schemas.request ?? schemas.input, wire: (schemas.wire ?? schemas.result) as Wire });
+  admission: Admission, schemas: { input: Input; result: Result; request?: z.ZodType | null; wire?: Wire; select?: (input: Record<string, unknown>) => z.ZodType },
+) => ({ admission, ...schemas, request: schemas.request === undefined ? schemas.input : schemas.request, wire: (schemas.wire ?? schemas.result) as Wire });
+
+// Account and catalogue producers validate input after their existing authority
+// and policy gates. The dispatcher checks the serialized success for each.
+const checkedAtBinding = <Input extends z.ZodType, Result extends z.ZodType, Wire extends z.ZodType = Result>(
+  admission: Admission, schemas: { input: Input; result: Result; wire?: Wire; select?: (input: Record<string, unknown>) => z.ZodType },
+) => checked(admission, { ...schemas, request: null });
+
+const paymentPreferences = z.object({ preferences: z.array(accountSchemas.paymentPreference), preference: z.never().optional() });
+const savedPaymentPreference = z.object({ preference: accountSchemas.paymentPreference, preferences: z.never().optional() });
+const deliveryPreferences = z.object({ preferences: z.array(accountSchemas.deliveryPreference), preference: z.never().optional() });
+const savedDeliveryPreference = z.object({ preference: accountSchemas.deliveryPreference, preferences: z.never().optional() });
+const renewalWire = renewalSubscription.extend({
+  pause: z.object({ pausePreset: id, pauseStartedAt: date, pauseEndsAt: date.nullable() }).nullable(),
+  winback: z.object({ subscription_id: uuid, status: id, refusal: text.nullable(), delivery_reference: text.nullable() }).nullable(),
+  action: z.object({ subscriptionId: uuid, orderId: uuid.nullable(),
+    blockedReason: z.enum(['payment_blocked', 'payment_expired', 'payment_failed']),
+    failureCause: z.enum(['needs_confirmation', 'method_cannot_recur', 'method_dead', 'method_data_invalid', 'method_missing', 'unknown']),
+    recoveryEligible: z.boolean(), dueAt: date.nullable(), nextRetryAt: date.nullable() }).nullable(),
+  payment: z.object({ healthState: text.nullable(), unattendedChargeAuthorizedAt: date.nullable(), stockWaitState: text.nullable() }).nullable(),
+  deliveryAlignment: z.object({ state: z.enum(['protected', 'aligned']) }).nullable(),
+  effectiveAddress: z.object({ action: z.literal('change_shipping_address'), payload: record,
+    reason: text.nullable().optional(), futureDestinationId: uuid.optional(),
+    appliesFrom: z.enum(['current_parcel', 'next_parcel']).optional(),
+    outcome: z.enum(['applied', 'applied_from_next_parcel']).optional() }).nullable(),
+  saveOfferGeneration: checkoutScope.nullable(),
+});
+const accountWire = account.extend({
+  renewal: z.object({ subscriptions: z.array(renewalWire) }).nullable(),
+  accountEvents: z.array(z.object({ eventId: uuid, eventType: id, entityType: id,
+    entityId: text.nullable(), occurredAt: date })).nullable(),
+});
+const accountRead = accountWire.extend({ saveOffer: z.never().optional() });
+const accountReadWithOffer = accountWire.extend({ saveOffer: saveOffer.nullable() });
 
 // Temporary until the remaining managed routes have wire checks.
-const unchecked = <Client extends { input: z.ZodType; result: z.ZodType } | undefined = undefined>(
-  admission: Admission, client?: Client,
-) => ({ admission, ...(client === undefined ? {} : client), wire: undefined, request: undefined, select: undefined } as { admission: Admission; wire: undefined; request: undefined; select: undefined } & (Client extends undefined ? object : Client));
+const unchecked = (admission: Admission) =>
+  ({ admission, wire: undefined, request: undefined, select: undefined });
 
 /** Ordered operation declarations own admission and the starter's wire schemas. */
 const declarations = [
@@ -334,30 +367,34 @@ const declarations = [
   ['checkout.read', checked('public', { input: checkoutReference, request: readRequest, result: checkoutRead, wire: readWire })],
   ['payment.simulate', checked('public', { input: z.union([z.object({ ...paymentReference, orderRef: uuid.optional(), outcome }), fixtureReference.extend({ attemptRef: fixtureOrderRef.optional(), outcome })]), request: simulationRequest, result: z.union([nativeOrder.extend({ renewalAttachment: z.enum(['complete', 'pending']).optional() }).refine(retainedAmounts, taxCurrencyIssue), fixtureRead]) })],
   ['payment.recover', checked('public', { input: z.object({ token: text.regex(/^(?:rcv_)?[A-Za-z0-9_-]{43}$/u), action: z.enum(['authorize', 'read']).nullish(), orderRef: uuid.optional(), caseRef: uuid.optional(), operationRef: uuid.optional(), locale: text.optional() }), result: z.object({ state: z.enum(['recovered', 'awaiting_confirmation', 'authorized_retry', 'method_unavailable', 'exhausted']) }) })],
-  ['account.billing', unchecked('customer')],
-  ['account.defaults', unchecked('customer')],
-  ['account.addresses', unchecked('customer')],
-  ['account.paymentPreference', unchecked('customer')],
-  ['account.deliveryPreference', unchecked('customer')],
-  ['subscription.savedAddress', unchecked('customer')],
-  ['account.profile', unchecked('customer')],
-  ['account.invoiceCorrection', unchecked('customer')],
+  ['account.billing', checkedAtBinding('customer', { input: accountSchemas.billingInput, result: accountSchemas.billingResult })],
+  ['account.defaults', checkedAtBinding('customer', { input: accountSchemas.defaultsInput, result: accountSchemas.defaultsResult })],
+  ['account.addresses', checkedAtBinding('customer', { input: accountSchemas.addressesInput, result: accountSchemas.addressesResult })],
+  ['account.paymentPreference', checkedAtBinding('customer', { input: accountSchemas.paymentPreferenceInput, result: z.union([paymentPreferences, savedPaymentPreference]), select: input => input.action === 'read' ? paymentPreferences : savedPaymentPreference })],
+  ['account.deliveryPreference', checkedAtBinding('customer', { input: accountSchemas.deliveryPreferenceInput, result: z.union([deliveryPreferences, savedDeliveryPreference]), select: input => input.action === 'read' ? deliveryPreferences : savedDeliveryPreference })],
+  ['subscription.savedAddress', checkedAtBinding('customer', { input: accountSchemas.savedAddressInput, result: accountSchemas.savedAddressResult })],
+  ['account.profile', checkedAtBinding('customer', { input: accountSchemas.profileInput, result: accountSchemas.profileResult })],
+  ['account.invoiceCorrection', checkedAtBinding('customer', { input: accountSchemas.invoiceCorrectionInput, result: accountSchemas.invoiceCorrectionResult })],
   ['checkout.recoveryStart', checked('customer', { input: z.union([z.strictObject({ orderRef: uuid, locale: text.optional() }), z.strictObject({ subscriptionRef: uuid, locale: text.optional() })]), result: recoveryStartWire })],
   ['operator.paymentLink', unchecked('operator')],
   ['operator.replacement', unchecked('operator')],
   ['operator.cancelFulfillment', unchecked('operator')],
-  ['account.read', unchecked('customer', { input: z.strictObject({ saveOfferFor: z.union([uuid, z.templateLiteral([id, '-subscription'])]).optional() }), result: account })],
-  ['account.orders', unchecked('customer')],
-  ['account.invoice', unchecked('customer')],
-  ['account.consent', unchecked('customer')],
-  ['subscription.cancelDirect', unchecked('customer')],
-  ['subscription.cancelFeedback', unchecked('customer')],
-  ['subscription.acceptSaveOffer', unchecked('customer')],
-  ['subscription.command', unchecked('customer')],
-  ['subscription.preview', unchecked('customer')],
-  ['subscription.catalog', unchecked('customer')],
-  ['subscription.address', unchecked('customer')],
-  ['return.request', unchecked('customer')],
+  ['account.read', checkedAtBinding('customer', {
+    input: z.strictObject({ saveOfferFor: z.union([uuid, z.templateLiteral([id, '-subscription'])]).optional() }),
+    result: account,
+    select: input => input.saveOfferFor === undefined ? accountRead : accountReadWithOffer,
+  })],
+  ['account.orders', checkedAtBinding('customer', { input: accountSchemas.accountOrdersInput, result: z.union([accountSchemas.accountOrder, accountSchemas.accountOrderList]), select: input => (input.orderRef ?? input.orderId) === undefined ? accountSchemas.accountOrderList : accountSchemas.accountOrder })],
+  ['account.invoice', checkedAtBinding('customer', { input: accountSchemas.invoiceInput, result: z.union([accountSchemas.invoiceHistory, accountSchemas.invoiceDownload]), select: input => input.documentRef === undefined ? accountSchemas.invoiceHistory : accountSchemas.invoiceDownload })],
+  ['account.consent', checkedAtBinding('customer', { input: accountSchemas.consentInput, result: accountSchemas.consentResult })],
+  ['subscription.cancelDirect', checkedAtBinding('customer', { input: accountSchemas.cancelDirectInput, result: accountSchemas.lifecycleResult })],
+  ['subscription.cancelFeedback', checkedAtBinding('customer', { input: accountSchemas.feedbackInput, result: accountSchemas.feedbackResult })],
+  ['subscription.acceptSaveOffer', checkedAtBinding('customer', { input: accountSchemas.saveOfferInput, result: accountSchemas.lifecycleResult })],
+  ['subscription.command', checkedAtBinding('customer', { input: accountSchemas.subscriptionCommandInput, result: z.union([accountSchemas.lifecycleResult, accountSchemas.editorApplyResult]), select: input => Object.hasOwn(input, 'request') ? accountSchemas.editorApplyResult : accountSchemas.lifecycleResult })],
+  ['subscription.preview', checkedAtBinding('customer', { input: accountSchemas.previewInput, result: accountSchemas.previewResult })],
+  ['subscription.catalog', checkedAtBinding('customer', { input: accountSchemas.editorCatalogueInput, result: z.union([accountSchemas.editorClassicCatalogue, accountSchemas.editorSizedCatalogue]), select: input => input.mode === 'classic' ? accountSchemas.editorClassicCatalogue : accountSchemas.editorSizedCatalogue })],
+  ['subscription.address', checkedAtBinding('customer', { input: accountSchemas.destinationInput, result: accountSchemas.destinationResult })],
+  ['return.request', checkedAtBinding('customer', { input: accountSchemas.returnInput, result: accountSchemas.returnResult })],
   ['auth.request', checked('public', { input: z.strictObject({ email: emailAddress, locale: text.optional() }), result: z.object({ accepted: z.literal(true) }) })],
   ['auth.verify', checked('public', { input: z.strictObject({ token: challengeToken, locale: text.optional() }), result: z.object({ expiresAt: date }) })],
   ['auth.callback', checked('public', { input: z.strictObject({ token: challengeToken, state: text.optional(), locale: text.optional() }), result: z.object({ expiresAt: date }) })],
@@ -399,8 +436,8 @@ const declarations = [
   ['ingest.submit', unchecked('operator')],
   ['application.status', checked('public', { input: record, result: statusWire })],
   ['offer.validate', checked('public', { input: offerInput, request: offerRequest, result: offerQuote, wire: offerWire })],
-  ['storefront.catalogue', unchecked('public')],
-  ['catalogue.demoTarget', unchecked('public')],
+  ['storefront.catalogue', checkedAtBinding('public', { input: accountSchemas.storefrontCatalogueInput, result: accountSchemas.storefrontCatalogueResult })],
+  ['catalogue.demoTarget', checkedAtBinding('public', { input: accountSchemas.demoTargetInput, result: accountSchemas.demoTargetResult })],
 ] as const;
 
 type Names<Entries extends readonly (readonly [string, unknown])[]> = {

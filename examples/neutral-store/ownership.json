@@ -155,6 +155,7 @@
     "ownership.json",
     "package.json",
     "playwright.config.ts",
+    "shared/account-operation-schemas.ts",
     "shared/api.ts",
     "shared/cart-draft.ts",
     "shared/catalogue-presentation.ts",

@@ -385,7 +385,7 @@ test('scaffold opens the account-selected native order after a recovery link', a
   expect(await response.json()).toMatchObject({ ok: true, value: { orderRef: second.orderRef } });
 });
 
-test('database buy-path, sign-in and account results satisfy the owned-client schemas', async ({ page }) => {
+test('account contracts preserve the signed-in projection', async ({ page }) => {
   const { email, subscriptionId } = await purchase(page, undefined, true);
   const request = page.waitForResponse(response => response.url().endsWith('/api/actions/auth.request'));
   const verify = page.waitForResponse(response => response.url().endsWith('/api/actions/auth.verify'));
@@ -395,7 +395,11 @@ test('database buy-path, sign-in and account results satisfy the owned-client sc
   const account = await call(page, 'account.read', {});
   expectOperationValue('account.read', account);
   expect(account.value.renewal.subscriptions).toEqual(expect.arrayContaining([expect.objectContaining({ subscriptionId, status: 'active' })]));
-  expect(isOperationValue('account.read', { ...account.value, subscriptionEditors: undefined })).toBe(false);
+  expect(account.value.subscriptionEditors).toEqual(expect.arrayContaining([expect.objectContaining({ subscriptionId })]));
+  expectOperationValue('account.orders', await call(page, 'account.orders', { orderRef: null }));
+  expectOperationValue('account.read', await call(page, 'account.read', { saveOfferFor: subscriptionId }));
+  await careRefused(page, 'account.read', { saveOfferFor: 'fixture-only-subscription' }, 400, 'starter_input_invalid');
+  await careRefused(page, 'account.consent', { granted: true }, 409, 'host_binding_required');
   expectOperationValue('auth.signOut', await call(page, 'auth.signOut', {}));
   expect(await call(page, 'account.read', {})).toMatchObject({ ok: false, code: 'customer_session_required' });
 

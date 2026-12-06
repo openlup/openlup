@@ -120,7 +120,9 @@ type Refusal = Extract<ActionResult, { ok: false }>;
 const safeFields = new Set([
   'action', 'attemptRef', 'cart', 'checkoutScope', 'configuration', 'country', 'email', 'expectedAttemptRef', 'expectedTotal',
   'expiresAt', 'firstName', 'lastName', 'lines', 'locale', 'methodKey', 'orderRef', 'outcome', 'quote',
-  'replayed', 'retryRequestId', 'tax', 'termsRevision', 'token', 'total',
+  'replayed', 'retryRequestId', 'tax', 'termsRevision', 'token', 'total', 'subscriptionRef', 'saveOfferFor',
+  'request', 'subscriptionId', 'subscriptionEditors', 'accountEvents', 'orders', 'products', 'candidates', 'documents',
+  'addresses', 'ordererProfiles', 'preferences', 'preference', 'profile', 'buyerSnapshot', 'quantity', 'currentParcel',
 ]);
 const safePath = (path: readonly PropertyKey[]) =>
   path.filter(part => typeof part === 'number' || (typeof part === 'string' && safeFields.has(part)));

@@ -2410,6 +2410,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/account-operation-schemas.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/action-path.ts",
       "class": "public-output"
     },

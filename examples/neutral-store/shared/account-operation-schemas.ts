@@ -1,0 +1,296 @@
+import { z } from 'zod';
+import { configuredLocales } from './locales.ts';
+
+const text = z.string();
+const id = text.min(1);
+const guid = z.guid();
+const uuid = text.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu);
+const date = z.iso.datetime({ offset: true });
+const count = z.number().int().positive();
+const signedMinor = z.number().int();
+const minor = signedMinor.nonnegative();
+const money = z.object({ amountMinor: minor, currency: text.regex(/^[A-Z]{3}$/u) });
+const record = z.record(text, z.unknown());
+// These producers have always ignored locale. The request keeps that value unchanged.
+const locale = z.unknown().optional();
+const nullableText = text.nullable();
+const trimmed = (min: number, max: number) => text.trim().min(min).max(max);
+const optionalText = (max: number) => trimmed(0, max).nullish();
+const digest = text.regex(/^[a-f0-9]{64}$/u);
+
+export const accountReadInput = z.strictObject({ saveOfferFor: text.optional() });
+export const nativeAccountReadInput = accountReadInput.extend({ saveOfferFor: uuid.optional() });
+export const accountOrdersInput = z.object({ orderRef: z.unknown().optional(), orderId: z.unknown().optional() })
+  .refine(input => {
+    const reference = input.orderRef ?? input.orderId;
+    return reference === undefined || uuid.safeParse(reference).success;
+  }, { path: ['orderRef'] });
+const orderSummary = z.object({ orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
+export const accountOrder = z.object({ order: orderSummary, orders: z.never().optional() });
+export const accountOrderList = z.object({ orders: z.array(orderSummary), order: z.never().optional() });
+
+const newsletter = z.literal('marketing_newsletter');
+export const consentInput = z.object({ purpose: newsletter.optional(), granted: z.literal(false).optional() });
+export const consentResult = z.object({
+  contractVersion: z.literal('customer.communication_preferences.v1'),
+  contact: z.object({ contactId: id, email: z.email() }).nullable(),
+  marketingNewsletter: z.object({ purpose: newsletter, state: z.enum(['unknown', 'granted', 'denied', 'suppressed']),
+    granted: z.boolean(), source: nullableText, reason: nullableText, capturedAt: date.nullable(), updatedAt: date.nullable() }),
+}).nullable();
+
+const bookRead = z.strictObject({ action: z.literal('read'), locale });
+const verification = z.enum(['registry_verified', 'provider_verified', 'manual_unverified', 'invalid']);
+const ordererProfile = z.object({
+  profileId: guid, label: nullableText, fullName: text, email: z.email(), phone: nullableText,
+  companyName: nullableText, taxId: nullableText, companyVerificationLevel: verification.nullish(),
+  companyIdentitySource: nullableText.optional(), companyIdentityEvidenceHash: nullableText.optional(),
+  isDefault: z.boolean(), createdAt: date, updatedAt: date,
+});
+export const billingInput = z.discriminatedUnion('action', [
+  bookRead, z.strictObject({ action: z.literal('delete'), locale, profileId: guid }),
+  z.strictObject({ action: z.literal('upsert'), locale, profileId: guid.optional(), label: optionalText(120),
+    fullName: trimmed(1, 200), email: text.trim().toLowerCase().pipe(z.email().max(320)), phone: optionalText(64),
+    companyName: optionalText(200), taxId: optionalText(64), companyVerificationLevel: verification.nullish(),
+    companyIdentitySource: optionalText(120), companyIdentityEvidenceHash: optionalText(160), isDefault: z.boolean().optional() }),
+]);
+export const billingResult = z.object({ contractVersion: z.literal('customer.billing.v1'), ordererProfiles: z.array(ordererProfile) });
+
+const addressKind = z.enum(['shipping', 'billing', 'both']);
+export const addressesInput = z.discriminatedUnion('action', [
+  bookRead, z.strictObject({ action: z.literal('delete'), locale, addressId: guid }),
+  z.strictObject({ action: z.literal('upsert'), locale, addressId: guid.optional(), kind: addressKind,
+    label: optionalText(120), recipientName: optionalText(200), contactPhone: optionalText(64), companyName: optionalText(200),
+    taxId: optionalText(64), line1: trimmed(1, 240), line2: optionalText(240), city: trimmed(1, 160), postalCode: trimmed(1, 24),
+    country: trimmed(2, 80).optional(), isDefault: z.boolean().optional(),
+    deliveryNotes: optionalText(500), courierInstructions: optionalText(500) }),
+]);
+const address = z.object({ addressId: guid, kind: addressKind, label: nullableText, recipientName: nullableText,
+  contactPhone: nullableText, companyName: nullableText, taxId: nullableText, line1: text, line2: nullableText,
+  city: text, postalCode: text, country: text, isDefault: z.boolean(), deliveryNotes: nullableText,
+  courierInstructions: nullableText, lastUsedAt: date.nullable(), createdAt: date, updatedAt: date });
+export const addressesResult = z.object({ contractVersion: z.literal('customer.addresses.v1'),
+  ordererProfiles: z.array(ordererProfile), addresses: z.array(address), billingProfilesAvailable: z.literal(true) });
+
+const preferenceScope = z.enum(['one_time', 'subscription', 'any']);
+const paymentSelection = { scope: preferenceScope, methodKind: id };
+const deliverySelection = { scope: preferenceScope, deliveryKind: z.enum(['courier', 'parcel-locker']),
+  providerKind: id, carrierKind: trimmed(2, 40), carrierCode: trimmed(1, 80), serviceCode: trimmed(1, 120) };
+const pickupAddress = z.strictObject({ line1: trimmed(1, 160), postalCode: trimmed(3, 16),
+  city: trimmed(1, 120), country: trimmed(2, 2) });
+const pickup = z.strictObject({ id: trimmed(1, 80), name: trimmed(1, 160), address: pickupAddress.nullish() });
+const hasPickup = (value: { deliveryKind: string; pickupPoint?: unknown }) =>
+  value.deliveryKind !== 'parcel-locker' || value.pickupPoint != null;
+export const paymentPreferenceInput = z.discriminatedUnion('action', [
+  bookRead, z.strictObject({ action: z.literal('save'), locale, ...paymentSelection }),
+]);
+export const deliveryPreferenceInput = z.discriminatedUnion('action', [
+  bookRead, z.strictObject({ action: z.literal('save'), locale, ...deliverySelection, pickupPoint: pickup.nullish() })
+    .refine(hasPickup, { path: ['pickupPoint'] }),
+]);
+export const paymentPreference = z.object({ ...paymentSelection, lastSelectedAt: date });
+export const deliveryPreference = z.object({ ...deliverySelection, pickupPoint: pickup.extend({
+  address: pickupAddress.nullable(),
+}).nullable(), lastSelectedAt: date }).refine(hasPickup, { path: ['pickupPoint'] });
+
+export const defaultsInput = z.strictObject({ checkoutKind: z.enum(['one_time', 'subscription_initial']), locale });
+export const defaultsResult = z.object({ version: z.literal('commerce.customer_defaults_snapshot.v1'), clientId: guid,
+  payment: z.object({ available: z.boolean(), scope: preferenceScope.nullable(), methodKind: nullableText,
+    source: z.literal('customer_payment_preferences'), applied: z.literal(false) }),
+  addresses: z.object({ hasDefaultShippingAddress: z.boolean(), defaultShippingAddressId: guid.nullable(),
+    hasDefaultBillingAddress: z.boolean(), defaultBillingAddressId: guid.nullable(), hasDefaultOrdererProfile: z.boolean(),
+    defaultOrdererProfileId: guid.nullable(), hasDeliveryNotes: z.boolean(), hasCourierInstructions: z.boolean(),
+    source: z.literal('customer_address_profiles'), applied: z.literal(false) }),
+  redactedFields: z.array(z.enum(['contact', 'orderer_profile', 'shipping_address', 'billing_address',
+    'delivery_notes', 'courier_instructions', 'payment_provider', 'payment_secret'])),
+});
+
+const profileNames = { firstName: nullableText, lastName: nullableText, phone: nullableText };
+export const profileInput = z.strictObject({ ...z.object(profileNames).partial().shape, locale });
+export const profileResult = z.object({ contractVersion: z.literal('customer.self_service.v1'),
+  profile: z.object({ ...profileNames, clientId: guid, email: id, lifecycleStage: z.enum(['lead', 'tester', 'customer', 'inactive']) }) });
+export const invoiceCorrectionInput = z.strictObject({ invoiceId: guid, reason: text,
+  requestedFields: z.array(text).optional(), note: text.nullish(), locale });
+export const invoiceCorrectionResult = z.object({ contractVersion: z.literal('customer.billing.v1'), eventId: guid });
+export const invoiceInput = z.object({ orderRef: guid, documentRef: guid.optional() });
+export const invoiceDownload = z.object({ contentType: id, fileName: id, base64: z.base64(), documents: z.never().optional(),
+  kind: z.never().optional(), buyerSnapshot: z.never().optional() });
+// Native history retains the text emitted by PostgreSQL's timestamptz cast.
+const invoiceDate = z.union([date, text.regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?[+-]\d{2}(?::\d{2})?$/u)]);
+const invoiceDocument = z.object({ documentRef: id, invoiceRef: id, parentDocumentRef: nullableText,
+  role: z.enum(['original', 'correction', 'replacement']), status: id, issuedAt: invoiceDate.nullable(),
+  clearance: z.object({ state: z.enum(['accepted', 'not_submitted', 'pending', 'rejected', 'not_required', 'unsupported']),
+    reference: nullableText }).nullable(),
+  documentKind: nullableText, artifact: z.enum(['invoice', 'correction']), providerDocumentNumber: nullableText,
+  totalGrossMinor: signedMinor.nullable(), currency: money.shape.currency,
+  emailState: z.enum(['not_requested', 'pending', 'provider_accepted', 'failed']), isCurrent: z.boolean(),
+  createdAt: invoiceDate, downloadAvailable: z.boolean() });
+const buyerSnapshot = z.object({ name: nullableText, email: nullableText, taxId: nullableText, companyName: nullableText,
+  source: id, addressSource: id, ordererProfileId: guid.nullable(), billingAddressId: guid.nullable(), legacyFallback: z.boolean(),
+  address: z.object({ line1: nullableText, line2: nullableText.optional(), city: nullableText, postalCode: nullableText,
+    country: nullableText, addressId: nullableText.optional(), source: nullableText.optional() }).nullable() });
+export const invoiceHistory = z.object({ kind: z.literal('found'), accountRef: id, orderId: guid,
+  documents: z.array(invoiceDocument), buyerSnapshot: buyerSnapshot.nullable() });
+
+export const savedAddressInput = z.strictObject({ subscriptionRef: guid, savedAddressId: text, reason: text.optional(), locale });
+export const savedAddressResult = z.object({ status: z.enum(['applied', 'replayed']), subscriptionId: guid,
+  shippingAddressId: guid.nullable(), subscriptionStatus: id, nextCycleAt: date.nullable(), templateVersion: count, eventId: guid });
+const trimmedName = id.refine(value => value.trim() === value);
+export const destinationInput = z.strictObject({ subscriptionRef: uuid, recipientName: trimmedName, phone: trimmedName,
+  line1: trimmedName, line2: text.optional(), city: trimmedName, postalCode: trimmedName, countryCode: text.regex(/^[A-Z]{2}$/u),
+  subdivisionCode: text.nullish(), locale });
+export const destinationResult = z.object({ outcome: z.enum(['applied', 'applied_from_next_parcel']),
+  appliesFrom: z.enum(['current_parcel', 'next_parcel']), futureDestinationId: guid, replayed: z.boolean(),
+  currentParcel: z.object({ outcome: z.enum(['updated', 'skipped']), reason: nullableText,
+    orderId: guid.nullable(), shipmentId: guid.nullable(), destinationId: guid.nullable() }), subdivisionCode: id.optional() });
+
+const lifecycleAction = z.enum(['skip', 'slide', 'pause', 'resume', 'cancel', 'order_now', 'reactivate', 'set_pause_resume_date']);
+const careReference = { subscriptionRef: uuid };
+const careFields = { ...careReference, reason: text.max(2000).nullish(), locale,
+  // Legacy schedule attribution and ignored fields pass to the lifecycle owner unchanged.
+  survey: z.unknown().optional(), saveOffer: z.unknown().optional(), pausePreset: z.unknown().optional(),
+  newNextCycleAt: z.unknown().optional(), confirmedChargeTiming: z.unknown().optional() };
+export const lifecycleEnvelope = z.strictObject({ ...careFields, action: lifecycleAction, mode: z.unknown().optional() })
+  .refine(value => value.mode === undefined || value.action === 'set_pause_resume_date');
+export const pauseResumeDate = z.union([
+  z.strictObject({ ...careReference, locale, action: z.literal('set_pause_resume_date'), mode: z.literal('set'),
+    pausePreset: z.enum(['2_weeks', '1_month', '2_months']) }),
+  z.strictObject({ ...careReference, locale, action: z.literal('set_pause_resume_date'), mode: z.literal('extend') }),
+]);
+export const chargeTiming = z.literal(true);
+export const slideDate = text.refine(value => Number.isFinite(Date.parse(value)));
+const lifecycleInput = z.union([pauseResumeDate,
+  z.strictObject({ ...careFields, action: z.literal('slide'), newNextCycleAt: slideDate }),
+  z.strictObject({ ...careFields, action: z.literal('pause'), pausePreset: id }),
+  z.strictObject({ ...careFields, action: z.enum(['order_now', 'reactivate']), confirmedChargeTiming: chargeTiming }),
+  z.strictObject({ ...careFields, action: z.enum(['skip', 'resume', 'cancel']) }),
+]);
+export const lifecycleResult = z.object({ outcome: z.enum(['applied', 'replayed', 'noop']), actorId: guid,
+  idempotencyKey: id, commandFingerprint: digest, subscriptionId: guid, originalState: id, nextCycleAt: date.nullable(),
+  revision: id, eventId: guid.nullable() });
+
+export const cancelDirectInput = z.strictObject(careReference);
+export const feedbackInput = z.strictObject({ ...careReference,
+  cancelCommandKey: text.regex(/^[a-zA-Z0-9-]{16,100}$/u), reasonCode: text.regex(/^[a-z][a-z0-9_]{0,119}$/u) });
+export const feedbackEnvelope = feedbackInput.extend({ reasonCode: z.unknown() })
+  .refine(value => Object.hasOwn(value, 'reasonCode'), { path: ['reasonCode'] });
+export const feedbackResult = z.object({ status: z.enum(['recorded', 'replayed']) });
+export const exactUtcTerm = text.refine(value => {
+  if (!/^\d{4,5}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u.test(value)) return false;
+  const iso = value[4] === '-' ? value : '+0' + value;
+  const parsed = new Date(iso);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === iso.slice(0, -4) + 'Z';
+});
+const pausePreset = z.enum(['2_weeks', '1_month', 'indefinite']);
+const pauseDuration = z.union([
+  z.strictObject({ unit: z.literal('indefinite') }), z.strictObject({ unit: z.enum(['days', 'months']), value: count }),
+]);
+export const saveOfferInput = z.discriminatedUnion('kind', [
+  z.strictObject({ ...careReference, generation: digest, kind: z.literal('skip') }),
+  z.strictObject({ ...careReference, generation: digest, kind: z.literal('reschedule'), newNextCycleAt: exactUtcTerm }),
+  z.strictObject({ ...careReference, generation: digest, kind: z.literal('pause'), pausePreset, duration: pauseDuration }),
+]);
+
+const acceptance = { subscriptionId: uuid, expectedTemplateVersion: count.optional(), acceptedQuoteHash: digest.optional() };
+const editLine = z.strictObject({ variantId: uuid, qty: count });
+export const editorRequest = z.union([
+  z.strictObject({ ...acceptance, planDays: count, base: z.array(editLine).min(1), addons: z.array(editLine).optional() }),
+  z.discriminatedUnion('action', [
+    z.strictObject({ ...acceptance, action: z.literal('swap_base_line'), fromVariantId: uuid, toVariantId: uuid }),
+    z.strictObject({ ...acceptance, action: z.enum(['add_addon', 'update_addon_quantity']), variantId: uuid, qty: count }),
+    z.strictObject({ ...acceptance, action: z.literal('remove_addon'), variantId: uuid }),
+    z.strictObject({ ...acceptance, action: z.literal('update_base_mix'), base: z.array(editLine).min(1) }),
+    z.strictObject({ ...acceptance, action: z.literal('update_plan_length'), planDays: count }),
+    z.strictObject({ ...acceptance, action: z.literal('update_portion'), portionMode: id }),
+    z.strictObject({ ...acceptance, action: z.literal('update_bundle'), coreLines: z.array(editLine).min(1),
+      addonLines: z.array(editLine).optional(), cadenceDays: count.optional(), compositionConstraint: record }),
+    z.strictObject({ ...acceptance, action: z.literal('resize_bundle'), cadenceDays: count, compositionConstraint: record,
+      resizeLever: z.discriminatedUnion('kind', [
+        z.strictObject({ kind: z.literal('subscription.sized.parcel'),
+          value: z.strictObject({ coreLines: z.array(editLine).min(1), optInToSized: z.literal(true).optional() }) }),
+        z.strictObject({ kind: z.literal('portionMode'), value: z.strictObject({ portionMode: id, planDays: count }) }),
+      ]) }),
+  ]),
+]);
+export const editorEnvelope = z.strictObject({ request: z.looseObject({ subscriptionId: uuid }), locale });
+export const previewInput = editorEnvelope.extend({ request: editorRequest });
+export const subscriptionCommandInput = z.union([previewInput, lifecycleInput]);
+const editAction = z.enum(['update_package_template', 'swap_base_line', 'resize_bundle', 'update_bundle', 'update_base_mix',
+  'update_plan_length', 'update_portion', 'add_addon', 'remove_addon', 'update_addon_quantity']);
+const change = money.extend({ amountMinor: signedMinor });
+const pricedPreview = { currentTotal: money, newTotal: money, delta: change, packageEdit: z.object({
+  currentRecurringPrice: money, newRecurringPrice: money, delta: change, quoteHash: digest,
+  effectiveCycleAt: date.nullable(), priceAgreementPolicy: z.literal('lock_until_edit'),
+}) };
+const previewHeader = z.object({ subscriptionId: uuid, action: editAction, nextCycleAt: date.nullable(),
+  editCutoffAt: date.nullable(), templateVersion: count });
+const previewBase = z.object({
+  lockedCycle: z.object({ locked: z.boolean(), status: z.enum(['blocked_preflight', 'dunning']).nullable() }),
+  futureTemplate: z.object({ templateVersion: count, effectiveCycleAt: date.nullable(), priceAgreementPolicy: z.literal('lock_until_edit') }),
+});
+const quotedPreview = previewBase.extend({ preview: previewHeader.extend({ canApply: z.literal(true), blockedReason: z.null() }),
+  quoteHash: digest, quoteExpiresAt: date });
+const absentPreviewPrices = { currentTotal: z.never().optional(), newTotal: z.never().optional(),
+  delta: z.never().optional(), packageEdit: z.never().optional() };
+export const previewResult = z.union([
+  quotedPreview.extend(pricedPreview),
+  quotedPreview.extend({ ...absentPreviewPrices, preview: quotedPreview.shape.preview.extend({
+    action: editAction.exclude(['update_package_template', 'resize_bundle', 'update_bundle']),
+  }) }),
+  previewBase.extend({ ...absentPreviewPrices, quoteHash: z.never().optional(), quoteExpiresAt: z.never().optional(),
+    preview: previewHeader.extend({ canApply: z.literal(false),
+      blockedReason: z.enum(['not_active', 'payment_blocked', 'cycle_locked', 'missing_payment_method', 'edit_window_closed']) }),
+  }),
+]);
+export const editorApplyResult = z.object({ status: z.enum(['applied', 'replayed', 'noop']), subscriptionId: uuid,
+  action: editAction, subscriptionStatus: id, nextCycleAt: date.nullable(), templateVersion: count,
+  eventId: guid.nullable(), originalStatus: z.enum(['applied', 'noop']).optional(), outcome: z.never().optional() });
+
+const localized = z.object(Object.fromEntries(configuredLocales.map(key => [key, text]))).catchall(text);
+const candidate = z.object({ variantId: guid, sku: id, groupId: id, name: localized, isAddon: z.boolean(),
+  sellable: z.boolean(), selectable: z.boolean(), physicalSize: z.number().nonnegative(), demandPerUnit: minor, sellableNow: minor.nullable() });
+const sizedQuoteLine = z.object({ sku: id, productSlug: id, quantity: count, unitPriceGross: money, lineSubtotalGross: money,
+  pricingComponents: z.array(z.unknown()).optional(), tax: z.object({ included: z.literal(true), country: id, category: id,
+    vatRateBps: minor, legalBasis: id, netAmount: money, vatAmount: money, grossAmount: money }) });
+const agreedLine = z.object({ lineId: guid.nullable(), variantId: guid, sku: id, groupId: id,
+  qty: count, isAddon: z.boolean(), quoteLine: sizedQuoteLine });
+const sizedContext = z.object({ subscriptionId: guid, clientId: guid, binding: z.enum(['classic', 'sized.v1']), templateVersion: count,
+  cadenceDays: count, compositionConstraint: record.nullable(), nextCycleAt: date.nullable(), paidCycleCount: minor,
+  marker: z.object({ basisTemplateVersion: count, graduation: z.object({ cadenceDays: count,
+    sizeConstraint: record.optional(), lines: z.array(z.unknown()) }) }).nullable(),
+  lines: z.array(agreedLine), graduationLines: z.array(agreedLine) });
+export const editorCatalogueInput = z.strictObject({ ...careReference, mode: z.enum(['classic', 'sized']), optIn: z.boolean().optional(), locale });
+export const editorClassicCatalogue = z.object({ candidates: z.array(candidate), context: z.never().optional() });
+export const editorSizedCatalogue = z.object({ context: sizedContext, candidates: z.array(candidate) });
+
+const returnLine = z.strictObject({ orderItemId: guid, quantity: count, sku: trimmed(1, 120).optional(),
+  restockDisposition: z.enum(['restock', 'quarantine', 'scrap']).optional() });
+export const returnInput = z.strictObject({ orderRef: guid, reasonCode: id,
+  lines: z.array(returnLine).min(1).refine(lines =>
+    new Set(lines.map(line => line.orderItemId.toLowerCase())).size === lines.length),
+  customerNote: trimmed(0, 2000).optional(), locale });
+const deferredFields = <Keys extends string>(keys: readonly Keys[]) =>
+  Object.fromEntries(keys.map(key => [key, z.unknown().optional()])) as Record<Keys, z.ZodOptional<z.ZodUnknown>>;
+// The native schema checks line values and the configured reason after the availability refusal.
+export const returnEnvelope = z.strictObject({
+  ...deferredFields(returnInput.omit({ lines: true }).keyof().options),
+  lines: z.array(z.strictObject(deferredFields(returnLine.keyof().options))),
+});
+export const returnResult = z.object({ returnRequestId: guid, status: id, replayed: z.boolean() });
+
+const quantity = z.object({ dimension: z.enum(['mass', 'volume', 'count']), unscaled: text.regex(/^[1-9][0-9]{0,39}$/u),
+  scale: minor.max(12), unit: text.regex(/^[a-z][a-z0-9.-]*:[a-z][a-z0-9._-]*$/u).max(120) });
+// Published attributes can carry definition-specific localized text and references
+// as string maps. The wire exposes their values without the definitions.
+const attribute = z.union([text, z.boolean(), quantity, z.record(text, text)]);
+const product = z.object({ sku: id, slug: id, title: id, name: localized, description: localized, details: localized, media: text,
+  mediaAlt: localized, contents: text, prop65Warning: z.union([text, localized]).optional(), unitPrice: money,
+  permittedPurchaseModes: z.array(z.enum(['one_time', 'subscription'])),
+  physical: z.object({ netContent: quantity,
+    primaryUnitIdentifier: z.object({ scheme: id, issuer: id, value: id, internal: z.boolean().optional() }).nullable() }),
+  variantTitle: text.optional(), minQuantity: count.max(2_147_483_647).optional(),
+  attributes: z.record(text, z.union([attribute, z.array(attribute)])).optional(),
+});
+export const storefrontCatalogueInput = z.strictObject({ locale });
+export const storefrontCatalogueResult = z.object({ products: z.array(product) });
+export const demoTargetInput = z.strictObject({});
+export const demoTargetResult = z.object({ marked: z.boolean(), configurationId: id });

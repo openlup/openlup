@@ -1,6 +1,7 @@
 export function journeySelections(patterns: readonly string[]): string[][];
 export const browserJourneyGroups: string[][];
 export const storefrontProofGroupIndex: number;
+export const accountCareGroupIndex: number;
 export const catalogueProductsGroupIndex: number;
 export const remainderGroupIndex: number;
 export function browserGroupNeedsCatalogueTemplate(index: number): boolean;

@@ -1,3 +1,4 @@
+import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { choices } from '../shared/subscription-offer.ts';
 import type { Pool } from 'pg';
 import { createPostgresAccountReadSources, createPostgresCustomerOrderHistoryReadStore,
@@ -12,7 +13,6 @@ import { editorQuotePorts, sizedHostPorts } from './editor-ports.ts';
 
 const success = (value: unknown) => ({ ok: true as const,value });
 const refused = (code: string, status: 400 | 403 | 409 | 503 = 409) => ({ ok: false as const,code,status });
-const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(value);
 const unavailable = () => { throw new Error('starter_account_projection_binding_required'); };
 
 /** Narrow account projection, using the package's owned sources and eligibility functions. */
@@ -76,15 +76,29 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
       limits: { maximumPlanDays: Math.max(...choices(config.subscriptionOffers.classic.days)),maximumBaseLines: values.maximumBaseLines,
         maximumAddonLines: values.maximumAddonLines,maximumQuantity: values.maximumQuantity } });
     const sized = createPostgresSizedEditor({ ...sizedHostPorts(config,now,db),quotePort: ports.quotePort,policy: values.sized,withTransaction: transaction(false),now });
-    const dispatched = createOfferDispatchedSubscriptionEditor({ classic,sized,
+    // The chosen editor parses after offer binding, ownership and the apply acceptance fence.
+    const checkedRequest = <Request>(request: Request): Request => {
+      if (!accountSchemas.editorRequest.safeParse(request).success) throw new Error('subscription_reprice_invalid_request');
+      return request;
+    };
+    const dispatched = createOfferDispatchedSubscriptionEditor({
+      classic: {
+        preview: (actor, request) => classic.preview(actor, checkedRequest(request)),
+        apply: (actor, key, request) => classic.apply(actor, key, checkedRequest(request)),
+      },
+      sized: { ...sized,
+        preview: (actor, request) => sized.preview(actor, checkedRequest(request)),
+        apply: (actor, key, request) => sized.apply(actor, key, checkedRequest(request)),
+      },
       readBinding: (_actor,id) => owned(db,context,id) });
     return { ...dispatched,sized,ports };
   };
   const actor = (context: ActionContext): PackageEditActor => ({ actorId: context.actor.principalRef!,clientId: context.actor.customerRef! });
   const execute = (phase: 'preview' | 'apply'): NonNullable<ApplicationBindings['actions']['subscription.command']> => async (payload,context) => {
     if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required',403);
-    if (Object.keys(payload).some(key => !['request','locale'].includes(key)) || !isRecord(payload.request) || !uuid(payload.request.subscriptionId)) return refused('starter_input_invalid',400);
-    const request = payload.request;
+    const envelope = accountSchemas.editorEnvelope.safeParse(payload);
+    if (!envelope.success) return refused('starter_input_invalid',400);
+    const request = payload.request as typeof envelope.data.request;
     try {
       return await withConnection(async db => {
         await owned(db,context,request.subscriptionId as string);
@@ -121,9 +135,7 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
     'subscription.command': execute('apply'),
     'subscription.catalog': async (payload,context) => {
       if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required',403);
-      if (!uuid(payload.subscriptionRef) || !['classic','sized'].includes(String(payload.mode))
-        || payload.optIn !== undefined && typeof payload.optIn !== 'boolean'
-        || Object.keys(payload).some(key => !['subscriptionRef','mode','optIn','locale'].includes(key))) return refused('starter_input_invalid',400);
+      if (!accountSchemas.editorCatalogueInput.safeParse(payload).success) return refused('starter_input_invalid',400);
       try {
         return await withConnection(async db => {
           const id = payload.subscriptionRef as string, binding = await owned(db,context,id), editor = compose(db,context,id);

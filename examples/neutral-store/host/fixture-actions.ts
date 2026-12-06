@@ -1,3 +1,4 @@
+import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { createHash } from 'node:crypto';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
 import type { createFixtureBindings } from '@openlup/platform/storefront/testing';
@@ -96,8 +97,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
         cadenceDays: config.offer.defaultCadenceDays });
       if (!account) return refused('customer_session_required');
       const { subscriptionId, status, nextCycleAt, cadenceDays, line } = account;
-      if (Object.keys(input).some(key => key !== 'saveOfferFor')
-        || ('saveOfferFor' in input && typeof input.saveOfferFor !== 'string')) return refused('starter_input_invalid');
+      if (!accountSchemas.accountReadInput.safeParse(input).success) return refused('starter_input_invalid');
       if (input.saveOfferFor !== undefined && input.saveOfferFor !== subscriptionId) return refused('starter_subscription_not_found');
       const subscription = { subscriptionId, status, nextCycleAt, editCutoffAt: null };
       return success({
