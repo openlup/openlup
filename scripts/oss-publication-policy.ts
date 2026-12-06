@@ -84,9 +84,7 @@ export const PUBLIC_PACKAGE_COMMANDS: PublicPackageCommand[] = [
 ];
 export const PUBLIC_PACKAGE_EXECUTION_SURFACES: PublicPackageExecutionSurface[] = [
   { path: "examples/neutral-store/package.json", digest: "sha256-470a56209613f0de2bb69c92065204cc17630215cb7b77b271279ee24726f34e" },
-  { path: "examples/neutral-store/templates/owned-client/unit/package.json", digest: "sha256-8b92173e95a131fc15ebde54bbcd4e4a5333a49ddba5d3fa28cd93d18f78d978" },
   { path: "examples/neutral-store/test/fixtures/client-unit/package.json", digest: "sha256-8b92173e95a131fc15ebde54bbcd4e4a5333a49ddba5d3fa28cd93d18f78d978" },
-  { path: "examples/storefront-fixture-ui/blocks/package.json", digest: "sha256-8b92173e95a131fc15ebde54bbcd4e4a5333a49ddba5d3fa28cd93d18f78d978" },
   { path: "package.json", digest: packageExecutionDigest({ scripts: Object.fromEntries(PUBLIC_PACKAGE_COMMANDS.map(({ name, command }) => [name, command])) }) },
   { path: "packages/core/package.json", digest: "sha256-4f6bcde0848f6c84669b06720154b12e47a3f73d75a1cfd7f54fd7802bc745ca" },
   { path: "packages/outbox/package.json", digest: "sha256-a41d2e9592ebc05ec32262abc2d14081fd2503ca690a6149925f003494f96230" },

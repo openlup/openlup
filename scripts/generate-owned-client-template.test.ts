@@ -19,6 +19,11 @@ test('the owned client template equals its generator output, and a fixture view 
   try {
     await mkdir(dirname(join(temporary, proof)), { recursive: true });
     for (const path of [source, output, proof]) await cp(join(root, path), join(temporary, path), { recursive: true });
+    const defaultProof = join(temporary, proof);
+    const pristine = await readFile(defaultProof, 'utf8');
+    await writeFile(defaultProof, pristine + '\n');
+    await expect(generateOwnedClientTemplate(temporary, { check: true })).rejects.toThrow('template drift at manifest.json');
+    await writeFile(defaultProof, pristine);
     const view = join(temporary, source, 'src/checkout.tsx');
     await writeFile(view, (await readFile(view, 'utf8')).replace('Place order', 'Submit order'));
     await expect(generateOwnedClientTemplate(temporary, { check: true })).rejects.toThrow('template drift at unit/src/checkout.tsx');

@@ -1,8 +1,6 @@
 {
   "files": [
     "index.html",
-    "package-lock.json",
-    "package.json",
     "src/bindings.ts",
     "src/checkout.tsx",
     "src/env.d.ts",
@@ -16,7 +14,8 @@
   "host": {
     "client": {
       "directory": "owned/client",
-      "buildCommand": "npm run build",
+      "dependencyMode": "application",
+      "buildCommand": "vite build",
       "outputDirectory": "dist",
       "paths": [
         "/checkout",
@@ -26,7 +25,7 @@
       ],
       "development": {
         "origin": "http://127.0.0.1:4321",
-        "command": "npm run dev"
+        "command": "vite"
       }
     },
     "surfaceClients": {
@@ -57,6 +56,7 @@
     "autoProgress": [],
     "recheck": "npm run proof:postgres -- --scenario {scenario}"
   },
+  "proofDefaultsSha256": "d14804267913c1fe9deab435ac68c206592e094fd90e3e2fb6250062dccba6cc",
   "blocks": [
     {
       "id": "checkout",
@@ -95,8 +95,6 @@
       ],
       "files": [
         "index.html",
-        "package-lock.json",
-        "package.json",
         "src/bindings.ts",
         "src/checkout.tsx",
         "src/env.d.ts",
@@ -131,8 +129,6 @@
       ],
       "files": [
         "index.html",
-        "package-lock.json",
-        "package.json",
         "src/bindings.ts",
         "src/checkout.tsx",
         "src/env.d.ts",
@@ -167,8 +163,6 @@
       ],
       "files": [
         "index.html",
-        "package-lock.json",
-        "package.json",
         "src/bindings.ts",
         "src/checkout.tsx",
         "src/env.d.ts",

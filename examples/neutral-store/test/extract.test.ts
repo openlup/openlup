@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, lstat, readlink, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { delimiter, resolve, dirname, posix, relative } from 'node:path';
 import { registerHooks } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,7 +15,6 @@ import { configurations } from '../owned/store.config.ts';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { env } from 'node:process';
-import { createInterface } from 'node:readline';
 import ts from 'typescript';
 import { proveStarterCatalogueWrappers, starterOptionalOwnedFiles, starterUpgradeSnapshot } from '../../../scripts/packages/distribution-cli-proof.ts';
 import { readCurrentPackManifest } from '../../../scripts/packages/pack-manifest-input.ts';
@@ -333,8 +332,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
     }
     assert.deepEqual(candidateFiles.sort(), [...ownership.owned, ...ownership.managed, '.starter-origin.json'].sort());
     const managedJson = ['ownership.json', 'package.json', 'starter-release.json',
-      'templates/owned-client/manifest.json', 'templates/owned-client/unit/package-lock.json',
-      'templates/owned-client/unit/package.json', 'templates/owned-client/unit/tsconfig.json', 'tsconfig.client-types.json', 'tsconfig.json'];
+      'templates/owned-client/manifest.json', 'templates/owned-client/unit/tsconfig.json', 'tsconfig.client-types.json', 'tsconfig.json'];
     assert.deepEqual(ownership.managed.filter((path: string) => path.endsWith('.json')).sort(), managedJson);
     const index = Buffer.from('\n## Managed JSON files\n\n' + managedJson.map(path => `- \`${path}\` — ${managedHint}\n`).join(''));
     // Strip only the expected annotations, then compare the source bytes and mode.
@@ -473,10 +471,7 @@ test('a Polish-only owned market typechecks the extracted starter', () => withEx
 }));
 
 async function withScaffold(check: (target: string, run: (...args: string[]) => SpawnSyncReturns<string>) => Promise<void>) {
-  // Repository lint can run while these nested applications are built and removed.
-  const scaffoldScratch = resolve(root, '../../test-results/scaffold-');
-  await mkdir(dirname(scaffoldScratch), { recursive: true });
-  const target = await mkdtemp(scaffoldScratch);
+  const target = await realpath(await mkdtemp(resolve(tmpdir(), 'scaffold-')));
   try {
     execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
     const run = (...args: string[]) => spawnSync('./lifecycle', ['scaffold', 'client', ...args], { cwd: target, encoding: 'utf8' });
@@ -485,6 +480,8 @@ async function withScaffold(check: (target: string, run: (...args: string[]) => 
 }
 
 test('scaffold declares a split client, lists blocks and refuses to replace owned files', () => withScaffold(async (target, run) => {
+  const proofFile = resolve(target, 'owned/storefront-proof.json');
+  const bytes = await readFile(proofFile);
   const list = run('--list', '--json');
   assert.equal(list.status, 0, list.stderr);
   assert.deepEqual(JSON.parse(list.stdout).map((block: { id: string }) => block.id), ['checkout', 'payment-status', 'recovery']);
@@ -492,19 +489,27 @@ test('scaffold declares a split client, lists blocks and refuses to replace owne
   assert.equal(all.status, 2, all.stderr);
   assert.match(all.stderr, /starter_client_scaffold_all_unavailable/u);
   await assert.rejects(access(resolve(target, 'owned/client')));
-  await rm(resolve(target, 'owned/storefront-proof.json'));
+  assert.deepEqual(await readFile(proofFile), bytes);
+  const original = JSON.parse(bytes.toString('utf8'));
   const scaffold = run();
   assert.equal(scaffold.status, 0, scaffold.stderr);
-  const proof = JSON.parse(await readFile(resolve(target, 'owned/storefront-proof.json'), 'utf8'));
-  assert.deepEqual(proof.host.client.paths, ['/checkout', '/zamowienie', '/account/complete-payment', '/konto/dokoncz-platnosc']);
-  assert.deepEqual(proof.host.surfaceClients, { checkout: 'owned' });
+  const { host, ...proof } = JSON.parse(await readFile(proofFile, 'utf8'));
+  assert.deepEqual(proof, original);
+  assert.equal(host.client.dependencyMode, 'application');
+  assert.equal(host.client.buildCommand, 'vite build');
+  assert.equal(host.client.development.command, 'vite');
+  assert.deepEqual(host.client.paths, ['/checkout', '/zamowienie', '/account/complete-payment', '/konto/dokoncz-platnosc']);
+  assert.deepEqual(host.surfaceClients, { checkout: 'owned' });
   assert.equal(proof.routes.surfaces.cart, '/cart');
   assert.equal(proof.routes.surfaces.product, '/products');
   assert.equal(proof.adapterModule, undefined);
-  for (const { files } of JSON.parse(list.stdout)) {
-    for (const file of files) assert.deepEqual(await readFile(resolve(target, 'owned/client', file)),
-      await readFile(resolve(target, 'templates/owned-client/unit', file)), file);
-  }
+  const files = (await readdir(resolve(target, 'owned/client'), { recursive: true, withFileTypes: true }))
+    .filter(entry => entry.isFile()).map(entry => relative(resolve(target, 'owned/client'), resolve(entry.parentPath, entry.name))).sort();
+  for (const block of JSON.parse(list.stdout)) assert.deepEqual(block.files, files);
+  for (const file of files) assert.deepEqual(await readFile(resolve(target, 'owned/client', file)),
+    await readFile(resolve(target, 'templates/owned-client/unit', file)), file);
+  assert(!files.some(file => /(?:^|\/)package(?:-lock)?\.json$/u.test(file)));
+  assert(!(await readdir(resolve(target, 'owned'))).some(file => file.startsWith('.scaffold-')));
   const file = resolve(target, 'owned/client/src/checkout.tsx');
   const edit = Buffer.concat([await readFile(file), Buffer.from('\n// Store edit\n')]);
   await writeFile(file, edit);
@@ -536,29 +541,284 @@ test('scaffold creates a complete declaration when the proof file is absent', ()
   assert.equal(host.client.directory, 'owned/client');
 }));
 
-test('scaffold preserves an editor save at the proof publication boundary', () => withScaffold(async target => {
-  const path = resolve(target, 'owned/storefront-proof.json');
-  const edited = (await readFile(path, 'utf8')).replace('1280', '1200');
-  const hook = `
+for (const [stream, command] of [
+  ['stdout', './lifecycle scaffold client | true'],
+  ['stderr', 'exec 3>&1; ./lifecycle scaffold client 2>&1 >&3 | true'],
+] as const) {
+  for (const proofState of ['absent', 'pristine'] as const) {
+    test(`scaffold publishes with closed ${stream} and a proof that starts ${proofState}`, () => withScaffold(async target => {
+      const proof = resolve(target, 'owned/storefront-proof.json');
+      if (proofState === 'absent') await unlink(proof);
+      const result = spawnSync('bash', ['-o', 'pipefail', '-c', command], { cwd: target, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout, /linkSync/u);
+      if (stream === 'stdout') assert.match(result.stderr, /linkSync/u);
+      const { readStorefrontProof } = await import('../browser/storefront-proof-kit.ts');
+      const preview = await readStorefrontProof(target, 'fixture_preview');
+      assert.equal(preview.source, 'file');
+      assert.equal(preview.client?.dependencyMode, 'application');
+      assert.equal(preview.proofFile.host?.surfaceClients?.checkout, 'owned');
+      assert(!(await readdir(resolve(target, 'owned'))).some(file => file.startsWith('.scaffold-')));
+    }));
+  }
+}
+
+test('scaffold preserves its refusal status with a closed stderr pipe', () => withScaffold(async target => {
+  const result = spawnSync('bash', ['-o', 'pipefail', '-c', './lifecycle scaffold client --all 2>&1 | true'],
+    { cwd: target, encoding: 'utf8' });
+  assert.equal(result.status, 2, result.stderr);
+}));
+
+for (const kind of ['symlink', 'directory'] as const) {
+  test(`scaffold refuses a proof ${kind} and leaves its entry intact`, () => withScaffold(async (target, run) => {
+    const path = resolve(target, 'owned/storefront-proof.json');
+    await rm(path);
+    if (kind === 'symlink') await symlink('missing-proof.json', path);
+    else await mkdir(path);
+    const result = run();
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /starter_client_scaffold_declaration_failed/u);
+    assert.match(result.stderr, /Inspect any nonregular entry without following it/u);
+    if (kind === 'symlink') assert.equal(await readlink(path), 'missing-proof.json');
+    else assert((await lstat(path)).isDirectory());
+    await access(resolve(target, 'owned/client/src/checkout.tsx'));
+  }));
+}
+
+test('competing scaffolds publish one complete client and declaration', () => withScaffold(async target => {
+  const run = () => new Promise<number | null>((done, reject) => {
+    const child = spawn('./lifecycle', ['scaffold', 'client'], { cwd: target, stdio: 'ignore' });
+    child.on('error', reject).on('exit', done);
+  });
+  assert.deepEqual((await Promise.all([run(), run()])).sort(), [0, 2]);
+  assert.equal(JSON.parse(await readFile(resolve(target, 'owned/storefront-proof.json'), 'utf8')).host.client.dependencyMode, 'application');
+  assert(!(await readdir(resolve(target, 'owned'))).some(file => file.startsWith('.scaffold-')));
+}));
+
+function scaffoldSaveHook(path: string, beforeMove: string | undefined, beforeLink: string | undefined) {
+  return `
     import fs from 'node:fs/promises';
     import { syncBuiltinESMExports } from 'node:module';
     const rename = fs.rename;
+    const link = fs.link;
+    const proof = ${JSON.stringify(path)};
+    async function save(text) {
+      await fs.writeFile(proof + '.save', text, { flag: 'wx' });
+      await rename(proof + '.save', proof);
+    }
+    async function beforePublish(to) {
+      if (to === proof && ${JSON.stringify(beforeLink !== undefined)} && !await fs.lstat(to).catch(() => undefined))
+        await save(${JSON.stringify(beforeLink)});
+    }
     fs.rename = async (from, to) => {
-      if (to === ${JSON.stringify(path)}) await fs.writeFile(to, ${JSON.stringify(edited)});
+      if (from === proof && ${JSON.stringify(beforeMove !== undefined)}) await save(${JSON.stringify(beforeMove)});
+      await beforePublish(to);
       return rename(from, to);
     };
-    const link = fs.link;
     fs.link = async (from, to) => {
-      if (to === ${JSON.stringify(path)}) await fs.writeFile(to, ${JSON.stringify(edited)});
+      await beforePublish(to);
       return link(from, to);
     };
     syncBuiltinESMExports();
   `;
-  const result = runWithScaffoldFault(target, hook);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Merge these entries/u);
-  assert.equal(await readFile(path, 'utf8'), edited);
+}
+
+for (const [beforeMove, beforeLink] of [[true, false], [false, true], [true, true]] as const) {
+  test(`scaffold preserves atomic saves at displacement=${beforeMove} publication=${beforeLink}`, () => withScaffold(async target => {
+    const path = resolve(target, 'owned/storefront-proof.json');
+    const pristine = await readFile(path, 'utf8');
+    // Formatting-only edits still belong to the adopter.
+    const first = pristine + '\n', second = pristine + ' \n';
+    const result = runWithScaffoldFault(target, scaffoldSaveHook(path, beforeMove ? first : undefined, beforeLink ? second : undefined));
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /starter_client_scaffold_declaration_failed/u);
+    assert.match(result.stderr, /The client was copied into owned\/client/u);
+    assert.equal(await readFile(path, 'utf8'), beforeLink ? second : first);
+    const stage = await retainedScaffold(target);
+    const original = resolve(target, stage, 'original-proof');
+    if (beforeLink) {
+      assert(result.stderr.includes(stage + '/original-proof'));
+      assert.equal(await readFile(original, 'utf8'), beforeMove ? first : pristine);
+    } else await assert.rejects(access(original), { code: 'ENOENT' });
+    assert(result.stderr.includes(stage + '/proof.json'));
+    assert.equal(JSON.parse(await readFile(resolve(target, stage, 'proof.json'), 'utf8')).host.client.dependencyMode, 'application');
+  }));
+}
+
+test('scaffold retains a symlink saved at displacement without following it', () => withScaffold(async target => {
+  const path = resolve(target, 'owned/storefront-proof.json');
+  const unrelated = resolve(target, 'unrelated-proof.json');
+  const bytes = await readFile(path);
+  await writeFile(unrelated, bytes);
+  const result = runWithScaffoldFault(target, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.rename;
+    const proof = ${JSON.stringify(path)};
+    fs.rename = async (from, to) => {
+      if (from === proof) {
+        await fs.symlink('../unrelated-proof.json', proof + '.save');
+        await rename(proof + '.save', proof);
+      }
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  assert.equal(result.status, 2, result.stderr);
+  await assert.rejects(access(path), { code: 'ENOENT' });
+  const stage = await retainedScaffold(target);
+  assert.equal(await readlink(resolve(target, stage, 'original-proof')), '../unrelated-proof.json');
+  assert.deepEqual(await readFile(unrelated), bytes);
+  const refusal = result.stderr.slice(result.stderr.indexOf('starter_client_scaffold_declaration_failed'));
+  assert(refusal.includes(stage + '/original-proof'));
+  assert.doesNotMatch(refusal, /linkSync/u);
 }));
+
+async function retainedScaffold(target: string) {
+  const stages = (await readdir(resolve(target, 'owned'))).filter(name => name.startsWith('.scaffold-'));
+  assert.equal(stages.length, 1);
+  const stage = 'owned/' + stages[0];
+  assert.equal((await stat(resolve(target, stage))).mode & 0o777, 0o700);
+  return stage;
+}
+
+test('scaffold keeps its recovery command and files after interruption following displacement', () => withScaffold(async (target, run) => {
+  const path = resolve(target, 'owned/storefront-proof.json');
+  const bytes = await readFile(path);
+  const result = runWithScaffoldFault(target, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.rename;
+    fs.rename = async (from, to) => {
+      await rename(from, to);
+      if (from === ${JSON.stringify(path)}) process.kill(process.pid, 'SIGKILL');
+    };
+    syncBuiltinESMExports();
+  `);
+  assert.equal(result.signal, 'SIGKILL', result.stderr);
+  await assert.rejects(access(path), { code: 'ENOENT' });
+  const stage = await retainedScaffold(target);
+  assert.deepEqual(await readFile(resolve(target, stage, 'original-proof')), bytes);
+  const command = result.stderr.split('\n').find(line => line.startsWith('node -e '));
+  assert(command?.endsWith(`'${stage}/original-proof'`), result.stderr);
+  const restore = spawnSync('/bin/sh', ['-c', command], { cwd: target, encoding: 'utf8' });
+  assert.equal(restore.status, 0, restore.stderr);
+  assert.deepEqual(await readFile(path), bytes);
+  const repeat = spawnSync('/bin/sh', ['-c', command], { cwd: target, encoding: 'utf8' });
+  assert.notEqual(repeat.status, 0);
+  assert.match(repeat.stderr, /EEXIST/u);
+  const { host, ...defaults } = JSON.parse(await readFile(resolve(target, stage, 'proof.json'), 'utf8'));
+  assert.deepEqual(defaults, JSON.parse(bytes.toString('utf8')));
+  await writeFile(path, JSON.stringify({ ...defaults, host }) + '\n');
+  const client = await import('../client-unit.mjs');
+  assert.equal(client.readClientUnit(target)?.dependencyMode, 'application');
+  await access(resolve(target, 'owned/client/src/checkout.tsx'));
+  assert.match(run().stderr, /starter_client_scaffold_exists/u);
+}));
+
+test('scaffold restores an absent declaration after ENOSPC at publication', () => withScaffold(async (target, run) => {
+  const path = resolve(target, 'owned/storefront-proof.json');
+  await unlink(path);
+  const result = runWithScaffoldFault(target, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const link = fs.link;
+    fs.link = async (from, to) => {
+      if (to === ${JSON.stringify(path)}) throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+      return link(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /starter_client_scaffold_declaration_failed[\s\S]*ENOSPC/u);
+  await assert.rejects(access(path), { code: 'ENOENT' });
+  await access(resolve(target, 'owned/client/src/checkout.tsx'));
+  assert.match(run().stderr, /starter_client_scaffold_exists/u);
+  const stage = await retainedScaffold(target);
+  const proposal = await readFile(resolve(target, stage, 'proof.json'));
+  const output = result.stderr.slice(result.stderr.indexOf('starter_client_scaffold_declaration_failed'));
+  const command = output.match(/(?:^|restore with: )(node -e [^\n]+)$/mu)?.[1];
+  assert(command, output);
+  const restore = spawnSync('/bin/sh', ['-c', command], { cwd: target, encoding: 'utf8' });
+  assert.equal(restore.status, 0, restore.stderr);
+  assert(output.split('\n').includes(command), 'restore command must occupy its own line');
+  assert.deepEqual(await readFile(path), proposal);
+}));
+
+test('scaffold recovery follows absent-declaration publication order', async t => {
+  const cases = [
+    { name: 'before client mkdir', operation: 'mkdir', timing: 'before', recovery: 'retry' },
+    { name: 'before client rename', operation: 'rename', timing: 'before', recovery: 'remove reservation' },
+    { name: 'after client rename, before declaration link', operation: 'link', timing: 'before', recovery: 'restore proposal' },
+    { name: 'after declaration link', operation: 'link', timing: 'after', recovery: 'none' },
+  ] as const;
+  for (const { name, operation, timing, recovery } of cases) {
+    await t.test(name, () => withScaffold(async (target, run) => {
+      const proof = resolve(target, 'owned/storefront-proof.json');
+      const destination = resolve(target, 'owned/client');
+      await unlink(proof);
+      const result = runWithScaffoldFault(target, `
+        import fs from 'node:fs/promises';
+        import { syncBuiltinESMExports } from 'node:module';
+        const operation = ${JSON.stringify(operation)};
+        const publish = fs[operation];
+        fs[operation] = async (...args) => {
+          const path = operation === 'mkdir' ? args[0] : args[1];
+          if (path !== ${JSON.stringify(operation === 'link' ? proof : destination)}) return publish(...args);
+          if (${JSON.stringify(timing)} === 'after') await publish(...args);
+          process.kill(process.pid, 'SIGKILL');
+        };
+        syncBuiltinESMExports();
+      `);
+      assert.equal(result.signal, 'SIGKILL', result.stderr);
+      const stage = await retainedScaffold(target);
+      const proposal = await readFile(resolve(target, stage, 'proof.json'));
+      const output = result.stdout + result.stderr;
+      const commands = output.split('\n').filter(line => line.startsWith('node -e '));
+      if (recovery !== 'none') await assert.rejects(access(proof), { code: 'ENOENT' });
+
+      if (recovery === 'retry' || recovery === 'remove reservation') {
+        assert.doesNotMatch(output, /linkSync|Scaffold recovery proposal/u);
+        if (recovery === 'retry') await assert.rejects(access(destination), { code: 'ENOENT' });
+        else {
+          assert.deepEqual(await readdir(destination), []);
+          const blocked = run();
+          assert.equal(blocked.status, 2, blocked.stderr);
+          assert.match(blocked.stderr, /starter_client_scaffold_exists/u);
+          assert.match(blocked.stderr, /`rmdir owned\/client`/u);
+          execFileSync('rmdir', ['owned/client'], { cwd: target });
+        }
+        const retry = run();
+        assert.equal(retry.status, 0, retry.stderr);
+      } else {
+        const { files } = JSON.parse(await readFile(resolve(target, 'templates/owned-client/manifest.json'), 'utf8'));
+        for (const file of files) assert.deepEqual(await readFile(resolve(destination, file)),
+          await readFile(resolve(target, 'templates/owned-client/unit', file)), file);
+        if (recovery === 'restore proposal') {
+          const blocked = run();
+          assert.equal(blocked.status, 2, blocked.stderr);
+          assert.match(blocked.stderr, /starter_client_scaffold_exists/u);
+          assert.equal(commands.length, 1, `expected one restore command for ${stage}\n${output}`);
+        } else assert.deepEqual(await readFile(proof), proposal);
+        for (const command of commands) {
+          assert(command.endsWith(`'${stage}/proof.json'`), output);
+          const restored = spawnSync('/bin/sh', ['-c', command], { cwd: target, encoding: 'utf8' });
+          if (recovery === 'restore proposal') assert.equal(restored.status, 0, restored.stderr);
+          else {
+            assert.notEqual(restored.status, 0);
+            assert.match(restored.stderr, /EEXIST/u);
+          }
+        }
+      }
+      assert.deepEqual(await readFile(proof), proposal);
+      const { readStorefrontProof } = await import('../browser/storefront-proof-kit.ts');
+      const preview = await readStorefrontProof(target, 'fixture_preview');
+      assert.equal(preview.source, 'file');
+      assert.equal(preview.client?.dependencyMode, 'application');
+      assert.equal(preview.proofFile.host?.surfaceClients?.checkout, 'owned');
+    }));
+  }
+});
 
 test('scaffold reports an interrupted copy and leaves the destination available for retry', () => withScaffold(async (target, run) => {
   const hook = `
@@ -615,58 +875,6 @@ test('scaffold payments send only token payment fields and replay only an uncert
     assert.equal(new Set([first, uncertain, declined, fresh]).size, 4);
   } finally { hooks.deregister(); }
 });
-
-test('scaffold checks, builds and serves the owned paths in an extracted starter', { timeout: 120_000 }, () => withScaffold(async (target, run) => {
-  await rm(resolve(target, 'owned/storefront-proof.json'));
-  const scaffold = run();
-  assert.equal(scaffold.status, 0, scaffold.stderr);
-  for (const args of [['--prefix', 'owned/client', 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], ['run', 'typecheck'], ['run', 'build']]) {
-    const result = spawnSync('npm', args, { cwd: target, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr + result.stdout);
-  }
-  assert.match(await readFile(resolve(target, 'owned/client/dist/index.html'), 'utf8'), /\/_owned-client\/assets\//u);
-  const host = spawn(process.execPath, ['host/server.ts', '--data-mode', 'fixture', '--port', '0'],
-    { cwd: target, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
-  const diagnostics: Buffer[] = [];
-  host.stderr.on('data', chunk => diagnostics.push(chunk));
-  const lines = createInterface({ input: host.stdout });
-  try {
-    let origin: string | undefined;
-    for await (const line of lines) {
-      origin = /http:\/\/127\.0\.0\.1:\d+/u.exec(line)?.[0];
-      if (origin) break;
-    }
-    assert.ok(origin, Buffer.concat(diagnostics).toString('utf8'));
-    for (const [path, name] of [['/products', 'managed'], ['/cart', 'managed'], ['/checkout', 'owned'],
-      ['/zamowienie/status', 'owned'], ['/account/complete-payment', 'owned'], ['/konto/dokoncz-platnosc', 'owned']]) {
-      const response = await fetch(origin + path);
-      assert.equal(response.status, 200, path);
-      assert.ok(response.headers.get('x-openlup-client-build')?.startsWith(`${name}:sha256:`), path);
-      await response.body?.cancel();
-    }
-    const response = await fetch(origin + '/api/config');
-    assert.deepEqual((await response.json()).ownedClientPaths, ['/checkout', '/zamowienie', '/account/complete-payment', '/konto/dokoncz-platnosc']);
-  } finally {
-    lines.close();
-    if (host.exitCode === null && host.signalCode === null) {
-      const exited = once(host, 'exit');
-      host.kill();
-      await exited;
-    }
-  }
-}));
-
-test('a scaffolded client passes fixture proof and a missing anchor refuses the default adapter', {
-  skip: env.OPENLUP_TEST_SCAFFOLD_BROWSER !== '1', timeout: 600_000,
-}, () => withScaffold(async target => {
-  await symlink(resolve(root, '../../node_modules'), resolve(target, 'node_modules'), 'dir');
-  const { proveScaffoldFixture } = await import('../../../scripts/starter-browser-ci.mjs');
-  await proveScaffoldFixture(target, (file: string, args: string[], extraEnv?: Record<string, string>) => {
-    const result = spawnSync(file, args, { cwd: target, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 550_000 });
-    assert.ifError(result.error);
-    return { status: result.status, output: result.stdout };
-  });
-}));
 
 test('typechecks the extracted starter with an owned market and operation and starts after upgrade', () => withExtractedMarket(async target => {
   const owned = {

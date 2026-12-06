@@ -344,6 +344,8 @@ test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no c
   assert.equal(json.status, 0);
   assert.equal(text.status, 0);
   const table = oneLine(json.stdout);
+  assert.equal(table.starter_client_scaffold_declaration_failed.recheck, 'Run `npm run proof:fixture`.');
+  assert.match(table.starter_proof_database_marker_required.fix, /`\.\/lifecycle mark-disposable`\./u);
   assert.match(table.starter_port_invalid.fix,
     /^Direct host: Pass --port <1024–65535>, or pass --port 0 on a database-less loopback host\. Lifecycle commands: .*OPENLUP_STARTER_PORT.*unset it/u);
   const codes = Object.keys(table);
@@ -386,6 +388,19 @@ test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no c
   const wrong = invoke('--json', '--configuration', 'coffee');
   assert.match(wrong.stderr, /^starter_argument_unknown\nFix: Use `\.\/lifecycle refusals`/u);
   assert.equal(wrong.status, 2);
+});
+
+test('catalogue retry guidance delimits commands ending in a quoted argument', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { catalogueApplyFix } from './lifecycle-refusals.mjs';
+    const invocation = "npm run catalogue:apply -- --configuration 'custom store'";
+    const context = { activity: 'catalogue apply', invocation, freshReprice: invocation, repriceStarted: false };
+    for (const code of ['operator_required', 'operator_mismatch', 'starter_catalogue_reprice_required', 'starter_catalogue_reprice_review_required']) {
+      assert.ok(catalogueApplyFix({ code }, context).includes('\`' + invocation + '\`'), code);
+    }
+  `], { cwd: root, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 const recipeApp = processEnv.OPENLUP_STARTER_CATALOGUE_RECIPE_APP;

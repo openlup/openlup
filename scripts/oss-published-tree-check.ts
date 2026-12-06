@@ -279,7 +279,7 @@ function assertMaterializedExecutionReferences(root: string, paths: Set<string>,
   for (const path of paths) {
     if (!(path.startsWith("mcp/") || path.endsWith(".md") || path === ".env.example") || (!path.endsWith(".md") && !path.endsWith(".json") && !path.endsWith(".json.example") && path !== ".env.example")) continue;
     // These installed recipes run from the extracted starter application root.
-    const npmContext = /^packages\/core\/docs\/guide\/how-to\/(?:build\/customize-the-starter|extend\/catalogue-extension)\.md$/u.test(path)
+    const npmContext = /^packages\/core\/docs\/guide\/how-to\/(?:build\/(?:customize-the-starter|own-the-client)|extend\/catalogue-extension)\.md$/u.test(path)
       ? "examples/neutral-store/package.json" : path;
     const contents = readFileSync(join(root, path), "utf8"); const [manifestPath, knownCommands] = packageCommands(npmContext); assertModeledNpmOptions(path, contents);
     for (const match of contents.matchAll(/\bnpm\s+(?:(?:(?:--workspaces|-ws)(?:=[^\s`"']+)?|(?:--workspace|-w|--prefix|-C|--loglevel|--color)(?:=|\s+)[^\s`"']+|--[\w-]+(?:=[^\s`"']+)?|-[A-Za-z]+)\s+)*(?:(?:run(?:-script)?|rum|urn)\s+(?:(?:(?:--workspaces|-ws)(?:=[^\s`"']+)?|(?:--workspace|-w|--prefix|-C|--loglevel|--color)(?:=|\s+)[^\s`"']+|--[\w-]+(?:=[^\s`"']+)?|-[A-Za-z]+)\s+)*([\w:-]+)|(test|start|stop|restart|t|tst))(?:(?:\s+(?:(?:--workspaces|-ws)(?:=[^\s`"']+)?|(?:--workspace|-w|--prefix|-C|--loglevel|--color)(?:=|\s+)[^\s`"']+|--[\w-]+(?:=[^\s`"']+)?|-[A-Za-z]+))*)\b/gu)) {

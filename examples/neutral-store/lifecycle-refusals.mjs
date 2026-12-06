@@ -21,9 +21,9 @@ const reviewCommand = 'npm run catalogue:apply -- --reprice';
 export const repriceRecovery = (verify = 'npm run catalogue:apply', review = reviewCommand) =>
   `Run ${verify} to verify committed prices read-only, then run ${review} to review any remaining change.`;
 export const repriceReview = (review = reviewCommand) =>
-  `A fresh review by the reviewing administrator is required. Start a fresh --reprice by running ${review}, then review the current amounts and approve again.`;
+  `A fresh review by the reviewing administrator is required. Start a fresh --reprice by running \`${review}\`, then review the current amounts and approve again.`;
 export const repriceRequired = (review = reviewCommand) =>
-  `To change the live price, run ${review}. To keep it, set the declared amount to the live price.`;
+  `To change the live price, run \`${review}\`. To keep it, set the declared amount to the live price.`;
 const applyAgain = 'Repeat catalogue apply after correcting the prerequisite.';
 const review = 'Reload the current draft and head. Prepare the current revision and obtain its own approval.';
 const originalActor = 'Have the original issuing administrator sign in';
@@ -53,7 +53,7 @@ export function catalogueApplyFix(finding, { activity, invocation, freshReprice,
   if (['operator_required', 'starter_auth_invalid', 'draft_operator_required', 'catalog_draft_operator_required',
     'catalog_operator_required', 'publisher_not_authorized'].includes(code)) {
     const restart = repriceStarted ? 'Use an active administrator when restarting with the same flags.'
-      : `Restart ${activity} with the same flags under an active administrator. Run ${invocation}.`;
+      : `Restart ${activity} with the same flags under an active administrator. Run \`${invocation}\`.`;
     // The owner also uses this code for command refusals without exposing a receipt actor.
     return code === 'publisher_not_authorized'
       ? `${restart} If replaying a receipt known to belong to another administrator, use its original issuing administrator.`
@@ -61,7 +61,7 @@ export function catalogueApplyFix(finding, { activity, invocation, freshReprice,
   }
   if (['starter_catalogue_publication_actor_mismatch', 'operator_mismatch', 'catalog_operator_mismatch',
     'catalog_draft_command_actor_mismatch'].includes(code))
-    return repriceStarted ? `${originalActor}.` : `${original} Run ${invocation}.`;
+    return repriceStarted ? `${originalActor}.` : `${original} Run \`${invocation}\`.`;
   if (code === 'starter_catalogue_reprice_review_required') return repriceStarted
     ? 'Use the reviewing administrator and the effective list for the next review.' : repriceReview(freshReprice);
   if (code === 'starter_catalogue_reprice_required') return repriceRequired(freshReprice);
@@ -184,7 +184,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Run `./lifecycle scaffold client` for the available blocks.', recheck: 'Run `./lifecycle scaffold client --list --json`.',
   },
   starter_client_scaffold_declaration_failed: {
-    fix: 'Restore or create a complete proof file and merge the scaffold host entries.', recheck: 'Run npm run proof:fixture.',
+    fix: 'Follow the printed recovery command or reconcile retained edits and merge host from the staged proposal.', recheck: 'Run `npm run proof:fixture`.',
   },
   starter_client_scaffold_exists: {
     fix: 'Use the existing client or choose a store without one.',
@@ -240,7 +240,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   },
   starter_proof_database_marker_required: {
     cause: 'The storefront proof requires explicit admission of the disposable database.',
-    fix: 'Provision a fresh disposable PostgreSQL cluster and register its empty database with ./lifecycle mark-disposable.',
+    fix: 'Provision a fresh disposable PostgreSQL cluster and register its empty database with `./lifecycle mark-disposable`.',
     recheck: 'Run the proof again with the marked database URL.',
   },
   starter_proof_database_marker_unreadable: {
