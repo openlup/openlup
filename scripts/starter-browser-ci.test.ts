@@ -189,6 +189,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     try {
       await mkdir(join(directory, 'owned'));
       await writeFile(join(directory, 'owned/storefront-proof.json'), '{}');
+      await writeFile(join(directory, 'package-lock.json'), '{}');
       const run = async () => ({ status: 1, output: 'private command output' });
       await expect(proveScaffoldFixture(directory, run).catch(error => {
         const failure = starterBrowserFailure(error, 'scaffold_fixture_proof');

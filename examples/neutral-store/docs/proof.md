@@ -37,7 +37,12 @@ purchase result to `host_binding_required` to pass a database-less run.
 
 On macOS or Linux, install the packages selected by the application's README
 and run `npx --no -- playwright install chromium --only-shell` once. The proof
-command uses Chromium and runs without Docker or a database.
+command uses Chromium and runs without Docker or a database. To prove copied
+checkout, payment status and recovery, use `./lifecycle scaffold client` after
+the root install. The default proof adds their owned build while product and
+cart stay managed. To preview live source, run
+`npm run dev -- --data-mode fixture` and open
+`/api/fixtures/state/cart.with_selection` on the printed development origin.
 
 ```sh
 npm run proof:fixture

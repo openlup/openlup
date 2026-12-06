@@ -90,7 +90,8 @@ try {
           cwd: root, detached: true, stdio: 'inherit',
         });
         if (development) {
-          const childEnv = { ...env, OPENLUP_DEV_HOST: `http://127.0.0.1:${options.port}` };
+          const childEnv = { ...env, OPENLUP_DEV_HOST: `http://127.0.0.1:${options.port}`,
+            OPENLUP_DEV_DATA_MODE: options.dataMode ?? 'preview' };
           developmentChild = tools
             ? spawn(process.execPath, [tools.vite, '--configLoader', 'runner'], {
               cwd: unit.directory, detached: true, stdio: 'inherit', env: childEnv,

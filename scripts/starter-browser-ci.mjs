@@ -336,6 +336,11 @@ export async function reportFixtureProof(output, privateValues, failedReport, lo
   for (const line of timedOut ? lines.slice(-20) : lines) log(line);
 }
 
+const scaffoldBrowserTitles = [
+  'scaffold sends a host-valid subscription create after displaying renewal terms',
+  'scaffold status reload reads a settled order from the saved reference',
+];
+
 /** Prove the shipped scaffold on an installed, disposable app. */
 export async function proveScaffoldFixture(app, run) {
   const declaration = join(app, 'owned/storefront-proof.json');
@@ -348,28 +353,56 @@ export async function proveScaffoldFixture(app, run) {
     }
     return output;
   };
-  await rm(declaration);
+  const shipped = JSON.parse(await readFile(declaration, 'utf8'));
+  const lockPath = join(app, 'package-lock.json');
+  const lock = await readFile(lockPath);
   await requireExit('create', process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], 0);
-  await requireExit('install', 'npm', ['--prefix', 'owned/client', 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'], 0);
+  const { host, ...current } = JSON.parse(await readFile(declaration, 'utf8'));
+  assert.deepEqual(current, shipped);
+  assert.equal(host.client.dependencyMode, 'application');
+  const scaffoldEnvironment = { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' };
+  await requireExit('live_preview', process.execPath, ['--test', '--test-name-pattern=scaffold preview', 'browser/dev-loop.proof.ts'],
+    0, scaffoldEnvironment);
   await rm(verdictDir, { recursive: true, force: true });
   const verdicts = async () => Promise.all((await readdir(verdictDir))
     .filter(name => name.endsWith('.json') && !name.startsWith('run-'))
     .map(async name => JSON.parse(await readFile(join(verdictDir, name), 'utf8'))));
-  await requireExit('fixture_proof', 'npm', ['run', 'proof:fixture'], 0, { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' });
+  const report = join(app, '.context', browserReportName);
+  await rm(report, { force: true });
+  await requireExit('fixture_proof', 'npm', ['run', 'proof:fixture'], 0, { ...scaffoldEnvironment, PLAYWRIGHT_JSON_OUTPUT_FILE: report });
+  const tests = testDurationSummaries(JSON.parse(await readFile(report, 'utf8')));
+  for (const title of scaffoldBrowserTitles) {
+    const matched = tests.filter(test => test.title === title);
+    if (matched.length !== shipped.configurations.length || matched.some(test => test.status !== 'passed')) {
+      throw new FixtureDiagnostic('starter_scaffold_named_witness_missing', `The browser report lacks a pass for "${title}" in each configuration.`,
+        'The scaffold proof did not complete the named checkout or status witness.', 'Run the scaffold fixture proof and check the named browser cases.');
+    }
+  }
   const clean = await verdicts();
+  const { storefrontProofMatrix } = await import(pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href);
+  const matrix = await storefrontProofMatrix(app, 'fixture_preview');
+  const slot = ({ profile, scenario, width }) => `${profile}:${scenario}:${width}`;
+  assert.deepEqual(clean.map(slot).sort(), matrix.map(slot).sort());
+  assert(clean.every(verdict => verdict.harness.adapter.kind === 'default'));
   for (const [scenario, result] of [
     ['client_action_pending_reload_return', 'passed'], ['paid_pending_activation', 'passed'], ['duplicate_submit', 'safety_only'],
   ]) {
-    const verdict = clean.find(item => item.scenario === scenario && item.result === result && item.harness.adapter.kind === 'default');
-    const owned = verdict?.build.clients.find(client => client.name === 'owned');
-    const submit = verdict?.steps.find(step => step.run === 'clean' && step.action === 'place_order'
-      && step.commands.some(command => command.operation === 'create'));
-    if (!owned || submit?.clientBuild !== `owned:${owned.digest}`) {
-      throw new FixtureDiagnostic('starter_scaffold_owned_submit_missing', `No scaffold-owned checkout submit was proved for ${scenario}.`,
-        'The fixture verdict lacks a create command attributed to the scaffold build.',
-        'Check the checkout submit handler and the serving build recorded in the fixture verdict.');
+    for (const expected of matrix.filter(slot => slot.scenario === scenario)) {
+      const verdict = clean.find(item => slot(item) === slot(expected) && item.result === result);
+      const owned = verdict?.build.clients.find(client => client.name === 'owned');
+      const submit = verdict?.steps.find(step => step.run === 'clean' && step.action === 'place_order'
+        && step.commands.some(command => command.operation === 'create'));
+      if (!owned || submit?.clientBuild !== `owned:${owned.digest}`) {
+        throw new FixtureDiagnostic('starter_scaffold_owned_submit_missing', `No scaffold-owned checkout submit was proved for ${slot(expected)}.`,
+          'The fixture verdict lacks a create command attributed to the scaffold build.',
+          'Check the checkout submit handler and the serving build recorded in the fixture verdict.');
+      }
     }
   }
+  assert.deepEqual(await readFile(lockPath), lock);
+  const unitEntries = await readdir(join(app, 'owned/client'), { recursive: true, withFileTypes: true });
+  assert(!unitEntries.some(file => ['package.json', 'package-lock.json', 'node_modules'].includes(file.name)));
+  const builds = [...new Set(clean.map(verdict => JSON.stringify(verdict.build.clients)))].map(serialized => JSON.parse(serialized));
   const view = join(app, 'owned/client/src/checkout.tsx');
   const source = await readFile(view, 'utf8');
   const removed = source.replace('data-openlup-action={action.place_order}', '');
@@ -398,6 +431,7 @@ export async function proveScaffoldFixture(app, run) {
       !proven.findings.some(finding => finding.observed === refusal.observed && finding.cause === refusal.cause))
       throw new Error('starter_scaffold_anchor_control_readiness_credit');
   } finally { await writeFile(view, source); }
+  return { slots: clean.length, builds };
 }
 
 /** Every test in the report with its final attempt's duration and status; the dot reporter prints no durations. */
@@ -588,10 +622,11 @@ async function withNativeScaffold(app, scratch, command, env, run) {
   const unit = join(app, 'owned/client');
   const saved = await mkdtemp(join(scratch, 'native-scaffold-'));
   const original = join(saved, 'storefront-proof.json');
+  // The database matrix has already adjusted the proof widths. Keep that
+  // declaration while the native scaffold witness uses the shipped defaults.
   await rename(declaration, original);
   try {
     await command(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], app, env);
-    await command('npm', ['--prefix', 'owned/client', 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'], app, env);
     await command('npm', ['run', 'build'], app, env);
     await run();
   } finally {
@@ -1230,7 +1265,7 @@ export async function runStarterBrowser(options) {
         const shippedDeclaration = await readFile(declaration);
         await rename(join(app, storefrontVerdictDirectory), join(scratch, 'managed-fixture-verdicts'));
         try {
-          await proveScaffoldFixture(app, async (file, args, extraEnv) => {
+          const evidence = await proveScaffoldFixture(app, async (file, args, extraEnv) => {
             try {
               const output = await command(file, args, app, { ...env, ...extraEnv, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, fixtureProofTimeoutMs);
               if (extraEnv) await reportFixtureProof(output, privateValues);
@@ -1240,7 +1275,7 @@ export async function runStarterBrowser(options) {
               return { status: error.cause.code, output: error.cause.stdout ?? '' };
             }
           });
-          console.log('Starter scaffold fixture proof and missing-anchor control PASS');
+          console.log(`Starter scaffold live preview and fixture proof PASS (${evidence.slots} verdicts): ${JSON.stringify(evidence.builds)}`);
         } catch (error) {
           await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, report, console.log, error.cause);
           throw error;

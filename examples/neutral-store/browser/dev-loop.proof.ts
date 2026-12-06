@@ -4,6 +4,9 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { env } from 'node:process';
+import { chromium, expect } from '@playwright/test';
+import { storefrontAnchor } from '@openlup/platform/storefront';
 
 const root = process.cwd();
 assert(existsSync(resolve(root, '.starter-origin.json')), 'independent extracted starter required');
@@ -185,4 +188,71 @@ test('local edit loop uses current successful output and cleans up its processes
     for (const [path, value] of originals) writeFileSync(path, value);
     for (const child of running) await cleanup(child);
   }
+});
+
+test('scaffold preview serves live owned checkout with the fixture label', {
+  skip: env.OPENLUP_TEST_SCAFFOLD_BROWSER !== '1', timeout: 90_000,
+}, async () => {
+  const declaration = JSON.parse(readFileSync('owned/storefront-proof.json', 'utf8'));
+  const { origin } = declaration.host.client.development;
+  const checkout = declaration.routes.surfaces.checkout;
+  const source = 'owned/client/src/checkout.tsx';
+  const original = readFileSync(source, 'utf8');
+  const marker = 'Live owned checkout witness';
+  const edited = original.replace('<h1>Checkout</h1>', `<h1>${marker}</h1>`);
+  assert.notEqual(edited, original);
+  const browser = await chromium.launch();
+  try {
+    for (const fixture of [true, false]) {
+      const port = await freePort();
+      // An inherited fixture mode must not label a normal preview.
+      const child = spawn('npm', ['run', 'dev', '--', '--port', String(port), ...(fixture ? ['--data-mode', 'fixture'] : [])], {
+        cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, OPENLUP_DEV_DATA_MODE: 'fixture' },
+      });
+      let output = '';
+      child.stdout.on('data', data => { output += data; });
+      child.stderr.on('data', data => { output += data; });
+      const page = await browser.newPage();
+      const banners = page.locator('[data-openlup-fixture-banner]');
+      try {
+        await until(() => output.includes(origin), 'printed owned development origin', 30_000);
+        await until(() => request(Number(new URL(origin).port), '/api/config'), 'proxied host', 30_000);
+        if (fixture) {
+          const cart = await page.goto(origin + '/api/fixtures/state/cart.with_selection');
+          assert.match(cart?.headers()['x-openlup-client-build'] ?? '', /^managed:sha256:/u);
+          await expect(page).toHaveURL(new RegExp(`^${origin}${declaration.routes.surfaces.cart}(?:\\?|$)`, 'u'));
+          const quantity = page.locator('input[name="ASTER-DAWN-60"]');
+          await expect(quantity).toBeVisible();
+          await expect(quantity).toHaveValue('1');
+          await expect(banners).toHaveCount(1);
+          await expect(banners).toBeVisible();
+          const { action, attribute } = storefrontAnchor;
+          await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+          await expect(page).toHaveURL(origin + checkout);
+          await expect(page.getByRole('heading', { name: 'Checkout', exact: true })).toBeVisible();
+          writeFileSync(source, edited);
+          await page.reload();
+          await expect(page.getByRole('heading', { name: marker })).toBeVisible();
+          await expect(banners).toHaveCount(1);
+          await expect(banners).toBeVisible();
+          await expect(banners).toHaveText('Fixture preview. Orders and payments are simulated.');
+        } else {
+          await page.goto(origin + checkout);
+          await expect(page.getByRole('heading', { name: 'Checkout', exact: true })).toBeVisible();
+          await expect(banners).toHaveCount(0);
+        }
+      } catch (error) {
+        console.error(output);
+        throw error;
+      } finally {
+        writeFileSync(source, original);
+        await page.close();
+        const pids = descendants(child.pid!);
+        if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid!, 'SIGTERM');
+        await until(() => (child.exitCode !== null || child.signalCode !== null) && pids.every(pid => !alive(pid)), 'npm and preview descendants exit');
+        assert.equal(await request(Number(new URL(origin).port), '/api/config'), false);
+        assert.equal(await request(port, '/api/config'), false);
+      }
+    }
+  } finally { await browser.close(); }
 });

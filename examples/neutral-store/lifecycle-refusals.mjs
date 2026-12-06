@@ -184,7 +184,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Run `./lifecycle scaffold client` for the available blocks.', recheck: 'Run `./lifecycle scaffold client --list --json`.',
   },
   starter_client_scaffold_declaration_failed: {
-    fix: 'Restore or create a complete proof file and merge the scaffold host entries.', recheck: 'Run npm run proof:fixture.',
+    fix: 'Follow the printed recovery command or reconcile retained edits and merge host from the staged proposal.', recheck: 'Run npm run proof:fixture.',
   },
   starter_client_scaffold_exists: {
     fix: 'Use the existing client or choose a store without one.',
