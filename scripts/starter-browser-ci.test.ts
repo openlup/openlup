@@ -199,34 +199,51 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     } finally { await rm(directory, { recursive: true }); }
   });
 
-  it('reports the live preview banner check without publishing the assertion body', async () => {
+  it('reports failed preview tests and safe assertion messages from piped CI output', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'scaffold-diagnostic-'));
+    const title = 'scaffold preview serves live owned checkout with the fixture label';
+    const messages = ['Timed out: printed owned development origin', 'Owned fixture preview banner count'];
+    const privateDetail = 'token=' + 'fixture-only'.repeat(3);
     try {
       await mkdir(join(directory, 'owned'));
+      await mkdir(join(directory, 'browser'));
       const proof = join(directory, 'owned/storefront-proof.json');
       await writeFile(proof, '{}');
       await writeFile(join(directory, 'package-lock.json'), '{}');
-      const run = vi.fn(async (_file: string, args: string[]) => {
+      await writeFile(join(directory, 'browser/dev-loop.proof.ts'), `
+        import assert from 'node:assert/strict';
+        import test from 'node:test';
+        assert.equal(process.env.CI, 'true');
+        assert(!process.stdout.isTTY && !process.stderr.isTTY);
+        console.error(${JSON.stringify(directory)});
+        test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(messages[0])}));
+        test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(
+          messages[1] + '\nExpected: 1\nReceived: ' + privateDetail + '\n' + directory,
+        )}));
+        test('scaffold preview ' + ${JSON.stringify(directory)}, () => assert.fail(${JSON.stringify(privateDetail)}));
+      `);
+      const run = vi.fn(async (file: string, args: string[], additions?: NodeJS.ProcessEnv) => {
         if (args[0] === 'lifecycle.mjs') {
           await writeFile(proof, JSON.stringify({ host: { client: { dependencyMode: 'application' } } }));
           return { status: 0, output: '' };
         }
-        return { status: 1, output: `TAP version 13
-not ok 1 - scaffold preview serves live owned checkout with the fixture label
-  ---
-  error: |-
-    Owned fixture preview banner count
-
-    Expected: 1
-    Received: 0
-    private assertion body
-  ...` };
+        const result = spawnSync(file, args, {
+          cwd: directory, env: { ...env, ...additions, CI: 'true' },
+          stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
+        });
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain(privateDetail);
+        expect(result.stdout).toContain(directory);
+        return { status: result.status!, output: result.stdout };
       });
       await expect(proveScaffoldFixture(directory, run).catch(error => {
-        const failure = starterBrowserFailure(error, 'scaffold_fixture_proof', ['private assertion body']);
-        expect(failure.message).not.toContain('private assertion body');
+        const failure = starterBrowserFailure(error, 'scaffold_fixture_proof', [privateDetail]);
+        expect(failure.message).not.toContain(privateDetail);
+        expect(failure.message).not.toContain(directory);
+        for (const message of messages)
+          expect(failure.message).toContain(`Failed test: ${title}\nFailure: ${message}`);
         throw failure;
-      })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: .*Owned fixture preview banner count/u);
+      })).rejects.toThrow(/^starter_scaffold_live_preview\nObserved: Node test exited with 1\./u);
       expect(run).toHaveBeenCalledTimes(2);
     } finally { await rm(directory, { recursive: true }); }
   });

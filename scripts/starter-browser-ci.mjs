@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { env as processEnvironment } from 'node:process';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { isDeepStrictEqual, promisify, stripVTControlCharacters } from 'node:util';
 import pg from 'pg';
 import { runPostgresContainer, waitForPostgresTcpReady } from '../tests/helpers/postgresContainer.ts';
 import { imageIo, imageReference, pullWithRetry, readCiImage } from './ci-image-pull.mjs';
@@ -341,20 +341,46 @@ const scaffoldBrowserTitles = [
   'scaffold status reload reads a settled order from the saved reference',
 ];
 
-const previewBannerChecks = new Set([
+const livePreviewSpec = 'browser/dev-loop.proof.ts';
+const livePreviewTitle = 'scaffold preview serves live owned checkout with the fixture label';
+// These messages are fixed by the spec and carry no assertion values or locations.
+const livePreviewMessages = new Set([
+  'The checkout source edit must change the heading',
+  'Timed out: printed owned development origin',
+  'Timed out: proxied host',
+  'Fixture state opens the managed cart',
+  'Managed cart stays on the preview origin',
+  'Managed cart selection is visible',
+  'Managed cart selection has the fixture quantity',
   'Managed fixture preview banner count',
+  'Managed fixture preview banner is visible',
+  'Owned checkout stays on the preview origin',
+  'Owned fixture checkout is visible',
+  'Owned checkout shows the live source edit',
   'Owned fixture preview banner count',
+  'Owned fixture preview banner is visible',
+  'Owned fixture preview banner has the simulation label',
+  'Owned normal checkout is visible',
   'Normal preview banner count',
+  'Timed out: npm and preview pipes close',
+  'Owned preview listener stops',
+  'Managed host listener stops',
 ]);
 
 function livePreviewDiagnostic(status, output) {
-  // Only print an allowlisted check or matcher class, never TAP assertion values.
-  const firstLine = /^  error: \|-\r?\n    ([^\r\n]+)/mu.exec(output)?.[1]?.replace(/\x1b\[[0-9;]*m/gu, '').trim();
-  const classification = classifyTestFailure({ error: { message: firstLine } });
-  const check = previewBannerChecks.has(firstLine) ? firstLine
-    : classification.startsWith('expect.') ? classification : 'Live owned checkout preview';
-  return new FixtureDiagnostic('starter_scaffold_live_preview', `${check} failed (Node test exit ${status}).`,
-    'The live preview did not satisfy its browser checks.', 'Run browser/dev-loop.proof.ts with OPENLUP_TEST_SCAFFOLD_BROWSER=1 in the scaffolded store.');
+  const failures = stripVTControlCharacters(output).matchAll(/^not ok \d+ - ([^\r\n]+)\r?\n  ---\r?\n([\s\S]*?)^  \.\.\.\r?$/gmu);
+  const checks = Array.from(failures, ([, name, details]) => {
+    // TAP quotes single-line errors and uses a block for multiline assertions.
+    const error = /^  error: (?:(['"`])([^\r\n]*)\1\r?$|\|-\r?\n    ([^\r\n]*))/mu.exec(details);
+    const firstLine = (error?.[2] ?? error?.[3] ?? '').trim();
+    const classification = classifyTestFailure({ error: { message: firstLine } });
+    const message = livePreviewMessages.has(firstLine) ? firstLine
+      : classification.startsWith('expect.') ? `${classification} failed` : 'See the selected preview spec for details';
+    const title = name === livePreviewTitle ? livePreviewTitle : livePreviewSpec;
+    return `\nFailed test: ${title}\nFailure: ${message}`;
+  });
+  return new FixtureDiagnostic('starter_scaffold_live_preview', `Node test exited with ${status}.${checks.join('')}`,
+    'The live preview did not satisfy its browser checks.', `Run ${livePreviewSpec} with OPENLUP_TEST_SCAFFOLD_BROWSER=1 in the scaffolded store.`);
 }
 
 /** Prove the shipped scaffold on an installed, disposable app. */
@@ -377,7 +403,7 @@ export async function proveScaffoldFixture(app, run) {
   assert.deepEqual(current, shipped);
   assert.equal(host.client.dependencyMode, 'application');
   const scaffoldEnvironment = { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' };
-  const preview = await run(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=scaffold preview', 'browser/dev-loop.proof.ts'],
+  const preview = await run(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=scaffold preview', livePreviewSpec],
     scaffoldEnvironment);
   if (preview.status !== 0) throw livePreviewDiagnostic(preview.status, preview.output);
   await rm(verdictDir, { recursive: true, force: true });
@@ -843,7 +869,7 @@ export async function runCatalogueUpgrade({ tier, groups, manifest, commit, loca
 }
 
 export function starterBrowserFailure(error, phase, privateValues = []) {
-  // Never publish assertion bodies, SQL details, connection strings or child errors.
+  // Never publish raw assertion bodies, SQL details, connection strings or child errors.
   if (error instanceof FixtureDiagnostic) {
     try { scanPrivateOutput(error.message, privateValues); }
     catch { return new Error(error.code); }
@@ -1135,7 +1161,7 @@ export function proveIncompleteStarterLock(application, prepare, run) {
 
 export async function runStarterBrowser(options) {
   const started = performance.now(), outputs = [], privateValues = [];
-  let phase = 'inputs', image;
+  let phase = 'inputs', image, failure;
   const cancellation = new AbortController();
   const interrupt = () => cancellation.abort();
   process.once('SIGINT', interrupt);
@@ -1565,14 +1591,19 @@ ${error.cause?.stderr ?? ''}` };
       provePublishedCatalogueUpgrade(manifest, commit, browser);
     });
   } catch (error) {
-    throw starterBrowserFailure(error, phase, privateValues);
+    failure = starterBrowserFailure(error, phase, privateValues);
   } finally {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);
     console.log(`Starter browser total: ${Math.round(performance.now() - started)} ms (including cleanup)`);
     try { scanPrivateOutput(outputs.join('\n'), privateValues); }
-    catch { throw new Error(`starter_browser_private_output_detected_during_${phase}`); }
+    catch {
+      const code = `starter_browser_private_output_detected_during_${phase}`;
+      // The preview diagnostic has already been checked and contains only public labels.
+      throw new Error(failure?.code === 'starter_scaffold_live_preview' ? `${failure.message}\n${code}` : code);
+    }
   }
+  if (failure) throw failure;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

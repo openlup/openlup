@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, resolve } from 'node:path';
 import { test } from 'node:test';
 import { env } from 'node:process';
+import { stripVTControlCharacters } from 'node:util';
 import { chromium, expect } from '@playwright/test';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 
@@ -204,7 +205,7 @@ test('scaffold preview serves live owned checkout with the fixture label', {
   const original = readFileSync(source, 'utf8');
   const marker = 'Live owned checkout witness';
   const edited = original.replace('<h1>Checkout</h1>', `<h1>${marker}</h1>`);
-  assert.notEqual(edited, original);
+  assert.notEqual(edited, original, 'The checkout source edit must change the heading');
   const tools = mkdtempSync(resolve(tmpdir(), 'preview-tools-'));
   const path = env.PATH;
   t.after(() => {
@@ -223,7 +224,9 @@ test('scaffold preview serves live owned checkout with the fixture label', {
       const banners = page.locator('[data-openlup-fixture-banner]');
       // An inherited fixture mode must not label a normal preview.
       const child = spawn('npm', ['run', 'dev', '--', '--port', String(port), ...(fixture ? ['--data-mode', 'fixture'] : [])], {
-        cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, OPENLUP_DEV_DATA_MODE: 'fixture' },
+        cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+        // Exercise Vite's colored readiness output in local runs too.
+        env: { ...env, FORCE_COLOR: '1', OPENLUP_DEV_DATA_MODE: 'fixture' },
       });
       let output = '';
       let closed = false;
@@ -231,30 +234,31 @@ test('scaffold preview serves live owned checkout with the fixture label', {
       child.stdout.on('data', data => { output += data; });
       child.stderr.on('data', data => { output += data; });
       try {
-        await until(() => output.includes(origin), 'printed owned development origin', 30_000);
+        // Vite can color the port even when its output is piped in CI.
+        await until(() => stripVTControlCharacters(output).includes(origin), 'printed owned development origin', 30_000);
         await until(() => request(Number(new URL(origin).port), '/api/config'), 'proxied host', 30_000);
         if (fixture) {
           const cart = await page.goto(origin + '/api/fixtures/state/cart.with_selection');
-          assert.match(cart?.headers()['x-openlup-client-build'] ?? '', /^managed:sha256:/u);
-          await expect(page).toHaveURL(new RegExp(`^${origin}${declaration.routes.surfaces.cart}(?:\\?|$)`, 'u'));
+          assert.match(cart?.headers()['x-openlup-client-build'] ?? '', /^managed:sha256:/u, 'Fixture state opens the managed cart');
+          await expect(page, 'Managed cart stays on the preview origin').toHaveURL(new RegExp(`^${origin}${declaration.routes.surfaces.cart}(?:\\?|$)`, 'u'));
           const quantity = page.locator('input[name="ASTER-DAWN-60"]');
-          await expect(quantity).toBeVisible();
-          await expect(quantity).toHaveValue('1');
+          await expect(quantity, 'Managed cart selection is visible').toBeVisible();
+          await expect(quantity, 'Managed cart selection has the fixture quantity').toHaveValue('1');
           await expect(banners, 'Managed fixture preview banner count').toHaveCount(1);
-          await expect(banners).toBeVisible();
+          await expect(banners, 'Managed fixture preview banner is visible').toBeVisible();
           const { action, attribute } = storefrontAnchor;
           await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
-          await expect(page).toHaveURL(origin + checkout);
-          await expect(page.getByRole('heading', { name: 'Checkout', exact: true })).toBeVisible();
+          await expect(page, 'Owned checkout stays on the preview origin').toHaveURL(origin + checkout);
+          await expect(page.getByRole('heading', { name: 'Checkout', exact: true }), 'Owned fixture checkout is visible').toBeVisible();
           writeFileSync(source, edited);
           await page.reload();
-          await expect(page.getByRole('heading', { name: marker })).toBeVisible();
+          await expect(page.getByRole('heading', { name: marker }), 'Owned checkout shows the live source edit').toBeVisible();
           await expect(banners, 'Owned fixture preview banner count').toHaveCount(1);
-          await expect(banners).toBeVisible();
-          await expect(banners).toHaveText('Fixture preview. Orders and payments are simulated.');
+          await expect(banners, 'Owned fixture preview banner is visible').toBeVisible();
+          await expect(banners, 'Owned fixture preview banner has the simulation label').toHaveText('Fixture preview. Orders and payments are simulated.');
         } else {
           await page.goto(origin + checkout);
-          await expect(page.getByRole('heading', { name: 'Checkout', exact: true })).toBeVisible();
+          await expect(page.getByRole('heading', { name: 'Checkout', exact: true }), 'Owned normal checkout is visible').toBeVisible();
           await expect(banners, 'Normal preview banner count').toHaveCount(0);
         }
       } catch (error) {
@@ -267,8 +271,8 @@ test('scaffold preview serves live owned checkout with the fixture label', {
         writeFileSync(source, original);
         await page.close();
         await until(() => closed, 'npm and preview pipes close');
-        assert.equal(await request(Number(new URL(origin).port), '/api/config'), false);
-        assert.equal(await request(port, '/api/config'), false);
+        assert.equal(await request(Number(new URL(origin).port), '/api/config'), false, 'Owned preview listener stops');
+        assert.equal(await request(port, '/api/config'), false, 'Managed host listener stops');
       }
     }
   } finally { await browser.close(); }
