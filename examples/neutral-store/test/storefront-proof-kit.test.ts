@@ -1247,12 +1247,13 @@ test('installed runner resolves independent selectors and ordered named matchers
   const callerKeyHeader = 'x-caller-key';
   const adapterKeyHeader = 'x-adapter-key';
 
-  async function run(keyHeader: string | undefined, override: string | undefined, stateSelector: string, sendControlRead = true) {
+  async function run(keyHeader: string | undefined, override: string | undefined, stateSelector?: string, sendControlRead = true) {
     let orders = 0, ready = false, pass = 0;
     let decide: Parameters<PageHandle['intercept']>[0];
     const headers: string[] = [];
     const clicked: unknown[] = [];
     const dispositions: string[][] = [];
+    const actionTarget = { attribute: 'action', value: name };
     const send = async (method: string, path: string) => {
       const decision = await decide({ method, path, header: header => {
         headers.push(header);
@@ -1268,8 +1269,11 @@ test('installed runner resolves independent selectors and ordered named matchers
       path: () => '/review',
       width: () => null,
       async find(target) {
-        if (!('locator' in target)) return null;
-        return target.locator === '#submit' || (target.locator === '#ready' && ready) ? measure : null;
+        if ('locator' in target) {
+          return target.locator === '#submit' || (target.locator === '#ready' && ready) ? measure : null;
+        }
+        if (stateSelector !== undefined || target.value !== name) return null;
+        return target.attribute === 'action' || (target.attribute === 'state' && ready) ? measure : null;
       },
       async observeOffers(state, offers, options) {
         const stateVisible = await page.find(state, options) !== null;
@@ -1292,12 +1296,13 @@ test('installed runner resolves independent selectors and ordered named matchers
       async fill() { return false; },
       async settled() {},
       async anchors(locators) {
+        if (stateSelector === undefined) return [`action:${name}`, ...(ready ? [`state:${name}`] : [])];
         return Object.entries(locators ?? {}).filter(([, selector]) =>
           selector === '#submit' || (selector === '#ready' && ready)).map(([anchor]) => anchor);
       },
     };
     const adapter: StorefrontAdapter = {
-      states: { [name]: stateSelector }, actions: { [name]: '#submit' },
+      ...(stateSelector === undefined ? {} : { states: { [name]: stateSelector }, actions: { [name]: '#submit' } }),
       async arrange() {},
       commands: Object.assign(Object.create({ inherited: extra, 'bad-name': extra }), {
         create, read: undefined,
@@ -1325,7 +1330,7 @@ test('installed runner resolves independent selectors and ordered named matchers
     assert.equal(result.kind, 'verdict');
     assert.ok(headers.length > 0);
     assert.deepEqual([...new Set(headers)], [override ?? keyHeader ?? 'idempotency-key']);
-    assert.deepEqual(clicked, dispositions.map(() => ({ locator: '#submit' })));
+    assert.deepEqual(clicked, dispositions.map(() => stateSelector === undefined ? actionTarget : { locator: '#submit' }));
     return { verdict: result.verdict, dispositions };
   }
 
@@ -1350,10 +1355,15 @@ test('installed runner resolves independent selectors and ordered named matchers
     assert.ok(verdict.steps.find(step => step.run === 'clean' && step.index === 3)?.observedAnchors.includes(`state:${name}`));
     assert.deepEqual(parseStorefrontVerdict(serializeStorefrontVerdict(verdict)), { ok: true, verdict });
   }
+  const defaults = await run(undefined, undefined);
+  assert.equal(defaults.verdict.result, 'passed', JSON.stringify(defaults.verdict.findings));
+  assert.deepEqual(defaults.verdict.steps.find(step => step.run === 'clean' && step.index === 3)?.observedAnchors,
+    [`action:${name}`, `state:${name}`]);
   const missing = await run(undefined, undefined, '#missing');
   assert.equal(missing.verdict.result, 'not_run');
   assert.deepEqual(missing.verdict.findings.map(({ code, run, step, field }) => ({ code, run, step, field })),
     [{ code: 'adapter_anchor_missing', run: 'clean', step: 3, field: 'states' }]);
+  assert.match(missing.verdict.findings[0]!.fix, /adapter's states/u);
   const extraOnly = await run(undefined, undefined, '#ready', false);
   assert.equal(extraOnly.verdict.control.applied, false);
   assert.ok(extraOnly.verdict.findings.some(({ code }) => code === 'control_not_applied'));

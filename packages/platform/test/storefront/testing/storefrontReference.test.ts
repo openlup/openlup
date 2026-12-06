@@ -138,6 +138,15 @@ it("projects a second declaration through built verification, runner lookup, sel
 });
 
 describe("generated storefront reference pages", () => {
+  it("documents named matchers in stimulus and step commands", () => {
+    const meanings = new Map(rows(sections(rendered["storefront-verdict.md"], "##").get("Fields")!)
+      .map(([path, , meaning]) => [path, meaning]));
+    expect(meanings.get(ticked("stimulus"))).toMatch(/per configured matcher name, including zero/u);
+    expect(meanings.get(ticked("steps[].commands"))).toMatch(/requests the interceptor matched/u);
+    expect(meanings.get(ticked("steps[].commands"))).not.toContain("create and read requests");
+    expect(meanings.get(ticked("steps[].commands[].operation"))).toMatch(/first matching name/u);
+  });
+
   it("R1 commits every page exactly as the package data renders it", () => {
     for (const name of storefrontReferencePages) expect(committed[name], `${name}: run the generator with --write`).toBe(rendered[name]);
     expect(storefrontCapabilities.at(-1)).toEqual({

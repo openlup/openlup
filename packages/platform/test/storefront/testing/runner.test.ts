@@ -121,6 +121,15 @@ describe("testing harness inputs", () => {
     expect(finalTrace().passes).toHaveLength(0);
     expect(predicate).not.toHaveBeenCalled();
   });
+
+  it.each([commands, undefined])("preserves verdict bytes when the default command key header is explicit (%j)", async (adapterCommands) => {
+    const clock = { now: () => 1_000_000 };
+    const { verdict: implicit } = await run("lost_response_reload", {}, { clock, adapter: { commands: adapterCommands ?? {} } });
+    const { verdict: explicit } = await run("lost_response_reload", {}, { clock, adapter: { commands: adapterCommands, keyHeader: "idempotency-key" } });
+    expect(implicit.result).toBe("passed");
+    expect(implicit.harness.adapter.fields).toEqual(["commands"]);
+    expect(serializeStorefrontVerdict(explicit)).toBe(serializeStorefrontVerdict(implicit));
+  });
 });
 
 describe.each([["synchronous", false], ["asynchronous", true]] as const)("a correct double, %s (R1)", (_mode, async) => {

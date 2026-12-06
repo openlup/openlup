@@ -494,8 +494,8 @@ export type StorefrontVerdict = {
         applied: boolean;
     };
     /**
-     * Requests the interceptor matched in the clean run, per matcher: `create`, and `read` only when a read
-     * matcher was given. Empty when the scenario ended before any run.
+     * Requests the interceptor matched in the clean run, per configured matcher name, including zero
+     * for matchers that matched no request. Empty when the scenario ended before any run.
      */
     stimulus: Record<string, number>;
     /**
@@ -542,11 +542,11 @@ export type StorefrontVerdict = {
          */
         elapsedMs: number;
         /**
-         * The create and read requests the interceptor matched while this step was current, in the order seen,
-         * including ones blocked by the control or the create budget and ones withheld.
+         * The requests the interceptor matched while this step was current, in arrival order, including
+         * blocked and withheld requests.
          */
         commands: {
-            /** `create` or `read`: the matcher the request matched; a request both match counts as `create`. */
+            /** The first matching name, with `create` first, `read` second, then other names in ascending code-unit order. */
             operation: string;
             /** The request's position among the matched requests of its run, counted from 0. */
             ordinal: number;
@@ -648,7 +648,10 @@ export type StorefrontVerdict = {
         adapter: {
             /** `default` when no adapter was given, `custom` otherwise. */
             kind: "default" | "custom" | (string & {});
-            /** The names of the adapter's own enumerable string-keyed properties whose value is not `undefined`, sorted; empty for `default`. */
+            /**
+             * The adapter's own enumerable string-keyed fields with defined values, sorted and deduplicated.
+             * `keyHeader` is recorded under `commands`. Empty for `default`.
+             */
             fields: string[];
             /** The digest of a `custom` adapter's module, as supplied by the caller; not verified, else `null`. */
             digest: string | null;

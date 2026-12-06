@@ -231,7 +231,10 @@ export function validateRunOptions(options: StorefrontRunOptions) {
   utcInstant(started);
   const recheck = (adapter?.recheck ?? proofFile?.recheck)?.replaceAll("{scenario}", scenario.id)
     ?? `Run scenario ${scenario.id} again with the same harness.`;
-  const adapterFields = adapter === undefined ? [] : Object.keys(adapter).filter((key) => (adapter as Record<string, unknown>)[key] !== undefined).sort();
+  // Keep the command key header under commands in verdict metadata, as before it moved beside the matchers.
+  const adapterFields = adapter === undefined ? [] : [...new Set(Object.keys(adapter)
+    .filter((key) => (adapter as Record<string, unknown>)[key] !== undefined)
+    .map((key) => key === "keyHeader" ? "commands" : key))].sort();
   const declared = [...(outcomes?.capabilities ?? [])];
   const identity = {
     runId: options.runId,
