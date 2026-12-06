@@ -1,5 +1,9 @@
 # Connect to PostgreSQL
 
+If you retain the managed SQL chain on plain PostgreSQL 17, use the
+[managed SQL replay and restore recipe](run-managed-sql-on-plain-postgresql.md).
+Its role and service checks are specific to that chain.
+
 Separate request traffic, schema administration and scheduler locks before
 starting a PostgreSQL host. Choose both the connection transport and the
 database principal for each kind of work.
@@ -47,7 +51,7 @@ replace missing grants with an owner login in request handling.
 For a `qualified-v2` installation, provision the restricted login and pass its
 name as `installation.runtimeLogin` when
 [installing the complete catalogue](../../upgrade/database-migrations.md#select-the-complete-catalogue).
-The starter's [installer](https://github.com/openlup/openlup/blob/openlup-core-v1.5.1/examples/neutral-store/installation/install.ts)
+The starter's [installer](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/examples/neutral-store/installation/install.ts)
 shows the runtime login DDL and the installer-managed role bindings in
 `bootstrapDemonstration`. Use that login's connection string in the storefront
 host once the migrations have applied the required grants.

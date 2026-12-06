@@ -1,3 +1,0 @@
-The managed checkout and account address forms mark their existing region controls with `storefrontAnchor.field.address_region`.
-
-Migration: Run the packaged starter upgrade plan and apply steps. Pristine managed `client/pages/checkout.ts` and `client/pages/account.ts` files are replaced automatically. For customized files, reconcile the region anchor with the target files, preserve local changes separately and rerun plan and apply; conflicting managed bytes refuse the upgrade without writes. Startup refuses incomplete managed upgrades until reconciliation and apply finish. No installed policy change is required.

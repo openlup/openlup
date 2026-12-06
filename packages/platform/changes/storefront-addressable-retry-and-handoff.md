@@ -1,1 +1,0 @@
-- The storefront fixture catalogue marks the same-attempt card retry and resumed handoff as addressable. The starter's State Contact Sheet captures both states from their existing fixture routes at 320 and 1280 pixels.

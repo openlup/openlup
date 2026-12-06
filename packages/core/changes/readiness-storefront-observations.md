@@ -1,2 +1,0 @@
-- `@openlup/core/readiness` adds the optional `ReadinessInput.storefront` field and its `StorefrontReadinessObservation` type. Both are experimental.
-- Storefront observations can report a proof-file refusal. A retained verdict refusal identifies the scenario, tier, configuration, channel and width, since a run ID can appear in several slots.

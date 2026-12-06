@@ -1,5 +1,5 @@
 import type { ReadinessInput } from "@openlup/core/readiness";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { parseStorefrontVerdict, verifyApp as verifyBaseline, type StorefrontVerdict } from "../../../src/lifecycle/index.js";
@@ -483,7 +483,11 @@ it("E-04 publishes the proof file prerequisite before the fixture proof command"
 });
 
 it("E-06 describes all three experimental exports on the testing subpath", () => {
-  const fragment = readFileSync(new URL("../../../changes/storefront-fixture-bindings.md", import.meta.url), "utf8");
+  // A release bump folds the fragment into the changelog, so read whichever holds the entry.
+  const fragmentUrl = new URL("../../../changes/storefront-fixture-bindings.md", import.meta.url);
+  const fragment = existsSync(fragmentUrl)
+    ? readFileSync(fragmentUrl, "utf8")
+    : readFileSync(new URL("../../../CHANGELOG.md", import.meta.url), "utf8");
   const api = readFileSync(new URL("../../../api/storefront-testing.api.md", import.meta.url), "utf8");
   const maturity = readGuide("reference/maturity.md");
   for (const symbol of ["createFixtureBindings", "storefrontFixtureStates", "StorefrontFixtureState"]) {
