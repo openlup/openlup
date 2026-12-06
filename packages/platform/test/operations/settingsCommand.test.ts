@@ -1172,7 +1172,7 @@ async function settingsParity() {
     const { exit, output } = await run(json ? [...args, "--json"] : args);
     liveBytes.push([exit, output]);
   }
-  // Current package output includes the winback policy's optional exclusion list and refusal details.
+  // Current package output includes the winback policy's optional exclusion list, refusal details, and pricing.mixedTaxRates.
   expect(createHash("sha256").update(JSON.stringify(liveBytes)).digest("hex"))
     .toBe("6b8446a11f93bfb0ccee1a4d6b15f88b4310b245d67aa65834dddf5a2d938bca");
   const checkKeys = liveData.entries.filter(({ kind }) => kind === "code" || kind === "installed").map(({ key }) => key);

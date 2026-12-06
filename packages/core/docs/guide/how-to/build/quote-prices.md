@@ -262,13 +262,16 @@ export function bindNativeQuotes({ runtime, ...bindings }) {
 }
 ```
 
-To use published merchandise tax classes on fresh exclusive or inclusive quotes,
-set the experimental `exclusive.publishedTaxClasses` or
-`inclusive.publishedTaxClasses` binding. For inclusive mixed-VAT quotes, supply
-`inclusive.classRates` and pin the class-to-rate map in
-`pin.composition.fiscal`. Governed catalogue resolution evaluates
-`sku.taxClassOverride ?? product.taxClass ?? productType.taxClass` and fails
-closed when an explicit or inherited tax class is absent or retired.
+To use published merchandise tax classes on fresh exclusive quotes, set the
+experimental `exclusive.publishedTaxClasses` binding. To use published
+merchandise tax classes on fresh tax-inclusive quotes (when
+`planInput.listBasis === "inclusive"`), set the top-level
+`publishedTaxClasses` binding on `createDbBackedCommerceQuotePortV2` and supply
+`readFiscal(owner)` returning the installed fiscal profile (including
+`classRates`, sorted in strictly ascending UTF-8 byte order), which the port
+validates and pins into `pin.composition.fiscal`. Governed catalogue resolution
+reads active publication tax assignments and fails closed when a required tax
+class is absent or retired.
 
 ```js
 const quotePort = bindNativeQuotes({

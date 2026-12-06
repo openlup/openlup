@@ -556,7 +556,7 @@ async function requestCapturedInclusiveLocalDocument(
     : null;
   const quoteLines = quote && Array.isArray(quote.lines) ? quote.lines : null;
   const rawItems = Array.isArray(orderRow.items) ? orderRow.items : [];
-  if (taxMinor > 0 || quote?.taxIncluded !== true || !quoteLines?.length || !rawItems.length) {
+  if (!Number.isSafeInteger(taxMinor) || taxMinor !== 0 || quote?.taxIncluded !== true || !quoteLines?.length || !rawItems.length) {
     return unsupported;
   }
 
@@ -584,13 +584,16 @@ async function requestCapturedInclusiveLocalDocument(
       return unsupported;
     }
     const existing = byOrdinal.get(sourceOrdinal);
+    const nextSkuCode = item.skuCode ?? null;
     if (!existing) {
       byOrdinal.set(sourceOrdinal, {
         quantity, effectiveGross, catalogUnit, catalogGross, discountAllocated,
-        skuTitle: item.skuTitle ?? null, skuCode: item.skuCode ?? null,
+        skuTitle: item.skuTitle ?? null, skuCode: nextSkuCode,
       });
     } else {
-      if (existing.catalogUnit !== catalogUnit) return unsupported;
+      if (existing.catalogUnit !== catalogUnit || (existing.skuCode !== null && nextSkuCode !== null && existing.skuCode !== nextSkuCode)) {
+        return unsupported;
+      }
       byOrdinal.set(sourceOrdinal, {
         quantity: existing.quantity + quantity,
         effectiveGross: existing.effectiveGross + effectiveGross,
@@ -598,7 +601,7 @@ async function requestCapturedInclusiveLocalDocument(
         catalogGross: existing.catalogGross + catalogGross,
         discountAllocated: existing.discountAllocated + discountAllocated,
         skuTitle: existing.skuTitle ?? item.skuTitle ?? null,
-        skuCode: existing.skuCode ?? item.skuCode ?? null,
+        skuCode: existing.skuCode ?? nextSkuCode,
       });
     }
   }
