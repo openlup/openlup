@@ -1,5 +1,6 @@
 // Scaffold file templates and name formatters for `openlup recipe scaffold`.
 import { createHash } from "node:crypto";
+import { readOwnPlatformVersion } from "./semverCompat.mjs";
 
 export function formatTitleCase(slug) {
   return slug
@@ -20,6 +21,8 @@ export function formatPascalCase(slug) {
 export function buildScaffoldFiles({ domain, provider, providerKind, displayName, pascalName, domainSpec }) {
   const recipeId = `${domain}/${provider}`;
   const defaultOrigin = `https://api.${provider}.example.com`;
+  const envPrefix = providerKind.toUpperCase();
+  const platformVersion = readOwnPlatformVersion();
   const allFiles = [
     "LIVE_QUALIFICATION.md",
     "README.md",
@@ -47,11 +50,12 @@ export function buildScaffoldFiles({ domain, provider, providerKind, displayName
     domain,
     providerKind,
     displayName: `${displayName} (${formatTitleCase(domain)})`,
-    summary: `Code-owned ${displayName} ${domain} adapter scaffold (zero-SDK injected fetch, recipe-contract isolated).`,
+    summary: `Code-owned ${displayName} ${domain} adapter scaffold (zero-SDK adapter-kit fetch, recipe-contract isolated).`,
     regions: ["global"],
+    capabilityTags: ["scaffold-skeleton"],
     status: "experimental",
     openlupPlatformRange: domainSpec.openlupPlatformRange,
-    testedAgainstPlatformVersion: domainSpec.testedAgainstPlatformVersion,
+    testedAgainstPlatformVersion: platformVersion,
     contractImports: domainSpec.contractImports,
     conformanceRunner: domainSpec.conformanceRunner,
     sdkPolicy: "zero-dep-fetch",
@@ -60,6 +64,22 @@ export function buildScaffoldFiles({ domain, provider, providerKind, displayName
     browserSurface: { kind: "none" },
     supportedCurrenciesPolicy: domainSpec.supportedCurrenciesPolicy,
     staticCapabilities,
+    wiring: {
+      factoryExport: `create${pascalName}Adapter`,
+      configTypeExport: `${pascalName}ClientConfig`,
+      starterSeam: domainSpec.starterSeam,
+      starterMountSymbol: domainSpec.starterMountSymbol,
+    },
+    credentials: [
+      {
+        configKey: "apiKey",
+        envSuggestion: `${envPrefix}_API_KEY`,
+        secret: true,
+        required: true,
+        target: "adapter",
+        modes: ["test", "live"],
+      },
+    ],
     liveQualification: {
       status: "offline-protocol-only",
       checklist: "LIVE_QUALIFICATION.md",
@@ -74,26 +94,10 @@ export function buildScaffoldFiles({ domain, provider, providerKind, displayName
     },
   };
 
-  const typesTs = `export type ${pascalName}Fetch = (
-  input: string,
-  init?: {
-    readonly method?: string;
-    readonly headers?: Readonly<Record<string, string>>;
-    readonly body?: string;
-    readonly redirect?: "error";
-    readonly signal?: AbortSignal;
-  },
-) => Promise<{
-  readonly ok: boolean;
-  readonly status: number;
-  readonly text: () => Promise<string>;
-  readonly body?: { cancel?: () => Promise<unknown> | void } | null;
-}>;
-
-export interface ${pascalName}ClientConfig {
+  const typesTs = `export interface ${pascalName}ClientConfig {
   readonly apiKey: string;
   readonly baseUrl: string;
-  readonly fetchImpl: ${pascalName}Fetch;
+  readonly fetchImpl: typeof fetch;
   readonly timeoutMs?: number;
 }
 
@@ -114,9 +118,14 @@ export interface ${pascalName}AdapterResult {
 }
 `;
 
-  const clientTs = `import type { ${pascalName}ClientConfig } from "./types.js";
+  const clientTs = `import {
+  createHardenedFetch,
+  HardenedFetchError,
+  type HardenedFetchClient,
+} from "@openlup/platform/adapter-kit";
+import type { ${pascalName}ClientConfig } from "./types.js";
 
-export const DEFAULT_${providerKind.toUpperCase()}_BASE_URL = ${JSON.stringify(defaultOrigin)};
+export const DEFAULT_${envPrefix}_BASE_URL = ${JSON.stringify(defaultOrigin)};
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 export function assertPinnedHttpsOrigin(rawUrl: string): string {
@@ -138,9 +147,19 @@ export function create${pascalName}Client(config: ${pascalName}ClientConfig) {
   }
   const pinnedOrigin = assertPinnedHttpsOrigin(config.baseUrl);
   const timeoutMs =
-    typeof config.timeoutMs === "number" && Number.isFinite(config.timeoutMs) && config.timeoutMs > 0
+    typeof config.timeoutMs === "number" && Number.isSafeInteger(config.timeoutMs) && config.timeoutMs > 0
       ? config.timeoutMs
       : DEFAULT_TIMEOUT_MS;
+
+  const http: HardenedFetchClient = createHardenedFetch({
+    allowedOrigins: [pinnedOrigin],
+    fetchImpl: config.fetchImpl,
+    timeoutMs,
+    defaultHeaders: {
+      accept: "application/json",
+      authorization: \`Bearer \${config.apiKey}\`,
+    },
+  });
 
   return {
     pinnedOrigin,
@@ -148,28 +167,19 @@ export function create${pascalName}Client(config: ${pascalName}ClientConfig) {
       if (!path.startsWith("/") || path.includes("..")) {
         throw new Error("${providerKind}: request path must start with '/' and contain no '..'.");
       }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const res = await config.fetchImpl(\`\${pinnedOrigin}\${path}\`, {
+        const res = await http.fetchJson<unknown>(\`\${pinnedOrigin}\${path}\`, {
           method: init.method ?? "GET",
-          headers: {
-            accept: "application/json",
-            authorization: \`Bearer \${config.apiKey}\`,
-            ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
-          },
-          ...(init.body !== undefined ? { body: init.body } : {}),
-          redirect: "error",
-          signal: controller.signal,
+          ...(init.body !== undefined
+            ? { body: init.body, headers: { "content-type": "application/json" } }
+            : {}),
         });
-        if (!res.ok) {
-          await res.body?.cancel?.();
-          return { ok: false as const, status: res.status };
+        return { ok: true as const, status: res.status, body: res.data };
+      } catch (error) {
+        if (error instanceof HardenedFetchError && error.kind === "http_error") {
+          return { ok: false as const, status: error.status ?? 502 };
         }
-        const text = await res.text();
-        return { ok: true as const, status: res.status, body: text ? (JSON.parse(text) as unknown) : null };
-      } finally {
-        clearTimeout(timer);
+        throw error;
       }
     },
   };
@@ -197,7 +207,7 @@ export function project${pascalName}StaticCapabilities(): ${pascalName}StaticCap
 /**
  * Scaffold adapter entry point.
  * Replace this starter implementation with the neutral ${domain} port from:
- *   ${domainSpec.contractImports[0]}
+ *   ${domainSpec.contractImports[1]}
  * Reference exemplar: recipes/${domainSpec.exemplarRef}
  */
 export function create${pascalName}Adapter(config: ${pascalName}ClientConfig) {
@@ -235,12 +245,11 @@ export function create${pascalName}Adapter(config: ${pascalName}ClientConfig) {
 export {
   assertPinnedHttpsOrigin,
   create${pascalName}Client,
-  DEFAULT_${providerKind.toUpperCase()}_BASE_URL,
+  DEFAULT_${envPrefix}_BASE_URL,
 } from "./client.js";
 export type {
   ${pascalName}AdapterResult,
   ${pascalName}ClientConfig,
-  ${pascalName}Fetch,
   ${pascalName}StaticCapabilities,
 } from "./types.js";
 `;
@@ -253,7 +262,7 @@ import {
   assertPinnedHttpsOrigin,
   create${pascalName}Adapter,
   create${pascalName}Client,
-  DEFAULT_${providerKind.toUpperCase()}_BASE_URL,
+  DEFAULT_${envPrefix}_BASE_URL,
   project${pascalName}StaticCapabilities,
 } from "../server/index.js";
 
@@ -292,40 +301,35 @@ describe("${recipeId} — Stage 1 & Stage 2 scaffold conformance baseline", () =
     expect([...manifest.files.allFiles].sort()).toEqual(listFilesOnDisk(RECIPE_DIR));
   });
 
-  it("pins HTTPS egress origins, cancels non-2xx bodies, and never leaks secret canaries", async () => {
+  it("pins HTTPS egress origins, handles non-2xx responses via adapter-kit, and never leaks secret canaries", async () => {
     expect(() => assertPinnedHttpsOrigin("http://insecure.example.com")).toThrow();
     expect(() => assertPinnedHttpsOrigin("https://user:pass@api.example.com")).toThrow();
-    expect(assertPinnedHttpsOrigin(DEFAULT_${providerKind.toUpperCase()}_BASE_URL)).toBe(
-      DEFAULT_${providerKind.toUpperCase()}_BASE_URL,
+    expect(assertPinnedHttpsOrigin(DEFAULT_${envPrefix}_BASE_URL)).toBe(
+      DEFAULT_${envPrefix}_BASE_URL,
     );
 
-    const cancel = vi.fn();
-    const fetchImpl = vi.fn().mockResolvedValueOnce({
-      ok: false,
-      status: 503,
-      text: async () => "upstream unavailable",
-      body: { cancel },
-    });
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response("upstream unavailable", { status: 503 }),
+    );
     const client = create${pascalName}Client({
       apiKey: SECRET_CANARY,
-      baseUrl: DEFAULT_${providerKind.toUpperCase()}_BASE_URL,
+      baseUrl: DEFAULT_${envPrefix}_BASE_URL,
       fetchImpl,
     });
     const failed = await client.requestJson("/v1/ping");
     expect(failed).toEqual({ ok: false, status: 503 });
     expect(fetchImpl).toHaveBeenCalledWith(
-      \`\${DEFAULT_${providerKind.toUpperCase()}_BASE_URL}/v1/ping\`,
+      \`\${DEFAULT_${envPrefix}_BASE_URL}/v1/ping\`,
       expect.objectContaining({ redirect: "error" }),
     );
-    expect(cancel).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(failed)).not.toContain(SECRET_CANARY);
   });
 
   it("returns explicit zero-I/O refusals for unimplemented scaffold operations", async () => {
-    const fetchImpl = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>();
     const adapter = create${pascalName}Adapter({
       apiKey: SECRET_CANARY,
-      baseUrl: DEFAULT_${providerKind.toUpperCase()}_BASE_URL,
+      baseUrl: DEFAULT_${envPrefix}_BASE_URL,
       fetchImpl,
     });
     const res = await adapter.execute({ referenceId: "ref-001" });
@@ -338,14 +342,14 @@ describe("${recipeId} — Stage 1 & Stage 2 scaffold conformance baseline", () =
 `;
 
   const mountProofTestTs = `import { describe, expect, it, vi } from "vitest";
-import { create${pascalName}Adapter, DEFAULT_${providerKind.toUpperCase()}_BASE_URL } from "../server/index.js";
+import { create${pascalName}Adapter, DEFAULT_${envPrefix}_BASE_URL } from "../server/index.js";
 
 describe("${recipeId} — Stage 3 offline mount proof", () => {
   it("constructs with zero provider I/O and refuses invalid input before transport", async () => {
-    const fetchImpl = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>();
     const adapter = create${pascalName}Adapter({
       apiKey: "sk_test_mount_canary_${providerKind}",
-      baseUrl: DEFAULT_${providerKind.toUpperCase()}_BASE_URL,
+      baseUrl: DEFAULT_${envPrefix}_BASE_URL,
       fetchImpl,
     });
 
@@ -364,9 +368,9 @@ Code-owned, zero-SDK OpenLup provider recipe scaffold generated by \`openlup rec
 
 ## Next Steps
 
-1. Replace the starter methods in \`server/adapter.ts\` and \`server/client.ts\` with the neutral \`${domain}\` contract from \`${domainSpec.contractImports[0]}\`.
+1. Replace the starter methods in \`server/adapter.ts\` and \`server/client.ts\` with the neutral \`${domain}\` contract from \`${domainSpec.contractImports[1]}\`.
 2. Wire the official offline conformance suite \`${domainSpec.conformanceRunner.exportName}\` from \`${domainSpec.conformanceRunner.importPath}\` into \`tests/conformance.test.ts\` (reference exemplar: \`recipes/${domainSpec.exemplarRef}\`).
-3. Update \`egressOrigins\`, \`webhookAuth\`, and \`staticCapabilities\` in \`recipe.json\` to match your live implementation.
+3. Update \`egressOrigins\`, \`webhookAuth\`, \`wiring\`, \`credentials\`, and \`staticCapabilities\` in \`recipe.json\` to match your live implementation.
 4. Run offline verification after every edit:
 
 \`\`\`bash

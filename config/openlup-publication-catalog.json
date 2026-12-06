@@ -7978,6 +7978,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/recipe-cli/cmdPlan.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/recipe-cli/cmdScaffoldVerify.mjs",
       "class": "public-output"
     },
@@ -7991,6 +7995,10 @@
     },
     {
       "path": "packages/platform/src/lifecycle/recipe-cli/manifest.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/registry.mjs",
       "class": "public-output"
     },
     {

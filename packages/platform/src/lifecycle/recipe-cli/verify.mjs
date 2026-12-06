@@ -13,8 +13,177 @@ import {
 } from "./fsUtils.mjs";
 import { validateManifestShape } from "./manifest.mjs";
 import { evaluatePlatformCompatibility, resolveWorkspaceContext } from "./semverCompat.mjs";
+import { lexSourceForStaticScan } from "./sourceLexer.mjs";
 import { runStaticIsolationScan } from "./staticIsolation.mjs";
-import { runRecipeVitest } from "./vitestRunner.mjs";
+import { runRecipeTypecheck, runRecipeVitest } from "./vitestRunner.mjs";
+
+function hasConformanceImportAndCall(rawSource, importPath, exportName) {
+  const { tokens } = lexSourceForStaticScan(rawSource);
+  const directBindings = new Set();
+  const namespaceBindings = new Set();
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+    const isMemberAccess = prev && prev.kind === "punct" && (prev.value === "." || prev.value === "?.");
+    const isStatementStart =
+      !prev ||
+      (prev.kind === "punct" && (prev.value === ";" || prev.value === "{" || prev.value === "}")) ||
+      (tok.lineBreakBefore && !isMemberAccess);
+
+    if (!isStatementStart || tok.kind !== "ident" || tok.value !== "import") continue;
+
+    let j = i + 1;
+    // Skip `import type ...`
+    if (tokens[j]?.kind === "ident" && tokens[j].value === "type") continue;
+
+    // Namespace import: `import * as ns from "importPath"`
+    if (
+      tokens[j]?.kind === "punct" &&
+      tokens[j].value === "*" &&
+      tokens[j + 1]?.kind === "ident" &&
+      tokens[j + 1].value === "as" &&
+      tokens[j + 2]?.kind === "ident" &&
+      tokens[j + 3]?.kind === "ident" &&
+      tokens[j + 3].value === "from" &&
+      tokens[j + 4]?.kind === "string" &&
+      tokens[j + 4].value === importPath
+    ) {
+      namespaceBindings.add(tokens[j + 2].value);
+      i = j + 4;
+      continue;
+    }
+
+    // Named import: `import { ... } from "importPath"` (possibly with default import before `{`)
+    while (j < tokens.length && !(tokens[j].kind === "punct" && (tokens[j].value === "{" || tokens[j].value === ";"))) {
+      j += 1;
+    }
+    if (tokens[j]?.kind !== "punct" || tokens[j].value !== "{") continue;
+
+    const specStart = j + 1;
+    let specEnd = specStart;
+    while (specEnd < tokens.length && !(tokens[specEnd].kind === "punct" && tokens[specEnd].value === "}")) {
+      specEnd += 1;
+    }
+    const fromIdx = specEnd + 1;
+    if (
+      tokens[fromIdx]?.kind !== "ident" ||
+      tokens[fromIdx].value !== "from" ||
+      tokens[fromIdx + 1]?.kind !== "string" ||
+      tokens[fromIdx + 1].value !== importPath
+    ) {
+      i = specEnd;
+      continue;
+    }
+
+    let k = specStart;
+    while (k < specEnd) {
+      if (tokens[k]?.kind === "punct" && tokens[k].value === ",") {
+        k += 1;
+        continue;
+      }
+      if (tokens[k]?.kind === "ident" && tokens[k].value === "type") {
+        // Skip type-only specifier: `type Foo` or `type Foo as Bar`
+        k += 2;
+        if (tokens[k]?.kind === "ident" && tokens[k].value === "as") k += 2;
+        continue;
+      }
+      if (tokens[k]?.kind === "ident") {
+        const imported = tokens[k].value;
+        let local = imported;
+        if (tokens[k + 1]?.kind === "ident" && tokens[k + 1].value === "as" && tokens[k + 2]?.kind === "ident") {
+          local = tokens[k + 2].value;
+          k += 3;
+        } else {
+          k += 1;
+        }
+        if (imported === exportName) {
+          directBindings.add(local);
+        }
+        continue;
+      }
+      k += 1;
+    }
+    i = fromIdx + 1;
+  }
+
+  if (directBindings.size === 0 && namespaceBindings.size === 0) {
+    return false;
+  }
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok.kind !== "ident") continue;
+    const prev = i > 0 ? tokens[i - 1] : null;
+    const prevIsMember = prev && prev.kind === "punct" && (prev.value === "." || prev.value === "?.");
+    const prevIsDecl = prev && prev.kind === "ident" && prev.value === "function";
+
+    if (!prevIsMember && !prevIsDecl && directBindings.has(tok.value)) {
+      const next = tokens[i + 1];
+      if (next?.kind === "punct" && (next.value === "(" || next.value === "<")) {
+        // Accept `runner(...)` or `runner<T>(...)`
+        if (next.value === "(") return true;
+        let depth = 0;
+        let m = i + 1;
+        while (m < tokens.length) {
+          if (tokens[m].kind === "punct" && tokens[m].value === "<") depth += 1;
+          else if (tokens[m].kind === "punct" && tokens[m].value === ">") {
+            depth -= 1;
+            if (depth === 0) {
+              if (tokens[m + 1]?.kind === "punct" && tokens[m + 1].value === "(") return true;
+              break;
+            }
+          }
+          m += 1;
+        }
+      }
+    }
+
+    if (
+      !prevIsMember &&
+      namespaceBindings.has(tok.value) &&
+      tokens[i + 1]?.kind === "punct" &&
+      tokens[i + 1].value === "." &&
+      tokens[i + 2]?.kind === "ident" &&
+      tokens[i + 2].value === exportName &&
+      tokens[i + 3]?.kind === "punct" &&
+      tokens[i + 3].value === "("
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export async function detectScaffoldOnly(recipeDir, manifestObj) {
+  if (manifestObj?.staticCapabilities?.status === "scaffold-skeleton") {
+    return {
+      isScaffoldOnly: true,
+      reason: 'manifest.staticCapabilities.status is "scaffold-skeleton".',
+    };
+  }
+  const importPath = manifestObj?.conformanceRunner?.importPath;
+  const exportName = manifestObj?.conformanceRunner?.exportName;
+  const conformanceRel = manifestObj?.files?.conformanceTest;
+  if (typeof importPath === "string" && typeof exportName === "string" && typeof conformanceRel === "string") {
+    try {
+      const raw = await fs.readFile(join(recipeDir, ...conformanceRel.split("/")), "utf8");
+      if (!hasConformanceImportAndCall(raw, importPath, exportName)) {
+        return {
+          isScaffoldOnly: true,
+          reason: `${conformanceRel} does not import and invoke ${exportName} from "${importPath}".`,
+        };
+      }
+    } catch {
+      return {
+        isScaffoldOnly: true,
+        reason: `Could not inspect ${conformanceRel} for conformance runner invocation.`,
+      };
+    }
+  }
+  return { isScaffoldOnly: false, reason: null };
+}
 
 export async function verifyRecipeAtPath(targetPath, options, cwd) {
   const cwdReal = await fs.realpath(cwd);
@@ -23,6 +192,8 @@ export async function verifyRecipeAtPath(targetPath, options, cwd) {
     "verify",
     targetPath,
     ...(options.skipTests ? ["--skip-tests"] : []),
+    ...(options.skipTypecheck ? ["--skip-typecheck"] : []),
+    ...(options.allowScaffold ? ["--allow-scaffold"] : []),
     ...(options.json ? ["--json"] : []),
   ]);
 
@@ -138,7 +309,7 @@ export async function verifyRecipeAtPath(targetPath, options, cwd) {
         "OPENLUP_E_RECIPE_MANIFEST_INVALID",
         manifestErrors.join(" "),
         "The recipe manifest failed schema or disk file-inventory parity validation.",
-        "Ensure recipe.json satisfies recipes/schema/recipe.schema.json and files.allFiles matches every file on disk.",
+        "Ensure recipe.json satisfies @openlup/platform/recipe-guardrails RECIPE_SCHEMA_V1 and files.allFiles matches every file on disk.",
         recheck,
         { checked: "recipe.json schema and disk file inventory" },
       ),
@@ -215,6 +386,47 @@ export async function verifyRecipeAtPath(targetPath, options, cwd) {
     );
   }
 
+  let typecheck;
+  if (options.skipTypecheck) {
+    typecheck = {
+      state: "skipped",
+      passed: true,
+      filesChecked: 0,
+      durationMs: 0,
+      diagnostics: [],
+    };
+  } else if (manifestErrors.length > 0 || !staticIsolation.passed) {
+    typecheck = {
+      state: "skipped",
+      passed: false,
+      filesChecked: 0,
+      durationMs: 0,
+      diagnostics: [],
+      note:
+        manifestErrors.length > 0
+          ? "Skipped TypeScript typecheck because recipe.json manifest or inventory validation failed."
+          : "Skipped TypeScript typecheck because recipe-contract static isolation failed.",
+    };
+  } else {
+    typecheck = await runRecipeTypecheck(recipeDir, manifestObj, workspace);
+    if (!typecheck.passed) {
+      findings.push(
+        makeFinding(
+          typecheck.errorCode ?? "OPENLUP_E_RECIPE_TYPECHECK_FAILED",
+          typecheck.message ?? "Isolated TypeScript typecheck failed.",
+          typecheck.diagnostics.length > 0
+            ? `TypeScript diagnostics: ${typecheck.diagnostics.slice(0, 6).join(" | ")}`
+            : "TypeScript compiler was unavailable or reported type errors.",
+          typecheck.state === "unavailable"
+            ? "Install `typescript` in the workspace or pass `--skip-typecheck` to skip isolated tsc."
+            : "Fix the TypeScript errors in the recipe files and rerun verification.",
+          recheck,
+          { checked: `Isolated TypeScript typecheck across ${typecheck.filesChecked} file(s)` },
+        ),
+      );
+    }
+  }
+
   let stages1to3Tests;
   if (options.skipTests) {
     stages1to3Tests = {
@@ -258,11 +470,29 @@ export async function verifyRecipeAtPath(targetPath, options, cwd) {
     }
   }
 
-  const unavailable = stages1to3Tests.state === "unavailable";
+  const scaffoldCheck =
+    manifestErrors.length === 0 ? await detectScaffoldOnly(recipeDir, manifestObj) : { isScaffoldOnly: false, reason: null };
+
+  if (manifestErrors.length === 0 && scaffoldCheck.isScaffoldOnly && !options.allowScaffold) {
+    findings.push(
+      makeFinding(
+        "OPENLUP_E_RECIPE_SCAFFOLD_UNIMPLEMENTED",
+        `Recipe is still a scaffold skeleton: ${scaffoldCheck.reason}`,
+        "Scaffold recipes pass baseline structural tests without executing the official domain conformance runner.",
+        `Wire ${manifestObj.conformanceRunner.exportName} from ${manifestObj.conformanceRunner.importPath} in ${manifestObj.files.conformanceTest} and replace staticCapabilities.status, or pass --allow-scaffold to verify the skeleton only.`,
+        shellCommand(["recipe", "verify", targetPath, "--allow-scaffold", ...(options.json ? ["--json"] : [])]),
+        { checked: "Scaffold-only detector (staticCapabilities + conformanceRunner invocation)" },
+      ),
+    );
+  }
+
+  const unavailable = stages1to3Tests.state === "unavailable" || typecheck.state === "unavailable";
   const ok = findings.length === 0;
+  const state = ok ? (scaffoldCheck.isScaffoldOnly ? "scaffold-only" : "satisfied") : unavailable ? "failed" : "unsatisfied";
+
   return {
     command: "recipe verify",
-    state: ok ? "satisfied" : unavailable ? "failed" : "unsatisfied",
+    state,
     exitCode: ok ? 0 : unavailable ? 74 : 1,
     recipeId: typeof manifestObj.id === "string" ? manifestObj.id : null,
     providerKind: typeof manifestObj.providerKind === "string" ? manifestObj.providerKind : null,
@@ -274,6 +504,7 @@ export async function verifyRecipeAtPath(targetPath, options, cwd) {
       manifest: { passed: manifestErrors.length === 0, errors: manifestErrors },
       staticIsolation,
       platformCompatibility,
+      typecheck,
       stages1to3Tests,
     },
     liveQualificationBoundary:

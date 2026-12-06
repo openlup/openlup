@@ -12,32 +12,44 @@ import {
   isContained,
   isSafeRelativePosixPath,
   makeFinding,
-  readIndexJson,
-  resolveCatalogDir,
   shellCommand,
   statOrNull,
 } from "./fsUtils.mjs";
 import { validateManifestShape } from "./manifest.mjs";
+import {
+  buildSuggestedScaffoldCommand,
+  evaluateCompatibilityMatrix,
+  findTier2AlternativesForDomain,
+  formatSourceFlags,
+  normalizeSha256Digest,
+  resolveCatalogSource,
+} from "./registry.mjs";
 import { renderAddText } from "./render.mjs";
+import { resolveWorkspaceContext } from "./semverCompat.mjs";
 import { verifyRecipeAtPath } from "./verify.mjs";
 
-export async function runAddSubcommand({ values, positionals, isJson, cwd, emit, refuse, renderFinding }) {
+export async function runAddSubcommand({ values, positionals, isJson, cwd, fetchImpl, emit, refuse, renderFinding }) {
   if (
     positionals.length !== 2 ||
     values.domain !== undefined ||
     values.provider !== undefined ||
     values.status !== undefined ||
     values.region !== undefined ||
-    values["skip-tests"] !== undefined
+    values.capability !== undefined ||
+    values["include-platform"] !== undefined ||
+    values["skip-tests"] !== undefined ||
+    values["allow-scaffold"] !== undefined ||
+    values.env !== undefined
   ) {
     refuse(
       64,
       "OPENLUP_E_CLI_INPUT",
       "Invalid arguments for `openlup recipe add`.",
-      "Usage: openlup recipe add <domain/provider> [--dest <dir>] [--catalog <dir>] [--force] [--verify] [--json]",
+      "Usage: openlup recipe add <domain/provider> [--dest <dir>] [--catalog <dir> | --registry official|<https-url> [--ref <sha|tag>] [--allow-unverified]] [--force] [--verify] [--skip-typecheck] [--json]",
     );
     return;
   }
+
   const recipeId = positionals[1];
   if (!RECIPE_ID_PATTERN.test(recipeId)) {
     refuse(
@@ -48,40 +60,65 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
     );
     return;
   }
-  const catalog = await resolveCatalogDir(values.catalog, cwd);
-  if (!catalog.ok) {
+
+  const source = await resolveCatalogSource({
+    catalog: values.catalog,
+    registry: values.registry,
+    ref: values.ref,
+    cwd,
+    fetchImpl,
+  });
+  if (!source.ok) {
     refuse(
-      catalog.exitCode,
-      catalog.code,
-      catalog.message,
-      "Run inside an OpenLup checkout or pass `--catalog <path-to-recipes>`.",
+      source.exitCode,
+      source.code,
+      source.message,
+      source.fix ?? "Run inside an OpenLup checkout, pass `--catalog <path-to-recipes>`, or pass `--registry official`.",
     );
     return;
   }
+
   let index;
   try {
-    index = await readIndexJson(catalog.dir);
-  } catch {
+    index = await source.readIndex();
+  } catch (error) {
     refuse(
       74,
-      "OPENLUP_E_RECIPE_CATALOG_INVALID",
-      `Catalog index.json in ${catalog.dir} is invalid.`,
-      "Regenerate recipes/index.json and retry.",
+      error?.code ?? "OPENLUP_E_RECIPE_CATALOG_INVALID",
+      `Catalog index.json at ${source.label} is invalid or unreachable.`,
+      "Check the catalog/registry source and retry.",
     );
     return;
   }
+
   const entry = index.recipes.find((item) => item.id === recipeId);
   if (!entry) {
+    const [domain] = recipeId.split("/");
+    const tier2Alternatives = findTier2AlternativesForDomain(domain);
+    const suggestedScaffoldCommand = buildSuggestedScaffoldCommand(recipeId);
     const available = index.recipes.map((r) => r.id).join(", ");
+    const altHint =
+      tier2Alternatives.length > 0
+        ? ` Built-in Tier 2 alternatives in "${domain}": ${tier2Alternatives.map((a) => `${a.id} (${a.importPath})`).join(", ")}.`
+        : "";
+    const scaffoldHint = suggestedScaffoldCommand ? ` Or scaffold a new recipe: ${suggestedScaffoldCommand}` : "";
     const finding = makeFinding(
       "OPENLUP_E_RECIPE_NOT_FOUND",
       `Recipe "${recipeId}" was not found in the catalog.`,
       "The requested recipe id is not listed in index.json.",
-      `Choose one of the available recipes: ${available}`,
-      shellCommand(["recipe", "list", ...(values.catalog ? ["--catalog", values.catalog] : []), ...(isJson ? ["--json"] : [])]),
+      `Choose one of the available recipes: ${available}.${altHint}${scaffoldHint}`,
+      shellCommand(["recipe", "list", "--include-platform", ...formatSourceFlags(values), ...(isJson ? ["--json"] : [])]),
     );
     emit(
-      { command: "recipe add", state: "unsatisfied", exitCode: 1, recipeId, findings: [finding] },
+      {
+        command: "recipe add",
+        state: "unsatisfied",
+        exitCode: 1,
+        recipeId,
+        tier2Alternatives,
+        suggestedScaffoldCommand,
+        findings: [finding],
+      },
       renderFinding(finding),
     );
     return;
@@ -92,32 +129,60 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
     return;
   }
 
-  let srcRecipeReal;
-  let manifest;
+  // Check compatibility-matrix.json (when present alongside index.json) before writing anything to disk.
+  const workspace = await resolveWorkspaceContext(cwd, cwd);
+  let compatMatrix = null;
   try {
-    const srcManifestAbs = resolve(catalog.dir, ...entry.manifestPath.split("/"));
-    const srcRecipeDir = dirname(srcManifestAbs);
-    await assertNoSymlinkSegments(catalog.dir, entry.manifestPath);
-    srcRecipeReal = await fs.realpath(srcRecipeDir);
-    if (!isContained(catalog.dir, srcRecipeReal)) {
-      refuse(74, "OPENLUP_E_RECIPE_UNSAFE_PATH", "Source recipe escapes catalog root.", "Check catalog links.");
-      return;
-    }
-    manifest = JSON.parse(await fs.readFile(join(srcRecipeReal, "recipe.json"), "utf8"));
+    compatMatrix = await source.readCompatibilityMatrix();
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith("SYMLINK_REFUSED:")) {
-      refuse(74, "OPENLUP_E_RECIPE_UNSAFE_PATH", "Refused symlinked source recipe path in catalog.", "Remove catalog symlinks.");
+    if (error?.code && String(error.code).startsWith("OPENLUP_E_")) {
+      refuse(74, error.code, error.message, "Check the remote registry and retry.");
       return;
     }
-    refuse(74, "OPENLUP_E_RECIPE_MANIFEST_INVALID", "Could not read or parse the source recipe manifest.", "Repair recipe.json.");
+  }
+  const matrixVerdict = evaluateCompatibilityMatrix(compatMatrix, recipeId, workspace.platformVersion);
+  if (matrixVerdict.unverified && values["allow-unverified"] !== true) {
+    const refHint = matrixVerdict.verifiedCommitSha
+      ? `Pin the last verified commit with \`--ref ${matrixVerdict.verifiedCommitSha}\`, or pass \`--allow-unverified\` to proceed anyway.`
+      : "Pass `--allow-unverified` to install despite the unverified compatibility-matrix status.";
+    const recheckArgs = [
+      "recipe",
+      "add",
+      recipeId,
+      ...(values.dest ? ["--dest", values.dest] : []),
+      ...(values.registry
+        ? ["--registry", values.registry, ...(matrixVerdict.verifiedCommitSha ? ["--ref", matrixVerdict.verifiedCommitSha] : ["--allow-unverified"])]
+        : [...(values.catalog ? ["--catalog", values.catalog] : []), "--allow-unverified"]),
+      ...(values.verify ? ["--verify"] : []),
+      ...(isJson ? ["--json"] : []),
+    ];
+    const finding = makeFinding(
+      "OPENLUP_E_RECIPE_UNVERIFIED_FOR_VERSION",
+      `Recipe "${recipeId}" is marked "${matrixVerdict.status}" in compatibility-matrix.json for installed @openlup/platform@${workspace.platformVersion}.`,
+      "The registry compatibility matrix reports this recipe is unverified against your installed @openlup/platform version.",
+      refHint,
+      shellCommand(recheckArgs),
+      { checked: "compatibility-matrix.json version status" },
+    );
+    emit(
+      {
+        command: "recipe add",
+        state: "refused",
+        exitCode: 1,
+        recipeId,
+        installedPlatformVersion: workspace.platformVersion,
+        matrixStatus: matrixVerdict.status,
+        verifiedCommitSha: matrixVerdict.verifiedCommitSha,
+        findings: [finding],
+      },
+      renderFinding(finding),
+    );
     return;
   }
 
-  const manifestErrors = validateManifestShape(manifest);
-  if (manifestErrors.length > 0) {
-    refuse(74, "OPENLUP_E_RECIPE_MANIFEST_INVALID", manifestErrors.join(" "), "Repair the source recipe manifest.");
-    return;
-  }
+  const recipeRelPrefix = entry.manifestPath.includes("/")
+    ? entry.manifestPath.slice(0, entry.manifestPath.lastIndexOf("/"))
+    : "";
 
   const defaultDestRel = join("owned", "adapters", ...recipeId.split("/"));
   const requestedDest = values.dest !== undefined ? values.dest : defaultDestRel;
@@ -144,28 +209,49 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
   const usesCanonicalContainerLayout = destAbs.endsWith(recipeIdSuffix);
   const containerRoot = usesCanonicalContainerLayout ? resolve(destAbs, "../..") : null;
 
-  const overlapsCatalog =
-    destAbs === srcRecipeReal ||
-    isContained(srcRecipeReal, destAbs) ||
-    isContained(destAbs, srcRecipeReal) ||
-    destAbs === catalog.dir ||
-    isContained(catalog.dir, destAbs) ||
-    isContained(destAbs, catalog.dir) ||
-    (containerRoot !== null && containerRoot === catalog.dir);
+  let srcRecipeReal = null;
+  if (source.kind === "local") {
+    try {
+      const srcManifestAbs = resolve(source.dir, ...entry.manifestPath.split("/"));
+      const srcRecipeDir = dirname(srcManifestAbs);
+      await assertNoSymlinkSegments(source.dir, entry.manifestPath);
+      srcRecipeReal = await fs.realpath(srcRecipeDir);
+      if (!isContained(source.dir, srcRecipeReal)) {
+        refuse(74, "OPENLUP_E_RECIPE_UNSAFE_PATH", "Source recipe escapes catalog root.", "Check catalog links.");
+        return;
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("SYMLINK_REFUSED:")) {
+        refuse(74, "OPENLUP_E_RECIPE_UNSAFE_PATH", "Refused symlinked source recipe path in catalog.", "Remove catalog symlinks.");
+        return;
+      }
+      refuse(74, "OPENLUP_E_RECIPE_MANIFEST_INVALID", "Could not access source recipe directory in catalog.", "Repair catalog.");
+      return;
+    }
 
-  if (overlapsCatalog) {
-    const finding = makeFinding(
-      "OPENLUP_E_RECIPE_DEST_CONFLICT",
-      "Destination directory overlaps the source catalog directory.",
-      "Installing into or over the source catalog would overwrite upstream recipes, schema, or index.json.",
-      "Install into an application-owned destination such as `owned/adapters/<domain>/<provider>`.",
-      shellCommand(["recipe", "add", recipeId, ...(values.catalog ? ["--catalog", values.catalog] : []), "--verify"]),
-    );
-    emit(
-      { command: "recipe add", state: "refused", exitCode: 1, recipeId, dest: requestedDest, findings: [finding] },
-      renderFinding(finding),
-    );
-    return;
+    const overlapsCatalog =
+      destAbs === srcRecipeReal ||
+      isContained(srcRecipeReal, destAbs) ||
+      isContained(destAbs, srcRecipeReal) ||
+      destAbs === source.dir ||
+      isContained(source.dir, destAbs) ||
+      isContained(destAbs, source.dir) ||
+      (containerRoot !== null && containerRoot === source.dir);
+
+    if (overlapsCatalog) {
+      const finding = makeFinding(
+        "OPENLUP_E_RECIPE_DEST_CONFLICT",
+        "Destination directory overlaps the source catalog directory.",
+        "Installing into or over the source catalog would overwrite upstream recipes or index.json.",
+        "Install into an application-owned destination such as `owned/adapters/<domain>/<provider>`.",
+        shellCommand(["recipe", "add", recipeId, ...formatSourceFlags(values), "--verify"]),
+      );
+      emit(
+        { command: "recipe add", state: "refused", exitCode: 1, recipeId, dest: requestedDest, findings: [finding] },
+        renderFinding(finding),
+      );
+      return;
+    }
   }
 
   const destStat = await statOrNull(destAbs);
@@ -191,7 +277,7 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
           "add",
           recipeId,
           ...(values.dest ? ["--dest", values.dest] : []),
-          ...(values.catalog ? ["--catalog", values.catalog] : []),
+          ...formatSourceFlags(values),
           "--force",
           ...(values.verify ? ["--verify"] : []),
           ...(isJson ? ["--json"] : []),
@@ -205,23 +291,121 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
     }
   }
 
-  // Validate every source file, target path, and companion container target BEFORE writing anything to disk.
+  // Remote registry installs require fileDigests in index.json and verify SHA-256 of EVERY file BEFORE writing any byte to disk.
+  const requireDigests = source.kind === "remote";
+  const fileDigests = entry.fileDigests && typeof entry.fileDigests === "object" && !Array.isArray(entry.fileDigests)
+    ? entry.fileDigests
+    : null;
+  if (requireDigests && !fileDigests) {
+    const finding = makeFinding(
+      "OPENLUP_E_RECIPE_DIGEST_MISSING",
+      `Remote registry index.json entry for "${recipeId}" does not include fileDigests.`,
+      "Remote installs require SHA-256 fileDigests in index.json to verify downloaded files before writing to disk.",
+      "Use a registry index generated with Manifest v1.1 fileDigests or install from a local --catalog.",
+      shellCommand(["recipe", "add", recipeId, ...formatSourceFlags(values), ...(isJson ? ["--json"] : [])]),
+      { checked: "Remote index.json fileDigests presence" },
+    );
+    emit(
+      { command: "recipe add", state: "refused", exitCode: 1, recipeId, dest: requestedDest, findings: [finding] },
+      renderFinding(finding),
+    );
+    return;
+  }
+
+  // Read and verify recipe.json first.
+  let manifestBytes;
+  try {
+    const res = await source.readFileBytes(entry.manifestPath);
+    if (!res.found || !res.bytes) {
+      refuse(74, "OPENLUP_E_RECIPE_MANIFEST_INVALID", "Could not read source recipe.json.", "Repair catalog/registry.");
+      return;
+    }
+    manifestBytes = res.bytes;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("SYMLINK_REFUSED:")) {
+      refuse(74, "OPENLUP_E_RECIPE_UNSAFE_PATH", "Refused symlinked source recipe manifest.", "Remove catalog symlinks.");
+      return;
+    }
+    if (error?.code && String(error.code).startsWith("OPENLUP_E_")) {
+      refuse(74, error.code, error.message, "Check the remote registry and retry.");
+      return;
+    }
+    refuse(74, "OPENLUP_E_RECIPE_MANIFEST_INVALID", "Could not read source recipe.json.", "Repair catalog/registry.");
+    return;
+  }
+
+  if (requireDigests) {
+    const expectedManifestDigest = normalizeSha256Digest(fileDigests["recipe.json"]);
+    const actualManifestDigest = createHash("sha256").update(manifestBytes).digest("hex");
+    if (!expectedManifestDigest || actualManifestDigest !== expectedManifestDigest) {
+      const finding = makeFinding(
+        "OPENLUP_E_RECIPE_DIGEST_MISMATCH",
+        `SHA-256 digest mismatch for downloaded file "recipe.json" (expected ${expectedManifestDigest ?? "missing"}, got ${actualManifestDigest}).`,
+        "Downloaded file bytes did not match the SHA-256 digest declared in index.json; zero bytes were written to disk.",
+        "Verify registry integrity or pin an audited commit with `--ref <sha>`.",
+        shellCommand(["recipe", "add", recipeId, ...formatSourceFlags(values), ...(isJson ? ["--json"] : [])]),
+        { checked: "Remote SHA-256 fileDigests verification" },
+      );
+      emit(
+        { command: "recipe add", state: "refused", exitCode: 1, recipeId, dest: requestedDest, findings: [finding] },
+        renderFinding(finding),
+      );
+      return;
+    }
+  }
+
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestBytes.toString("utf8"));
+  } catch {
+    refuse(74, "OPENLUP_E_RECIPE_MANIFEST_INVALID", "Could not parse the source recipe manifest JSON.", "Repair recipe.json.");
+    return;
+  }
+
+  const manifestErrors = validateManifestShape(manifest);
+  if (manifestErrors.length > 0) {
+    refuse(74, "OPENLUP_E_RECIPE_MANIFEST_INVALID", manifestErrors.join(" "), "Repair the source recipe manifest.");
+    return;
+  }
+
+  // Validate and download/read EVERY source file and verify SHA-256 + destination path safety BEFORE writing a single byte.
   const plannedFiles = [];
   try {
     for (const relPath of manifest.files.allFiles) {
-      await assertNoSymlinkSegments(srcRecipeReal, relPath);
-      const srcFile = join(srcRecipeReal, ...relPath.split("/"));
-      const srcStat = await fs.lstat(srcFile);
-      if (!srcStat.isFile() || srcStat.isSymbolicLink()) {
-        refuse(74, "OPENLUP_E_RECIPE_UNSAFE_PATH", `Source file is not an ordinary file: ${relPath}`, "Repair catalog.");
-        return;
+      let bytes;
+      if (relPath === "recipe.json") {
+        bytes = manifestBytes;
+      } else {
+        const sourceRelPath = recipeRelPrefix ? `${recipeRelPrefix}/${relPath}` : relPath;
+        const res = await source.readFileBytes(sourceRelPath);
+        if (!res.found || !res.bytes) {
+          refuse(74, "OPENLUP_E_RECIPE_MANIFEST_INVALID", `Declared recipe file is missing from source: ${relPath}`, "Repair catalog/registry.");
+          return;
+        }
+        bytes = res.bytes;
       }
-      const bytes = await fs.readFile(srcFile);
-      plannedFiles.push({
-        relPath,
-        bytes,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-      });
+
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      if (requireDigests) {
+        const expectedDigest = normalizeSha256Digest(fileDigests[relPath]);
+        if (!expectedDigest || sha256 !== expectedDigest) {
+          const finding = makeFinding(
+            "OPENLUP_E_RECIPE_DIGEST_MISMATCH",
+            `SHA-256 digest mismatch for downloaded file "${relPath}" (expected ${expectedDigest ?? "missing"}, got ${sha256}).`,
+            "Downloaded file bytes did not match the SHA-256 digest declared in index.json; zero bytes were written to disk.",
+            "Verify registry integrity or pin an audited commit with `--ref <sha>`.",
+            shellCommand(["recipe", "add", recipeId, ...formatSourceFlags(values), ...(isJson ? ["--json"] : [])]),
+            { checked: "Remote SHA-256 fileDigests verification" },
+          );
+          emit(
+            { command: "recipe add", state: "refused", exitCode: 1, recipeId, dest: requestedDest, findings: [finding] },
+            renderFinding(finding),
+          );
+          return;
+        }
+      }
+
+      plannedFiles.push({ relPath, bytes, sha256 });
     }
 
     if (destStat) {
@@ -230,26 +414,9 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
       }
     }
 
-    // Pre-validate companion container paths (schema/, index.json, .openlup-provenance.json) before any write.
+    // Pre-validate companion container paths (index.json and .openlup-provenance.json) before any write.
     if (usesCanonicalContainerLayout && containerRoot !== null) {
       await assertNoSymlinkAncestors(containerRoot);
-      const schemaDstDir = join(containerRoot, "schema");
-      const schemaDstStat = await statOrNull(schemaDstDir);
-      if (schemaDstStat && (schemaDstStat.isSymbolicLink() || !schemaDstStat.isDirectory())) {
-        throw new Error(`SYMLINK_REFUSED:${schemaDstDir}`);
-      }
-      if (schemaDstStat) {
-        const schemaDstReal = await fs.realpath(schemaDstDir);
-        if (!isContained(containerRoot, schemaDstReal)) {
-          throw new Error(`SYMLINK_REFUSED:${schemaDstDir}`);
-        }
-        for (const schemaName of ["recipe.schema.json", "csp.schema.json"]) {
-          const dstSchemaStat = await statOrNull(join(schemaDstDir, schemaName));
-          if (dstSchemaStat && (dstSchemaStat.isSymbolicLink() || !dstSchemaStat.isFile())) {
-            throw new Error(`SYMLINK_REFUSED:${join(schemaDstDir, schemaName)}`);
-          }
-        }
-      }
       const localIndexStat = await statOrNull(join(containerRoot, "index.json"));
       if (localIndexStat && (localIndexStat.isSymbolicLink() || !localIndexStat.isFile())) {
         throw new Error(`SYMLINK_REFUSED:${join(containerRoot, "index.json")}`);
@@ -269,9 +436,13 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
       refuse(
         74,
         "OPENLUP_E_RECIPE_UNSAFE_PATH",
-        "Refused symlinked source, destination, schema, index, or provenance path during recipe install.",
+        "Refused symlinked source, destination, index, or provenance path during recipe install.",
         "Remove symlinks under the source catalog or destination container directory and retry.",
       );
+      return;
+    }
+    if (error?.code && String(error.code).startsWith("OPENLUP_E_")) {
+      refuse(74, error.code, error.message, "Check the remote registry and retry.");
       return;
     }
     throw error;
@@ -284,7 +455,7 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
     await fs.writeFile(targetFile, item.bytes);
   }
 
-  // Sync schema files and record provenance outside RECIPE_DIR so allFiles parity stays 100% intact.
+  // Record provenance outside RECIPE_DIR so allFiles parity stays 100% intact.
   const sortedPlanned = [...plannedFiles].sort((a, b) => asciiCompare(a.relPath, b.relPath));
   const treeHasher = createHash("sha256");
   for (const item of sortedPlanned) {
@@ -297,6 +468,8 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
     recipeId: manifest.id,
     providerKind: manifest.providerKind,
     status: manifest.status,
+    sourceKind: source.kind,
+    ...(source.kind === "remote" ? { registryBaseUrl: source.baseUrl, registryRef: source.ref } : {}),
     dest: destDisplay,
     openlupPlatformRange: manifest.openlupPlatformRange,
     testedAgainstPlatformVersion: manifest.testedAgainstPlatformVersion,
@@ -310,31 +483,6 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
   let provenancePathAbs;
   try {
     if (usesCanonicalContainerLayout && containerRoot !== null) {
-      const schemaSrcDir = join(catalog.dir, "schema");
-      const schemaSrcStat = await statOrNull(schemaSrcDir);
-      if (schemaSrcStat && schemaSrcStat.isDirectory() && !schemaSrcStat.isSymbolicLink()) {
-        const schemaSrcReal = await fs.realpath(schemaSrcDir);
-        if (isContained(catalog.dir, schemaSrcReal)) {
-          const schemaDstDir = join(containerRoot, "schema");
-          await fs.mkdir(schemaDstDir, { recursive: true });
-          const schemaDstReal = await fs.realpath(schemaDstDir);
-          if (!isContained(containerRoot, schemaDstReal)) {
-            throw new Error(`SYMLINK_REFUSED:${schemaDstDir}`);
-          }
-          for (const schemaName of ["recipe.schema.json", "csp.schema.json"]) {
-            const srcSchema = join(schemaSrcReal, schemaName);
-            const sStat = await statOrNull(srcSchema);
-            if (sStat && sStat.isFile() && !sStat.isSymbolicLink()) {
-              const dstSchema = join(schemaDstReal, schemaName);
-              const dstStat = await statOrNull(dstSchema);
-              if (dstStat && dstStat.isSymbolicLink()) {
-                throw new Error(`SYMLINK_REFUSED:${dstSchema}`);
-              }
-              await fs.writeFile(dstSchema, await fs.readFile(srcSchema));
-            }
-          }
-        }
-      }
       // Maintain owned-adapters index.json so conformance suites referencing ../../index.json pass seamlessly.
       const localIndexPath = join(containerRoot, "index.json");
       const idxStat = await statOrNull(localIndexPath);
@@ -401,7 +549,7 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
       refuse(
         74,
         "OPENLUP_E_RECIPE_UNSAFE_PATH",
-        "Refused symlinked schema, index, or provenance target during recipe install.",
+        "Refused symlinked index or provenance target during recipe install.",
         "Remove symlinks under the adapter container directory and retry.",
       );
       return;
@@ -412,15 +560,19 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
   const verifyCommand = shellCommand(["recipe", "verify", destDisplay]);
   let verification = null;
   if (values.verify === true) {
-    verification = await verifyRecipeAtPath(destDisplay, { skipTests: false, json: isJson }, cwd);
+    verification = await verifyRecipeAtPath(
+      destDisplay,
+      { skipTests: false, skipTypecheck: values["skip-typecheck"] === true, allowScaffold: false, json: isJson },
+      cwd,
+    );
     if (!usesCanonicalContainerLayout && verification.exitCode !== 0) {
       verification.findings.push(
         makeFinding(
           "OPENLUP_E_RECIPE_NONCANONICAL_DEST",
           `Installed into non-canonical destination "${destDisplay}" (does not end with "${recipeId}").`,
-          "Recipes whose conformance suites read ../../schema/*.json or ../../index.json require a <container>/<domain>/<provider> layout.",
+          "Recipes whose conformance suites read ../../index.json require a <container>/<domain>/<provider> layout.",
           `Install into a canonical destination such as owned/adapters/${recipeId} (the default when --dest is omitted).`,
-          shellCommand(["recipe", "add", recipeId, ...(values.catalog ? ["--catalog", values.catalog] : []), "--verify"]),
+          shellCommand(["recipe", "add", recipeId, ...formatSourceFlags(values), "--verify"]),
         ),
       );
     }
@@ -435,6 +587,7 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, emit,
     recipeId: manifest.id,
     providerKind: manifest.providerKind,
     status: manifest.status,
+    sourceKind: source.kind,
     dest: destDisplay,
     filesCopied: plannedFiles.length,
     recipeTreeSha256,
