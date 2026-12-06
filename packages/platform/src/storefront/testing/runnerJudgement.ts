@@ -437,8 +437,8 @@ export function createPassJudgement(
       evaluated = new Map();
       resolved = [];
       budget.begin(event.submitsCreate);
-    } else if (event.kind === "subject" && event.ledger.orders > 0) {
-      add("observer_subject_unseen", "order_before_arrange", run, null, { at: atStart, count: event.ledger.orders });
+    } else if (event.kind === "subject" && event.existingOrders !== null) {
+      add("observer_subject_unseen", "order_before_arrange", run, null, { at: atStart, count: event.existingOrders });
       decision = { kind: "halted", step: null };
     } else if (event.kind === "database") {
       if (event.phase === "before") databaseBefore = event.count;

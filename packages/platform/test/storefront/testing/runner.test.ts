@@ -1929,6 +1929,40 @@ describe("verdict evidence through interceptor removal", () => {
     expect(verdict.steps.map(step => step.ledger)).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ note })));
     expect(serializeStorefrontVerdict(verdict)).toBe(serializeStorefrontVerdict(plain));
   });
+
+  type Ledger = Awaited<ReturnType<Double["observer"]["ledger"]>>;
+  class LedgerSnapshot {
+    readonly orders!: number;
+    readonly payableOrders!: number;
+    readonly holds!: number;
+    readonly attempts!: number;
+    readonly captures!: number;
+
+    constructor(ledger: Ledger) {
+      Object.assign(this, ledger);
+    }
+  }
+
+  it.each([
+    ["a class instance", (ledger: Ledger) => new LedgerSnapshot(ledger)],
+    ["an undefined annotation", (ledger: Ledger) => ({ ...ledger, note: undefined })],
+  ] as const)("accepts %s on the initial observer ledger", async (_label, initialLedger) => {
+    const { verdict: plain } = await run("duplicate_submit");
+    const double = storeDouble();
+    let reads = 0;
+    const observer = {
+      ...double.observer,
+      async ledger(subject: string) {
+        const ledger = await double.observer.ledger(subject);
+        return ++reads === 1 ? initialLedger(ledger) : ledger;
+      },
+    };
+
+    const verdict = verdictOf(await runStorefrontScenario(options(double, "duplicate_submit", { observer })));
+    expect(verdict.result).toBe("safety_only");
+    expect(verdict.steps).toHaveLength(3);
+    expect(serializeStorefrontVerdict(verdict)).toBe(serializeStorefrontVerdict(plain));
+  });
 });
 
 describe("request decision evidence", () => {

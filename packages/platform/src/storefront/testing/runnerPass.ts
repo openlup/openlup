@@ -60,9 +60,9 @@ export async function runScenarioPass(
     page, scenario, buyer, declaredBuyer: declaredBuyerFields(proofFile), entryPath, record,
     locators: anchorLocators(adapter?.actions), timeoutMs, quietMs, checksAnchors: step => !underControl(step),
   });
-  const before = await readObserver(null, "subject", async () => projectLedger(await observer.ledger(subject)));
+  const before = await readObserver(null, "subject", () => observer.ledger(subject));
   if (before === null) return pass();
-  record({ kind: "subject", step: null, ledger: before });
+  record({ kind: "subject", step: null, existingOrders: before.orders > 0 ? before.orders : null });
   if (judge.checkpoint().kind === "halted") return pass();
   const database = observer.payableOrdersInDatabase === undefined ? undefined : () => observer.payableOrdersInDatabase!();
   if (database !== undefined) {

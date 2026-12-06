@@ -33,7 +33,7 @@ export type Arrival = Pick<RequestFacts, "operation" | "createKeySent" | "ownReq
 };
 
 export type Observation = (
-  | { kind: "subject"; ledger: Ledger }
+  | { kind: "subject"; existingOrders: number | null }
   | { kind: "database"; phase: "before" | "after"; count: number }
   | { kind: "client_state" | "install" | "remove"; status: "skipped" | "succeeded" | "rejected" }
   | { kind: "begin"; submitsCreate: boolean; skipped: boolean }
@@ -65,7 +65,7 @@ export type JudgementPolicy = {
   readonly recheck: string;
 };
 
-/** Copy the ledger at the effect boundary, even when a port reuses its result object. */
+/** Copy a verdict-step ledger at the effect boundary, even when a port reuses its result object. */
 export function projectLedger(ledger: Ledger): Ledger {
   return copyVerdictJson(ledger) as Ledger;
 }
