@@ -10,6 +10,65 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.7.0]
+
+- Publishable on the npm `latest` dist-tag as `1.7.0`, from tag
+  `openlup-platform-v1.7.0`.
+
+### Browser-safe subscription retention
+
+The experimental `@openlup/platform/subscriptions/retention` entry exposes the
+cancellation-offer policy, managed pause and offer vocabularies, pause duration
+descriptors, and strict validation for managed account retention RPC rows.
+
+### Optional recipient subdivision on fulfillment dispatch contracts
+
+`FulfillmentDispatchRequest.recipient` and the fulfillment conformance request
+schema now accept an optional `subdivision?: string | null` field for state,
+province, or region codes required by US and regional 3PL adapters. Native
+delivery and parcel contact helpers pass `subdivision` through when provided
+and omit it when unset so existing payloads remain unchanged.
+
+Migration: No action required. Existing dispatch requests, SQL rows, and
+adapters without `subdivision` continue to work identically.
+
+### Storefront proof requirements
+
+The storefront scenarios reference lists the installed proof requirements and
+their reasons by flow and tier. The package uses the same declarations for
+verification, runner lookup, fixture states and selling capability claims.
+
+Migration: Keep the same imports from `@openlup/platform/lifecycle` and
+`@openlup/platform/storefront/testing`. The API reports now follow the
+declarations into an internal module. Existing imports, proof files and
+fixture addresses continue to work.
+
+### Storefront proof fault diagnostics
+
+Runner findings use fixed diagnostics for browser and harness faults. A page
+settle timeout reports the unfinished request count and time bound. The direct
+page handle retains its detailed diagnostic.
+
+Migration: Existing scenario inputs and saved format-1 verdicts work as before.
+Use finding codes and step coordinates when checking the runner's findings.
+
+### Storefront testing selectors and request matchers
+
+The experimental `@openlup/platform/storefront/testing` subpath supports
+separate state and action selectors and named request matchers. Additional
+matches appear in format-1 verdict steps and clean-run stimulus counts.
+
+Migration: Move custom state selectors from `actions` to `states`, keeping
+action selectors in `actions`. Move `commands.keyHeader` beside `commands`
+in adapter and runner options, keeping `create` and `read` in `commands`.
+Harnesses using markup anchors and the default header keep their proof
+declarations. Saved format-1 verdicts need no migration.
+
+### Subscription inventory forecast input read order
+
+`buildSubscriptionInventoryForecast` restores the input read order from 1.5.1.
+The response metadata getters run before the subscription count getters.
+
 ## [1.6.0]
 
 - Publishable on the npm `latest` dist-tag as `1.6.0`, from tag
@@ -216,218 +275,3 @@ field or use an empty list to preserve current eligibility.
   `openlup-platform-v1.5.1`.
 
 - The package README now opens with what the platform runtime gives a subscription-first store, summarizes what is new in 1.5.0, and maps each capability to its subpaths. The npm description and keywords are sharper. No code, API or schema changes.
-
-## [1.5.0]
-
-- Publishable on the npm `latest` dist-tag as `1.5.0`, from tag
-  `openlup-platform-v1.5.0`.
-
-- `@openlup/platform/pricing`, `@openlup/platform/commerce`, `@openlup/platform/commerce/server`, `@openlup/platform/commerce/server/native-checkout`, `@openlup/platform/invoicing`, and `@openlup/platform/subscriptions` add opt-in support for tax-inclusive baskets containing multiple VAT rates in one store:
-  - `DbBackedCommerceQuotePortDeps` adds optional `resolveLineTaxProfile` (validated against `supportedTaxProfiles`) with proportional ancillary delivery VAT splitting across distinct VAT rates while preserving byte-identical output for single-rate baskets.
-  - `createCommerceQuoteSchemas` adds opt-in `allowMixedVatRates` (default `false` to preserve strict single-rate contracts; enabled by `native-checkout` and `expiredCheckoutRecovery`).
-  - Mixed-VAT quotes refuse an order discount. `createDbBackedCommerceQuotePort` throws `CommerceQuoteError` with code `PRICING_INVARIANT_VIOLATION` and `details.reason` `mixed_vat_order_discount_unsupported`, and the `allowMixedVatRates` quote schemas reject such a quote. Native checkout and expired-checkout recovery validate quotes with those schemas, so recovery reports `unavailable`. The native order-draft writer allocates an order discount to the stored order items differently from the quote, so the stored item net amounts and the stored tax could disagree. Mixed-VAT quotes without an order discount, including those with only a shipping discount, and single-rate quotes are unchanged.
-  - Known 1.5.0 boundaries (deferred to 1.6.0 under the 1.5.0 SQL freeze): `createDbBackedCommerceQuotePortV2` inclusive mode remains single-fiscal-profile per installation, and mixed-VAT quotes with an order discount stay refused until a 1.6.0 SQL forward matches the quote's allocation.
-
-  These changes apply without the opt-in:
-  - `deriveOrderMoney` no longer reports `"mixed_vat_rates"` for a mixed-VAT order it can allocate. It reconciles each line's VAT and the proportional delivery VAT, and reports `"tax_total_mismatch"` when the stored tax disagrees. `"mixed_vat_rates"` remains in `OrderMoneyIssueCode` for unallocatable zero-weight or malformed inputs.
-  - `mapCanonicalIssueLines` accepts one `delivery` position per distinct VAT rate. Each delivery position needs `shippingGrossMinor - shippingDiscountMinor === totalGrossMinor`; when there are several, each also needs quantity 1 and matching unit and total amounts. A second `delivery` position previously failed with `accounting_invoice_canonical_position_cardinality_invalid`. That code now covers a repeated delivery VAT rate and a position that is neither `item` nor `delivery`.
-  - `mergeSubscriptionAgreedQuote` merges subscription lines with different VAT rates. It previously threw `subscription_reprice_sized_agreed_price_unreadable`.
-
-Migration: If your application relied on `"mixed_vat_rates"`, the single-delivery refusal or the agreed-quote refusal to stop mixed-VAT data, add that check in your own code. Handle `details.reason` `mixed_vat_order_discount_unsupported` where you handle the other mixed-VAT quote refusals.
-
-- `@openlup/platform/catalog` releases the secondary snapshot probe connection in the catalog admission fence immediately after its visibility probe settles instead of holding it through the checkout read and commit.
-
-Migration: None. Existing callers require no code or schema changes.
-
-The dormant native catalogue price writer now requires a compatible subscription price for every active core SKU, including SKUs offered only as standalone purchases. An effective subscription pricing policy can supply that price when the resulting amount is positive.
-
-Apply the normal ordered PostgreSQL migrations. Existing installations need no application or configuration change to keep using gross pricing.
-
-Experimental v1 catalogue price preview now refuses exclusive lists. Select
-an eligible gross list and retry the preview. Experimental catalogue activation
-readiness reports per-SKU pricing and tax-class coverage on the sole effective
-exclusive list.
-
-Migration: Apply the ordered native migrations through the catalogue price
-readiness forward and deploy the matching reader before using exclusive
-readiness. Bind `CatalogInstalledReadiness.hasTaxClassMapping` to the checkout
-class map. Gross use follows the normal ordered migration with no composition
-changes.
-
-- `@openlup/platform/pricing` and `@openlup/platform/pricing/contracts` add experimental version 2 basis-aware catalog base price setup contracts, schemas, handler (`createCatalogPriceSetupHandlerV2`), and PostgreSQL store (`createPostgresCatalogPriceSetupV2Store`) supporting both `net`/`tax_exclusive` and `gross`/`tax_inclusive` price lists while leaving version 1 gross-only APIs unchanged.
-- `@openlup/platform/commerce`, `@openlup/platform/commerce/server`, and `@openlup/platform/commerce/server/native-checkout` add optional `taxMinor` / `taxLabel` support for paid-order emails and accept tax-exclusive `commerce.v0` quote envelopes with `taxIncluded: false` and `taxCalculationId`.
-- `@openlup/platform/invoicing` extends `LOCAL_DOCUMENT_SQL` in `createPostgresInvoiceStore` to include a `sales tax` position when an order persists `tax_minor > 0`.
-
-Migration: None. All additions are backwards-compatible with existing tax-inclusive callers.
-
-- Batch catalogue publication projection queries across SKUs and price operations (GTIN conflict checks, ordered price-context locking, SKU inserts and updates, identifier upserts and compensation cleanup, and effective base-price verification) and deduplicate publication login checks and definition-pack inspection during installation.
-
-- Added the experimental `readPublishedSkuTaxAssignments` server helper and optional `exclusive.publishedTaxClasses` quote port binding. Fresh exclusive quotes can resolve merchandise tax assignments for the exact SKU selection and its verified catalogue publications after plan admission.
-
-Migration: Apply the native migration before configuring the binding. Return the trusted SKU IDs and an expected selection digest from `readSelection`. Use `null` to select the current publication. Handle catalogue refusals at `/plan/skus` and `/plan/expectedSelectionDigest`.
-
-- `@openlup/platform/catalog` batches `createPostgresCatalogPublicationReads().reads.history` and `createPostgresCatalogDraftStoreV4().list` into constant-count PostgreSQL queries per page instead of per-row queries, preserving verification, ordering, cursor, byte-cap, and refusal semantics.
-
-Migration: No action required; no public API or schema changes.
-
-- `@openlup/platform/channels/server` batches listing offer-ref lookups and deduplicates historical bundle reads in `createManagedChannelPurchasedContextRead().contexts`, and reads order reservations and order items once per order in `createChannelExposureReservationRail` with `Map`-indexed lookups instead of per-line reads, preserving ordering, validation, and error semantics.
-
-Migration: No action required; no public API or schema changes.
-
-- New versioned checkout money requires verified destination evidence with checkout issuance and checkout order lineage. Connected restore retains the original live and erased money evidence.
-- Native expired checkout recreation returns typed `unavailable` if either order has a versioned destination binding.
-
-Migration: Apply the full platform migration chain before restarting native checkout recovery. Use READ COMMITTED for fresh admission and the native recreation transaction. Handle `unavailable` and route authorized requests for orders with versioned destinations through the owner's v2 order workflow. Continue to authorize payment and status recovery through their separate entry points.
-
-- Native fulfillment dispatch can send marked parcels using their verified frozen contact and provider selection. On scoped contention, roll back and retry, and expect later contended list entries to be skipped for the current batch.
-- Worker recovery validates the original provider acceptance and ACK keys before recording evidence, including after parcel contact is scrubbed.
-
-Migration: Apply the complete platform migration chain through `20261129160020_fulfillment_verified_dispatch.sql` before restarting native fulfillment consumers. To branch on a retryable dispatch refusal, check `'refusal' in result && result.refusal?.reason === "destination_busy"` on the worker result; `result.refusal.retryable` is then `true`.
-
-- `@openlup/platform/subscriptions`: added governed subscription offer policy guards (`assertGovernedSubscriptionOffer`, `assertSubscriptionDisclosure`, `assertActiveSubscriptionRepriceAllowed`, `GOVERNED_US_CADENCE_DAYS`, `MAX_SUBSCRIPTION_DISCLOSURE_BYTES`, `GovernedSubscriptionPolicyError`) and optional `pricingMode` on `RenewalRetainedTerms`.
-- `@openlup/platform/payments`: added optional `afterProcessed` webhook hook on `createPostgresProviderPaymentRail`.
-
-Migration: None. Existing callers require no code or schema changes.
-
-- `@openlup/platform/communications/klaviyo` handles storage failures during HTTP `429` cooldown persistence in `events.exportEvent` by quarantining the account and returning `{ kind: "retryable", reason: "cooling", afterSeconds }` instead of `{ kind: "unknown", reason: "acceptance_ambiguous" }`, and trims and caps `Retry-After` cooldown values at 86,400 seconds (24 hours) across all adapter HTTP paths.
-
-Migration: No action required; all exported symbols and signatures in `@openlup/platform/communications/klaviyo` are unchanged.
-
-- Native privacy reconciliation refuses invalid contributor dispositions with `PRIVACY_RECONCILIATION_APPROVAL_UNVERIFIED`. Erasure replay continues to report incomplete coverage until the owner successfully reconciles the missing contributor.
-
-Migration: `unverifiedPrivacyReconciliationApproval()` gains an optional
-`reason` parameter, so existing calls compile and behave as before. Before:
-`unverifiedPrivacyReconciliationApproval(): PrivacyRefusal`. After:
-`unverifiedPrivacyReconciliationApproval(reason?: "binding" | "disposition"): PrivacyRefusal`.
-Omitting `reason` keeps the approval-binding refusal. Pass `"disposition"` when
-a contributor's reconciliation disposition cannot be verified; the refusal keeps
-the same code and carries disposition-specific recovery facts.
-
-Native payment recording refuses fresh attempts on cancelled intents and on unsettled cycle intents linked to a cancelled subscription, preserving settled behavior and exact replays.
-
-Migration: Apply the complete native platform migration chain through the closed-settlement provider-attempt forward.
-
-- `@openlup/platform/subscriptions`: added additive dynamic tax snapshot fields and `withTax` support on `createNativeRenewalCodec` for `net_fixed` renewals, `RENEWAL_TAX_DEFERRAL_CAP_MS`, `isRenewalTaxQuoteExpired`, `isRenewalTaxDeferralCapExceeded`, optional `dynamicTax` hook on `createNativeSubscriptionBinding` and `runOneAutomaticSubscriptionRenewal`, non-terminal snapshot reuse, pending tax transaction registration on renewal preparation, and no-dunning terminal refusal handling for `net_fixed` renewals.
-
-Migration: None. Existing callers require no code or schema changes.
-
-- `@openlup/platform/composition` hardens the Node host scheduler HTTP compatibility bridge by setting `redirect: "manual"` to refuse 3xx redirects without following, enforcing a default 60-second request timeout, and canceling the response body stream before clearing the timeout timer.
-
-### Fulfillment HTTP transport hardening
-
-- `@openlup/platform/fulfillment/omnipack` keeps the per-attempt request timeout active while streaming response bodies, enforces a 5 MiB response body byte limit with stream cancellation on overflow or abort, validates product SKUs in `productSync.addProductPack` before URL construction, and applies bounded backoff honoring `Retry-After` on retryable `GET` responses.
-
-- The client now reads a response from the injected `fetchImpl` through `response.body` as a stream. It calls `response.text()` only when `body` is `null`.
-
-Migration: Public signatures and wire contracts are unchanged. A host that
-observes response bodies by replacing `text()` on the `Response` its
-`fetchImpl` returns no longer sees those reads. Move the observation to the
-stream: tee `response.body`, read one branch, and return
-`new Response(otherBranch, { status, statusText, headers })`. A test that fakes
-an unreadable body through `text()` should fake it with an erroring
-`ReadableStream` instead. Hosts that pass `fetch` unchanged need no action.
-
-- Resolve `@openlup/core` from `--root` or the installed sibling package before `process.cwd()` when delegating `openlup upgrade impact`, `openlup doctor`, and `openlup agents sync`, and add `1.5.0` portable SQL advisories for closed-settlement provider attempt fencing and renewal template freshness.
-
-- Add `openlup upgrade impact`, `openlup doctor`, and `openlup agents sync` CLI subcommands delegating directly to the installed `@openlup/core` `openlup-context` tool.
-
-- `@openlup/platform/payments/stripe` adds the experimental frozen `stripePaymentElementCsp` directive set for mounting embedded card elements without loosening framing or form targets.
-
-Migration: None. Additive experimental export only.
-
-- Hardened outbound payment HTTP transport to keep the request timeout active through response body consumption, set `redirect: "manual"` and reject `3xx` redirects without following them, and enforce streaming byte limits on response and failure bodies (1 MiB for JSON responses and 16 KiB for error diagnostics).
-
-- Added standalone webhook verify-port factories and config types on `@openlup/platform/payments/stripe` and `@openlup/platform/payments/tpay` (with lazy root certificate resolution, default `redirect: "error"` certificate fetching, configurable `aliasPrefix`, and optional `eventIdentityDialect`), enabling verified webhook ingress without instantiating outgoing API execution clients.
-- Added optional `usable?: boolean` on `PaymentWebhookMethodRefPort.upsertFromWebhook` results so `createVerifiedPaymentIngress` clears `event.reusableMethod` before `afterProcessed` when method registration is rejected (`usable: false`), while preserving default behavior when omitted or `true`.
-- Added optional `aliasPrefix?: string` (default `"openlup_"`) to adapter configuration, execution adapter options, and alias helpers in `@openlup/platform/payments/tpay`.
-- Added optional `providerCustomerRef?: string | null` to `VerifiedMethodEvidence` and `NormalizedProviderPaymentWebhook`, populated on verified method/setup payloads outside event fingerprints and `rawPayload`.
-
-- Add sidecar `sql/portable-advisories.json` documenting portable PostgreSQL improvements that require managed adaptation, without altering `sql/manifest.json`.
-- Add optional `resolveReadbackId` to `PaymentProviderReconciliationProvider` (`@openlup/platform/payments/contracts`), consult it in `verifyPaymentAttemptNow`, and implement it in `@openlup/platform/payments/tpay` so live readback resolves `providerSessionId` instead of falling back to a `TR-*` display title.
-- Add once-per-process, fail-open, zero-PII `emitDeprecationNoticeOnce` (and `__resetDeprecationNoticeRegistryForTests`) to `@openlup/platform/observability`.
-
-- Batch PostgreSQL queries in communications delivery reconciliation (`listEvidence`), communications sync (`claimBatch`), invoicing delivery claiming (`claimDeliveries`), subscription at-risk notice control checks (`runAtRiskNotices`), and ecommerce event projection (`project`) to eliminate per-row N+1 round-trips without changing query semantics or public contracts.
-
-- `@openlup/platform/data`, `@openlup/platform/marketing/server/postgres`, and `@openlup/platform/commerce/server/native-checkout` pass the `discard` flag to `PoolClient.release(discard)` when a transaction `ROLLBACK` fails, preventing poisoned connections from returning to the pool.
-- `@openlup/platform/commerce/server/native-checkout` orders promotion definition reads with `COLLATE "C"` and batches promotion lock acquisition into a single query in `COLLATE "C"` order to align lock ordering with SQL draft admission and avoid per-promotion lock round-trips.
-
-Migration: No action required; no public API or schema changes.
-
-- Removed unused experimental catalogue admission and order money v2 exports from `@openlup/platform`: `createPostgresCatalogAdmission` (`@openlup/platform/catalog`), `CatalogAdmissionInput` and `CatalogAdmissionPort` (`@openlup/platform/catalog` and `@openlup/platform/catalog/contracts`), `buildCatalogOwnerQuote` and `withCatalogAdmissionFence` (`@openlup/platform/catalog/testing`), and `OrderMoneyV2` and `PaidOrderMoneyV2` (`@openlup/platform/commerce` and `@openlup/platform/commerce/contracts`).
-
-Migration: Remove imports of these retired experimental symbols; use the current experimental quote money contracts (`CommerceQuoteMoneyV2` from `@openlup/platform/pricing` or `@openlup/platform/pricing/contracts`, and `CommerceMoneyBodyV2` from `@openlup/core/pricing`) and `@openlup/platform/commerce/server` (`catalogAdmissionRefusal`) instead. No database schema or migration changes are required.
-
-- Removed the unpublished experimental `createOrderDraftReceiptsPrivacyContributor` export from `@openlup/platform/identity` and the unpublished post-`1.4.0` governed origin cutover migration-runner hook (`assertGovernedOriginCutoverAuthority`, `CutoverAuthorityVerifier`, and the `verifyCutoverAuthority` parameter of `createBoundPostgresMigrationRunner` in `@openlup/platform/migrations`) alongside the unpublished post-`1.4.0` order draft receipt, money-v2 child guard, renewal occurrence, governed draft origin marker, and tax ledger storage migrations.
-- Reverted `createDestinationDocumentPrivacyContributor` obligations to the `1.4.0` set so receipts do not attest order-money snapshot or delivery-bucket redaction without the pruned `20261129160002_order_money_v2_child_guards.sql` migration.
-
-Migration: Remove any references to `createOrderDraftReceiptsPrivacyContributor`, the `"order-draft-receipts"` contributor ID, `assertGovernedOriginCutoverAuthority`, `CutoverAuthorityVerifier`, and the fourth `verifyCutoverAuthority` argument to `createBoundPostgresMigrationRunner`; use the supported native privacy contributors in `@openlup/platform/identity` and migration runner APIs in `@openlup/platform/migrations`. Published `1.4.0` database schemas are unaffected.
-
-- `@openlup/platform/communications` enforces a 256 KiB streaming raw-body limit in the auth send-email hook and rejects oversized payloads with HTTP `413` before signature verification.
-- `@openlup/platform/http` collapses multiple leading slashes on redirect normalization so protocol-relative `Location: //` redirects cannot be emitted, and guards cookie parsing against malformed percent-encoding (`URIError`) and prototype-polluting keys (`__proto__`, `constructor`, `prototype`).
-- `api/csp-report.ts` bounds its in-memory deduplication map at `2_000` entries, pruning expired windows first and evicting oldest entries on overflow.
-
-- Fixed a billing defect in the node-postgres renewal rail. In Platform 1.3.x, a v1 renewal snapshot built before an accepted bundle edit and first claimed after it could charge the pre-edit amount. With the forward installed, version evidence that proves the snapshot stale causes a first claim to return `subscription_renewal_snapshot_stale`. On the retained v2 rail, a first claim with a mismatched snapshot fingerprint returns `subscription_renewal_snapshot_fingerprint_mismatch`. A first billing claim carrying `frozenRevision` or `templateSnapshot` must carry a usable positive integer in `templateSnapshot.version`. Unusable version evidence returns `subscription_renewal_claim_invalid_snapshot`. Bare legacy claims without build-version evidence are admitted as before. The case-free late-arrival alignment fallback assumes that no runtime path creates native v3 renewal occurrences; this release installs no such producer.
-
-Migration:
-
-- Before applying the forward, follow **Reconcile stale native renewals** in the database upgrade guide shipped with `@openlup/core`. Pause and drain renewal snapshot building (including builds that graduate a subscription's terms), renewal claim creation, renewal and retry dispatch, including custom senders, and template-edit acceptance. Keep builds, claims and template edits paused through forward commit and keep verified evidence intake available. Reconcile listed renewal work and late-arrival schedules. Immediately before resuming dispatch, confirm that the alignment check is empty and that any remaining renewal rows list only `provider_state_open_after_cancellation`. Custom legacy callers build and claim in one transaction that holds the subscription row lock. Re-read and rebuild on `subscription_renewal_snapshot_stale`.
-
-- `@openlup/platform/communications/resend` enforces a default 15-second request timeout across fetch and response body reading (while honoring caller `AbortSignal`), sets `redirect: "manual"` on outbound HTTP requests, caps response bodies at 256 KiB, and redacts bearer tokens, provider keys, webhook secrets, and email addresses from sanitized provider errors.
-
-- `@openlup/platform/lifecycle` adds `storefrontCapabilities` and `StorefrontCapability`: each capability a selling store may need, whether this version supports it, who closes it and which stores it affects.
-
-- `@openlup/platform/storefront/testing`: before each run, `clearClientState` (from `createPageHandle`) clears the client state `PageHandle`'s table lists for each path.
-
-Migration: state a harness sets before `runStorefrontScenario` (cookies, local or session storage, IndexedDB, WebAuthn credentials) can be cleared; set it in the arrangement. A handle without `clearClientState` ends control scenarios `not_run` (`client_state_unisolated`). No earlier control-run verdict is comparable.
-
-- `@openlup/platform/storefront/testing`: `createPageHandle`'s `fill` commits typed text by blurring the field. Every details fill of the runner (arrangement, its repeat after a reload, an edited payload, re-typing under an adapter's `arrange`) types the text fields, settles, ticks consent, settles and ticks it once more.
-
-- `@openlup/platform/storefront/testing`: `createPageHandle`'s `find`, `perform` and `fill` count a target attached when their bound ends as appeared, so `timeoutMs: 0` checks for an attached match instead of usually missing it; `perform` and `fill` then act within the same bound and reject with the page's timeout error when they cannot. `find` also measures `fillable` (a box, `visibility: visible`, no `display: none` or `hidden` attribute up the tree; opacity is not judged), an optional `PageHandle` member. Wherever the runner types the buyer's details, one decision applies to every field it fills or ticks. Needed fields (the e-mail, every buyer field the proof file declares, and the field a rearrange step edits) must appear within `timeoutMs`, or the run ends `not_run` with `adapter_anchor_missing`; every other field, consent included, is filled when it appears within `quietMs` and skipped when it does not, which can leave the page's own default in that field. A field that resolves is never skipped: not fillable ends `not_run` with `anchor_hidden`, and gone or refused when typed or ticked ends `not_run` with `arrange_failed` (cause `field`); a rearrange `edit` naming no buyer field the runner types ends `arrange_failed` (cause `edit`). Runs on real pages now fill every field the form has, consent included, so a verdict that was `not_run` because those fields stayed empty may change.
-
-Migration: none. Each best-effort field a form does not have costs up to `quietMs` per fill of the details; lower `quietMs` to shorten it. A hand-built `PageHandle` may return `fillable` from `find`; without it, a field is judged by a non-empty box and `hidden`.
-
-- `@openlup/platform/storefront/testing`: a scenario's `budget.creates` counts distinct create commands: creates under a command key no earlier create of the run sent (a status read's key never counts). A create under a key an earlier create sent is a replay. Every act step of a scenario now states `submitsCreate` (required; `true` for place-order, `false` for `continue_payment` and `retry_payment`), and a scenario object whose act step omits it, or performs twice an act that submits no create, is refused as `storefront_run_input_invalid`. The first create of a step whose act submits a create is the action's own request: under a kept key it is free, unless a distinct create follows it in the same step, which makes it a replay once the step ends. The slot closes with the step, sent or not. Besides it, each action that submits a create may send one replay, blocked or not, in the clean and the control run, counted with every replay up to the next such action (an act that sends no create, a reload or a wait opens none), and more end the run `not_run` with `request_budget_exceeded`. A replay sent after an order existed, let through and followed by no new order in its step observed the existing order: it satisfies the read matcher, and under an `omit_action` control a negated state reached after it ends `not_run` with `auto_progress_undeclared`, as after a status read. A control that blocks status reads also blocks such a replay, and only a blocked status read or a blocked replay sent after an order existed applies a `block_read` control; a control that blocked only a distinct create ends `not_run` with `control_not_applied`. A replay that was withheld, blocked, sent before any order existed or followed by a new order observes nothing; the ledger checks report an order it made. `lost_response_reload` and `lost_response_edited_payload` now allow two distinct creates, one per place-order action. A verdict that was `not_run` because a store repeated a create under its key may change.
-
-Migration: a caller that passes its own scenario object adds `submitsCreate` to each act step: `true` when the action sends the create command, `false` when it does not.
-
-- `@openlup/platform/storefront` is stable: its identity types and constructors, `ContinuationRecord` and its storage, transport, identifier and failure-classifier bindings, the four continuation-record functions, `recoverAmbiguousSubmit` with `AmbiguousSubmitRecovery`, and `StorageFailurePolicy` follow the stable compatibility policy; every symbol tagged `@experimental`, including `createPurchaseContinuation` and the pending-resume functions, stays outside it.
-
-- Destination v2 now verifies checkout acquisition before returning an inherited subscription selection or accepting a fresh edit. If the operation returns `destination_evidence_unavailable` on `subscriptionId`, repeat the authorized subscription lookup and resolve the evidence with the subscription owner before retrying the edit with the verified current revision.
-- If a fresh inherited edit returns `destination_busy` on `subscriptionId`, end the transaction and retry the same scoped edit with the same authenticated evidence and request key.
-- Checkout registration replays the original checkout binding. If it returns `destination_order_binding_occupied`, recover the original binding through the authorized order workflow. The document privacy export reports incomplete coverage when it withholds unverified order pins.
-- The renewal destination writer has no production caller.
-
-- Native destination v2 subscription reads and rechecks return a retryable database error when they cannot immediately acquire the shared acquisition-order lock. The error carries SQLSTATE `55P03`, message `destination_busy`, detail `subscriptionId`, and hint `Retry the same scoped operation.` The PostgreSQL destination port exposes that diagnostic through the error's `cause`.
-
-Migration:
-
-Apply the current native migration catalogue before serving destination v2 reads. On this diagnostic, roll back any open transaction and retry the same scoped read or recheck with the original authenticated inputs.
-
-Native bundle edits can now add derived-only subscription SKUs and apply the
-accepted price to future renewal terms. In Platform 1.3.x and 1.4.0, these edits were
-refused with `subscription_edit_catalog_unavailable`.
-
-Migration: Apply the subscription-edit derived prices forward through the
-selected native migration catalogue.
-
-- `@openlup/platform/subscriptions` eliminates redundant database reads in save-offer acceptance (`admitCommand` reuses prefetched `transaction_isolation` and `payment_blocker`) and provider renewal outcome observation (`observe` and `handoff` reuse prefetched operation rows, attempt records, and failure facts).
-
-### Sealed adapter money for native tax calculations
-
-Install the updated native completion writer and its PostgreSQL migration before
-resuming adapter-backed completions. Each fresh adapter success seals the original
-verified money in the same transaction as the outcome. The service-role read
-returns the seal for a verified final calculation and returns hold for historical
-rows without a seal. Connected-store transfers require matching schema versions.
-
-### Private adapter money validator
-
-The portable PostgreSQL schema adds a private validator for adapter money. It has no adopter-visible behavior yet.
-
-- Added native-only PostgreSQL migrations enabling `openlup_catalog_publication` execution grants on the v2 catalogue price writer (`catalog_price_setup_apply_v2`, `catalog_publication_lock_effective_base_price_v2`), additive `tax_minor` and `tax_calculation_id` columns on `commerce_orders`, `tax_transactions` and `subscription_terms_acceptances` tables with `SECURITY DEFINER` RPCs, basis-aware (`tax_inclusive` / `tax_exclusive`) order draft, derived subscription pricing, renewal preparation, and paid-fact alignment, and opened native governed checkout for active published SKUs by changing `catalog_admission_requires_quote_authority` to return `false` (native `catalog/*` checkouts and expired-order recreations previously refused with `catalog_admission_quote_authority_required` in `1.4.0` are now admitted through `catalog_admission_guard_purchase_item`).
-
-Migration: Apply the ordered native PostgreSQL migrations (`20261129160025_catalog_price_setup_v2_execute_grant.sql`, `20261129160026_commerce_orders_tax_columns.sql`, and `20261129160027_us_commerce_e2e_m1_m2_m3_foundation.sql`). Existing `tax_inclusive` installations default `tax_minor` to `0` and require no application or configuration changes; native `catalog/*` callers should note that `catalog_admission_quote_authority_required` is no longer emitted for active published SKUs.
-
-- `@openlup/platform/payments/stripe` `readbackPort.readPayment` returns transient `client-confirmed` handoff payloads for `purpose: "active_checkout"` on unsettled intents (`requires_payment_method` with no issuer attempt, `requires_action`, or `requires_confirmation`) without persisting client secrets, enabling replay and reload-resume recovery on card checkouts. A declined intent that takes another payment method (`requires_payment_method` with `last_payment_error` and nothing received) still reads back as `failed` and also carries the same intent's handoff, so a buyer retries the one intent rather than a second one. `purpose: "recovery"` readback is unchanged.
-- `@openlup/platform/subscriptions/contracts` adds optional `@experimental` `RenewalTaxPostingSnapshot` on `RenewalDynamicTaxQuote` and `RenewalPricingSnapshot` so tax commit and full-refund reversal reconstruct durably from persisted order metadata across separate processes and restarts.
-- `@openlup/platform/commerce/server/native-checkout` exports `@experimental` `ExclusiveTaxBreakdown`, `ExclusiveQuoteLine`, `ExclusiveCommerceQuote`, `CreateExclusiveQuoteResponse`, `NativeCheckoutQuoteSnapshot`, `NativeCheckoutExclusiveDraftRequest`, and `NativeCheckoutExclusiveDraftResponse` with an additive `createExclusiveOrderDraft` method so tax-exclusive (`taxIncluded: false`) quotes typecheck without casts while keeping existing stable `NativeCheckoutDraftRequest`, `NativeCheckoutDraftResponse`, and `createOrderDraft` signatures unchanged.

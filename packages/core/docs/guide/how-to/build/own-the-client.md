@@ -3,8 +3,10 @@
 Requires starter 1.5.0 or later; check `.starter-origin.json`.
 
 The owned-client build integration and the fixture proof and state-list
-commands shown here first ship in the 1.6.0 starter. If you use an older
-starter, including 1.5.1, upgrade the starter first.
+commands shown here first ship in the 1.6.0 starter. Copying the client from
+the application root install with `./lifecycle scaffold client` and
+`"dependencyMode": "application"` first ship in the 1.7.0 starter. If you use
+an older starter, upgrade the starter first.
 
 `./lifecycle origin` reports extraction provenance. For an upgraded store,
 follow the [starter upgrade procedure](../../upgrade/application-files.md)
