@@ -323,7 +323,7 @@ describe("exact published-set qualification", () => {
     expect(qualification.indexOf('docker login ghcr.io')).toBeLessThan(qualification.indexOf('pullWithRetry(image)'));
     expect(qualification).toContain('docker run --pull=never');
     expect(qualification).toContain('retention-days: 90');
-    expect(step(qualification, "Qualify the exact published set")).toContain("timeout-minutes: 2");
+    expect(step(qualification, "Qualify the exact published set")).toContain("timeout-minutes: 11\n");
     expect(qualification).not.toMatch(/secrets\.|continue-on-error|sleep|while|npm publish|release upload/);
     expect(step(qualification, "Retain the qualification receipt")).toContain('if: always()');
     const cleanup = step(qualification, 'Remove qualification PostgreSQL');
