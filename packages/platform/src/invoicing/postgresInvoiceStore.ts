@@ -1,6 +1,44 @@
-import type { InvoiceFacts, InvoiceIdentity, InvoiceStorePort, InvoiceHostPorts, InvoiceProviderPort } from "./contracts/index.js";
+import type { InvoiceFacts, InvoiceIdentity, InvoiceLine, InvoiceStorePort, InvoiceHostPorts, InvoiceProviderPort } from "./contracts/index.js";
+import { allocateDiscountedGrossTotals } from "./accountingLineAllocation.js";
 import { claimInvoiceSellerRevision } from "./sellerRevision.js";
 import { createNativeUnsupportedInvoicePorts } from "./nativeUnsupported.js";
+
+/** Input merchandise line for tax-inclusive native invoice position projection. */
+export interface PostgresTaxInclusiveInvoicePositionInputLine {
+  readonly description: string;
+  readonly quantity: number;
+  readonly catalogUnitGrossMinor: number;
+  readonly catalogTotalGrossMinor: number;
+  readonly vatRateBps: number;
+  readonly effectiveTotalGrossMinor?: number;
+  readonly discountAllocatedMinor?: number;
+}
+
+/** Input totals and lines for `projectPostgresTaxInclusiveInvoicePositions`. */
+export interface PostgresTaxInclusiveInvoiceProjectionInput {
+  readonly lines: readonly PostgresTaxInclusiveInvoicePositionInputLine[];
+  readonly orderDiscountMinor: number;
+  readonly shippingGrossMinor: number;
+  readonly shippingDiscountMinor: number;
+  readonly totalGrossMinor: number;
+  readonly deliveryDescription?: string;
+}
+
+/** Projected canonical invoice position satisfying both `InvoiceLine` and `mapCanonicalIssueLines`. */
+export interface PostgresTaxInclusiveInvoicePosition extends InvoiceLine {
+  readonly name: string;
+  readonly vatRate: string;
+  readonly vatRateBps: number;
+}
+
+/** Projected tax-inclusive invoice positions and totals with zero minor-unit drift. */
+export interface PostgresTaxInclusiveInvoiceProjection {
+  readonly positions: readonly PostgresTaxInclusiveInvoicePosition[];
+  readonly totalNetMinor: number;
+  readonly totalTaxMinor: number;
+  readonly totalGrossMinor: number;
+  readonly chargedTotalGrossMinor: number;
+}
 
 type InvoiceClaim = Parameters<InvoiceStorePort["preflight"]>[0]["claim"];
 type NativeStore = InvoiceStorePort & {
@@ -20,7 +58,13 @@ const unsupported = { kind: "unsupported", code: "host_binding_required", retrya
 /** Bind an autocommit executor. Never pass a transaction spanning host/provider I/O.
  * Missing fiscal facts or delivery binding refuse before writes; no scheduler is installed.
  */
-export function createPostgresInvoiceStore(db: Executor, options?: Partial<DeliveryProjection> & { readonly seller?: InvoiceHostPorts["seller"] }): NativeStore {
+export function createPostgresInvoiceStore(
+  db: Executor,
+  options?: Partial<DeliveryProjection> & {
+    readonly seller?: InvoiceHostPorts["seller"];
+    readonly localDocumentTaxMode?: "none" | "captured_inclusive_vat";
+  },
+): NativeStore {
   async function call<T>(name: string, values: unknown[]): Promise<T> {
     const result = await db.query(`SELECT public.${name}(${values.map((_, i) => `$${i + 1}`).join(",")}) AS response`, values);
     if (result.rows[0]?.response === undefined) throw new Error("invoicing_native_response_missing");
@@ -114,6 +158,9 @@ export function createPostgresInvoiceStore(db: Executor, options?: Partial<Deliv
       } catch (error) { if (isConflict(error)) return { kind: "conflict", code: "identity_mismatch" }; throw error; }
     },
     async requestLocalDocument(v) {
+      if (options?.localDocumentTaxMode === "captured_inclusive_vat") {
+        return requestCapturedInclusiveLocalDocument(db, v);
+      }
       const result = await db.query(LOCAL_DOCUMENT_SQL, [v.requestKey, v.orderId, v.providerRef]);
       const response = result.rows[0]?.response as { replayed?: boolean; document?: { id?: string; status?: string } } | undefined;
       if (typeof response?.document?.id !== "string" || typeof response.replayed !== "boolean" || typeof response.document.status !== "string") throw new Error("accounting_paid_order_document_response_invalid");
@@ -209,6 +256,433 @@ function validFacts(facts: InvoiceFacts): boolean {
   }
   return [facts.totalNetMinor, facts.totalTaxMinor, facts.totalGrossMinor].every((n, i) => Number.isSafeInteger(n) && n === sums[i])
     && facts.chargedTotalGrossMinor === facts.totalGrossMinor;
+}
+
+function assertNonnegativeSafeInt(value: number, code: string): number {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error(code);
+  return value;
+}
+
+function inclusiveNetFromGross(grossMinor: number, vatRateBps: number): number {
+  return Math.round((grossMinor * 10_000) / (10_000 + vatRateBps));
+}
+
+function apportionMinorByBigIntWeights(weights: readonly bigint[], totalMinor: number): number[] {
+  if (totalMinor === 0) return weights.map(() => 0);
+  const sumWeights = weights.reduce((acc, weight) => acc + weight, 0n);
+  if (sumWeights <= 0n) throw new Error("invoicing_inclusive_projection_weight_sum_invalid");
+  const totalExact = BigInt(totalMinor);
+  const scaled = weights.map((weight) => {
+    const product = weight * totalExact;
+    return { base: Number(product / sumWeights), remainder: product % sumWeights };
+  });
+  const shares = scaled.map((entry) => entry.base);
+  let leftover = totalMinor - shares.reduce((acc, share) => acc + share, 0);
+  const byRemainder = scaled
+    .map((entry, index) => ({ index, remainder: entry.remainder }))
+    .sort((a, b) => (a.remainder === b.remainder ? a.index - b.index : b.remainder > a.remainder ? 1 : -1));
+  for (const { index } of byRemainder) {
+    if (leftover <= 0) break;
+    shares[index]! += 1;
+    leftover -= 1;
+  }
+  return shares;
+}
+
+/**
+ * Project paid tax-inclusive order lines and adjustments into canonical EU/VAT invoice positions
+ * matching `mapCanonicalIssueLines` and `validFacts` at zero minor-unit drift.
+ */
+export function projectPostgresTaxInclusiveInvoicePositions(
+  input: PostgresTaxInclusiveInvoiceProjectionInput,
+): PostgresTaxInclusiveInvoiceProjection {
+  if (!Array.isArray(input.lines) || input.lines.length === 0) {
+    throw new Error("invoicing_inclusive_projection_lines_required");
+  }
+  const orderDiscountMinor = assertNonnegativeSafeInt(input.orderDiscountMinor, "invoicing_inclusive_projection_discount_invalid");
+  const shippingGrossMinor = assertNonnegativeSafeInt(input.shippingGrossMinor, "invoicing_inclusive_projection_shipping_invalid");
+  const shippingDiscountMinor = assertNonnegativeSafeInt(input.shippingDiscountMinor, "invoicing_inclusive_projection_shipping_discount_invalid");
+  if (shippingDiscountMinor > shippingGrossMinor) {
+    throw new Error("invoicing_inclusive_projection_shipping_discount_invalid");
+  }
+  const totalGrossMinor = assertNonnegativeSafeInt(input.totalGrossMinor, "invoicing_inclusive_projection_total_invalid");
+
+  let subtotalGrossMinor = 0;
+  for (const line of input.lines) {
+    if (!nonempty(line.description)) throw new Error("invoicing_inclusive_projection_description_invalid");
+    if (!Number.isSafeInteger(line.quantity) || line.quantity < 1) {
+      throw new Error("invoicing_inclusive_projection_quantity_invalid");
+    }
+    const unitGross = assertNonnegativeSafeInt(line.catalogUnitGrossMinor, "invoicing_inclusive_projection_unit_gross_invalid");
+    const lineGross = assertNonnegativeSafeInt(line.catalogTotalGrossMinor, "invoicing_inclusive_projection_line_gross_invalid");
+    if (unitGross * line.quantity !== lineGross) {
+      throw new Error("invoicing_inclusive_projection_catalog_line_mismatch");
+    }
+    if (!Number.isSafeInteger(line.vatRateBps) || line.vatRateBps < 0 || line.vatRateBps > 10_000) {
+      throw new Error("invoicing_inclusive_projection_vat_rate_invalid");
+    }
+    subtotalGrossMinor += lineGross;
+    if (!Number.isSafeInteger(subtotalGrossMinor)) {
+      throw new Error("invoicing_inclusive_projection_subtotal_overflow");
+    }
+  }
+  if (orderDiscountMinor > subtotalGrossMinor) {
+    throw new Error("invoicing_inclusive_projection_discount_exceeds_subtotal");
+  }
+  const deliveryGrossMinor = shippingGrossMinor - shippingDiscountMinor;
+  if (subtotalGrossMinor - orderDiscountMinor + deliveryGrossMinor !== totalGrossMinor) {
+    throw new Error("invoicing_inclusive_projection_totals_mismatch");
+  }
+
+  const catalogTotals = input.lines.map((line) => line.catalogTotalGrossMinor);
+  const allocated = allocateDiscountedGrossTotals(catalogTotals, subtotalGrossMinor - orderDiscountMinor);
+  const positions: PostgresTaxInclusiveInvoicePosition[] = [];
+
+  for (let index = 0; index < input.lines.length; index++) {
+    const line = input.lines[index]!;
+    const effectiveGross = allocated[index]!;
+    const discountAllocated = line.catalogTotalGrossMinor - effectiveGross;
+    if (line.effectiveTotalGrossMinor !== undefined && line.effectiveTotalGrossMinor !== effectiveGross) {
+      throw new Error("invoicing_inclusive_projection_effective_line_mismatch");
+    }
+    if (line.discountAllocatedMinor !== undefined && line.discountAllocatedMinor !== discountAllocated) {
+      throw new Error("invoicing_inclusive_projection_discount_allocation_mismatch");
+    }
+    const totalNetMinor = inclusiveNetFromGross(effectiveGross, line.vatRateBps);
+    const totalTaxMinor = effectiveGross - totalNetMinor;
+    const vatRate = String(line.vatRateBps / 100);
+    positions.push({
+      description: line.description.trim(),
+      name: line.description.trim(),
+      quantity: line.quantity,
+      unitNetMinor: Math.round(totalNetMinor / line.quantity),
+      unitGrossMinor: Math.round(effectiveGross / line.quantity),
+      totalNetMinor,
+      totalTaxMinor,
+      totalGrossMinor: effectiveGross,
+      taxRateBps: line.vatRateBps,
+      vatRateBps: line.vatRateBps,
+      vatRate,
+      taxRateLabel: vatRate,
+      positionKind: "item",
+      catalogTotalGrossMinor: line.catalogTotalGrossMinor,
+      discountAllocatedMinor: discountAllocated,
+      shippingGrossMinor: null,
+      shippingDiscountMinor: null,
+    });
+  }
+
+  if (deliveryGrossMinor > 0) {
+    const deliveryName = nonempty(input.deliveryDescription) ? input.deliveryDescription.trim() : "delivery";
+    const rateSet = [...new Set(input.lines.map((line) => line.vatRateBps))].sort((a, b) => a - b);
+    const buckets: Array<{ vatRateBps: number; share: number; bucketShippingGross: number; bucketShippingDiscount: number }> = [];
+    if (rateSet.length === 1) {
+      buckets.push({
+        vatRateBps: rateSet[0]!,
+        share: deliveryGrossMinor,
+        bucketShippingGross: shippingGrossMinor,
+        bucketShippingDiscount: shippingDiscountMinor,
+      });
+    } else {
+      const effectiveByRate = rateSet.map((rate) => {
+        let sum = 0n;
+        for (let index = 0; index < input.lines.length; index++) {
+          if (input.lines[index]!.vatRateBps === rate) sum += BigInt(allocated[index]!);
+        }
+        return sum;
+      });
+      const useEffective = effectiveByRate.some((weight) => weight > 0n);
+      const rawWeights = useEffective
+        ? effectiveByRate
+        : rateSet.map((rate) => {
+            let sum = 0n;
+            for (const line of input.lines) {
+              if (line.vatRateBps === rate) sum += BigInt(line.catalogTotalGrossMinor);
+            }
+            return sum;
+          });
+      const positiveGroups = rateSet
+        .map((vatRateBps, index) => ({ vatRateBps, weight: rawWeights[index]! }))
+        .filter((group) => group.weight > 0n);
+      const shares = apportionMinorByBigIntWeights(
+        positiveGroups.map((group) => group.weight),
+        deliveryGrossMinor,
+      );
+      const emitted = positiveGroups
+        .map((group, index) => ({ vatRateBps: group.vatRateBps, share: shares[index]! }))
+        .filter((group) => group.share > 0);
+      const discountShares = apportionMinorByBigIntWeights(
+        emitted.map((group) => BigInt(group.share)),
+        shippingDiscountMinor,
+      );
+      for (let index = 0; index < emitted.length; index++) {
+        const group = emitted[index]!;
+        const discountShare = discountShares[index]!;
+        buckets.push({
+          vatRateBps: group.vatRateBps,
+          share: group.share,
+          bucketShippingGross: group.share + discountShare,
+          bucketShippingDiscount: discountShare,
+        });
+      }
+    }
+    for (const bucket of buckets) {
+      const totalNetMinor = inclusiveNetFromGross(bucket.share, bucket.vatRateBps);
+      const totalTaxMinor = bucket.share - totalNetMinor;
+      const vatRate = String(bucket.vatRateBps / 100);
+      positions.push({
+        description: deliveryName,
+        name: deliveryName,
+        quantity: 1,
+        unitNetMinor: totalNetMinor,
+        unitGrossMinor: bucket.share,
+        totalNetMinor,
+        totalTaxMinor,
+        totalGrossMinor: bucket.share,
+        taxRateBps: bucket.vatRateBps,
+        vatRateBps: bucket.vatRateBps,
+        vatRate,
+        taxRateLabel: vatRate,
+        positionKind: "delivery",
+        catalogTotalGrossMinor: null,
+        discountAllocatedMinor: null,
+        shippingGrossMinor: bucket.bucketShippingGross,
+        shippingDiscountMinor: bucket.bucketShippingDiscount,
+      });
+    }
+  }
+
+  const totalNetMinor = positions.reduce((sum, position) => sum + position.totalNetMinor, 0);
+  const totalTaxMinor = positions.reduce((sum, position) => sum + position.totalTaxMinor, 0);
+  if (totalNetMinor + totalTaxMinor !== totalGrossMinor) {
+    throw new Error("invoicing_inclusive_projection_sum_mismatch");
+  }
+  return {
+    positions,
+    totalNetMinor,
+    totalTaxMinor,
+    totalGrossMinor,
+    chargedTotalGrossMinor: totalGrossMinor,
+  };
+}
+
+interface CapturedInclusiveOrderItemRow {
+  lineOrdinal: number;
+  sourceLineOrdinal: number | null;
+  quantity: number;
+  unitAmountMinor: number;
+  lineAmountMinor: number;
+  catalogUnitAmountMinor: number | null;
+  catalogLineAmountMinor: number | null;
+  discountAllocatedMinor: number | null;
+  skuTitle: string | null;
+  skuCode: string | null;
+}
+
+const CAPTURED_INCLUSIVE_ORDER_SQL = `
+  WITH adj AS (
+    SELECT
+      COALESCE(sum(CASE WHEN kind='promotion_discount' AND scope<>'shipping' THEN amount_minor ELSE 0 END),0)::bigint AS order_discount_minor,
+      COALESCE(sum(CASE WHEN kind='shipping_charge' THEN amount_minor ELSE 0 END),0)::bigint AS shipping_gross_minor,
+      COALESCE(sum(CASE WHEN kind='promotion_discount' AND scope='shipping' THEN amount_minor ELSE 0 END),0)::bigint AS shipping_discount_minor
+    FROM public.commerce_order_adjustments WHERE order_id=$1::uuid
+  ), items AS (
+    SELECT COALESCE(
+      jsonb_agg(
+        jsonb_build_object(
+          'lineOrdinal', item.line_ordinal,
+          'sourceLineOrdinal', item.source_line_ordinal,
+          'quantity', item.quantity,
+          'unitAmountMinor', item.unit_amount_minor,
+          'lineAmountMinor', item.line_amount_minor,
+          'catalogUnitAmountMinor', item.catalog_unit_amount_minor,
+          'catalogLineAmountMinor', item.catalog_line_amount_minor,
+          'discountAllocatedMinor', item.promotion_discount_allocated_minor,
+          'skuTitle', sku.title,
+          'skuCode', sku.sku
+        ) ORDER BY item.line_ordinal, item.id
+      ),
+      '[]'::jsonb
+    ) AS rows
+    FROM public.commerce_order_items item
+    LEFT JOIN public.catalog_skus sku ON sku.id = item.sku_id
+    WHERE item.order_id=$1::uuid
+  )
+  SELECT
+    o.paid_at IS NOT NULL AS paid,
+    o.total_amount_minor,
+    COALESCE(o.tax_minor, 0) AS tax_minor,
+    o.metadata #> '{quoteSnapshot,quote}' AS quote,
+    adj.order_discount_minor,
+    adj.shipping_gross_minor,
+    adj.shipping_discount_minor,
+    items.rows AS items
+  FROM public.commerce_orders o
+  CROSS JOIN adj
+  CROSS JOIN items
+  WHERE o.id=$1::uuid`;
+
+async function requestCapturedInclusiveLocalDocument(
+  db: Executor,
+  v: { readonly requestKey: string; readonly orderId: string; readonly providerRef: string },
+) {
+  const snapshotResult = await db.query(CAPTURED_INCLUSIVE_ORDER_SQL, [v.orderId]);
+  const orderRow = snapshotResult.rows[0] as {
+    paid?: boolean;
+    total_amount_minor?: unknown;
+    tax_minor?: unknown;
+    quote?: unknown;
+    order_discount_minor?: unknown;
+    shipping_gross_minor?: unknown;
+    shipping_discount_minor?: unknown;
+    items?: CapturedInclusiveOrderItemRow[];
+  } | undefined;
+  if (!orderRow || orderRow.paid !== true) {
+    const response = (await db.query(
+      "SELECT public.accounting_document_request_from_paid_order($1, $2::uuid, '[]'::jsonb, 0, jsonb_build_object('providerKind', $3::text)) AS response",
+      [v.requestKey, v.orderId, v.providerRef],
+    )).rows[0]?.response as { replayed?: boolean; document?: { id?: string; status?: string } } | undefined;
+    if (typeof response?.document?.id !== "string" || typeof response.replayed !== "boolean" || typeof response.document.status !== "string") {
+      throw new Error("accounting_paid_order_document_response_invalid");
+    }
+    const document = (await db.query("SELECT document_ref FROM public.accounting_documents WHERE id=$1::uuid", [response.document.id])).rows[0];
+    if (typeof document?.document_ref !== "string") throw new Error("accounting_paid_order_document_reference_missing");
+    return { kind: "requested" as const, documentId: response.document.id, invoiceRef: document.document_ref, replayed: response.replayed, status: response.document.status };
+  }
+
+  const taxMinor = Number(orderRow.tax_minor ?? 0);
+  const quote = orderRow.quote && typeof orderRow.quote === "object" && !Array.isArray(orderRow.quote)
+    ? orderRow.quote as Record<string, unknown>
+    : null;
+  const quoteLines = quote && Array.isArray(quote.lines) ? quote.lines : null;
+  const rawItems = Array.isArray(orderRow.items) ? orderRow.items : [];
+  if (taxMinor > 0 || quote?.taxIncluded !== true || !quoteLines?.length || !rawItems.length) {
+    return unsupported;
+  }
+
+  const byOrdinal = new Map<number, {
+    quantity: number;
+    effectiveGross: number;
+    catalogUnit: number;
+    catalogGross: number;
+    discountAllocated: number;
+    skuTitle: string | null;
+    skuCode: string | null;
+  }>();
+  for (let index = 0; index < rawItems.length; index++) {
+    const item = rawItems[index]!;
+    const sourceOrdinal = item.sourceLineOrdinal ?? item.lineOrdinal;
+    const promoted = item.sourceLineOrdinal != null;
+    const catalogUnit = Number(promoted ? item.catalogUnitAmountMinor : item.unitAmountMinor);
+    const catalogGross = Number(promoted ? item.catalogLineAmountMinor : item.lineAmountMinor);
+    const effectiveGross = Number(item.lineAmountMinor);
+    const quantity = Number(item.quantity);
+    const discountAllocated = promoted ? Number(item.discountAllocatedMinor ?? 0) : 0;
+    if (!Number.isSafeInteger(sourceOrdinal) || sourceOrdinal < 1 || !Number.isSafeInteger(quantity) || quantity < 1
+      || !Number.isSafeInteger(catalogUnit) || !Number.isSafeInteger(catalogGross)
+      || !Number.isSafeInteger(effectiveGross) || !Number.isSafeInteger(discountAllocated)) {
+      return unsupported;
+    }
+    const existing = byOrdinal.get(sourceOrdinal);
+    if (!existing) {
+      byOrdinal.set(sourceOrdinal, {
+        quantity, effectiveGross, catalogUnit, catalogGross, discountAllocated,
+        skuTitle: item.skuTitle ?? null, skuCode: item.skuCode ?? null,
+      });
+    } else {
+      if (existing.catalogUnit !== catalogUnit) return unsupported;
+      byOrdinal.set(sourceOrdinal, {
+        quantity: existing.quantity + quantity,
+        effectiveGross: existing.effectiveGross + effectiveGross,
+        catalogUnit,
+        catalogGross: existing.catalogGross + catalogGross,
+        discountAllocated: existing.discountAllocated + discountAllocated,
+        skuTitle: existing.skuTitle ?? item.skuTitle ?? null,
+        skuCode: existing.skuCode ?? item.skuCode ?? null,
+      });
+    }
+  }
+
+  const projectionLines: PostgresTaxInclusiveInvoicePositionInputLine[] = [];
+  for (const [ordinal, item] of [...byOrdinal.entries()].sort((a, b) => a[0] - b[0])) {
+    const captured = quoteLines[ordinal - 1];
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)) return unsupported;
+    const capturedLine = captured as Record<string, unknown>;
+    const taxObj = capturedLine.tax && typeof capturedLine.tax === "object" && !Array.isArray(capturedLine.tax)
+      ? capturedLine.tax as Record<string, unknown>
+      : null;
+    const vatRateBps = Number(taxObj?.vatRateBps);
+    if (!Number.isSafeInteger(vatRateBps) || vatRateBps < 0 || vatRateBps > 10_000) return unsupported;
+    if (typeof capturedLine.sku === "string" && item.skuCode && capturedLine.sku !== item.skuCode) return unsupported;
+    const description = [capturedLine.title, capturedLine.name, item.skuTitle, item.skuCode, capturedLine.sku]
+      .find(nonempty) ?? `order position ${ordinal}`;
+    projectionLines.push({
+      description,
+      quantity: item.quantity,
+      catalogUnitGrossMinor: item.catalogUnit,
+      catalogTotalGrossMinor: item.catalogGross,
+      vatRateBps,
+      effectiveTotalGrossMinor: item.effectiveGross,
+      discountAllocatedMinor: item.discountAllocated,
+    });
+  }
+
+  let projected: PostgresTaxInclusiveInvoiceProjection;
+  try {
+    projected = projectPostgresTaxInclusiveInvoicePositions({
+      lines: projectionLines,
+      orderDiscountMinor: Number(orderRow.order_discount_minor ?? 0),
+      shippingGrossMinor: Number(orderRow.shipping_gross_minor ?? 0),
+      shippingDiscountMinor: Number(orderRow.shipping_discount_minor ?? 0),
+      totalGrossMinor: Number(orderRow.total_amount_minor),
+    });
+  } catch {
+    return unsupported;
+  }
+
+  const dbPositions = projected.positions.map((pos) => ({
+    description: pos.description,
+    quantity: pos.quantity,
+    unitGrossMinor: pos.unitGrossMinor,
+    totalGrossMinor: pos.totalGrossMinor,
+    taxRateBps: pos.taxRateBps,
+    metadata: {
+      positionKind: pos.positionKind,
+      name: pos.name,
+      unitNetMinor: pos.unitNetMinor,
+      totalNetMinor: pos.totalNetMinor,
+      totalTaxMinor: pos.totalTaxMinor,
+      vatRate: pos.vatRate,
+      vatRateBps: pos.taxRateBps,
+      catalogTotalGrossMinor: pos.catalogTotalGrossMinor,
+      discountAllocatedMinor: pos.discountAllocatedMinor,
+      shippingGrossMinor: pos.shippingGrossMinor,
+      shippingDiscountMinor: pos.shippingDiscountMinor,
+    },
+  }));
+
+  const result = await db.query(
+    "SELECT public.accounting_document_request_from_paid_order($1, $2::uuid, $3::jsonb, $4::bigint, $5::jsonb) AS response",
+    [
+      v.requestKey,
+      v.orderId,
+      JSON.stringify(dbPositions),
+      projected.totalGrossMinor,
+      JSON.stringify({
+        providerKind: v.providerRef,
+        taxMode: "captured_inclusive_vat",
+        totalNetMinor: projected.totalNetMinor,
+        totalTaxMinor: projected.totalTaxMinor,
+      }),
+    ],
+  );
+  const response = result.rows[0]?.response as { replayed?: boolean; document?: { id?: string; status?: string } } | undefined;
+  if (typeof response?.document?.id !== "string" || typeof response.replayed !== "boolean" || typeof response.document.status !== "string") {
+    throw new Error("accounting_paid_order_document_response_invalid");
+  }
+  const document = (await db.query("SELECT document_ref FROM public.accounting_documents WHERE id=$1::uuid", [response.document.id])).rows[0];
+  if (typeof document?.document_ref !== "string") throw new Error("accounting_paid_order_document_reference_missing");
+  return { kind: "requested" as const, documentId: response.document.id, invoiceRef: document.document_ref, replayed: response.replayed, status: response.document.status };
 }
 
 // Local-only constructor; effective delivery and exclusive sales tax are separate positions. Zero tax is not a fiscal projection.

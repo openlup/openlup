@@ -20,9 +20,14 @@ gross amount and an integer rate from 0 to 10000 basis points. The existing
 `@openlup/core/pricing` subpath also exports
 `allocateCatalogueDiscountedGrossTotals`: supply gross position amounts and the
 charged total to receive effective gross amounts. Equal remainders follow input
-position, so preserve the original order. Tax and currency selection stay with
-the caller. Existing quote paths retain their arithmetic until a caller
-explicitly composes these helpers.
+position, so preserve the original order. Tax and currency selection stay with the caller. Existing quote paths retain
+their arithmetic until a caller explicitly composes these helpers. To enable
+mixed-VAT tax-inclusive quoting across products with different VAT rates in one
+basket, pass `resolveLineTaxProfile` and `mixedVatOrderDiscounts: "allocate"`
+to `createDbBackedCommerceQuotePort`, pair with `allowMixedVatRates: true` on
+`createCommerceQuoteSchemas`, and persist through an allocating order-draft
+writer so quote, order history, and canonical invoice lines match at zero
+minor-unit drift.
 
 Opt in to experimental money v2 with resolved prices, adjustments and tax inputs in one minor unit.
 
@@ -257,8 +262,13 @@ export function bindNativeQuotes({ runtime, ...bindings }) {
 }
 ```
 
-To use published merchandise tax classes on fresh exclusive quotes, set the
-experimental `exclusive.publishedTaxClasses` binding.
+To use published merchandise tax classes on fresh exclusive or inclusive quotes,
+set the experimental `exclusive.publishedTaxClasses` or
+`inclusive.publishedTaxClasses` binding. For inclusive mixed-VAT quotes, supply
+`inclusive.classRates` and pin the class-to-rate map in
+`pin.composition.fiscal`. Governed catalogue resolution evaluates
+`sku.taxClassOverride ?? product.taxClass ?? productType.taxClass` and fails
+closed when an explicit or inherited tax class is absent or retired.
 
 ```js
 const quotePort = bindNativeQuotes({

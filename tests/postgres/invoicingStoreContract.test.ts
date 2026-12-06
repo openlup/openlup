@@ -1,7 +1,7 @@
 import { recordInvoiceDestination } from '../helpers/invoicingBuyerDestination.js';
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { createPostgresInvoiceStore, runNativeInvoiceIssueJob } from "@openlup/platform/invoicing";
+import { createPostgresInvoiceStore, mapCanonicalIssueLines, runNativeInvoiceIssueJob } from "@openlup/platform/invoicing";
 import type { InvoiceFacts, InvoiceHostPorts, InvoiceIdentity, InvoiceProviderPort, InvoiceStorePort } from "@openlup/platform/invoicing/contracts";
 import { invoicingNativeHarness } from "../helpers/invoicingNativeHarness.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
@@ -411,4 +411,80 @@ it.each(sellerRows)("P7 installed seller store: %s", async arm => {
     expect(await revisionState(target.dutyId)).toEqual(arm === "legacy" ? [] : arm === "bare claim" ? [{ revision_ref: null, seller_facts: null, capture_generation: null }]
       : [{ revision_ref: sellerRevision, seller_facts: seller, capture_generation: 1 }]);
   }
+});
+
+it("persists real per-rate tax_rate_bps and split delivery positions on paid mixed-VAT orders when localDocumentTaxMode is captured_inclusive_vat", async () => {
+  const clientId = randomUUID(), prodId = randomUUID(), sku8Id = randomUUID(), sku23Id = randomUUID(), orderId = randomUUID();
+  const sku8 = `sku-8-${sku8Id.slice(0, 8)}`, sku23 = `sku-23-${sku23Id.slice(0, 8)}`;
+  await h.pool.query("INSERT INTO public.clients(id,email) VALUES($1,$2)", [clientId, `${clientId}@example.invalid`]);
+  await h.pool.query("INSERT INTO public.catalog_products(id,slug,name,status) VALUES($1,$2,'Mixed Pack','active')", [prodId, `mixed-${prodId.slice(0, 8)}`]);
+  await h.pool.query("INSERT INTO public.catalog_skus(id,product_id,sku,title,status,net_weight_g) VALUES($1,$2,$3,'Feed 8%','active',100),($4,$2,$5,'Bowl 23%','active',100)",
+    [sku8Id, prodId, sku8, sku23Id, sku23]);
+
+  const quoteSnapshot = {
+    quote: {
+      taxIncluded: true,
+      lines: [
+        { title: "Feed 8%", sku: sku8, quantity: 3, tax: { vatRateBps: 800 } },
+        { title: "Bowl 23%", sku: sku23, quantity: 1, tax: { vatRateBps: 2300 } },
+      ],
+    },
+  };
+  const promoOrderId = `promo-order-${orderId.slice(0, 8)}`, promoShipId = `promo-ship-${orderId.slice(0, 8)}`;
+  const promoDef = (id: string, discountType: "fixed_amount" | "free_shipping") => ({
+    id, status: "active", trigger_type: "automatic", discount_type: discountType,
+    applies_to_kind: "order_total", stacking_rule: "stackable_with_any",
+    eligibility: {}, applies_to_payload: {}, region_availability: ["ZZ"],
+  });
+  const db = await h.pool.connect();
+  try {
+    await db.query("BEGIN");
+    const { rows: [pOrder] } = await db.query<{ definition_fingerprint: string }>(
+      "INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,definition_fingerprint,active) VALUES($1,$2::jsonb,'',true) RETURNING definition_fingerprint",
+      [promoOrderId, JSON.stringify(promoDef(promoOrderId, "fixed_amount"))]);
+    const { rows: [pShip] } = await db.query<{ definition_fingerprint: string }>(
+      "INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,definition_fingerprint,active) VALUES($1,$2::jsonb,'',true) RETURNING definition_fingerprint",
+      [promoShipId, JSON.stringify(promoDef(promoShipId, "free_shipping"))]);
+    await db.query("INSERT INTO public.commerce_orders(id,client_id,currency_code,total_amount_minor,tax_minor,paid_at,metadata) VALUES($1,$2,'XXX',1700,0,now(),$3::jsonb)",
+      [orderId, clientId, JSON.stringify({ quoteSnapshot })]);
+    await db.query(`INSERT INTO public.commerce_order_items
+      (order_id,sku_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor,source_line_ordinal,catalog_unit_amount_minor,catalog_line_amount_minor,promotion_discount_allocated_minor)
+      VALUES($1,$2,1,2,250,500,1,267,534,34),($1,$2,2,1,249,249,1,267,267,18),($1,$3,3,1,701,701,2,749,749,48)`,
+    [orderId, sku8Id, sku23Id]);
+    await db.query(`INSERT INTO public.commerce_order_adjustments(order_id,kind,scope,amount_minor,promotion_id,definition_fingerprint)
+      VALUES($1,'promotion_discount','order_total',100,$2,$3),($1,'shipping_charge','shipping',300,NULL,NULL),($1,'promotion_discount','shipping',50,$4,$5)`,
+    [orderId, promoOrderId, pOrder!.definition_fingerprint, promoShipId, pShip!.definition_fingerprint]);
+    await db.query("COMMIT");
+  } catch (error) { await db.query("ROLLBACK"); throw error; } finally { db.release(); }
+
+  const fiscalStore = createPostgresInvoiceStore(executor, { localDocumentTaxMode: "captured_inclusive_vat" });
+  const req = { requestKey: `local-fiscal:${orderId}`, orderId, providerRef: "local-eu-vat" };
+  const created = await fiscalStore.requestLocalDocument(req);
+  expect(created).toMatchObject({ kind: "requested", replayed: false, status: "issue_requested" });
+  if (created.kind !== "requested") throw new Error("Expected requested document");
+  expect(await fiscalStore.requestLocalDocument(req)).toEqual({ ...created, replayed: true });
+
+  const { rows: [doc] } = await h.pool.query<{ total_gross_minor: string; metadata: { totalNetMinor: number; totalTaxMinor: number; taxMode: string } }>(
+    "SELECT total_gross_minor, metadata FROM public.accounting_documents WHERE id=$1::uuid", [created.documentId]);
+  expect(Number(doc!.total_gross_minor)).toBe(1700);
+  expect(doc!.metadata.taxMode).toBe("captured_inclusive_vat");
+
+  const { rows: positions } = await h.pool.query<{
+    description: string; quantity: number; unit_gross_minor: string; total_gross_minor: string; tax_rate_bps: number; metadata: Record<string, unknown>;
+  }>("SELECT description, quantity, unit_gross_minor, total_gross_minor, tax_rate_bps, metadata FROM public.accounting_document_positions WHERE document_id=$1::uuid ORDER BY position_ordinal",
+    [created.documentId]);
+  expect(positions.map(p => [p.description, p.quantity, Number(p.total_gross_minor), p.tax_rate_bps])).toEqual([
+    ["Feed 8%", 3, 749, 800],
+    ["Bowl 23%", 1, 701, 2300],
+    ["delivery", 1, 129, 800],
+    ["delivery", 1, 121, 2300],
+  ]);
+  const canonicalInput = positions.map(p => ({
+    ...p.metadata,
+    description: p.description,
+    quantity: p.quantity,
+    unitGrossMinor: Number(p.unit_gross_minor),
+    totalGrossMinor: Number(p.total_gross_minor),
+  }));
+  expect(mapCanonicalIssueLines(canonicalInput, 1700, doc!.metadata.totalNetMinor, "Fallback")).toHaveLength(4);
 });
