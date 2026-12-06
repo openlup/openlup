@@ -312,7 +312,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
   });
 
   it("parses --database-url strictly with fixed parse-time diagnostics that never echo caller text (SM6, S4)", () => {
-    expect(ALLOWED_PROVIDER_PROFILES).toEqual(["stock", "cloudsql"]);
+    expect(ALLOWED_PROVIDER_PROFILES).toEqual(["stock", "cloudsql", "rds"]);
     expect(parseCliArgs([])).toEqual({ databaseUrl: null, adopterRoles: [], providerProfile: "stock" });
     expect(parseCliArgs(["--database-url", "postgresql://postgres:pw@127.0.0.1:5432/postgres"])).toEqual({
       databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
@@ -332,6 +332,11 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     expect(parseCliArgs(["--provider-profile=stock"])).toEqual({ databaseUrl: null, adopterRoles: [], providerProfile: "stock" });
     expect(() => parseCliArgs(["--provider-profile", "cloudsql"])).toThrow("cli_invalid: cloudsql profile requires --database-url");
     expect(() => parseCliArgs(["--provider-profile=cloudsql"])).toThrow("cli_invalid: cloudsql profile requires --database-url");
+    const rdsUrl = "postgresql://postgres:pw@db.internal.test:5432/postgres?sslmode=require";
+    for (const profileArgs of [["--provider-profile", "rds"], ["--provider-profile=rds"]]) {
+      expect(parseCliArgs([...profileArgs, "--database-url", rdsUrl])).toEqual({ databaseUrl: rdsUrl, adopterRoles: [], providerProfile: "rds" });
+      expect(() => parseCliArgs(profileArgs)).toThrow("cli_invalid: rds profile requires --database-url");
+    }
     expect(() => parseCliArgs(["--database-url"])).toThrow("missing value for --database-url");
     expect(() => parseCliArgs(["--database-url="])).toThrow("missing value for --database-url");
     expect(() => parseCliArgs(["--database-url", "a", "--database-url=b"])).toThrow("duplicate --database-url option");
@@ -709,6 +714,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     await expect(main(["--database-url", "not-a-url"], failDeps)).rejects.toThrow("database_url_invalid: invalid PostgreSQL URL");
     await expect(main(["--provider-profile", "cloudsql"], failDeps)).rejects.toThrow("cli_invalid: cloudsql profile requires --database-url");
     await expect(main(["--provider-profile=cloudsql"], failDeps)).rejects.toThrow("cli_invalid: cloudsql profile requires --database-url");
+    await expect(main(["--provider-profile=rds"], failDeps)).rejects.toThrow("cli_invalid: rds profile requires --database-url");
     expect(resolved).toEqual([]);
     expect(pulled).toEqual([]);
     expect(dockerCalls).toEqual([]);
@@ -1291,7 +1297,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     ).rejects.toThrow("supplied database: subprocess failed during auth image pull (exit 1)");
   });
 
-  it("reports the psql exit status when a supplied-mode refusal witness fails for an unexpected reason (SM11)", async () => {
+  function bypassWitnessFixture() {
     const baseDeps = {
       readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
       pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
@@ -1299,13 +1305,15 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     };
 
     const makeRefusalWitnessSubprocess = (
-      overrides: Partial<Record<"gap" | "malformed-false" | "malformed-true" | "restrictive" | "two-hop", { status: number | null; stdout?: string; stderr?: string; signal?: string | null; error?: Error }>>,
+      overrides: Partial<Record<"gap" | "malformed-false" | "malformed-true" | "restrictive" | "two-hop", { status: number | null; stdout?: string; stderr?: string; signal?: string | null; error?: Error }>> = {},
+      { adminCount = 0, serviceCount = 0, emailAllowed = false, adminRls = "t|f|f", runtimeRdsMember = false } = {},
     ) => {
       let fixApplied = false;
       return (_command: string, args: string[], options: { input?: string } = {}) => {
         if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
         if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
         if (args[0] === "run" && args.includes("migrate")) return { status: 0, stdout: "", stderr: "" };
+        if (args[0] === "run" && args.includes("PGRST_DB_SCHEMAS=public")) return { status: 17, stdout: "", stderr: "" };
         if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
         if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
         const input = options.input ?? "";
@@ -1319,13 +1327,25 @@ describe("public-ci-managed-services supplied database mode and guide sections",
         if (input.includes("INSERT INTO public.notification_recipients")) {
           return { status: 0, stdout: "00000000-0000-0000-0000-000000000001\n00000000-0000-0000-0000-000000000002\n", stderr: "" };
         }
-        if (input.includes("SELECT count(*) FROM public.notification_recipients") || input.includes("SET LOCAL ROLE service_role; SELECT count(id) FROM public.clients")) {
-          return { status: 0, stdout: fixApplied ? "2\n" : "0\n", stderr: "" };
+        if (input.includes("pg_catalog.pg_has_role(runtime.oid, rds.oid, 'MEMBER')")) {
+          expect(input).toContain("('authenticator', 'anon', 'authenticated', 'service_role', 'supabase_auth_admin')");
+          return { status: 0, stdout: runtimeRdsMember ? "t\n" : "f\n", stderr: "" };
+        }
+        if (input.includes("pg_catalog.row_security_active('public.notification_recipients'::regclass)")) {
+          expect(input).toContain("pg_catalog.pg_has_role(admin.oid, rds.oid, 'MEMBER')");
+          expect(input).toContain("admin.rolbypassrls");
+          return { status: 0, stdout: `${adminRls}${NL}`, stderr: "" };
+        }
+        if (input.includes("SELECT count(*) FROM public.notification_recipients")) {
+          return { status: 0, stdout: `${fixApplied ? 2 : adminCount}${NL}`, stderr: "" };
+        }
+        if (input.includes("SET LOCAL ROLE service_role; SELECT count(id) FROM public.clients")) {
+          return { status: 0, stdout: `${fixApplied ? 2 : serviceCount}${NL}`, stderr: "" };
         }
         if (input.includes("communication_evaluate_email_policy")) {
           return {
             status: 0,
-            stdout: fixApplied ? '{"allowed":true,"reason":"allowed"}\n' : '{"allowed":false,"reason":"admin_recipient_inactive"}\n',
+            stdout: fixApplied || emailAllowed ? '{"allowed":true,"reason":"allowed"}\n' : '{"allowed":false,"reason":"admin_recipient_inactive"}\n',
             stderr: "",
           };
         }
@@ -1354,6 +1374,31 @@ describe("public-ci-managed-services supplied database mode and guide sections",
         return { status: 0, stdout: "", stderr: "" };
       };
     };
+    return { baseDeps, makeRefusalWitnessSubprocess };
+  }
+
+  it("checks the RDS administrator exemption, runtime isolation and bypass policy repair before starting services", async () => {
+    const { baseDeps, makeRefusalWitnessSubprocess } = bypassWitnessFixture();
+    const measured = { adminCount: 2, adminRls: "f|t|f", emailAllowed: true };
+    const runWitness = (observations = {}, profileArgs = ["--provider-profile", "rds"]) => main([
+      "--database-url", "postgresql://postgres:fixture-pw@db.internal.test:5432/appdb?sslmode=require", ...profileArgs,
+    ], { ...baseDeps, runSubprocess: makeRefusalWitnessSubprocess({}, { ...measured, ...observations }) });
+
+    // The fixture stops at PostgREST start, after fix mode, post-fix checks, planted defects and Auth start.
+    await expect(runWitness()).rejects.toThrow("supplied database: subprocess failed during postgrest container start (exit 17)");
+    await expect(runWitness({ runtimeRdsMember: true })).rejects.toThrow("rds_runtime_role_unsafe: revoke direct or indirect rds_superuser membership");
+    await expect(runWitness({ adminCount: 0 })).rejects.toThrow("expected pre-fix RDS administrator notification_recipients count 2");
+    for (const adminRls of ["t|t|f", "f|f|f", "f|t|t"]) {
+      await expect(runWitness({ adminRls })).rejects.toThrow("rds_admin_rls_mismatch");
+    }
+    await expect(runWitness({ serviceCount: 2 })).rejects.toThrow("expected pre-fix service_role clients count to differ from 2");
+    await expect(runWitness({ emailAllowed: false })).rejects.toThrow("unexpected pre-fix eval");
+    await expect(runWitness({}, [])).rejects.toThrow("rds_profile_required: postgres is exempt from row security through rds_superuser; run with --provider-profile rds");
+    await expect(runWitness({ adminRls: "f|f|f" }, [])).rejects.toThrow("expected pre-fix owner notification_recipients count to differ from 2");
+  });
+
+  it("reports the psql exit status when a supplied-mode refusal witness fails for an unexpected reason (SM11)", async () => {
+    const { baseDeps, makeRefusalWitnessSubprocess } = bypassWitnessFixture();
 
     // Unexpected SQL error (psql exit 3) during planted gap witness reports exit 3 even with password "3" or step name.
     for (const encodedPassword of ["3", "planted%20gap%20witness"]) {
@@ -1570,6 +1615,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
       get() { throw new Error("stock path must not read Cloud SQL adaptation spec or digests"); },
     });
     expect(applyProviderProfileToMigrations(modifiedChain, "stock", throwingSpec)).toEqual({ migrations: modifiedChain, adaptation: null });
+    expect(applyProviderProfileToMigrations(modifiedChain, "rds", throwingSpec)).toEqual({ migrations: modifiedChain, adaptation: null });
 
     const noUrlRes = spawnSync(process.execPath, ["scripts/public-ci-managed-services.mjs", "--provider-profile", "cloudsql"], { encoding: "utf8" });
     expect(noUrlRes.status).not.toBe(0);
@@ -1579,6 +1625,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
       [[], committedSql, committedSql],
       [[], modifiedSql, modifiedSql],
       [["--provider-profile", "stock"], modifiedSql, modifiedSql],
+      [["--provider-profile", "rds"], modifiedSql, modifiedSql],
       [["--provider-profile", "cloudsql"], committedSql, derivedSql],
     ] as const) {
       writeInputs.length = 0;

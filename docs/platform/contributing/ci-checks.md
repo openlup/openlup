@@ -303,11 +303,14 @@ leg against a supplied empty non-superuser database on a fresh disposable instan
 (refusing any user object, any existing managed cluster role, or unexpected
 administrator attributes before resolving Auth/PostgREST images or modifying the
 database; accepting only `sslmode=disable|require`, `connect_timeout`, and
-`application_name`; and redacting the URL and password) and
+`application_name`; and redacting the URL and password). With `--database-url`, use
 `--provider-profile cloudsql` (default `stock`) to apply the digest-pinned
 Cloud SQL installer-envelope adaptation to
 `supabase/migrations/20261030122000_channel_purchased_source.sql` without
-modifying committed migration bytes. It needs Docker,
+modifying committed migration bytes, or
+[`--provider-profile rds`](../../../packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md#amazon-rds)
+to verify the RDS administrator's row-security exemption and runtime role
+isolation while replaying the committed SQL. The harness needs Docker,
 requires no npm install or Supabase CLI, removes its disposable containers,
 volumes, and network on exit, and does not feed any required check aggregate.
 
