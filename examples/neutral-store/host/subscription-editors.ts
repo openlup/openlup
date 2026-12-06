@@ -1,3 +1,4 @@
+import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { choices } from '../shared/subscription-offer.ts';
 import type { Pool } from 'pg';
 import { createPostgresAccountReadSources, createPostgresCustomerOrderHistoryReadStore,
@@ -12,7 +13,6 @@ import { editorQuotePorts, sizedHostPorts } from './editor-ports.ts';
 
 const success = (value: unknown) => ({ ok: true as const,value });
 const refused = (code: string, status: 400 | 403 | 409 | 503 = 409) => ({ ok: false as const,code,status });
-const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(value);
 const unavailable = () => { throw new Error('starter_account_projection_binding_required'); };
 
 /** Narrow account projection, using the package's owned sources and eligibility functions. */
@@ -76,18 +76,33 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
       limits: { maximumPlanDays: Math.max(...choices(config.subscriptionOffers.classic.days)),maximumBaseLines: values.maximumBaseLines,
         maximumAddonLines: values.maximumAddonLines,maximumQuantity: values.maximumQuantity } });
     const sized = createPostgresSizedEditor({ ...sizedHostPorts(config,now,db),quotePort: ports.quotePort,policy: values.sized,withTransaction: transaction(false),now });
-    const dispatched = createOfferDispatchedSubscriptionEditor({ classic,sized,
+    // The chosen editor parses after offer binding, ownership and the apply acceptance fence.
+    const checkedRequest = <Request>(request: Request): Request => {
+      const parsed = accountSchemas.editorRequest.safeParse(request);
+      if (!parsed.success) throw new Error('subscription_reprice_invalid_request');
+      return parsed.data as Request;
+    };
+    const dispatched = createOfferDispatchedSubscriptionEditor({
+      classic: {
+        preview: (actor, request) => classic.preview(actor, checkedRequest(request)),
+        apply: (actor, key, request) => classic.apply(actor, key, checkedRequest(request)),
+      },
+      sized: { ...sized,
+        preview: (actor, request) => sized.preview(actor, checkedRequest(request)),
+        apply: (actor, key, request) => sized.apply(actor, key, checkedRequest(request)),
+      },
       readBinding: (_actor,id) => owned(db,context,id) });
     return { ...dispatched,sized,ports };
   };
   const actor = (context: ActionContext): PackageEditActor => ({ actorId: context.actor.principalRef!,clientId: context.actor.customerRef! });
   const execute = (phase: 'preview' | 'apply'): NonNullable<ApplicationBindings['actions']['subscription.command']> => async (payload,context) => {
     if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required',403);
-    if (Object.keys(payload).some(key => !['request','locale'].includes(key)) || !isRecord(payload.request) || !uuid(payload.request.subscriptionId)) return refused('starter_input_invalid',400);
-    const request = payload.request;
+    const envelope = accountSchemas.editorEnvelope.safeParse(payload);
+    if (!envelope.success) return refused('starter_input_invalid',400);
+    const { request } = envelope.data;
     try {
       return await withConnection(async db => {
-        await owned(db,context,request.subscriptionId as string);
+        await owned(db,context,request.subscriptionId);
         if (request.action === 'update_plan_length' || request.action === 'update_portion'
           || request.action === 'resize_bundle' && isRecord(request.resizeLever) && request.resizeLever.kind === 'portionMode') {
           return refused('starter_subscription_resize_unconfigured');
@@ -105,9 +120,9 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
             hasFreshCustomerAcceptance: typeof request.acceptedQuoteHash === 'string' && request.acceptedQuoteHash.length > 0,
           });
         }
-        const editor = compose(db,context,request.subscriptionId as string);
-        return success(phase === 'preview' ? await editor.preview(actor(context),request as { subscriptionId: string })
-          : await editor.apply(actor(context),context.commandKey,request as { subscriptionId: string }));
+        const editor = compose(db,context,request.subscriptionId);
+        return success(phase === 'preview' ? await editor.preview(actor(context),request)
+          : await editor.apply(actor(context),context.commandKey,request));
       });
     } catch (error) {
       if (error instanceof GovernedSubscriptionPolicyError) return refused(error.code, 403);
@@ -121,15 +136,15 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
     'subscription.command': execute('apply'),
     'subscription.catalog': async (payload,context) => {
       if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required',403);
-      if (!uuid(payload.subscriptionRef) || !['classic','sized'].includes(String(payload.mode))
-        || payload.optIn !== undefined && typeof payload.optIn !== 'boolean'
-        || Object.keys(payload).some(key => !['subscriptionRef','mode','optIn','locale'].includes(key))) return refused('starter_input_invalid',400);
+      const parsed = accountSchemas.editorCatalogueInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid',400);
+      const { subscriptionRef: id, mode, optIn } = parsed.data;
       try {
         return await withConnection(async db => {
-          const id = payload.subscriptionRef as string, binding = await owned(db,context,id), editor = compose(db,context,id);
+          const binding = await owned(db,context,id), editor = compose(db,context,id);
           const products = editorProducts(context.config);
           const name = (sku: string) => products.find(product => product.sku === sku)?.name ?? { en: sku,pl: sku };
-          if (payload.mode === 'classic') {
+          if (mode === 'classic') {
             if (binding !== 'classic') return refused('subscription_reprice_configured_offer_action_mismatch',400);
             const candidates: EditorCandidate[] = (await editor.ports.quoteCatalogReadPort.listQuoteCatalogItems())
               .filter(item => item.sellability.subscription && !item.isAddon).map(item => ({ variantId: item.variantId,sku: item.skuCode,
@@ -137,8 +152,8 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
                 isAddon: false,sellable: true,selectable: true,physicalSize: item.netWeightG,demandPerUnit: 0,sellableNow: null }));
             return success({ candidates });
           }
-          if (binding === 'classic' && payload.optIn !== true) return refused('subscription_reprice_configured_offer_action_mismatch',400);
-          const result = await editor.sized.candidates(actor(context),id,payload.optIn === true);
+          if (binding === 'classic' && optIn !== true) return refused('subscription_reprice_configured_offer_action_mismatch',400);
+          const result = await editor.sized.candidates(actor(context),id,optIn === true);
           return success({ context: result.context,candidates: result.catalog.map(item => ({ ...item,name: name(item.sku) })) });
         });
       } catch (error) {

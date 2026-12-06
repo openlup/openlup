@@ -1,3 +1,4 @@
+import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { z } from 'zod';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { createPostgresCustomerSupportJourneyPort } from '@openlup/platform/account-support/postgres';
@@ -210,7 +211,7 @@ Pick<ApplicationBindings, 'actions' | 'close'> {
   const publication = input.publication && createPostgresCatalogPublicationReads({ transactions: input.publication, authorizeHuman });
   const filterFailedJobs = catalogueFailedJobFilter();
   if (publicationLane) actions['catalogue.demoTarget'] = (payload, context) => {
-    if (Object.keys(payload).length !== 0) return Promise.resolve(refused('starter_input_invalid'));
+    if (!accountSchemas.demoTargetInput.safeParse(payload).success) return Promise.resolve(refused('starter_input_invalid'));
     return publicationLane.run(async db => {
       await db.query('SET TRANSACTION READ ONLY');
       await db.query("SET LOCAL statement_timeout = '1s'");

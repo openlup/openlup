@@ -12,12 +12,12 @@ import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
-import { assertCanaryImage, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
+import { assertCanaryImage, assertDatabaseAccountCatalogueContracts, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
 import { ownedExclusiveReviewTests, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, reportFixtureProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
-import { browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
+import { accountCareGroupIndex, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
 import { configurations } from '../examples/neutral-store/owned/store.config.ts';
 
 const args = ['--manifest', '/tmp/packs/packages-manifest.json', '--expected-commit', 'a'.repeat(40)];
@@ -59,6 +59,7 @@ describe('installed starter browser CI', () => {
         'exclusive tax-added state sheet captures both widths',
         'exclusive embedded orders retain frozen tax and payable',
         'owned client uses shared transport on a supplied build',
+        'fixture HTTP account and catalogue contracts preserve session and binding reach',
         'fixture HTTP quote contract one_time',
         'fixture HTTP quote contract subscription',
         'fixture checkout checks fresh totals and preserves refuse_changed replay',
@@ -1302,5 +1303,19 @@ it('requires both price parity tests to pass in the database report', () => {
     expect(() => assertDatabaseQuoteParity(reports.filter(report => report !== missing))).toThrow(missing.title);
     expect(() => assertDatabaseQuoteParity(reports.map(report => report === missing ? { ...report, status: 'skipped' } : report)))
       .toThrow(missing.title);
+  }
+});
+
+it('requires the account and published catalogue witnesses in their database groups', () => {
+  const account = 'database subscription care › account contracts preserve the signed-in projection';
+  const catalogue = ['lists and quotes the exact published SKU at 320px', 'lists and quotes the exact published SKU at 1280px'];
+  for (const [group, titles] of [[accountCareGroupIndex, [account]], [catalogueProductsGroupIndex, catalogue]] as const) {
+    const reports = titles.map(title => ({ title, status: 'passed' }));
+    assertDatabaseAccountCatalogueContracts(reports, group);
+    for (const missing of reports) {
+      expect(() => assertDatabaseAccountCatalogueContracts(reports.filter(report => report !== missing), group)).toThrow(missing.title);
+      expect(() => assertDatabaseAccountCatalogueContracts(reports.map(report => report === missing ? { ...report, status: 'skipped' } : report), group))
+        .toThrow(missing.title);
+    }
   }
 });

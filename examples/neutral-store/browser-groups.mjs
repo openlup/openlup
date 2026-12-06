@@ -35,6 +35,7 @@ export const browserJourneyGroups = journeySelections(patterns);
 
 /** The browser group of the storefront proof. */
 export const storefrontProofGroupIndex = patterns.indexOf('storefront proof ');
+export const accountCareGroupIndex = patterns.indexOf('database subscription care');
 export const catalogueProductsGroupIndex = patterns.indexOf(catalogueProductsPattern);
 export const remainderGroupIndex = patterns.length;
 

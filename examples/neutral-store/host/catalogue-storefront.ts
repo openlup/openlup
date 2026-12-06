@@ -1,3 +1,4 @@
+import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { projectPublishedCatalogOfferPage, readPostgresCatalogStorefrontPage,
   type CatalogMembershipCursor } from '@openlup/platform/catalog';
 import type { PgQueryExecutor, PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
@@ -81,7 +82,7 @@ export function composeCatalogueStorefront(transactions: Transactions, readPage 
       return { ok: true as const, value: { products: [...products.values()] } };
     } catch (cause) { return failure('starter_catalogue_read_unavailable', readFix, cause); }
   }
-  const action: ActionBinding = (input, context) => Object.keys(input).some(key => key !== 'locale')
+  const action: ActionBinding = (input, context) => !accountSchemas.storefrontCatalogueInput.safeParse(input).success
     ? Promise.resolve({ ok: false, code: 'starter_input_invalid' }) : resolveCatalogue(context.config);
   return { resolveCatalogue, action };
 }
