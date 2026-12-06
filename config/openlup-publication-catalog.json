@@ -4482,6 +4482,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/api/subscriptions-retention.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/api/subscriptions.api.md",
       "class": "public-output"
     },
@@ -9854,6 +9858,18 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/retention/accountFacts.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/retention/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/retention/vocabulary.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/retrySchedulePolicy.ts",
       "class": "public-output"
     },
@@ -12759,6 +12775,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/retention.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/retentionBrowser.test.ts",
       "class": "public-output"
     },
     {
@@ -32791,6 +32811,10 @@
     },
     {
       "path": "tests/postgres/subscriptionRetainedRenewal.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/subscriptionRetentionFacts.test.ts",
       "class": "public-output"
     },
     {

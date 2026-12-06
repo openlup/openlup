@@ -641,6 +641,18 @@
       "entrypoint": "dist/subscriptions/contracts/index.d.ts",
       "snapshot": "api/subscriptions-contracts.api.md"
     },
+    "./subscriptions/retention": {
+      "role": "capability",
+      "maturity": "experimental",
+      "compatibilityPolicy": "experimental",
+      "packageSmokeEvidence": [
+        "test/packageBoundary.test.ts",
+        "test/subscriptions/retentionBrowser.test.ts",
+        "test/subscriptions/cancelOfferPolicy.test.ts"
+      ],
+      "entrypoint": "dist/subscriptions/retention/index.d.ts",
+      "snapshot": "api/subscriptions-retention.api.md"
+    },
     "./invoicing": {
       "role": "capability",
       "maturity": "stable",

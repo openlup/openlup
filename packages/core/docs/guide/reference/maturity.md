@@ -216,6 +216,7 @@ No symbol of this package differs from its subpath's maturity or is deprecated.
 | `./storefront/testing` | capability | testing |
 | `./subscriptions` | capability | stable |
 | `./subscriptions/contracts` | capability | stable |
+| `./subscriptions/retention` | capability | experimental |
 | `./tax` | capability | experimental |
 | `./tax/contracts` | capability | experimental |
 

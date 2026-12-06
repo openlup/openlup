@@ -121,6 +121,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./storefront/testing` | capability | testing | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/storefront-testing.api.md) |
 | `./subscriptions` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/subscriptions.api.md) |
 | `./subscriptions/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/subscriptions-contracts.api.md) |
+| `./subscriptions/retention` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/subscriptions-retention.api.md) |
 | `./tax` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/tax.api.md) |
 | `./tax/contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/api/tax-contracts.api.md) |
 
