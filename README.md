@@ -20,12 +20,21 @@ boundaries, typed ports and executable contract checks.
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.6.0.
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.7.0.
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath classifications.
 The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
+
+The 1.7.0 set adds an experimental browser-safe retention entry,
+`@openlup/platform/subscriptions/retention`, with the cancellation-offer policy,
+pause vocabularies and strict parsing of managed account retention rows. It
+restores the 1.5.1 input read order of `buildSubscriptionInventoryForecast`,
+lets fulfillment dispatch recipients carry an optional subdivision code,
+and the starter validates its typed action contracts and can build an owned
+React and Vite client from the application root install. It ships no SQL. See
+the [1.7.0 upgrade notes](packages/core/docs/guide/upgrade/v1-7-0.md).
 
 The 1.6.0 set helps adopters run the managed SQL chain on plain PostgreSQL 17.
 The [replay and restore recipe](packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md)

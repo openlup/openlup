@@ -2,13 +2,13 @@
 
 > OpenLup follows the stable 1.x compatibility policy, and plans are not release commitments: the order and scope of everything below may change. Read the [README status section](README.md#status-stable-1x) before relying on any capability.
 
-Last updated: 2026-12-05 · npm set: 1.6.0
+Last updated: 2026-12-06 · npm set: 1.7.0
 
 ## Current status
 
 | Field | Value |
 | --- | --- |
-| Latest npm set | 1.6.0 |
+| Latest npm set | 1.7.0 |
 | Status | stable 1.x |
 | Stable-framework gate (P1-SF) | closed |
 | Stable compatibility policy | [stable 1.x](packages/core/docs/guide/reference/stability.md) |
@@ -126,14 +126,14 @@ Last updated: 2026-12-05 · npm set: 1.6.0
 | upgrade-impact-tooling | Upgrade impact and verification tooling | shipped | 1.5.0 | `openlup-context impact` reports offline what an upgrade between two versions changes, including SQL and settings, `doctor` checks an upgraded store against the capabilities it uses, and `agents-sync` keeps the managed block of an application's `AGENTS.md` current. The `openlup` command exposes all three. |
 | managed-postgresql-portability | Managed SQL on plain PostgreSQL | shipped | 1.6.0 | A restricted PostgreSQL 17 administrator can replay the managed chain. The managed-services lane checks Auth and PostgREST and restores a managed dump on a disposable database. The Cloud SQL profile adapts one installer envelope for its grant rules. The recipe and lane evidence leave installation support unchanged. |
 | private-blob-storage | Private blob operations | shipped | 1.6.0 | Adopters can compose private reads and signed read and upload grants. A verified S3 deployment can opt in to create-only or exact-length signed PUTs through BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS. |
-| subscription-retention | Subscription pause and retention | shipped | 1.6.0 | After applying the matching managed or native forward, a store can offer 61-day pauses, edit pause dates and read attributed outcomes. Native winback can exclude selected cancellation reasons. |
+| subscription-retention | Subscription pause and retention | shipped | 1.6.0 | After applying the matching managed or native forward, a store can offer 61-day pauses, edit pause dates and read attributed outcomes. Native winback can exclude selected cancellation reasons. In 1.7.0 an experimental browser-safe entry exposes the cancellation-offer policy, pause vocabularies and a strict parser for managed account retention rows. |
 | storefront-client-ownership | Store-owned storefront build and fixtures | shipped | 1.6.0 | The starter can serve a store-owned client build, exercise named fixtures without a database and compare fixture and PostgreSQL quotes. Its typed operations and proofs keep composition with the adopter. |
-| storefront-rails | Storefront rails | in-progress | - | The 1.6.0 starter delivers the first owned-client, typed operation and fixture capabilities. The broader storefront track adds typed views and an operation map for a store-owned UI, with a React and Vite reference proof. |
+| storefront-rails | Storefront rails | in-progress | - | The 1.6.0 starter delivers the first owned-client, typed operation and fixture capabilities. The 1.7.0 starter validates its typed action contracts and builds an owned React and Vite client from the application root install. The broader storefront track adds typed views and an operation map for a store-owned UI, with a React and Vite reference proof. |
 | hostability-providers | Hostability and provider portability | planned | - | Hosted runs and provider portability: a Neon receipt, Neon to Amazon RDS transfer and recovery, an independent PaaS candidate with Netlify first, and a hosted database connection and a Vercel host for the neutral store. The plain PostgreSQL recipe and Cloud SQL profile are available for adopter evaluation. The remaining hosted runs do not follow from the managed-services proof. |
 | promotions-codes-schedule | Promotions: codes and acquisition schedule | planned | - | Promotion codes with a code catalogue, claims and limits, an operator code center and a checkout code card, plus an acquisition schedule writer with a command line. Device evidence for eligibility is decided together with a retention and erasure design. Until then, promotion codes are not available on the portable rail. |
 | a5-market-adapters | A5 market adapters | planned | - | An example company and customer lookup adapter built on Polish public registries (VAT whitelist, GUS/CEIDG), after the company-identity and invoicing ports are frozen. Data provenance, freshness, licence and fallback are settled first, and other market adapters can follow the same pattern. |
 | agent-commerce | Purchases by buyers' AI agents | planned | - | Starts after the current track. Buyers' AI agents buy and manage one-off and subscription orders through an agent commerce protocol, delivered as a provider recipe on the same engine without changes to the store's own code. It builds on what ships today: one server-authoritative quote, frozen renewal terms, idempotent commands, stable refusal codes, guest checkout, and the experimental provider recipe command and published offer projection. The protocol is chosen when the work starts, and nothing is built yet. |
-| p1-sf-stable-framework | Stable 1.x policy | shipped | 1.0.0 | 1.5.1 is the current qualified stable set. The 1.6.0 set carries the stable line forward. 1.1.0 was the first qualified stable set, and 1.0.0 is superseded. The stable API and installation commitments begin at 1.0.0; see the [stability policy](packages/core/docs/guide/reference/stability.md). Evidence is a first-party demo store from npm and a first-party production deployment. Schema and code-rollback evidence retain the [database guide’s limits](packages/core/docs/guide/upgrade/database-migrations.md#check-application-compatibility). |
+| p1-sf-stable-framework | Stable 1.x policy | shipped | 1.0.0 | 1.6.0 is the current qualified stable set. The 1.7.0 set carries the stable line forward. 1.1.0 was the first qualified stable set, and 1.0.0 is superseded. The stable API and installation commitments begin at 1.0.0; see the [stability policy](packages/core/docs/guide/reference/stability.md). Evidence is a first-party demo store from npm and a first-party production deployment. Schema and code-rollback evidence retain the [database guide’s limits](packages/core/docs/guide/upgrade/database-migrations.md#check-application-compatibility). |
 
 ## Providers and adapters
 
