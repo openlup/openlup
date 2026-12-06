@@ -23,6 +23,7 @@ export interface CatalogPublishedProduct extends RulesProduct {
   schemaVersion?: typeof GOVERNED_PUBLICATION_VERSION;
   lifecycleState?: PublicationLifecycleState;
   definitionDigest?: string;
+  taxClass?: string | null;
 }
 /** @internal */
 export interface CatalogPublishedSku extends RulesSku {
@@ -30,6 +31,7 @@ export interface CatalogPublishedSku extends RulesSku {
   schemaVersion?: typeof GOVERNED_PUBLICATION_VERSION;
   lifecycleState?: PublicationLifecycleState;
   optionDigest?: string;
+  taxClassOverride?: string | null;
 }
 /** @experimental */
 export interface CatalogSkuRevisionRef { skuId: string; revisionId: string; revision: number; digest: string }
@@ -60,10 +62,12 @@ export interface CatalogPublicationFailure {
 /** @experimental */
 export interface CatalogPublishedProductV3 extends CatalogPublishedProduct {
   schemaVersion: typeof GOVERNED_PUBLICATION_VERSION; lifecycleState: PublicationLifecycleState; definitionDigest: string;
+  taxClass?: string | null;
 }
 /** @experimental */
 export interface CatalogPublishedSkuV3 extends CatalogPublishedSku {
   schemaVersion: typeof GOVERNED_PUBLICATION_VERSION; lifecycleState: PublicationLifecycleState; optionDigest: string;
+  taxClassOverride?: string | null;
 }
 /** @experimental */
 export interface CatalogPublicationManifestV3 { schemaVersion: typeof GOVERNED_PUBLICATION_VERSION; product: CatalogPublishedProductV3; skus: CatalogSkuRevisionRef[] }

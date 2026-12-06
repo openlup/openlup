@@ -763,3 +763,105 @@ it("bounds executed catalogue work at two times across unrelated catalogue sizes
     db.release();
   }
 }, 600_000);
+
+it("resolves product taxClass and SKU taxClassOverride with precedence, null fallback, withdrawn readback, and refusals", async () => {
+  await rollback(async db => {
+    const applyTaxOverlay = async (
+      issue: Graph,
+      productTaxClass: string | null | undefined,
+      skuTaxClassOverride: string | null | undefined,
+    ) => {
+      const product = { ...issue.product, ...(productTaxClass !== undefined ? { taxClass: productTaxClass } : {}) };
+      const facts = { ...issue.facts, ...(skuTaxClassOverride !== undefined ? { taxClassOverride: skuTaxClassOverride } : {}) };
+      if (productTaxClass === undefined) delete product.taxClass;
+      if (skuTaxClassOverride === undefined) delete facts.taxClassOverride;
+      const skuBody = json(facts);
+      const skuDigest = hash(skuBody);
+      const { rows: [pub] } = await db.query<{ canonical_state: string }>(
+        "SELECT canonical_state FROM public.catalog_publications WHERE id=$1", [issue.issueId]);
+      const manifest = JSON.parse(pub!.canonical_state) as {
+        schemaVersion: number;
+        product: typeof product;
+        skus: { skuId: string; revisionId: string; revision: number; digest: string }[];
+      };
+      manifest.product = product;
+      manifest.skus = manifest.skus.map(ref => ref.skuId === issue.skuId ? { ...ref, digest: skuDigest } : ref);
+      const stateBody = json(manifest);
+      await db.query("SET LOCAL session_replication_role=replica");
+      await db.query("UPDATE public.catalog_sku_revisions SET full_facts=$2,digest=$3 WHERE id=$1", [issue.skuRevisionId, skuBody, skuDigest]);
+      await db.query("UPDATE public.catalog_publications SET canonical_state=$2,digest=$3 WHERE id=$1", [issue.issueId, stateBody, hash(stateBody)]);
+      await db.query("UPDATE public.catalog_products SET publication_facts=$2::jsonb WHERE id=$1", [issue.productId, JSON.stringify(product)]);
+      await db.query("UPDATE public.catalog_skus SET publication_facts=$2::jsonb WHERE id=$1", [issue.skuId, skuBody]);
+    };
+
+    // catalog_tax_override_wins: type_default ("standard") -> product.taxClass ("reduced") -> sku.taxClassOverride ("zero")
+    await db.query("INSERT INTO public.catalog_tax_classes VALUES ('zero','Zero','active'),('retired_override','Retired','retired')");
+    const prodOverride = await publish(db, fixture(), 1, undefined, 3, { lifecycle: "active" });
+    await applyTaxOverlay(prodOverride, "reduced", undefined);
+    const revProd = await selectionRevision([pair(prodOverride)], [prodOverride], db);
+    expect(await read(db, selection([pair(prodOverride)], revProd))).toStrictEqual({
+      kind: "published",
+      revision: revProd,
+      assignments: [assigned(prodOverride, revProd, "reduced")],
+    });
+
+    await applyTaxOverlay(prodOverride, "reduced", "zero");
+    const revSku = await selectionRevision([pair(prodOverride)], [prodOverride], db);
+    expect(await read(db, selection([pair(prodOverride)], revSku))).toStrictEqual({
+      kind: "published",
+      revision: revSku,
+      assignments: [assigned(prodOverride, revSku, "zero")],
+    });
+
+    // catalog_tax_null_override_inherits: sku.taxClassOverride: null -> product.taxClass ("reduced"); product.taxClass: null -> type_default ("standard")
+    await applyTaxOverlay(prodOverride, "reduced", null);
+    const revNullSku = await selectionRevision([pair(prodOverride)], [prodOverride], db);
+    expect(await read(db, selection([pair(prodOverride)], revNullSku))).toStrictEqual({
+      kind: "published",
+      revision: revNullSku,
+      assignments: [assigned(prodOverride, revNullSku, "reduced")],
+    });
+
+    await applyTaxOverlay(prodOverride, null, null);
+    const revNullBoth = await selectionRevision([pair(prodOverride)], [prodOverride], db);
+    expect(await read(db, selection([pair(prodOverride)], revNullBoth))).toStrictEqual({
+      kind: "published",
+      revision: revNullBoth,
+      assignments: [assigned(prodOverride, revNullBoth, "standard")],
+    });
+
+    // Classless type with explicit null overrides resolves to classState: "none".
+    const classlessGov = await publish(db, fixture(), 3, undefined, 3, { lifecycle: "active" });
+    await applyTaxOverlay(classlessGov, null, null);
+    const revClassless = await selectionRevision([pair(classlessGov)], [classlessGov], db);
+    expect(await read(db, selection([pair(classlessGov)], revClassless))).toStrictEqual({
+      kind: "published",
+      revision: revClassless,
+      assignments: [{ ...pair(classlessGov), classState: "none", taxClassKey: null, assignmentRef: null }],
+    });
+
+    // Withdrawn governed SKU preserves historical tax assignment including sku.taxClassOverride.
+    const withdrawnGov = await publish(db, fixture(), 1, undefined, 3, { lifecycle: "withdrawn" });
+    await applyTaxOverlay(withdrawnGov, "standard", "zero");
+    const revWithdrawn = await selectionRevision([pair(withdrawnGov)], [withdrawnGov], db);
+    expect(await read(db, selection([pair(withdrawnGov)], revWithdrawn))).toStrictEqual({
+      kind: "published",
+      revision: revWithdrawn,
+      assignments: [assigned(withdrawnGov, revWithdrawn, "zero")],
+    });
+
+    // Refusals: unknown class in catalog_tax_classes -> inconsistent; retired class -> missingClass; malformed key -> inconsistent.
+    await applyTaxOverlay(prodOverride, "reduced", "unknown-override");
+    expect(await read(db, selection([pair(prodOverride)]))).toStrictEqual(inconsistent);
+    await applyTaxOverlay(prodOverride, "unknown-product", null);
+    expect(await read(db, selection([pair(prodOverride)]))).toStrictEqual(inconsistent);
+    await applyTaxOverlay(prodOverride, "reduced", "retired_override");
+    expect(await read(db, selection([pair(prodOverride)]))).toStrictEqual(missingClass);
+    await applyTaxOverlay(prodOverride, "retired_override", null);
+    expect(await read(db, selection([pair(prodOverride)]))).toStrictEqual(missingClass);
+    await applyTaxOverlay(prodOverride, "reduced", "");
+    expect(await read(db, selection([pair(prodOverride)]))).toStrictEqual(inconsistent);
+    await applyTaxOverlay(prodOverride, "x".repeat(121), null);
+    expect(await read(db, selection([pair(prodOverride)]))).toStrictEqual(inconsistent);
+  });
+});

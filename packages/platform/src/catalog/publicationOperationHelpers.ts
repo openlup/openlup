@@ -83,7 +83,7 @@ export function assertMaterializedSkuSource(sku: CatalogPublishedSku | undefined
 
 export function skuCreationFacts(
   operation: Extract<PublicationOperation, { op: "create_sku" }>,
-  source: { sku: CatalogDraftPayloadV3["skus"][number]; source: PublicationDraftRecord },
+  source: { sku: PublicationIntent["skus"][number]; source: PublicationDraftRecord },
   productId: string,
 ): CatalogPublishedSku {
   const { sku } = source;
@@ -91,7 +91,8 @@ export function skuCreationFacts(
   return { id: operation.skuId, productId, code: operation.skuCode, title: operation.title,
     status: "draft", minQuantity: operation.minQuantity, isAddon: operation.isAddon, sellableStandalone: false, sellableInSubscription: false,
     netContent: sku.netContent!, grossMass: sku.grossMass ?? null, options: sku.options, attributes: sku.attributes ?? {},
-    facts: operation.facts, identifiers: [], assetRefs: sku.assetRefs ?? [], logisticsRef: null, memberships: [], source: catalogPublicationClaim(source.source) };
+    facts: operation.facts, identifiers: [], assetRefs: sku.assetRefs ?? [], logisticsRef: null, memberships: [], source: catalogPublicationClaim(source.source),
+    ...(sku.taxClassOverride !== undefined ? { taxClassOverride: sku.taxClassOverride } : {}) };
 }
 
 function applyMembershipChange(

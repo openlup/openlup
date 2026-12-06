@@ -119,6 +119,7 @@ function applyCreateProduct(
     id: operation.productId, slug: ctx.slug, name: operation.name, status: "draft", type: payload.product.type,
     axes: [...payload.product.dimensions], attributes: payload.product.attributes ?? {}, primarySkuId: null, document: null,
     presentation: null, source: ctx.claim, content,
+    ...(payload.product.taxClass !== undefined ? { taxClass: payload.product.taxClass } : {}),
   };
   if (ctx.governed) ctx.productState = "draft";
   return true;

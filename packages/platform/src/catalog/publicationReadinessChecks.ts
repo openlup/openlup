@@ -147,8 +147,11 @@ async function checkRetainedAttributes(
 
 function applyProductOverlayAndEffects(ctx: BoundPublicationContext, result: CatalogPublishedProduct): void {
   const { payload, content, withdrawalOnly } = ctx.admitted;
-  const productOverlay = { attributes: payload.product.attributes ?? result.attributes, axes: payload.product.dimensions };
-  if (withdrawalOnly) need(equal(productOverlay, { attributes: result.attributes, axes: result.axes })
+  const taxClassOverlay = payload.product.taxClass !== undefined
+    ? { taxClass: payload.product.taxClass }
+    : result.taxClass !== undefined ? { taxClass: result.taxClass } : {};
+  const productOverlay = { attributes: payload.product.attributes ?? result.attributes, axes: payload.product.dimensions, ...taxClassOverlay };
+  if (withdrawalOnly) need(equal(productOverlay, { attributes: result.attributes, axes: result.axes, ...(result.taxClass !== undefined ? { taxClass: result.taxClass } : {}) })
     && equal(payload.product.sharedContent.presentation, result.content.presentation), "catalog_lifecycle_withdrawal_overlay_refused");
   else {
     Object.assign(result, productOverlay);
@@ -182,8 +185,11 @@ function validateMaterializedSkus(
     position.subject = sku.code;
     const draft = ctx.incoming.get(sku.code);
     if (draft && !ctx.created.has(sku.code)) {
-      const overlay = { attributes: draft.attributes ?? sku.attributes, grossMass: draft.grossMass ?? sku.grossMass, assetRefs: draft.assetRefs ?? sku.assetRefs };
-      if (withdrawalOnly) need(equal(overlay, { attributes: sku.attributes, grossMass: sku.grossMass, assetRefs: sku.assetRefs })
+      const overrideOverlay = draft.taxClassOverride !== undefined
+        ? { taxClassOverride: draft.taxClassOverride }
+        : sku.taxClassOverride !== undefined ? { taxClassOverride: sku.taxClassOverride } : {};
+      const overlay = { attributes: draft.attributes ?? sku.attributes, grossMass: draft.grossMass ?? sku.grossMass, assetRefs: draft.assetRefs ?? sku.assetRefs, ...overrideOverlay };
+      if (withdrawalOnly) need(equal(overlay, { attributes: sku.attributes, grossMass: sku.grossMass, assetRefs: sku.assetRefs, ...(sku.taxClassOverride !== undefined ? { taxClassOverride: sku.taxClassOverride } : {}) })
         && (draft.logisticsRef === undefined || draft.logisticsRef === sku.logisticsRef), "catalog_lifecycle_withdrawal_overlay_refused");
       else Object.assign(sku, overlay);
     }
