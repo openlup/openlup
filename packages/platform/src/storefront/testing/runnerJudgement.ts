@@ -5,7 +5,7 @@ import { findingText, type CauseOf, type FindingCode } from "./findings.js";
 import { JUDGEMENT } from "./judgement.js";
 import { REPLAYS_PER_ACTION, type RequestFacts } from "./requestClass.js";
 import { commandEntry, requestFold, type ResolvedRequest } from "./runnerRequests.js";
-import type { Arrival, JudgementPolicy, Locator, Measured, Observation, PassTrace, RunHeader, RunTrace, Termination } from "./runnerTrace.js";
+import { projectLedger, type Arrival, type JudgementPolicy, type Locator, type Measured, type Observation, type PassTrace, type RunHeader, type RunTrace, type Termination } from "./runnerTrace.js";
 import {
   FIELD_OUTCOME, KNOWN_OUTCOMES, LEDGER_HARM, ON_EARLIER_ATTEMPT, PAID_STATES, RUN_FAULTS, SETTLING_OUTCOMES,
   type AddFinding, type EffectiveControl, type FieldNeed, type Judged, type Ledger, type RunName,
@@ -394,7 +394,7 @@ export function createPassJudgement(
       : step.kind === "arrange" || step.kind === "rearrange" ? "arrange" : step.kind === "expect" ? "observe" : "stimulus";
     steps.push({ index, run, phase, action: step?.kind === "act" && begin?.kind === "begin" && !begin.skipped ? step.action : null,
       expectedAnchor: expected === null ? null : `state:${expected.state}`,
-      observedAnchors: anchors, path, elapsedMs, commands, ledger: ledger === null ? null : structuredClone(ledger) });
+      observedAnchors: anchors, path, elapsedMs, commands, ledger: ledger === null ? null : projectLedger(ledger) });
 
     // A skipped action that remains offered while the next state is absent did not auto-progress.
     const skipped = control.cleanSkip === null ? undefined : scenario.steps[control.cleanSkip];

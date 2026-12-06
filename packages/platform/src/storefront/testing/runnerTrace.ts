@@ -1,6 +1,7 @@
 import type { StorefrontVerdict } from "../../lifecycle/index.js";
 import type { Operation, RequestFacts } from "./requestClass.js";
 import type { FieldNeed, Ledger, RunName, VerdictStep } from "./runnerTypes.js";
+import { copyVerdictJson } from "./serialize.js";
 
 type DeepReadonly<T> = T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
 
@@ -66,7 +67,7 @@ export type JudgementPolicy = {
 
 /** Copy the ledger at the effect boundary, even when a port reuses its result object. */
 export function projectLedger(ledger: Ledger): Ledger {
-  return structuredClone(ledger);
+  return copyVerdictJson(ledger) as Ledger;
 }
 
 /** The one handoff from the recorder's buffers to the final fold. */

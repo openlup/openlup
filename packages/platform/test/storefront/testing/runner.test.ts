@@ -1908,6 +1908,27 @@ describe("verdict evidence through interceptor removal", () => {
       expect(serializeStorefrontVerdict(verdict)).toBe(serializeStorefrontVerdict(expected));
     },
   );
+
+  it("serializes a Proxy observer ledger just like a plain ledger", async () => {
+    const note = "retained ledger annotation";
+    async function runWithLedger(useProxy: boolean) {
+      const double = storeDouble();
+      const observer = {
+        ...double.observer,
+        async ledger(subject: string) {
+          const ledger = { ...await double.observer.ledger(subject), note };
+          return useProxy ? new Proxy(ledger, {}) : ledger;
+        },
+      };
+      return verdictOf(await runStorefrontScenario(options(double, "duplicate_submit", { observer })));
+    }
+
+    const plain = await runWithLedger(false);
+    const verdict = await runWithLedger(true);
+    expect(verdict.result).toBe("safety_only");
+    expect(verdict.steps.map(step => step.ledger)).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ note })));
+    expect(serializeStorefrontVerdict(verdict)).toBe(serializeStorefrontVerdict(plain));
+  });
 });
 
 describe("request decision evidence", () => {
