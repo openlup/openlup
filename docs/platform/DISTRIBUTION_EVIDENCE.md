@@ -198,11 +198,16 @@ Node 24.21.0/npm 11.19.0 and the same pinned PostgreSQL 17 content available
 locally under its upstream digest. It recorded reconstructed extraction,
 used an auxiliary audit view for all three provenances, and passed typecheck, build, 296
 application tests and two development-loop tests. This is local evidence,
-not a hosted qualification receipt. The qualification step's two-minute bound
-is 4× that measurement rounded up; the first hosted run must remeasure it. The
+not a hosted qualification receipt. The
 shared-proof follow-up on the same date reported 27.814 seconds, 296 application
 tests and two development-loop tests. Neither rehearsal established that the
 committed audit invocation verified the complete installed set.
+
+The proof grew with the starter. The hosted qualification of 1.5.0, 1.5.1 and
+1.6.0 timed out at the earlier two-minute bound. A local 2026-12-06 run against
+published 1.6.0 passed in 165 seconds on Node 24.21.0/npm 11.19.0, so the
+step's eleven-minute bound is 4× that measurement rounded up. The first hosted
+run must remeasure it.
 
 On 2026-11-15, [hosted run 43656204743](https://github.com/openlup/openlup/actions/runs/43656204743)
 passed the registry tutorial and failed exact-set qualification for 0.42.0 with
@@ -313,9 +318,9 @@ each passed typecheck, build, 296 application tests and two development-loop
 tests. The shared-proof follow-up on the same date passed in 65.08 seconds;
 both baseline extractions and the upgraded application each passed all shared
 checks, including 296 application tests and two development-loop tests. This is
-local evidence, not a hosted upgrade receipt. The step's five-minute bound is
-4× the follow-up measurement, rounded up; the first hosted run must remeasure
-it. An earlier attempt exposed the development-loop
+local evidence, not a hosted upgrade receipt. A local 2026-12-06 1.5.1→1.6.0
+run passed in 392 seconds, so the step's 27-minute bound is 4× that
+measurement, rounded up; the first hosted run must remeasure it. An earlier attempt exposed the development-loop
 witness's fixed demo brand assumption; customization now changes theme colors
 and a fragment class while retaining that witness unchanged.
 

@@ -291,7 +291,12 @@ function labelled(label: string, check: () => void) {
 for (const width of [320, 1280]) {
   test(`lists and quotes the exact published SKU at ${width}px`, async ({ page, request }) => {
     const config = configurations[fixture.id]!, base = fixture.baseURL, locale = config.market.defaultLocale;
-    const listing = await (await action(request, base, 'storefront.catalogue', {})).json();
+    const response = await action(request, base, 'storefront.catalogue', {});
+    expect(response.status()).toBe(200);
+    const listing = await response.json();
+    const refused = await action(request, base, 'storefront.catalogue', { unexpected: true });
+    expect(refused.status()).toBe(409);
+    expect(await refused.json()).toEqual({ ok: false, code: 'starter_input_invalid' });
     const item = assertSelection(listing, wanted);
     expect(item.name[locale]).toBe(title);
     expect(item.media).toBe('');

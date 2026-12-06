@@ -15,7 +15,7 @@ import { isDeepStrictEqual, promisify, stripVTControlCharacters } from 'node:uti
 import pg from 'pg';
 import { runPostgresContainer, waitForPostgresTcpReady } from '../tests/helpers/postgresContainer.ts';
 import { imageIo, imageReference, pullWithRetry, readCiImage } from './ci-image-pull.mjs';
-import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
+import { accountCareGroupIndex, catalogueProductsGroupIndex, browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
 import { isHostedCi, reportFlakyRetries } from './ci-flaky-retry.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -508,6 +508,16 @@ export function assertDatabaseQuoteParity(tests) {
   }
 }
 
+export function assertDatabaseAccountCatalogueContracts(tests, group) {
+  const required = group === accountCareGroupIndex
+    ? ['database subscription care › account contracts preserve the signed-in projection']
+    : group === catalogueProductsGroupIndex ? [320, 1280].map(width => `lists and quotes the exact published SKU at ${width}px`) : [];
+  const passed = new Set(tests.filter(test => test.status === 'passed').map(test => test.title));
+  for (const title of required) {
+    if (!passed.has(title)) throw new Error(`starter_browser_witness_results_missing: ${title}`);
+  }
+}
+
 export const testDurationLineLimit = 60;
 
 export function formatTestDurations(tests, { group, privateValues = [], limit = testDurationLineLimit } = {}) {
@@ -644,6 +654,7 @@ const fixtureBehaviorTests = [
   'exclusive tax-added state sheet captures both widths',
   'exclusive embedded orders retain frozen tax and payable',
   'owned client uses shared transport on a supplied build',
+  'fixture HTTP account and catalogue contracts preserve session and binding reach',
   'fixture HTTP quote contract one_time',
   'fixture HTTP quote contract subscription',
   'fixture checkout checks fresh totals and preserves refuse_changed replay',
@@ -1528,8 +1539,11 @@ ${error.cause?.stderr ?? ''}` };
             const counts = output.match(/\b\d+ (?:passed|skipped|failed|did not run)\b/gu) ?? [];
             if (!counts.some(count => count.endsWith(' passed'))) throw new Error('starter_browser_results_missing');
             console.log(`Starter database journeys: ${counts.join(', ')}; group ${groupIndex + 1}`);
-            if (groupIndex === storefrontProofGroupIndex)
-              assertDatabaseQuoteParity(testDurationSummaries(JSON.parse(await readFile(report, 'utf8'))));
+            if ([storefrontProofGroupIndex, accountCareGroupIndex, catalogueProductsGroupIndex].includes(groupIndex)) {
+              const tests = testDurationSummaries(JSON.parse(await readFile(report, 'utf8')));
+              if (groupIndex === storefrontProofGroupIndex) assertDatabaseQuoteParity(tests);
+              else assertDatabaseAccountCatalogueContracts(tests, groupIndex);
+            }
             if (startMixedProofHost) {
               phase = 'mixed_checkout';
               await proveMixedPostgresCheckout(app, scratch, startMixedProofHost, async tag => {

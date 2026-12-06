@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import type { ZodType } from 'zod';
 import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import { configurations } from '../owned/store.config.ts';
-import type { StoreConfig } from '../shared/config.ts';
+import { assertConfig, type StoreConfig } from '../shared/config.ts';
+import * as accountSchemas from '../shared/account-operation-schemas.ts';
+import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { checkedRequesterKey, dispatchAction, customerOperations, pendingBindings, prepareActionSuccess, requesterKeyFor, type ActionContext } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
 import { createApplication } from '../host/server.ts';
@@ -12,8 +15,10 @@ import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { composeNativeBindings } from '../host/native-composition.ts';
+import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
+import { composeOperatorCapabilities } from '../host/operator-composition.ts';
 import type { IncomingMessage } from 'node:http';
-import { isOperation, operations, type ActionResult } from '../shared/api.ts';
+import { isOperation, operations, type ActionInput, type ActionResult, type ManagedOperation } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { uncertainAction } from '../shared/transport.ts';
 import { managedOperations, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
@@ -35,23 +40,49 @@ const createInput = { cart: { ...cart, lines: [...cart.lines] }, locale: config.
   postalCode: '12345', expectedTotal: { amountMinor: 1234, currency: config.market.currency },
 } satisfies OperationInput<'checkout.create'>;
 
+const legacyCataloguePage = async (): Promise<{ protocol: 'legacy'; products: []; nextCursor: null }> =>
+  ({ protocol: 'legacy', products: [], nextCursor: null });
+
 test('mapped action inputs pass the database composition’s request checks', async t => {
   const requestConfig = { ...config, purchase: { ...config.purchase, responseFloorMs: 0 } };
   const statements: string[] = [];
+  let admitSubscription = false;
+  let stopAt: string | undefined;
+  const reachedLane = new Error('test reached the installed lane');
   const settings = { inventory_renewal_protection: config.inventory.renewalProtection,
     checkout_recovery_reminders: config.checkoutRecoveryReminders };
   async function query(sql: string, values?: unknown[]) {
     statements.push(sql);
+    if (sql.includes('subscription_command_apply(') && values?.[4] === 'pause') {
+      assert.equal((values[5] as { pausePreset: unknown }).pausePreset, '2_weeks');
+    }
+    if (stopAt && sql.includes(stopAt)) throw reachedLane;
     if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
     if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
     if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };
     if (sql.includes('invoicing_capture_duty_with_buyer')) return { rows: [{ ready: true }] };
     if (sql.includes('pg_has_role')) return { rows: [{ allowed: true }] };
     if (sql.includes('customer_identity_challenge_issue')) return { rows: [{ result: { deliverable: false } }] };
+    if (sql.includes('SELECT s.id FROM public.subscriptions')) return { rows: admitSubscription ? [{ id: reference }] : [] };
+    if (sql.includes('SELECT template_version FROM public.subscriptions')) return { rows: [{ template_version: 1 }] };
+    if (sql.includes('SELECT status FROM public.subscriptions')) return { rows: [{ status: 'active' }] };
+    if (sql.includes('AS payment_blocker')) return { rows: [{ isolation: 'read committed', payment_blocker: null }] };
+    if (sql.includes('subscription_command_apply(')) {
+      return { rows: [{ response: { status: 'applied', subscriptionId: reference, subscriptionStatus: 'paused', eventId: reference,
+        commandFingerprint: 'a'.repeat(64), templateVersion: 1 } }] };
+    }
+    if (sql.includes('SELECT command_fingerprint')) return { rows: [{ command_fingerprint: 'a'.repeat(64) }] };
+    if (sql.includes('customer_billing_profiles_read')) return { rows: [{ value: [] }] };
+    if (sql.includes('subscription_cancel_feedback') && sql.includes('AS ready')) return { rows: [{ ready: true }] };
+    if (sql.includes("r.result->>'eventId'")) return { rows: [{ event_id: reference }] };
     return { rows: [] };
   }
   t.mock.method(pg.Pool.prototype, 'query', query);
-  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  t.mock.method(pg.Pool.prototype, 'connect', async () => {
+    statements.push('connect');
+    if (stopAt === 'connect') throw reachedLane;
+    return { query, release() {} };
+  });
   const bindings = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null }, requestConfig);
   try {
     const cases = {
@@ -82,6 +113,128 @@ test('mapped action inputs pass the database composition’s request checks', as
         }
       });
     }
+    await t.test('account requests keep legacy refusals before mutation or retained-state queries', async () => {
+      const actor = { principalRef: reference, customerRef: reference, operatorRef: null };
+      const care = { subscriptionRef: reference };
+      const noReturns = { ...requestConfig, returns: { ...requestConfig.returns, reasons: [] } };
+      const cases: ReadonlyArray<readonly [ManagedOperation, ActionInput, string, StoreConfig?]> = [
+        ['account.read', { saveOfferFor: 'fixture-only-subscription' }, 'starter_input_invalid'],
+        ['account.orders', { orderRef: null, orderId: null }, 'starter_input_invalid'],
+        ['account.consent', { purpose: 'unsupported', granted: true }, 'host_binding_required'],
+        ['account.billing', { action: 'read', label: null }, 'starter_input_invalid'],
+        ['account.addresses', { action: 'delete', addressId: false }, 'starter_input_invalid'],
+        ['account.defaults', { checkoutKind: false }, 'starter_input_invalid'],
+        ['account.paymentPreference', { action: 'read', scope: 'any' }, 'starter_input_invalid'],
+        ['account.deliveryPreference', { action: 'save', scope: 'any', deliveryKind: 'parcel-locker' }, 'starter_input_invalid'],
+        ['account.profile', { idempotencyKey: context.commandKey }, 'starter_input_invalid'],
+        ['account.invoiceCorrection', { invoiceId: reference, idempotencyKey: context.commandKey }, 'starter_input_invalid'],
+        ['account.invoice', { orderRef: reference, documentRef: null }, 'starter_input_invalid'],
+        ['subscription.savedAddress', { ...care, savedAddressId: false }, 'starter_input_invalid'],
+        ['subscription.address', { ...care, countryCode: 'wrong' }, 'starter_input_invalid'],
+        ['subscription.command', { ...care, action: 'cancel', request: null }, 'starter_input_invalid'],
+        ['subscription.preview', { request: { subscriptionId: null } }, 'starter_input_invalid'],
+        ['subscription.catalog', { ...care, mode: 'classic', optIn: null }, 'starter_input_invalid'],
+        ['subscription.cancelDirect', { ...care, action: 'cancel' }, 'starter_input_invalid'],
+        ['subscription.cancelFeedback', { ...care, cancelCommandKey: context.commandKey, reasonCode: false }, 'starter_cancel_feedback_invalid_reason'],
+        ['subscription.acceptSaveOffer', { ...care, generation: 'a'.repeat(64), kind: 'pause', pausePreset: 'indefinite',
+          duration: { unit: 'indefinite', value: 1 } }, 'starter_input_invalid'],
+        ['return.request', { lines: [{ forged: true }] }, 'starter_input_invalid', noReturns],
+        ['return.request', { lines: [{ orderItemId: false }] }, 'starter_return_unavailable', noReturns],
+        ['return.request', { lines: [{ orderItemId: false }] }, 'starter_input_invalid'],
+        ['storefront.catalogue', { unexpected: true }, 'starter_input_invalid'],
+      ];
+      for (const [operation, input, code, selected = requestConfig] of cases) {
+        statements.length = 0;
+        const result = await dispatchAction(bindings, operation, input, { ...context, actor, config: selected });
+        assert.partialDeepStrictEqual(result, { ok: false, code }, operation);
+        assert.deepEqual(statements, [], operation);
+      }
+      for (const input of [{ ...care, action: 'order_now', confirmedChargeTiming: false },
+        { ...care, action: 'set_pause_resume_date', mode: 'extend', pausePreset: '2_weeks' }]) {
+        const result = await dispatchAction(bindings, 'subscription.command', input, { ...context, actor });
+        assert.deepEqual(result, { ok: false, code: 'starter_subscription_not_found' });
+      }
+      const result = await dispatchAction(bindings, 'subscription.preview',
+        { request: { subscriptionId: reference, action: 'update_portion' } }, { ...context, actor });
+      assert.deepEqual(result, { ok: false, code: 'subscription_command_forbidden', status: 403 });
+    });
+    await t.test('every binding-checked input fences its installed lane', async t => {
+      admitSubscription = true;
+      t.after(() => { admitSubscription = false; });
+      const actor = { principalRef: reference, customerRef: reference, operatorRef: null };
+      const care = { subscriptionRef: reference };
+      const pause = { ...care, action: 'pause', pausePreset: '2_weeks' };
+      const pauseBody = { ...pause, pausePreset: ['2_weeks'] };
+      const actions = { ...bindings.actions, ...composeOperatorCapabilities({ executor: { query },
+        connectionString: 'postgresql://unused.invalid/none', publication: { async run(work) {
+          statements.push('publication');
+          return work({ query });
+        }, async close() {} } }).actions,
+        'storefront.catalogue': composeCatalogueStorefront({ async run(work) {
+          statements.push('catalogue');
+          return work({ query });
+        } }, legacyCataloguePage).action };
+      const withExtra = (gate: ZodType, admitted: ActionInput, lane = 'connect') =>
+        ({ gate, admitted, body: { ...admitted, unexpected: true }, lane });
+      const rows = {
+        'account.read': withExtra(accountSchemas.nativeAccountReadInput, {}),
+        'account.orders': { gate: accountSchemas.accountOrdersInput, admitted: {}, body: { orderRef: false }, lane: 'FROM owned_orders' },
+        'account.consent': { gate: accountSchemas.consentInput, admitted: {}, body: { purpose: false }, lane: 'connect', refusal: 'host_binding_required' },
+        'account.billing': withExtra(accountSchemas.billingInput, { action: 'delete', profileId: reference }, 'customer_billing_profile_delete'),
+        'account.addresses': withExtra(accountSchemas.addressesInput, { action: 'upsert', kind: 'shipping',
+          line1: 'Example', city: 'Example', postalCode: 'AB1234' }, 'customer_saved_address_upsert_atomic'),
+        'account.defaults': withExtra(accountSchemas.defaultsInput, { checkoutKind: 'one_time' }, 'customer_default_address_hints'),
+        'account.paymentPreference': withExtra(accountSchemas.paymentPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
+        'account.deliveryPreference': withExtra(accountSchemas.deliveryPreferenceInput, { action: 'read' }, 'customer_preferences_read'),
+        'account.profile': withExtra(accountSchemas.profileInput, { firstName: 'Example' }, 'customer_account_profile_update'),
+        'account.invoiceCorrection': withExtra(accountSchemas.invoiceCorrectionInput, { invoiceId: reference, reason: 'Correct the invoice' },
+          'customer_invoice_correction_request'),
+        'account.invoice': { gate: accountSchemas.invoiceInput, admitted: { orderRef: reference }, body: { orderRef: false }, lane: 'AS documents' },
+        'subscription.savedAddress': withExtra(accountSchemas.savedAddressInput, { ...care, savedAddressId: reference }, 'subscription_select_saved_shipping_address'),
+        'subscription.address': withExtra(accountSchemas.destinationInput, { ...care, recipientName: 'Example', phone: '12345', line1: 'Example',
+          city: 'Example', postalCode: '12345', countryCode: config.market.country }, 'subscription_change_shipping_destination'),
+        'subscription.command': { gate: accountSchemas.lifecycleInput, admitted: pause, body: pauseBody, lane: 'subscription_command_apply(' },
+        'subscription.preview': withExtra(accountSchemas.editorEnvelope, { request: { subscriptionId: reference, action: 'update_plan_length', planDays: 14 } }),
+        'subscription.catalog': withExtra(accountSchemas.editorCatalogueInput, { ...care, mode: 'classic' }),
+        'subscription.cancelDirect': withExtra(accountSchemas.cancelDirectInput, care, 'subscription_command_apply('),
+        'subscription.cancelFeedback': withExtra(accountSchemas.feedbackEnvelope, { ...care, cancelCommandKey: context.commandKey, reasonCode: 'other' },
+          'subscription_cancel_feedback_submit('),
+        'subscription.acceptSaveOffer': withExtra(accountSchemas.saveOfferInput, { ...care, generation: 'a'.repeat(64), kind: 'skip' }),
+        'return.request': withExtra(accountSchemas.returnEnvelope, { orderRef: reference, reasonCode: config.returns.reasons[0]!.code,
+          lines: [{ orderItemId: reference, quantity: 1 }] }, 'return_request_create'),
+        'storefront.catalogue': withExtra(accountSchemas.storefrontCatalogueInput, {}, 'catalogue'),
+        'catalogue.demoTarget': withExtra(accountSchemas.demoTargetInput, {}, 'publication'),
+      } satisfies Partial<Record<ManagedOperation, { gate: ZodType; admitted: ActionInput; body: ActionInput; lane: string; refusal?: string }>>;
+      const converted = operations.filter(name => managedOperations[name].request === null && managedOperations[name].wire);
+      assert.deepEqual([...converted].sort(), Object.keys(rows).sort());
+      for (const operation of converted as (keyof typeof rows)[]) {
+        await t.test(operation, async t => {
+          const row = rows[operation];
+          assert.equal(operationTypes[operation].input.safeParse(row.body).success, false);
+          const call = () => dispatchAction({ ...bindings, actions }, operation, row.body, { ...context, actor });
+          const admitted = row.gate.safeParse(row.admitted);
+          assert.ok(admitted.success);
+          const bypass = t.mock.method(row.gate, 'safeParse', () => admitted);
+          statements.length = 0;
+          stopAt = row.lane;
+          try {
+            await call().catch(error => { if (error !== reachedLane) throw error; });
+            assert.ok(statements.some(sql => sql.includes(row.lane)), 'bypassing the gate reaches the installed lane');
+          } finally {
+            stopAt = undefined;
+            bypass.mock.restore();
+          }
+          statements.length = 0;
+          // Unsupported consent choices retain the existing unbound refusal.
+          const code = 'refusal' in row ? row.refusal : 'starter_input_invalid';
+          assert.partialDeepStrictEqual(await call(), { ok: false, code });
+          if (operation === 'subscription.command') {
+            assert.equal(statements.length, 1);
+            assert.match(statements[0]!, /SELECT s.id FROM public.subscriptions/u);
+          } else assert.deepEqual(statements, []);
+        });
+      }
+    });
     await t.test('simulation refuses a non-string outcome before order lookup', async () => {
       statements.length = 0;
       const result = await dispatchAction(bindings, 'payment.simulate',
@@ -324,6 +477,25 @@ function actionOn(port: number, operation: string, input: unknown, key = context
   });
 }
 
+test('the storefront returns an admitted seed product with an empty title unchanged', async t => {
+  const owned = structuredClone(config);
+  const product = owned.offer.products[0]!;
+  product.title = '';
+  assertConfig(owned);
+  assert.equal(buildDemoSeed(owned).skus.find(sku => sku.sku === product.sku)?.title, '');
+  const storefront = composeCatalogueStorefront({ async run(work) {
+    return work({ query: async () => ({ rows: [{ count: owned.offer.products.length }] }) } as Parameters<typeof work>[0]);
+  } }, legacyCataloguePage);
+  const bindings = pendingBindings();
+  bindings.actions['storefront.catalogue'] = storefront.action;
+  const server = createApplication(bindings, owned).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const response = await actionOn((server.address() as { port: number }).port, 'storefront.catalogue', {});
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.bytes), { ok: true, value: { products: owned.offer.products } });
+});
+
 test('managed entry refuses malformed create and retry before fixture effects', async t => {
   const owned = structuredClone(config);
   const scenario = 'client_action_pending_reload_return';
@@ -549,7 +721,7 @@ test('all declared managed wire contracts are enforced', async t => {
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {
     const { request, wire, select } = managedOperations[operation];
-    if (!request && !wire) continue;
+    if (!request) continue;
     await t.test(operation, async t => {
       assert.ok(request && wire && Object.hasOwn(samples, operation));
       const input = samples[operation as keyof typeof samples];
@@ -668,4 +840,174 @@ test('HTTP checks each checkout payment and recovery success branch', async t =>
       assert.equal(JSON.parse(fail.bytes).code, 'starter_response_invalid');
     });
   }
+});
+
+test('account and catalogue HTTP contracts preserve response bytes and reject malformed success branches', async t => {
+  const bindings = pendingBindings();
+  const customer = { customerRef: reference, principalRef: reference, operatorRef: null };
+  let actor: ActionContext['actor'] = customer;
+  bindings.authenticate = async () => actor;
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const { port } = server.address() as { port: number };
+  const date = '2035-01-01T00:00:00Z';
+  const total = { amountMinor: 123, currency: config.market.currency };
+  const order = { orderId: reference, status: 'pending_payment', total, createdAt: date, recoverableCheckout: true };
+  const account = { profile: null, subscriptionControl: null, renewal: null, subscriptionEditors: [],
+    accountEvents: null, fullProjection: { ok: false, code: 'starter_account_projection_binding_required' } };
+  const invoice = { kind: 'found', accountRef: reference, orderId: reference, buyerSnapshot: null, documents: [{
+    documentRef: reference, invoiceRef: 'invoice-example', parentDocumentRef: null, role: 'correction', status: 'issued',
+    issuedAt: '2035-01-01 00:00:00+00', clearance: null, documentKind: null, artifact: 'correction',
+    providerDocumentNumber: null, totalGrossMinor: -123, currency: total.currency, emailState: 'not_requested',
+    isCurrent: true, createdAt: date, downloadAvailable: true,
+  }] };
+  const download = { contentType: 'application/pdf', fileName: 'invoice.pdf', base64: 'Zml4dHVyZQ==' };
+  const lifecycle = { actorId: reference, idempotencyKey: context.commandKey, outcome: 'applied', subscriptionId: reference,
+    commandFingerprint: 'a'.repeat(64), originalState: 'active', nextCycleAt: date, revision: '2', eventId: reference };
+  const applied = { status: 'noop', subscriptionId: reference, action: 'update_bundle', subscriptionStatus: 'active',
+    nextCycleAt: date, templateVersion: 2, eventId: null };
+  const edit = { request: { subscriptionId: reference, action: 'update_bundle', coreLines: [{ variantId: reference, qty: 1 }],
+    compositionConstraint: {} } };
+  const blocked = { preview: { subscriptionId: reference, action: 'update_bundle', canApply: false, blockedReason: 'cycle_locked',
+    nextCycleAt: date, editCutoffAt: null, templateVersion: 2 },
+    lockedCycle: { locked: true, status: 'blocked_preflight' },
+    futureTemplate: { templateVersion: 2, effectiveCycleAt: date, priceAgreementPolicy: 'lock_until_edit' } };
+  const currentTotal = { ...total, amountMinor: 2000 }, newTotal = { ...total, amountMinor: 2500 };
+  const delta = { ...total, amountMinor: 500 }, quoteHash = 'a'.repeat(64);
+  const priced = { ...blocked, preview: { ...blocked.preview, canApply: true, blockedReason: null },
+    currentTotal, newTotal, delta, quoteHash, quoteExpiresAt: date,
+    packageEdit: { currentRecurringPrice: currentTotal, newRecurringPrice: newTotal, delta, quoteHash,
+      effectiveCycleAt: date, priceAgreementPolicy: 'lock_until_edit' } };
+  const wrongDelta = { ...delta, amountMinor: 1 };
+  const invoiceWithDatabaseDateStyle = { ...invoice, documents: [{ ...invoice.documents[0]!,
+    issuedAt: '01/01/2035 00:00:00 UTC', createdAt: '01/01/2035 00:00:00 UTC' }] };
+  const invoiceAt = (stamp: string) => ({ ...invoice, documents: [{ ...invoice.documents[0]!, issuedAt: stamp, createdAt: stamp }] });
+  // Captured from PostgreSQL 16 timestamptz::text in each DateStyle and field order, with named,
+  // numeric and local-mean-time zones, fractions, BC and infinity.
+  const databaseStamps = ['1997-12-07 13:07:16.5+05:30', '0044-03-15 04:07:02-07:52:58 BC', '12/06/1997 23:37:16.5 PST',
+    '07/12/1997 11:37:16.5 +04', 'Sat Dec 06 23:37:16.5 1997 PST', 'Sun 07 Dec 13:07:16.5 1997 IST',
+    'Fri 15 Mar 04:07:02 0044 LMT BC', '17.12.2035 00:00:00 UTC', '01/02/2035 05:00:00 +5', '29.02.2024 23:59:59.999999 UTC',
+    '12345-06-01 00:00:00+00', '280000-01-01 00:00:00+00', '294277-01-02 00:59:59+25', '4713-11-24 00:00:00+00 BC', '0001-02-29 12:00:00+00 BC', '0005-02-29 12:00:00+00 BC',
+    'infinity', '-infinity'];
+  // Shapes PostgreSQL can never emit as timestamptz text: impossible calendar dates and clock values.
+  const impossibleStamps = ['2035-13-01 00:00:00+00', '2035-00-00 99:99:99+00', '2035-02-29 00:00:00+00',
+    '30.02.2035 00:00:00 UTC', '31/31/2035 00:00:00 UTC', 'Mon Feb 30 00:00:00 2035 UTC', '2035-01-01 24:00:00+00',
+    '0004-02-29 00:00:00+00 BC', '1900-02-29 00:00:00+00', '0000-01-01 00:00:00+00',
+    '9007199254740993-02-29 00:00:00+00'];
+  const method = { scope: 'any', methodKind: 'test', lastSelectedAt: date };
+  const delivery = { scope: 'any', deliveryKind: 'courier', providerKind: 'test', carrierKind: 'test',
+    carrierCode: 'test', serviceCode: 'test', pickupPoint: null, lastSelectedAt: date };
+  const profile = { profileId: reference, label: null, fullName: 'Example Buyer', email: contact, phone: null,
+    companyName: null, taxId: null, isDefault: true, createdAt: date, updatedAt: date };
+  const address = { addressId: reference, kind: 'shipping', label: null, recipientName: null, contactPhone: null,
+    companyName: null, taxId: null, line1: 'Example', line2: null, city: 'Example', postalCode: '12345',
+    country: config.market.country, isDefault: false, deliveryNotes: null, courierInstructions: null,
+    lastUsedAt: null, createdAt: date, updatedAt: date };
+  const defaults = { version: 'commerce.customer_defaults_snapshot.v1', clientId: reference, redactedFields: ['contact'],
+    payment: { available: false, scope: null, methodKind: null, source: 'customer_payment_preferences', applied: false },
+    addresses: { hasDefaultShippingAddress: false, defaultShippingAddressId: null, hasDefaultBillingAddress: false,
+      defaultBillingAddressId: null, hasDefaultOrdererProfile: false, defaultOrdererProfileId: null, hasDeliveryNotes: false,
+      hasCourierInstructions: false, source: 'customer_address_profiles', applied: false } };
+  const consent = { contractVersion: 'customer.communication_preferences.v1', contact: null,
+    marketingNewsletter: { purpose: 'marketing_newsletter', state: 'denied', granted: false,
+      source: null, reason: null, capturedAt: null, updatedAt: null } };
+  const returns = { returnRequestId: reference, status: 'requested', replayed: true };
+  const saved = { ...applied, status: 'replayed', nextCycleAt: null, shippingAddressId: null, eventId: reference };
+  const changedAddress = { outcome: 'applied_from_next_parcel', appliesFrom: 'next_parcel', futureDestinationId: reference,
+    replayed: false, currentParcel: { outcome: 'skipped', reason: null, orderId: null, shipmentId: null, destinationId: null } };
+  const product = { ...config.offer.products[0]!, variantTitle: 'Published', minQuantity: 2, attributes: { published: ['yes'] } };
+  const sizedContext = { subscriptionId: reference, clientId: reference, binding: 'sized.v1', templateVersion: 2, cadenceDays: 30,
+    compositionConstraint: null, nextCycleAt: date, paidCycleCount: 0, marker: null, lines: [], graduationLines: [] };
+  const cases: ReadonlyArray<readonly [ManagedOperation, ActionInput, unknown, unknown]> = [
+    ['account.read', {}, account, { ...account, subscriptionEditors: undefined }],
+    ['account.read', { saveOfferFor: reference }, { ...account, saveOffer: null }, account],
+    ['account.orders', { orderRef: null }, { orders: [order] }, { order }],
+    ['account.orders', { orderRef: reference, orderId: false }, { order }, { orders: [order] }],
+    ['account.consent', {}, consent, { ...consent, contact: { contactId: reference } }],
+    ['account.consent', { granted: false }, null, { marketingNewsletter: false }],
+    ['account.billing', { action: 'read' }, { contractVersion: 'customer.billing.v1', ordererProfiles: [profile] },
+      { contractVersion: 'customer.billing.v1', ordererProfiles: [{ ...profile, isDefault: null }] }],
+    ['account.addresses', { action: 'read' }, { contractVersion: 'customer.addresses.v1', ordererProfiles: [profile],
+      addresses: [address], billingProfilesAvailable: true }, { contractVersion: 'customer.addresses.v1',
+      ordererProfiles: [profile], addresses: [{ ...address, lastUsedAt: false }], billingProfilesAvailable: true }],
+    ['account.defaults', { checkoutKind: 'one_time' }, defaults, { ...defaults, payment: { ...defaults.payment, applied: true } }],
+    ['account.paymentPreference', { action: 'read' }, { preferences: [method] }, { preference: method }],
+    ['account.paymentPreference', { action: 'save', scope: 'any', methodKind: 'test' }, { preference: method }, { preferences: [method] }],
+    ['account.deliveryPreference', { action: 'read' }, { preferences: [delivery] }, { preferences: [{ ...delivery, deliveryKind: 'parcel-locker' }] }],
+    ['account.deliveryPreference', { action: 'save', ...delivery, lastSelectedAt: undefined }, { preference: delivery }, { preferences: [delivery] }],
+    ['account.profile', { firstName: null }, { contractVersion: 'customer.self_service.v1', profile: {
+      clientId: reference, email: contact, firstName: null, lastName: null, phone: null, lifecycleStage: 'customer',
+    } }, { contractVersion: 'customer.self_service.v1', profile: { clientId: reference } }],
+    ['account.invoiceCorrection', { invoiceId: reference, reason: 'Correction' }, { contractVersion: 'customer.billing.v1', eventId: reference },
+      { contractVersion: 'customer.billing.v1', eventId: 'invalid' }],
+    ['account.invoice', { orderRef: reference }, invoice, { ...download, ...invoice, documents: [{ ...invoice.documents[0], role: false }] }],
+    ['account.invoice', { orderRef: reference }, invoiceWithDatabaseDateStyle,
+      { ...invoiceWithDatabaseDateStyle, documents: [{ ...invoiceWithDatabaseDateStyle.documents[0], createdAt: 2035 }] }],
+    ['account.invoice', { orderRef: reference }, invoiceWithDatabaseDateStyle,
+      { ...invoiceWithDatabaseDateStyle, documents: [{ ...invoiceWithDatabaseDateStyle.documents[0], createdAt: 'not a timestamp' }] }],
+    ['account.invoice', { orderRef: reference }, invoiceWithDatabaseDateStyle,
+      { ...invoiceWithDatabaseDateStyle, documents: [{ ...invoiceWithDatabaseDateStyle.documents[0], issuedAt: '' }] }],
+    ...databaseStamps.map(stamp => ['account.invoice', { orderRef: reference }, invoiceAt(stamp), invoiceAt('0')] as const),
+    ...impossibleStamps.map(stamp => ['account.invoice', { orderRef: reference }, invoice, invoiceAt(stamp)] as const),
+    ['account.invoice', { orderRef: reference, documentRef: reference }, download, invoice],
+    ['subscription.savedAddress', { subscriptionRef: reference, savedAddressId: 'retained' }, saved, { ...saved, eventId: null }],
+    ['subscription.address', { subscriptionRef: reference, recipientName: 'Example', phone: '123456',
+      line1: 'Example', city: 'Example', postalCode: '12345', countryCode: config.market.country },
+      changedAddress, { ...changedAddress, currentParcel: { ...changedAddress.currentParcel, orderId: false } }],
+    ['subscription.command', { subscriptionRef: reference, action: 'skip' }, lifecycle, applied],
+    ['subscription.command', edit, applied, lifecycle],
+    ['subscription.preview', edit, blocked, { ...blocked, quoteHash: 'invalid' }],
+    ['subscription.preview', edit, priced, { ...priced, newTotal: { ...newTotal, amountMinor: 1 } }],
+    ['subscription.preview', edit, priced, { ...priced, delta: wrongDelta, packageEdit: { ...priced.packageEdit, delta: wrongDelta } }],
+    ['subscription.catalog', { subscriptionRef: reference, mode: 'classic' }, { candidates: [] }, { candidates: [], context: sizedContext }],
+    ['subscription.catalog', { subscriptionRef: reference, mode: 'sized' }, { context: sizedContext, candidates: [] }, { candidates: [] }],
+    ['subscription.cancelDirect', { subscriptionRef: reference }, lifecycle, { ...lifecycle, revision: null }],
+    ['subscription.cancelFeedback', { subscriptionRef: reference, cancelCommandKey: context.commandKey, reasonCode: 'other' },
+      { status: 'recorded' }, { status: 'applied' }],
+    ['subscription.acceptSaveOffer', { subscriptionRef: reference, generation: 'a'.repeat(64), kind: 'skip' },
+      { ...lifecycle, outcome: 'replayed' }, { ...lifecycle, commandFingerprint: false }],
+    ['return.request', { orderRef: reference, reasonCode: 'damaged', lines: [{ orderItemId: reference, quantity: 1 }] },
+      returns, { ...returns, replayed: 'true' }],
+    ['storefront.catalogue', {}, { products: [product] }, { products: [{ ...product, attributes: { published: 1 } }] }],
+    ['catalogue.demoTarget', {}, { marked: false, configurationId: config.id }, { marked: 'false', configurationId: config.id }],
+  ];
+
+  const cookie = 'account-witness=value; Path=/; HttpOnly';
+  const diagnostics: string[] = [];
+  t.mock.method(console, 'error', (message: string) => diagnostics.push(message));
+  for (const [operation, input, value, broken] of cases) {
+    await t.test(operation + ' ' + JSON.stringify(input), async () => {
+      const expected = { ok: true, value, replayed: false } as const;
+      let answer: unknown = expected;
+      const keys: string[] = [];
+      bindings.actions[operation] = async (original, ctx) => {
+        assert.deepEqual(original, JSON.parse(JSON.stringify(input)));
+        keys.push(ctx.commandKey);
+        ctx.setCookie?.(cookie);
+        return answer as ActionResult;
+      };
+      assert.equal(operationTypes[operation as TypedOperation].input.safeParse(JSON.parse(JSON.stringify(input))).success, true);
+      assert.deepEqual(await actionOn(port, operation, input), { status: 200, bytes: JSON.stringify(expected), cookie: [cookie] });
+      answer = { ...expected, value: broken };
+      const response = await actionOn(port, operation, input);
+      assert.equal(response.status, 503, response.bytes);
+      assert.equal(response.cookie, undefined);
+      assert.ok(uncertainAction(JSON.parse(response.bytes)));
+      assert.equal(JSON.parse(response.bytes).code, 'starter_response_invalid');
+      assert.deepEqual(keys, [context.commandKey, context.commandKey]);
+      assert.match(diagnostics.at(-1) ?? '', new RegExp(operation.replace('.', '\\.') + ' at value'));
+      assert.doesNotMatch(diagnostics.at(-1) ?? '', /buyer@example|account-witness|test-command-123456/u);
+    });
+  }
+  actor = { customerRef: null, operatorRef: reference };
+  assert.deepEqual(JSON.parse((await actionOn(port, 'account.read', { saveOfferFor: false })).bytes),
+    { ok: false, code: 'customer_session_required' });
+  actor = { ...customer, kind: 'delegate' };
+  assert.deepEqual(JSON.parse((await actionOn(port, 'storefront.catalogue', { wrong: true })).bytes),
+    { ok: false, code: 'starter_principal_not_admitted' });
+  actor = customer;
+  delete bindings.actions['storefront.catalogue'];
+  assert.deepEqual(JSON.parse((await actionOn(port, 'storefront.catalogue', {})).bytes),
+    { ok: false, code: 'host_binding_required' });
 });

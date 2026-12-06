@@ -1,3 +1,4 @@
+import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -24,8 +25,7 @@ import {
   createPostgresSubscriptionSaveOfferAcceptor,
   type PostgresProviderRenewalBinding,
 } from '@openlup/platform/subscriptions';
-import type { ActionInput, ActionResult } from '../shared/api.ts';
-import { isUuid } from './recurring-fence.ts';
+import type { ActionResult } from '../shared/api.ts';
 import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { readAccountRenewal } from './account-renewal.ts';
@@ -540,12 +540,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   actions['account.read'] = async (payload, context) => {
     const principal = context.actor.principalRef;
     if (!principal) return refused('customer_session_required');
-    const { saveOfferFor } = payload;
-    if (Object.keys(payload).length && !closed(payload, ['saveOfferFor'])) return invalidCareInput();
+    const parsed = accountSchemas.nativeAccountReadInput.safeParse(payload);
+    if (!parsed.success) return invalidCareInput();
+    const { saveOfferFor } = parsed.data;
     const actor = careActor(context.actor);
     let offerId: string | undefined;
-    if (Object.hasOwn(payload, 'saveOfferFor')) {
-      if (!isUuid(saveOfferFor)) return invalidCareInput();
+    if (saveOfferFor !== undefined) {
       if (!actor) return refused('customer_session_required');
       offerId = await ownedSubscription(pool, actor, saveOfferFor);
       if (!offerId) return refused('starter_subscription_not_found');
@@ -585,9 +585,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const present = (row: Record<string, unknown>) => ({ orderId: row.id, status: row.status,
       total: { amountMinor: row.total_cents, currency: row.currency }, createdAt: row.created_at,
       recoverableCheckout: row.status === 'pending_payment' && row.subscription_cycle_id == null });
-    const orderId = payload.orderRef ?? payload.orderId;
+    const parsed = accountSchemas.accountOrdersInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    const { orderId } = parsed.data;
     if (orderId !== undefined) {
-      if (!uuid(orderId)) return refused('starter_input_invalid');
       try {
         const order = await store.readCustomerOrder(context.actor.customerRef, orderId);
         return order ? success({ order: present(order) }) : refused('starter_order_not_found');
@@ -600,11 +601,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   };
   actions['account.consent'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');
-    if ((payload.purpose !== undefined && payload.purpose !== 'marketing_newsletter')
-      || payload.granted === true || (payload.granted !== undefined && payload.granted !== false)) return refused('host_binding_required');
+    const parsed = accountSchemas.consentInput.safeParse(payload);
+    if (!parsed.success) return refused('host_binding_required');
     return asCustomer(context.actor.principalRef, async db => {
       const port = createPostgresCustomerNewsletterPreferencesPort(db);
-      try { return success(payload.granted === false ? await port.withdrawNewsletter() : await port.getPreferences()); }
+      try { return success(parsed.data.granted === false ? await port.withdrawNewsletter() : await port.getPreferences()); }
       catch (error) { if (error instanceof Error && error.message === 'host_binding_required') return refused('host_binding_required'); throw error; }
     });
   };
@@ -674,7 +675,6 @@ async function ownedSubscription(pool: pg.Pool, actor: CareActor, subscriptionRe
     WHERE s.id=$1::uuid AND c.id=$2::uuid AND c.principal_id=$3::uuid`, [subscriptionRef, actor.clientId, actor.actorId]);
   return owner?.id;
 }
-const closed = (input: ActionInput, keys: string[]) => Object.keys(input).length === keys.length && keys.every(key => Object.hasOwn(input, key));
 const invalidCareInput = () => ({ ...refused('starter_input_invalid'), status: 400 as const });
 const careTransaction = (pool: pg.Pool, begin = 'BEGIN ISOLATION LEVEL READ COMMITTED') => async <T>(work: (db: PgQueryExecutor) => Promise<T>) => {
   const db = await pool.connect();
@@ -709,30 +709,6 @@ function admissionRefusal(error: unknown) {
   if (error instanceof Error && ['starter_subscription_action_not_admitted', 'starter_pause_preset_not_admitted'].includes(error.message)) return refused(error.message);
   throw error;
 }
-type OfferInput = Parameters<ReturnType<typeof offerAcceptor>['accept']>[0];
-function exactUtcTerm(value: unknown): value is string {
-  if (typeof value !== 'string' || !/^\d{4,5}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u.test(value)) return false;
-  const iso = value[4] === '-' ? value : '+0' + value;
-  const parsed = new Date(iso);
-  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === iso.slice(0, -4) + 'Z';
-}
-function offerChoice(input: ActionInput): (Pick<OfferInput, 'generation'> & (
-  Pick<Extract<OfferInput, { kind: 'pause' }>, 'kind' | 'pausePreset' | 'duration'> |
-  Pick<Extract<OfferInput, { kind: 'reschedule' }>, 'kind' | 'newNextCycleAt'> | { kind: 'skip' })) | undefined {
-  const { generation, kind, duration, pausePreset, newNextCycleAt } = input;
-  if (typeof generation !== 'string' || !/^[a-f0-9]{64}$/u.test(generation)) return;
-  const common = ['subscriptionRef', 'generation', 'kind'];
-  if (kind === 'skip' && closed(input, common)) return { generation, kind };
-  if (kind === 'reschedule' && closed(input, [...common, 'newNextCycleAt'])
-    && exactUtcTerm(newNextCycleAt)) return { generation, kind, newNextCycleAt };
-  if (kind !== 'pause' || !closed(input, [...common, 'pausePreset', 'duration']) || !isRecord(duration)
-    || (pausePreset !== '2_weeks' && pausePreset !== '1_month' && pausePreset !== 'indefinite')) return;
-  if (duration.unit === 'indefinite' && closed(duration, ['unit'])) return { generation, kind, pausePreset, duration: { unit: duration.unit } };
-  if ((duration.unit === 'days' || duration.unit === 'months') && closed(duration, ['unit', 'value'])
-    && typeof duration.value === 'number' && Number.isSafeInteger(duration.value) && duration.value > 0) {
-    return { generation, kind, pausePreset, duration: { unit: duration.unit, value: duration.value } };
-  }
-}
 export function composeCareActions(pool: pg.Pool, now = () => new Date().toISOString()) {
   const direct = composeSubscriptionCare(pool, now, true);
   const scoped = async (subscriptionRef: string, context: Parameters<ActionBinding>[1],
@@ -744,13 +720,15 @@ export function composeCareActions(pool: pg.Pool, now = () => new Date().toISOSt
     return work({ actor, subscriptionId }, context.config.renewal.subscriptionCare);
   };
   return {
-    'subscription.cancelDirect': ((input, context) => closed(input, ['subscriptionRef'])
-      ? direct({ action: 'cancel', subscriptionRef: input.subscriptionRef }, context)
-      : Promise.resolve(invalidCareInput())) satisfies ActionBinding,
+    'subscription.cancelDirect': (async (input, context) => {
+      const parsed = accountSchemas.cancelDirectInput.safeParse(input);
+      return parsed.success ? direct({ action: 'cancel', ...parsed.data }, context) : invalidCareInput();
+    }) satisfies ActionBinding,
     'subscription.acceptSaveOffer': (async (input, context) => {
-      const choice = offerChoice(input);
-      if (!choice || !isUuid(input.subscriptionRef)) return invalidCareInput();
-      return scoped(input.subscriptionRef, context, async (scope, care) => {
+      const parsed = accountSchemas.saveOfferInput.safeParse(input);
+      if (!parsed.success) return invalidCareInput();
+      const { subscriptionRef, ...choice } = parsed.data;
+      return scoped(subscriptionRef, context, async (scope, care) => {
         try {
           const result = await offerAcceptor(pool, care).accept({ ...scope, ...choice, idempotencyKey: context.commandKey, now: now() });
           if (result.outcome !== 'refused') return { ...success(result), replayed: result.outcome === 'replayed' };
@@ -759,13 +737,15 @@ export function composeCareActions(pool: pg.Pool, now = () => new Date().toISOSt
       });
     }) satisfies ActionBinding,
     'subscription.cancelFeedback': (async (input, context) => {
-      if (!isUuid(input.subscriptionRef) || !closed(input, ['subscriptionRef', 'cancelCommandKey', 'reasonCode'])
-        || typeof input.cancelCommandKey !== 'string' || !/^[a-zA-Z0-9-]{16,100}$/u.test(input.cancelCommandKey)) return invalidCareInput();
-      const { reasonCode, cancelCommandKey } = input;
-      if (typeof reasonCode !== 'string' || !/^[a-z][a-z0-9_]{0,119}$/u.test(reasonCode)) {
+      const parsed = accountSchemas.feedbackEnvelope.safeParse(input);
+      if (!parsed.success) return invalidCareInput();
+      const { subscriptionRef, cancelCommandKey } = parsed.data;
+      const reason = accountSchemas.feedbackInput.shape.reasonCode.safeParse(parsed.data.reasonCode);
+      if (!reason.success) {
         return { ...refused(feedbackRefusals.invalid_reason), status: 400 };
       }
-      return scoped(input.subscriptionRef, context, ({ actor, subscriptionId }, care) => careTransaction(pool)(async db => {
+      const reasonCode = reason.data;
+      return scoped(subscriptionRef, context, ({ actor, subscriptionId }, care) => careTransaction(pool)(async db => {
         const { rows: [setup] } = await db.query(`SELECT to_regclass('public.subscription_cancel_feedback') IS NOT NULL
           AND pg_catalog.has_function_privilege(current_user,
             to_regprocedure('public.subscription_cancel_feedback_submit(uuid,uuid,text,boolean)')::oid, 'EXECUTE') AS ready`);
@@ -791,18 +771,24 @@ export function composeCareActions(pool: pg.Pool, now = () => new Date().toISOSt
 
 /** The session supplies authority; the package owns lifecycle, timing, receipts and all writes. */
 export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().toISOString(), direct = false): ActionBinding {
-  return async (input, context) => {
+  return async (payload, context) => {
     const refuse = (code: string) => ({ ok: false as const, code });
     const actor = careActor(context.actor);
     if (!actor) return refuse('customer_session_required');
-    if (direct && !isUuid(input.subscriptionRef)) return invalidCareInput();
-    const allowed = ['action', 'subscriptionRef', 'reason', 'pausePreset', 'survey', 'saveOffer', 'newNextCycleAt', 'confirmedChargeTiming', 'locale', ...(input.action === 'set_pause_resume_date' ? ['mode'] : [])];
-    if (Object.keys(input).some(key => !allowed.includes(key)) || !isUuid(input.subscriptionRef)
-      || typeof input.action !== 'string' || !['skip', 'slide', 'pause', 'resume', 'cancel', 'order_now', 'reactivate', 'set_pause_resume_date'].includes(input.action)
-      || (input.reason != null && (typeof input.reason !== 'string' || input.reason.length > 2000))) return refuse('starter_input_invalid');
-    const subscriptionId = await ownedSubscription(pool, actor, input.subscriptionRef);
+    const admitted = accountSchemas.lifecycleEnvelope.safeParse(payload);
+    if (!admitted.success) return refuse('starter_input_invalid');
+    const subscriptionId = await ownedSubscription(pool, actor, admitted.data.subscriptionRef);
     if (!subscriptionId) return refuse('starter_subscription_not_found');
     assertSubscriptionCare(context.config.renewal.subscriptionCare);
+    const parsed = accountSchemas.lifecycleInput.safeParse(admitted.data);
+    if (!parsed.success) {
+      const { action, confirmedChargeTiming } = admitted.data;
+      if ((action === 'order_now' || action === 'reactivate') && confirmedChargeTiming !== true) {
+        return refuse('subscription_command_charge_timing_not_confirmed');
+      }
+      return action === 'set_pause_resume_date' ? invalidCareInput() : refuse('starter_input_invalid');
+    }
+    const input = parsed.data;
     const port = createPostgresSubscriptionCommands({
       lifecycleTerms: context.config.renewal.subscriptionCare.terms,
       retentionReasonCodes: context.config.renewal.subscriptionCare.retentionReasons,
@@ -811,7 +797,12 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       async futureTerms() { return { outcome: 'refused', reason: 'subscription_command_unsupported_action' }; },
     });
     const base = { actor, subscriptionId, idempotencyKey: context.commandKey, now: now() };
-    const reason = typeof input.reason === 'string' ? input.reason : null;
+    if (input.action === 'set_pause_resume_date') {
+      const { action, mode } = input;
+      const command = mode === 'set' ? { ...base, action, mode, pausePreset: input.pausePreset } : { ...base, action, mode };
+      return apply(command);
+    }
+    const reason = input.reason ?? null;
     type ScheduleCommand = Extract<SubscriptionCommand, { action: 'skip' | 'slide' }>;
     const attribution = {
       ...(input.survey !== undefined && { survey: input.survey as NonNullable<ScheduleCommand['survey']> }),
@@ -819,26 +810,13 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
     };
     let command: SubscriptionCommand;
     switch (input.action) {
-      case 'set_pause_resume_date': {
-        const keys = ['action', 'subscriptionRef', 'mode', 'pausePreset', 'locale'];
-        if (Object.keys(input).some(key => !keys.includes(key))) return invalidCareInput();
-        const { mode, pausePreset } = input;
-        if (mode === 'set' && (pausePreset === '2_weeks' || pausePreset === '1_month' || pausePreset === '2_months')) {
-          command = { ...base, action: input.action, mode, pausePreset };
-        } else if (mode === 'extend' && !Object.hasOwn(input, 'pausePreset')) {
-          command = { ...base, action: input.action, mode };
-        } else return invalidCareInput();
-        break;
-      }
       case 'order_now': case 'reactivate':
-        if (input.confirmedChargeTiming !== true) return refuse('subscription_command_charge_timing_not_confirmed');
-        command = { ...base, action: input.action, confirmedChargeTiming: true }; break;
+        command = { ...base, action: input.action, confirmedChargeTiming: input.confirmedChargeTiming }; break;
       case 'pause':
-        command = { ...base, action: 'pause', pausePreset: String(input.pausePreset), reason,
+        command = { ...base, action: 'pause', pausePreset: input.pausePreset, reason,
           survey: input.survey as Extract<SubscriptionCommand, { action: 'pause' }>['survey'] ?? null,
           saveOffer: input.saveOffer as Extract<SubscriptionCommand, { action: 'pause' }>['saveOffer'] ?? null }; break;
       case 'slide':
-        if (typeof input.newNextCycleAt !== 'string' || !Number.isFinite(Date.parse(input.newNextCycleAt))) return refuse('starter_input_invalid');
         command = { ...base, action: 'slide', newNextCycleAt: input.newNextCycleAt, reason, ...attribution, confirmedChargeTiming: input.confirmedChargeTiming === true }; break;
       case 'cancel':
         command = { ...base, action: 'cancel', reason, confirmedChargeTiming: input.confirmedChargeTiming === true,
@@ -849,13 +827,17 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       default:
         command = { ...base, action: 'resume', reason, confirmedChargeTiming: input.confirmedChargeTiming === true };
     }
-    try {
-      const result = await port.apply(command);
-      if ('supported' in result) return refuse(result.refusalCode);
-      if (result.outcome === 'refused') return refuse(result.reason);
-      return { ok: true, value: result, replayed: result.outcome === 'replayed' };
-    } catch (error) {
-      return admissionRefusal(error);
+    return apply(command);
+
+    async function apply(command: SubscriptionCommand): Promise<ActionResult> {
+      try {
+        const result = await port.apply(command);
+        if ('supported' in result) return refuse(result.refusalCode);
+        if (result.outcome === 'refused') return refuse(result.reason);
+        return { ok: true, value: result, replayed: result.outcome === 'replayed' };
+      } catch (error) {
+        return admissionRefusal(error);
+      }
     }
   };
 }

@@ -104,6 +104,27 @@ test('owned client uses shared transport on a supplied build', async ({ page }) 
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test('fixture HTTP account and catalogue contracts preserve session and binding reach', async ({ request }) => {
+  const post = (operation: string, data: Record<string, unknown>) => request.post(origin + '/api/actions/' + operation, {
+    headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, data,
+  });
+  const accountRead = (body: Record<string, unknown>) => post('account.read', body);
+  expect(await (await accountRead({ saveOfferFor: false })).json()).toEqual({ ok: false, code: 'customer_session_required' });
+  expect((await request.get(origin + '/api/fixtures/state/account.signed_in', { maxRedirects: 0 })).status()).toBe(303);
+  const read = await accountRead({});
+  expect(read.status()).toBe(200);
+  const { value } = await read.json();
+  expect(value.subscriptionEditors).toHaveLength(1);
+  const [{ subscriptionId, lines }] = value.subscriptionEditors;
+  expect(lines[0].sku).toBe(config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'))?.sku);
+  expect(await (await accountRead({ saveOfferFor: subscriptionId })).json()).toEqual({
+    ok: true, value: { ...value, saveOffer: null },
+  });
+  expect(await (await accountRead({ saveOfferFor: 'foreign-subscription' })).json())
+    .toEqual({ ok: false, code: 'starter_subscription_not_found' });
+  expect(await (await post('storefront.catalogue', {})).json()).toEqual({ ok: false, code: 'host_binding_required' });
+});
+
 for (const mode of ['one_time', 'subscription'] as const) {
   test(`fixture HTTP quote contract ${mode}`, async ({ request }) => {
     const declaration = await readFixtureProof();
