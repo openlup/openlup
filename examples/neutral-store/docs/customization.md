@@ -63,8 +63,14 @@ directly under `owned/`. Leave
 
 Export `storeOperations` from `owned/host-mount.ts`. Each entry names a
 `store.*` action, declares `public`, `customer` or `operator` admission,
-and supplies `parseInput` and `handler`. Return `undefined` from the parser
-to refuse an invalid request. The handler receives its parsed input, verified
+and supplies a `handler` and one input definition. A legacy `StoreOperation`
+uses `parseInput` and returns `undefined` from that parser to refuse invalid
+input. A `SchemaStoreOperation` supplies both `input` and `result` synchronous
+Zod schemas. The host checks both live and fixture inputs before dispatch and
+checks each serialized success against the result schema. Its result checks
+preserve the serialized value, including any extra fields.
+
+The handler receives its parsed input, verified
 actor references and the configuration, command key, catalogue, availability
 and quote capabilities. Availability is a quantity for a catalogue SKU or
 `null` when the host has no published quantity for it. Keep runtime imports
@@ -81,8 +87,7 @@ retrying the same intent. A proposal that adds an item must offer the revised
 cart and quote for review. Clear prior consent when the buyer accepts the
 proposal, and require fresh consent before create.
 
-Find the managed quote, checkout, payment, sign-in, account, subscription,
-return and catalogue contracts in `shared/operation-types.ts`. A 503
+Find the managed action contracts in `shared/operation-types.ts`. A 503
 `starter_response_invalid` leaves the command outcome uncertain. Keep its
 original command key and reread the affected state before deciding whether
 to repeat the operation.

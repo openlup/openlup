@@ -151,7 +151,7 @@ const databaseTimestamp = (value: string) => value === 'infinity' || value === '
     const match = new RegExp(`^${pattern}$`, 'u').exec(value);
     return match !== null && readings([...match]).some(realInstant(value.endsWith(' BC')));
   });
-const invoiceDate = z.union([date, text.refine(databaseTimestamp)]);
+export const invoiceDate = z.union([date, text.refine(databaseTimestamp)]);
 const invoiceDocument = z.object({ documentRef: id, invoiceRef: id, parentDocumentRef: nullableText,
   role: z.enum(['original', 'correction', 'replacement']), status: id, issuedAt: invoiceDate.nullable(),
   clearance: z.object({ state: z.enum(['accepted', 'not_submitted', 'pending', 'rejected', 'not_required', 'unsupported']),
@@ -160,7 +160,7 @@ const invoiceDocument = z.object({ documentRef: id, invoiceRef: id, parentDocume
   totalGrossMinor: signedMinor.nullable(), currency: money.shape.currency,
   emailState: z.enum(['not_requested', 'pending', 'provider_accepted', 'failed']), isCurrent: z.boolean(),
   createdAt: invoiceDate, downloadAvailable: z.boolean() });
-const buyerSnapshot = z.object({ name: nullableText, email: nullableText, taxId: nullableText, companyName: nullableText,
+export const buyerSnapshot = z.object({ name: nullableText, email: nullableText, taxId: nullableText, companyName: nullableText,
   source: id, addressSource: id, ordererProfileId: guid.nullable(), billingAddressId: guid.nullable(), legacyFallback: z.boolean(),
   address: z.object({ line1: nullableText, line2: nullableText.optional(), city: nullableText, postalCode: nullableText,
     country: nullableText, addressId: nullableText.optional(), source: nullableText.optional() }).nullable() });

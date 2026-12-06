@@ -7,6 +7,9 @@ import { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import { configurations } from '../owned/store.config.ts';
 import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
+import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
+import * as intakeSchemas from '../shared/intake-operation-schemas.ts';
+import * as catalogueSchemas from '../shared/operator-catalogue-operation-schemas.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { checkedRequesterKey, dispatchAction, customerOperations, pendingBindings, prepareActionSuccess, requesterKeyFor, type ActionContext } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
@@ -17,10 +20,14 @@ import { createHash } from 'node:crypto';
 import { composeNativeBindings } from '../host/native-composition.ts';
 import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
 import { composeOperatorCapabilities } from '../host/operator-composition.ts';
+import { composeE4Capabilities, composePortalCapabilities } from '../host/e4-composition.ts';
+import { composeOperatorRecovery } from '../host/operator-recovery.ts';
 import type { IncomingMessage } from 'node:http';
 import { isOperation, operations, type ActionInput, type ActionResult, type ManagedOperation } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { uncertainAction } from '../shared/transport.ts';
+import { operationLimits } from '../shared/limits.ts';
+import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 import { managedOperations, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 
 const context: ActionContext = {
@@ -56,6 +63,8 @@ test('mapped action inputs pass the database composition’s request checks', as
     if (sql.includes('subscription_command_apply(') && values?.[4] === 'pause') {
       assert.equal((values[5] as { pausePreset: unknown }).pausePreset, '2_weeks');
     }
+    if (sql.includes('oms_control_resolve_operator') || sql.includes('WHERE orders.id = $1')
+      || sql.includes('FROM public.catalog_bundles')) return { rows: [] };
     if (stopAt && sql.includes(stopAt)) throw reachedLane;
     if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
     if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
@@ -161,21 +170,31 @@ test('mapped action inputs pass the database composition’s request checks', as
     await t.test('every binding-checked input fences its installed lane', async t => {
       admitSubscription = true;
       t.after(() => { admitSubscription = false; });
-      const actor = { principalRef: reference, customerRef: reference, operatorRef: null };
+      const actor = { principalRef: reference, customerRef: reference, operatorRef: reference, sessionToken: challenge,
+        requestOrigin: 'http://127.0.0.1', requesterKey: 'a'.repeat(64) };
       const care = { subscriptionRef: reference };
       const pause = { ...care, action: 'pause', pausePreset: '2_weeks' };
       const pauseBody = { ...pause, pausePreset: ['2_weeks'] };
-      const actions = { ...bindings.actions, ...composeOperatorCapabilities({ executor: { query },
+      const pool = new pg.Pool({ connectionString: 'postgresql://unused.invalid/none' });
+      t.after(() => pool.end());
+      const actions = { ...bindings.actions, ...composeE4Capabilities(pool, async () => true),
+        ...composePortalCapabilities(pool, async () => true), ...composeOperatorRecovery(pool),
+        ...composeOperatorCapabilities({ executor: { query },
         connectionString: 'postgresql://unused.invalid/none', publication: { async run(work) {
           statements.push('publication');
           return work({ query });
-        }, async close() {} } }).actions,
+        }, async close() {} }, asOperator: (_actor, work) => work({ query }) }).actions,
         'storefront.catalogue': composeCatalogueStorefront({ async run(work) {
           statements.push('catalogue');
           return work({ query });
         } }, legacyCataloguePage).action };
       const withExtra = (gate: ZodType, admitted: ActionInput, lane = 'connect') =>
         ({ gate, admitted, body: { ...admitted, unexpected: true }, lane });
+      const confirmed = { orderRef: reference, confirmed: true, reason: 'operator request' };
+      const parcel = { shipmentRef: reference, confirmed: true };
+      const reviewGrant = `review-grant:${reference}`;
+      const partner = { company: 'Example', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: contact };
+      const transition = { id: 'case', expectedVersion: 1, status: 'contacted' };
       const rows = {
         'account.read': withExtra(accountSchemas.nativeAccountReadInput, {}),
         'account.orders': { gate: accountSchemas.accountOrdersInput, admitted: {}, body: { orderRef: false }, lane: 'FROM owned_orders' },
@@ -204,6 +223,44 @@ test('mapped action inputs pass the database composition’s request checks', as
           lines: [{ orderItemId: reference, quantity: 1 }] }, 'return_request_create'),
         'storefront.catalogue': withExtra(accountSchemas.storefrontCatalogueInput, {}, 'catalogue'),
         'catalogue.demoTarget': withExtra(accountSchemas.demoTargetInput, {}, 'publication'),
+        'operator.order': { gate: operatorSchemas.operatorOrderInput, admitted: { orderRef: reference }, body: { orderRef: false },
+          lane: 'WHERE orders.id = $1' },
+        'operator.customerSearch': withExtra(operatorSchemas.customerSearchInput, { query: 'example' }),
+        'operator.customer': withExtra(operatorSchemas.customerInput, { customerRef: reference }),
+        'operator.hold': withExtra(operatorSchemas.holdInput, { orderRef: reference, reason: config.orderControls.holdReasons[0]!.code }, 'oms_control_resolve_operator'),
+        'operator.release': withExtra(operatorSchemas.releaseInput, { holdRef: reference }, 'oms_control_resolve_operator'),
+        'operator.cancelUnpaid': withExtra(operatorSchemas.orderTransitionInput, confirmed, 'oms_control_resolve_operator'),
+        'operator.externalRefund': withExtra(operatorSchemas.orderTransitionInput, confirmed, 'oms_control_resolve_operator'),
+        'operator.recovery': { ...withExtra(operatorSchemas.recoveryInput,
+          { customerRef: reference, caseRef: reference, locale: config.market.defaultLocale }), refusal: 'starter_recovery_unavailable' },
+        'operator.shipments': withExtra(operatorSchemas.shipmentsInput, { page: null, pageSize: '25' }),
+        'operator.shipment': withExtra(operatorSchemas.shipmentInput, { fulfillmentOrderId: reference }),
+        'operator.invoice': { gate: operatorSchemas.invoiceInput, admitted: { orderRef: reference }, body: { orderRef: false }, lane: 'connect' },
+        'operator.label': withExtra(operatorSchemas.labelInput, { ...parcel, providerKind: 'sandbox', providerTrackingId: 'test-reference' }),
+        'operator.handoff': withExtra(operatorSchemas.handoffInput, parcel),
+        'operator.delivery': withExtra(operatorSchemas.deliveryInput, { ...parcel, status: 'delivered' }),
+        'operator.replacement': withExtra(operatorSchemas.replacementInput, { ...confirmed, reason: 'lost' }, 'commerce_oms_request_replacement_shipment'),
+        'operator.cancelFulfillment': withExtra(operatorSchemas.cancelFulfillmentInput, { ...parcel, reason: 'operator request' }, 'fulfillment_operator_cancel_order'),
+        'operator.paymentLink': withExtra(operatorSchemas.paymentLinkInput, { orderRef: reference, delivery: 'copy' }, 'FROM public.commerce_orders o JOIN'),
+        'operator.returnApprove': withExtra(operatorSchemas.returnApproveInput, { returnRef: reference }, 'oms_control_resolve_operator'),
+        'operator.returnReject': withExtra(operatorSchemas.returnRejectInput, { returnRef: reference }, 'oms_control_resolve_operator'),
+        'operator.catalogDrafts': { gate: catalogueSchemas.draftInput, admitted: {}, body: { action: 'get', draftId: false },
+          lane: 'catalog_draft_list', refusal: 'catalog_draft_input_invalid' },
+        'operator.catalogPublication': withExtra(catalogueSchemas.priceAction, { action: 'price-target' }, 'publication'),
+        'operator.bundles': withExtra(catalogueSchemas.bundlesInput, {}, 'FROM public.catalog_bundles'),
+        'operator.bundle': withExtra(catalogueSchemas.bundleInput, { bundleCode: 'test' }, 'FROM public.catalog_bundles'),
+        'operator.bundleCommand': withExtra(catalogueSchemas.bundleCommandInput, { bundleCode: 'test', action: 'activate' }),
+        'acquisition.submit': withExtra(intakeSchemas.acquisitionInput,
+          { email: contact, consent: true, addressChoiceId: acquisitionAddresses[0]!.id, locale: config.market.defaultLocale }),
+        'partners.submit': { gate: intakeSchemas.partnerInput, admitted: partner, body: { ...partner, phone: false }, lane: 'connect' },
+        'operator.partnerTransition': { gate: intakeSchemas.partnerTransitionInput, admitted: transition,
+          body: { ...transition, expectedVersion: false }, lane: 'connect' },
+        'review.read': { gate: intakeSchemas.reviewReadInput, admitted: { grant: reviewGrant }, body: {},
+          lane: 'order_review_read', refusal: 'access_grant_unavailable' },
+        'review.submit': { gate: intakeSchemas.reviewSubmitInput, admitted: { grant: reviewGrant, rating: 5 }, body: { grant: reviewGrant, rating: 6 },
+          lane: 'order_review_submit' },
+        'operator.reviewModerate': { gate: intakeSchemas.reviewModerationInput, admitted: { reviewRef: `order-review:${reference}`, action: 'publish' },
+          body: { reviewRef: false, action: 'publish' }, lane: 'order_review_moderate', refusal: 'order_review_invalid' },
       } satisfies Partial<Record<ManagedOperation, { gate: ZodType; admitted: ActionInput; body: ActionInput; lane: string; refusal?: string }>>;
       const converted = operations.filter(name => managedOperations[name].request === null && managedOperations[name].wire);
       assert.deepEqual([...converted].sort(), Object.keys(rows).sort());
@@ -245,11 +302,16 @@ test('mapped action inputs pass the database composition’s request checks', as
     await t.test('operator token presence never falls through to an email challenge', async () => {
       for (const token of [null, false, 'short']) {
         statements.length = 0;
-        const result = await dispatchAction(bindings, 'auth.operator', { email: contact, token },
-          { ...context, setCookie: () => assert.fail('invalid token set a cookie'), accept: async () => assert.fail('invalid token acknowledged') });
+        const input = { email: contact, token };
+        const requestContext = { ...context, config: requestConfig,
+          setCookie: () => assert.fail('invalid token set a cookie'), accept: async () => assert.fail('invalid token acknowledged') };
+        const result = await dispatchAction(bindings, 'auth.operator', input, requestContext);
         assert.ok(!result.ok);
         assert.equal(result.code, 'starter_input_invalid');
         assert.equal(result.status, 400);
+        assert.deepEqual(statements, []);
+        assert.deepEqual(await bindings.actions['auth.operator']!(input, requestContext),
+          { ok: false, code: 'starter_input_invalid' });
         assert.deepEqual(statements, []);
       }
     });
@@ -717,19 +779,46 @@ test('all declared managed wire contracts are enforced', async t => {
     'checkout.paymentLink': {},
     'payment.recover': { token: recoveryToken },
     'payment.simulate': { ...order, outcome: 'refused' },
+    'operator.orders': { ignored: true },
+    'operator.reviews': {},
+    'operator.partners': {},
+    'unsubscribe.apply': { token: null },
   };
+  const atBinding = operations.filter(name => managedOperations[name].request === null);
+  const limits = Object.keys(operationLimits);
+  assert.equal(operations.length, 79);
+  assert.deepEqual([...Object.keys(samples), ...limits, ...atBinding].sort(), [...operations].sort());
   t.mock.method(console, 'error', () => {});
   for (const operation of operations) {
     const { request, wire, select } = managedOperations[operation];
-    if (!request) continue;
     await t.test(operation, async t => {
-      assert.ok(request && wire && Object.hasOwn(samples, operation));
+      assert.ok(wire);
+      const limit = operationLimits[operation];
+      if (limit) {
+        assert.ok(request);
+        bindings.actions[operation] = async () => assert.fail('fixed refusal reached a binding');
+        const check = t.mock.method(request, 'safeParse', () => assert.fail('fixed refusal reached a schema'));
+        const refused = await actionOn(port, operation, { ignored: true });
+        assert.equal(JSON.parse(refused.bytes).code, limit.code);
+        assert.equal(check.mock.callCount(), 0);
+        assert.equal(wire.safeParse(null).success, false);
+        return;
+      }
+      if (request === null) {
+        // The native parser is proved in the installed-lane table above.
+        bindings.actions[operation] = async () => ({ ok: true, value: false });
+        const reply = await actionOn(port, operation, {});
+        assert.equal(reply.status, 503, reply.bytes);
+        assert.equal(JSON.parse(reply.bytes).code, 'starter_response_invalid');
+        return;
+      }
+      assert.ok(Object.hasOwn(samples, operation));
       const input = samples[operation as keyof typeof samples];
       assert.equal(request.safeParse(input).success, true);
       const invalid = request.safeParse(null);
       assert.equal(invalid.success, false);
       let calls = 0;
-      bindings.actions[operation] = async () => { calls++; return { ok: true, value: null }; };
+      bindings.actions[operation] = async () => { calls++; return { ok: true, value: operation === 'unsubscribe.apply' ? undefined : null }; };
       // The cart and envelope gates run first. Inject the schema's actual refusal to
       // check that the host honours it even for a request those gates admit.
       const check = t.mock.method(request, 'safeParse', () => invalid);
@@ -740,14 +829,80 @@ test('all declared managed wire contracts are enforced', async t => {
       check.mock.restore();
 
       const selected = select?.(input) ?? wire;
-      const invalidValue = selected.safeParse(null);
-      assert.equal(invalidValue.success, false);
       // Status constructs its own value, so inject the actual schema refusal there.
-      if (operation === 'application.status') t.mock.method(selected, 'safeParse', () => invalidValue);
+      if (operation === 'application.status') {
+        const invalidValue = selected.safeParse(null);
+        assert.equal(invalidValue.success, false);
+        t.mock.method(selected, 'safeParse', () => invalidValue);
+      }
       const response = await actionOn(port, operation, input);
       assert.equal(response.status, 503, response.bytes);
       assert.equal(JSON.parse(response.bytes).code, 'starter_response_invalid');
       assert.equal(calls, operation === 'application.status' ? 0 : 1);
+    });
+  }
+});
+
+test('operator and intake replies preserve wire values and reject malformed branch values', async t => {
+  const bindings = pendingBindings();
+  bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
+  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  const replayed = false;
+  const draftPage = { outcome: 'listed', page: { items: [], nextCursor: null } };
+  const structural = { outcome: 'unknown', issues: [] };
+  const governed = { candidateRef: 'catalog-candidate', candidateDigest: 'a'.repeat(64), issues: [],
+    impact: { productId: reference, skuIds: [], priceOperationCount: 0 }, expectedHead: null };
+  const price = { outcome: 'preview', variantId: reference, priceListId: reference, inGate: false,
+    current: null, currentCount: 0, subscription: { kind: 'unresolved', reason: 'policy_missing' },
+    readiness: { ready: false, reasons: ['policy_missing'] }, hasPending: false };
+  const reviewed = { contractVersion: 'commerce.order-review.v1', reviewRef: `order-review:${reference}`,
+    rating: 5, comment: null, moderation: 'pending', createdAt: '2035-01-01T00:00:00Z' };
+  const receipt = { caseRef: `acquisition-case:${reference}` };
+  const savedCase = { ...receipt, contractVersion: 'partner_acquisition_v1', contactRef: `acquisition-contact:${reference}`,
+    organization: { name: 'Fictional Studio', country: 'ZZ' },
+    contact: { firstName: 'Alex', lastName: 'Example', email: contact, phone: null }, notes: null,
+    status: 'contacted', version: 2, createdAt: reviewed.createdAt, updatedAt: reviewed.createdAt };
+  const cases: ReadonlyArray<readonly [ManagedOperation, ActionInput, unknown, unknown]> = [
+    ['operator.catalogDrafts', {}, draftPage, { outcome: 'found', record: null }],
+    ['operator.catalogDrafts', { action: 'get', draftId: reference }, { outcome: 'found', record: null }, draftPage],
+    ['operator.catalogDrafts', { action: 'prepare', draftId: reference, expectedRevision: 1 }, { structural },
+      { structural, expectedHead: false }],
+    ['operator.catalogDrafts', { action: 'prepare', draftId: reference, expectedRevision: 1 }, governed,
+      { ...governed, expectedHead: false, structural }],
+    ['operator.catalogDrafts', { action: 'prepare', draftId: reference, expectedRevision: 1, expectedHead: null }, governed,
+      { structural }],
+    ['operator.catalogPublication', { action: 'price-preview', variantId: reference, priceListId: reference },
+      { listEffective: true, currency: 'XTS', priceSetup: price },
+      { listEffective: true, currency: 'XTS', priceSetup: { ...price, hasPending: undefined } }],
+    ['operator.catalogPublication', { action: 'current', productId: reference }, { outcome: 'unpublished' }, { outcome: 'absent' }],
+    ['operator.catalogPublication', { action: 'receipt', productId: reference, commandKey: context.commandKey }, { outcome: 'absent' },
+      { outcome: 'unpublished' }],
+    ['operator.reviews', {}, { items: [reviewed] }, { items: [{ ...reviewed, rating: 6 }] }],
+    ['review.read', { grant: `review-grant:${reference}` }, { review: null, media: [] }, { review: null }],
+    ['review.submit', { grant: `review-grant:${reference}`, rating: 5 }, reviewed, { ...reviewed, moderation: 'invalid' }],
+    ['acquisition.submit', { email: contact, consent: true }, receipt, { caseRef: false }],
+    ['partners.submit', {}, receipt, { receipt }],
+    ['operator.partnerTransition', { id: receipt.caseRef, expectedVersion: 1, status: 'contacted' }, savedCase,
+      { ...savedCase, contact: { ...savedCase.contact, phone: false } }],
+  ];
+  t.mock.method(console, 'error', () => {});
+  for (const [operation, input, good, bad] of cases) {
+    await t.test(`${operation} ${String(input.action ?? '')}`, async () => {
+      bindings.actions[operation] = async () => ({ ok: true, value: good, replayed });
+      const admitted = await actionOn(port, operation, input);
+      assert.equal(admitted.status, 200, admitted.bytes);
+      assert.equal(admitted.bytes, JSON.stringify({ ok: true, value: good, replayed }));
+      bindings.actions[operation] = async (_, context) => {
+        context.setCookie?.('response-test=staged');
+        return { ok: true, value: bad, replayed };
+      };
+      const refused = await actionOn(port, operation, input);
+      assert.equal(refused.status, 503, refused.bytes);
+      assert.equal(JSON.parse(refused.bytes).code, 'starter_response_invalid');
+      assert.equal(refused.cookie, undefined);
     });
   }
 });
@@ -763,6 +918,7 @@ test('HTTP checks each checkout payment and recovery success branch', async t =>
   const total = { amountMinor: 1200, currency: 'XTS' };
   const order = { orderRef: reference, status: 'pending_payment', total };
   const timed = { orderRef: 'a'.repeat(64), status: 'pending_payment', createdAt, updatedAt: createdAt };
+  const fixtureTax = { amountMinor: 0, currency: total.currency };
   const attempt = { orderRef: reference, attemptRef: reference, state: 'refused' };
   const attemptRead = { ...attempt, paymentBlocked: false };
   const recoveryGuidance = { version: 1, paymentAttemptId: reference, purchaseContext: 'one_time',
@@ -776,9 +932,9 @@ test('HTTP checks each checkout payment and recovery success branch', async t =>
   const recreated = { latestOrderRef: reference, attemptRef: reference, state: 'processing' };
   const inspectOrder = { orderId: reference, orderRef: reference, orderNumber: '1', clientId: reference,
     paymentIntentId: reference, mode: 'one_time_order', cadenceDays: null, createdAt, total };
-  const cases: readonly [
+  const cases: ReadonlyArray<readonly [
     typeof operations[number], Record<string, unknown>, Record<string, unknown>, Record<string, unknown>,
-  ][] = [
+  ]> = [
     ['checkout.create', createInput, { ...order, token: recoveryToken, paymentHandoff: handoff },
       { ...order, paymentHandoff: { ...handoff, attemptRef: null } }],
     ['checkout.continuation', { action: 'resume' }, { ...order, token: recoveryToken }, { abandoned: false }],
@@ -791,6 +947,16 @@ test('HTTP checks each checkout payment and recovery success branch', async t =>
     ['checkout.read', { orderRef: reference }, order, { ...paid, total: {} }],
     ['checkout.read', { token: recoveryToken }, paid, { ...paid, status: 'pending_payment' }],
     ['checkout.read', { token: recoveryToken }, timed, { ...timed, paymentHandoff: null }],
+    ...([
+      ['checkout.create', createInput],
+      ['checkout.read', { orderRef: timed.orderRef, token: recoveryToken }],
+      ['checkout.continuation', { action: 'resume' }],
+    ] as const).flatMap(([operation, input]) => [
+      [operation, input, { ...timed, token: recoveryToken, total, tax: fixtureTax },
+        { ...timed, token: recoveryToken, total, tax: { ...fixtureTax, amountMinor: -1 } }] as const,
+      [operation, input, { ...timed, token: recoveryToken, total, tax: fixtureTax },
+        { ...timed, token: recoveryToken, total, tax: { ...fixtureTax, currency: 'USD' } }] as const,
+    ]),
     ['checkout.payment', { action: 'inspect', orderRef: reference }, { ...attemptRead, readerAuthority: 'customer' }, attempt],
     ['checkout.payment', { action: 'inspect', orderRef: reference, token: recoveryToken },
       { ...attemptRead, canTokenPay: true, continuationAvailable: false, methodKey: null, canInlineRetry: false },

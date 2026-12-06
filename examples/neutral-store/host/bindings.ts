@@ -1,10 +1,11 @@
 import type { IncomingMessage } from 'node:http';
 import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { createHash } from 'node:crypto';
+import type { ZodType } from 'zod';
 import type { StoreConfig } from '../shared/config.ts';
 import { managedOperations, operations } from '../shared/operation-types.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
-import type { ActionInput, ActionResult, ManagedOperation } from '../shared/api.ts';
+import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { evaluateOffer, isRecord, parseCart, validateCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -137,7 +138,8 @@ export function validateActionInput(operation: ManagedOperation, input: ActionIn
   }
 }
 
-export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput, quoteCanScope = true):
+export function prepareWireSuccess(operation: Operation, result: Success, schema: () => ZodType,
+  checkValue?: (value: unknown) => { cause: string; field: string } | undefined):
   { ok: true; bytes: string; value: unknown } | Refusal {
   const fix = 'Return a JSON value matching the starter operation’s success schema.';
   const invalid = (cause: string, field?: string): Refusal => {
@@ -153,27 +155,32 @@ export function prepareActionSuccess(operation: ManagedOperation, result: Succes
     if (Object.hasOwn(wire, 'replayed') && typeof wire.replayed !== 'boolean') {
       return invalid('The serialized replay indicator must be boolean.', 'replayed');
     }
-    const contract = managedOperations[operation];
-    const schema = contract.select?.(input) ?? contract.wire;
-    const parsed = schema?.safeParse(wire.value, { jitless: true });
-    if (parsed && !parsed.success) {
+    const parsed = schema().safeParse(wire.value, { jitless: true });
+    if (!parsed.success) {
       // Union failures name the common prefix. Avoid arbitrary keys and validator messages.
       const path = safePath(parsed.error.issues[0]?.path ?? []);
       return invalid('The serialized value does not match the operation’s success schema.', ['value', ...path].join('.'));
     }
-    if (operation === 'offer.validate' && isRecord(wire.value)) {
-      if (quoteCanScope && input.checkoutScope === true && !Object.hasOwn(wire.value, 'checkoutScope')) {
-        return invalid('The quote is missing the requested checkout scope.', 'value.checkoutScope');
-      }
-      const quote = wire.value.quote;
-      if (isRecord(quote) && quote.contractVersion === 'commerce.v1' && !commerceQuoteV2Schema.safeParse(quote).success) {
-        return invalid('The serialized quote fails the platform’s Quote V2 contract.', 'value.quote');
-      }
-    }
+    const issue = checkValue?.(wire.value);
+    if (issue) return invalid(issue.cause, issue.field);
     return { ok: true, bytes, value: wire.value };
   } catch {
     return invalid('The success could not be serialized or checked.');
   }
+}
+
+export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput, quoteCanScope = true) {
+  const contract = managedOperations[operation];
+  return prepareWireSuccess(operation, result, () => contract.select?.(input) ?? contract.wire, value => {
+    if (operation !== 'offer.validate' || !isRecord(value)) return;
+    if (quoteCanScope && input.checkoutScope === true && !Object.hasOwn(value, 'checkoutScope')) {
+      return { cause: 'The quote is missing the requested checkout scope.', field: 'value.checkoutScope' };
+    }
+    const quote = value.quote;
+    if (isRecord(quote) && quote.contractVersion === 'commerce.v1' && !commerceQuoteV2Schema.safeParse(quote).success) {
+      return { cause: 'The serialized quote fails the platform’s Quote V2 contract.', field: 'value.quote' };
+    }
+  });
 }
 
 export interface ActionAdmissionClasses {

@@ -511,7 +511,8 @@ export function assertDatabaseQuoteParity(tests) {
 export function assertDatabaseAccountCatalogueContracts(tests, group) {
   const required = group === accountCareGroupIndex
     ? ['database subscription care › account contracts preserve the signed-in projection']
-    : group === catalogueProductsGroupIndex ? [320, 1280].map(width => `lists and quotes the exact published SKU at ${width}px`) : [];
+    : group === catalogueProductsGroupIndex ? [320, 1280].map(width => `lists and quotes the exact published SKU at ${width}px`)
+      : group === storefrontProofGroupIndex ? ['storefront proof preserves native intake and operator authority'] : [];
   const passed = new Set(tests.filter(test => test.status === 'passed').map(test => test.title));
   for (const title of required) {
     if (!passed.has(title)) throw new Error(`starter_browser_witness_results_missing: ${title}`);
@@ -655,6 +656,7 @@ const fixtureBehaviorTests = [
   'exclusive embedded orders retain frozen tax and payable',
   'owned client uses shared transport on a supplied build',
   'fixture HTTP account and catalogue contracts preserve session and binding reach',
+  'fixture HTTP intake retains unavailable bindings and operator admission',
   'fixture HTTP quote contract one_time',
   'fixture HTTP quote contract subscription',
   'fixture checkout checks fresh totals and preserves refuse_changed replay',
@@ -1542,7 +1544,7 @@ ${error.cause?.stderr ?? ''}` };
             if ([storefrontProofGroupIndex, accountCareGroupIndex, catalogueProductsGroupIndex].includes(groupIndex)) {
               const tests = testDurationSummaries(JSON.parse(await readFile(report, 'utf8')));
               if (groupIndex === storefrontProofGroupIndex) assertDatabaseQuoteParity(tests);
-              else assertDatabaseAccountCatalogueContracts(tests, groupIndex);
+              assertDatabaseAccountCatalogueContracts(tests, groupIndex);
             }
             if (startMixedProofHost) {
               phase = 'mixed_checkout';

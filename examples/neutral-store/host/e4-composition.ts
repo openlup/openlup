@@ -1,10 +1,10 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
+import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import { createPostgresCustomerSavedAddressPort, CustomerSavedAddressRefused, createPostgresCustomerPreferencePort, createCustomerPreferenceSchemas } from '@openlup/platform/shipping';
 import { accountPreferencePolicy } from '../owned/renewal.config.ts';
 import { savedAddressValidation, billingTaxPolicy } from '../owned/acquisition-policy.ts';
 import { createPostgresCommerceReturnsPort, createPostgresCommerceOmsPort, createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
-import { createCommerceReturnsSchemas, returnApproveSchema, returnRejectSchema, adminCommerceOrderCancelRequestSchema, adminCommerceOrderMarkRefundedRequestSchema, CommerceOmsConflictError } from '@openlup/platform/commerce';
-import { isUuid } from './recurring-fence.ts';
+import { createCommerceReturnsSchemas, CommerceOmsConflictError } from '@openlup/platform/commerce';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
 import { createNativeQuoteService, isInclusiveQuoteSnapshot } from './quote-composition.ts';
 import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts';
@@ -18,7 +18,7 @@ import { createPostgresFulfillmentOperatorPort } from '@openlup/platform/fulfill
 import { createAdminCommerceFulfillmentRecordLabelHandler, createAdminCommerceFulfillmentHandOffHandler, createAdminCommerceFulfillmentTrackingEventHandler, CommerceFulfillmentConflictError } from '@openlup/platform/fulfillment';
 import { customerAccountPolicy, checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
 import type { Pool } from 'pg';
-import { evaluateCommerceFulfillmentEligibility, uuidSchema } from '@openlup/platform/commerce';
+import { evaluateCommerceFulfillmentEligibility } from '@openlup/platform/commerce';
 import { createInvoiceAccess } from '@openlup/platform/account-support';
 import { createPostgresInvoiceAccountHistory, createCapturedPostgresInvoiceProvider } from '@openlup/platform/invoicing/postgres';
 import { createPostgresFulfillmentShipmentCommandPort, createPostgresFulfillmentCommerceReadPort, nativeFulfillmentCommerceResponseSchemas } from '@openlup/platform/fulfillment/native';
@@ -26,26 +26,14 @@ import type { ActionBinding, ActionContext, ApplicationBindings } from './bindin
 import { readOperatorInvoiceSummary } from './e4-invoice-summary.ts';
 
 const refused = (code: string) => ({ ok: false as const, code });
-const uuid = (value: unknown): value is string => uuidSchema.safeParse(value).success;
 
 /** The existing native session service rechecks human membership on every call. */
 export function composeE4Capabilities(pool: Pool, authorizeOperator: (context: ActionContext) => Promise<boolean>):
 ApplicationBindings['actions'] {
   const shipmentRead = (detail: boolean): ActionBinding => async (payload, context) => {
     if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
-    const fields = detail ? ['shipmentRef', 'fulfillmentOrderId', 'orderRef', 'orderId', 'locale']
-      : ['page', 'pageSize', 'status', 'locale'];
-    if (Object.keys(payload).some(key => !fields.includes(key))) return refused('starter_input_invalid');
-    const fulfillmentOrderId = payload.shipmentRef ?? payload.fulfillmentOrderId;
-    const orderId = payload.orderRef ?? payload.orderId;
-    const page = Number(payload.page ?? 1), pageSize = Number(payload.pageSize ?? 25);
-    const status = payload.status === undefined ? undefined
-      : nativeFulfillmentCommerceResponseSchemas.order.shape.status.safeParse(payload.status);
-    if (detail ? ((!fulfillmentOrderId && !orderId)
-      || (fulfillmentOrderId !== undefined && !uuid(fulfillmentOrderId))
-      || (orderId !== undefined && !uuid(orderId)))
-      : (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1
-        || pageSize > 100 || (status !== undefined && !status.success))) return refused('starter_input_invalid');
+    const parsed = (detail ? operatorSchemas.shipmentInput : operatorSchemas.shipmentsInput).safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
     const db = await pool.connect();
     try {
       await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -58,11 +46,14 @@ ApplicationBindings['actions'] {
         orderMode: ({ subscriptionCycleId, capturedMode }) =>
           subscriptionCycleId || capturedMode === 'subscription' ? 'subscription_cycle' : 'one_time',
       });
-      const result = detail ? await port.getCommerceFulfillmentOrderDetail({
-        ...(typeof fulfillmentOrderId === 'string' ? { fulfillmentOrderId } : {}),
-        ...(typeof orderId === 'string' ? { orderId } : {}),
-      }) : await port.listCommerceFulfillmentOrders({ page, pageSize,
-        ...(status?.success ? { status: status.data } : {}) });
+      const request = parsed.data;
+      const result = 'page' in request
+        ? await port.listCommerceFulfillmentOrders({ page: request.page, pageSize: request.pageSize,
+          ...(request.status === undefined ? {} : { status: request.status }) })
+        : await port.getCommerceFulfillmentOrderDetail({
+          ...(request.fulfillmentOrderId === undefined ? {} : { fulfillmentOrderId: request.fulfillmentOrderId }),
+          ...(request.orderId === undefined ? {} : { orderId: request.orderId }),
+        });
       const value = result === null ? null : (detail ? nativeFulfillmentCommerceResponseSchemas.detail
         : nativeFulfillmentCommerceResponseSchemas.list).parse(result);
       await db.query('COMMIT');
@@ -102,11 +93,12 @@ ApplicationBindings['actions'] {
       // Human authorization precedes even the order-existence query. Guest
       // orders retain their null customer principal in the local summary.
       if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
-      if (!uuid(payload.orderRef)) return refused('starter_input_invalid');
+      const input = operatorSchemas.invoiceInput.safeParse(payload);
+      if (!input.success) return refused('starter_input_invalid');
       const db = await pool.connect();
       try {
         await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-        const value = await readOperatorInvoiceSummary(db, payload.orderRef);
+        const value = await readOperatorInvoiceSummary(db, input.data.orderRef);
         await db.query('COMMIT');
         return value.kind === 'found' ? { ok: true, value: value.summary } : refused(`starter_invoice_${value.kind}`);
       } catch {
@@ -146,18 +138,15 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
   };
   const mutation = (replacement: boolean): ActionBinding => async (payload, context) => {
     if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
-    const allowed = replacement ? ['orderRef', 'reason', 'confirmed', 'locale'] : ['shipmentRef', 'reason', 'confirmed', 'locale'];
-    if (Object.keys(payload).some(key => !allowed.includes(key)) || payload.confirmed !== true
-      || !uuid(replacement ? payload.orderRef : payload.shipmentRef)
-      || typeof payload.reason !== 'string' || !payload.reason.trim() || payload.reason.trim().length > 240
-      || (replacement && !['damaged', 'lost', 'returned_undelivered', 'other'].includes(payload.reason))) return refused('starter_input_invalid');
+    const parsed = (replacement ? operatorSchemas.replacementInput : operatorSchemas.cancelFulfillmentInput).safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
     const port = createPostgresFulfillmentOperatorPort(pool, { providerRef: context.config.purchase.stock.providerRef,
       stockSourceKey: `starter-demo:${context.config.id}` });
     const base = { actorUserId: context.actor.operatorRef, idempotencyKey: context.commandKey, metadata: { source: 'operator_ui' } };
     try {
-      const value = replacement ? await port.requestReplacementShipment({ ...base, orderId: payload.orderRef as string,
-        reason: payload.reason as 'damaged' | 'lost' | 'returned_undelivered' | 'other' })
-        : await port.cancelCommerceFulfillmentOrder({ ...base, fulfillmentOrderId: payload.shipmentRef as string, reason: payload.reason.trim() });
+      const input = parsed.data;
+      const value = 'orderRef' in input ? await port.requestReplacementShipment({ ...base, orderId: input.orderRef, reason: input.reason })
+        : await port.cancelCommerceFulfillmentOrder({ ...base, fulfillmentOrderId: input.shipmentRef, reason: input.reason });
       return { ok: true, value, replayed: value.replayed };
     } catch (error) {
       if (error instanceof CommerceFulfillmentConflictError) {
@@ -172,8 +161,8 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     'operator.replacement': mutation(true), 'operator.cancelFulfillment': mutation(false),
     'operator.paymentLink': async (payload, context) => {
       if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
-      if (Object.keys(payload).some(key => !['orderRef', 'delivery', 'locale'].includes(key)) || !uuid(payload.orderRef)
-        || !['copy', 'email'].includes(String(payload.delivery))) return refused('starter_input_invalid');
+      const parsed = operatorSchemas.paymentLinkInput.safeParse(payload);
+      if (!parsed.success) return refused('starter_input_invalid');
       const response: { result: Awaited<ReturnType<ActionBinding>> } = { result: refused('starter_payment_link_unavailable') };
       const handler = createAdminCheckoutPaymentLinkHandler<typeof response>({
         authorizeAdmin: async () => ({ ok: true, userId: context.actor.operatorRef!, isMachineActor: false }),
@@ -194,7 +183,7 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
           } catch { return false; }
         },
       });
-      await handler({ method: 'POST', body: { orderId: payload.orderRef, delivery: payload.delivery } }, response);
+      await handler({ method: 'POST', body: { orderId: parsed.data.orderRef, delivery: parsed.data.delivery } }, response);
       return response.result;
     },
   };
@@ -242,17 +231,17 @@ function orderedRecoveryQuote(snapshot: CreateQuoteResponse): CreateQuoteRespons
 export function composeOrderHolds(pool: Pool, authorize: (context: ActionContext) => Promise<boolean>): ApplicationBindings['actions'] {
   const action = (release: boolean): ActionBinding => async (payload, context) => {
     if (!context.actor.operatorRef || !await authorize(context)) return { ok: false, code: 'operator_required' };
-    const target = release ? payload.holdRef : payload.orderRef;
-    if (Object.keys(payload).some(key => !['locale', release ? 'holdRef' : 'orderRef', ...(release ? [] : ['reason']), 'note'].includes(key))
-      || !isUuid(target) || (payload.note !== undefined && (typeof payload.note !== 'string' || payload.note.length > 1000))
-      || (!release && !context.config.orderControls.holdReasons.some(choice => choice.code === payload.reason))) return { ok: false, code: 'starter_input_invalid' };
+    const parsed = (release ? operatorSchemas.releaseInput : operatorSchemas.holdInput).safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    const input = parsed.data;
+    if ('reason' in input && !context.config.orderControls.holdReasons.some(choice => choice.code === input.reason)) return refused('starter_input_invalid');
     const actor = await createPostgresCommerceOmsControlPlane(pool).resolveOperator(context.actor.operatorRef);
     if (!actor) return { ok: false, code: 'operator_required' };
-    const common = { actorUserId: actor, idempotencyKey: context.commandKey, note: payload.note as string | undefined };
+    const common = { actorUserId: actor, idempotencyKey: context.commandKey, note: input.note };
     try {
       const port = createPostgresCommerceOmsPort(pool);
-      const value = release ? await port.releaseHold({ ...common, holdId: target.toLowerCase() })
-        : await port.createHold({ ...common, orderId: target.toLowerCase(), reason: payload.reason as Parameters<typeof port.createHold>[0]['reason'] });
+      const value = 'holdRef' in input ? await port.releaseHold({ ...common, holdId: input.holdRef.toLowerCase() })
+        : await port.createHold({ ...common, orderId: input.orderRef.toLowerCase(), reason: input.reason as Parameters<typeof port.createHold>[0]['reason'] });
       return { ok: true, value, replayed: value.replayed };
     } catch (error) {
       if (error instanceof CommerceOmsConflictError) return { ok: false, code: 'starter_order_hold_conflict' };
@@ -266,16 +255,13 @@ export function composeOrderHolds(pool: Pool, authorize: (context: ActionContext
 export function composeOrderTransitions(pool: Pool, authorize: (context: ActionContext) => Promise<boolean>): ApplicationBindings['actions'] {
   const action = (refund: boolean): ActionBinding => async (payload, context) => {
     if (!context.actor.operatorRef || !await authorize(context)) return refused('operator_required');
-    if (Object.keys(payload).some(key => !['locale', 'orderRef', 'reason', 'confirmed'].includes(key)) || payload.confirmed !== true)
-      return refused('starter_input_invalid');
-    const schema = refund ? adminCommerceOrderMarkRefundedRequestSchema : adminCommerceOrderCancelRequestSchema;
-    const input = schema.safeParse({ idempotencyKey: context.commandKey, orderId: payload.orderRef, reason: payload.reason });
+    const input = operatorSchemas.orderTransitionInput.safeParse(payload);
     if (!input.success) return refused('starter_input_invalid');
     const actor = await createPostgresCommerceOmsControlPlane(pool).resolveOperator(context.actor.operatorRef);
     if (!actor) return refused('operator_required');
     try {
       const port = createPostgresCommerceOmsPort(pool);
-      const request = { ...input.data, orderId: input.data.orderId.toLowerCase(), actorUserId: actor };
+      const request = { idempotencyKey: context.commandKey, reason: input.data.reason, orderId: input.data.orderRef.toLowerCase(), actorUserId: actor };
       const value = refund ? await port.markRefunded(request) : await port.cancelOrder(request);
       return { ok: true, value, replayed: value.replayed };
     } catch (error) {
@@ -305,17 +291,18 @@ export function composeReturnCapabilities(pool: Pool, authorize: (context: Actio
   };
   const decision = (approve: boolean): ActionBinding => async (payload, context) => {
     if (!context.actor.operatorRef || !await authorize(context)) return refused('operator_required');
-    if (Object.keys(payload).some(key => !['locale','returnRef','adminNote', ...(approve ? ['refundMode','refundAmountCents'] : [])].includes(key)))
-      return refused('starter_input_invalid');
-    const input = { ...payload, returnRequestId: payload.returnRef, idempotencyKey: context.commandKey };
-    const parsed = approve ? returnApproveSchema.safeParse(input) : returnRejectSchema.safeParse(input);
-    if (!parsed.success || (approve && 'refundMode' in parsed.data && parsed.data.refundMode === 'partial'
-      && payload.refundAmountCents === undefined)) return refused('starter_input_invalid');
+    const approval = approve ? operatorSchemas.returnApproveInput.safeParse(payload) : undefined;
+    const parsed = approval ?? operatorSchemas.returnRejectInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
     const actorUserId = await createPostgresCommerceOmsControlPlane(pool).resolveOperator(context.actor.operatorRef);
     if (!actorUserId) return refused('operator_required');
     try {
-      const value = approve ? await port.approve({ ...returnApproveSchema.parse(input), actorUserId })
-        : await port.reject({ ...returnRejectSchema.parse(input), actorUserId });
+      const input = parsed.data;
+      const request = { returnRequestId: input.returnRef, adminNote: input.adminNote,
+        idempotencyKey: context.commandKey, actorUserId };
+      const value = approval?.success
+        ? await port.approve({ ...request, refundMode: approval.data.refundMode, refundAmountCents: approval.data.refundAmountCents })
+        : await port.reject(request);
       return { ok: true, value, replayed: value.replayed };
     } catch { return refused('starter_return_refused'); }
   };
@@ -327,11 +314,10 @@ export function composeReturnCapabilities(pool: Pool, authorize: (context: Actio
 export function composeShipmentCapabilities(pool: Pool, authorize: (context: ActionContext) => Promise<boolean>): ApplicationBindings['actions'] {
   const command = (kind: 'label' | 'handoff' | 'tracking'): ActionBinding => async (payload, context) => {
     if (!context.actor.operatorRef || !await authorize(context)) return refused('operator_required');
-    const fields = kind === 'label' ? ['providerKind','providerTrackingId','labelUrl','deliveryEstimateDays','rawProviderPayload']
-      : kind === 'tracking' ? ['status','providerTrackingId','rawEvent'] : [];
-    if (payload.confirmed !== true || Object.keys(payload).some(key => !['locale','shipmentRef','confirmed','metadata', ...fields].includes(key)))
-      return refused('starter_input_invalid');
-    const { locale: _locale, shipmentRef, confirmed: _confirmed, ...input } = payload;
+    const schema = kind === 'label' ? operatorSchemas.labelInput : kind === 'handoff' ? operatorSchemas.handoffInput : operatorSchemas.deliveryInput;
+    const parsed = schema.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    const { locale: _locale, shipmentRef, confirmed: _confirmed, ...input } = parsed.data;
     type Response = { result: Awaited<ReturnType<ActionBinding>> };
     const response: Response = { result: refused('starter_shipment_unavailable') };
     const respond = {

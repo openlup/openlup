@@ -3,10 +3,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { env } from 'node:process';
 import pg from 'pg';
 import { test, expect, type Frame, type APIRequestContext, type Page, type Request, type Response } from '@playwright/test';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
+import { createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
@@ -25,6 +27,8 @@ import { routes } from '../shared/routes.ts';
 import { actionPath } from '../shared/transport.ts';
 import { checkoutScopeHeader, type ManagedOperation } from '../shared/api.ts';
 import { managedOperations, operationTypes } from '../shared/operation-types.ts';
+import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
+import { expectNativeBindings } from './native-intake-contract.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string; state: string; runtimeUrl?: string }
 const root = process.cwd();
@@ -80,6 +84,73 @@ test.beforeAll(async ({ baseURL, browser }, info) => {
 test.afterAll(async () => { await observer?.close(); observer = undefined; });
 
 const fixtureProject = env.OPENLUP_STOREFRONT_FIXTURE_PROJECT === '1';
+if (!fixtureProject) test('storefront proof preserves native intake and operator authority', async ({ request }, info) => {
+  test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
+  const post = async (operation: ManagedOperation, data: Record<string, unknown> = {}, key = randomUUID()) => {
+    const response = await request.post(new URL(actionPath(operation), material.baseURL).href, { data,
+      headers: { Origin: material.baseURL, 'X-Starter-Request': '1', 'Idempotency-Key': key } });
+    return { status: response.status(), body: await response.json() };
+  };
+  expectNativeBindings((await post('application.status')).body.value.bindings);
+  const config = configurations[proof.configuration]!;
+  const intake = { consent: true, email: `tester-${randomUUID()}@example.test`,
+    addressChoiceId: acquisitionAddresses[0]!.id, locale: config.market.defaultLocale };
+  const partner = { company: 'Fictional Studio', country: 'ZZ', firstName: 'Alex', lastName: 'Example',
+    email: `partner-${randomUUID()}@example.test` };
+  for (const [operation, input] of [['acquisition.submit', { ...intake, consent: false }],
+    ['partners.submit', { ...partner, phone: false }]] as const) {
+    expect((await post(operation, input)).body).toMatchObject({ ok: false, code: 'starter_input_invalid' });
+  }
+  expect((await post('acquisition.submit', intake)).body).toMatchObject({ ok: true, value: { caseRef: expect.any(String) } });
+  expect((await post('operator.partners', { operatorRef: randomUUID() })).body).toEqual({ ok: false, code: 'operator_required' });
+  expect((await post('review.read', { grant: '' })).body).toEqual({ ok: false, code: 'access_grant_unavailable' });
+  expect((await post('review.submit', { grant: 'invalid', rating: 5 })).body).toEqual({ ok: false, code: 'order_review_invalid' });
+  expect((await post('research.submit', { caseRef: randomUUID() })).body).toEqual({ ok: false, code: 'host_binding_required' });
+  expect((await post('unsubscribe.apply', { token: 'example' })).body).toEqual({ ok: false, code: 'host_binding_required' });
+  const key = randomUUID();
+  const submission = await post('partners.submit', partner, key);
+  expect(submission.status).toBe(200);
+  expect(submission.body).toEqual({ ok: true, value: { caseRef: expect.any(String) } });
+  expect((await post('partners.submit', partner, key)).body).toEqual({ ...submission.body, replayed: true });
+
+  const owner = new pg.Client({ connectionString: material.ownerUrl });
+  await owner.connect();
+  let email: string;
+  try {
+    const root = (await owner.query(`SELECT p.email FROM public.platform_human_principals p
+      JOIN public.platform_human_memberships m USING(principal_id) WHERE m.role='admin' AND m.membership_state='active' LIMIT 1`)).rows[0];
+    email = root?.email ?? `intake-admin-${randomUUID()}@example.test`;
+    if (!root) {
+      const identity = createPostgresOperatorIdentityStore({ connectionString: material.ownerUrl });
+      try { await identity.bootstrapFirstAdministrator({ email }); } finally { await identity.close(); }
+    }
+  } finally { await owner.end(); }
+  const capture = resolve(material.state, '.context/captured-messages/identity.jsonl');
+  const tokens = async () => (await readFile(capture, 'utf8').catch(() => '')).split('\n').filter(Boolean)
+    .map(line => JSON.parse(line) as { email?: string; token?: string }).filter(row => row.email === email).map(row => row.token);
+  const previous = await tokens();
+  expect((await post('auth.operator', { token: null, email })).body).toMatchObject({ ok: false, code: 'starter_input_invalid' });
+  expect((await tokens()).length).toBe(previous.length);
+  expect((await post('auth.operator', { email })).body).toEqual({ ok: true, value: { accepted: true } });
+  let token: string | undefined;
+  await expect.poll(async () => {
+    token = (await tokens()).find(candidate => candidate && !previous.includes(candidate));
+    return token !== undefined;
+  }).toBe(true);
+  expect((await post('auth.operator', { token })).status).toBe(200);
+  const cases = (await post('operator.partners')).body;
+  expect(cases.ok).toBe(true);
+  const saved = cases.value.cases.find((entry: { caseRef: string }) => entry.caseRef === submission.body.value.caseRef);
+  expect(saved).toBeDefined();
+  const status = (await post('operator.partnerTransition', {
+    id: submission.body.value.caseRef, expectedVersion: saved.version, status: 'contacted',
+  })).body;
+  expect(status).toMatchObject({ ok: true, value: { caseRef: submission.body.value.caseRef,
+    status: 'contacted', version: saved.version + 1 } });
+  expect((await post('operator.catalogDrafts')).body).toMatchObject({ ok: true, value: { outcome: 'listed', page: { items: expect.any(Array) } } });
+  expect((await post('ingest.submit', { reference: randomUUID() })).body).toEqual({ ok: false, code: 'host_binding_required' });
+});
+
 for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) {
   test(`storefront proof price parity ${mode}`, async ({ baseURL, playwright }, info) => {
     test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);

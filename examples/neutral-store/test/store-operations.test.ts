@@ -3,13 +3,14 @@ import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import ts from 'typescript';
+import { z } from 'zod';
 import { dispatchAction, pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { createApplication } from '../host/server.ts';
-import type { StoreOperation } from '../host/store-operations.ts';
+import type { SchemaStoreOperation, StoreOperation } from '../host/store-operations.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import type { Operation } from '../shared/api.ts';
-import type { OperationInput } from '../shared/operation-types.ts';
+import type { OperationInput, OperationValue } from '../shared/operation-types.ts';
 
 const config = selectConfiguration();
 const commandKey = 'store-proposal-test-1234';
@@ -165,4 +166,81 @@ test('fixture mode selects an owned answer for the active state without invoking
   assert.equal(open.status, 303);
   const cookie = open.headers.get('set-cookie')!.split(';')[0]!;
   assert.deepEqual(await action('store.proposal', undefined, { cookie }), { status: 200, body: { ok: true, value: { proposal: 'scripted' } } });
+});
+
+const schemaInput = z.object({ answer: z.string().trim().min(1), quantity: z.string().regex(/^\d+$/u).transform(Number).default(1) });
+const schemaResult = z.object({ answer: z.string().transform(value => value.toUpperCase()), quantity: z.int(),
+  note: z.string().default('local') });
+
+declare module '../shared/operation-types.ts' {
+  interface StoreOperationTypes {
+    'store.schemaTest': { input: z.input<typeof schemaInput>; result: z.input<typeof schemaResult> };
+  }
+}
+
+test('a schema mount requires exactly one complete definition', () => {
+  const { parseInput, ...legacy } = proposal;
+  for (const fields of [{ input: schemaInput }, { result: schemaResult }, { parseInput, input: schemaInput, result: schemaResult },
+    { parseInput, result: undefined }, { input: schemaInput, result: {} }]) {
+    assert.throws(() => createApplication(undefined, config, 0, undefined, [{ ...legacy, ...fields }]),
+      /starter_store_mount_invalid: .*"store\.proposal".*\nObserved: .*\nCause: .*schemas.*\nFix: Provide both/u);
+  }
+});
+
+test('owned schemas parse input before live effects or fixture reads and check the same wire contract', {
+  skip: !existsSync(new URL('../owned/storefront-proof.json', import.meta.url)),
+}, async t => {
+  const proof = await readFixtureProof();
+  const activeConfig = selectConfiguration(proof.configurations[0]);
+  const fixture = await createFixtureHost(activeConfig);
+  const name = 'store.schemaTest';
+  const input: OperationInput<typeof name> = { answer: '  yes  ', quantity: '2' };
+  const wire: OperationValue<typeof name> = { answer: 'yes', quantity: 2 };
+  let liveCalls = 0, fixtureReads = 0;
+  let liveValue: unknown = { ...wire, extension: null };
+  let fixtureValue: unknown = { ...wire, extension: null };
+  const definition: SchemaStoreOperation<typeof schemaInput, typeof schemaResult> = {
+    name, admission: 'public', quotes: true, input: schemaInput, result: schemaResult,
+    handler(parsed) {
+      liveCalls++;
+      assert.deepEqual(parsed, wire);
+      return { ok: true, value: liveValue as typeof wire, replayed: false };
+    },
+    fixtures: { get 'account.signed_in'() {
+      fixtureReads++;
+      return { ok: true as const, value: fixtureValue as typeof wire, replayed: false };
+    } },
+  };
+  const live = await host(t, [definition], undefined, undefined, activeConfig);
+  const scripted = await host(t, [definition], undefined, { dataMode: 'fixture', fixture }, activeConfig);
+  const open = await fetch(`${scripted.origin}/api/fixtures/state/account.signed_in`, { redirect: 'manual' });
+  assert.equal(open.status, 303);
+  const cookie = open.headers.get('set-cookie')!.split(';')[0]!;
+  const cases = [live.action, (operation: Operation, data: unknown) => scripted.action(operation, data, { cookie })];
+  for (const request of cases) {
+    for (let count = 0; count <= 10; count++) {
+      assert.partialDeepStrictEqual(await request(name, { answer: ' ' }), { status: 400, body: { code: 'starter_input_invalid' } });
+    }
+  }
+  assert.equal(liveCalls, 0);
+  assert.equal(fixtureReads, 0);
+  assert.partialDeepStrictEqual(await scripted.action(name, { answer: false }), { status: 400, body: { code: 'starter_input_invalid' } });
+  assert.partialDeepStrictEqual(await scripted.action(name, input), { body: { code: 'starter_store_fixture_answer_missing' } });
+  for (const request of cases) {
+    assert.deepEqual(await request(name, { ...input, ignored: true }), { status: 200,
+      body: { ok: true, replayed: false, value: { ...wire, extension: null } } });
+  }
+  assert.equal(liveCalls, 1);
+  assert.equal(fixtureReads, 1);
+
+  const logs = t.mock.method(console, 'error', () => {});
+  const cyclic = { ...wire, extension: {} };
+  cyclic.extension = cyclic;
+  for (const bad of [{ ...wire, quantity: '2' }, undefined, cyclic, { ...wire, extension: 1n }]) {
+    liveValue = bad;
+    fixtureValue = bad;
+    for (const request of cases) assert.partialDeepStrictEqual(await request(name, input),
+      { status: 503, body: { ok: false, code: 'starter_response_invalid' } });
+  }
+  assert.equal(logs.mock.callCount(), 8);
 });

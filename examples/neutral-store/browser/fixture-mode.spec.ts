@@ -125,6 +125,28 @@ test('fixture HTTP account and catalogue contracts preserve session and binding 
   expect(await (await post('storefront.catalogue', {})).json()).toEqual({ ok: false, code: 'host_binding_required' });
 });
 
+test('fixture HTTP intake retains unavailable bindings and operator admission', async ({ request }) => {
+  const post = async (operation: string, data: Record<string, unknown> = {}) => {
+    const response = await request.post(origin + '/api/actions/' + operation, {
+      headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, data,
+    });
+    return response.json();
+  };
+  expect((await request.get(origin + '/api/fixtures/state/browse.default', { maxRedirects: 0 })).status()).toBe(303);
+  const status = await post('application.status');
+  expect(status.value.bindings).toHaveLength(79);
+  for (const [operation, input] of [['partners.submit', {
+    company: 'Fictional Studio', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: 'partner@example.test',
+  }], ['acquisition.submit', { email: 'tester@example.test', consent: true,
+    addressChoiceId: 'demo-location', locale: config.market.defaultLocale }],
+  ['review.read', { grant: `review-grant:${randomUUID()}` }], ['unsubscribe.apply', { token: null }]] as const) {
+    expect(status.value.bindings).toContainEqual({ operation, declared: true, bound: false, checked: false });
+    expect(await post(operation, input)).toEqual({ ok: false, code: 'host_binding_required' });
+  }
+  expect(await post('operator.partners', { operatorRef: randomUUID() })).toEqual({ ok: false, code: 'operator_required' });
+  expect(await post('tracking.read', { shipmentRef: randomUUID() })).toEqual({ ok: false, code: 'starter_tracking_access_unavailable' });
+});
+
 for (const mode of ['one_time', 'subscription'] as const) {
   test(`fixture HTTP quote contract ${mode}`, async ({ request }) => {
     const declaration = await readFixtureProof();

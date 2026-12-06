@@ -60,6 +60,7 @@ describe('installed starter browser CI', () => {
         'exclusive embedded orders retain frozen tax and payable',
         'owned client uses shared transport on a supplied build',
         'fixture HTTP account and catalogue contracts preserve session and binding reach',
+        'fixture HTTP intake retains unavailable bindings and operator admission',
         'fixture HTTP quote contract one_time',
         'fixture HTTP quote contract subscription',
         'fixture checkout checks fresh totals and preserves refuse_changed replay',
@@ -412,7 +413,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       const list = async (selection: string[] = []) => {
         const { stdout } = await execFileAsync(process.execPath,
           [cli, 'test', '--config', config, '--list', '--reporter=json', ...selection],
-          { cwd: directory, encoding: 'utf8', timeout: 20_000 });
+          { cwd: directory, encoding: 'utf8', timeout: 20_000, maxBuffer: 8 * 1024 * 1024 });
         const { suites }: JSONReport = JSON.parse(stdout);
         return suites.flatMap(suite => listedJourneys(suite));
       };
@@ -1306,10 +1307,12 @@ it('requires both price parity tests to pass in the database report', () => {
   }
 });
 
-it('requires the account and published catalogue witnesses in their database groups', () => {
+it('requires the account, published catalogue and intake witnesses in their database groups', () => {
   const account = 'database subscription care › account contracts preserve the signed-in projection';
   const catalogue = ['lists and quotes the exact published SKU at 320px', 'lists and quotes the exact published SKU at 1280px'];
-  for (const [group, titles] of [[accountCareGroupIndex, [account]], [catalogueProductsGroupIndex, catalogue]] as const) {
+  const intake = 'storefront proof preserves native intake and operator authority';
+  for (const [group, titles] of [[accountCareGroupIndex, [account]], [catalogueProductsGroupIndex, catalogue],
+    [storefrontProofGroupIndex, [intake]]] as const) {
     const reports = titles.map(title => ({ title, status: 'passed' }));
     assertDatabaseAccountCatalogueContracts(reports, group);
     for (const missing of reports) {
