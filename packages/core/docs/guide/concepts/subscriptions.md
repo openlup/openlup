@@ -72,6 +72,7 @@ this native input.
 | --- | --- |
 | Cycle dates, edit windows, lifecycle transitions or payment-clock arithmetic | [Core engine](subscription-engine.md) |
 | Types shared by browser and server code | Public core types and `@openlup/platform/subscriptions/contracts` |
+| Cancellation offers and managed retention facts in a browser | Experimental `@openlup/platform/subscriptions/retention` |
 | Durable attempts, recovery, reservations and provider execution | Server-side mechanisms and injected ports in `@openlup/platform/subscriptions` |
 | Delivery protection and stored schedule changes | [Subscription delivery alignment](#subscription-delivery-alignment) |
 | Routes, trusted actors, enabled jobs and selected adapters | Your host's composition |
@@ -80,6 +81,13 @@ A local re-export of core still calls core. Keep provider and persistence work
 in the host's server composition; inspect the selected handler before assuming
 it is independent of HTTP transport. Available source and exports do not prove
 that a route, job or adapter is enabled in your installation.
+
+Use the retention entry to resolve offers from host policy, validate managed
+vocabularies, and read pause durations as calendar-month or day descriptors.
+Pass each row from `customer_self_service_account_retention` to
+`parseAccountRetentionFacts`. A successful parse preserves the RPC's timestamp
+strings in PostgreSQL's JSON format, including historical offsets and infinity
+values. It returns a null preview when the RPC supplies no forecast.
 
 ## Admit application subscription terms
 

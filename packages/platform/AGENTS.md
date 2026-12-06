@@ -120,6 +120,7 @@ or external-write authority. The application's own instructions govern.
 | `./storefront/testing` | capability | testing |
 | `./subscriptions` | capability | stable |
 | `./subscriptions/contracts` | capability | stable |
+| `./subscriptions/retention` | capability | experimental |
 | `./tax` | capability | experimental |
 | `./tax/contracts` | capability | experimental |
 | `./tax/stripe` | capability | experimental |

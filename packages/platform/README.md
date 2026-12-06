@@ -180,6 +180,7 @@ Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualifie
 | `./storefront/testing` | capability | testing |
 | `./subscriptions` | capability | stable |
 | `./subscriptions/contracts` | capability | stable |
+| `./subscriptions/retention` | capability | experimental |
 | `./tax` | capability | experimental |
 | `./tax/contracts` | capability | experimental |
 

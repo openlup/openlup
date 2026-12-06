@@ -371,6 +371,11 @@
       "import": "./dist/subscriptions/contracts/index.js",
       "default": "./dist/subscriptions/contracts/index.js"
     },
+    "./subscriptions/retention": {
+      "types": "./dist/subscriptions/retention/index.d.ts",
+      "import": "./dist/subscriptions/retention/index.js",
+      "default": "./dist/subscriptions/retention/index.js"
+    },
     "./invoicing": {
       "types": "./dist/invoicing/index.d.ts",
       "import": "./dist/invoicing/index.js",
