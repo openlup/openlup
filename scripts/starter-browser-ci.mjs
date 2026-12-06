@@ -18,6 +18,19 @@ import { isHostedCi, reportFlakyRetries } from './ci-flaky-retry.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const execute = promisify(execFile);
+const fixtureRecheck = 'Rerun the starter browser command with --tier fixture.';
+
+class FixtureDiagnostic extends Error {
+  constructor(code, observed, cause, fix) {
+    super(`${code}
+Observed: ${observed}
+Cause: ${cause}
+Fix: ${fix}
+Recheck: ${fixtureRecheck}`);
+    this.code = code;
+  }
+}
+
 const visibilityCheck = `const fs = require('node:fs');
 for (const path of ['/run/secrets/starter_runtime_password', ...process.argv.slice(1)]) {
   try { fs.closeSync(fs.openSync(path, 'r')); } catch (error) {
@@ -327,7 +340,10 @@ export async function proveScaffoldFixture(app, run) {
   const verdictDir = join(app, '.context/storefront-verdicts');
   const requireExit = async (label, file, args, expected, environment) => {
     const { status, output } = await run(file, args, environment);
-    if (status !== expected) throw new Error(`starter_scaffold_${label}: exit ${status}, expected ${expected}`);
+    if (status !== expected) {
+      throw new FixtureDiagnostic(`starter_scaffold_${label}`, `The scaffold step exited with ${status}; expected ${expected}.`,
+        'The installed scaffold command did not complete as expected.', 'Check the scaffold step and its installed dependencies.');
+    }
     return output;
   };
   await rm(declaration);
@@ -346,7 +362,11 @@ export async function proveScaffoldFixture(app, run) {
     const owned = verdict?.build.clients.find(client => client.name === 'owned');
     const submit = verdict?.steps.find(step => step.run === 'clean' && step.action === 'place_order'
       && step.commands.some(command => command.operation === 'create'));
-    if (!owned || submit?.clientBuild !== `owned:${owned.digest}`) throw new Error(`starter_scaffold_owned_submit_missing: ${scenario}`);
+    if (!owned || submit?.clientBuild !== `owned:${owned.digest}`) {
+      throw new FixtureDiagnostic('starter_scaffold_owned_submit_missing', `No scaffold-owned checkout submit was proved for ${scenario}.`,
+        'The fixture verdict lacks a create command attributed to the scaffold build.',
+        'Check the checkout submit handler and the serving build recorded in the fixture verdict.');
+    }
   }
   const view = join(app, 'owned/client/src/checkout.tsx');
   const source = await readFile(view, 'utf8');
@@ -607,13 +627,22 @@ function installedPlatformEntry(app, entry) {
   return pathToFileURL(installed.resolve(`@openlup/platform/${entry}`));
 }
 
-export async function runFixtureStateWitness(app, { report, run, privateValues }) {
+export async function readInstalledFixtureCatalogue(app) {
   const { storefrontFixtureStates } = await import(installedPlatformEntry(app, 'storefront/testing').href);
-  if (!Array.isArray(storefrontFixtureStates)) throw new Error('starter_browser_fixture_catalogue_missing');
+  if (!Array.isArray(storefrontFixtureStates)) {
+    throw new FixtureDiagnostic('starter_browser_fixture_catalogue_missing',
+      '@openlup/platform/storefront/testing does not export a storefrontFixtureStates array.',
+      'The installed @openlup/platform package is missing the fixture state catalogue.',
+      'Use a candidate package that exports storefrontFixtureStates from @openlup/platform/storefront/testing.');
+  }
+  return storefrontFixtureStates;
+}
+
+export async function runFixtureStateWitness(storefrontFixtureStates, { report, run, privateValues }) {
   await runRequiredBrowserWitness({
     label: 'named fixture states', report, privateValues,
     requiredTitles: [...storefrontFixtureStates.map(({ id }) => `fixture address opens ${id}`), ...fixtureBehaviorTests],
-    recheck: 'Rerun the starter browser command with --tier fixture.',
+    recheck: fixtureRecheck,
     run: async () => {
       try { await run(); }
       catch (error) { throw new Error('starter_browser_fixture_states_failed', { cause: error }); }
@@ -759,8 +788,13 @@ export async function runCatalogueUpgrade({ tier, groups, manifest, commit, loca
   await prove(manifest, commit, { reference, localImage, containerArguments: browserContainerArguments });
 }
 
-export function starterBrowserFailure(error, phase) {
+export function starterBrowserFailure(error, phase, privateValues = []) {
   // Never publish assertion bodies, SQL details, connection strings or child errors.
+  if (error instanceof FixtureDiagnostic) {
+    try { scanPrivateOutput(error.message, privateValues); }
+    catch { return new Error(error.code); }
+    return error;
+  }
   if (phase === 'catalogue_upgrade') {
     const code = error?.code;
     if (code === 'starter_catalogue_browser_server_not_ready') return new Error(code);
@@ -836,7 +870,12 @@ export async function proveRetainedFixtureHistory(app, rejected, verify) {
       stimulus: { create: 1 }, durations: { totalMs: 1, byPhase: {} },
     };
     const judged = judgeStorefrontVerdict(expected, row, { runId, scenario, width, proof: { ...proof, configuration: profile }, identity, tier });
-    if (!judged.ok) throw new Error(`starter_owned_fixture_support_verdict: ${fixtureSlotKey(slot)} ${judged.reason}`);
+    if (!judged.ok) {
+      throw new FixtureDiagnostic('starter_owned_fixture_support_verdict',
+        `The supporting verdict for ${fixtureSlotKey(slot)} failed judgement: ${judged.reason}.`,
+        'The supporting verdict does not match the installed fixture proof.',
+        'Check its build identity, control and recorded outcome against the declared slot.');
+    }
     await writeStorefrontVerdict(app, row);
     await recordStorefrontRun(app, supportTag, { runId, scenario, width, tier, configuration: profile });
   }
@@ -853,8 +892,15 @@ export async function proveRetainedFixtureHistory(app, rejected, verify) {
     }).map(([key]) => key);
     const extra = [...present.keys()].filter(key => !slots.has(key));
     if (fixture.state !== (withRejection ? 'unmet' : 'met') || invalid.length || extra.length || fixture.present.length !== slots.size) {
-      const code = withRejection ? 'rejected_verification_credit' : 'support_not_credited';
-      throw new Error(`starter_owned_fixture_${code}: ${fixture.state}; invalid or missing slots: ${invalid.join(', ')}; unexpected slots: ${extra.join(', ')}`);
+      const observed = `${fixture.state}; invalid or missing slots: ${invalid.join(', ') || 'none'}; unexpected slots: ${extra.join(', ') || 'none'}.`;
+      if (withRejection) {
+        throw new FixtureDiagnostic('starter_owned_fixture_rejected_verification_credit', observed,
+          'Installed verification did not give the newer wrong-build rejection precedence in exactly its slot.',
+          'Check the restored rejection and the effective verdict for each slot in lifecycle.mjs verify --json.');
+      }
+      throw new FixtureDiagnostic('starter_owned_fixture_support_not_credited', observed,
+        'Installed verification did not credit the full set of current supporting fixture verdicts.',
+        'Check the listed slots, their retained verdicts and run manifests in lifecycle.mjs verify --json.');
     }
     return present;
   };
@@ -884,7 +930,12 @@ export async function proveOwnedFixtureCheckout(app, run) {
     await copyFile(join(unit, file + '.txt'), join(unit, file));
   const requireExit = async (label, file, args, expected, pattern, environment) => {
     const { status, output } = await run(file, args, environment);
-    if (status !== expected || pattern && !pattern.test(output)) throw new Error(`starter_owned_fixture_${label}: exit ${status}, expected ${expected}`);
+    if (status !== expected || pattern && !pattern.test(output)) {
+      const observed = status === expected ? 'The expected diagnostic was missing.' : `The command exited with ${status}; expected ${expected}.`;
+      throw new FixtureDiagnostic(`starter_owned_fixture_${label}`, observed,
+        'The installed command did not produce the exit or diagnostic required by the owned checkout witness.',
+        'Check the selected fixture scenario and its command status and diagnostics.');
+    }
     return output;
   };
   await requireExit('install', 'npm', ['--prefix', 'owned/client', 'ci', '--ignore-scripts', '--no-audit', '--fund=false'], 0);
@@ -917,8 +968,12 @@ export async function proveOwnedFixtureCheckout(app, run) {
     return JSON.parse(await readFile(join(directory, `duplicate_submit.1280.${runId}.json`), 'utf8'));
   };
   const assertVerdict = (row, result, code) => {
-    if (row.result !== result || code && !row.findings.some(item => item.code === code))
-      throw new Error(`starter_owned_fixture_verdict: ${row.result}, expected ${result} ${code ?? ''}`);
+    if (row.result !== result || code && !row.findings.some(item => item.code === code)) {
+      throw new FixtureDiagnostic('starter_owned_fixture_verdict',
+        `The fixture verdict was ${row.result}; expected ${result}${code ? ` with ${code}` : ''}.`,
+        'The recorded checkout result or finding differs from the witness expectation.',
+        'Check the fixture verdict and the browser actions that produced it.');
+    }
   };
 
   await declare(undefined);
@@ -1070,6 +1125,7 @@ export async function runStarterBrowser(options) {
       await command('npm', ['install', '--ignore-scripts', '--legacy-peer-deps', '--prefer-offline', '--no-audit', '--fund=false'], app, env);
       assertInstalledPackages(app, ['@openlup/core', '@openlup/outbox', '@openlup/platform']);
       if (options.tier === 'fixture') {
+        const fixtureCatalogue = await readInstalledFixtureCatalogue(app);
         console.log(`Starter fixture install: ${Math.round(performance.now() - installStarted)} ms`);
         phase = 'fixture_browser_download';
         const downloadStarted = performance.now();
@@ -1092,7 +1148,7 @@ export async function runStarterBrowser(options) {
         }
         await assertOrdinaryFixtureReadiness(app, command, env);
         phase = 'fixture_states';
-        await runFixtureStateWitness(app, {
+        await runFixtureStateWitness(fixtureCatalogue, {
           report, privateValues,
           run: () => command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', fixtureStatesSpec,
             '--retries=0', '--reporter=dot,json', '--output=.context/fixture-state-results'], app,
@@ -1411,7 +1467,7 @@ ${error.cause?.stderr ?? ''}` };
       provePublishedCatalogueUpgrade(manifest, commit, browser);
     });
   } catch (error) {
-    throw starterBrowserFailure(error, phase);
+    throw starterBrowserFailure(error, phase, privateValues);
   } finally {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);

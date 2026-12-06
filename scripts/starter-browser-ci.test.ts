@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join, relative } from 'node:path';
+import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +13,7 @@ import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
 import { assertCanaryImage, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
-import { ownedExclusiveReviewTests, proveRetainedFixtureHistory, runFixtureStateWitness, runRequiredBrowserWitness } from './starter-browser-ci.mjs';
+import { ownedExclusiveReviewTests, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, reportFixtureProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
@@ -48,6 +49,7 @@ describe('installed starter browser CI', () => {
       const { storefrontFixtureStates } = await import('@openlup/platform/storefront/testing');
       const states = [...storefrontFixtureStates, { id: 'browse.synthetic' }];
       await writeFile(join(installed, 'testing.mjs'), `export const storefrontFixtureStates = ${JSON.stringify(states)};`);
+      const catalogue = await readInstalledFixtureCatalogue(directory);
       const required = [
         'fixture address opens browse.synthetic',
         'exclusive fixture quotes render tax and payable',
@@ -68,7 +70,7 @@ describe('installed starter browser CI', () => {
       ];
       const synthetic = required[0];
       const titles = [...storefrontFixtureStates.map(({ id }) => `fixture address opens ${id}`), ...required];
-      const check = (changed?: string, status?: 'skipped' | 'failed', commandFails = false) => runFixtureStateWitness(directory, {
+      const check = (changed?: string, status?: 'skipped' | 'failed', commandFails = false) => runFixtureStateWitness(catalogue, {
         report, privateValues: ['private-detail'],
         run: async () => {
           await writeFile(report, JSON.stringify({ suites: [{ specs: titles
@@ -96,20 +98,82 @@ describe('installed starter browser CI', () => {
       expect(logger).toHaveBeenLastCalledWith(expect.stringContaining('Recheck: Rerun the starter browser command with --tier fixture.'));
       expect(logger.mock.calls.flat().join('\n')).not.toContain('private-detail');
       await expect(check()).resolves.toBeUndefined();
-
-      const missing = join(directory, 'missing');
-      const incomplete = join(missing, 'node_modules/@openlup/platform');
-      await mkdir(incomplete, { recursive: true });
-      await writeFile(join(missing, 'package.json'), '{}');
-      await writeFile(join(incomplete, 'package.json'), JSON.stringify({ exports: { './storefront/testing': './testing.mjs' } }));
-      await writeFile(join(incomplete, 'testing.mjs'), 'export const storefrontScenarios = [];');
-      const run = vi.fn();
-      await expect(runFixtureStateWitness(missing, { report, privateValues: [], run })).rejects.toThrow('starter_browser_fixture_catalogue_missing');
-      expect(run).not.toHaveBeenCalled();
     } finally {
       logger.mockRestore();
       await rm(directory, { recursive: true });
     }
+  });
+
+  it('refuses a missing installed fixture catalogue before the hosted command downloads Chromium', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'fixture-catalogue-'));
+    try {
+      const packDir = join(directory, 'packs');
+      const manifest = join(packDir, 'packages-manifest.json');
+      const commands = join(directory, 'commands');
+      const workspace = fileURLToPath(new URL('../', import.meta.url));
+      const commit = (await execFileAsync('git', ['rev-parse', 'HEAD'])).stdout.trim();
+      await mkdir(packDir);
+      const packages = await Promise.all(['core', 'outbox', 'platform'].map(async name => {
+        const { version } = JSON.parse(await readFile(join('packages', name, 'package.json'), 'utf8'));
+        const filename = `openlup-${name}.tgz`;
+        await writeFile(join(packDir, filename), name);
+        return { name: `@openlup/${name}`, version, filename,
+          sha256: createHash('sha256').update(name).digest('hex'),
+          integrity: 'sha512-' + createHash('sha512').update(name).digest('base64') };
+      }));
+      await writeFile(manifest, JSON.stringify({ schemaVersion: 2, commit, packages }));
+      const testing = createRequire(import.meta.url).resolve('@openlup/platform/storefront/testing');
+      const testingFile = relative(join(workspace, 'packages/platform'), testing);
+      const testingSource = await readFile(testing, 'utf8');
+      const withoutCatalogue = testingSource.replace(/^export \{ storefrontFixtureStates \} from .*;\n/mu, '');
+      expect(withoutCatalogue).not.toBe(testingSource);
+      // Substitute package installation and record any attempt to run the browser installer.
+      await writeFile(join(directory, 'npm'), `#!/usr/bin/env node
+const { appendFileSync, cpSync, mkdirSync, symlinkSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { argv, exit } = require('node:process');
+const commands = ${JSON.stringify(commands)};
+const workspace = ${JSON.stringify(workspace)};
+appendFileSync(commands, argv[2] + '\\n');
+if (argv[2] !== 'install') exit(1);
+for (const name of ['core', 'outbox', 'platform']) {
+  const installed = join('node_modules/@openlup', name);
+  mkdirSync(installed, { recursive: true });
+  cpSync(join(workspace, 'packages', name, 'package.json'), join(installed, 'package.json'));
+  cpSync(join(workspace, 'packages', name, 'dist'), join(installed, 'dist'), { recursive: true });
+}
+for (const name of ['pg', 'zod']) symlinkSync(join(workspace, 'node_modules', name), join('node_modules', name), 'dir');
+writeFileSync(join('node_modules/@openlup/platform', ${JSON.stringify(testingFile)}), ${JSON.stringify(withoutCatalogue)});
+mkdirSync('node_modules/@playwright/test', { recursive: true });
+writeFileSync('node_modules/@playwright/test/cli.js', ${JSON.stringify(
+    `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(commands)}, 'browser install\\n'); process.exitCode = 1;`,
+  )});
+`, { mode: 0o755 });
+      const { status, stderr } = spawnSync(process.execPath, ['--experimental-strip-types', 'scripts/starter-browser-ci.mjs',
+        '--manifest', manifest, '--expected-commit', commit, '--tier', 'fixture'],
+      { encoding: 'utf8', env: { ...env, PATH: directory + delimiter + env.PATH } });
+      expect(status).toBe(1);
+      expect.soft(await readFile(commands, 'utf8')).toBe('install\n');
+      expect(stderr).toContain(`starter_browser_fixture_catalogue_missing
+Observed: @openlup/platform/storefront/testing does not export a storefrontFixtureStates array.
+Cause: The installed @openlup/platform package is missing the fixture state catalogue.
+Fix: Use a candidate package that exports storefrontFixtureStates from @openlup/platform/storefront/testing.
+Recheck: Rerun the starter browser command with --tier fixture.`);
+    } finally { await rm(directory, { recursive: true }); }
+  });
+
+  it('keeps scaffold refusals at the CLI boundary without publishing command output', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'scaffold-diagnostic-'));
+    try {
+      await mkdir(join(directory, 'owned'));
+      await writeFile(join(directory, 'owned/storefront-proof.json'), '{}');
+      const run = async () => ({ status: 1, output: 'private command output' });
+      await expect(proveScaffoldFixture(directory, run).catch(error => {
+        const failure = starterBrowserFailure(error, 'scaffold_fixture_proof');
+        expect(failure.message).not.toContain('private command output');
+        throw failure;
+      })).rejects.toThrow(/^starter_scaffold_create\nObserved: The scaffold step exited with 1; expected 0\.\nCause: .*\nFix: .*\nRecheck: .*--tier fixture/u);
+    } finally { await rm(directory, { recursive: true }); }
   });
 
   it('requires each owned exclusive review title to pass', async () => {
@@ -237,11 +301,13 @@ describe('installed starter browser CI', () => {
         await writeFile(join(verdicts, 'run-wrong-build.json'), manifestBytes);
       };
       await reset('green-history');
-      await expect(proveRetainedFixtureHistory(app, rejection, async () => {
+      const throughCli = (error: unknown) => { throw starterBrowserFailure(error, 'owned_fixture_checkout'); };
+      await expect.soft(proveRetainedFixtureHistory(app, rejection, async () => {
         const support = (await readdir(verdicts)).find(name => name.startsWith(`lost_response_reload.${expandedWidth}.support-`));
-        if (support) await rename(join(verdicts, support), join(directory, support));
+        if (!support) throw new Error('Expected the 1024-pixel supporting verdict before removing it');
+        await rename(join(verdicts, support), join(directory, support));
         return verify();
-      })).rejects.toThrow(/support_not_credited: unmet.*lost_response_reload.*1024/u);
+      }).catch(throughCli)).rejects.toThrow(/starter_owned_fixture_support_not_credited\nObserved: unmet.*lost_response_reload.*1024.*\nCause: .*\nFix: .*\nRecheck: .*--tier fixture/u);
       expect(await readFile(rejectedPath)).toEqual(rejectionBytes);
 
       await reset('missing-support');
@@ -254,7 +320,7 @@ describe('installed starter browser CI', () => {
         });
         try { return verify(); }
         finally { if (moved) await rename(saved, rejectedPath); }
-      })).rejects.toThrow(/rejected_verification_credit: met.*duplicate_submit.*1280/u);
+      }).catch(throughCli)).rejects.toThrow(/starter_owned_fixture_rejected_verification_credit\nObserved: met.*duplicate_submit.*1280.*\nCause: .*\nFix: .*\nRecheck: .*--tier fixture/u);
       expect(await readFile(rejectedPath)).toEqual(rejectionBytes);
     } finally { await rm(directory, { recursive: true }); }
   }, 30_000);
@@ -976,6 +1042,8 @@ describe('starter browser failure reporting', () => {
     expect(starterBrowserFailure(coded('EPERM'), 'application').message).toBe('starter_browser_application_failed_node_EPERM');
     expect(starterBrowserFailure(coded('42501'), 'install_coffee').message).toBe('starter_browser_install_coffee_failed_sqlstate_42501');
     expect(starterBrowserFailure(coded('ERR_MODULE_NOT_FOUND'), 'application').message).toBe('starter_browser_application_failed');
+    expect(starterBrowserFailure(new Error('starter_owned_fixture_example: private detail'), 'owned_fixture_checkout').message)
+      .toBe('starter_browser_owned_fixture_checkout_failed');
   });
 });
 
