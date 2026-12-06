@@ -201,7 +201,7 @@ test('owned schemas parse input before live effects or fixture reads and check t
   const name = 'store.schemaTest';
   const input: OperationInput<typeof name> = { answer: '  yes  ', quantity: '2' };
   const wire: OperationValue<typeof name> = { answer: 'yes', quantity: 2 };
-  let liveCalls = 0, fixtureReads = 0;
+  let liveCalls = 0, fixtureReads = 0, replayed: boolean | undefined = false;
   let liveValue: unknown = { ...wire, extension: null };
   let fixtureValue: unknown = { ...wire, extension: null };
   const definition: SchemaStoreOperation<typeof schemaInput, typeof schemaResult> = {
@@ -209,11 +209,11 @@ test('owned schemas parse input before live effects or fixture reads and check t
     handler(parsed) {
       liveCalls++;
       assert.deepEqual(parsed, wire);
-      return { ok: true, value: liveValue as typeof wire, replayed: false };
+      return { ok: true, value: liveValue as typeof wire, replayed: replayed as boolean };
     },
     fixtures: { get 'account.signed_in'() {
       fixtureReads++;
-      return { ok: true as const, value: fixtureValue as typeof wire, replayed: false };
+      return { ok: true as const, value: fixtureValue as typeof wire, replayed: replayed as boolean };
     } },
   };
   const live = await host(t, [definition], undefined, undefined, activeConfig);
@@ -238,6 +238,12 @@ test('owned schemas parse input before live effects or fixture reads and check t
   }
   assert.equal(liveCalls, 1);
   assert.equal(fixtureReads, 1);
+  // An explicitly undefined replay flag serializes away and keeps the valid success bytes.
+  replayed = undefined;
+  for (const request of cases) {
+    assert.deepEqual(await request(name, input), { status: 200, body: { ok: true, value: { ...wire, extension: null } } });
+  }
+  replayed = false;
 
   const logs = t.mock.method(console, 'error', () => {});
   const cyclic = { ...wire, extension: {} };

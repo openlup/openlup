@@ -13,7 +13,7 @@ import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '
 import type { ActionResult } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, invalidActionResponse, isActionRefusal, isActionSuccess, pendingBindings, prepareActionSuccess, prepareWireRefusal,
+import { dispatchAction, isActionRefusal, malformedEnvelopeResponse, isActionSuccess, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreOperations, storeMountPath } from './store-operations.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
@@ -343,7 +343,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         if (prepared.ok) sendJsonBytes(response, prepared.status, prepared.bytes);
         else sendJson(response, 503, prepared);
       } else {
-        sendJson(response, 503, invalidActionResponse(operation, 'The binding returned a malformed action envelope.'));
+        sendJson(response, 503, malformedEnvelopeResponse(operation));
       }
     }
     return;

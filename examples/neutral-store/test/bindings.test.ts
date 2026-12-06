@@ -932,6 +932,8 @@ test('HTTP validates the binding envelope before routing and releasing cookies',
       const response = await actionOn(port, 'operator.order', { orderRef: reference });
       assert.equal(response.status, 503, response.bytes);
       assert.equal(JSON.parse(response.bytes).code, code);
+      // A malformed refusal is told how to refuse, never to report a success instead.
+      if (code === 'starter_response_invalid') assert.match(JSON.parse(response.bytes).fix, /refuse with \{ ok: false, code \} and a status of 400, 403, 409, 429 or 503/u);
       assert.equal(response.cookie, undefined);
     });
   }

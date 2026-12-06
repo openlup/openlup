@@ -139,10 +139,17 @@ export function validateActionInput(operation: ManagedOperation, input: ActionIn
   }
 }
 
-export function invalidActionResponse(operation: Operation, cause: string, field?: string): Refusal {
-  const fix = 'Return a JSON value matching the starter operation’s success schema.';
+const successFix = 'Return a JSON value matching the starter operation’s success schema.';
+const envelopeFix = 'Return { ok: true, value } with a value matching the operation’s success schema, or refuse with '
+  + '{ ok: false, code } and a status of 400, 403, 409, 429 or 503.';
+
+export function invalidActionResponse(operation: Operation, cause: string, field?: string, fix = successFix): Refusal {
   console.error(`starter_response_invalid\nObserved: ${operation}${field ? ` at ${field}` : ''}.\nCause: ${cause}\nFix: ${fix}\nRecheck: Run the action’s contract witness.`);
   return { ok: false, code: 'starter_response_invalid', status: 503, fix, docs: actionAdmissionDocs, ...(field ? { field } : {}) };
+}
+
+export function malformedEnvelopeResponse(operation: Operation): Refusal {
+  return invalidActionResponse(operation, 'The binding returned a malformed action envelope.', undefined, envelopeFix);
 }
 
 export function isActionRefusal(result: unknown): result is Refusal {
@@ -160,7 +167,7 @@ export function isActionRefusal(result: unknown): result is Refusal {
 
 export function isActionSuccess(result: unknown): result is Success {
   return isRecord(result) && Object.hasOwn(result, 'ok') && result.ok === true && Object.hasOwn(result, 'value')
-    && (!Object.hasOwn(result, 'replayed') || typeof result.replayed === 'boolean');
+    && (result.replayed === undefined || typeof result.replayed === 'boolean');
 }
 
 export function prepareWireRefusal(operation: Operation, result: Refusal): { ok: true; bytes: string; status: number } | Refusal {
@@ -169,9 +176,9 @@ export function prepareWireRefusal(operation: Operation, result: Refusal): { ok:
     const wire: unknown = JSON.parse(bytes);
     if (isActionRefusal(wire)) return { ok: true, bytes, status: wire.status ?? 409 };
   } catch {
-    return invalidActionResponse(operation, 'The refusal could not be serialized.');
+    return invalidActionResponse(operation, 'The refusal could not be serialized.', undefined, envelopeFix);
   }
-  return invalidActionResponse(operation, 'The serialized refusal does not match the action envelope.');
+  return invalidActionResponse(operation, 'The serialized refusal does not match the action envelope.', undefined, envelopeFix);
 }
 
 export function prepareWireSuccess(operation: Operation, result: Success, schema: () => ZodType,
