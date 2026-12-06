@@ -200,7 +200,11 @@ export function PaymentState({ flow, payment, locale }: { flow: CheckoutFlow; pa
         {payment.next === 'sign_in' && <a href={routes.auth[locale]}>Sign in</a>}
         {payment.next === 'builder' && <a href={routes.builder[locale]}>Build a new order</a>}</>;
     case 'awaiting_payment':
-      if (payment.view === 'redirect') return <>{actions(payment.actions)}</>;
+      // The provider's address is the buyer's continuation; a sandbox payment, where the host admits one, follows it.
+      if (payment.view === 'redirect') return <>
+        {payment.destination && <a {...{ [attribute.action]: action.continue_payment }} href={payment.destination}>Continue payment</a>}
+        {actions(payment.actions)}
+      </>;
       if (payment.view === 'recreate') return <><Details value={payment.details} />{actions(payment.actions)}</>;
       return <><p className="notice">Sandbox payments only: no real money moves.</p><Details value={payment.details} />
         {payment.guidance && <Guidance />}<h2>Payment</h2>{actions(payment.actions)}</>;

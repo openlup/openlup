@@ -496,21 +496,41 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     expect((await read).postDataJSON()).toEqual(saved);
   });
 
-  test('scaffold recovery offers the existing provider action', async ({ page, baseURL }) => {
-    const inspection = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.payment')));
-    await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
-    const answer = await (await inspection).json();
-    expect(answer).toMatchObject({ ok: true, value: { action: { kind: 'redirect', url: expect.any(String) } } });
-    const { action, attribute } = storefrontAnchor;
-    // The shared flow pays a provider redirect with the recovery token, as the managed page does; the host answers
-    // with the provider's address.
-    const continuation = page.locator(`[${attribute.action}="${action.continue_payment}"]`);
-    await expect(continuation).toBeEnabled();
-    const pay = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.tokenPay')));
-    await page.route(`**${actionPath('checkout.tokenPay')}`, route => route.fulfill({ json: { ok: false, code: 'starter_recovery_unavailable' } }));
-    await continuation.click();
-    expect((await pay).postDataJSON()).toMatchObject({ token: expect.stringMatching(/^rcv_/u), executionRail: 'sandbox', methodKey: 'primary' });
-  });
+  for (const host of ['sandbox', 'provider-only'] as const) {
+    test(`scaffold recovery continues an existing provider action at its address on a ${host} host`, async ({ page, baseURL }) => {
+      const sandbox = host === 'sandbox';
+      if (!sandbox) {
+        // A provider-only host: no sandbox payments in its configuration and no sandbox eligibility in its order answers.
+        await page.route('**/api/config', async route => {
+          const response = await route.fetch();
+          await route.fulfill({ response, json: { ...await response.json(), sandboxPayments: false } });
+        });
+        await page.route(`**${actionPath('checkout.read')}`, async route => {
+          const response = await route.fetch();
+          const answer = await response.json();
+          if (answer.ok) delete answer.value.sandboxPayment;
+          await route.fulfill({ response, json: answer });
+        });
+      }
+      const tokenPays: unknown[] = [];
+      page.on('request', request => { if (request.url().endsWith(actionPath('checkout.tokenPay'))) tokenPays.push(request.postDataJSON()); });
+      const inspection = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.payment')));
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
+      const answer = await (await inspection).json();
+      const destination: string = answer.value.action.url;
+      expect(answer).toMatchObject({ ok: true, value: { action: { kind: 'redirect', url: expect.stringMatching(/^https:\/\//u) } } });
+      const { action, attribute } = storefrontAnchor;
+      // The provider's address carries the buyer's continuation; the sandbox payment appears only where the host admits it.
+      const continuation = page.locator(`[${attribute.action}="${action.continue_payment}"]`);
+      await expect(continuation).toHaveCount(1);
+      await expect(continuation).toHaveAttribute('href', destination);
+      await expect(page.locator('button').filter({ hasText: /^Continue to payment$/u })).toHaveCount(sandbox ? 1 : 0);
+      await page.route(destination, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Provider</title>' }));
+      await continuation.click();
+      await expect(page).toHaveURL(destination);
+      expect(tokenPays).toEqual([]);
+    });
+  }
 
   const recoveryOrderRef = '00000000-0000-4000-8000-000000000001';
   const recoveryAttempt = { latestOrderRef: '00000000-0000-4000-8000-000000000002',
@@ -547,6 +567,34 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     });
   }
 
+  // A recovery payment's answer must continue the inspected lineage before it shows an attempt or a control.
+  for (const [name, lineage] of [
+    ['a foreign original order', { originalOrderRef: '00000000-0000-4000-8000-000000000007', latestOrderRef: '00000000-0000-4000-8000-000000000008' }],
+    ['the expired order as its latest order', { originalOrderRef: recoveryOrderRef, latestOrderRef: recoveryOrderRef }],
+  ] as const) {
+    test(`scaffold recovery refuses a payment answer naming ${name}`, async ({ page, baseURL }) => {
+      const { attribute, state } = storefrontAnchor;
+      await page.route('**/api/config', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), sandboxPayments: true } });
+      });
+      await page.route(`**${actionPath('checkout.recovery')}`, route => route.fulfill({ json: route.request().postDataJSON().action === 'pay'
+        ? { ok: true, value: { ...lineage, attemptRef: recoveryAttempt.attemptRef, state: 'refused', canTokenPay: true } }
+        : { ok: true, value: { originalOrderRef: recoveryOrderRef, latestOrderRef: recoveryOrderRef, recoverable: true, recoveryKind: 'recreate_expired' } } }));
+      await page.route(`**${actionPath('checkout.payment')}`, route => route.fulfill({ json: { ok: true,
+        value: { ...replacementInspection, orderRef: recoveryOrderRef, attemptRef: null, state: null } } }));
+      await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({ json: { ok: false, code: 'starter_recovery_expired' } }));
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
+      const pay = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.recovery')) && request.postDataJSON().action === 'pay');
+      await page.locator('button').filter({ hasText: /^Continue to payment$/u }).click();
+      await pay;
+      await expect(page.locator('code').filter({ hasText: /^starter_recovery_unavailable$/u })).toBeVisible();
+      await expect(page.locator(`[${sandboxOutcomeAttribute}]`)).toHaveCount(0);
+      await expect(page.locator(`[${attribute.state}="${state.declined}"], [${attribute.state}="${state.awaiting_authority}"]`)).toHaveCount(0);
+      await expect(page.locator('button').filter({ hasText: /^Retry payment$/u })).toHaveCount(0);
+    });
+  }
+
   for (const sandboxPayment of [false, true]) {
     test(`scaffold recovery follows the host's ${sandboxPayment ? 'sandbox eligibility' : 'provider redirect'} for the replacement`, async ({ page, baseURL }) => {
       const { latestOrderRef, attemptRef } = recoveryAttempt;
@@ -571,9 +619,9 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
         await settle.click();
         expect((await simulation).postDataJSON()).toMatchObject({ orderRef: latestOrderRef, attemptRef, outcome: 'captured' });
       } else {
-        // The configuration alone does not make a replacement sandbox-eligible: the provider's redirect is paid with the token.
+        // The configuration alone does not make a replacement sandbox-eligible: the buyer continues at the provider's address.
         const { action, attribute } = storefrontAnchor;
-        await expect(page.locator(`[${attribute.action}="${action.continue_payment}"]`)).toBeEnabled();
+        await expect(page.locator(`[${attribute.action}="${action.continue_payment}"]`)).toHaveAttribute('href', redirect);
         await expect(settle).toHaveCount(0);
       }
     });

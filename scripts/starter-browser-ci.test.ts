@@ -280,6 +280,10 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       ['through a read from the owned build', verdicts => { verdicts[0]!.steps[1]!.commands = []; }],
       ['under an applied control', verdicts => { verdicts[0]!.control.applied = false; }],
       ['A controlled step observed state:paid', verdicts => { verdicts[0]!.steps[3]!.observedAnchors = ['state:paid']; }],
+      // The applied flag without the control run's own trace earns nothing.
+      ['The control run recorded no read', verdicts => { verdicts[0]!.steps = verdicts[0]!.steps.filter(item => item.run !== 'control'); }],
+      ['The control run recorded no read', verdicts => { verdicts[0]!.steps[3]!.commands = []; }],
+      ['The control run recorded no read', verdicts => { verdicts[0]!.steps[3]!.expectedAnchor = null; }],
     ];
     for (const [observed, mutate] of refusals) {
       const verdicts = fresh();

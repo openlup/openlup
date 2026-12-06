@@ -385,6 +385,57 @@ test('a refused attempt offers the card retry with the token first, then the inl
   }
 });
 
+test('a provider action gives the buyer its address and offers the sandbox payment only where the host admits it', async t => {
+  const destination = 'https://provider.example.test/pay/1';
+  const inspection = { orderRef: latest, attemptRef: attempt, state: 'awaiting_payment', methodKey: 'primary', canInlineRetry: false,
+    action: { kind: 'redirect', url: destination } };
+  const redirectOf = (flow: CheckoutFlow) => {
+    const payment = flow.getSnapshot().payment;
+    assert.ok(payment.kind === 'awaiting_payment' && payment.view === 'redirect', JSON.stringify(payment));
+    return payment;
+  };
+  for (const [name, sandbox, read, offered] of [
+    ['a provider-only owned host', { sandboxPayments: false, sandboxEligibility: 'answer' as const }, {}, false],
+    ['a managed host without sandbox payments', { sandboxPayments: false }, {}, false],
+    ['an owned host that admits the sandbox rail', { sandboxPayments: false, sandboxEligibility: 'answer' as const }, { sandboxPayment: true }, true],
+    ['a managed host with sandbox payments', { sandboxPayments: true }, {}, true],
+  ] as const) {
+    await t.test(name, async t => {
+      const { flow, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, sandbox, replies: {
+        'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+        'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment', ...read } }],
+        'checkout.payment': [{ ok: true, value: inspection }],
+      } });
+      flow.begin();
+      await settle();
+      const payment = redirectOf(flow);
+      assert.equal(payment.destination, destination);
+      // The address carries the continuation; a sandbox payment beside it is only the sandbox's alternative.
+      assert.deepEqual(payment.actions.map(action => [action.kind, 'anchor' in action ? action.anchor : undefined]), offered ? [['pay', undefined]] : []);
+      assert.ok(!ops().includes('checkout.tokenPay'));
+    });
+  }
+  // A sandbox payment that answers with the provider's address for this order shows it; for another order it is refused.
+  for (const [name, orderRef, shown] of [['this order', latest, true], ['another order', native(9), false]] as const) {
+    await t.test(`a payment answer naming the provider address for ${name}`, async t => {
+      const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' },
+        sandbox: { sandboxPayments: true }, replies: {
+          'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+          'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+          'checkout.payment': [{ ok: true, value: { ...inspection, action: { kind: 'redirect', url: 'https://provider.example.test/pay/0' } } }],
+          'checkout.tokenPay': [{ ok: true, value: { orderRef, status: 'pending_payment', attemptRef: attempt, action: { kind: 'redirect', url: destination } } }],
+        } });
+      flow.begin();
+      await settle();
+      const pay = redirectOf(flow).actions.find(action => action.kind === 'pay')!;
+      await flow.performPaymentAction({ id: pay.id, kind: 'pay', methodKey: 'primary' });
+      const payment = flow.getSnapshot().payment;
+      if (shown) assert.equal(redirectOf(flow).destination, destination);
+      else assert.deepEqual([payment.kind, 'code' in payment ? payment.code : undefined], ['refused', 'starter_recovery_unavailable']);
+    });
+  }
+});
+
 test('an action form keeps its key for the same input, takes a new one for a changed input or after a reset, and ignores stale ids', async t => {
   const { flow, calls } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
     'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
@@ -604,7 +655,9 @@ test('the owned gate offers sandbox outcomes when the host marks the payment eli
   await t.test('the attempt a recovery payment started', async t => {
     const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox: { sandboxPayments: false, sandboxEligibility: 'answer' },
       replies: {
-        'checkout.recovery': [recovery({ recoverable: true, recoveryKind: 'recreate_expired' }), recovery({ attemptRef: attempt, state: 'dispatched' })],
+        // As the host answers a recreation: the same original order and the new replacement as the latest one.
+        'checkout.recovery': [recovery({ recoverable: true, recoveryKind: 'recreate_expired' }),
+          recovery({ latestOrderRef: native(4), attemptRef: attempt, state: 'dispatched' })],
         'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: null, state: null, paymentBlocked: false, canTokenPay: false,
           continuationAvailable: false, methodKey: null, canInlineRetry: false } }],
       } as unknown as Partial<Record<Operation, readonly Reply[]>> });
@@ -625,6 +678,35 @@ test('the owned gate offers sandbox outcomes when the host marks the payment eli
   await settle();
   const payment = flow.getSnapshot().payment;
   assert.ok('actions' in payment && payment.actions.some(action => action.kind === 'simulate'));
+});
+
+test('a recovery payment answer outside the inspected lineage is refused before it shows an attempt or a control', async t => {
+  for (const [name, answer] of [
+    ['a foreign original order', { originalOrderRef: native(7), latestOrderRef: native(8) }],
+    ['the inspected order as the latest', { originalOrderRef: original, latestOrderRef: latest }],
+    ['no latest order', { originalOrderRef: original }],
+  ] as const) {
+    for (const managed of [true, false]) await t.test(`${name}, ${managed ? 'managed' : 'owned'}`, async t => {
+      const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: original, token: 'token-1' },
+        ...(managed ? {} : { sandbox: { sandboxPayments: true, sandboxEligibility: 'answer' as const } }),
+        replies: {
+          'checkout.recovery': [recovery({ recoverable: true, recoveryKind: 'recreate_expired' }),
+            { ok: true, value: { ...answer, attemptRef: attempt, state: 'refused', canTokenPay: true } }],
+          'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: null, state: null, paymentBlocked: false, canTokenPay: false,
+            continuationAvailable: false, methodKey: null, canInlineRetry: false } }],
+        } as unknown as Partial<Record<Operation, readonly Reply[]>> });
+      flow.begin();
+      await settle();
+      const offered = flow.getSnapshot().payment;
+      const recreate = 'actions' in offered ? offered.actions.find(action => action.kind === 'recreate') : undefined;
+      assert.ok(recreate);
+      await flow.performPaymentAction({ id: recreate.id, kind: 'recreate' });
+      const refused = flow.getSnapshot().payment;
+      assert.deepEqual({ kind: refused.kind, code: 'code' in refused ? refused.code : undefined },
+        { kind: 'refused', code: 'starter_recovery_unavailable' }, managed ? 'managed' : 'owned');
+      assert.ok(!('actions' in refused) && !('attempt' in refused));
+    });
+  }
 });
 
 test('an unresolved order simulation waits for authority and reads once more', async t => {

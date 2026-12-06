@@ -49,9 +49,13 @@ input with `updateReview`, then call `placeOrder()`.
   `amount` and `tax`, never a current quote.
 - Send payment actions with `performPaymentAction`. Sandbox outcome controls
   appear only when the flow offers them.
+- A `redirect` payment view carries the provider's `destination`. Link it as
+  the buyer's continuation with the `continue_payment` anchor. The flow offers
+  a sandbox payment beside it only where the host admits the sandbox rail.
 
 ## Refused authority
 
 A recovery, order or payment reply that names an order or lineage the request
 did not authorize shows `starter_recovery_unavailable`, and the flow keeps
-nothing from that reply.
+nothing from that reply. This includes a recovery payment answer that does not
+name the inspected original order and a new latest order.

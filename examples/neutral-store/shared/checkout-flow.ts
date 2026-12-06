@@ -341,6 +341,27 @@ export function recoveryLineage(value: Record<string, unknown>, pinnedOrigin: st
   return { kind: 'valid', original, latest };
 }
 
+/**
+ * The provider address an answer names for the buyer's next payment step: an absolute `https:` or `http:` address from a
+ * `redirect` action, or null.
+ */
+export function providerDestination(value: unknown): string | null {
+  if (!isRecord(value) || !isRecord(value.action) || value.action.kind !== 'redirect' || typeof value.action.url !== 'string') return null;
+  let url: URL;
+  try { url = new URL(value.action.url); } catch { return null; }
+  return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+}
+
+/**
+ * Whether a recovery payment's answer continues the inspected lineage: it names the inspected original order and a
+ * latest order that is neither the original nor the inspected latest order, because recreation starts a new order.
+ */
+export function continuesRecovery(answer: unknown, inspected: ReturnType<typeof recoveryLineage>, inspectedLatest: unknown): boolean {
+  if (inspected.kind !== 'valid' || !isRecord(answer)) return false;
+  const lineage = recoveryLineage(answer, inspected.original);
+  return lineage.kind === 'valid' && !sameOrderRef(lineage.latest, lineage.original) && !sameOrderRef(lineage.latest, inspectedLatest);
+}
+
 /** A `checkout.payment` success must name the requested order; `{ methodKey: null }` carries no attempt facts. */
 export function paymentReplyMatches(answer: ActionResult, orderRef: unknown): boolean {
   if (!answer.ok || !isRecord(answer.value)) return true;
@@ -445,7 +466,9 @@ export type PaymentSnapshot =
   | { readonly kind: 'awaiting_authority'; readonly anchor: StateAnchor; readonly view: 'card'; readonly card: CardView }
   | { readonly kind: 'awaiting_authority'; readonly anchor: StateAnchor; readonly view: 'simulator'; readonly code: string; readonly order: SafeOrder }
   | { readonly kind: 'awaiting_payment'; readonly anchor: StateAnchor | null; readonly view: 'form' | 'redirect' | 'recreate' | 'link';
-    readonly order?: SafeOrder; readonly details?: unknown; readonly guidance: boolean; readonly actions: readonly PaymentAction[] }
+    readonly order?: SafeOrder; readonly details?: unknown; readonly guidance: boolean; readonly actions: readonly PaymentAction[];
+    /** For a `redirect` view: the provider address the host named for this order, which the view links with `continue_payment`. */
+    readonly destination?: string }
   | { readonly kind: 'attempt'; readonly anchor: StateAnchor | null; readonly view: 'customer' | 'attempt' | 'recreated';
     readonly attempt: SafeAttempt; readonly details: unknown; readonly actions: readonly PaymentAction[] }
   | { readonly kind: 'paid' | 'paid_pending_activation'; readonly anchor: StateAnchor; readonly copy: boolean; readonly details: unknown; readonly order?: SafeOrder }
@@ -1338,10 +1361,23 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   const offersBuyerLink = (value: Record<string, unknown> | null, orderRef: unknown): orderRef is string =>
     value?.continuationAvailable === true && typeof orderRef === 'string' && options.embeddedBrowser;
 
-  /** After a refused attempt, paying again is the buyer's retry; the first payment is not. */
+  /**
+   * After a refused attempt, paying again is the buyer's retry; the first payment is not. A success that names a provider
+   * address shows it only when it names this order; for another order it is refused and nothing from it is kept.
+   */
   const freshPay = (inspected: { orderRef?: unknown; token?: string | undefined }, kind: 'pay' | 'retry_token', anchor?: ActionAnchor): PaymentAction => {
     const id = formAction({ operation: 'checkout.tokenPay', input: extra => ({ ...extra, token: inspected.token, executionRail: 'sandbox' }),
-      onSuccess: () => { showState(loadingState()); reread.action(); } });
+      onSuccess: value => {
+        const destination = providerDestination(value);
+        if (destination && !(isRecord(value) && sameOrderRef(value.orderRef, inspected.orderRef))) { unauthorized(); return; }
+        if (destination) {
+          showState({ kind: 'awaiting_payment', anchor: storefrontAnchor.state.awaiting_payment, view: 'redirect', guidance: false,
+            destination, actions: [] });
+          return;
+        }
+        showState(loadingState());
+        reread.action();
+      } });
     return { id, kind, methods: paymentMethodKeys, ...(anchor ? { anchor } : {}), state: actionState(id) };
   };
 
@@ -1396,9 +1432,13 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       showState({ kind: 'refused', anchor: null, copy: 'recoveryUnavailable', details: { orderRef: inspected.orderRef }, next: null });
       return finalAnswer;
     }
+    // A provider action is the buyer's continuation: its address, and the sandbox payment only where the host admits it.
     if (inspected.token && isRecord(value?.action) && value.action.kind === 'redirect') {
+      const destination = providerDestination(value);
+      const actions = sandboxOffered(eligibility)
+        ? [freshPay(inspected, 'pay', destination ? undefined : storefrontAnchor.action.continue_payment)] : [];
       showState({ kind: 'awaiting_payment', anchor: storefrontAnchor.state.awaiting_payment, view: 'redirect', guidance: false,
-        actions: [freshPay(inspected, 'pay', storefrontAnchor.action.continue_payment)] });
+        ...(destination ? { destination } : {}), actions });
       return finalAnswer;
     }
     if (value && paymentStatusView(value, inspected.token) === 'attempt' && typeof value.attemptRef === 'string') {
@@ -1504,6 +1544,9 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         const id = formAction({ operation: 'checkout.recovery', input: extra => ({ ...extra, token: credential.token, action: 'pay' }),
           // The host recreates only with sandbox writes enabled, so the attempt the recovery payment started is sandbox-eligible.
           onSuccess: result => {
+            // The answer continues the inspected lineage: the same original order and a new latest order. Any other answer
+            // is refused like a mismatched read, before it shows an attempt or a control.
+            if (!continuesRecovery(result, lineage, value.latestOrderRef)) { unauthorized(); return; }
             const answer = showStarted(result, false, { sandboxPayment: true });
             if (answer.kind === 'pending') reread.recreated(answer.attempt);
           },

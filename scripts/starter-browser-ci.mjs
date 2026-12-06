@@ -418,6 +418,11 @@ export function assertScaffoldVerdictBinding({ verdicts, runs, identity }) {
     const controlled = verdict.steps.filter(step => step.run === 'control' && step.phase === 'control');
     if (controlled.some(step => step.observedAnchors.includes(blocked) || step.commands.length > 0 && step.clientBuild !== ownedBuild))
       throw unbound(slot, `A controlled step observed ${blocked} or ran on another build.`);
+    // The control's own trace: a ${operation} from the owned build under the block, and a step that expected the blocked
+    // state and did not observe it. An applied flag alone is no evidence.
+    if (!controlled.some(step => step.clientBuild === ownedBuild && step.commands.some(command => command.operation === operation))
+      || !controlled.some(step => step.expectedAnchor === blocked && !step.observedAnchors.includes(blocked)))
+      throw unbound(slot, `The control run recorded no ${operation} from the owned build under the block that withheld ${blocked}.`);
   }
 }
 
