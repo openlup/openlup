@@ -55,6 +55,9 @@ function checkout() {
 it("retries an uncertain checkout with the exact proof and command, without another quote or order", async () => {
   const page = checkout(); await settle(); page.consent.checked = true;
   await page.submit(); expect(page.calls).toHaveLength(1); expect(page.orders.size).toBe(1);
+  expect(JSON.parse(page.calls[0]!.body)).toMatchObject({
+    termsAccepted: true, quoteAcceptance: "fresh-proof-1", expectedTotal: { amountMinor: 760 },
+  });
   const quotes = page.quoteCount(); page.stopQuotes();
   await page.submit(); expect(page.calls).toHaveLength(2);
   expect(page.calls[1]).toEqual(page.calls[0]);
@@ -64,7 +67,7 @@ it("retries an uncertain checkout with the exact proof and command, without anot
 
 it("prepares a new command when the buyer changes input after an uncertain response", async () => {
   const page = checkout(); await settle(); page.consent.checked = true;
-  await page.submit(); const quotes = page.quoteCount();
+  await page.submit(); expect(page.calls).toHaveLength(1); const quotes = page.quoteCount();
   const email = page.form.querySelector<HTMLInputElement>('input[name="email"]')!;
   email.value = "another@example.test"; email.dispatchEvent(new Event("change", { bubbles: true }));
   await settle(); expect(page.consent.checked).toBe(false);
@@ -76,9 +79,20 @@ it("prepares a new command when the buyer changes input after an uncertain respo
 
 it("explicit new action discards the uncertain submission before preparing another quote", async () => {
   const page = checkout(); await settle(); page.consent.checked = true;
-  await page.submit(); const quotes = page.quoteCount();
+  await page.submit(); expect(page.calls).toHaveLength(1); const quotes = page.quoteCount();
   page.form.querySelector<HTMLButtonElement>('button[type="button"]')!.click();
   await page.submit(); expect(page.calls).toHaveLength(2);
   expect(page.calls[1]!.key).not.toBe(page.calls[0]!.key);
   expect(page.quoteCount()).toBeGreaterThan(quotes);
+});
+
+it("withholds checkout when the checkbox is cleared during quote revalidation", async () => {
+  const page = checkout(); await settle();
+  page.consent.checked = true;
+  page.consent.dispatchEvent(new Event("change", { bubbles: true }));
+  const submission = page.submit();
+  page.consent.checked = false;
+  await submission;
+  expect(page.quoteCount()).toBe(2);
+  expect(page.calls).toHaveLength(0);
 });

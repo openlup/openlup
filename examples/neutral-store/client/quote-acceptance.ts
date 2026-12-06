@@ -86,6 +86,7 @@ export function createQuoteAcceptance(
     validate: input => actWithNewKey('offer.validate', input),
     isQuote: isOfferQuoteView,
     isActive: () => Boolean(form?.isConnected),
+    readConsent: () => consent().checked,
     onClear() {
       presentedRevision = undefined;
       const checkbox = form && consent();

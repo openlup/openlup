@@ -45,6 +45,7 @@ interface ReviewOptions {
   validate(input: ActionInput): Promise<ActionResult>;
   isQuote(value: unknown): value is QuoteView;
   isActive(): boolean;
+  readConsent?(): boolean;
   render(view: ReviewView): void;
   onClear(): void;
   onStateChange(state: CheckoutReviewState): void;
@@ -62,8 +63,12 @@ export function createCheckoutReview(options: ReviewOptions) {
   let disposed = false;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
+  function hasConsent() {
+    return presented && (options.readConsent?.() ?? consent);
+  }
+
   function notify() {
-    options.onStateChange({ quoteRendered: presented && !pending, consentChecked: consent, disclosure: current?.disclosure ?? null });
+    options.onStateChange({ quoteRendered: presented && !pending, consentChecked: hasConsent(), disclosure: current?.disclosure ?? null });
   }
 
   function clear() {
@@ -89,7 +94,7 @@ export function createCheckoutReview(options: ReviewOptions) {
     const review = normalized(input);
     const binding = JSON.stringify(review);
     if (current && (current.binding !== binding || current.validUntil <= Date.now())) clear();
-    const reviewed = consent ? current : undefined;
+    const reviewed = hasConsent() ? current : undefined;
     // Loading can replace the display while the same input still has a presented review.
     pending = true;
     options.render({ kind: 'loading' });
@@ -115,7 +120,7 @@ export function createCheckoutReview(options: ReviewOptions) {
     }
     estimate = false;
     if (!reviewed || reviewed !== current || reviewed.terms !== next.terms || reviewed.checkoutScope !== next.checkoutScope ||
-      reviewed.validUntil <= Date.now() || !consent) {
+      reviewed.validUntil <= Date.now() || !hasConsent()) {
       clear();
       let disclosure: RoscaDisclosure | null;
       try {
@@ -171,7 +176,7 @@ export function createCheckoutReview(options: ReviewOptions) {
     async prepare(input: ActionInput, mode: Cart['mode']): Promise<ActionInput | null> {
       if (disposed || estimate) return null;
       const matching = current?.binding === JSON.stringify(normalized(input)) ? current : undefined;
-      const reviewed = presented && consent ? matching : undefined;
+      const reviewed = hasConsent() ? matching : undefined;
       const oneTime = mode === 'one_time';
       if (oneTime && !options.revalidateOneTime) {
         if (!pending && reviewed && reviewed.validUntil > Date.now() && options.isActive()) return { ...input, ...checkoutPaymentTerms(reviewed) };
@@ -185,7 +190,7 @@ export function createCheckoutReview(options: ReviewOptions) {
       }
       const ownGeneration = generation + 1;
       if (!await refresh(input) || ownGeneration !== generation) return null;
-      if (reviewed && reviewed === current && options.isActive() && presented && consent && reviewed.validUntil > Date.now()) {
+      if (reviewed && reviewed === current && options.isActive() && hasConsent() && reviewed.validUntil > Date.now()) {
         if (oneTime) return { ...input, ...checkoutPaymentTerms(reviewed) };
         if (!options.requireDisclosure) return { ...input, quoteAcceptance: reviewed.acceptance, ...checkoutPaymentTerms(reviewed) };
         if (reviewed.disclosure) return {
