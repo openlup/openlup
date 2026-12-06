@@ -73,6 +73,8 @@ export function createDbBackedCommerceQuotePort(deps: DbBackedCommerceQuotePortD
     commercePriceAuthorityPort: deps.commercePriceAuthorityPort,
     pricingResolverPort: deps.pricingResolverPort,
     taxProfile, supportedTaxProfiles, regionCode, currency, now,
+    // This composition persists drafts through the allocating platform writer (20261206140001).
+    mixedVatOrderDiscounts: "allocate",
     resolveLineTaxProfile: resolveLineTaxProfile ? (item) => resolveLineTaxProfile(item) : undefined,
     shippingFlatMinor: commerceSettingsPort ? () => commerceSettingsPort.getShippingFlatMinor() : undefined,
     hasPromotionCodePort: !!promotionCodeQuotePort,

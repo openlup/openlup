@@ -355,6 +355,7 @@ describe("db backed commerce quote port", () => {
       shippingFlatMinor?: number;
       discounts?: { promotionId: string; appliesTo: "order_total" | "line" | "shipping"; amountOffMinor: number; reasonCode: string }[];
       resolveLineTaxProfile?: (item: { skuCode: string }) => CommerceTaxProfile;
+      mixedVatOrderDiscounts?: "refuse" | "allocate";
     }) {
       const prices = options?.prices ?? {
         "variant-reduced:one_time": 1080,
@@ -399,6 +400,7 @@ describe("db backed commerce quote port", () => {
         regionCode: "QZ",
         currency: "XXX",
         now: () => "2029-06-05T10:00:00.000Z",
+        ...(options?.mixedVatOrderDiscounts ? { mixedVatOrderDiscounts: options.mixedVatOrderDiscounts } : {}),
         ...(options?.shippingFlatMinor !== undefined ? { shippingFlatMinor: async () => options.shippingFlatMinor! } : {}),
         hasPromotionCodePort: false,
         lineContext: () => ({}),
@@ -485,6 +487,7 @@ describe("db backed commerce quote port", () => {
           "variant-low:one_time": 499,
         },
         discounts: [{ promotionId: "order-off", appliesTo: "order_total", amountOffMinor: 100, reasonCode: "order_promo" }],
+        mixedVatOrderDiscounts: "allocate",
       });
       const promoted = await promotedPort.createQuote({
         mode: "one_time",
@@ -510,6 +513,7 @@ describe("db backed commerce quote port", () => {
         },
         shippingFlatMinor: 20,
         discounts: [{ promotionId: "order-off", appliesTo: "order_total", amountOffMinor: 1, reasonCode: "order_promo" }],
+        mixedVatOrderDiscounts: "allocate",
       });
       const multiQty = await multiQtyPort.createQuote({
         mode: "one_time",
@@ -533,6 +537,7 @@ describe("db backed commerce quote port", () => {
         },
         shippingFlatMinor: 200,
         discounts: [{ promotionId: "all-off", appliesTo: "order_total", amountOffMinor: 2000, reasonCode: "full_discount" }],
+        mixedVatOrderDiscounts: "allocate",
       });
       const fullDiscount = await fullDiscountPort.createQuote({
         mode: "one_time",
@@ -555,6 +560,7 @@ describe("db backed commerce quote port", () => {
           "variant-standard:one_time": 500,
         },
         discounts: [{ promotionId: "too-big", appliesTo: "order_total", amountOffMinor: 1001, reasonCode: "excess" }],
+        mixedVatOrderDiscounts: "allocate",
       });
       await expect(
         exceedingDiscountPort.createQuote({
@@ -569,6 +575,29 @@ describe("db backed commerce quote port", () => {
         code: "PRICING_INVARIANT_VIOLATION",
         details: { reason: "mixed_vat_discount_exceeds_basis" },
       });
+    });
+
+    it("refuses a mixed-VAT order discount unless the host opts in to allocation", async () => {
+      const request = {
+        mode: "one_time" as const,
+        lines: [
+          { sku: "SKU-REDUCED", quantity: 1 },
+          { sku: "SKU-STANDARD", quantity: 1 },
+        ],
+        promoCodes: [],
+      };
+      const discounts = [{ promotionId: "order-off", appliesTo: "order_total" as const, amountOffMinor: 200, reasonCode: "order_promo" }];
+      for (const mixedVatOrderDiscounts of [undefined, "refuse" as const]) {
+        await expect(buildMultiRatePort({ discounts, mixedVatOrderDiscounts }).createQuote(request)).rejects.toMatchObject({
+          code: "PRICING_INVARIANT_VIOLATION",
+          details: { reason: "mixed_vat_order_discount_unsupported" },
+        });
+      }
+      const allocated = await buildMultiRatePort({ discounts, mixedVatOrderDiscounts: "allocate" }).createQuote(request);
+      expect(allocated.quote.discountTotalGross.amountMinor).toBe(200);
+      // Without a discount the default still quotes the mixed-VAT basket.
+      const undiscounted = await buildMultiRatePort().createQuote(request);
+      expect(undiscounted.quote.totalGross.amountMinor).toBe(2310);
     });
 
     it("refuses zero-catalog mixed-VAT paid shipping, untargeted line discounts, and undeclared or null per-line profiles", async () => {
