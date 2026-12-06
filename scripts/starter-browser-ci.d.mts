@@ -26,3 +26,5 @@ export function runRequiredBrowserWitness(options: {
   label: string; report: string; run: () => Promise<unknown>; recheck: string; privateValues: string[];
   requiredTitles: readonly string[]; count?: number;
 }): Promise<void>;
+
+export function assertDatabaseQuoteParity(tests: readonly { title: string; status: string }[]): void;

@@ -1,3 +1,4 @@
+import { operationTypes } from '../shared/operation-types.ts';
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { createPostgresRetryStore } from '@openlup/platform/subscriptions';
@@ -6,8 +7,7 @@ import { isUuid, sameUuid } from './recurring-fence.ts';
 
 const refused = (code = 'starter_recovery_unavailable') => ({ ok: false as const, code });
 const success = (state: string) => ({ ok: true as const, value: { state } });
-export const isRecoveryToken = (value: unknown): value is string => typeof value === 'string'
-  && /^(?:rcv_)?[A-Za-z0-9_-]{43}$/.test(value);
+export const isRecoveryToken = (value: unknown): value is string => operationTypes['payment.recover'].input.shape.token.safeParse(value, { jitless: true }).success;
 
 /** Positive ownership chain. Neither URL shape nor order mode establishes it. */
 async function readOwned(db: PoolClient, tokenHash: string, context: ActionContext) {
@@ -53,7 +53,8 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
     'payment.recover': async (payload, context) => {
       if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required');
       if (Object.keys(payload).some(key => !['locale', 'token', 'action', 'orderRef', 'caseRef', 'operationRef'].includes(key))
-        || !isRecoveryToken(payload.token) || !['read', 'authorize'].includes(String(payload.action ?? 'authorize'))
+        || !isRecoveryToken(payload.token)
+        || !operationTypes['payment.recover'].input.shape.action.safeParse(String(payload.action ?? 'authorize'), { jitless: true }).success
         || ['orderRef', 'caseRef', 'operationRef'].some(key => payload[key] !== undefined && !isUuid(payload[key]))) return refused();
       const hash = createHash('sha256').update(payload.token).digest('hex');
       const db = await pool.connect();

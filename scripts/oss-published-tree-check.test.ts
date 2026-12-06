@@ -820,7 +820,7 @@ describe("complete public CI", () => {
     expect(workflowJob("test-full-shard")).toContain("    needs: [reuse-gate, test-prep]\n");
     for (const [name, timeoutMinutes] of [
       ["install-pack", 5],
-      ["install-packages", 20],
+      ["install-packages", 25],
       ["install-browser", "${{ matrix.groups == '6' && 22 || 12 }}"],
       ["install-fixture", 20],
       ["test-prep", 10],

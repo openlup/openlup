@@ -12,7 +12,7 @@ import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
-import { assertCanaryImage, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
+import { assertCanaryImage, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
 import { ownedExclusiveReviewTests, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
@@ -59,6 +59,8 @@ describe('installed starter browser CI', () => {
         'exclusive tax-added state sheet captures both widths',
         'exclusive embedded orders retain frozen tax and payable',
         'owned client uses shared transport on a supplied build',
+        'fixture HTTP quote contract one_time',
+        'fixture HTTP quote contract subscription',
         'fixture checkout checks fresh totals and preserves refuse_changed replay',
         'fixture checkout checks fresh totals and preserves update_in_place replay',
         'the state sheet captures staged card retry and resumed handoff',
@@ -1241,4 +1243,14 @@ describe('starter browser single journeys retry', () => {
       expect(report).toHaveBeenCalledWith('Starter browser group 1 retry skipped: budget');
     } finally { report.mockRestore(); }
   });
+});
+
+it('requires both price parity tests to pass in the database report', () => {
+  const reports = ['one_time', 'subscription'].map(mode => ({ title: `storefront proof price parity ${mode}`, status: 'passed' }));
+  assertDatabaseQuoteParity(reports);
+  for (const missing of reports) {
+    expect(() => assertDatabaseQuoteParity(reports.filter(report => report !== missing))).toThrow(missing.title);
+    expect(() => assertDatabaseQuoteParity(reports.map(report => report === missing ? { ...report, status: 'skipped' } : report)))
+      .toThrow(missing.title);
+  }
 });

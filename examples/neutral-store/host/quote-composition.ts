@@ -1,3 +1,4 @@
+import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
@@ -65,7 +66,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const config = context.config;
     const selected = parseCart(config.id, payload.cart);
     if (!selected.ok) throw new Error(selected.issues[0]!.code);
-    if (payload.promoCodes !== undefined && (!Array.isArray(payload.promoCodes) || payload.promoCodes.length)) throw new Error('starter_promotion_codes_unsupported');
+    if (!operationTypes['offer.validate'].input.shape.promoCodes.safeParse(payload.promoCodes, { jitless: true }).success) throw new Error('starter_promotion_codes_unsupported');
     const contactEmail = context.actor.customerRef
       ? (await db.query('SELECT email FROM public.clients WHERE id=$1 AND principal_id=$2', [context.actor.customerRef,context.actor.principalRef])).rows[0]?.email
       : payload.email;

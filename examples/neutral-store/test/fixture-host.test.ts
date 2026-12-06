@@ -8,7 +8,7 @@ import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { request as playwrightRequest } from '@playwright/test';
 import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
@@ -105,6 +105,14 @@ async function start(t: { after(fn: () => Promise<void>): void }, args: string[]
   } };
 }
 
+// Default CLI journeys select fresh fixture sessions on a single listener.
+let defaultFixture: ReturnType<typeof start> | undefined;
+let closeDefaultFixture: (() => Promise<void>) | undefined;
+after(async () => { await closeDefaultFixture?.(); });
+function defaultFixtureHost() {
+  return defaultFixture ??= start({ after(close) { closeDefaultFixture = close; } }, fixtureArgs);
+}
+
 function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   const entry = proof?.routes?.selectionEntry?.[mode];
   assert.ok(entry, `The proof file needs a selection entry for ${mode}.`);
@@ -114,8 +122,20 @@ function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   return { cart: parsed.candidate, email: subject, termsAccepted: true, termsRevision: config.legal.revision };
 }
 
-test('fixture buy-path and account results satisfy the owned-client schemas', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('default fixture journeys share one listener and open isolated sessions', requiresProof, async () => {
+  const first = await defaultFixtureHost();
+  const second = await defaultFixtureHost();
+  assert.equal(first.origin, second.origin);
+  const path = '/api/fixtures/state/browse.default';
+  const one = await first.open(path);
+  const two = await second.open(path);
+  assert.notEqual(one.cookie, two.cookie);
+  await second.open(path, two.cookie);
+  assert.deepEqual(await first.observe(one.cookie), ledger);
+});
+
+test('fixture buy-path and account results satisfy the owned-client schemas', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   const { cookie } = await host.open('/api/fixtures/state/checkout.declined');
   async function result<K extends TypedOperation>(operation: K, input: unknown, session = cookie) {
     assert.ok(operationTypes[operation].input.safeParse(input).success, operation);
@@ -170,7 +190,7 @@ test('the signed-in fixture account names the missing subscription product', asy
 });
 
 test('HTTP admission refusals explain the remedy before action dispatch', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+  const host = await defaultFixtureHost();
   const path = '/api/actions/account.read';
   const headers = { origin: host.origin, 'content-type': 'application/json' };
   const marker = { ...headers, 'x-starter-request': '1' };
@@ -197,13 +217,13 @@ test('HTTP admission refusals explain the remedy before action dispatch', requir
   assert.deepEqual(await act('account.read', {}, randomUUID()), sameOriginRefusal);
 });
 
-test('the offline state list matches the catalogue and its addresses resolve', requiresProof, async t => {
+test('the offline state list matches the catalogue and its addresses resolve', requiresProof, async () => {
   const command = spawnSync(process.execPath, ['lifecycle.mjs', 'preview', '--states', '--json'], { cwd: root, encoding: 'utf8' });
   assert.equal(command.status, 0, command.stderr);
   const states: ReturnType<typeof import('../host/fixture-mode.ts').fixtureStateList> = JSON.parse(command.stdout);
   assert.deepEqual(states, storefrontFixtureStates.map(({ clock: _clock, seed: _seed, ...state }) =>
     ({ ...state, address: `/api/fixtures/state/${state.id}` })));
-  const host = await start(t, fixtureArgs);
+  const host = await defaultFixtureHost();
   for (const { id, address } of states) {
     const response = await host.get(address);
     if (id === 'checkout.tax_added') {
@@ -312,8 +332,8 @@ test('fixture proof reads survive a socket reset while a separate session switch
   assert.equal(observerReads, 4);
 });
 
-test('a fixture checkout retries a declined payment and settles the new attempt', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('a fixture checkout retries a declined payment and settles the new attempt', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   const scenario = '/api/fixtures/scenario/decline_retry';
   const { cookie } = await host.open(scenario);
   const input = purchase();
@@ -362,8 +382,8 @@ test('a fixture checkout retries a declined payment and settles the new attempt'
   assert.deepEqual(await host.observe(cookie), { ...ledger, orders: 1, attempts: 2, captures: 1 });
 });
 
-test('every runner scenario uses starter actions and reports a subject ledger', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('every runner scenario uses starter actions and reports a subject ledger', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   for (const scenario of storefrontScenarios) {
     const { cookie, target } = await host.open(`/api/fixtures/scenario/${scenario.id}`);
     const mode = scenario.purchaseMode === 'one_time' ? 'one_time' : scenario.purchaseMode === 'subscription' ? 'subscription' : undefined;
@@ -418,7 +438,7 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
 });
 
 test('selection refusals are named and ordinary preview leaves the native quote unbound', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+  const host = await defaultFixtureHost();
   for (const [path, status, code] of [
     ['state/unknown', 404, 'starter_fixture_state_unknown'],
     ['scenario/unknown', 404, 'starter_fixture_scenario_unknown'],
@@ -554,8 +574,8 @@ test('host exits with its listen error when the requested port is occupied', asy
   assert.equal(result.stdout, '');
 });
 
-test('fixture returns Quote V2 money for both modes with and without a session', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('fixture returns Quote V2 money for both modes with and without a session', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   const { cookie } = await host.open('/');
   for (const mode of ['one_time', 'subscription'] as const) {
     const input = { ...purchase(mode), acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
@@ -583,6 +603,34 @@ test('fixture returns Quote V2 money for both modes with and without a session',
     assert.equal(revised.deliveryBuckets[0]!.parts.reduce((sum, part) => sum + part.lineTotalMinor, 0), owned.offer.shippingMinor);
     assert.equal(revised.payableMinor, revised.netTotal + revised.taxTotal);
   }
+});
+
+test('fixture quotes add a requested checkout scope only for an active session', requiresProof, async () => {
+  const host = await defaultFixtureHost();
+  const { cart } = purchase();
+  const headers = { origin: host.origin, 'content-type': 'application/json', 'x-starter-request': '1',
+    'idempotency-key': randomUUID() };
+  const quote = (checkoutScope?: true, cookie?: string) =>
+    host.request('/api/actions/offer.validate', { ...headers, ...(cookie ? { cookie } : {}) },
+      JSON.stringify({ cart, checkoutScope }));
+  const unscoped = await quote();
+  assert.equal(unscoped.status, 200);
+  const bytes = await unscoped.text();
+  assert.equal(Object.hasOwn(JSON.parse(bytes).value, 'checkoutScope'), false);
+
+  const cookieless = await quote(true);
+  assert.equal(cookieless.status, 200);
+  assert.equal(await cookieless.text(), bytes);
+
+  const { cookie } = await host.open('/api/fixtures/state/browse.default');
+  const scoped = await quote(true, cookie);
+  assert.equal(scoped.status, 200);
+  assert.match((await scoped.json()).value.checkoutScope, /^[a-f0-9]{64}$/u);
+
+  await host.open('/api/fixtures/state/browse.default', cookie);
+  const expired = await quote(true, cookie);
+  assert.equal(expired.status, 200);
+  assert.equal(await expired.text(), bytes);
 });
 
 test('exclusive CLI opens fixture state addresses and defaults without staging checkout', requiresProof, async t => {
@@ -857,6 +905,70 @@ test('exclusive replay retains the latest accepted selection and the original em
   assert.deepEqual(await script.observer.ledger(subject), before);
 });
 
+test('exclusive HTTP replay admits changed selection before applying update policy', requiresProof, async t => {
+  const owned = structuredClone(config);
+  owned.purchase.taxBasis = 'tax_exclusive';
+  owned.offer.maxUnits = 1;
+  const clock = Date.UTC(2035, 0, 1);
+  const scenario = 'client_action_pending_reload_return';
+  const script = createFixtureBindings({ scenario, identifierSeed: scenario, clock: { now: () => clock },
+    changedPayloadPolicy: 'update_in_place' });
+  const { bindings } = fixtureActions(script, randomUUID(), owned, clock, false, `scenario:${scenario}`);
+  const key = randomUUID();
+  const server = createApplication(bindings, owned, 0).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const send = async (operation: Parameters<typeof dispatchAction>[1], input: unknown, commandKey = key) => {
+    const response = await fetch(origin + '/api/actions/' + operation, { method: 'POST',
+      headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': commandKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input) });
+    return { status: response.status, answer: await response.json() };
+  };
+  const input = purchase();
+  const cart = { ...input.cart, lines: [{ sku: input.cart.lines[0]!.sku, quantity: 1 }] };
+  const quote = await send('offer.validate', { cart });
+  assert.equal(quote.status, 200);
+  const submitted = { ...input, cart, expectedTotal: quote.answer.value.expectedTotal };
+  const first = await send('checkout.create', submitted);
+  assert.equal(first.status, 200);
+  const { token, orderRef, paymentHandoff, tax, total } = first.answer.value;
+  assert.ok(paymentHandoff && tax);
+  const prior = await script.observer.ledger(subject);
+  assert.deepEqual(prior, { ...ledger, orders: 1, payableOrders: 1, holds: 1, attempts: 1 });
+
+  const changed = { ...submitted, cart: { ...cart, lines: [{ sku: cart.lines[0]!.sku, quantity: 2 }] } };
+  const invalid = { status: 409, answer: { ok: false, code: 'quantity_invalid' } };
+  assert.deepEqual(await send('checkout.create', changed, randomUUID()), invalid);
+  assert.deepEqual(await send('checkout.create', changed), invalid);
+  assert.deepEqual(await send('checkout.create', submitted), { ...first, answer: { ...first.answer, replayed: true } });
+
+  const requests = [
+    ['checkout.create', submitted],
+    ['checkout.read', { orderRef, token }],
+    ['checkout.continuation', { action: 'resume' }],
+  ] as const;
+  for (const [operation, body] of requests) {
+    const action = bindings.actions[operation]!;
+    for (const badTax of [{ ...tax, amountMinor: -1 }, { ...tax, currency: 'USD' }]) {
+      bindings.actions[operation] = async (input, call) => {
+        const result = await action(input, call);
+        assert.ok(result.ok);
+        return { ...result, value: { ...(result.value as object), tax: badTax } };
+      };
+      const corrupt = await send(operation, body);
+      assert.equal(corrupt.status, 503, operation);
+      assert.equal(corrupt.answer.code, 'starter_response_invalid');
+    }
+    bindings.actions[operation] = action;
+    const valid = await send(operation, body);
+    assert.equal(valid.status, 200, operation);
+    assert.deepEqual({ orderRef: valid.answer.value.orderRef, paymentHandoff: valid.answer.value.paymentHandoff,
+      total: valid.answer.value.total, tax: valid.answer.value.tax }, { orderRef, paymentHandoff, total, tax });
+  }
+  assert.deepEqual(await script.observer.ledger(subject), prior);
+});
+
 test('exclusive embedded replay and token read retain amounts after settlement', requiresProof, async () => {
   const owned = structuredClone(config);
   owned.purchase.taxBasis = 'tax_exclusive';
@@ -999,8 +1111,8 @@ test('fixture matches inclusive display VAT and keeps Quote V2 component tax evi
   assert.equal(disabled.value.taxMinor, 1490);
 });
 
-test('fixture price review updates both the Quote V2 estimate and the accepted total', requiresProof, async t => {
-  const host = await start(t, fixtureArgs);
+test('fixture price review updates both the Quote V2 estimate and the accepted total', requiresProof, async () => {
+  const host = await defaultFixtureHost();
   const { cookie } = await host.open('/api/fixtures/state/checkout.price_changed');
   const input = purchase();
   const before = (await host.action('offer.validate', input, cookie)).value;

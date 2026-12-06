@@ -1,6 +1,8 @@
 import { isOfferQuoteView } from '../client/live-quote.ts';
 import { dispatchAction, pendingBindings } from '../host/bindings.ts';
 import { test } from 'node:test';
+import { once } from 'node:events';
+import { createApplication } from '../host/server.ts';
 import assert from 'node:assert/strict';
 import type { Pool } from 'pg';
 import { ACQUISITION_TERMS_CAPABILITY, selectAcquisitionTerms, AcquisitionTermsError, CommerceQuoteError, CommerceQuoteCatalogReadError, type CreateQuoteResponse } from '@openlup/platform/pricing';
@@ -22,7 +24,9 @@ import { isRecord, validateCart } from '../shared/offer.ts';
 import { assertConfig } from '../shared/config.ts';
 import { range } from '../shared/policy.ts';
 
-const config = Object.values(configurations)[0]!;
+const original = Object.values(configurations)[0]!;
+// The native PostgreSQL tests check the privacy delay. These fixtures assert outcomes and effects.
+const config = { ...original, purchase: { ...original.purchase, responseFloorMs: 0 } };
 const cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
   lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] };
 const context = { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'fictional-command-0001' };
@@ -304,7 +308,7 @@ test(`authenticated completed order read and receipt replay survive ${narrowing}
 });
 }
 
-test('expired stamped checkout replays the saved pending and completed purchase', async () => {
+test('expired stamped checkout replays the saved pending and completed purchase', async t => {
   const { createHash, randomUUID } = await import('node:crypto');
   const { canonicalCatalogDraftJson } = await import('@openlup/platform/catalog');
   const { pricingPolicy } = await import('../host/quote-composition.ts');
@@ -477,6 +481,20 @@ test('expired stamped checkout replays the saved pending and completed purchase'
   stored.completed = true;
   effects.length = 0;
   assert.deepEqual(withToken(await replay(legacy)), response);
+  assert.deepEqual(effects, []);
+  const server = createApplication({ ...pendingBindings(), actions, authenticate: async () => actor }, config, 0).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (body: unknown) => fetch(origin + '/api/actions/checkout.create', { method: 'POST',
+    headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': keyed.commandKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body) });
+  const retained = await post(legacy);
+  assert.equal(retained.status, 200);
+  assert.deepEqual(withToken(await retained.json()), response);
+  const addedTotal = await post({ ...legacy, expectedTotal: money });
+  assert.equal(addedTotal.status, 409);
+  assert.deepEqual(await addedTotal.json(), { ok: false, code: 'starter_checkout_changed' });
   assert.deepEqual(effects, []);
   assert.deepEqual(unexpected,[]);
 });

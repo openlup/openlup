@@ -70,7 +70,7 @@ function continuation(stored: Stored | undefined, options: { admitted?: boolean;
   const actions = composePurchaseCapabilities(db, {} as never, limiter, recovery as never, { predecessors: unavailable });
   const call = (action: unknown, actor = guest, key = commandKey, extra: Record<string, unknown> = {}) =>
     actions['checkout.continuation']!({ action, locale: config.market.defaultLocale, ...extra }, { config, actor, commandKey: key });
-  return { log, args, call };
+  return { log, args, call, action: actions['checkout.continuation']! };
 }
 
 test('resume returns the order and a new token under the key lock', async () => {
@@ -140,13 +140,35 @@ test('a signed-in caller cannot continue another client order under its key', as
   assert.equal((await owner.call('resume', signedIn)).ok, true);
 });
 
-test('a scoped abandon attests only to absence under its verified buyer scope', async () => {
+test('a scoped abandon attests only to absence under its verified buyer scope', async t => {
   const checkoutScope = createHash('sha256').update(JSON.stringify([
     'checkout-scope', config.id, signedIn.principalRef, signedIn.customerRef,
   ])).digest('hex');
   const absent = continuation(undefined);
   assert.deepEqual(await absent.call('abandon', signedIn, commandKey, { checkoutScope }),
     { ok: true, value: { abandoned: false, checkoutScope } });
+
+  let corrupt = false;
+  const server = createApplication({ actions: { 'checkout.continuation': async (input, call) => {
+    const result = await absent.action(input, call);
+    return result.ok && corrupt ? { ...result, value: { abandoned: false, checkoutScope: 'invalid' } } : result;
+  } }, authenticate: async () => signedIn, async close() {} }, config, 0).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const abandon = (scope: unknown) => fetch(origin + '/api/actions/checkout.continuation', { method: 'POST',
+    headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': commandKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'abandon', locale: config.market.defaultLocale, checkoutScope: scope }) });
+  const reply = await abandon(checkoutScope);
+  assert.equal(reply.status, 200);
+  assert.deepEqual(await reply.json(), { ok: true, value: { abandoned: false, checkoutScope } });
+  const prior = [...absent.log];
+  assert.deepEqual(await (await abandon({ wrong: true })).json(), { ok: false, code: 'starter_checkout_session_changed' });
+  assert.deepEqual(absent.log, prior);
+  corrupt = true;
+  const malformed = await abandon(checkoutScope);
+  assert.equal(malformed.status, 503);
+  assert.equal((await malformed.json()).code, 'starter_response_invalid');
 
   const otherSession = continuation(undefined);
   assert.deepEqual(await otherSession.call('abandon', guest, commandKey, { checkoutScope }),
@@ -231,14 +253,15 @@ test('the bound is measured from request receipt', async t => {
   // Authentication waits on the same pool before the handler starts; the HTTP host starts the clock earlier.
   const slow = lateCreate();
   const server = createApplication({ actions: { 'checkout.create': slow.actions['checkout.create']! },
-    async authenticate() { clock += checkoutLateCreateMs + 1; return signedIn; }, async close() {} }).listen(0, '127.0.0.1');
+    async authenticate() { clock += checkoutLateCreateMs + 1; return signedIn; }, async close() {} }, config, 0).listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
     const address = server.address();
     assert.ok(address && typeof address !== 'string');
+    const origin = `http://127.0.0.1:${address.port}`;
     const response = await new Promise<{ status: number; value: unknown }>((resolve, reject) => {
-      const outgoing = request({ host: '127.0.0.1', port: address.port, path: '/api/actions/checkout.create', method: 'POST',
-        headers: { Host: '127.0.0.1:4319', Origin: 'http://127.0.0.1:4319', 'X-Starter-Request': '1', 'Content-Type': 'application/json',
+      const outgoing = request(origin + '/api/actions/checkout.create', { method: 'POST',
+        headers: { Origin: origin, 'X-Starter-Request': '1', 'Content-Type': 'application/json',
           'Idempotency-Key': commandKey } }, incoming => {
         let body = '';
         incoming.on('data', chunk => { body += String(chunk); });

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
-import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
+import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { purchaseRecordKey } from '../client/purchase.ts';
@@ -103,6 +103,30 @@ test('owned client uses shared transport on a supplied build', async ({ page }) 
     }
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+for (const mode of ['one_time', 'subscription'] as const) {
+  test(`fixture HTTP quote contract ${mode}`, async ({ request }) => {
+    const declaration = await readFixtureProof();
+    const entry = declaration.routes?.selectionEntry?.[mode];
+    expect(entry).toBeDefined();
+    const selection = parseSelectionEntry(config, new URL(entry!, origin).searchParams);
+    if (selection.kind !== 'read') throw new Error('invalid proof selection');
+    expect(selection.candidate.mode).toBe(mode);
+    expect((await request.get(origin + '/api/fixtures/state/browse.default', { maxRedirects: 0 })).status()).toBe(303);
+    const response = await request.post(origin + '/api/actions/offer.validate', {
+      headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+      data: { cart: selection.candidate, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
+    });
+    expect(response.status()).toBe(200);
+    const { ok, value } = await response.json();
+    expect(ok).toBe(true);
+    const quote = commerceQuoteV2Schema.parse(value.quote);
+    expect(value.quoteAcceptance).toBeNull();
+    expect(value.lines.map(({ sku, quantity }: { sku: string; quantity: number }) => ({ sku, quantity })))
+      .toEqual(selection.candidate.lines);
+    expect(value.expectedTotal).toEqual({ amountMinor: quote.payableMinor, currency: quote.currency });
+  });
+}
 
 for (const state of storefrontFixtureStates) {
   test(`fixture address opens ${state.id}`, async ({ page }) => {
@@ -917,6 +941,8 @@ test.describe(() => {
     const originalLedger = await observe(page, subject);
     expect(originalLedger).toEqual({ ...empty, orders: 1, payableOrders: 1, holds: 1, attempts: 1 });
     await reprice(frozen);
+    expect(await (await post(page, 'checkout.create', submitted, key)).json())
+      .toMatchObject({ ok: true, replayed: true, value: { ...identity, ...frozen } });
     await page.reload();
     const resumed = reply(page, actionPath('checkout.continuation'));
     await action(page, 'continue_payment').click();

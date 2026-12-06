@@ -423,6 +423,14 @@ export function testDurationSummaries(report) {
   return tests;
 }
 
+export function assertDatabaseQuoteParity(tests) {
+  const passed = new Set(tests.filter(test => test.status === 'passed').map(test => test.title));
+  for (const mode of ['one_time', 'subscription']) {
+    const title = `storefront proof price parity ${mode}`;
+    if (!passed.has(title)) throw new Error(`starter_browser_witness_results_missing: ${title}`);
+  }
+}
+
 export const testDurationLineLimit = 60;
 
 export function formatTestDurations(tests, { group, privateValues = [], limit = testDurationLineLimit } = {}) {
@@ -559,6 +567,8 @@ const fixtureBehaviorTests = [
   'exclusive tax-added state sheet captures both widths',
   'exclusive embedded orders retain frozen tax and payable',
   'owned client uses shared transport on a supplied build',
+  'fixture HTTP quote contract one_time',
+  'fixture HTTP quote contract subscription',
   'fixture checkout checks fresh totals and preserves refuse_changed replay',
   'fixture checkout checks fresh totals and preserves update_in_place replay',
   'the state sheet captures staged card retry and resumed handoff',
@@ -1442,6 +1452,8 @@ ${error.cause?.stderr ?? ''}` };
             const counts = output.match(/\b\d+ (?:passed|skipped|failed|did not run)\b/gu) ?? [];
             if (!counts.some(count => count.endsWith(' passed'))) throw new Error('starter_browser_results_missing');
             console.log(`Starter database journeys: ${counts.join(', ')}; group ${groupIndex + 1}`);
+            if (groupIndex === storefrontProofGroupIndex)
+              assertDatabaseQuoteParity(testDurationSummaries(JSON.parse(await readFile(report, 'utf8'))));
             if (startMixedProofHost) {
               phase = 'mixed_checkout';
               await proveMixedPostgresCheckout(app, scratch, startMixedProofHost, async tag => {
