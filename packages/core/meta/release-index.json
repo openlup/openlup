@@ -1,7 +1,148 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.6.0",
+  "currentVersion": "1.7.0",
   "releases": [
+    {
+      "version": "1.7.0",
+      "previousVersion": "1.6.0",
+      "actionRequired": true,
+      "subpathsAdded": [
+        "@openlup/platform/recipe-guardrails",
+        "@openlup/platform/subscriptions/retention"
+      ],
+      "symbolsAdded": [
+        "AccountRetentionFacts",
+        "CSP_ORIGIN_PATTERN",
+        "CSP_SCHEMA_V1",
+        "EffectiveControl",
+        "Finding",
+        "FiscalClassRate",
+        "JsonSchemaNode",
+        "MANAGED_DATED_PAUSE_PRESETS",
+        "MANAGED_PAUSE_PRESETS",
+        "MANAGED_PAUSE_PRESET_DURATIONS",
+        "MANAGED_PAUSE_RESUME_DATE_MODES",
+        "MANAGED_RETENTION_OFFER_KINDS",
+        "ManagedPausePreset",
+        "OPEN_SET_PATTERN",
+        "POLICIES",
+        "RECIPE_AST_GREP_RULES",
+        "RECIPE_SCHEMA_V1",
+        "RecipeBrowserWiring",
+        "RecipeCredentialSpec",
+        "RecipeCredentialTarget",
+        "RecipeEslintConfigOptions",
+        "RecipeEslintFlatConfigEntry",
+        "RecipeValidationResult",
+        "RecipeWebhookRoute",
+        "RecipeWiring",
+        "StorefrontCommandMatcher",
+        "StorefrontFixtureDeclaration",
+        "StorefrontRegistryDefinition",
+        "StorefrontScenarioDeclaration",
+        "Tier2ProviderDescriptor",
+        "adapterVerdictFields",
+        "controlIdentity",
+        "copyVerdictJson",
+        "createRecipeEslintConfig",
+        "discoverTier2PlatformProviders",
+        "effectiveControl",
+        "hasPolicyExpectation",
+        "isManagedDatedPausePreset",
+        "isManagedPausePreset",
+        "isManagedPauseResumeDateMode",
+        "isManagedRetentionOfferKind",
+        "isName",
+        "isRecord",
+        "parseAccountRetentionFacts",
+        "progressOf",
+        "projectStorefrontRegistry",
+        "scenarioProblem",
+        "storefrontRegistry",
+        "validateAgainstJsonSchema",
+        "validateRecipeCspManifest",
+        "validateRecipeManifest"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+        "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 4,
+      "changes": [
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront/testing",
+          "summary": "Storefront testing selectors and request matchers",
+          "migration": "Move custom state selectors from `actions` to `states`, keeping action selectors in `actions`. Move `commands.keyHeader` beside `commands` in adapter and runner options, keeping `create` and `read` in `commands`. Harnesses using markup..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Inclusive multi-VAT class rates on composed quotes",
+          "migration": "Existing callers of `createDbBackedCommerceQuotePortV2` and single-rate `readFiscal` bindings continue working without changes. To enable per-SKU VAT classes on inclusive composed quotes, provide `publishedTaxClasses` on..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Optional recipient subdivision on fulfillment dispatch contracts"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Order-total discounts on mixed-VAT quotes and order drafts",
+          "migration": "apply `20261206140001_promoted_mixed_vat_order_draft.sql`, or the managed `20261206140000_managed_promoted_mixed_vat_orders.sql`, before passing `mixedVatOrderDiscounts: \"allocate\"`. A host with its own order-draft writer keeps the..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Storefront proof fault diagnostics",
+          "migration": "Existing scenario inputs and saved format-1 verdicts work as before. Use finding codes and step coordinates when checking the runner's findings."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Storefront proof requirements",
+          "migration": "Keep the same imports from `@openlup/platform/lifecycle` and `@openlup/platform/storefront/testing`. The API reports now follow the declarations into an internal module. Existing imports, proof files and fixture addresses continue to work."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/adapter-kit",
+          "summary": "Provider recipe CLI remote registry, Store Wiring Plan, and isolated verification"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/recipe-guardrails",
+          "summary": "Provider recipe CLI remote registry, Store Wiring Plan, and isolated verification"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/recipe-guardrails",
+          "summary": "Provider recipe guardrails subpath and forward-tolerant manifest v1.1",
+          "migration": "Existing v1 recipe manifests remain valid with `\"schemaVersion\": 1`. Recipe tests can import `validateRecipeManifest` and `validateRecipeCspManifest` directly from `@openlup/platform/recipe-guardrails` instead of reading..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/subscriptions/retention",
+          "summary": "Browser-safe subscription retention"
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Subscription inventory forecast input read order"
+        }
+      ]
+    },
     {
       "version": "1.6.0",
       "previousVersion": "1.5.1",
@@ -63,224 +204,224 @@
       "changes": [
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Customer pause commands accept the 61-day preset and can set or extend the current pause date. Native retention outcomes include attributed schedule and resize events and date edits under the...",
+          "audience": "npm",
           "migration": "Apply `20261202180002_subscription_retention.sql` before upgrading the native subscription command and reminder worker. Existing pause rows and receipts are preserved. Pause reminders use an end-specific key and continue to recognize..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Managed pause timers and account forecasts recognize a pause reopened at the same instant its predecessor closed. Malformed legacy reminder dates affect only their matching windows.",
+          "audience": "npm",
           "migration": "Apply `supabase/migrations/20261202180004_managed_retention_pause_ties.sql` after the managed retention migration."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Managed storefront checkout accepts mixed VAT and allocates charged delivery across rates. Managed mixed-rate renewals accept zero order discount and omit all shipping totals.",
+          "audience": "npm",
           "migration": "Apply `supabase/migrations/20261202180000_managed_mixed_vat_orders.sql` on the managed Supabase chain before enabling the quote port's per-line tax resolver. Include the fallback `taxProfile` and every profile the resolver can return in..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Managed subscriptions support a 61-day pause, customer date edits, attributed skip and reschedule outcomes, and optional history-based account nudges and pause forecasts.",
+          "audience": "npm",
           "migration": "Apply `supabase/migrations/20261202180001_subscription_retention.sql` before exposing the commands. Timed auto-resume shifts the original anchor by the full pause window with an execution-time floor. An in-flight pause can have a..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Mount a provider-backed payment form with the experimental `PaymentElementBinding` and `attachPaymentElement`. The form adds the `submit_payment` and `reload_payment_form` action anchors....",
+          "audience": "npm",
           "migration": "Add labels for the new action and state names in exhaustive maps declared with `satisfies Labels<…>`."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Report managed storefront region fields, destination tax at checkout and stored recurring-consent evidence as supported; add `storefrontAnchor.field.address_region` while retaining the embedded...",
+          "audience": "npm",
           "migration": "If you maintain an exhaustive label map over `storefrontAnchor.field`, add a label for `address_region`."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Sell status reports recorded purchase-continuation proof for the current build. Both required tiers must qualify. The PostgreSQL pending-activation gap remains visible."
+          "summary": "Sell status reports recorded purchase-continuation proof for the current build. Both required tiers must qualify. The PostgreSQL pending-activation gap remains visible.",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Starter application file upgrade plans describe owned-file, owned-directory, line-ending and managed-region conflicts with repair guidance. Storefront verdicts can carry an upgrade version pair."
+          "summary": "Starter application file upgrade plans describe owned-file, owned-directory, line-ending and managed-region conflicts with repair guidance. Storefront verdicts can carry an upgrade version pair.",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Storefront readiness credits tier-compatible observers and reports why a current verdict was refused. Purchase-continuation readiness requires the pending-activation fixture proof and reports the..."
+          "summary": "Storefront readiness credits tier-compatible observers and reports why a current verdict was refused. Purchase-continuation readiness requires the pending-activation fixture proof and reports the...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Storefront testing adds the `account.signed_in` state and a scripted read of an active subscription with a store-supplied product."
+          "summary": "Storefront testing adds the `account.signed_in` state and a scripted read of an active subscription with a store-supplied product.",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The S3 blob adapter supports create-only and exact-length signed PUT grants for verified deployments. Enable verified constraints server-side via `BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS` or pass..."
+          "summary": "The S3 blob adapter supports create-only and exact-length signed PUT grants for verified deployments. Enable verified constraints server-side via `BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS` or pass...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "The native winback policy accepts `excludedCancelReasonCodes`, a list of unique, non-empty strings from your store's cancellation reasons. Exact matches are excluded at planning and again before...",
+          "audience": "npm",
           "migration": "Apply `20261202180003_subscriber_winback_exclusions.sql` before setting `excludedCancelReasonCodes` in `subscriber_winback_policy`. Omit the field or use an empty list to preserve current eligibility."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The storefront fixture catalogue marks the same-attempt card retry and resumed handoff as addressable. The starter's State Contact Sheet captures both states from their existing fixture routes at..."
+          "summary": "The storefront fixture catalogue marks the same-attempt card retry and resumed handoff as addressable. The starter's State Contact Sheet captures both states from their existing fixture routes at...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "`BlobStoragePort.signedUploadUrl` accepts optional `noOverwrite` and `contentLengthBytes` for atomic create-only uploads and exact PUT body length. Adapters that offer constrained grants refuse..."
+          "summary": "`BlobStoragePort.signedUploadUrl` accepts optional `noOverwrite` and `contentLengthBytes` for atomic create-only uploads and exact PUT body length. Adapters that offer constrained grants refuse...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "`openlup verify` reports purchase continuation support, host bindings, build-matched verdict coverage and storefront sell status when the application supplies storefront observations."
+          "summary": "`openlup verify` reports purchase continuation support, host bindings, build-matched verdict coverage and storefront sell status when the application supplies storefront observations.",
+          "audience": "npm"
         },
         {
           "kind": "feature",
+          "summary": "`@openlup/core/platform-runtime` adds optional private object-storage operations to `BlobStoragePort`: `read?(key)`, `signedReadUrl?(key, { expiresInSeconds })` and `signedUploadUrl?(key, {...",
           "audience": "npm",
-          "subpath": "@openlup/core/platform-runtime",
-          "summary": "`@openlup/core/platform-runtime` adds optional private object-storage operations to `BlobStoragePort`: `read?(key)`, `signedReadUrl?(key, { expiresInSeconds })` and `signedUploadUrl?(key, {..."
+          "subpath": "@openlup/core/platform-runtime"
         },
         {
           "kind": "feature",
+          "summary": "`@openlup/core/readiness` adds the optional `ReadinessInput.storefront` field and its `StorefrontReadinessObservation` type. Both are experimental. - Storefront observations can report a...",
           "audience": "npm",
-          "subpath": "@openlup/core/readiness",
-          "summary": "`@openlup/core/readiness` adds the optional `ReadinessInput.storefront` field and its `StorefrontReadinessObservation` type. Both are experimental. - Storefront observations can report a..."
+          "subpath": "@openlup/core/readiness"
         },
         {
           "kind": "feature",
+          "summary": "Hardens HTTP payload limits, query parsing, and Node HTTP server timeouts across `@openlup/platform`:",
           "audience": "npm",
-          "subpath": "@openlup/platform/adapter-kit",
-          "summary": "Hardens HTTP payload limits, query parsing, and Node HTTP server timeouts across `@openlup/platform`:"
+          "subpath": "@openlup/platform/adapter-kit"
         },
         {
           "kind": "feature",
+          "summary": "`@openlup/platform/blob` adds optional private object-storage operations across its adapters while preserving existing default and unset paths:",
           "audience": "npm",
-          "subpath": "@openlup/platform/blob",
-          "summary": "`@openlup/platform/blob` adds optional private object-storage operations across its adapters while preserving existing default and unset paths:"
+          "subpath": "@openlup/platform/blob"
         },
         {
           "kind": "feature",
+          "summary": "Hardens HTTP payload limits, query parsing, and Node HTTP server timeouts across `@openlup/platform`:",
           "audience": "npm",
-          "subpath": "@openlup/platform/channels/server",
-          "summary": "Hardens HTTP payload limits, query parsing, and Node HTTP server timeouts across `@openlup/platform`:"
+          "subpath": "@openlup/platform/channels/server"
         },
         {
           "kind": "feature",
+          "summary": "Hardens direct customer magic-link admission and adds opt-in client IP resolution for checkout payer evidence:",
           "audience": "npm",
-          "subpath": "@openlup/platform/commerce/server",
-          "summary": "Hardens direct customer magic-link admission and adds opt-in client IP resolution for checkout payer evidence:"
+          "subpath": "@openlup/platform/commerce/server"
         },
         {
           "kind": "feature",
+          "summary": "Improve portability and optional-peer diagnostics across `@openlup/platform`:",
           "audience": "npm",
-          "subpath": "@openlup/platform/communications/contracts",
-          "summary": "Improve portability and optional-peer diagnostics across `@openlup/platform`:"
+          "subpath": "@openlup/platform/communications/contracts"
         },
         {
           "kind": "feature",
+          "summary": "Hardens HTTP payload limits, query parsing, and Node HTTP server timeouts across `@openlup/platform`:",
           "audience": "npm",
-          "subpath": "@openlup/platform/http",
-          "summary": "Hardens HTTP payload limits, query parsing, and Node HTTP server timeouts across `@openlup/platform`:"
+          "subpath": "@openlup/platform/http"
         },
         {
           "kind": "feature",
+          "summary": "Hardens direct customer magic-link admission and adds opt-in client IP resolution for checkout payer evidence:",
           "audience": "npm",
-          "subpath": "@openlup/platform/identity",
-          "summary": "Hardens direct customer magic-link admission and adds opt-in client IP resolution for checkout payer evidence:"
+          "subpath": "@openlup/platform/identity"
         },
         {
           "kind": "feature",
+          "summary": "`@openlup/platform/observability/testing` now exports `__resetDeprecationNoticeRegistryForTests`, and the test-only export on `@openlup/platform/observability` is marked `@deprecated` for removal...",
           "audience": "npm",
           "subpath": "@openlup/platform/observability",
-          "summary": "`@openlup/platform/observability/testing` now exports `__resetDeprecationNoticeRegistryForTests`, and the test-only export on `@openlup/platform/observability` is marked `@deprecated` for removal...",
           "migration": "Update test suites importing `__resetDeprecationNoticeRegistryForTests` from `@openlup/platform/observability` to import it from `@openlup/platform/observability/testing` instead. Existing 1.x callers continue to work without changes."
         },
         {
           "kind": "feature",
+          "summary": "`@openlup/platform/observability/testing` now exports `__resetDeprecationNoticeRegistryForTests`, and the test-only export on `@openlup/platform/observability` is marked `@deprecated` for removal...",
           "audience": "npm",
           "subpath": "@openlup/platform/observability/testing",
-          "summary": "`@openlup/platform/observability/testing` now exports `__resetDeprecationNoticeRegistryForTests`, and the test-only export on `@openlup/platform/observability` is marked `@deprecated` for removal...",
           "migration": "Update test suites importing `__resetDeprecationNoticeRegistryForTests` from `@openlup/platform/observability` to import it from `@openlup/platform/observability/testing` instead. Existing 1.x callers continue to work without changes."
         },
         {
           "kind": "feature",
+          "summary": "Add the experimental exports `createFixtureBindings`, `storefrontFixtureStates` and `StorefrontFixtureState` on the testing subpath `@openlup/platform/storefront/testing`. Scripted transports...",
           "audience": "npm",
-          "subpath": "@openlup/platform/storefront/testing",
-          "summary": "Add the experimental exports `createFixtureBindings`, `storefrontFixtureStates` and `StorefrontFixtureState` on the testing subpath `@openlup/platform/storefront/testing`. Scripted transports..."
+          "subpath": "@openlup/platform/storefront/testing"
         },
         {
           "kind": "feature",
+          "summary": "`@openlup/platform/subscriptions` adds the experimental `resolveCancelOffers` and `slideTarget` helpers. To opt in, pass the displayed reasons, category mapping, unanswered and suppressed...",
           "audience": "npm",
-          "subpath": "@openlup/platform/subscriptions",
-          "summary": "`@openlup/platform/subscriptions` adds the experimental `resolveCancelOffers` and `slideTarget` helpers. To opt in, pass the displayed reasons, category mapping, unanswered and suppressed..."
+          "subpath": "@openlup/platform/subscriptions"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Clarify the storefront recipes' 1.5.0 starter file floor. The fixture proof, state-list and `mark-disposable` commands first ship in the 1.6.0 starter. If you use an older starter, including..."
+          "summary": "Clarify the storefront recipes' 1.5.0 starter file floor. The fixture proof, state-list and `mark-disposable` commands first ship in the 1.6.0 starter. If you use an older starter, including...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Corrects the managed Storage transfer proof fixture to record the Cache-Control value it writes to S3, and checks that projection rejects a mismatched value."
+          "summary": "Corrects the managed Storage transfer proof fixture to record the Cache-Control value it writes to S3, and checks that projection rejects a mismatched value.",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Harden storefront purchase continuation, page-handle testing and starter client resilience:"
+          "summary": "Harden storefront purchase continuation, page-handle testing and starter client resilience:",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Storefront scenario proofs now require each offered control to be actionable while the expected state is visible. The Playwright page handle checks offers without clicking. A custom page handle..."
+          "summary": "Storefront scenario proofs now require each offered control to be actionable while the expected state is visible. The Playwright page handle checks offers without clicking. A custom page handle...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The purchase continuation controller refuses a submit when storage no longer matches the admitted continuation identity and attempt, or the payload fingerprint under the selected policy. The..."
+          "summary": "The purchase continuation controller refuses a submit when storage no longer matches the admitted continuation identity and attempt, or the payload fingerprint under the selected policy. The...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "When a starter ownership inventory reserves `owned/client/`, `openlup upgrade` refuses snapshots that manage the directory, an ancestor, or any file inside it. Apply stops before writing any files..."
+          "summary": "When a starter ownership inventory reserves `owned/client/`, `openlup upgrade` refuses snapshots that manage the directory, an ancestor, or any file inside it. Apply stops before writing any files...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "`createCheckoutRecoveryInspection` presents `terminalStatus: 'paid'` and `paidOrder` only after a fresh token inspection, read after the order and payment reads, confirms a current link (`active`...",
+          "audience": "npm",
           "migration": "No schema or configuration change. A caller that showed paid status to holders of expired links should send those buyers to sign in. The token port's `inspect` is now called once more when an inspection reaches a paid answer."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "`openlup-context` improves CLI argument handling and subcommand ergonomics: `openlup-context search` now accepts `--root <dir>` and the `--` end-of-options separator for queries starting with `-`,..."
+          "summary": "`openlup-context` improves CLI argument handling and subcommand ergonomics: `openlup-context search` now accepts `--root <dir>` and the `--` end-of-options separator for queries starting with `-`,...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
+          "summary": "Hardens object-storage key validation and webhook X.509 certificate verification:",
           "audience": "npm",
-          "subpath": "@openlup/platform/blob",
-          "summary": "Hardens object-storage key validation and webhook X.509 certificate verification:"
+          "subpath": "@openlup/platform/blob"
         },
         {
           "kind": "fix",
+          "summary": "Restore the `@openlup/platform/blob` SDK loader type from 1.5.1. Custom loaders can again use PUT constructors that require a body, send results with private body fields, or SDKs with their own...",
           "audience": "npm",
-          "subpath": "@openlup/platform/blob",
-          "summary": "Restore the `@openlup/platform/blob` SDK loader type from 1.5.1. Custom loaders can again use PUT constructors that require a body, send results with private body fields, or SDKs with their own..."
+          "subpath": "@openlup/platform/blob"
         },
         {
           "kind": "fix",
+          "summary": "`@openlup/platform/blob` now distinguishes missing objects from failed existence checks. Failed checks reject with `blob_exists_unavailable` and retain the underlying error as the cause. Listings...",
           "audience": "npm",
-          "subpath": "@openlup/platform/blob",
-          "summary": "`@openlup/platform/blob` now distinguishes missing objects from failed existence checks. Failed checks reject with `blob_exists_unavailable` and retain the underlying error as the cause. Listings..."
+          "subpath": "@openlup/platform/blob"
         }
       ]
     },

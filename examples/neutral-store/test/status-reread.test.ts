@@ -742,20 +742,26 @@ test('client routing disposes the outgoing page before it replaces the content',
 });
 
 test('the payment-status page starts every status read through the machine, each request with the remaining budget', async () => {
-  const source = await readFile(join(root, 'client/pages/checkout-completion-page.ts'), 'utf8');
-  const page = source.slice(source.indexOf('export function completionPage'), source.indexOf('\nexport function', source.indexOf('export function completionPage') + 1));
-  assert.match(page, /context\.onDispose\(\(\) => \{ reread\.dispose\(\); \}\);/);
+  const pageSource = await readFile(join(root, 'client/pages/checkout-completion-page.ts'), 'utf8');
+  const view = pageSource.slice(pageSource.indexOf('export function completionPage'));
+  // The page disposes its flow, which disposes the machine; the page itself never reads.
+  assert.match(view, /context\.onDispose\(\(\) => \{ flow\.dispose\(\); dropCard\(\); \}\);/);
+  assert.doesNotMatch(view, /\b(?:act|actWithNewKey)\(|\binspect\(/);
+  const source = await readFile(join(root, 'shared/checkout-flow.ts'), 'utf8');
+  const page = source.slice(source.indexOf('// Completion: authoritative reads and payment actions.'));
+  const dispose = page.slice(page.indexOf('    dispose() {'), page.indexOf('    async updateReview('));
+  assert.match(dispose, /reread\.dispose\(\);/);
   // The inspection is called only by the machine, and the first load is the machine's start.
   assert.deepEqual(page.match(/\binspect\(/g), ['inspect('], 'only the machine calls the inspection');
   assert.match(page, /read: \(\{ kind, budget \}\) => inspect\(kind, budget\),/);
   assert.equal(page.match(/reread\.start\(\);/g)?.length, 1);
   assert.doesNotMatch(page, /void inspect|\binspectOnce\b/);
   // One status request site; it reads the budget once and never passes no timeout.
-  assert.deepEqual(page.match(/\b(?:act|actWithNewKey)\(/g), ['actWithNewKey(']);
-  assert.match(page, /const timeoutMs = reading\.remaining\(\);\s*if \(timeoutMs === null\) return null;\s*const result = await actWithNewKey\(operation, input, timeoutMs\);/);
+  const inspect = page.slice(page.indexOf('const inspect = async'), page.indexOf('const reread:'));
+  assert.deepEqual(inspect.match(/\b(?:act|actWithNewKey|options\.transport)\(/g), ['actWithNewKey(']);
+  assert.match(inspect, /const timeoutMs = reading\.remaining\(\);\s*if \(timeoutMs === null\) return null;\s*const result = await actWithNewKey\(operation, input, timeoutMs\);/);
   // The inspection returns before any request when the machine invalidated the read.
-  const inspect = page.slice(page.indexOf('const inspect = async'));
-  assert.ok(inspect.indexOf('if (!reading.current()) return noAnswer;') < inspect.indexOf("ask({ operation: 'checkout."));
+  assert.ok(inspect.indexOf('if (!reading.current() || disposed) return noAnswer;') < inspect.indexOf("ask({ operation: 'checkout."));
   // A loop reading of a shown pending attempt ends at a definite refusal of the payment read, before any view of it;
   // elsewhere the refusal keeps the payment form.
   const paymentRead = inspect.slice(inspect.indexOf("const execution = await ask({ operation: 'checkout.payment'"));
@@ -767,5 +773,5 @@ test('the payment-status page starts every status read through the machine, each
   // A new payment refused while an earlier attempt has no known outcome shows the wait and re-enters through the machine.
   const unresolved = page.slice(page.indexOf('if (!paymentOutcomePending.has(code)) return;'));
   assert.ok(unresolved.length > 0 && unresolved.indexOf('reread.action();') > 0
-    && unresolved.indexOf('reread.action();') < unresolved.indexOf('})));'),'the outcome-pending refusal calls reread.action()');
+    && unresolved.indexOf('reread.action();') < unresolved.indexOf('},\n    });'), 'the outcome-pending refusal calls reread.action()');
 });

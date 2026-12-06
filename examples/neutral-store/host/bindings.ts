@@ -16,6 +16,9 @@ import type { installationFinding } from '../shared/refusals.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import type { composeCatalogueStorefront } from './catalogue-storefront.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
+import type { FulfillmentProviderRegistry } from '@openlup/platform/fulfillment/contracts';
+import type { EmailTransport } from '@openlup/platform/communications';
+import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import { sandboxDisabledRefusal } from './checkout-recovery.ts';
 
 export interface VerifiedActor {
@@ -66,6 +69,25 @@ export interface ApplicationBindings {
   paymentWebhook?: PaymentWebhookBinding;
   /** Optional Payment Element CSP directive additions when an interactive card rail is mounted. */
   paymentElement?: OwnedPaymentElement;
+  /** Optional application-owned provider seam compositions (programmatic only; never serialized over HTTP). */
+  ownedSeams?: {
+    readonly paymentRail?: {
+      readonly mode: 'sandbox' | 'provider';
+      readonly providerKinds: readonly string[];
+    };
+    readonly fulfillment?: {
+      readonly mode: 'sandbox' | 'provider';
+      readonly registry: FulfillmentProviderRegistry | null;
+    };
+    readonly email?: {
+      readonly mode: 'sandbox' | 'provider';
+      readonly transport: EmailTransport;
+    };
+    readonly invoicing?: {
+      readonly mode: 'sandbox' | 'provider';
+      readonly provider: InvoiceProviderPort | null;
+    };
+  };
   /** Native compositions declare sandbox write admission. A true value also opts the owned client in. */
   sandboxPayments?: boolean;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;

@@ -5,6 +5,7 @@
   "providerKind": "paypal",
   "displayName": "PayPal Checkout (Orders API v2)",
   "summary": "Zero-SDK PayPal Orders API v2 recipe supporting hosted approve redirects, OAuth2 client_credentials token management, synchronous readback, refund/dispute observation, and verify-webhook-signature + readback webhooks.",
+  "providerApiVersion": "Orders v2",
   "regions": [
     "global",
     "US",
@@ -12,9 +13,19 @@
     "EU",
     "APAC"
   ],
+  "capabilityTags": [
+    "hosted-checkout",
+    "redirect",
+    "wallets",
+    "cards",
+    "oauth2-client-credentials",
+    "readback",
+    "refund-observation",
+    "webhooks"
+  ],
   "status": "verified",
   "openlupPlatformRange": "^1.4.0",
-  "testedAgainstPlatformVersion": "1.4.0-dev",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/core/payment",
     "@openlup/platform/payments",
@@ -73,6 +84,54 @@
     "refundCreate": "unsupported",
     "authorizationCaptureSplit": "unsupported"
   },
+  "wiring": {
+    "factoryExport": "createPayPalPaymentAdapter",
+    "configTypeExport": "PayPalPaymentAdapterConfig",
+    "webhookVerifierExport": "createPayPalWebhookVerifier",
+    "starterSeam": "owned/payment-rail.ts",
+    "starterMountSymbol": "createOwnedPaymentRail",
+    "webhookRoute": {
+      "method": "POST",
+      "suggestedPath": "/api/bff/payment/webhooks/paypal",
+      "ackStatus": 200,
+      "transportAuthNote": "Verified via POST /v1/notifications/verify-webhook-signature followed by authoritative order readback."
+    }
+  },
+  "credentials": [
+    {
+      "configKey": "clientId",
+      "envSuggestion": "PAYPAL_CLIENT_ID",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "clientSecret",
+      "envSuggestion": "PAYPAL_CLIENT_SECRET",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "webhookId",
+      "envSuggestion": "PAYPAL_WEBHOOK_ID",
+      "secret": false,
+      "required": true,
+      "target": "webhook",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"

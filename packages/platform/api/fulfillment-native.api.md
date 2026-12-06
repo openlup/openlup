@@ -139,6 +139,7 @@ export declare const nativeFulfillmentCommerceResponseSchemas: {
                 line1: z.ZodNullable<z.ZodString>;
                 line2: z.ZodNullable<z.ZodString>;
                 city: z.ZodNullable<z.ZodString>;
+                subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
                 postalCode: z.ZodNullable<z.ZodString>;
                 country: z.ZodNullable<z.ZodString>;
                 selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -155,6 +156,7 @@ export declare const nativeFulfillmentCommerceResponseSchemas: {
                 line1: z.ZodNullable<z.ZodString>;
                 line2: z.ZodNullable<z.ZodString>;
                 city: z.ZodNullable<z.ZodString>;
+                subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
                 postalCode: z.ZodNullable<z.ZodString>;
                 country: z.ZodNullable<z.ZodString>;
                 selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -304,6 +306,7 @@ export declare const nativeFulfillmentCommerceResponseSchemas: {
                     line1: z.ZodNullable<z.ZodString>;
                     line2: z.ZodNullable<z.ZodString>;
                     city: z.ZodNullable<z.ZodString>;
+                    subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
                     postalCode: z.ZodNullable<z.ZodString>;
                     country: z.ZodNullable<z.ZodString>;
                     selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -320,6 +323,7 @@ export declare const nativeFulfillmentCommerceResponseSchemas: {
                     line1: z.ZodNullable<z.ZodString>;
                     line2: z.ZodNullable<z.ZodString>;
                     city: z.ZodNullable<z.ZodString>;
+                    subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
                     postalCode: z.ZodNullable<z.ZodString>;
                     country: z.ZodNullable<z.ZodString>;
                     selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -473,6 +477,7 @@ export declare const nativeFulfillmentCommerceResponseSchemas: {
                     line1: z.ZodNullable<z.ZodString>;
                     line2: z.ZodNullable<z.ZodString>;
                     city: z.ZodNullable<z.ZodString>;
+                    subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
                     postalCode: z.ZodNullable<z.ZodString>;
                     country: z.ZodNullable<z.ZodString>;
                     selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -489,6 +494,7 @@ export declare const nativeFulfillmentCommerceResponseSchemas: {
                     line1: z.ZodNullable<z.ZodString>;
                     line2: z.ZodNullable<z.ZodString>;
                     city: z.ZodNullable<z.ZodString>;
+                    subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
                     postalCode: z.ZodNullable<z.ZodString>;
                     country: z.ZodNullable<z.ZodString>;
                     selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -584,6 +590,7 @@ export declare const nativeDeliveryContactSchema: z.ZodObject<{
     line1: z.ZodNullable<z.ZodString>;
     line2: z.ZodNullable<z.ZodString>;
     city: z.ZodNullable<z.ZodString>;
+    subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
     postalCode: z.ZodNullable<z.ZodString>;
     country: z.ZodNullable<z.ZodString>;
     selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -609,6 +616,7 @@ export declare const nativeDeliveryContactResolutionSchema: z.ZodObject<{
         line1: z.ZodNullable<z.ZodString>;
         line2: z.ZodNullable<z.ZodString>;
         city: z.ZodNullable<z.ZodString>;
+        subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         postalCode: z.ZodNullable<z.ZodString>;
         country: z.ZodNullable<z.ZodString>;
         selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -625,6 +633,7 @@ export declare const nativeDeliveryContactResolutionSchema: z.ZodObject<{
         line1: z.ZodNullable<z.ZodString>;
         line2: z.ZodNullable<z.ZodString>;
         city: z.ZodNullable<z.ZodString>;
+        subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         postalCode: z.ZodNullable<z.ZodString>;
         country: z.ZodNullable<z.ZodString>;
         selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -644,6 +653,7 @@ export declare const nativeDeliveryContactProjectionSchema: z.ZodObject<{
         line1: z.ZodNullable<z.ZodString>;
         line2: z.ZodNullable<z.ZodString>;
         city: z.ZodNullable<z.ZodString>;
+        subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         postalCode: z.ZodNullable<z.ZodString>;
         country: z.ZodNullable<z.ZodString>;
         selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -660,6 +670,7 @@ export declare const nativeDeliveryContactProjectionSchema: z.ZodObject<{
         line1: z.ZodNullable<z.ZodString>;
         line2: z.ZodNullable<z.ZodString>;
         city: z.ZodNullable<z.ZodString>;
+        subdivision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         postalCode: z.ZodNullable<z.ZodString>;
         country: z.ZodNullable<z.ZodString>;
         selectedDelivery: z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
@@ -711,6 +722,7 @@ export declare function createPostgresDeliveryContactReadPort(executor: PgExecut
             selectedDelivery: Record<string, unknown> | null;
             deliveryInstructions: string | null;
             courierInstructions: string | null;
+            subdivision?: string | null | undefined;
         } | null;
         contact: {
             schemaVersion: 1;
@@ -727,6 +739,7 @@ export declare function createPostgresDeliveryContactReadPort(executor: PgExecut
             selectedDelivery: Record<string, unknown> | null;
             deliveryInstructions: string | null;
             courierInstructions: string | null;
+            subdivision?: string | null | undefined;
         } | null;
         contactDigest: string | null;
     }>;

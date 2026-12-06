@@ -194,6 +194,7 @@
     "host/purchase-composition.ts",
     "client/purchase.ts",
     "client/status-reread.ts",
+    "shared/status-reread.ts",
     "playwright.database.config.ts",
     "test/interim-pricing.test.ts",
     "host/checkout-attempts.ts",
@@ -247,6 +248,9 @@
     "test/status-reread.test.ts",
     "client/quote-acceptance.ts",
     "shared/checkout-review.ts",
+    "shared/checkout-flow.ts",
+    "shared/checkout-credentials.ts",
+    "test/checkout-flow.test.ts",
     "shared/fixture-banner.ts",
     "host/quote-secret.ts",
     "test/acquisition-quote.test.ts",
@@ -361,6 +365,7 @@
     "test/fixtures/client-unit/vite.config.mjs.txt",
     "test/editor-contracts.test.ts",
     "test/editor-mail.test.ts",
+    "test/recipes-e2e.test.ts",
     "test/subscription-models.test.ts",
     "test/subscription-routes.test.ts",
     "release-inputs/openlup-core-v0.43.0/manifest.json",
@@ -372,6 +377,9 @@
     "release-inputs/openlup-core-v1.4.0/snapshot.json",
     "release-inputs/openlup-core-v1.5.0/snapshot.json",
     "release-inputs/openlup-core-v1.5.1/snapshot.json",
-    "release-inputs/openlup-core-v1.6.0/snapshot.json"
+    "release-inputs/openlup-core-v1.6.0/manifest.json",
+    "release-inputs/openlup-core-v1.6.0/package-lock.json",
+    "release-inputs/openlup-core-v1.6.0/snapshot.json",
+    "release-inputs/openlup-core-v1.7.0/snapshot.json"
   ]
 }

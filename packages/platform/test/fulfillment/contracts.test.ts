@@ -92,4 +92,5 @@ it("prepares actual command evidence before claim/begin and prepares again after
   expect(Object.keys(claimed.record).sort()).toEqual(["dispatchRef", "requestKey", "fulfillmentRef", "orderRef", "parcelRef", "mode", "evidence", "externalRef", "status", "replayed"].sort());
   expect(await adapter.prepare({ ...request, selection: { ...request.selection, providerRef: null } })).toMatchObject({ kind: "refused", refusal: { reason: "selection_required" } });
   expect(await adapter.prepare({ ...request, lines: [] })).toMatchObject({ kind: "refused", refusal: { reason: "not_dispatchable" } });
+  expectTypeOf<FulfillmentDispatchRequest["recipient"]["subdivision"]>().toEqualTypeOf<string | null | undefined>();
 });

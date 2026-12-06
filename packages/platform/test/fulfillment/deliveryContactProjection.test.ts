@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 import { nativeDeliveryContactProjection, nativeDeliveryContactResolutionSchema } from '../../src/fulfillment/native/deliveryContact.js';
+import { applyFrozenParcel, applyParcelContact, applyVerifiedDestination, parcelContact } from '../../src/fulfillment/native/parcelContact.js';
+import type { FulfillmentDispatchRequest } from '../../src/fulfillment/contracts/index.js';
 import { omsDeliveryContactResolutionSchema } from '../../src/commerce/oms/omsContractReadAuxSchemas.js';
 import { buildOmsDeliveryContactProjection } from '../../src/commerce/model/omsReadModelRowCore.js';
 import { createPostgresCommerceOmsPort } from '@openlup/platform/commerce/server/postgres';
@@ -39,4 +41,32 @@ it.each([
 ])('preserves correction SQLSTATE %s and the managed refusal semantics for %s', async (code, message, reason) => {
   const port = createPostgresCommerceOmsPort({ async query() { throw { code, message: 'database refusal', details: message, hint: '' }; } });
   await expect(port.updateShippingAddress({ idempotencyKey: 'synthetic-key', orderId: 'order', actorUserId: 'operator', address: { recipientName: 'Recipient', contactEmail: 'r@example.test', contactPhone: '+00001', line1: 'Street 1', city: 'Example', postalCode: '00001', country: 'ZZ' }, expectedRevision: 1, expectedContactDigest: 'a'.repeat(32) })).rejects.toMatchObject({ details: { code, reason } });
+});
+
+it('preserves optional subdivision across native delivery and parcel contact helpers while omitting it when unset', () => {
+  const contactWithSubdivision = { schemaVersion: 1 as const, revision: 1, source: 'checkout', recipientName: 'Recipient', contactEmail: 'r@example.test', contactPhone: '+15550100',
+    line1: '100 Market St', line2: null, city: 'San Francisco', subdivision: ' CA ', postalCode: '94105', country: 'US', selectedDelivery: null, deliveryInstructions: null, courierInstructions: null };
+  const parsed = nativeDeliveryContactResolutionSchema.parse({ resolutionVersion: 1, scope: 'parcel', baseline: contactWithSubdivision, contact: contactWithSubdivision, contactDigest: 'b'.repeat(32) });
+  expect(nativeDeliveryContactProjection(parsed, 'created', []).effective?.subdivision).toBe('CA');
+
+  const base: FulfillmentDispatchRequest = {
+    requestKey: 'req-1', fulfillmentRef: 'ful-1', orderRef: 'ord-1', orderNumber: '1001', parcelRef: 'par-1',
+    contactRevision: { schemaVersion: 1, source: 'checkout', revision: 1 },
+    recipient: { name: 'Recipient', email: 'r@example.test', phone: '+15550100', line1: '100 Market St', line2: null, city: 'San Francisco', subdivision: 'CA', postalCode: '94105', country: 'US', deliveryInstructions: null, courierInstructions: null },
+    lines: [{ skuRef: 'sku-1', title: 'Item', quantity: 1, productRef: null, packRef: null }],
+    selection: { providerRef: 'warehouse', carrierRef: 'ups', serviceRef: 'ground', deliveryKind: 'courier', pickupPoint: null },
+  };
+  const serialized = parcelContact(base);
+  expect(serialized.subdivision).toBe('CA');
+  expect(applyParcelContact(base, serialized).recipient.subdivision).toBe('CA');
+  expect(applyFrozenParcel(base, { sequenceNo: 1, contact: serialized, lines: [{ sku: 'sku-1', title: 'Item', quantity: 1 }] }).recipient.subdivision).toBe('CA');
+  expect(applyVerifiedDestination(base, { schemaVersion: 1, source: 'checkout', revision: 1, service: { providerRef: 'warehouse', carrierRef: 'ups', serviceRef: 'ground' }, address: { line1: '100 Market St', city: 'San Francisco', subdivision: 'CA', postalCode: '94105', country: 'US' }, recipient: { recipientName: 'Recipient', contactPhone: '+15550100' } }).recipient.subdivision).toBe('CA');
+
+  const withoutSubdivision: FulfillmentDispatchRequest = {
+    ...base,
+    recipient: { name: 'Recipient', email: 'r@example.test', phone: '+15550100', line1: '100 Market St', line2: null, city: 'San Francisco', postalCode: '94105', country: 'US', deliveryInstructions: null, courierInstructions: null },
+  };
+  const serializedWithout = parcelContact(withoutSubdivision);
+  expect('subdivision' in serializedWithout).toBe(false);
+  expect('subdivision' in applyParcelContact(withoutSubdivision, serializedWithout).recipient).toBe(false);
 });

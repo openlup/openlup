@@ -311,6 +311,7 @@ export interface FulfillmentDispatchRequest {
         line1: string;
         line2: string | null;
         city: string;
+        subdivision?: string | null;
         postalCode: string;
         country: string;
         deliveryInstructions: string | null;

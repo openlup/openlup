@@ -34,6 +34,13 @@ export interface DbBackedCommerceQuotePortDeps<Request extends CreateQuoteReques
    * Hosts verifying mixed-VAT quotes via `createCommerceQuoteSchemas` must pass `allowMixedVatRates: true`.
    */
   resolveLineTaxProfile?: (item: Item, line: CartLineInput) => CommerceTaxProfile;
+  /**
+   * How a mixed-VAT quote treats an `order_total` discount. `"refuse"`, the default, rejects
+   * the quote with `mixed_vat_order_discount_unsupported`, as in 1.6.0. `"allocate"` splits the
+   * discount across the VAT rates; choose it only when the host's order-draft writer stores that
+   * allocation, such as the platform writer from `20261206140001_promoted_mixed_vat_order_draft.sql`.
+   */
+  mixedVatOrderDiscounts?: "refuse" | "allocate";
   regionCode: string;
   currency: string;
   now?: () => string;
@@ -65,6 +72,7 @@ export function createDbBackedCommerceQuotePort<
     quoteCatalogReadPort, isStrictD1Quote, pricingResolverPort,
     commercePriceAuthorityPort, shippingFlatMinor, resolveAutomaticQuotePromotions,
     applyPromotionCodesV2, hasPromotionCodePort, lineContext, quoteContext, resolveQuoteShippingPromotions,
+    mixedVatOrderDiscounts = "refuse",
   } = deps;
   assertSupportedCommerceTaxProfile(taxProfile, supportedTaxProfiles);
   const money = moneyIn(currency);
@@ -287,11 +295,9 @@ export function createDbBackedCommerceQuotePort<
             { reason: "mixed_vat_line_discount_unsupported" },
           );
         }
-        // The native promoted order-draft writer rewrites the order items when an order
-        // discount applies: it allocates the discounted subtotal with its own tie-break and
-        // splits a line into whole-unit-price rows. Its stored item nets and tax could then
-        // disagree with this quote, so refuse that shape until the writer matches.
-        if (orderDiscountMinor > 0) {
+        // A host whose order-draft writer predates the allocating writer would store item nets
+        // and tax that disagree with this quote, so it keeps the refusal unless it opts in.
+        if (orderDiscountMinor > 0 && mixedVatOrderDiscounts !== "allocate") {
           throw new CommerceQuoteError(
             "PRICING_INVARIANT_VIOLATION",
             "Order discounts are not supported on mixed-VAT quotes",
@@ -308,6 +314,13 @@ export function createDbBackedCommerceQuotePort<
           shippingDiscountMinor,
         });
         if (!mixed) {
+          if (orderDiscountMinor > subtotalGrossMinor || shippingDiscountMinor > shippingGrossMinor) {
+            throw new CommerceQuoteError(
+              "PRICING_INVARIANT_VIOLATION",
+              "Mixed-VAT discount exceeds merchandise or shipping gross basis",
+              { reason: "mixed_vat_discount_exceeds_basis" },
+            );
+          }
           throw new CommerceQuoteError(
             "PRICING_INVARIANT_VIOLATION",
             "Mixed-VAT shipping cannot be allocated without positive merchandise basis",

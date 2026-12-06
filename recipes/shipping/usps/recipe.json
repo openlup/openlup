@@ -5,13 +5,20 @@
   "providerKind": "usps",
   "displayName": "USPS Domestic Prices (API v3)",
   "summary": "Zero-SDK USPS Domestic Prices API v3 recipe with single-flight OAuth2 client_credentials auth, pinned HTTPS egress, US 5-digit ZIP pre-flight, metric-to-imperial conversion, and exact BigInt rate parsing.",
+  "providerApiVersion": "Domestic Prices v3",
   "regions": [
     "US",
     "NA"
   ],
+  "capabilityTags": [
+    "us-domestic",
+    "rate-quoting",
+    "oauth2-client-credentials",
+    "courier"
+  ],
   "status": "verified",
   "openlupPlatformRange": "^1.4.0",
-  "testedAgainstPlatformVersion": "1.4.0-dev",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/platform/shipping",
     "@openlup/platform/shipping/contracts"
@@ -50,6 +57,36 @@
     ],
     "requiresCredentials": true
   },
+  "wiring": {
+    "factoryExport": "createUspsCarrierRateAdapter",
+    "configTypeExport": "UspsCarrierRateAdapterOptions",
+    "starterSeam": "owned/quote-shipping.ts",
+    "starterMountSymbol": "createQuoteShipping"
+  },
+  "credentials": [
+    {
+      "configKey": "clientId",
+      "envSuggestion": "USPS_CLIENT_ID",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "clientSecret",
+      "envSuggestion": "USPS_CLIENT_SECRET",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"

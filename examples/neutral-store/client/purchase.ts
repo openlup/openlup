@@ -1,11 +1,12 @@
 import type { Locale } from '../shared/config.ts';
 import { checkoutContinuationCopy } from '../shared/limits.ts';
+import type { CheckoutContinuationText } from '../shared/checkout-flow.ts';
 
 export {
-  captureCompletionEntry, currentPurchase, forgetPurchase, purchaseRecordKey, rememberPurchase, visiblePurchase,
-} from '../shared/storefront-bindings.ts';
-
-export type CheckoutContinuationText = keyof typeof checkoutContinuationCopy;
+  captureCompletionEntry, completionHandoffPath, currentPurchase, documentCredentials, forgetPurchase, purchaseRecordKey,
+  rememberPurchase, visiblePurchase, type PurchaseCredential,
+} from '../shared/checkout-credentials.ts';
+export type { CheckoutContinuationText } from '../shared/checkout-flow.ts';
 
 /** A managed buyer text with its request-limit wait filled in. */
 export function continuationMessage(text: CheckoutContinuationText, locale: Locale, windowMs: number): string {

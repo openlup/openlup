@@ -5,6 +5,7 @@
   "providerKind": "shipbob",
   "displayName": "ShipBob 3PL (REST API v1.0 / v2025)",
   "summary": "Zero-SDK ShipBob 3PL recipe (REST API v1.0 / v2025) with Bearer PAT auth, Standard Webhooks (Svix) HMAC-SHA256 verification, 1-based page reconciliation, and snapshot-only stock sync.",
+  "providerApiVersion": "REST v1.0 / v2025",
   "regions": [
     "global",
     "US",
@@ -12,9 +13,17 @@
     "EU",
     "APAC"
   ],
+  "capabilityTags": [
+    "warehouse-3pl",
+    "dispatch",
+    "readback",
+    "stock-sync",
+    "standard-webhooks",
+    "webhooks"
+  ],
   "status": "verified",
   "openlupPlatformRange": "^1.3.0",
-  "testedAgainstPlatformVersion": "1.3.0",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/platform/fulfillment",
     "@openlup/platform/fulfillment/contracts",
@@ -112,6 +121,53 @@
       "mutationSurface": "provider_adapter"
     }
   },
+  "wiring": {
+    "factoryExport": "createShipBobFulfillmentAdapter",
+    "configTypeExport": "CreateShipBobFulfillmentAdapterOptions",
+    "webhookVerifierExport": "createShipBobWebhookVerifier",
+    "starterSeam": "owned/fulfillment-adapter.ts",
+    "starterMountSymbol": "createOwnedFulfillmentRegistry",
+    "webhookRoute": {
+      "method": "POST",
+      "suggestedPath": "/api/bff/fulfillment/webhooks/shipbob",
+      "ackStatus": 200
+    }
+  },
+  "credentials": [
+    {
+      "configKey": "token",
+      "envSuggestion": "SHIPBOB_API_TOKEN",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "channelId",
+      "envSuggestion": "SHIPBOB_CHANNEL_ID",
+      "secret": false,
+      "required": false,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "webhookSigningSecrets",
+      "envSuggestion": "SHIPBOB_WEBHOOK_SIGNING_SECRET",
+      "secret": true,
+      "required": true,
+      "target": "webhook",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"

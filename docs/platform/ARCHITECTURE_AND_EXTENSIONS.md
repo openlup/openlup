@@ -2328,10 +2328,11 @@ yet implement duplicate failure-observation replay with attempt attribution.
 Parity remains a REGISTERED follow-up with owner M10 and the migration owner's
 explicit future acceptance.
 
-Place server orchestration in the existing platform package's exact
-`subscriptions` entry and browser-shareable declarations in its type-only
-`subscriptions/contracts` entry. No new package, dependency, testing subpath or
-star export is needed. The [package entry](PLATFORM_PACKAGE_REFERENCE.md#subscription-contracts-and-renewal-port)
+Place server orchestration in the platform package's `subscriptions` entry and
+browser-shareable declarations in its type-only `subscriptions/contracts` entry.
+The experimental `subscriptions/retention` entry exposes the pure cancellation
+offer policy and managed retention wire validation to browser consumers. The
+[package entry](PLATFORM_PACKAGE_REFERENCE.md#subscription-contracts-and-renewal-port)
 links to this owner for concrete carriers, the unchanged hosted
 cycle/refusal/failure contribution and its characterization. Hosted RPC carriers stay distinct from native claims;
 the local prepared-attempt type projection preserves the existing M07 shape

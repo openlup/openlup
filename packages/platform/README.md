@@ -4,34 +4,45 @@ The server runtime of OpenLup, open-source subscription-first commerce for physi
 
 [![Node >=24](https://img.shields.io/badge/node-%3E%3D24-339933)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](https://www.typescriptlang.org)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/LICENSE)
 [![npm provenance](https://img.shields.io/badge/npm-provenance-CB3837)](https://www.npmjs.com/package/@openlup/platform)
 
-[OpenLup Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/README.md) ·
-[Deep Module Reference](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md) ·
-[Changelog](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/CHANGELOG.md) ·
-[Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/README.md) ·
-[Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/reference/stability.md#public-api) ·
-[Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/AGENTS.md)
+[OpenLup Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/README.md) ·
+[Deep Module Reference](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md) ·
+[Changelog](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/CHANGELOG.md) ·
+[Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/README.md) ·
+[Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/reference/stability.md#public-api) ·
+[Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/AGENTS.md)
+
+## What's new in 1.7.0
+
+- The experimental `@openlup/platform/subscriptions/retention` entry gives browser code the cancellation-offer policy, pause vocabularies and strict parsing of managed account retention rows.
+- `buildSubscriptionInventoryForecast` restores its 1.5.1 input read order.
+- Fulfillment dispatch recipients accept an optional `subdivision` for state, province or region codes.
+- The experimental `@openlup/platform/recipe-guardrails` entry validates provider recipe manifests (v1.1) and CSP manifests and ships the recipe lint rules.
+- Inclusive composed quotes (`DbBackedCommerceQuotePortV2Deps`) can pin per-SKU VAT class rates after you apply the matching platform migration.
+- Mixed-VAT order drafts and order history accept order-total discounts after you apply the matching forward migration; quotes allocate them only when you pass `mixedVatOrderDiscounts: "allocate"`.
+
+Read [Upgrading to 1.7.0](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/v1-7-0.md) for storefront test-support and starter changes.
 
 ## What's new in 1.6.0
 
 - Compose private blob reads, signed reads and signed PUT uploads through the stable blob port. After verifying your S3 deployment, enable per-grant create-only or exact-length uploads with `BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS`.
-- Evaluate the managed SQL chain on plain PostgreSQL 17 with the [replay and restore recipe](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md), including the Cloud SQL replay profile.
+- Evaluate the managed SQL chain on plain PostgreSQL 17 with the [replay and restore recipe](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md), including the Cloud SQL replay profile.
 - The managed chain adds mixed VAT and retention forwards. The native chain adds retention and optional cancellation reason exclusions for winback. Reconcile any equivalent migrations in your application before applying a forward.
 
-Read [Upgrading to 1.6.0](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/v1-6-0.md) for blob, HTTP, identity and payment webhook changes.
+Read [Upgrading to 1.6.0](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/v1-6-0.md) for blob, HTTP, identity and payment webhook changes.
 
 ## What's new in 1.5.0
 
 - **Opt-in tax-exclusive commerce (experimental):** net (`tax_exclusive`) price lists, tax-exclusive quotes and order drafts with destination tax through a tax port, tax on paid-order emails, a `sales tax` invoice position, and `net_fixed` subscription renewals with dynamic tax. Apply the ordered 1.5.0 native PostgreSQL migrations before enabling them; tax-inclusive stores need no change. `storefrontCapabilities` still reports end-to-end destination tax at checkout as not yet supported.
 - **Mixed VAT rates (opt-in):** tax-inclusive baskets with several VAT rates in one store, with delivery VAT split proportionally. Three order-money, invoice and agreed-quote paths change without opting in, and a mixed-VAT quote refuses an order discount.
 - **Stable storefront contracts:** `./storefront` continuation contracts are stable, and `./lifecycle` adds `storefrontCapabilities`: what a selling store may need and whether this version supports it.
-- **Renewal billing fix:** with the new forward installed, a renewal snapshot proven stale by version evidence is refused (`subscription_renewal_snapshot_stale`) instead of charging a pre-edit amount. First follow [Reconcile stale native renewals](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/database-migrations.md#reconcile-stale-native-renewals).
+- **Renewal billing fix:** with the new forward installed, a renewal snapshot proven stale by version evidence is refused (`subscription_renewal_snapshot_stale`) instead of charging a pre-edit amount. First follow [Reconcile stale native renewals](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/database-migrations.md#reconcile-stale-native-renewals).
 - **Upgrade commands:** `openlup upgrade impact`, `openlup doctor` and `openlup agents sync` run the installed `@openlup/core` tooling offline.
 - **Hardening:** standalone webhook verify ports for both shipped payment adapters; tighter timeouts, redirect handling and body-size limits on the payment, email, fulfilment and scheduler HTTP clients; batched PostgreSQL queries replace many per-row round trips.
 
-Read [Upgrading to 1.5.0](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/v1-5-0.md) before you upgrade.
+Read [Upgrading to 1.5.0](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/v1-5-0.md) before you upgrade.
 
 ## Which `@openlup/*` package do I need?
 
@@ -73,7 +84,7 @@ export const jobs = createScheduledJobRegistry([
 ]);
 ```
 
-This CI-compiled example declares a job registry without starting a host; bind a scheduler and implement the job before running it. The `openlup` CLI (`npx openlup --help`) exposes upgrade and diagnosis commands. Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript source maps are not shipped. Read the [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/AGENTS.md) for subpath maturity and application ownership rules, or start with the [Self-Host Recipe](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/how-to/operate/self-host.md).
+This CI-compiled example declares a job registry without starting a host; bind a scheduler and implement the job before running it. The `openlup` CLI (`npx openlup --help`) exposes upgrade and diagnosis commands. Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript source maps are not shipped. Read the [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/AGENTS.md) for subpath maturity and application ownership rules, or start with the [Self-Host Recipe](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/how-to/operate/self-host.md).
 
 ## Install the portable PostgreSQL schema
 
@@ -94,7 +105,7 @@ await migrations.apply();
 const status = await migrations.status();
 ```
 
-Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualified-v2`, with `installer-managed` or `operator-provisioned` role mode). Passing an explicit `installation` is required; `legacy` histories cannot be switched in place. See [Database migrations](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/database-migrations.md#select-the-complete-catalogue) for provisioning and upgrade rules. In a monorepo checkout, regenerate packaged SQL/catalog projections with `checkPlatformMigrationProjection(process.cwd(), true)` from `scripts/packages/platform-migration-projection.ts`.
+Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualified-v2`, with `installer-managed` or `operator-provisioned` role mode). Passing an explicit `installation` is required; `legacy` histories cannot be switched in place. See [Database migrations](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/database-migrations.md#select-the-complete-catalogue) for provisioning and upgrade rules. In a monorepo checkout, regenerate packaged SQL/catalog projections with `checkPlatformMigrationProjection(process.cwd(), true)` from `scripts/packages/platform-migration-projection.ts`.
 
 ## Package Surface Maturity
 
@@ -169,6 +180,7 @@ Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualifie
 | `./pricing/contracts` | capability | stable |
 | `./promotions` | capability | stable |
 | `./promotions/contracts` | capability | experimental |
+| `./recipe-guardrails` | rail | experimental |
 | `./risk` | capability | stable |
 | `./risk/contracts` | capability | stable |
 | `./risk/server` | capability | stable |
@@ -180,33 +192,34 @@ Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualifie
 | `./storefront/testing` | capability | testing |
 | `./subscriptions` | capability | stable |
 | `./subscriptions/contracts` | capability | stable |
+| `./subscriptions/retention` | capability | experimental |
 | `./tax` | capability | experimental |
 | `./tax/contracts` | capability | experimental |
 
-5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/AGENTS.md#subpath-maturity).
+5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/AGENTS.md#subpath-maturity).
 <!-- /generated:maturity:platform -->
 
-Stable subpaths follow SemVer from `1.0.0`; experimental and testing exports are excluded. See the generated [maturity reference](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/reference/maturity.md) for per-symbol maturity.
+Stable subpaths follow SemVer from `1.0.0`; experimental and testing exports are excluded. See the generated [maturity reference](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/reference/maturity.md) for per-symbol maturity.
 
 ## Deep Module Reference
 
-Every domain module's detailed contracts, native PostgreSQL stores, refusal boundaries, and conformance proofs live in the [Platform Package Reference](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md):
+Every domain module's detailed contracts, native PostgreSQL stores, refusal boundaries, and conformance proofs live in the [Platform Package Reference](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md):
 
 | Domain | Subpaths | Reference |
 | --- | --- | --- |
-| HTTP, BFF, Scheduler, Blob & Composition | `./http`, `./bff`, `./scheduler`, `./blob`, `./data`, `./composition`, `./kernel` | [HTTP runtime](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#http-runtime-and-security-contract), [Scheduled jobs](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#scheduled-jobs), [Blob storage](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#blob-storage) |
-| Checkout & Commerce OMS | `./commerce`, `./commerce/contracts`, `./commerce/server`, `./commerce/server/postgres`, `./commerce/server/native-checkout` | [Commerce contracts](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#commerce-contracts) |
-| Subscriptions & Renewals | `./subscriptions`, `./subscriptions/contracts` | [Subscription contracts & renewal port](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#subscription-contracts-and-renewal-port) |
-| Payments & Opt-In Adapters | `./payments`, `./payments/contracts`, `./payments/testing` + opt-in adapters | [Payments prepared attempts](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#payments-prepared-attempts) |
-| Fulfillment, Shipping & Inventory | `./fulfillment`, `./fulfillment/native`, `./shipping`, `./inventory` | [Shipping](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#shipping), [Inventory](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#inventory), [Fulfillment](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/how-to/build/fulfillment.md) |
-| Catalog, Pricing, Promotions & Tax | `./catalog`, `./pricing`, `./pricing/browser`, `./promotions`, `./tax`, `./market-packs` | [Catalog](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#catalog), [Pricing](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#pricing), [Promotions](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#promotions), [Tax](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#tax-calculation) |
-| Invoicing, Identity & Communications | `./invoicing`, `./invoicing/postgres`, `./identity`, `./communications` | [Invoicing](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#invoicing-contracts), [Identity](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#identity-import-candidate), [Communications](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#communications-import) |
-| Account, Operations, Risk & Channels | `./account-support`, `./operations`, `./risk`, `./channels`, `./company-identity` | [Account & support](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#account-and-support-contracts), [Operations](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#operations-and-diagnostics), [Risk](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#risk-controls), [Channels](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#channels) |
-| Lifecycle, Portability & Storefront | `./lifecycle`, `./portability`, `./storefront`, `./storefront/testing` | [Storefront continuation](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#storefront-continuation-contracts), [Application file upgrades](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/application-files.md) |
+| HTTP, BFF, Scheduler, Blob & Composition | `./http`, `./bff`, `./scheduler`, `./blob`, `./data`, `./composition`, `./kernel` | [HTTP runtime](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#http-runtime-and-security-contract), [Scheduled jobs](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#scheduled-jobs), [Blob storage](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#blob-storage) |
+| Checkout & Commerce OMS | `./commerce`, `./commerce/contracts`, `./commerce/server`, `./commerce/server/postgres`, `./commerce/server/native-checkout` | [Commerce contracts](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#commerce-contracts) |
+| Subscriptions & Renewals | `./subscriptions`, `./subscriptions/contracts` | [Subscription contracts & renewal port](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#subscription-contracts-and-renewal-port) |
+| Payments & Opt-In Adapters | `./payments`, `./payments/contracts`, `./payments/testing` + opt-in adapters | [Payments prepared attempts](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#payments-prepared-attempts) |
+| Fulfillment, Shipping & Inventory | `./fulfillment`, `./fulfillment/native`, `./shipping`, `./inventory` | [Shipping](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#shipping), [Inventory](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#inventory), [Fulfillment](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/how-to/build/fulfillment.md) |
+| Catalog, Pricing, Promotions & Tax | `./catalog`, `./pricing`, `./pricing/browser`, `./promotions`, `./tax`, `./market-packs` | [Catalog](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#catalog), [Pricing](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#pricing), [Promotions](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#promotions), [Tax](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#tax-calculation) |
+| Invoicing, Identity & Communications | `./invoicing`, `./invoicing/postgres`, `./identity`, `./communications` | [Invoicing](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#invoicing-contracts), [Identity](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#identity-import-candidate), [Communications](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#communications-import) |
+| Account, Operations, Risk & Channels | `./account-support`, `./operations`, `./risk`, `./channels`, `./company-identity` | [Account & support](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#account-and-support-contracts), [Operations](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#operations-and-diagnostics), [Risk](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#risk-controls), [Channels](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#channels) |
+| Lifecycle, Portability & Storefront | `./lifecycle`, `./portability`, `./storefront`, `./storefront/testing` | [Storefront continuation](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#storefront-continuation-contracts), [Application file upgrades](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/application-files.md) |
 
 ## Scheduled jobs
 
-`./scheduler` provides transport-neutral `ScheduledJob` declarations, `createScheduledJobRegistry`, lease-aware runners, per-job PostgreSQL advisory locks, and constant-time `CRON_SECRET` bearer verification. The application binds a scheduler, implements effects, and owns host shutdown and external executor fencing. See [Scheduled jobs reference](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#scheduled-jobs) for lock semantics and shutdown bounds.
+`./scheduler` provides transport-neutral `ScheduledJob` declarations, `createScheduledJobRegistry`, lease-aware runners, per-job PostgreSQL advisory locks, and constant-time `CRON_SECRET` bearer verification. The application binds a scheduler, implements effects, and owns host shutdown and external executor fencing. See [Scheduled jobs reference](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#scheduled-jobs) for lock semantics and shutdown bounds.
 
 ## Provider wiring recipes
 
@@ -216,7 +229,7 @@ TypeScript block as a separate `.mts` file and run it with Node 24. The examples
 use the installed package exports, synthetic data and injected HTTP only.
 
 The captured delivery and protocol observation recipe is in
-[Architecture and extensions](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/ARCHITECTURE_AND_EXTENSIONS.md#captured-delivery-and-protocol-observations);
+[Architecture and extensions](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/ARCHITECTURE_AND_EXTENSIONS.md#captured-delivery-and-protocol-observations);
 it is not shipped in this package.
 
 ### Unqualified marketing integration
@@ -356,7 +369,7 @@ assert.equal(attempts, 2);
 console.log({ attempts, fakeEffects: fakeEffects.size, acceptance: "not ingestion evidence" });
 ```
 
-For native PostgreSQL projection, outbox handlers, and operator reconciliation, see [Communications import](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#communications-import).
+For native PostgreSQL projection, outbox handlers, and operator reconciliation, see [Communications import](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#communications-import).
 
 ## For AI Coding Agents
 
@@ -378,11 +391,11 @@ For native PostgreSQL projection, outbox handlers, and operator reconciliation, 
 }
 ```
 
-See [Agent context lookup](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/README.md#agent-context-lookup) for CLI flags and MCP tool usage; your application's `AGENTS.md` governs.
+See [Agent context lookup](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/README.md#agent-context-lookup) for CLI flags and MCP tool usage; your application's `AGENTS.md` governs.
 
 ## Upgrading & Compatibility
 
 - **Release channel & provenance:** Published to npm on the `latest` dist-tag with OIDC provenance from annotated release tags (`openlup-platform-v<version>`).
 - **Optional peers:** Install `pg` (and `@types/pg`) only when using PostgreSQL adapters or migrations, `@aws-sdk/client-s3` only when using S3-compatible blob storage, and `@aws-sdk/s3-request-presigner` only when minting presigned S3 read or upload URLs.
-- **SemVer & open unions:** Stable subpaths follow the [stable API contract](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/reference/stability.md#public-api). Unions and literal sets are open — additions are minor, so consumers must keep a default branch for unknown values.
-- **Upgrade the set together:** Pin exact versions and read [CHANGELOG.md](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/CHANGELOG.md), the [Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/README.md), and [Application-file upgrades](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/application-files.md) before upgrading.
+- **SemVer & open unions:** Stable subpaths follow the [stable API contract](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/reference/stability.md#public-api). Unions and literal sets are open — additions are minor, so consumers must keep a default branch for unknown values.
+- **Upgrade the set together:** Pin exact versions and read [CHANGELOG.md](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/CHANGELOG.md), the [Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/README.md), and [Application-file upgrades](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/application-files.md) before upgrading.

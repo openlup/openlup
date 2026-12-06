@@ -10553,6 +10553,39 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "mv3-promoted-mixed-vat",
+        "path": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_create_promoted_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
+            "beforeSha256": "5632621487702b30f262cc4a7c33fd6150f1d97ef419da5ddd2d13b796d78816",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "mv4-tax-calculation-inclusive-class-rates",
+        "path": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.tax_calculation_check_domain_v1(jsonb,jsonb,jsonb,boolean)",
+            "beforeSha256": "4c9c7716b4a8a4f615594c4972bc4444384d391dbc108f41454be5608e068490",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.tax_calculation_terminal_v1(public.tax_calculations)",
+            "beforeSha256": "adea5d5634f110f574f4a5852b3e8706ae8ef7680b7f24eeb56c855986c805f2",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -15627,6 +15660,33 @@
           "afterSha256": "fdfda6e57ebd21721f4d29b2c8cbe50397aae1076c83954f33fa7145cce46075"
         }
       ]
+    },
+    {
+      "path": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+      "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9",
+      "functions": [
+        {
+          "signature": "public.commerce_create_promoted_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
+          "beforeSha256": "5632621487702b30f262cc4a7c33fd6150f1d97ef419da5ddd2d13b796d78816",
+          "afterSha256": "bbbe6f645584e9d796da071201de8137e87d38946d7432eb33b7b92087de1776"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+      "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71",
+      "functions": [
+        {
+          "signature": "public.tax_calculation_check_domain_v1(jsonb,jsonb,jsonb,boolean)",
+          "beforeSha256": "4c9c7716b4a8a4f615594c4972bc4444384d391dbc108f41454be5608e068490",
+          "afterSha256": "e94e613628a332cd313b33e3a382b29febcafaa01480574f286803572795d9d4"
+        },
+        {
+          "signature": "public.tax_calculation_terminal_v1(public.tax_calculations)",
+          "beforeSha256": "adea5d5634f110f574f4a5852b3e8706ae8ef7680b7f24eeb56c855986c805f2",
+          "afterSha256": "edddb793e4c3cdc00367ca62b86548ed8d032ae6fd12fad2de1a6c9aad7311c9"
+        }
+      ]
     }
   ],
   "managedExactForwards": [
@@ -15669,6 +15729,11 @@
       "path": "supabase/migrations/20261202180004_managed_retention_pause_ties.sql",
       "sha256": "7c6c12148616a47d381e78cfdf53268786577527aac2a2a164139d7790ab9dae",
       "prefixSha256": "0335ecc52d638c892a983c5f791e9ca2ee5e3247e20e668c1e3982ded22db1ab"
+    },
+    {
+      "path": "supabase/migrations/20261206140000_managed_promoted_mixed_vat_orders.sql",
+      "sha256": "7bd09f91adb7a0dd6f2fb8f6c64a8dc60787ecd75f9610df55428a43b565342a",
+      "prefixSha256": "618c0942250b495aa7203cb7e13bd26206df63e605a1f8214b6d4f5cfc7f1f89"
     }
   ]
 }

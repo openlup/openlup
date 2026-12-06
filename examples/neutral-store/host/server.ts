@@ -128,17 +128,20 @@ export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirecti
   if (paymentCsp === undefined) return defaultCsp;
   if (!isRecord(paymentCsp)) throw invalidCspSources('The payment form CSP must be supplied as an object of source lists.');
   const script = validateCspSources(paymentCsp.scriptSrc);
+  const style = validateCspSources(paymentCsp.styleSrc);
   const frame = validateCspSources(paymentCsp.frameSrc);
+  const child = validateCspSources(paymentCsp.childSrc);
   const connect = validateCspSources(paymentCsp.connectSrc);
   const img = validateCspSources(paymentCsp.imgSrc);
-  if (!script.length && !frame.length && !connect.length && !img.length) return defaultCsp;
+  if (!script.length && !style.length && !frame.length && !child.length && !connect.length && !img.length) return defaultCsp;
   const directives = [
     "default-src 'self'",
     `script-src ${["'self'", ...script].join(' ')}`,
-    "style-src 'self' 'unsafe-inline'",
+    `style-src ${["'self'", "'unsafe-inline'", ...style].join(' ')}`,
     `img-src ${["'self'", ...img].join(' ')}`,
     `connect-src ${["'self'", ...connect].join(' ')}`,
     ...(frame.length ? [`frame-src ${frame.join(' ')}`] : []),
+    ...(child.length ? [`child-src ${child.join(' ')}`] : []),
     "frame-ancestors 'none'",
     "base-uri 'none'",
     "form-action 'self'",

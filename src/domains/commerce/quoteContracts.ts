@@ -224,10 +224,21 @@ export const commerceQuoteSchema = z
           quote.taxTotal.amountMinor === lineVat - discountVat + shipVat - shipDiscVat;
       }
 
-      if (discountTotal !== 0 || quote.discounts.some((discount) => discount.appliesTo === "line")) return false;
-      if (quote.lines.some((line) => line.tax.grossAmount.amountMinor !== line.lineSubtotalGross.amountMinor)) {
+      if (quote.discounts.some((discount) => discount.appliesTo === "line")) return false;
+      if (quote.lines.some((line) => {
+        const expected = splitIncludedVat(line.lineSubtotalGross.amountMinor, line.tax.vatRateBps);
+        return (
+          line.tax.grossAmount.amountMinor !== line.lineSubtotalGross.amountMinor ||
+          line.tax.netAmount.amountMinor !== expected.netMinor
+        );
+      })) {
         return false;
       }
+      const effectiveTotals = allocateDiscountedGrossTotals(
+        quote.lines.map((line) => line.lineSubtotalGross.amountMinor),
+        subtotal - discountTotal,
+      );
+      if (!effectiveTotals) return false;
       return deriveOrderMoney({
         currency: quote.currency,
         subtotal_cents: subtotal,
@@ -236,15 +247,18 @@ export const commerceQuoteSchema = z
         shipping_discount_cents: shippingDiscount,
         tax_cents: quote.taxTotal.amountMinor,
         total_cents: quote.totalGross.amountMinor,
-      }, quote.lines.map((line) => ({
-        quantity: line.quantity,
-        unit_price_cents: line.unitPriceGross.amountMinor,
-        total_cents: line.lineSubtotalGross.amountMinor,
-        discount_allocated_cents: 0,
-        effective_total_cents: line.lineSubtotalGross.amountMinor,
-        effective_net_cents: line.tax.netAmount.amountMinor,
-        vat_rate_bps: line.tax.vatRateBps,
-      })), () => {}).reconciled;
+      }, quote.lines.map((line, index) => {
+        const effectiveTotal = effectiveTotals[index]!;
+        return {
+          quantity: line.quantity,
+          unit_price_cents: line.unitPriceGross.amountMinor,
+          total_cents: line.lineSubtotalGross.amountMinor,
+          discount_allocated_cents: line.lineSubtotalGross.amountMinor - effectiveTotal,
+          effective_total_cents: effectiveTotal,
+          effective_net_cents: splitIncludedVat(effectiveTotal, line.tax.vatRateBps).netMinor,
+          vat_rate_bps: line.tax.vatRateBps,
+        };
+      }), () => {}).reconciled;
     },
     {
       message: "quote totals must match quote lines, discounts and shipping",
@@ -325,4 +339,35 @@ export const publicCreateQuoteBatchResponseSchema = createQuoteBatchResponseSche
 
 function sumAmounts(amounts: Array<{ amountMinor?: number }>): number {
   return amounts.reduce((sum, amount) => sum + (amount.amountMinor ?? 0), 0);
+}
+
+function allocateDiscountedGrossTotals(lineTotals: readonly number[], chargedTotal: number): number[] | null {
+  const linesTotal = lineTotals.reduce((sum, total) => sum + total, 0);
+  const discount = linesTotal - chargedTotal;
+  if (!Number.isSafeInteger(chargedTotal) || chargedTotal < 0 || discount < 0 ||
+    lineTotals.some((total) => !Number.isSafeInteger(total) || total < 0)) {
+    return null;
+  }
+  if (discount === 0) return [...lineTotals];
+  if (linesTotal === 0) return null;
+
+  const denominator = BigInt(linesTotal);
+  const discountExact = BigInt(discount);
+  const scaled = lineTotals.map((total) => {
+    const product = BigInt(total) * discountExact;
+    return { base: product / denominator, remainder: product % denominator };
+  });
+  const allocations = scaled.map(({ base }) => Number(base));
+  let remainder = discount - allocations.reduce((sum, total) => sum + total, 0);
+  const order = scaled
+    .map((value, index) => ({ index, fraction: value.remainder }))
+    .sort((left, right) => (left.fraction === right.fraction
+      ? left.index - right.index
+      : left.fraction > right.fraction ? -1 : 1));
+  for (const { index } of order) {
+    if (remainder <= 0) break;
+    allocations[index] += 1;
+    remainder -= 1;
+  }
+  return lineTotals.map((total, index) => total - allocations[index]!);
 }

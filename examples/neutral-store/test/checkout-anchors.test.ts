@@ -79,6 +79,7 @@ test('anchor values are read from storefrontAnchor, never written as literals', 
     'client/pages/checkout-continuation-view.ts',
     'client/pages/checkout-form-page.ts',
     'client/pages/checkout-completion-page.ts',
+    'shared/checkout-flow.ts',
   ].map(file => readFileSync(join(root, file), 'utf8')).join('\n');
   for (const read of ['storefrontAnchor.action.place_order', 'storefrontAnchor.action.retry_payment', 'storefrontAnchor.attribute.state'])
     assert.ok(checkoutPages.includes(read), read);

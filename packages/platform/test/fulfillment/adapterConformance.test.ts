@@ -278,3 +278,22 @@ it.each(["provider-sync", "provider-reject", "store-sync", "store-reject", "swee
   value.adapter.dispatch.prepare = input => host && shape.startsWith("provider") ? fail() : prepare(input);
   await expect(run([value])).rejects.toThrow("one-remap limit before I/O"); expect(hooks).toBe(0);
 });
+
+it("accepts optional recipient.subdivision in dispatch conformance requests while still rejecting unknown keys", async () => {
+  for (const subdivision of ["CA", null] as const) {
+    const value = subject(true);
+    const [first, ...rest] = value.fixtures.dispatch!;
+    value.fixtures.dispatch = [{ ...first!, input: { ...first!.input, recipient: { ...first!.input.recipient, subdivision } } }, ...rest];
+    await expect(run([value])).resolves.toHaveProperty("mode", "baseline");
+  }
+  const invalid = subject(true);
+  const [first, ...rest] = invalid.fixtures.dispatch!;
+  invalid.fixtures.dispatch = [{
+    ...first!,
+    input: {
+      ...first!.input,
+      recipient: { ...first!.input.recipient, unknownField: "x" } as typeof first.input.recipient,
+    },
+  }, ...rest];
+  await expect(run([invalid])).rejects.toThrow();
+});

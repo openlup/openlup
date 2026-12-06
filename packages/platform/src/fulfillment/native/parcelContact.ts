@@ -8,6 +8,7 @@ export function parcelContact(candidate: FulfillmentDispatchRequest) {
     schemaVersion: contactRevision.schemaVersion, source: contactRevision.source, revision: contactRevision.revision,
     recipientName: recipient.name, contactEmail: recipient.email, contactPhone: recipient.phone,
     line1: recipient.line1, line2: recipient.line2, city: recipient.city,
+    ...(recipient.subdivision !== undefined ? { subdivision: recipient.subdivision } : {}),
     postalCode: recipient.postalCode, country: recipient.country,
     deliveryInstructions: recipient.deliveryInstructions, courierInstructions: recipient.courierInstructions,
     selectedDelivery: { providerKind: selection.providerRef, providerRef: selection.providerRef, carrierKind: selection.carrierRef,
@@ -26,7 +27,9 @@ export function applyParcelContact(candidate: FulfillmentDispatchRequest, value:
   return { ...candidate,
     contactRevision: { schemaVersion: Number(contact.schemaVersion), source: text(contact.source) ?? '', revision: Number(contact.revision) },
     recipient: { name: text(contact.recipientName), email: text(contact.contactEmail), phone: text(contact.contactPhone),
-      line1: text(contact.line1) ?? '', line2: text(contact.line2), city: text(contact.city) ?? '', postalCode: text(contact.postalCode) ?? '', country: text(contact.country) ?? '',
+      line1: text(contact.line1) ?? '', line2: text(contact.line2), city: text(contact.city) ?? '',
+      ...(contact.subdivision !== undefined ? { subdivision: text(contact.subdivision) } : {}),
+      postalCode: text(contact.postalCode) ?? '', country: text(contact.country) ?? '',
       deliveryInstructions: text(contact.deliveryInstructions), courierInstructions: text(contact.courierInstructions) },
     selection: { providerRef: text(selection.providerKind) ?? text(selection.providerRef), carrierRef: text(selection.carrierKind) ?? text(selection.carrierCode),
       serviceRef: text(selection.service) ?? text(selection.serviceCode),
@@ -48,7 +51,9 @@ export function applyFrozenParcel(candidate: FulfillmentDispatchRequest, value: 
     parcelSequenceNo: Number(payload.sequenceNo),
     contactRevision: { schemaVersion: Number(contact.schemaVersion), source: required(contact.source), revision: Number(contact.revision) },
     recipient: { name: required(contact.recipientName), email: text(contact.contactEmail), phone: required(contact.contactPhone),
-      line1: required(contact.line1), line2: text(contact.line2), city: required(contact.city), postalCode: required(contact.postalCode), country: required(contact.country),
+      line1: required(contact.line1), line2: text(contact.line2), city: required(contact.city),
+      ...(contact.subdivision !== undefined ? { subdivision: text(contact.subdivision) } : {}),
+      postalCode: required(contact.postalCode), country: required(contact.country),
       deliveryInstructions: text(contact.deliveryInstructions), courierInstructions: text(contact.courierInstructions) },
     selection: { providerRef, carrierRef: text(selection.carrierKind) ?? text(selection.carrierCode), serviceRef: text(selection.service) ?? text(selection.serviceCode),
       deliveryKind: selection.deliveryKind === 'parcel-locker' || selection.kind === 'parcel-locker' ? 'parcel-locker' : 'courier',
@@ -62,7 +67,7 @@ export const verifiedDestinationCandidates = new WeakSet<FulfillmentDispatchRequ
 
 export type VerifiedDestination = FulfillmentDispatchRequest['contactRevision'] & {
   service: { providerRef: string; carrierRef: string; serviceRef: string };
-  address: Pick<FulfillmentDispatchRequest['recipient'], 'line1' | 'city' | 'postalCode' | 'country'> & { line2?: string };
+  address: Pick<FulfillmentDispatchRequest['recipient'], 'line1' | 'city' | 'postalCode' | 'country'> & { line2?: string; subdivision?: string | null };
   recipient: { recipientName: string; contactPhone: string; contactEmail?: string; deliveryInstructions?: string; courierInstructions?: string };
 };
 
@@ -77,7 +82,9 @@ export function applyVerifiedDestination(
     selection: { providerRef: service.providerRef, carrierRef: service.carrierRef, serviceRef: service.serviceRef,
       deliveryKind: 'courier', pickupPoint: null },
     recipient: { name: recipient.recipientName, phone: recipient.contactPhone, email: recipient.contactEmail ?? null,
-      line1: address.line1, line2: address.line2 ?? null, city: address.city, postalCode: address.postalCode, country: address.country,
+      line1: address.line1, line2: address.line2 ?? null, city: address.city,
+      ...(address.subdivision !== undefined ? { subdivision: address.subdivision ?? null } : {}),
+      postalCode: address.postalCode, country: address.country,
       deliveryInstructions: recipient.deliveryInstructions ?? null, courierInstructions: recipient.courierInstructions ?? null },
   };
 }

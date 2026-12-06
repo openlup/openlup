@@ -16,28 +16,25 @@ const installedHostRequired = {
   pl: 'Złożenie zamówienia wymaga uruchomienia zainstalowanego hosta sklepu.',
 } satisfies LocaleCopy<string>;
 
-/** Adapts the managed form and its summary fragments to the shared review. */
-export function createQuoteAcceptance(
-  context: PageContext,
-  summary: HTMLElement,
-  options?: {
-    disclosure?: HTMLElement;
-    bindCheckoutScope?: boolean;
-    onStateChange?: (state: CheckoutReviewState) => void;
-  },
-) {
-  let form: HTMLFormElement;
-  let presentedRevision: number | undefined;
+/** What the review shows: the shared review's render kinds. */
+export type ReviewRenderView =
+  | { kind: 'loading' | 'refresh' | 'refresh_notice' }
+  | { kind: 'unavailable'; code?: string }
+  | { kind: 'estimate'; quote: OfferQuote }
+  | { kind: 'ready'; revision: number; quote: OfferQuote & Record<string, unknown>; disclosure: RoscaDisclosure | null };
+
+/**
+ * Renders a review into the summary and its form: the summary fragments, the disclosure, the preview-only state and
+ * the card confirmation that hides quote pricing once the order's own total is shown.
+ */
+export function createReviewRenderer(context: PageContext, summary: HTMLElement, options?: { disclosure?: HTMLElement }) {
+  let form: HTMLFormElement | undefined;
   let previewOnly = false;
   let cardConfirmation = false;
   let pricing: HTMLElement | undefined;
   let productWarnings: HTMLElement[] = [];
-  let disposed = false;
   const copy = quoteCopy[context.locale];
-  const base = () => ({ cart: context.getCart(), configuration: context.config.id, country: context.config.market.country,
-    termsRevision: context.config.legal.revision, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY });
-  const values = () => ({ ...Object.fromEntries(new FormData(form).entries()), ...base() });
-  const consent = () => form.querySelector<HTMLInputElement>('input[name="termsAccepted"]')!;
+  const consent = () => form?.querySelector<HTMLInputElement>('input[name="termsAccepted"]') ?? null;
 
   function showQuotePricing() {
     if (!pricing || pricing.parentElement !== summary) return;
@@ -64,37 +61,26 @@ export function createQuoteAcceptance(
   }
 
   function setPreviewOnly(active: boolean) {
-    if (previewOnly === active) return;
+    if (previewOnly === active || !form) return;
     previewOnly = active;
-    const consentField = consent().parentElement;
+    const consentField = consent()?.parentElement;
     if (consentField) consentField.hidden = active;
     form.querySelector('button[type="submit"]')?.setAttribute('aria-disabled', String(active));
   }
 
-  const taxExclusive = context.config.purchase.taxBasis === 'tax_exclusive';
-  const review = createCheckoutReview({
-    currency: context.config.market.currency,
-    bindCheckoutScope: Boolean(options?.bindCheckoutScope),
-    revalidateOneTime: taxExclusive && Boolean(document.querySelector('[data-openlup-fixture-banner]')),
-    requireDisclosure: Boolean(options?.disclosure) || taxExclusive,
-    disclosure: {
-      locale: context.locale,
-      legalRevision: context.config.legal.revision,
-      money: context.money,
-      cancelPath: `${routes.account[context.locale]}#subscriptions`,
+  return {
+    consent,
+    attach(element: HTMLElement) {
+      form = element as HTMLFormElement;
+      previewOnly = false;
     },
-    validate: input => actWithNewKey('offer.validate', input),
-    isQuote: isOfferQuoteView,
-    isActive: () => Boolean(form?.isConnected),
-    readConsent: () => consent().checked,
-    onClear() {
-      presentedRevision = undefined;
+    /** Assent was withdrawn: the consent control clears and the disclosure goes. */
+    clear() {
       const checkbox = form && consent();
       if (checkbox) checkbox.checked = false;
       renderDisclosure(null);
     },
-    onStateChange: state => options?.onStateChange?.(state),
-    render(view) {
+    show(view: ReviewRenderView) {
       switch (view.kind) {
         case 'loading':
           summary.replaceChildren(el('p', {}, copy.loading));
@@ -115,7 +101,7 @@ export function createQuoteAcceptance(
           break;
         case 'ready': {
           setPreviewOnly(false);
-          const { quote, revision, disclosure } = view;
+          const { quote, disclosure } = view;
           pricing = context.fragments.checkoutSummary(context, quote);
           productWarnings = decorateCheckoutSummary(context, pricing, quote);
           summary.replaceChildren(pricing);
@@ -124,10 +110,63 @@ export function createQuoteAcceptance(
           }
           showQuotePricing();
           renderDisclosure(disclosure);
-          presentedRevision = revision;
-          review.markPresented(revision);
           break;
         }
+      }
+    },
+    setCardConfirmation(active: boolean) {
+      if (cardConfirmation === active) return;
+      cardConfirmation = active;
+      showQuotePricing();
+    },
+  };
+}
+
+/** Adapts a generic action form and its summary fragments to the shared review. */
+export function createQuoteAcceptance(
+  context: PageContext,
+  summary: HTMLElement,
+  options?: {
+    disclosure?: HTMLElement;
+    bindCheckoutScope?: boolean;
+    onStateChange?: (state: CheckoutReviewState) => void;
+  },
+) {
+  let form: HTMLFormElement;
+  let presentedRevision: number | undefined;
+  let disposed = false;
+  const view = createReviewRenderer(context, summary, options?.disclosure ? { disclosure: options.disclosure } : {});
+  const base = () => ({ cart: context.getCart(), configuration: context.config.id, country: context.config.market.country,
+    termsRevision: context.config.legal.revision, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY });
+  const values = () => ({ ...Object.fromEntries(new FormData(form).entries()), ...base() });
+  const consent = () => form.querySelector<HTMLInputElement>('input[name="termsAccepted"]')!;
+
+  const taxExclusive = context.config.purchase.taxBasis === 'tax_exclusive';
+  const review = createCheckoutReview({
+    currency: context.config.market.currency,
+    bindCheckoutScope: Boolean(options?.bindCheckoutScope),
+    revalidateOneTime: taxExclusive && Boolean(document.querySelector('[data-openlup-fixture-banner]')),
+    requireDisclosure: Boolean(options?.disclosure) || taxExclusive,
+    disclosure: {
+      locale: context.locale,
+      legalRevision: context.config.legal.revision,
+      money: context.money,
+      cancelPath: `${routes.account[context.locale]}#subscriptions`,
+    },
+    validate: input => actWithNewKey('offer.validate', input),
+    isQuote: isOfferQuoteView,
+    isActive: () => Boolean(form?.isConnected),
+    readConsent: () => consent().checked,
+    onClear() {
+      presentedRevision = undefined;
+      view.clear();
+    },
+    onStateChange: state => options?.onStateChange?.(state),
+    render(next) {
+      view.show(next);
+      if (next.kind === 'ready') {
+        presentedRevision = next.revision;
+        review.markPresented(next.revision);
       }
     },
   });
@@ -142,15 +181,12 @@ export function createQuoteAcceptance(
   return {
     input: base,
     dispose,
-    setCardConfirmation(active: boolean) {
-      cardConfirmation = active;
-      showQuotePricing();
-    },
+    setCardConfirmation: view.setCardConfirmation,
     attach(element: HTMLElement) {
       if (disposed) return;
       if (form) review.reset();
       const attached = form = element as HTMLFormElement;
-      previewOnly = false;
+      view.attach(attached);
       attached.addEventListener('change', event => {
         if (disposed || attached !== form) return;
         if ((event.target as HTMLInputElement).name === 'termsAccepted') {
