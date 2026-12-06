@@ -250,6 +250,8 @@ it("persists promoted mixed-VAT quotes with zero minor-unit drift through order 
   }
   const rateProfiles = new Map(skus.map(s => [s.code, { included: true as const, country: "ZZ", category: s.category, vatRateBps: s.rate, legalBasis: `Rule ${s.rate}` }]));
   const quotePort = pricing.createDbBackedCommerceQuotePort({
+    // The draft below is written by the allocating platform writer.
+    mixedVatOrderDiscounts: "allocate",
     quoteCatalogReadPort: {
       listQuoteCatalogItems: async () => skus.map(s => ({
         skuId: s.id, skuCode: s.code, productSlug: s.code.toLowerCase(), variantId: s.id,
