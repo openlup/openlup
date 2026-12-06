@@ -31,8 +31,8 @@ const equal = { ...quote, observedAt: new Date(now + 100).toISOString(),
 const unsigned = { ...quote, secondTotalMinor: undefined, acquisitionTerms: undefined, quoteAcceptance: null };
 const oneTime = { ...unsigned, mode: 'one_time', cadenceDays: null };
 
-async function fixture(t: TestContext, { initial = quote, render = true, integrated = false }: {
-  initial?: typeof quote | typeof unsigned | typeof oneTime; render?: boolean; integrated?: boolean;
+async function fixture(t: TestContext, { initial = quote, render = true, integrated = false, taxExclusiveFixture = false }: {
+  initial?: typeof quote | typeof unsigned | typeof oneTime; render?: boolean; integrated?: boolean; taxExclusiveFixture?: boolean;
 } = {}) {
   class Element extends EventTarget {
     isConnected = true;
@@ -55,11 +55,13 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
     reportValidity() { return true; }
     control(name: string) { return this.children.flatMap(child => child.children).find(child => child.name === name); }
     querySelector(): Element | typeof fallbackConsent;
-    querySelector(selector: string): Element | typeof fallbackConsent | undefined;
+    querySelector(selector: string): Element | typeof fallbackConsent | null | undefined;
     querySelector(selector?: string) {
       if (selector === 'button[type="submit"]') return this.children.flatMap(child => child.children).find(child => child.getAttribute('type') === 'submit');
+      if (selector === '[data-quote-payable]' || selector === 'dl') return null;
       return this.control('termsAccepted') ?? fallbackConsent;
     }
+    querySelectorAll() { return []; }
   }
   const fallbackConsent = { checked: false };
   let email = '';
@@ -68,7 +70,10 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
     Node: Element, FormData: class extends FormData {
       constructor(_form: unknown) { super(); if (email) this.set('email', email); }
     },
-    document: { createElement: () => new Element(), createTextNode: () => new Element(), querySelector: () => null },
+    document: {
+      createElement: () => new Element(), createTextNode: () => new Element(),
+      querySelector: (selector: string) => taxExclusiveFixture && selector === '[data-openlup-fixture-banner]' ? new Element() : null,
+    },
   })) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -80,22 +85,27 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
     new Promise<Response>((resolve, reject) => requests.push({ url, body: input.body, key: input.headers['Idempotency-Key']!, resolve, reject })));
   const summary = new Element();
   const displayed: unknown[] = [];
-  const context = { config, locale: config.market.defaultLocale, getCart: () => cart,
+  const context = { config: taxExclusiveFixture ? { ...config, purchase: { ...config.purchase, taxBasis: 'tax_exclusive' } } : config,
+    locale: config.market.defaultLocale, getCart: () => cart,
     fragments: { checkoutSummary: (_context: PageContext, value: unknown) => { displayed.push(value); return new Element(); } },
     money: String, t: String } as unknown as PageContext;
-  const controller = createQuoteAcceptance(context, summary as unknown as HTMLElement);
+  const states: Array<{ quoteRendered: boolean; consentChecked: boolean }> = [];
+  const controller = createQuoteAcceptance(context, summary as unknown as HTMLElement, {
+    onStateChange: state => { states.push(state); },
+  });
   if (integrated) email = 'buyer@example.test';
   const form = integrated ? actionForm(context, {
     operation: 'checkout.create', submit: 'placeOrder', input: controller.input, prepare: controller.prepare, onRefusal: controller.refused,
     fields: [{ name: 'email', label: 'email', value: email }, { name: 'termsAccepted', label: 'termsAccept', type: 'checkbox' }],
   }) as unknown as Element : new Element();
   const consent = form.querySelector();
-  function accept() {
-    consent.checked = true;
+  function setConsent(checked: boolean) {
+    consent.checked = checked;
     const event = new Event('change');
     Object.defineProperty(event, 'target', { value: { name: 'termsAccepted' } });
     form.dispatchEvent(event);
   }
+  const accept = () => setConsent(true);
   const input = { ...controller.input(), termsAccepted: true, ...(email ? { email } : {}) };
   const reply = (index: number, value: unknown) => requests[index]!.resolve(Response.json({ ok: true, value }));
   controller.attach(form as unknown as HTMLElement);
@@ -105,7 +115,7 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
     await setImmediate();
     accept();
   }
-  return { form, controller, consent, accept, input, reply, requests, displayed,
+  return { form, controller, consent, accept, setConsent, input, reply, requests, displayed, states,
     editEmail(value: string) {
       email = value;
       const field = form.control('email');
@@ -115,6 +125,62 @@ async function fixture(t: TestContext, { initial = quote, render = true, integra
     },
     async submit() { form.dispatchEvent(new Event('submit')); await setImmediate(); },
   };
+}
+
+const exclusiveOneTime = { ...oneTime, taxIncluded: false, taxMinor: 5, totalMinor: 95,
+  expectedTotal: { ...oneTime.expectedTotal, amountMinor: 95 } };
+
+for (const [label, initial, refreshed, taxExclusiveFixture] of [
+  ['subscription', quote, equal, false],
+  ['tax-exclusive fixture one-time', exclusiveOneTime, { ...exclusiveOneTime, validUntil: equal.validUntil }, true],
+] as const) {
+  for (const timing of ['submit during edit', 'recheck during edit', 'recheck during submit'] as const) {
+    test(`managed ${label}: ${timing} with an equivalent refresh`, async t => {
+      const { consent, setConsent, controller, reply, requests, displayed, states, editEmail, submit } =
+        await fixture(t, { initial, integrated: true, taxExclusiveFixture });
+      if (timing === 'recheck during submit') await submit();
+      else editEmail('buyer@example.test ');
+      assert.equal(requests.length, 2);
+      assert.equal(requests[1]!.body, requests[0]!.body);
+      assert.equal(consent.checked, true);
+
+      const submitDuringEdit = timing === 'submit during edit';
+      if (submitDuringEdit) {
+        await submit();
+        assert.equal(requests.length, 3);
+      } else {
+        setConsent(false);
+        assert.equal(consent.checked, false);
+        setConsent(true);
+        assert.equal(states.at(-1)?.quoteRendered, false);
+      }
+
+      reply(1, refreshed);
+      await setImmediate();
+      assert.equal(consent.checked, true);
+      if (!submitDuringEdit) {
+        assert.equal(requests.length, 2);
+        await submit();
+        assert.equal(requests.length, 3);
+      }
+      reply(2, refreshed);
+      await setImmediate();
+      assert.deepEqual(requests.map(request => request.url.split('/').at(-1)),
+        ['offer.validate', 'offer.validate', 'offer.validate', 'checkout.create']);
+      assert.equal(requests[2]!.body, requests[0]!.body);
+      assert.equal(new Set(requests.map(request => request.key)).size, 4);
+      assert.ok(requests.every(request => request.key));
+      assert.equal(requests[3]!.body, JSON.stringify({
+        email: 'buyer@example.test', termsAccepted: true, ...controller.input(), locale: config.market.defaultLocale,
+        ...(initial.mode === 'subscription' ? { quoteAcceptance: initial.quoteAcceptance } : {}),
+        expectedTotal: initial.expectedTotal,
+      }));
+      assert.equal(JSON.stringify(displayed), JSON.stringify(submitDuringEdit ? [initial, refreshed] : [initial, refreshed, refreshed]));
+      assert.equal(consent.checked, true);
+      reply(3, null);
+      await setImmediate();
+    });
+  }
 }
 
 function headless(t: TestContext, overrides: Partial<Parameters<typeof createCheckoutReview>[0]> = {}) {
@@ -171,9 +237,15 @@ test('one-time submit binds presentation and consent to normalized buyer input, 
   });
   assert.equal(requests.length, 1);
 
-  const changed = review.prepare({ ...input, email: 'other@example.test' }, 'one_time');
+  const pending = review.refresh(input);
+  assert.equal(await review.prepare(submitted, 'one_time'), null);
   assert.equal(requests.length, 2);
   reply(1, oneTime);
+  assert.equal(await pending, true);
+
+  const changed = review.prepare({ ...input, email: 'other@example.test' }, 'one_time');
+  assert.equal(requests.length, 3);
+  reply(2, oneTime);
   assert.equal(await changed, null);
   const refreshed = ready();
   assert.notEqual(refreshed.revision, revision);
@@ -187,25 +259,16 @@ test('tax-exclusive fixture one-time reviews revalidate at submit', async t => {
   const loaded = review.refresh(input);
   reply(0, oneTime);
   await loaded;
-  const revision = accept();
   const unpresented = review.prepare(input, 'one_time');
   assert.equal(requests.length, 2);
   reply(1, oneTime);
   assert.equal(await unpresented, null);
 
+  const revision = accept();
   const prepared = review.prepare(input, 'one_time');
   reply(2, oneTime);
-  await Promise.resolve();
-  present();
-  assert.equal(await prepared, null);
-  // A refresh begun without presentation cannot reuse assent for that submission.
-  // The equivalent review keeps the same revision and can be acknowledged for a repeat.
-  review.markPresented(revision);
-  const retry = review.prepare(input, 'one_time');
-  reply(3, oneTime);
-  await Promise.resolve();
+  assert.deepEqual(await prepared, { ...input, expectedTotal: oneTime.expectedTotal });
   assert.equal(present(), revision);
-  assert.deepEqual(await retry, { ...input, expectedTotal: oneTime.expectedTotal });
 });
 
 for (const validity of [500, 2000]) test(`equivalent refresh at ${validity} ms retains reviewed fields and original deadline`, async t => {

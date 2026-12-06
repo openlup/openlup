@@ -63,7 +63,7 @@ export function createCheckoutReview(options: ReviewOptions) {
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
   function notify() {
-    options.onStateChange({ quoteRendered: presented, consentChecked: consent, disclosure: current?.disclosure ?? null });
+    options.onStateChange({ quoteRendered: presented && !pending, consentChecked: consent, disclosure: current?.disclosure ?? null });
   }
 
   function clear() {
@@ -90,7 +90,7 @@ export function createCheckoutReview(options: ReviewOptions) {
     const binding = JSON.stringify(review);
     if (current && (current.binding !== binding || current.validUntil <= Date.now())) clear();
     const reviewed = consent ? current : undefined;
-    presented = false;
+    // Loading can replace the display while the same input still has a presented review.
     pending = true;
     options.render({ kind: 'loading' });
     const result = await options.validate(options.bindCheckoutScope ? { ...review, checkoutScope: true } : review);
@@ -174,7 +174,7 @@ export function createCheckoutReview(options: ReviewOptions) {
       const reviewed = presented && consent ? matching : undefined;
       const oneTime = mode === 'one_time';
       if (oneTime && !options.revalidateOneTime) {
-        if (reviewed && reviewed.validUntil > Date.now() && options.isActive()) return { ...input, ...checkoutPaymentTerms(reviewed) };
+        if (!pending && reviewed && reviewed.validUntil > Date.now() && options.isActive()) return { ...input, ...checkoutPaymentTerms(reviewed) };
         if (!matching && !pending) {
           const ownGeneration = generation + 1;
           await refresh(input);
