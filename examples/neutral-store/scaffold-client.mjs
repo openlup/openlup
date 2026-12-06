@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, lstatSync } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { clientRefusal, proofPath } from './client-unit.mjs';
@@ -42,6 +42,13 @@ export async function scaffoldClient(root, argv) {
     }
     const declaration = join(stage, 'proof.json');
     await writeFile(declaration, encode({ ...proofDefaults, host }), { flag: 'wx' });
+
+    // Absent declaration publication order:
+    // Step                      | Recovery if interrupted before the step
+    // 1. mkdir owned/client     | Retry scaffold.
+    // 2. rename staged client   | Remove the empty owned/client reservation and retry.
+    // 3. link staged proof      | Run the restore command flushed after step 2.
+    // After step 3 both entries are published; no recovery is needed.
     await publishClient(client, destination);
     copied = true;
     await publishDeclaration(root, stage, declaration, host, proofDefaultsSha256);
@@ -67,6 +74,12 @@ function restoreCommand(path) {
   return `node -e 'require("node:fs").linkSync(require("node:process").argv[1], "${proofPath}")' -- '${path}'`;
 }
 
+function printRecovery(instructions, path) {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(`${instructions}\n${restoreCommand(path)}\n`, error => error ? reject(error) : resolve());
+  });
+}
+
 async function publishDeclaration(root, stage, proposal, host, defaultsDigest) {
   const proof = join(root, proofPath);
   const original = join(stage, 'original-proof');
@@ -80,8 +93,10 @@ async function publishDeclaration(root, stage, proposal, host, defaultsDigest) {
     process.stdout.write(output);
   };
   try {
-    const current = await entry(proof);
+    // Begin printing recovery in the same turn that observes the completed client rename.
+    const current = lstatSync(proof, { throwIfNoEntry: false });
     if (!current) {
+      await printRecovery(`If interrupted and ${proofPath} is absent, restore the staged declaration with:`, stagedProposal);
       // Publish a complete declaration only when the name is free.
       try {
         await link(proposal, proof);
@@ -97,10 +112,7 @@ async function publishDeclaration(root, stage, proposal, host, defaultsDigest) {
     }
 
     // Flush the recovery instructions before moving the destination entry.
-    await new Promise((resolve, reject) => {
-      process.stdout.write(`Scaffold recovery proposal: ${stagedProposal}. If interrupted and ${proofPath} is absent, restore the regular original with:\n`
-        + `${restoreCommand(stagedOriginal)}\n`, error => error ? reject(error) : resolve());
-    });
+    await printRecovery(`Scaffold recovery proposal: ${stagedProposal}. If interrupted and ${proofPath} is absent, restore the regular original with:`, stagedOriginal);
     await rename(proof, original);
     displaced = true;
     if (!(await entry(original))?.isFile() || await proofDigest(original) !== defaultsDigest)
@@ -138,7 +150,7 @@ async function publishDeclaration(root, stage, proposal, host, defaultsDigest) {
 function existingClient() {
   return refusal('starter_client_scaffold_exists', directory, `An entry already exists at ${directory}/.`,
     'The store owns the directory after it is created.',
-    'Use the existing client or choose a store without one.');
+    `If an interrupted scaffold left ${directory}/ empty, run \`rmdir ${directory}\` and retry. Otherwise, use the existing client or choose a store without one.`);
 }
 
 async function publishClient(client, destination) {
