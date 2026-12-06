@@ -13,6 +13,13 @@ The foundation of OpenLup: open-source, subscription-first commerce for physical
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/AGENTS.md)
 
+## What's new in 1.7.0
+
+- The starter validates its typed account, catalogue, quote and checkout action contracts.
+- A store-owned React and Vite client can build and run from the application root install, and `./lifecycle scaffold client` copies checkout, payment status and recovery into it.
+
+Read [Upgrading to 1.7.0](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/v1-7-0.md) before you upgrade.
+
 ## What's new in 1.6.0
 
 - The guide covers the managed SQL chain on plain PostgreSQL 17, including a Cloud SQL replay profile and a managed-dump restore rehearsal.

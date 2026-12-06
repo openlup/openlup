@@ -14,6 +14,14 @@ The server runtime of OpenLup, open-source subscription-first commerce for physi
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/AGENTS.md)
 
+## What's new in 1.7.0
+
+- The experimental `@openlup/platform/subscriptions/retention` entry gives browser code the cancellation-offer policy, pause vocabularies and strict parsing of managed account retention rows.
+- `buildSubscriptionInventoryForecast` restores its 1.5.1 input read order.
+- Fulfillment dispatch recipients accept an optional `subdivision` for state, province or region codes.
+
+Read [Upgrading to 1.7.0](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/docs/guide/upgrade/v1-7-0.md) for storefront test-support and starter changes.
+
 ## What's new in 1.6.0
 
 - Compose private blob reads, signed reads and signed PUT uploads through the stable blob port. After verifying your S3 deployment, enable per-grant create-only or exact-length uploads with `BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS`.

@@ -54,7 +54,7 @@ Use finding codes and step coordinates when checking the runner's findings.
 
 ### Storefront testing selectors and request matchers
 
-The experimental `@openlup/platform/storefront/testing` subpath supports
+The test-support `@openlup/platform/storefront/testing` subpath supports
 separate state and action selectors and named request matchers. Additional
 matches appear in format-1 verdict steps and clean-run stimulus counts.
 
