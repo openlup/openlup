@@ -103,6 +103,9 @@ test('the pending-attempt journeys run in groups of their own, so subscription c
   // No other journey moves into a pending-attempt group.
   for (const title of titles.filter(title => !pending.includes(title))) assert.ok(groupsOf(title)[0]! < 7 || groupsOf(title)[0] === remainderGroupIndex, title);
   for (const title of pending) assert.ok(!matches(browserJourneyGroups[0]!, title), title);
+  // The subscription reviewed-total journey and its creates run in the second pending-attempt group's database.
+  assert.deepEqual(groupsOf('supplements browser/checkout-expected-total.spec.ts subscription checkout refuses a total that moved after review'), [8]);
+  assert.deepEqual(groupsOf('supplements browser/checkout-expected-total.spec.ts one-time checkout reconfirms after changed total'), [4]);
   // The proof scenario of the same name stays in the proof group.
   assert.deepEqual(groupsOf('storefront proof reload_pending_attempt at 1280'), [storefrontProofGroupIndex]);
 });

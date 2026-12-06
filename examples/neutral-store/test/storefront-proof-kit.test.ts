@@ -1391,11 +1391,11 @@ test('the owned proof file can name the store action that sends the create comma
 /** Each request the managed pages send: the operation and the source text of its call, up to the next request. */
 async function managedRequests(): Promise<Array<{ file: string; operation: string; call: string }>> {
   const files = [...(await readdir(join(root, 'client/pages'))).map(name => join(root, 'client/pages', name)), join(root, 'client/purchase.ts'),
-    join(root, 'shared/storefront-bindings.ts')];
+    join(root, 'shared/storefront-bindings.ts'), join(root, 'shared/checkout-credentials.ts'), join(root, 'shared/checkout-flow.ts')];
   const found: Array<{ file: string; operation: string; call: string }> = [];
   for (const file of files) {
     const source = await readFile(file, 'utf8');
-    const matches = [...source.matchAll(/(?:\b(?:act|actWithNewKey)\(\s*|operation:\s*)'([a-z]+\.[A-Za-z]+)'/g)];
+    const matches = [...source.matchAll(/(?:\b(?:act|actWithNewKey|simulateAction)\(\s*|operation:\s*)'([a-z]+\.[A-Za-z]+)'/g)];
     for (const [index, match] of matches.entries()) {
       const start = match.index!, next = matches[index + 1]?.index ?? source.length;
       found.push({ file: relative(root, file).split(sep).join('/'), operation: match[1]!, call: source.slice(start, Math.min(next, start + 400)) });
@@ -1412,11 +1412,14 @@ test('K8b T8 row 11: every status read of the managed pages is a read operation,
     assert.doesNotMatch(item.call, /action:\s*'simulate'/, `${item.file}: ${item.call}`);
   }
   for (const file of [
-    'client/pages/checkout-continuation-view.ts', 'client/pages/checkout-form-page.ts',
-    'client/pages/checkout-completion-page.ts', 'client/pages/checkout.ts',
-    'client/purchase.ts', 'shared/storefront-bindings.ts',
+    'client/pages/checkout-continuation-view.ts', 'client/pages/checkout-form-page.ts', 'client/pages/checkout.ts',
+    'client/purchase.ts', 'shared/storefront-bindings.ts', 'shared/checkout-credentials.ts',
   ]) {
     assert.doesNotMatch(await readFile(join(root, file), 'utf8'), /'simulate'/, file);
+  }
+  // The payment-status page and the shared flow name a sandbox outcome group by its descriptor kind, never as a read action.
+  for (const file of ['client/pages/checkout-completion-page.ts', 'shared/checkout-flow.ts']) {
+    assert.doesNotMatch(await readFile(join(root, file), 'utf8'), /action:\s*'simulate'/, file);
   }
   // No browser witness waits for, or routes, a simulate the managed pages no longer send.
   for (const name of (await readdir(join(root, 'browser'))).filter(item => /\.(?:spec|proof)\.ts$|fixture\.ts$/.test(item))) {
@@ -1426,7 +1429,8 @@ test('K8b T8 row 11: every status read of the managed pages is a read operation,
   // unmatched account.orders and payment.recover, show none, so those answers never report a scenario's outcome.
   const clientFiles = (await readdir(join(root, 'client'), { recursive: true })).filter(name => name.endsWith('.ts'));
   const stateRenderers: string[] = [];
-  for (const name of clientFiles) if ((await readFile(join(root, 'client', name), 'utf8')).includes('storefrontAnchor.state')) stateRenderers.push(name);
+  // A page shows a state through a storefront state anchor or the state line, whose anchor the shared flow chooses.
+  for (const name of clientFiles) if (/storefrontAnchor\.state|\bstateLine\(/.test(await readFile(join(root, 'client', name), 'utf8'))) stateRenderers.push(name);
   assert.deepEqual(stateRenderers.sort(), [
     'pages/checkout-completion-page.ts',
     'pages/checkout-continuation-view.ts',
@@ -1437,7 +1441,7 @@ test('K8b T8 row 11: every status read of the managed pages is a read operation,
     if (/'(?:account\.orders|payment\.recover)'/.test(source)) assert.ok(!stateRenderers.includes(name.split(sep).join('/')), name);
   }
   // The sandbox outcome groups post the sandbox operations.
-  const posted = requests.filter(item => item.file === 'client/pages/checkout-completion-page.ts').map(item => item.operation);
+  const posted = requests.filter(item => item.file === 'shared/checkout-flow.ts').map(item => item.operation);
   for (const operation of ['checkout.paymentSimulate', 'checkout.recoverySimulate', 'payment.simulate']) assert.ok(posted.includes(operation), operation);
 });
 
@@ -1484,8 +1488,9 @@ test('K9: the kit holds no configuration id, route, path literal or locator beyo
 // ---------------------------------------------------------------------------------------------------------------
 // K10: the anchors every admitted scenario needs are rendered from storefrontAnchor by the managed pages
 
-test('K10: every action and state of an admitted scenario is referenced from storefrontAnchor in client/pages', async () => {
-  const sources = (await Promise.all((await readdir(join(root, 'client/pages'))).map(name => readFile(join(root, 'client/pages', name), 'utf8')))).join('\n');
+test('K10: every action and state of an admitted scenario is referenced from storefrontAnchor in client/pages or the shared checkout flow', async () => {
+  const sources = [...await Promise.all((await readdir(join(root, 'client/pages'))).map(name => readFile(join(root, 'client/pages', name), 'utf8'))),
+    await readFile(join(root, 'shared/checkout-flow.ts'), 'utf8')].join('\n');
   const admitted = storefrontScenarios.filter(item => expectedStorefrontResult(item, declared).result !== 'not_run');
   const actions = new Set<string>(), states = new Set<string>();
   for (const item of admitted) for (const step of item.steps) {
@@ -1572,32 +1577,38 @@ test('K12: actionForm sets the marker on the submit button only when sandboxOutc
 
 test('K12b: the payment-status page renders its three simulate groups into one state section, one group at a time', async () => {
   const source = await readFile(join(root, 'client/pages/checkout-completion-page.ts'), 'utf8');
-  const start = source.indexOf('export function completionPage'), end = source.indexOf('\nexport function', start + 1);
-  const page = source.slice(start, end);
-  // Only the payment-status page renders simulate groups, each with its marker.
-  assert.equal(source.split('sandboxOutcome:').length - 1, 3);
-  assert.equal(page.split('sandboxOutcome: outcome').length - 1, 3);
-  // The table of the three groups and the branch that renders each.
+  const flow = await readFile(join(root, 'shared/checkout-flow.ts'), 'utf8');
+  // The shared flow offers each group from the branch that reads its attempt, as one descriptor of the four distinct
+  // outcomes; test/checkout-flow.test.ts drives each branch and its posted operation.
+  assert.match(flow, /export const simulatedOutcomes: readonly SimulatedOutcome\[\] = Object\.freeze\(\['captured', 'refused', 'expired', 'indeterminate'\]\);/);
+  assert.equal(flow.split("simulateAction('").length - 1, 3);
   const groups = [
     { operation: 'checkout.recoverySimulate', branch: 'const showStarted' },
-    { operation: 'checkout.paymentSimulate', branch: "['dispatched','indeterminate'].includes(String(value.state))" },
-    { operation: 'payment.simulate', branch: ': storefrontAnchor.state.awaiting_payment, el(' },
+    { operation: 'checkout.paymentSimulate', branch: "['dispatched', 'indeterminate'].includes(String(value.state))" },
+    { operation: 'payment.simulate', branch: "const declined = paymentStatusView(value, inspected.token) === 'declined';" },
   ];
   for (const group of groups) {
-    const at = page.indexOf(`operation: '${group.operation}'`);
+    const at = flow.indexOf(`simulateAction('${group.operation}'`);
     assert.ok(at > 0, group.operation);
-    const branch = page.lastIndexOf(group.branch, at);
-    assert.ok(branch >= 0 && at - branch < 1200, `${group.operation} renders inside ${group.branch}`);
-    assert.ok(page.slice(at, at + 400).includes('sandboxOutcome: outcome'), `${group.operation} carries the marker`);
+    const branch = flow.lastIndexOf(group.branch, at);
+    assert.ok(branch >= 0 && at - branch < 1200, `${group.operation} is offered inside ${group.branch}`);
   }
-  // Every group is rendered through showState, which replaces the whole state section: the section is written
-  // nowhere else, so a later render removes an earlier group and at most one group is present at a time.
-  assert.match(page, /const showState = \(anchor: StateAnchor \| null, \.\.\.nodes: Array<Node \| string>\) => \{\s*line\.set\(anchor\);\s*state\.replaceChildren\(\.\.\.nodes\);\s*\};/);
-  assert.equal(page.match(/\bstate\.(?:replaceChildren|append|appendChild|prepend|insertBefore|innerHTML)\b/g)?.length, 1);
-  // Each group maps the four distinct outcomes to its buttons, so a marker value matches one button of a group.
-  const spaced = page.split("(['captured', 'refused', 'expired', 'indeterminate'] as const).map(outcome =>").length - 1;
-  const compact = page.split("(['captured','refused','expired','indeterminate'] as const).map(outcome =>").length - 1;
-  assert.equal(spaced + compact, 3);
+  // Only the payment-status page renders simulate groups: one form per outcome, each submit with its marker.
+  assert.equal(source.split('sandboxOutcomeAttribute').length - 1, 2);
+  assert.match(source, /if \(options\.outcome\) submit\.setAttribute\(sandboxOutcomeAttribute, options\.outcome\);/);
+  assert.match(source, /const views = action\.outcomes\.map\(outcome => \[outcome, actionView\(context, \{\s*submit: simulateLabels\[outcome\], outcome,/);
+  // The state section is written only by rebuild, whose every branch replaces the whole section, and rebuild runs once
+  // per new payment view: a later view removes an earlier group, so at most one group is present at a time.
+  const start = source.indexOf('export function completionPage'), end = source.indexOf('\nexport function', start + 1);
+  const page = source.slice(start, end);
+  const rebuildAt = page.indexOf('  function rebuild('), renderAt = page.indexOf('  const render = () => {');
+  assert.ok(rebuildAt > 0 && renderAt > rebuildAt);
+  const writes = [...page.matchAll(/\bstate\.(?:replaceChildren|append|appendChild|prepend|insertBefore|innerHTML)\b|mountCardView\(context, state,/g)];
+  assert.ok(writes.length > 0);
+  for (const write of writes) assert.ok(write.index! > rebuildAt && write.index! < renderAt, write[0]);
+  assert.equal(page.split('state.append').length - 1, 0);
+  assert.equal(page.split('rebuild(').length - 1, 2);
+  assert.match(page, /if \(snapshot\.paymentView !== drawnView\) \{\s*drawnView = snapshot\.paymentView;\s*rebuild\(snapshot\.payment\);/);
 });
 
 // ---------------------------------------------------------------------------------------------------------------

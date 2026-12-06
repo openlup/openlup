@@ -12,7 +12,7 @@ import {
 import type { createPurchaseContinuation } from '@openlup/platform/storefront';
 import { actionRequestTimeoutMs, checkoutLateCreateMs, type ActionInput, type ActionResult, type Operation } from './api.ts';
 import { isRecord, type OfferIssue } from './offer.ts';
-import { resolveRoute } from './routes.ts';
+import { purchaseRecordKey, rememberPurchase } from './checkout-credentials.ts';
 import { actWithNewKey, browserIdentifierUnavailable, uncertainAction } from './transport.ts';
 
 /** The purchase a checkout submits: `reviewed` is the JSON of the reviewed form values without `locale`. */
@@ -35,76 +35,11 @@ export const sandboxOutcomeAttribute = 'data-starter-sandbox-outcome';
 
 /** The tab-storage name of the checkout record of one store configuration. */
 export const checkoutRecordKey = (configuration: string) => `neutral-store:checkout-continuation:v1:${configuration}`;
-/** The purchase token used by payment-status pages and the sandbox outcome driver. */
-export const purchaseRecordKey = (configuration: string) => `neutral-store:purchase:v2:${configuration}`;
-
-export interface PurchaseCredential { orderRef?: string; token?: string }
-const memory = new Map<string, PurchaseCredential>();
-let entry: string | null = null;
-
-/** Run synchronously at bootstrap and navigation, before rendering or query propagation. */
-export function captureCompletionEntry(): void {
-  if (resolveRoute(location.pathname).key !== 'completion') return;
-  const query = new URLSearchParams(location.search);
-  const token = query.get('token');
-  if (token !== null) {
-    entry = token;
-    query.delete('token');
-    history.replaceState(null, '', location.pathname + (query.size ? `?${query}` : '') + location.hash);
-  }
-}
-
-/** Browser storage is a reload convenience. Only native inspection grants access. */
-export function rememberPurchase(configuration: string, value: unknown): void {
-  if (!isRecord(value)) return;
-  let previous = memory.get(configuration);
-  if (!previous) {
-    try {
-      const stored: unknown = JSON.parse(sessionStorage.getItem(purchaseRecordKey(configuration)) ?? 'null');
-      if (isRecord(stored)) previous = {
-        ...(typeof stored.orderRef === 'string' ? { orderRef: stored.orderRef } : {}),
-        ...(typeof stored.token === 'string' ? { token: stored.token } : {}),
-      };
-    } catch { /* Missing storage never grants access. */ }
-  }
-  const purchase = { ...(typeof value.orderRef === 'string' ? { orderRef: value.orderRef } : {}),
-    ...(typeof value.token === 'string' ? { token: value.token }
-      : typeof value.orderRef === 'string' && value.orderRef === previous?.orderRef && previous.token
-        ? { token: previous.token } : {}) };
-  memory.set(configuration, purchase);
-  try { sessionStorage.setItem(purchaseRecordKey(configuration), JSON.stringify(purchase)); } catch { /* Memory still serves this tab. */ }
-}
-
-export function currentPurchase(configuration: string): PurchaseCredential | null {
-  if (entry !== null) {
-    rememberPurchase(configuration, { token: entry });
-    entry = null;
-  }
-  const active = memory.get(configuration);
-  if (active) return active;
-  try {
-    const value: unknown = JSON.parse(sessionStorage.getItem(purchaseRecordKey(configuration)) ?? 'null');
-    if (isRecord(value)) {
-      rememberPurchase(configuration, value);
-      return memory.get(configuration) ?? null;
-    }
-  } catch { /* Missing browser state never grants access. */ }
-  return null;
-}
-
-export function visiblePurchase(value: unknown): unknown {
-  if (!isRecord(value)) return value;
-  const { token: _credential, paymentHandoff: _handoff, ...visible } = value;
-  return visible;
-}
-
-/** Forget the reload convenience when it is the given order; true when it was. */
-export function forgetPurchase(configuration: string, orderRef: string): boolean {
-  if (currentPurchase(configuration)?.orderRef !== orderRef) return false;
-  memory.delete(configuration);
-  try { sessionStorage.removeItem(purchaseRecordKey(configuration)); } catch { /* Memory no longer serves it. */ }
-  return true;
-}
+// The purchase credential has one owner, `checkout-credentials.ts`; these names stay for existing importers.
+export {
+  captureCompletionEntry, currentPurchase, forgetPurchase, purchaseRecordKey, rememberPurchase, visiblePurchase,
+  type PurchaseCredential,
+} from './checkout-credentials.ts';
 
 /** Record a provider submission before rendering or re-reading payment status. */
 export function cardReturnMemory(storage: CheckoutStorage, configuration: string) {

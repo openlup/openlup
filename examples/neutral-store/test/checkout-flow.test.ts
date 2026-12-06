@@ -1,0 +1,656 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import type { ActionInput, ActionResult, Operation } from '../shared/api.ts';
+import { createCheckoutFlow, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction } from '../shared/checkout-flow.ts';
+import { completionHandoffPath, createCredentialStore, handoffToCompletion, purchaseRecordKey } from '../shared/checkout-credentials.ts';
+import { routes } from '../shared/routes.ts';
+import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
+import { isOfferQuoteView } from '../client/live-quote.ts';
+import { configurations } from '../owned/store.config.ts';
+
+const config = Object.values(configurations)[0]!;
+const locale = config.market.defaultLocale;
+const now = Date.parse('2026-01-01T10:00:00Z');
+const cart = { schemaVersion: 1 as const, configuration: config.id, mode: 'one_time' as const, cadenceDays: null,
+  lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] };
+const buyer = { firstName: ' Ada ', lastName: 'Buyer', email: 'buyer@example.test', phone: '+48500100200', line1: 'Street 1',
+  line2: '', city: 'City', postalCode: '00-001' };
+const quote = {
+  mode: 'one_time', cadenceDays: null, currency: config.market.currency,
+  lines: [{ sku: cart.lines[0]!.sku, quantity: 1, unitMinor: 100, lineMinor: 100, baseUnitMinor: 120 }],
+  subtotalMinor: 100, discountMinor: 0, modeDiscountMinor: 0, shippingMinor: 0, totalMinor: 100,
+  expectedTotal: { amountMinor: 100, currency: config.market.currency }, quoteAcceptance: null,
+  validUntil: new Date(now + 60_000).toISOString(), checkoutScope: 'scope-1',
+};
+/** The same selection after a price change. */
+const repriced = { ...quote, totalMinor: 120, lines: [{ ...quote.lines[0]!, unitMinor: 120, lineMinor: 120 }], subtotalMinor: 120,
+  expectedTotal: { amountMinor: 120, currency: config.market.currency } };
+const pending = (orderRef: string, token = 'token-1') => ({ orderRef, token, status: 'pending_payment' });
+const settle = async () => { for (let turn = 0; turn < 30; turn++) await setImmediate(); };
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+// Native order and attempt references are UUIDs with letters, so a change of case is visible.
+const native = (n: number) => `abcdef00-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+interface Call { operation: Operation; body: string; key: string; timeoutMs?: number; scope?: string; record?: string | null }
+type Reply = ActionResult | ((input: ActionInput, call: Call) => ActionResult | Promise<ActionResult>);
+
+/** A flow over scripted host replies: each operation answers from its queue, the last answer repeating. */
+function harness(t: TestContext, options: {
+  entry: CheckoutFlowOptions['entry'];
+  replies: Partial<Record<Operation, readonly Reply[]>>;
+  credential?: Record<string, string>;
+  tab?: Map<string, string>;
+  tabFailure?: (method: 'get' | 'set' | 'remove', key: string) => boolean;
+  embeddedBrowser?: boolean;
+  config?: typeof config;
+}) {
+  const store = options.config ?? config;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const calls: Call[] = [];
+  const tab = options.tab ?? new Map<string, string>();
+  const credentialData = new Map<string, string>();
+  if (options.credential) credentialData.set(purchaseRecordKey(store.id), JSON.stringify(options.credential));
+  const failing = options.tabFailure ?? (() => false);
+  const tabStorage = {
+    getItem: (key: string) => { if (failing('get', key)) throw new Error('blocked'); return tab.get(key) ?? null; },
+    setItem: (key: string, value: string) => { if (failing('set', key)) throw new Error('blocked'); tab.set(key, value); },
+    removeItem: (key: string) => { if (failing('remove', key)) throw new Error('blocked'); tab.delete(key); },
+  };
+  const credentials = createCredentialStore(() => ({
+    getItem: key => credentialData.get(key) ?? null, setItem: (key, value) => { credentialData.set(key, value); },
+    removeItem: key => { credentialData.delete(key); },
+  }));
+  let ids = 0;
+  const timers: Array<{ callback: () => void; ms: number }> = [];
+  const replies = new Map(Object.entries(options.replies).map(([operation, queue]) => [operation, [...queue!]]));
+  const flow = createCheckoutFlow({
+    config: store, locale, money: String, cancelPath: '/account#subscriptions', entry: options.entry,
+    transport: async (operation, input, key, timeoutMs, scope) => {
+      const call: Call = { operation, body: JSON.stringify(input), key, ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(scope === undefined ? {} : { scope }), record: tab.get(checkoutRecordKey(store.id)) ?? null };
+      calls.push(call);
+      const queue = replies.get(operation);
+      if (!queue?.length) return { ok: false, code: 'starter_test_unscripted' };
+      const reply = queue.length > 1 ? queue.shift()! : queue[0]!;
+      return typeof reply === 'function' ? await reply(input, call) : reply;
+    },
+    credentials,
+    tabStorage: () => tabStorage,
+    nextId: () => uuid(++ids),
+    timers: { setTimeout: (callback, ms) => timers.push({ callback, ms }), clearTimeout() {}, now: () => Date.now() },
+    events: { document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+      window: { addEventListener() {}, removeEventListener() {} } },
+    embeddedBrowser: options.embeddedBrowser ?? false,
+    sandboxPayments: true,
+    isQuote: isOfferQuoteView,
+  });
+  t.after(() => flow.dispose());
+  return { flow, calls, tab, credentialData, credentials, timers,
+    ops: () => calls.map(call => call.operation),
+    /** Runs the timers due now: the status machine's next loop reading. */
+    async tick() { for (const timer of timers.splice(0)) timer.callback(); await settle(); } };
+}
+
+/** Review, present and assent, as the managed form does before its first submit. */
+async function reviewed(flow: CheckoutFlow, input = { cart, buyer }) {
+  await flow.updateReview(input);
+  await settle();
+  const review = flow.getSnapshot().review;
+  assert.equal(review.kind, 'ready');
+  flow.markReviewPresented(review.revision);
+  flow.setConsent(review.revision, true);
+  return review.revision;
+}
+
+const creates = (calls: Call[]) => calls.filter(call => call.operation === 'checkout.create');
+
+test('a one-time create sends the reviewed body under the stored key, written before dispatch with its scope', async t => {
+  const { flow, calls, tab } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+    'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending('order-1') }],
+  } });
+  flow.begin();
+  await reviewed(flow);
+  // The review reads the normalized buyer input in sorted order, bound to the checkout scope.
+  assert.deepEqual(JSON.parse(calls[0]!.body), { acquisitionCapability: 'subscription-acquisition.v1', cart, checkoutScope: true,
+    city: 'City', configuration: config.id, country: config.market.country, email: 'buyer@example.test', firstName: 'Ada',
+    lastName: 'Buyer', line1: 'Street 1', line2: '', phone: '+48500100200', postalCode: '00-001', termsRevision: config.legal.revision });
+  await flow.placeOrder();
+  await settle();
+  const [create] = creates(calls);
+  const reviewedBody = { firstName: 'Ada', lastName: 'Buyer', email: 'buyer@example.test', phone: '+48500100200', line1: 'Street 1',
+    line2: '', city: 'City', postalCode: '00-001', termsAccepted: true, cart, configuration: config.id, country: config.market.country,
+    termsRevision: config.legal.revision, acquisitionCapability: 'subscription-acquisition.v1' };
+  // The managed form's field order, then locale, then the prepared payment terms; the scope travels in its header.
+  assert.equal(create!.body, JSON.stringify({ ...reviewedBody, locale, expectedTotal: quote.expectedTotal }));
+  assert.equal(create!.scope, 'scope-1');
+  const record = JSON.parse(create!.record!);
+  assert.equal(create!.key, record.id);
+  assert.deepEqual(record, { v: 1, id: record.id, fingerprint: JSON.stringify(reviewedBody), sentAt: now, checkoutScope: 'scope-1' });
+  assert.deepEqual(JSON.parse(tab.get(checkoutRecordKey(config.id))!), { ...record, ordered: true, orderRef: 'order-1' });
+  assert.equal(flow.getSnapshot().checkout!.links.content.kind, 'link');
+});
+
+test('an uncertain create replays its exact body and key, and a buyer repeat sends the same bytes again', async t => {
+  const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+    'offer.validate': [{ ok: true, value: quote }, { ok: true, value: repriced }],
+    'checkout.create': [{ ok: false, code: 'starter_transport_unavailable' }, { ok: false, code: 'starter_transport_unavailable' },
+      { ok: true, value: pending('order-1') }],
+  } });
+  flow.begin();
+  await reviewed(flow);
+  await flow.placeOrder();
+  await settle();
+  // The controller repeats the lost create once, with the same bytes and key.
+  assert.equal(creates(calls).length, 2);
+  assert.equal(flow.getSnapshot().checkout!.panel.shown, true);
+  // The price moves before the buyer repeats: the repeat still sends the prepared body, never one rebuilt from a new review.
+  await flow.updateReview({ cart, buyer });
+  await settle();
+  const review = flow.getSnapshot().review;
+  flow.markReviewPresented(review.revision);
+  flow.setConsent(review.revision, true);
+  const validations = calls.filter(call => call.operation === 'offer.validate').length;
+  await flow.placeOrder();
+  await settle();
+  const sent = creates(calls);
+  assert.equal(sent.length, 3);
+  assert.deepEqual(new Set(sent.map(call => call.key)).size, 1, 'one key for the purchase');
+  assert.deepEqual(new Set(sent.map(call => call.body)).size, 1, 'one body for the purchase');
+  assert.deepEqual(new Set(sent.map(call => call.scope)).size, 1, 'one scope for the purchase');
+  // The repeat reuses the prepared body: no new review.
+  assert.equal(calls.filter(call => call.operation === 'offer.validate').length, validations);
+});
+
+test('changed details after an uncertain create dispatch nothing and name the earlier purchase', async t => {
+  const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+    'offer.validate': [{ ok: true, value: quote }],
+    'checkout.create': [{ ok: false, code: 'starter_transport_unavailable' }],
+  } });
+  flow.begin();
+  await reviewed(flow);
+  await flow.placeOrder();
+  await settle();
+  const before = creates(calls).length;
+  await reviewed(flow, { cart, buyer: { ...buyer, email: 'other@example.test' } });
+  await flow.placeOrder();
+  await settle();
+  assert.equal(creates(calls).length, before, 'no create for changed details');
+  const view = flow.getSnapshot().checkout!;
+  assert.equal(flow.getSnapshot().status, 'details_changed');
+  assert.deepEqual(view.output.kind === 'answer' && view.output.lines.text, 'changedUnconfirmed');
+});
+
+test('an unreadable stored record refuses before dispatch; unavailable tab storage keeps the purchase in memory', async t => {
+  await t.test('unreadable', async t => {
+    // A store id no earlier test read: the tab storage remembers each record it read in this document.
+    const other = { ...config, id: `${config.id}-unreadable` };
+    const tab = new Map([[checkoutRecordKey(other.id), JSON.stringify({ v: 1, id: uuid(900) })]]);
+    const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, tab, config: other,
+      replies: { 'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending('order-1') }] },
+      // The storage probe passes, but the stored record cannot be read.
+      tabFailure: (method, key) => method === 'get' && key === checkoutRecordKey(other.id) });
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().checkout!.storageNotice, 'starter_checkout_storage_unreadable');
+    await reviewed(flow, { cart: { ...cart, configuration: other.id, lines: [{ sku: other.offer.products[0]!.sku, quantity: 1 }] }, buyer });
+    await flow.placeOrder();
+    await settle();
+    assert.deepEqual(creates(calls), []);
+    assert.equal(flow.getSnapshot().checkout!.submitDisabled, true);
+  });
+  await t.test('readable after a later failure', async t => {
+    let broken = false;
+    const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' },
+      replies: { 'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending('order-1') }] },
+      tabFailure: () => broken });
+    flow.begin();
+    await reviewed(flow);
+    broken = true;
+    await flow.placeOrder();
+    await settle();
+    // Nothing is sent while tab storage refuses the write; the purchase moves to page memory under its key.
+    assert.equal(creates(calls).length, 0);
+    assert.deepEqual(flow.getSnapshot().checkout!.output, { kind: 'storage_refused', code: 'starter_checkout_storage_unavailable',
+      text: 'starter_checkout_storage_unavailable' });
+    await flow.placeOrder();
+    await settle();
+    assert.equal(creates(calls).length, 1);
+    assert.equal(creates(calls)[0]!.record, null, 'the record lives in page memory');
+  });
+  await t.test('unavailable', async t => {
+    const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' },
+      replies: { 'offer.validate': [{ ok: true, value: quote }], 'checkout.create': [{ ok: true, value: pending('order-1') }] },
+      tabFailure: () => true });
+    flow.begin();
+    assert.equal(flow.getSnapshot().checkout!.storageNotice, 'starter_storage_unavailable');
+    await reviewed(flow);
+    await flow.placeOrder();
+    await settle();
+    assert.equal(creates(calls).length, 1);
+    assert.equal(creates(calls)[0]!.record, null, 'the record lives in page memory');
+  });
+});
+
+test('a definite price refusal re-reviews and needs fresh assent before a create under the same key', async t => {
+  const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'one_time' }, replies: {
+    'offer.validate': [{ ok: true, value: quote }, { ok: true, value: repriced }],
+    'checkout.create': [{ ok: false, code: 'starter_quote_price_changed', status: 409 }, { ok: true, value: pending('order-1') }],
+  } });
+  flow.begin();
+  await reviewed(flow);
+  await flow.placeOrder();
+  await settle();
+  const review = flow.getSnapshot().review;
+  assert.equal(review.kind, 'ready');
+  assert.equal(review.consent, false, 'the refusal withdrew assent');
+  flow.markReviewPresented(review.revision);
+  await flow.placeOrder();
+  await settle();
+  assert.equal(creates(calls).length, 1, 'no create before fresh assent');
+  flow.setConsent(review.revision, true);
+  await flow.placeOrder();
+  await settle();
+  const sent = creates(calls);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]!.key, sent[0]!.key);
+  assert.deepEqual(JSON.parse(sent[1]!.body).expectedTotal, repriced.expectedTotal);
+});
+
+// Completion: the read sequence and its authority.
+
+const latest = native(2), original = native(1), attempt = native(3);
+const recovery = (value: Record<string, unknown>): ActionResult => ({ ok: true, value: { originalOrderRef: original, latestOrderRef: latest, ...value } });
+
+test('admitted recovery inspects the authorized latest order and shows its attempt controls without an order read', async t => {
+  const { flow, calls, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: original, token: 'token-1' }, replies: {
+    'checkout.recovery': [recovery({ recoverable: true })],
+    'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched', methodKey: 'primary', continuationAvailable: true } }],
+  } });
+  flow.begin();
+  await settle();
+  assert.deepEqual(ops(), ['checkout.recovery', 'checkout.payment']);
+  assert.deepEqual(JSON.parse(calls[1]!.body), { action: 'inspect', orderRef: latest, token: 'token-1' });
+  const payment = flow.getSnapshot().payment;
+  assert.equal(payment.kind, 'attempt');
+  assert.deepEqual(payment.kind === 'attempt' && payment.actions.map(action => action.kind), ['simulate']);
+});
+
+test('fixture recovery falls through to the order read, then inspects the verified pending order', async t => {
+  const { flow, calls, ops } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, replies: {
+    'checkout.recovery': [{ ok: true, value: { recoverable: false } }],
+    'checkout.read': [{ ok: true, value: { orderRef: 'digest-1', status: 'pending_payment' } }],
+    'checkout.payment': [{ ok: true, value: { methodKey: null } }],
+  } });
+  flow.begin();
+  await settle();
+  assert.deepEqual(ops(), ['checkout.recovery', 'checkout.read', 'checkout.payment']);
+  assert.deepEqual(JSON.parse(calls[2]!.body), { action: 'inspect', token: 'token-1', orderRef: 'digest-1' });
+  const payment = flow.getSnapshot().payment;
+  assert.equal(payment.kind === 'awaiting_payment' && payment.view, 'form');
+  assert.deepEqual(payment.kind === 'awaiting_payment' && payment.actions.map(action => action.kind), ['pay', 'simulate']);
+});
+
+test('a signed-in customer without a token reads the order, then its payment without a token, and gets no settlement control', async t => {
+  const { flow, calls, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest }, replies: {
+    'checkout.read': [{ ok: true, value: { orderRef: latest.toUpperCase(), status: 'pending_payment' } }],
+    'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'indeterminate', paymentBlocked: false, readerAuthority: 'customer' } }],
+  } });
+  flow.begin();
+  await settle();
+  assert.deepEqual(ops(), ['checkout.read', 'checkout.payment']);
+  assert.deepEqual(JSON.parse(calls[1]!.body), { action: 'inspect', orderRef: latest.toUpperCase() });
+  const payment = flow.getSnapshot().payment;
+  assert.equal(payment.kind === 'attempt' && payment.view, 'customer');
+  assert.deepEqual(payment.kind === 'attempt' && payment.actions, []);
+});
+
+test('a terminal order ends the order branch before any payment read, with a sparse matching read', async t => {
+  const { flow, ops, tab } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' },
+    tab: new Map([[checkoutRecordKey(config.id), JSON.stringify({ v: 1, id: uuid(900), ordered: true, orderRef: latest })]]),
+    replies: { 'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+      'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'paid' } }] } });
+  flow.begin();
+  await settle();
+  assert.deepEqual(ops(), ['checkout.recovery', 'checkout.read']);
+  assert.equal(flow.getSnapshot().payment.kind, 'paid');
+  assert.equal(tab.has(checkoutRecordKey(config.id)), false, 'the matching paid read settles the record');
+});
+
+for (const [label, credential, replies, readValid = false] of [
+  ['a foreign order read', { orderRef: latest, token: 'token-1' }, {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+    'checkout.read': [{ ok: true, value: { orderRef: native(9), status: 'paid' } }] }],
+  ['an order read without identity', { orderRef: latest, token: 'token-1' }, {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+    'checkout.read': [{ ok: true, value: { status: 'paid' } }] }],
+  ['an order read without a credential', {}, { 'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'paid' } }] }],
+  ['a recovery from another origin', { orderRef: native(8), token: 'token-1' }, {
+    'checkout.recovery': [recovery({ terminalStatus: 'paid' })] }],
+  ['a recovery without lineage', { token: 'token-1' }, { 'checkout.recovery': [{ ok: true, value: { terminalStatus: 'paid' } }] }],
+  ['a recreated execution of another order', { token: 'token-1' }, {
+    'checkout.recovery': [recovery({ recreatedExecution: { latestOrderRef: native(9), attemptRef: attempt, state: 'dispatched' } })] }],
+  ['a payment read of another order', { token: 'token-1' }, {
+    'checkout.recovery': [recovery({ recoverable: true })],
+    'checkout.payment': [{ ok: true, value: { orderRef: native(9), attemptRef: attempt, state: 'refused', methodKey: 'primary' } }] }],
+  ['a payment read with unnamed attempt facts', { orderRef: latest, token: 'token-1' }, {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+    'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+    'checkout.payment': [{ ok: true, value: { attemptRef: attempt, state: 'refused', methodKey: 'primary' } }] }, true],
+] as const) {
+  test(`${label} shows the recovery-unavailable refusal and keeps nothing from the answer`, async t => {
+    const record = JSON.stringify({ v: 1, id: uuid(900), ordered: true, orderRef: latest });
+    const { flow, tab, credentialData } = harness(t, { entry: { kind: 'completion' }, credential: credential as Record<string, string>,
+      replies: replies as unknown as Partial<Record<Operation, readonly Reply[]>>, tab: new Map([[checkoutRecordKey(config.id), record]]) });
+    const stored = credentialData.get(purchaseRecordKey(config.id));
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.deepEqual(payment.kind === 'refused' && [payment.copy, payment.code], ['recoveryUnavailable', 'starter_recovery_unavailable']);
+    assert.equal(tab.get(checkoutRecordKey(config.id)), record, 'the record is not retired');
+    // Only an authorized order read teaches the order state; a refused answer teaches nothing.
+    if (!readValid) assert.equal(tab.has(`neutral-store:checkout-order-state:v1:${config.id}`), false, 'no order state is learned');
+    assert.equal(credentialData.get(purchaseRecordKey(config.id)), stored, 'no credential is remembered');
+  });
+}
+
+test('a refused attempt offers the card retry with the token first, then the inline retry, then the bearer retry', async t => {
+  const refused = (facts: Record<string, unknown>): ActionResult => ({ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'refused', methodKey: 'primary', ...facts } });
+  const cases = [
+    [{ canCardRetry: true, canInlineRetry: true }, 'retry_card', { orderRef: latest, token: 'token-1', expectedAttemptRef: attempt, locale }, 'checkout.tokenPay'],
+    [{ canInlineRetry: true }, 'retry_inline', { methodKey: 'secondary', orderRef: latest, expectedAttemptRef: attempt, retryRequestId: uuid(4),
+      // Three reads took identifiers 1 to 3; the offered control generated the fourth as its retry request ID.
+      executionRail: 'sandbox', locale }, 'checkout.inlineRetry'],
+    [{}, 'retry_token', { methodKey: 'secondary', token: 'token-1', executionRail: 'sandbox', locale }, 'checkout.tokenPay'],
+  ] as const;
+  for (const [facts, kind, body, operation] of cases) {
+    await t.test(kind, async t => {
+      const { flow, calls } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+        'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+        'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+        'checkout.payment': [refused(facts)],
+        [operation]: [{ ok: false, code: 'starter_checkout_changed' } as const],
+      } });
+      flow.begin();
+      await settle();
+      const payment = flow.getSnapshot().payment;
+      const action = payment.kind === 'attempt' ? payment.actions[0]! : undefined;
+      assert.equal(action?.kind, kind);
+      await flow.performPaymentAction(kind === 'retry_card' ? { id: action!.id, kind } : { id: action!.id, kind, methodKey: 'secondary' } as never);
+      const sent = calls.filter(call => call.operation === operation);
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.body, JSON.stringify(body));
+    });
+  }
+});
+
+test('an action form keeps its key for the same input, takes a new one for a changed input or after a reset, and ignores stale ids', async t => {
+  const { flow, calls } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+    'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+    'checkout.payment': [{ ok: true, value: { methodKey: null } }],
+    'checkout.tokenPay': [{ ok: false, code: 'starter_transport_unavailable' }],
+  } });
+  flow.begin();
+  await settle();
+  const payment = flow.getSnapshot().payment;
+  const pay = payment.kind === 'awaiting_payment' ? payment.actions.find(action => action.kind === 'pay')! : undefined;
+  assert.ok(pay);
+  await flow.performPaymentAction({ id: pay.id, kind: 'pay', methodKey: 'primary' });
+  await flow.performPaymentAction({ id: pay.id, kind: 'pay', methodKey: 'primary' });
+  await flow.performPaymentAction({ id: pay.id, kind: 'pay', methodKey: 'secondary' });
+  flow.forgetPaymentAction({ id: pay.id });
+  await flow.performPaymentAction({ id: pay.id, kind: 'pay', methodKey: 'secondary' });
+  await flow.performPaymentAction({ id: 'stale', kind: 'pay', methodKey: 'primary' });
+  await flow.performPaymentAction({ id: pay.id, kind: 'retry_token', methodKey: 'primary' });
+  const keys = calls.filter(call => call.operation === 'checkout.tokenPay').map(call => call.key);
+  assert.equal(keys.length, 4);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(new Set(keys).size, 3);
+});
+
+test('an answer to a send the buyer edited after dispatch applies nothing and reads nothing', async t => {
+  for (const [label, editAfterSend] of [['edited', true], ['unedited', false]] as const) {
+    await t.test(label, async t => {
+      let release: (result: ActionResult) => void = () => {};
+      const { flow, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+        'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+        'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+        'checkout.payment': [{ ok: true, value: { methodKey: null } }],
+        'checkout.tokenPay': [() => new Promise<ActionResult>(resolve => { release = resolve; })],
+      } });
+      flow.begin();
+      await settle();
+      const before = flow.getSnapshot();
+      const pay = before.payment.kind === 'awaiting_payment' ? before.payment.actions.find(action => action.kind === 'pay')! : undefined;
+      assert.ok(pay);
+      const sent = flow.performPaymentAction({ id: pay.id, kind: 'pay', methodKey: 'primary' });
+      await settle();
+      // The buyer selects another method while the payment is held; then the earlier answer arrives.
+      if (editAfterSend) flow.editPaymentAction({ id: pay.id });
+      release({ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched' } });
+      await sent;
+      await settle();
+      const after = flow.getSnapshot();
+      if (editAfterSend) {
+        assert.deepEqual(ops(), ['checkout.recovery', 'checkout.read', 'checkout.payment', 'checkout.tokenPay'], 'no follow-up read');
+        assert.equal(after.paymentView, before.paymentView, 'the view is not replaced');
+        const kept = after.payment.kind === 'awaiting_payment' ? after.payment.actions.find(action => action.id === pay.id) : undefined;
+        assert.deepEqual(kept && 'state' in kept && kept.state, { busy: false, output: { kind: 'loading' } });
+      } else {
+        // The control: an answer to the unedited send replaces the view and reads the status again.
+        assert.deepEqual(ops().slice(3), ['checkout.tokenPay', 'checkout.recovery', 'checkout.read', 'checkout.payment']);
+        assert.notEqual(after.paymentView, before.paymentView);
+      }
+    });
+  }
+});
+
+test('each buyer-link send and send again carries a fresh key and an empty payload', async t => {
+  const { flow, calls } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, embeddedBrowser: true, replies: {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+    'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+    'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched', methodKey: 'primary', continuationAvailable: true } }],
+    'checkout.paymentLink': [{ ok: true, value: {} }],
+  } });
+  flow.begin();
+  await settle();
+  const link = () => {
+    const payment = flow.getSnapshot().payment;
+    return (payment.kind === 'attempt' ? payment.actions.find(action => action.kind === 'buyer_link') : undefined) as Extract<PaymentAction, { kind: 'buyer_link' }>;
+  };
+  await flow.performPaymentAction({ id: link().id, kind: 'buyer_link' });
+  assert.equal(link().sent, true);
+  await flow.performPaymentAction({ id: link().id, kind: 'buyer_link' });
+  const sent = calls.filter(call => call.operation === 'checkout.paymentLink');
+  assert.deepEqual(sent.map(call => call.body), ['{}', '{}']);
+  assert.notEqual(sent[0]!.key, sent[1]!.key);
+});
+
+test('a card return is recorded once and schedules exactly one authoritative card read', async t => {
+  const order = { ...pending(latest), total: { amountMinor: 100, currency: 'USD' }, tax: { amountMinor: 8, currency: 'USD' },
+    paymentHandoff: { kind: 'client-confirmed', clientSecret: 'secret', attemptRef: attempt } };
+  const { flow, ops, tab } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+    'checkout.read': [{ ok: true, value: order }, { ok: true, value: pending(latest) }],
+  } });
+  flow.begin();
+  await settle();
+  assert.deepEqual(ops(), ['checkout.recovery', 'checkout.read'], 'an embedded handoff ends the order branch before any payment read');
+  const shown = flow.getSnapshot().payment;
+  assert.equal(shown.kind, 'card');
+  const card = shown.kind === 'card' ? shown.card : undefined;
+  assert.deepEqual([card?.amount, card?.tax, card?.payload], [order.total, order.tax, 'secret']);
+  const first = card!.recordReturn();
+  await settle();
+  assert.equal(first.accepted, true);
+  assert.deepEqual(ops(), ['checkout.recovery', 'checkout.read', 'checkout.read']);
+  assert.equal(flow.getSnapshot().payment.kind, 'awaiting_authority');
+  assert.ok(tab.get(`neutral-store:card-return:v1:${config.id}:${latest}`)?.includes(attempt));
+  const duplicate = card!.recordReturn();
+  await settle();
+  assert.equal(duplicate.accepted, false);
+  assert.equal(ops().length, 3, 'a duplicate return schedules nothing');
+  flow.dispose();
+  assert.equal(card!.recordReturn().accepted, false);
+});
+
+test('a card return after the page is gone records nothing and reads nothing', async t => {
+  const order = { ...pending(latest), total: { amountMinor: 100, currency: 'USD' },
+    paymentHandoff: { kind: 'client-confirmed', clientSecret: 'secret', attemptRef: attempt } };
+  const { flow, ops, tab } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }], 'checkout.read': [{ ok: true, value: order }] } });
+  flow.begin();
+  await settle();
+  const shown = flow.getSnapshot().payment;
+  const card = shown.kind === 'card' ? shown.card : undefined;
+  flow.dispose();
+  assert.equal(card!.recordReturn().accepted, false);
+  await settle();
+  assert.equal(ops().length, 2);
+  assert.equal(tab.has(`neutral-store:card-return:v1:${config.id}:${latest}`), false);
+});
+
+test('a card without a verified total is unavailable and mounts nothing', async t => {
+  const order = { ...pending(latest), total: { amountMinor: 1.5, currency: 'USD' },
+    paymentHandoff: { kind: 'client-confirmed', clientSecret: 'secret' } };
+  const { flow, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }], 'checkout.read': [{ ok: true, value: order }] } });
+  flow.begin();
+  await settle();
+  const shown = flow.getSnapshot().payment;
+  assert.deepEqual(shown.kind === 'card' && [shown.card.amount, shown.card.recordReturn().accepted], [null, true]);
+  await settle();
+  assert.equal(ops().length, 2);
+});
+
+test('each sandbox outcome group posts its own operation from its own branch, one group per view, and success reads again', async t => {
+  const simulateOf = (flow: CheckoutFlow) => {
+    const payment = flow.getSnapshot().payment;
+    const groups = 'actions' in payment ? payment.actions.filter(action => action.kind === 'simulate') : [];
+    assert.equal(groups.length, 1, 'one group per view');
+    assert.deepEqual(groups[0]!.kind === 'simulate' && groups[0]!.outcomes, ['captured', 'refused', 'expired', 'indeterminate']);
+    return groups[0]!;
+  };
+  const cases = [
+    ['recreated attempt', { token: 'token-1' }, {
+      'checkout.recovery': [recovery({ recreatedExecution: { latestOrderRef: latest, attemptRef: attempt, state: 'dispatched' } })],
+      'checkout.payment': [{ ok: true, value: { orderRef: latest, methodKey: null } }],
+    }, 'checkout.recoverySimulate', { token: 'token-1', orderRef: latest, attemptRef: attempt, outcome: 'captured', locale }],
+    ['pending attempt', { orderRef: latest, token: 'token-1' }, {
+      'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+      'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+      'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched', methodKey: 'primary' } }],
+    }, 'checkout.paymentSimulate', { orderRef: latest, token: 'token-1', attemptRef: attempt, outcome: 'captured', locale }],
+    ['order without an attempt', { orderRef: latest, token: 'token-1' }, {
+      'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+      'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+      'checkout.payment': [{ ok: true, value: { methodKey: null } }],
+    }, 'payment.simulate', { orderRef: latest, token: 'token-1', outcome: 'captured', locale }],
+  ] as const;
+  for (const [label, credential, replies, operation, body] of cases) {
+    await t.test(label, async t => {
+      const { flow, calls, ops } = harness(t, { entry: { kind: 'completion' }, credential: credential as Record<string, string>,
+        replies: { ...replies, [operation]: [{ ok: true, value: {} }] } as unknown as Partial<Record<Operation, readonly Reply[]>> });
+      flow.begin();
+      await settle();
+      const group = simulateOf(flow);
+      const before = ops().length;
+      await flow.performPaymentAction({ id: group.id, kind: 'simulate', outcome: 'captured' });
+      const sent = calls.filter(call => call.operation.endsWith('imulate'));
+      assert.deepEqual(sent.map(call => [call.operation, JSON.parse(call.body)]), [[operation, body]]);
+      // The answer asks the status machine for a read: only read operations follow the simulation.
+      await settle();
+      const after = ops().slice(before + 1);
+      assert.ok(after.length > 0, 'a read follows');
+      assert.ok(after.every(item => ['checkout.recovery', 'checkout.read', 'checkout.payment'].includes(item)), after.join());
+    });
+  }
+});
+
+test('an unresolved order simulation waits for authority and reads once more', async t => {
+  const { flow, ops, timers } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+    'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment' } }],
+    'checkout.payment': [{ ok: true, value: { methodKey: null } }],
+    'payment.simulate': [{ ok: false, code: 'payment_simulator_attempt_unresolved' }],
+  } });
+  flow.begin();
+  await settle();
+  const payment = flow.getSnapshot().payment;
+  const group = 'actions' in payment ? payment.actions.find(action => action.kind === 'simulate')! : undefined;
+  await flow.performPaymentAction({ id: group!.id, kind: 'simulate', outcome: 'expired' });
+  const waiting = flow.getSnapshot().payment;
+  assert.deepEqual(waiting.kind === 'awaiting_authority' && [waiting.view, waiting.anchor], ['simulator', 'awaiting_authority']);
+  const reads = ops().filter(operation => operation === 'checkout.read').length;
+  await settle();
+  for (let round = 0; round < 3 && ops().filter(operation => operation === 'checkout.read').length === reads; round++) await (async () => {
+    for (const timer of timers.splice(0)) timer.callback();
+    await settle();
+  })();
+  assert.equal(ops().filter(operation => operation === 'checkout.read').length, reads + 1, 'one more authoritative read');
+});
+
+test('a paid read that awaits activation names the pending activation without the paid copy', async t => {
+  const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+    'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
+    'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'paid', activationPending: true } }],
+  } });
+  flow.begin();
+  await settle();
+  const payment = flow.getSnapshot().payment;
+  assert.deepEqual(payment.kind === 'paid_pending_activation' && [payment.anchor, payment.copy], ['paid_pending_activation', false]);
+});
+
+test('a reply that arrives after disposal changes nothing and sends nothing', async t => {
+  let release!: (value: ActionResult) => void;
+  const { flow, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {
+    'checkout.recovery': [() => new Promise<ActionResult>(resolve => { release = resolve; })],
+    'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'paid' } }],
+  } });
+  let published = 0;
+  flow.subscribe(() => { published += 1; });
+  flow.begin();
+  await settle();
+  const before = { snapshot: flow.getSnapshot(), published };
+  flow.dispose();
+  release({ ok: false, code: 'starter_recovery_unavailable' });
+  await settle();
+  assert.deepEqual(ops(), ['checkout.recovery']);
+  assert.equal(flow.getSnapshot().payment.kind, before.snapshot.payment.kind);
+  assert.equal(published, before.published);
+});
+
+// The account handoff: the just-issued credential reaches completion with or without tab storage.
+
+test('the account handoff keeps the pair in tab storage, or carries it once in the completion fragment that capture scrubs', async t => {
+  const completion = routes.completion[locale];
+  const pair = { orderRef: latest, token: 'token-9' };
+  await t.test('storage keeps the pair', () => {
+    const data = new Map<string, string>();
+    const store = createCredentialStore(() => ({ getItem: key => data.get(key) ?? null, setItem: (key, value) => { data.set(key, value); },
+      removeItem: key => { data.delete(key); } }));
+    const opened: string[] = [];
+    handoffToCompletion(store, config.id, pair, completion, path => { opened.push(path); });
+    assert.deepEqual(opened, [completion]);
+    assert.deepEqual(JSON.parse(data.get(purchaseRecordKey(config.id))!), pair);
+  });
+  await t.test('storage access and writes throw', () => {
+    const blocked = () => { throw new Error('blocked'); };
+    const opened: string[] = [];
+    handoffToCompletion(createCredentialStore(() => ({ getItem: blocked, setItem: blocked, removeItem: blocked })), config.id, pair, completion,
+      path => { opened.push(path); });
+    assert.deepEqual(opened, [completionHandoffPath(completion, pair)]);
+    // The next document captures the pair before anything reads the address, then scrubs the fragment.
+    const url = new URL(opened[0]!, 'http://127.0.0.1');
+    const next = createCredentialStore(() => ({ getItem: blocked, setItem: blocked, removeItem: blocked }));
+    const replaced: string[] = [];
+    next.capture({ pathname: url.pathname, search: url.search, hash: url.hash }, { replaceState: (_state, _title, path) => { replaced.push(String(path)); } });
+    assert.deepEqual(replaced, [completion]);
+    assert.deepEqual(next.current(config.id), pair);
+    // A handoff fragment on any other route grants nothing.
+    const other = createCredentialStore(() => ({ getItem: blocked, setItem: blocked, removeItem: blocked }));
+    other.capture({ pathname: routes.account[locale], search: '', hash: url.hash }, { replaceState: () => { assert.fail('not on completion'); } });
+    assert.equal(other.current(config.id), null);
+  });
+});

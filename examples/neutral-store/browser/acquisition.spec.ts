@@ -385,6 +385,36 @@ test('scaffold opens the account-selected native order after a recovery link', a
   expect(await response.json()).toMatchObject({ ok: true, value: { orderRef: second.orderRef } });
 });
 
+test('managed account handoff reaches completion with the just-issued credential while tab storage throws', async ({ page }) => {
+  test.skip(scaffoldUnderTest(), 'The managed client owns this handoff.');
+  const locale = configurations[material.id]!.market.defaultLocale;
+  const f = await pendingCheckout(page, locale);
+  await signIn(page, f.email, locale);
+  // Every later document of this page refuses tab storage: reading the property, and so every read and write, throws.
+  await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', { configurable: true,
+    get() { throw new DOMException('The tab refused storage.', 'SecurityError'); } }));
+  await page.reload();
+  const urls: string[] = [];
+  page.on('request', request => { urls.push(request.url()); });
+  // The page navigates as soon as the answer arrives, so the route keeps the issued token for the assertions.
+  let token = '';
+  await page.route('**/api/actions/checkout.recoveryStart', async route => {
+    const upstream = await route.fetch(); const body = await upstream.json(); token = body.value?.token ?? '';
+    await route.fulfill({ response: upstream, json: body });
+  });
+  const inspected = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.recovery'));
+  const card = page.locator(`[data-order="${f.orderRef}"]`);
+  await card.getByRole('button', { name: copy[locale].completeOrderPayment, exact: true }).click();
+  await inspected;
+  expect(typeof token === 'string' && token.length > 0).toBe(true);
+  // The completion document reads with the credential the account control just issued.
+  expect((await inspected).postDataJSON()).toEqual({ token, action: 'inspect' });
+  await expect(page.locator('main')).toContainText(f.orderRef);
+  // The handoff fragment left the address before anything else read it, and never travelled in a request.
+  await expect(page).toHaveURL(new URL(routes.completion[locale], material.baseURL).href);
+  expect(urls.filter(url => url.includes('purchase-handoff') || url.includes(token))).toEqual([]);
+});
+
 test('account contracts preserve the signed-in projection', async ({ page }) => {
   const { email, subscriptionId } = await purchase(page, undefined, true);
   const request = page.waitForResponse(response => response.url().endsWith('/api/actions/auth.request'));
@@ -1752,12 +1782,17 @@ for (const locale of market.locales) {
   });
   test(`${locale}: recovery extension terminal and captured execution suppress stale attempt controls`, async ({ page }) => {
     const token = 'rcv_' + 'a'.repeat(64), attempt = { latestOrderRef: randomUUID(), attemptRef: randomUUID() };
-    for (const terminalStatus of ['paid', undefined]) {
+    const lineage = { originalOrderRef: randomUUID(), latestOrderRef: attempt.latestOrderRef };
+    // A terminal recovery answer counts only with the lineage the host always sends; without it the page refuses it.
+    for (const [terminalStatus, named, shown] of [['paid', true, 'recoveryPaid'], [undefined, true, 'recoveryUnavailable'],
+      ['paid', false, 'recoveryUnavailable']] as const) {
       await page.route('**/api/actions/checkout.recovery', route => route.fulfill({ json: { ok: true, value: {
-        recoverable: false, terminalStatus, recreatedExecution: { ...attempt, state: terminalStatus ? 'dispatched' : 'captured' },
+        ...(named ? lineage : {}), recoverable: false, terminalStatus,
+        recreatedExecution: { ...attempt, state: terminalStatus ? 'dispatched' : 'captured' },
       } } }));
       await page.goto(routes.completion[locale] + '?' + new URLSearchParams({ token }));
-      await expect(page.locator('main')).toContainText(copy[locale][terminalStatus ? 'recoveryPaid' : 'recoveryUnavailable']);
+      await expect(page.locator('main')).toContainText(copy[locale][shown]);
+      if (shown !== 'recoveryPaid') await expect(page.locator('main')).not.toContainText(copy[locale].recoveryPaid);
       await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toHaveCount(0);
       await expect(page.getByRole('button', { name: copy[locale].recoveryPay, exact: true })).toHaveCount(0);
       await accessible(page.locator('main')); await page.unroute('**/api/actions/checkout.recovery');
@@ -3071,8 +3106,16 @@ for (const locale of market.locales) {
     const hatch=page.locator('[data-buyer-link]');await expect(hatch).toBeVisible();await accessible(hatch);
     await page.getByRole('button',{name:copy[locale].simulateDeclined,exact:true}).click();
     await expect(page.locator('[data-payment-guidance]')).toContainText(copy[locale].guidanceBody);
+    // Each send, the first and the next, is its own command: a present, distinct Idempotency-Key and the same empty business payload.
+    const linkPosts:Array<{key:string|undefined;body:string|null}>=[];
+    page.on('request',request=>{ if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/actions/checkout.paymentLink') linkPosts.push({key:request.headers()['idempotency-key'],body:request.postData()}); });
     await hatch.getByRole('button',{ name:copy[locale].buyerLinkSend,exact:true }).click();await expect(hatch).toContainText(copy[locale].buyerLinkSent);
     await hatch.getByRole('button',{ name:copy[locale].buyerLinkResend,exact:true }).click();
+    await expect.poll(()=>linkPosts.length).toBe(2);
+    expect(linkPosts.map(post=>post.body)).toEqual(['{}','{}']);
+    expect(linkPosts.every(post=>typeof post.key==='string'&&post.key.length>0)).toBe(true);
+    expect(linkPosts[1]!.key).not.toBe(linkPosts[0]!.key);
+    await expect(hatch.getByRole('button',{ name:copy[locale].buyerLinkResend,exact:true })).toBeEnabled();
     const events=async()=>(await runtime.query("SELECT id FROM public.outbox_events WHERE aggregate_id=$1 AND metadata->>'source'='buyer_payment_link'",[f.orderRef])).rows;
     expect(await events()).toHaveLength(1);
     await page.locator('main').getByRole('link',{ name:copy[locale].account,exact:true }).click(); await page.goBack();

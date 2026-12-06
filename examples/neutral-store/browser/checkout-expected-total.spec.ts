@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page, type Response } from '@playwright/test';
 import pg from 'pg';
@@ -27,10 +28,10 @@ function isCheckoutReview(response: Response) {
   return response.url().endsWith('/api/actions/offer.validate') && response.request().postDataJSON().firstName;
 }
 
-async function checkout(page: Page, quantity: number) {
+async function checkout(page: Page, quantity: number, mode: 'one_time' | 'subscription' = 'one_time') {
   await page.goto(routes.builder[locale]);
   await page.getByRole('spinbutton').first().fill(String(quantity));
-  await page.getByLabel(labels.purchaseMode, { exact: true }).selectOption('one_time');
+  await page.getByLabel(labels.purchaseMode, { exact: true }).selectOption(mode);
   await page.getByRole('button', { name: labels.addBox, exact: true }).click();
   const checked = page.waitForResponse(isCheckoutReview);
   await page.getByRole('button', { name: labels.checkout, exact: true }).click();
@@ -328,3 +329,119 @@ for (const outcome of ['changed total', 'same total', 'stale refusal', 'uncertai
     }
   });
 }
+
+test('subscription checkout refuses a total that moved after review and needs fresh assent before one order', async ({ page, baseURL }, info) => {
+  const fixtures: { id: string; baseURL: string; ownerUrl: string }[] =
+    JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
+  const fixture = fixtures.find(row => row.id === info.project.name && row.baseURL === baseURL);
+  if (!fixture) throw new Error('starter_checkout_browser_fixture_required');
+  const config = configurations[fixture.id]!;
+  const seed = buildDemoSeed(config);
+  const sku = seed.skus.find(row => row.sku === config.offer.products[0]!.sku)!;
+  const owner = new pg.Pool({ connectionString: fixture.ownerUrl });
+  // The installed price the selected subscription row reads: its own subscription entry, or the base entry its
+  // subscription price derives from when the installation keeps none.
+  const rows = (await owner.query<{ id: string; mode: string; unit_price_minor: number }>(
+    'SELECT id,mode,unit_price_minor FROM public.price_entries WHERE variant_id=$1 AND active ORDER BY id', [sku.id])).rows;
+  const price = rows.find(row => row.mode === 'subscription') ?? rows.find(row => row.mode === 'one_time');
+  expect(price, JSON.stringify(rows)).toBeDefined();
+  const reprice = async (amount: number) => {
+    expect((await owner.query('UPDATE public.price_entries SET unit_price_minor=$2 WHERE id=$1', [price!.id, amount])).rowCount).toBe(1);
+  };
+  const effects = async () => (await owner.query(`SELECT
+    (SELECT count(*) FROM public.clients) AS clients,
+    (SELECT count(*) FROM public.commerce_checkout_attempt_ledger) AS attempts,
+    (SELECT count(*) FROM public.commerce_orders) AS orders,
+    (SELECT count(*) FROM public.commerce_order_items) AS items,
+    (SELECT count(*) FROM public.commerce_order_draft_receipts) AS receipts,
+    (SELECT count(*) FROM public.commerce_settlement_intents) AS intents,
+    (SELECT count(*) FROM public.commerce_destination_bindings) AS destinations,
+    (SELECT count(*) FROM public.fulfillment_inventory_reservations) AS reservations,
+    (SELECT count(*) FROM public.commerce_promotion_claims) AS claims,
+    (SELECT count(*) FROM public.outbox_events) AS events`)).rows[0];
+  const call = async (operation: string, data: unknown) => (await page.request.post(`/api/actions/${operation}`, {
+    data, headers: { Origin: baseURL!, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() } })).json();
+
+  try {
+    // A buyer with a paid subscription gets a valid term-less quote, so no signed acquisition acceptance is checked
+    // before the reviewed total.
+    const email = `classic-${randomUUID()}@example.test`;
+    const prior = { email, locale, configuration: config.id, acquisitionCapability: 'subscription-acquisition.v1', country: config.market.country,
+      termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer', phone: '000000000',
+      line1: '1 Example Lane', city: 'Example City', postalCode: config.market.country === 'US' ? '10001' : '00-001',
+      ...(config.market.country === 'US' ? { subdivisionCode: 'NY' } : {}),
+      cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
+        lines: [{ sku: sku.sku, quantity: config.offer.minUnits }] } };
+    const priorQuote = await call('offer.validate', prior);
+    expect(priorQuote.ok).toBe(true);
+    const priorOrder = await call('checkout.create', { ...prior, quoteAcceptance: priorQuote.value.quoteAcceptance, expectedTotal: priorQuote.value.expectedTotal });
+    expect(priorOrder.ok).toBe(true);
+    expect((await call('payment.simulate', { orderRef: priorOrder.value.orderRef, token: priorOrder.value.token, outcome: 'captured' })).ok).toBe(true);
+
+    await checkout(page, config.offer.minUnits, 'subscription');
+    const field = page.getByLabel(labels.email, { exact: true });
+    const classic = page.waitForResponse(row => isCheckoutReview(row) && row.request().postDataJSON().email === email);
+    await field.fill(email);
+    await field.blur();
+    const review = await (await classic).json();
+    expect(review.ok).toBe(true);
+    expect(review.value.acquisitionTerms).toBeUndefined();
+    expect(review.value.quoteAcceptance).toBeNull();
+    const original: Money = review.value.expectedTotal;
+    await renderedTotal(page, original);
+
+    const consent = page.getByLabel(labels.termsAccept);
+    const submit = page.getByRole('button', { name: labels.placeOrder, exact: true });
+    const form = page.locator('form').filter({ has: submit });
+    const before = await effects();
+    const sent: { body: string; key: string }[] = [];
+    const refused = deferred<{ status: number; body: unknown }>();
+    let automatic: Promise<Response> | undefined;
+    await page.route(createPath, async route => {
+      sent.push({ body: route.request().postData()!, key: route.request().headers()['idempotency-key']! });
+      if (sent.length > 1) return route.continue();
+      // Held after the last equivalent review: the price moves, then the untouched request goes on to the host.
+      await reprice(price!.unit_price_minor + 137);
+      const upstream = await route.fetch();
+      refused.resolve({ status: upstream.status(), body: await upstream.json() });
+      // The review the refusal starts, registered before the page sees the refusal.
+      automatic = page.waitForResponse(row => isCheckoutReview(row) && row.request().postDataJSON().email === email);
+      await route.fulfill({ response: upstream });
+    });
+
+    await consent.check();
+    await submit.click();
+    expect(await refused.promise).toEqual({ status: 409, body: priceChanged });
+    expect(JSON.parse(sent[0]!.body).expectedTotal).toEqual(original);
+    expect(await effects()).toEqual(before);
+
+    // The refusal re-reviews: the moved price is shown and assent is withdrawn; nothing is created before fresh assent.
+    const refreshed = await (await automatic!).json();
+    expect(refreshed.ok).toBe(true);
+    const current: Money = refreshed.value.expectedTotal;
+    expect(current.amountMinor).not.toBe(original.amountMinor);
+    await renderedTotal(page, current);
+    await expect(consent).not.toBeChecked();
+    // A subscription submit waits for assent; even a programmatic submit sends nothing.
+    await expect(submit).toBeDisabled();
+    await form.dispatchEvent('submit');
+    expect(sent).toHaveLength(1);
+    expect(await effects()).toEqual(before);
+
+    await consent.check();
+    const created = page.waitForResponse(row => row.url().endsWith('/api/actions/checkout.create'));
+    await submit.click();
+    const order = await (await created).json();
+    expect(order).toMatchObject({ ok: true, value: { total: current } });
+    expect(sent).toHaveLength(2);
+    // One key for the purchase: the refusal wrote nothing and did not end it.
+    expect(sent[1]!.key).toBe(sent[0]!.key);
+    expect(JSON.parse(sent[1]!.body).expectedTotal).toEqual(current);
+    expect(Number((await effects()).orders)).toBe(Number(before.orders) + 1);
+    const read = await call('checkout.read', { orderRef: order.value.orderRef, token: order.value.token });
+    expect(read).toMatchObject({ ok: true, value: { orderRef: order.value.orderRef, status: 'pending_payment' } });
+  } finally {
+    try { await reprice(price!.unit_price_minor); }
+    finally { await owner.end(); }
+  }
+});
