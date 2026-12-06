@@ -298,7 +298,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     let actionCookie: string | undefined;
     const sendActionSuccess = (name: ManagedOperation, result: Extract<ActionResult, { ok: true }>) => {
       if (response.writableEnded) return;
-      const prepared = prepareActionSuccess(name, result, input, Boolean(activeBindings.actions[name]));
+      const quoteCanScope = fixture?.hasCheckoutSession ?? Boolean(activeBindings.actions['offer.validate']);
+      const prepared = prepareActionSuccess(name, result, input, quoteCanScope);
       if (!prepared.ok) {
         sendJson(response, 503, prepared);
         return;

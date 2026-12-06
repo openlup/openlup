@@ -135,7 +135,7 @@ export function validateActionInput(operation: ManagedOperation, input: ActionIn
   }
 }
 
-export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput, bound = true):
+export function prepareActionSuccess(operation: ManagedOperation, result: Success, input: ActionInput, quoteCanScope = true):
   { ok: true; bytes: string; value: unknown } | Refusal {
   const fix = 'Return a JSON value matching the starter operation’s success schema.';
   const invalid = (cause: string, field?: string): Refusal => {
@@ -160,8 +160,8 @@ export function prepareActionSuccess(operation: ManagedOperation, result: Succes
       return invalid('The serialized value does not match the operation’s success schema.', ['value', ...path].join('.'));
     }
     if (operation === 'offer.validate' && isRecord(wire.value)) {
-      if (bound && input.checkoutScope === true && !Object.hasOwn(wire.value, 'checkoutScope')) {
-        return invalid('The bound quote is missing the requested checkout scope.', 'value.checkoutScope');
+      if (quoteCanScope && input.checkoutScope === true && !Object.hasOwn(wire.value, 'checkoutScope')) {
+        return invalid('The quote is missing the requested checkout scope.', 'value.checkoutScope');
       }
       const quote = wire.value.quote;
       if (isRecord(quote) && quote.contractVersion === 'commerce.v1' && !commerceQuoteV2Schema.safeParse(quote).success) {

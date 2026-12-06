@@ -122,16 +122,13 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
   }
 
   const defaultBindings = pendingBindings();
-  const anonymousScope = createHash('sha256').update(JSON.stringify([config.id, null])).digest('hex');
-  defaultBindings.actions['offer.validate'] = async input => {
-    const result = await fixtureQuote(config, input.cart, initial!.clock);
-    return result.ok && input.checkoutScope === true ? { ...result, value: { ...result.value, checkoutScope: anonymousScope } } : result;
-  };
+  defaultBindings.actions['offer.validate'] = async input => fixtureQuote(config, input.cart, initial!.clock);
   return {
     frameAncestor,
     selection(request: IncomingMessage, origin: string) {
       const session = readSession(request, origin);
-      return { bindings: session?.actions.bindings ?? defaultBindings, state: session?.state ?? initial!.id };
+      return { bindings: session?.actions.bindings ?? defaultBindings, state: session?.state ?? initial!.id,
+        hasCheckoutSession: session !== undefined };
     },
     async route(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
       if (request.method === 'GET' && url.pathname === '/' && !readSession(request, url.origin)) {

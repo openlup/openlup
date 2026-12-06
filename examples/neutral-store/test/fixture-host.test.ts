@@ -585,6 +585,34 @@ test('fixture returns Quote V2 money for both modes with and without a session',
   }
 });
 
+test('fixture quotes add a requested checkout scope only for an active session', requiresProof, async t => {
+  const host = await start(t, fixtureArgs);
+  const { cart } = purchase();
+  const headers = { origin: host.origin, 'content-type': 'application/json', 'x-starter-request': '1',
+    'idempotency-key': randomUUID() };
+  const quote = (checkoutScope?: true, cookie?: string) =>
+    host.request('/api/actions/offer.validate', { ...headers, ...(cookie ? { cookie } : {}) },
+      JSON.stringify({ cart, checkoutScope }));
+  const unscoped = await quote();
+  assert.equal(unscoped.status, 200);
+  const bytes = await unscoped.text();
+  assert.equal(Object.hasOwn(JSON.parse(bytes).value, 'checkoutScope'), false);
+
+  const cookieless = await quote(true);
+  assert.equal(cookieless.status, 200);
+  assert.equal(await cookieless.text(), bytes);
+
+  const { cookie } = await host.open('/api/fixtures/state/browse.default');
+  const scoped = await quote(true, cookie);
+  assert.equal(scoped.status, 200);
+  assert.match((await scoped.json()).value.checkoutScope, /^[a-f0-9]{64}$/u);
+
+  await host.open('/api/fixtures/state/browse.default', cookie);
+  const expired = await quote(true, cookie);
+  assert.equal(expired.status, 200);
+  assert.equal(await expired.text(), bytes);
+});
+
 test('exclusive CLI opens fixture state addresses and defaults without staging checkout', requiresProof, async t => {
   const host = await start(t, [...fixtureArgs, '--fixture-default-state', 'checkout.tax_added'], undefined, owned => {
     owned.purchase.taxBasis = 'tax_exclusive';
