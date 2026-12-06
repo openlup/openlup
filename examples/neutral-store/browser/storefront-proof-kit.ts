@@ -261,12 +261,12 @@ function readCreateCommand(value: unknown, tier: ProofTier) {
  */
 const readPaths: ReadonlySet<string> = new Set((['checkout.read', 'checkout.continuation', 'checkout.recovery', 'checkout.payment'] satisfies Operation[]).map(actionPath));
 
-/** The starter's create and read matchers and its command key header. */
+/** The starter's create and read matchers. */
 export const starterStorefrontCommands = Object.freeze({
   create: (request: MatchedRequest): boolean => request.method === 'POST' && request.path === createPath,
   read: (request: MatchedRequest): boolean => request.method === 'POST' && readPaths.has(request.path),
-  keyHeader: 'idempotency-key',
 });
+export const starterStorefrontKeyHeader = 'idempotency-key';
 
 /**
  * The outcomes the starter's sandbox produces at this tier, each with the marker value of its simulate button.

@@ -1,10 +1,9 @@
 import type { StorefrontProofFile, StorefrontVerdict } from "../../lifecycle/index.js";
-import type { PageHandle, StorefrontAdapter, StorefrontObserver, StorefrontScenario } from "./contracts.js";
+import type { PageHandle, StorefrontAdapter, StorefrontCommandMatcher, StorefrontObserver, StorefrontScenario } from "./contracts.js";
 import type { CauseOf, FindingCode, FindingFacts } from "./findings.js";
 import { knownOutcomes } from "./outcomes.js";
 export type { EffectiveControl } from "../registry/index.js";
 
-export type CommandMatcher = NonNullable<NonNullable<StorefrontAdapter["commands"]>["create"]>;
 export type VerdictStep = StorefrontVerdict["steps"][number];
 export type VerdictFinding = StorefrontVerdict["findings"][number];
 export type Ledger = NonNullable<VerdictStep["ledger"]>;
@@ -22,7 +21,8 @@ export type StorefrontRunOptions = {
   readonly profile: string;
   readonly width?: number;
   readonly channel?: StorefrontVerdict["channel"];
-  readonly commands?: { readonly create?: CommandMatcher; readonly read?: CommandMatcher; readonly keyHeader?: string };
+  readonly commands?: Readonly<Record<string, StorefrontCommandMatcher>>;
+  readonly keyHeader?: string;
   readonly proofFile?: StorefrontProofFile;
   readonly adapter?: StorefrontAdapter;
   readonly build: Omit<StorefrontVerdict["build"], "source"> & { readonly source?: StorefrontVerdict["build"]["source"] };

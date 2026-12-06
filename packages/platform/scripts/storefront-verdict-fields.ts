@@ -163,7 +163,7 @@ export const storefrontVerdictProvenance: Readonly<Record<string, readonly [Stor
   "harness.catalogueVersion": ["derived", "CATALOGUE_VERSION"],
   "harness.adapter": ["derived", "verdictOf: default or custom"],
   "harness.adapter.kind": ["derived", "adapter === undefined"],
-  "harness.adapter.fields": ["derived", "adapterFields: Object.keys(adapter) whose value is not undefined, sorted"],
+  "harness.adapter.fields": ["derived", "adapterFields: defined own enumerable keys projected by adapterVerdictFields, deduplicated and sorted"],
   "harness.adapter.digest": ["caller", "options.harness.adapterDigest ?? null"],
   "harness.autoProgress": ["caller", "adapter.autoProgress ?? proofFile.autoProgress ?? []"],
   "harness.observer": ["observer", "observer.kind"],

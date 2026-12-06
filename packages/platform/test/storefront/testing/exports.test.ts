@@ -10,6 +10,7 @@ import { expect, it } from "vitest";
 const STOREFRONT_TESTING_EXPORTS = {
   StorefrontScenario: "type",
   StorefrontAdapter: "type",
+  StorefrontCommandMatcher: "type",
   StorefrontObserver: "type",
   PageHandle: "type",
   createPageHandle: "value",

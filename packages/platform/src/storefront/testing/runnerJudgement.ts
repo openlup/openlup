@@ -148,13 +148,14 @@ function judgePasses(
       if (added > last.payableOrders) add("order_outside_subject", "only", run, null, { at: `The ${run} run`, count: added, limit: last.payableOrders });
       else if (added < last.payableOrders) add("observer_failed", "unattributable", run, null, { at: `The ${run} run`, count: added, limit: last.payableOrders });
     }
-    if (record.matched.create > 0 && last !== null && last.orders === 0) {
-      add("observer_subject_unseen", "no_order_after_create", run, null, { at: `The ${run} run`, count: record.matched.create });
+    const creates = record.matched.get("create") ?? 0;
+    if (creates > 0 && last !== null && last.orders === 0) {
+      add("observer_subject_unseen", "no_order_after_create", run, null, { at: `The ${run} run`, count: creates });
     }
     const firstOrder = steps.find((step) => step.ledger !== null && step.ledger.orders > 0);
     if (firstOrder !== undefined && !record.createSteps.has(firstOrder.index)) add("stimulus_not_create", "only", run, firstOrder.index, { at: where(firstOrder) });
     if (run === "clean") {
-      if (record.matched.create === 0) add("adapter_matcher_unmatched", "create", run, null, { at: "The clean run" }, "commands.create");
+      if (creates === 0) add("adapter_matcher_unmatched", "create", run, null, { at: "The clean run" }, "commands.create");
       if (control.blocked.includes("read") && [...record.observedAt.values()].every((count) => count === 0)) {
         add("adapter_matcher_unmatched", "read", run, null, { at: "The clean run" }, "commands.read");
       }
@@ -558,7 +559,7 @@ export function judgeRunTrace(trace: RunTrace, scenario: StorefrontScenario, pol
     ...identity, formatVersion: 1, completedAt: utcInstant(trace.ended), scenario: scenario.id,
     result: ordered[0]?.result ?? (control.kind === "none" ? "safety_only" : "passed"),
     control: { ...controlIdentity(control), applied },
-    stimulus: refused === null ? Object.fromEntries(trace.matchers.map(name => [name, records[0]?.matched[name] ?? 0])) : {},
+    stimulus: refused === null ? Object.fromEntries(trace.matchers.map(name => [name, records[0]?.matched.get(name) ?? 0])) : {},
     steps, findings: ordered.map(entry => entry.finding),
     durations: { totalMs: Math.max(0, Math.round(trace.ended - trace.started)), byPhase },
   };

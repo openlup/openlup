@@ -184,7 +184,7 @@ const texts = {
     state: {
       observed: (f) => `${f.at}: expected ${f.name}; no state anchor is shown (the page shows ${seen(f)}).`,
       cause: "The page shows no state anchor where the scenario expects one.",
-      fix: "Put the state anchor on the element that shows the purchase's state, or map the state to a CSS locator in the adapter's actions.",
+      fix: "Put the state anchor on the element that shows the purchase's state, or map the state to a CSS locator in the adapter's states.",
     },
   } },
   anchor_hidden: { part: "adapter_or_proof_file", causes: {

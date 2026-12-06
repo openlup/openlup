@@ -681,6 +681,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./storefront` | `storefrontAnchor` | experimental | no |
 | `./storefront/testing` | `PageHandle` | experimental | no |
 | `./storefront/testing` | `StorefrontAdapter` | experimental | no |
+| `./storefront/testing` | `StorefrontCommandMatcher` | experimental | no |
 | `./storefront/testing` | `StorefrontFixtureState` | experimental | no |
 | `./storefront/testing` | `StorefrontFlowDescriptor` | experimental | no |
 | `./storefront/testing` | `StorefrontFlowReadiness` | experimental | no |

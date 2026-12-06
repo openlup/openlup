@@ -10,8 +10,8 @@ export const commandMatchers = {
   read: ({ method, path }) => method === 'POST' && [
     '/api/actions/checkout.continuation', '/api/actions/checkout.read', '/api/actions/checkout.payment',
   ].includes(path),
-  keyHeader: 'idempotency-key',
 };
+export const keyHeader = 'idempotency-key';
 
 export async function arrangeCheckout({ buyer, page }, fixtureAddress, checkWidth) {
   await page.navigate(fixtureAddress);
