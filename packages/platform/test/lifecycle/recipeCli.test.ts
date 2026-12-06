@@ -13,7 +13,7 @@ const execFileAsync = promisify(execFile);
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(THIS_DIR, "../../../..");
 const OPENLUP_BIN = resolve(REPO_ROOT, "packages/platform/src/lifecycle/openlup.mjs");
-const CATALOG_DIR = resolve(REPO_ROOT, "recipes");
+const CATALOG_DIR = resolve(THIS_DIR, "fixtures/recipe-catalog");
 
 const tempDirs: string[] = [];
 
@@ -51,8 +51,8 @@ afterEach(async () => {
 });
 
 describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
-  it("lists and filters all 15 catalog recipes in both JSON (formatVersion=1) and human formats", async () => {
-    const listAll = await runCli(["recipe", "list", "--json"]);
+  it("lists and filters synthetic catalog recipes in both JSON (formatVersion=1) and human formats", async () => {
+    const listAll = await runCli(["recipe", "list", "--catalog", CATALOG_DIR, "--json"]);
     expect(listAll.exitCode).toBe(0);
     const body = JSON.parse(listAll.stdout) as {
       formatVersion: number;
@@ -66,23 +66,33 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(body.formatVersion).toBe(1);
     expect(body.command).toBe("recipe list");
     expect(body.state).toBe("complete");
-    expect(body.totalCount).toBe(15);
-    expect(body.filteredCount).toBe(15);
-    expect(Object.keys(body.domainCounts)).toHaveLength(8);
+    expect(body.totalCount).toBe(2);
+    expect(body.filteredCount).toBe(2);
+    expect(Object.keys(body.domainCounts)).toHaveLength(2);
 
-    const filtered = await runCli(["recipe", "list", "--domain", "shipping", "--status", "exemplar", "--json"]);
+    const filtered = await runCli([
+      "recipe",
+      "list",
+      "--catalog",
+      CATALOG_DIR,
+      "--domain",
+      "shipping",
+      "--status",
+      "exemplar",
+      "--json",
+    ]);
     expect(filtered.exitCode).toBe(0);
     const filteredBody = JSON.parse(filtered.stdout) as { recipes: readonly { id: string }[] };
-    expect(filteredBody.recipes.map((r) => r.id)).toEqual(["shipping/easypost"]);
+    expect(filteredBody.recipes.map((r) => r.id)).toEqual(["shipping/fixture-ship"]);
 
-    const human = await runCli(["recipe", "list", "--domain", "channels"]);
+    const human = await runCli(["recipe", "list", "--catalog", CATALOG_DIR, "--domain", "payments"]);
     expect(human.exitCode).toBe(0);
-    expect(human.stdout).toContain("channels/shopify");
-    expect(human.stdout).toContain("openlup recipe add <id> --verify");
+    expect(human.stdout).toContain("payments/fixture-pay");
+    expect(human.stdout).toContain("openlup recipe add <id>");
   });
 
   it("shows recipe manifests and fails cleanly on missing or invalid recipe ids", async () => {
-    const shown = await runCli(["recipe", "show", "payments/adyen", "--json"]);
+    const shown = await runCli(["recipe", "show", "payments/fixture-pay", "--catalog", CATALOG_DIR, "--json"]);
     expect(shown.exitCode).toBe(0);
     const body = JSON.parse(shown.stdout) as {
       formatVersion: number;
@@ -92,17 +102,17 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     };
     expect(body.formatVersion).toBe(1);
     expect(body.command).toBe("recipe show");
-    expect(body.manifest.id).toBe("payments/adyen");
-    expect(body.manifest.providerKind).toBe("adyen");
+    expect(body.manifest.id).toBe("payments/fixture-pay");
+    expect(body.manifest.providerKind).toBe("fixture_pay");
     expect(body.manifest.browserSurface.kind).toBe("adapter-component");
-    expect(body.installCommand).toContain("openlup recipe add payments/adyen --verify");
+    expect(body.installCommand).toContain("openlup recipe add payments/fixture-pay");
 
-    const missing = await runCli(["recipe", "show", "payments/nonexistent", "--json"]);
+    const missing = await runCli(["recipe", "show", "payments/nonexistent", "--catalog", CATALOG_DIR, "--json"]);
     expect(missing.exitCode).toBe(1);
     const missingBody = JSON.parse(missing.stdout) as { findings: readonly { code: string }[] };
     expect(missingBody.findings[0]?.code).toBe("OPENLUP_E_RECIPE_NOT_FOUND");
 
-    const badId = await runCli(["recipe", "show", "../escape/hack", "--json"]);
+    const badId = await runCli(["recipe", "show", "../escape/hack", "--catalog", CATALOG_DIR, "--json"]);
     expect(badId.exitCode).toBe(64);
     const badIdBody = JSON.parse(badId.stdout) as { findings: readonly { code: string }[] };
     expect(badIdBody.findings[0]?.code).toBe("OPENLUP_E_CLI_INPUT");
@@ -111,21 +121,21 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
   it("installs recipes into owned/adapters/<domain>/<provider> and passes Stages 1-3 via 1-command --verify", async () => {
     const appDir = await makeTempDir("openlup-recipe-cli-app-");
 
-    // 1. Install + verify payments/adyen (includes browser/ + csp.json!) into default owned/adapters/payments/adyen
-    const adyenDest = join(appDir, "owned/adapters/payments/adyen");
-    const addAdyen = await runCli([
+    // 1. Install + verify payments/fixture-pay (includes browser/ + csp.json!) into default owned/adapters/payments/fixture-pay
+    const payDest = join(appDir, "owned/adapters/payments/fixture-pay");
+    const addPay = await runCli([
       "recipe",
       "add",
-      "payments/adyen",
+      "payments/fixture-pay",
       "--dest",
-      adyenDest,
+      payDest,
       "--catalog",
       CATALOG_DIR,
       "--verify",
       "--json",
     ]);
-    expect(addAdyen.exitCode).toBe(0);
-    const adyenBody = JSON.parse(addAdyen.stdout) as {
+    expect(addPay.exitCode).toBe(0);
+    const payBody = JSON.parse(addPay.stdout) as {
       formatVersion: number;
       command: string;
       state: string;
@@ -141,52 +151,52 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
         };
       };
     };
-    expect(adyenBody.formatVersion).toBe(1);
-    expect(adyenBody.command).toBe("recipe add");
-    expect(adyenBody.state).toBe("installed-and-verified");
-    expect(adyenBody.filesCopied).toBeGreaterThanOrEqual(9);
-    expect(adyenBody.recipeTreeSha256).toMatch(/^[0-9a-f]{64}$/u);
-    expect(adyenBody.verification.state).toBe("satisfied");
-    expect(adyenBody.verification.provenanceState).toBe("pristine");
-    expect(adyenBody.verification.stages.manifest.passed).toBe(true);
-    expect(adyenBody.verification.stages.staticIsolation.passed).toBe(true);
-    expect(adyenBody.verification.stages.stages1to3Tests.passed).toBe(true);
-    expect(adyenBody.verification.stages.stages1to3Tests.numTotalTests).toBeGreaterThanOrEqual(8);
-    expect(adyenBody.verification.stages.stages1to3Tests.numFailedTests).toBe(0);
+    expect(payBody.formatVersion).toBe(1);
+    expect(payBody.command).toBe("recipe add");
+    expect(payBody.state).toBe("installed-and-verified");
+    expect(payBody.filesCopied).toBeGreaterThanOrEqual(9);
+    expect(payBody.recipeTreeSha256).toMatch(/^[0-9a-f]{64}$/u);
+    expect(payBody.verification.state).toBe("satisfied");
+    expect(payBody.verification.provenanceState).toBe("pristine");
+    expect(payBody.verification.stages.manifest.passed).toBe(true);
+    expect(payBody.verification.stages.staticIsolation.passed).toBe(true);
+    expect(payBody.verification.stages.stages1to3Tests.passed).toBe(true);
+    expect(payBody.verification.stages.stages1to3Tests.numTotalTests).toBeGreaterThanOrEqual(2);
+    expect(payBody.verification.stages.stages1to3Tests.numFailedTests).toBe(0);
 
     // Verify provenance ledger exists outside RECIPE_DIR so allFiles parity stays exact
     const provRaw = await fs.readFile(join(appDir, "owned/adapters/.openlup-provenance.json"), "utf8");
     const prov = JSON.parse(provRaw) as { recipes: Record<string, { recipeTreeSha256: string }> };
-    expect(prov.recipes["payments/adyen"]?.recipeTreeSha256).toBe(adyenBody.recipeTreeSha256);
+    expect(prov.recipes["payments/fixture-pay"]?.recipeTreeSha256).toBe(payBody.recipeTreeSha256);
 
-    // 2. Also prove a second domain (shipping/easypost) installs cleanly into the same owned/adapters container
-    const easypostDest = join(appDir, "owned/adapters/shipping/easypost");
-    const addEasyPost = await runCli([
+    // 2. Also prove a second domain (shipping/fixture-ship) installs cleanly into the same owned/adapters container
+    const shipDest = join(appDir, "owned/adapters/shipping/fixture-ship");
+    const addShip = await runCli([
       "recipe",
       "add",
-      "shipping/easypost",
+      "shipping/fixture-ship",
       "--dest",
-      easypostDest,
+      shipDest,
       "--catalog",
       CATALOG_DIR,
       "--verify",
       "--json",
     ]);
-    expect(addEasyPost.exitCode).toBe(0);
-    const epBody = JSON.parse(addEasyPost.stdout) as { state: string; verification: { stages: { stages1to3Tests: { passed: boolean } } } };
-    expect(epBody.state).toBe("installed-and-verified");
-    expect(epBody.verification.stages.stages1to3Tests.passed).toBe(true);
+    expect(addShip.exitCode).toBe(0);
+    const shipBody = JSON.parse(addShip.stdout) as { state: string; verification: { stages: { stages1to3Tests: { passed: boolean } } } };
+    expect(shipBody.state).toBe("installed-and-verified");
+    expect(shipBody.verification.stages.stages1to3Tests.passed).toBe(true);
   }, 30_000);
 
   it("enforces overwrite refusal, --force, symlink refusal, local-edit provenance, and recipe-contract isolation checks", async () => {
     const appDir = await makeTempDir("openlup-recipe-cli-sec-");
-    const dest = join(appDir, "owned/adapters/channels/shopify");
+    const dest = join(appDir, "owned/adapters/shipping/fixture-ship");
 
     // Initial install without --verify
     const initial = await runCli([
       "recipe",
       "add",
-      "channels/shopify",
+      "shipping/fixture-ship",
       "--dest",
       dest,
       "--catalog",
@@ -199,7 +209,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     const conflict = await runCli([
       "recipe",
       "add",
-      "channels/shopify",
+      "shipping/fixture-ship",
       "--dest",
       dest,
       "--catalog",
@@ -242,7 +252,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     const forced = await runCli([
       "recipe",
       "add",
-      "channels/shopify",
+      "shipping/fixture-ship",
       "--dest",
       dest,
       "--catalog",
@@ -263,7 +273,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     const symlinkAdd = await runCli([
       "recipe",
       "add",
-      "channels/shopify",
+      "shipping/fixture-ship",
       "--dest",
       symlinkDest,
       "--catalog",
@@ -286,7 +296,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(helpRes.stdout).toContain("openlup recipe add <id>");
 
     const appDir = await makeTempDir("openlup-recipe-cli-default-dest-");
-    const added = await runCli(["recipe", "add", "shipping/usps", "--catalog", CATALOG_DIR, "--verify", "--json"], {
+    const added = await runCli(["recipe", "add", "shipping/fixture-ship", "--catalog", CATALOG_DIR, "--verify", "--json"], {
       cwd: appDir,
     });
     expect(added.exitCode).toBe(0);
@@ -295,17 +305,17 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       state: string;
       verification: { state: string; stages: { stages1to3Tests: { passed: boolean; numTotalTests: number } } };
     };
-    expect(body.dest).toBe("owned/adapters/shipping/usps");
+    expect(body.dest).toBe("owned/adapters/shipping/fixture-ship");
     expect(body.state).toBe("installed-and-verified");
     expect(body.verification.state).toBe("satisfied");
     expect(body.verification.stages.stages1to3Tests.passed).toBe(true);
-    expect(body.verification.stages.stages1to3Tests.numTotalTests).toBeGreaterThanOrEqual(15);
+    expect(body.verification.stages.stages1to3Tests.numTotalTests).toBeGreaterThanOrEqual(2);
 
     // Owned-adapters index.json was materialized cleanly outside RECIPE_DIR
     const ownedIdx = JSON.parse(await fs.readFile(join(appDir, "owned/adapters/index.json"), "utf8")) as {
       recipes: readonly { id: string }[];
     };
-    expect(ownedIdx.recipes.map((r) => r.id)).toEqual(["shipping/usps"]);
+    expect(ownedIdx.recipes.map((r) => r.id)).toEqual(["shipping/fixture-ship"]);
   }, 30_000);
 
   it("blocks schema/ symlink escape, catalog overlap under tmpdir, recipe-contract bypasses, manifest drift, and test failures", async () => {
@@ -318,7 +328,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     await fs.mkdir(join(appDir, "owned/adapters"), { recursive: true });
     await fs.symlink(outsideIndex, join(appDir, "owned/adapters/index.json"));
     const indexEscape = await runCli(
-      ["recipe", "add", "payments/adyen", "--catalog", CATALOG_DIR, "--json"],
+      ["recipe", "add", "payments/fixture-pay", "--catalog", CATALOG_DIR, "--json"],
       { cwd: appDir },
     );
     expect(indexEscape.exitCode).toBe(74);
@@ -330,17 +340,16 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
 
     // 2. Source-dest overlap under tmpdir (even with --force) is refused with OPENLUP_E_RECIPE_DEST_CONFLICT
     const tempCatalog = join(appDir, "temp-catalog");
-    await fs.cp(join(CATALOG_DIR, "shipping/usps"), join(tempCatalog, "shipping/usps"), { recursive: true });
-    await fs.cp(join(CATALOG_DIR, "schema"), join(tempCatalog, "schema"), { recursive: true });
+    await fs.cp(join(CATALOG_DIR, "shipping/fixture-ship"), join(tempCatalog, "shipping/fixture-ship"), { recursive: true });
     await fs.copyFile(join(CATALOG_DIR, "index.json"), join(tempCatalog, "index.json"));
     const overlap = await runCli([
       "recipe",
       "add",
-      "shipping/usps",
+      "shipping/fixture-ship",
       "--catalog",
       tempCatalog,
       "--dest",
-      join(tempCatalog, "shipping/usps"),
+      join(tempCatalog, "shipping/fixture-ship"),
       "--force",
       "--json",
     ]);
@@ -355,21 +364,21 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(overlapBody.findings[0]?.code).toBe("OPENLUP_E_RECIPE_DEST_CONFLICT");
 
     // 3. Positive control: valid export containing "from '...'" and bracket-env text inside string literals must NOT false-positive
-    const uspsDest = join(appDir, "owned/adapters/shipping/usps");
-    const installUsps = await runCli(
-      ["recipe", "add", "shipping/usps", "--catalog", CATALOG_DIR, "--json"],
+    const shipDest = join(appDir, "owned/adapters/shipping/fixture-ship");
+    const installShip = await runCli(
+      ["recipe", "add", "shipping/fixture-ship", "--catalog", CATALOG_DIR, "--json"],
       { cwd: appDir },
     );
-    expect(installUsps.exitCode).toBe(0);
-    const adapterPath = join(uspsDest, "server/adapter.ts");
+    expect(installShip.exitCode).toBe(0);
+    const adapterPath = join(shipDest, "server/adapter.ts");
     const originalAdapter = await fs.readFile(adapterPath, "utf8");
     const envDocString = `${"proc" + "ess"}["${"env"}"]`;
     await fs.writeFile(
       adapterPath,
-      `${originalAdapter}\nexport function describeSource() { return \`Loaded from 'USPS' catalog without ${envDocString}\`; }\n`,
+      `${originalAdapter}\nexport function describeSource() { return \`Loaded from 'FixtureShip' catalog without ${envDocString}\`; }\n`,
       "utf8",
     );
-    const positiveVerify = await runCli(["recipe", "verify", uspsDest, "--skip-tests", "--json"]);
+    const positiveVerify = await runCli(["recipe", "verify", shipDest, "--skip-tests", "--json"]);
     expect(positiveVerify.exitCode).toBe(0);
     expect((JSON.parse(positiveVerify.stdout) as { stages: { staticIsolation: { passed: boolean } } }).stages.staticIsolation.passed).toBe(true);
 
@@ -380,7 +389,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       `export const ok = 1;\nimport"vendor-sdk";\nimport{x}from"vendor-sdk-2";\nconst e = ${optChainEnv};\nconst f = () => globalThis?.fetch("https://example.com");\nconst d = () => import("@openlup/core" + "/evil");\nvoid ok; void x; void e; void f; void d;\n${originalAdapter}`,
       "utf8",
     );
-    const bypassVerify = await runCli(["recipe", "verify", uspsDest, "--json"]);
+    const bypassVerify = await runCli(["recipe", "verify", shipDest, "--json"]);
     expect(bypassVerify.exitCode).toBe(1);
     const bypassBody = JSON.parse(bypassVerify.stdout) as {
       stages: {
@@ -399,12 +408,12 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
 
     // Restore clean adapter, then verify manifest/disk inventory drift, JSON null manifest, and incompatible platform range
     await fs.writeFile(adapterPath, originalAdapter, "utf8");
-    const manifestPath = join(uspsDest, "recipe.json");
+    const manifestPath = join(shipDest, "recipe.json");
     const originalManifestRaw = await fs.readFile(manifestPath, "utf8");
 
     // 4b. Valid JSON `null` in recipe.json returns clean exit 1 OPENLUP_E_RECIPE_MANIFEST_INVALID (never TypeError/74)
     await fs.writeFile(manifestPath, "null\n", "utf8");
-    const nullManifestVerify = await runCli(["recipe", "verify", uspsDest, "--skip-tests", "--json"]);
+    const nullManifestVerify = await runCli(["recipe", "verify", shipDest, "--skip-tests", "--json"]);
     expect(nullManifestVerify.exitCode).toBe(1);
     expect((JSON.parse(nullManifestVerify.stdout) as { findings: readonly { code: string }[] }).findings[0]?.code).toBe(
       "OPENLUP_E_RECIPE_MANIFEST_INVALID",
@@ -417,16 +426,16 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       `${JSON.stringify({ ...parsedManifest, openlupPlatformRange: "^9.0.0" }, null, 2)}\n`,
       "utf8",
     );
-    const badRangeVerify = await runCli(["recipe", "verify", uspsDest, "--skip-tests", "--json"]);
+    const badRangeVerify = await runCli(["recipe", "verify", shipDest, "--skip-tests", "--json"]);
     expect(badRangeVerify.exitCode).toBe(1);
     expect((JSON.parse(badRangeVerify.stdout) as { findings: readonly { code: string }[] }).findings[0]?.code).toBe(
       "OPENLUP_E_RECIPE_PLATFORM_RANGE",
     );
     await fs.writeFile(manifestPath, originalManifestRaw, "utf8");
 
-    const extraFile = join(uspsDest, "server/undeclared.ts");
+    const extraFile = join(shipDest, "server/undeclared.ts");
     await fs.writeFile(extraFile, "export const extra = 1;\n", "utf8");
-    const driftVerify = await runCli(["recipe", "verify", uspsDest, "--skip-tests", "--json"]);
+    const driftVerify = await runCli(["recipe", "verify", shipDest, "--skip-tests", "--json"]);
     expect(driftVerify.exitCode).toBe(1);
     expect((JSON.parse(driftVerify.stdout) as { findings: readonly { code: string }[] }).findings[0]?.code).toBe(
       "OPENLUP_E_RECIPE_MANIFEST_INVALID",
@@ -434,14 +443,14 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     await fs.unlink(extraFile);
 
     // 5. Failing Vitest assertion fails verify with OPENLUP_E_RECIPE_TESTS_FAILED
-    const mountProofPath = join(uspsDest, "tests/mount-proof.test.ts");
+    const mountProofPath = join(shipDest, "tests/mount-proof.test.ts");
     const origMountProof = await fs.readFile(mountProofPath, "utf8");
     await fs.writeFile(
       mountProofPath,
       `${origMountProof}\nimport { it as _it, expect as _expect } from "vitest";\n_it("planted failure", () => { _expect(1).toBe(2); });\n`,
       "utf8",
     );
-    const failingTests = await runCli(["recipe", "verify", uspsDest, "--json"]);
+    const failingTests = await runCli(["recipe", "verify", shipDest, "--json"]);
     expect(failingTests.exitCode).toBe(1);
     expect((JSON.parse(failingTests.stdout) as { findings: readonly { code: string }[] }).findings[0]?.code).toBe(
       "OPENLUP_E_RECIPE_TESTS_FAILED",
@@ -449,20 +458,20 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     await fs.writeFile(mountProofPath, origMountProof, "utf8");
 
     // 6. Cross-subcommand invalid flags, empty verify path, --region filtering, and non-canonical --dest hint
-    expect((await runCli(["recipe", "list", "--force", "--json"])).exitCode).toBe(64);
-    expect((await runCli(["recipe", "verify", uspsDest, "--catalog", CATALOG_DIR, "--json"])).exitCode).toBe(64);
+    expect((await runCli(["recipe", "list", "--catalog", CATALOG_DIR, "--force", "--json"])).exitCode).toBe(64);
+    expect((await runCli(["recipe", "verify", shipDest, "--catalog", CATALOG_DIR, "--json"])).exitCode).toBe(64);
     expect((await runCli(["recipe", "verify", "", "--json"])).exitCode).toBe(64);
 
-    const regionFiltered = await runCli(["recipe", "list", "--region", "US", "--json"]);
+    const regionFiltered = await runCli(["recipe", "list", "--catalog", CATALOG_DIR, "--region", "US", "--json"]);
     expect(regionFiltered.exitCode).toBe(0);
-    expect((JSON.parse(regionFiltered.stdout) as { filteredCount: number }).filteredCount).toBeGreaterThanOrEqual(5);
+    expect((JSON.parse(regionFiltered.stdout) as { filteredCount: number }).filteredCount).toBe(2);
 
     const nonCanonical = await runCli([
       "recipe",
       "add",
-      "payments/adyen",
+      "payments/fixture-pay",
       "--dest",
-      join(appDir, "custom-adyen"),
+      join(appDir, "custom-fixture-pay"),
       "--catalog",
       CATALOG_DIR,
       "--verify",
@@ -645,7 +654,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
   }, 30_000);
 
   it("supports unified Tier 2 + Tier 3 discovery (--include-platform, --capability, show Tier 2) and enriched NOT_FOUND hints", async () => {
-    const merged = await runCli(["recipe", "list", "--include-platform", "--json"]);
+    const merged = await runCli(["recipe", "list", "--catalog", CATALOG_DIR, "--include-platform", "--json"]);
     expect(merged.exitCode).toBe(0);
     const mergedBody = JSON.parse(merged.stdout) as {
       includePlatform: boolean;
@@ -653,13 +662,15 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       recipes: readonly { id: string; tier: number; installMethod: string; capabilityTags?: readonly string[] }[];
     };
     expect(mergedBody.includePlatform).toBe(true);
-    expect(mergedBody.totalCount).toBeGreaterThan(15);
+    expect(mergedBody.totalCount).toBeGreaterThan(2);
     expect(mergedBody.recipes.some((r) => r.tier === 2 && r.installMethod === "platform-subpath")).toBe(true);
     expect(mergedBody.recipes.some((r) => r.tier === 3 && r.installMethod === "recipe-add")).toBe(true);
 
     const byCap = await runCli([
       "recipe",
       "list",
+      "--catalog",
+      CATALOG_DIR,
       "--include-platform",
       "--capability",
       "recurring-unattended",
@@ -667,11 +678,13 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     ]);
     expect(byCap.exitCode).toBe(0);
     const capBody = JSON.parse(byCap.stdout) as { recipes: readonly { id: string; tier: number }[] };
-    expect(capBody.recipes.some((r) => r.tier === 3 && r.id === "payments/adyen")).toBe(true);
+    expect(capBody.recipes.some((r) => r.tier === 3 && r.id === "payments/fixture-pay")).toBe(true);
 
     const byTier2Cap = await runCli([
       "recipe",
       "list",
+      "--catalog",
+      CATALOG_DIR,
       "--include-platform",
       "--capability",
       "tier-2-builtin",
@@ -687,7 +700,15 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(tier2Payment).toBeDefined();
     const tier2PaymentId = tier2Payment!.id;
 
-    const showTier2 = await runCli(["recipe", "show", tier2PaymentId, "--include-platform", "--json"]);
+    const showTier2 = await runCli([
+      "recipe",
+      "show",
+      tier2PaymentId,
+      "--catalog",
+      CATALOG_DIR,
+      "--include-platform",
+      "--json",
+    ]);
     expect(showTier2.exitCode).toBe(0);
     const showBody = JSON.parse(showTier2.stdout) as {
       tier: number;
@@ -700,7 +721,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(showBody.importPath).toBe(`@openlup/platform/${tier2PaymentId}`);
     expect(showBody.installCommand).toContain(`@openlup/platform/${tier2PaymentId}`);
 
-    const notFound = await runCli(["recipe", "show", "payments/nonexistent-pay", "--json"]);
+    const notFound = await runCli(["recipe", "show", "payments/nonexistent-pay", "--catalog", CATALOG_DIR, "--json"]);
     expect(notFound.exitCode).toBe(1);
     const nfBody = JSON.parse(notFound.stdout) as {
       tier2Alternatives: readonly { id: string; tier: number }[];
@@ -714,8 +735,8 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
 
   it("enforces single-source Manifest v1.1 validation, isolated tsc typecheck, --skip-typecheck, and vitest stderrSnippet", async () => {
     const appDir = await makeTempDir("openlup-recipe-cli-v11-");
-    const dest = join(appDir, "owned/adapters/shipping/usps");
-    const installed = await runCli(["recipe", "add", "shipping/usps", "--catalog", CATALOG_DIR, "--json"], { cwd: appDir });
+    const dest = join(appDir, "owned/adapters/shipping/fixture-ship");
+    const installed = await runCli(["recipe", "add", "shipping/fixture-ship", "--catalog", CATALOG_DIR, "--json"], { cwd: appDir });
     expect(installed.exitCode).toBe(0);
 
     // Confirm ../../schema/ copy hack is retired
@@ -781,13 +802,14 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
   }, 30_000);
 
   it("plans merged Store Wiring Plans and enforces all conflict rules in `openlup recipe plan`", async () => {
-    // 1. Happy path multi-domain plan with browser CSP (payments/adyen + shipping/easypost + tax/avalara)
+    // 1. Happy path multi-domain plan with browser CSP (payments/fixture-pay + shipping/fixture-ship)
     const okPlan = await runCli([
       "recipe",
       "plan",
-      "payments/adyen",
-      "shipping/easypost",
-      "tax/avalara",
+      "payments/fixture-pay",
+      "shipping/fixture-ship",
+      "--catalog",
+      CATALOG_DIR,
       "--env",
       "test",
       "--json",
@@ -816,15 +838,127 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(okBody.envVars.browser.every((v) => v.secret === false)).toBe(true);
     expect(okBody.egressOrigins.length).toBeGreaterThan(0);
     expect(Object.keys(okBody.csp).length).toBeGreaterThan(0);
-    expect(okBody.webhookRoutes.some((r) => r.recipeId === "payments/adyen")).toBe(true);
-    expect(okBody.starterSeams.length).toBe(3);
+    expect(okBody.webhookRoutes.some((r) => r.recipeId === "payments/fixture-pay")).toBe(true);
+    expect(okBody.starterSeams.length).toBe(2);
+
+    // Build a temp catalog with a second payment recipe + two singleton-domain (tax) recipes
+    const tempDir = await makeTempDir("openlup-recipe-plan-conflicts-");
+    await fs.cp(join(CATALOG_DIR, "payments/fixture-pay"), join(tempDir, "payments/fixture-pay"), { recursive: true });
+    await fs.cp(join(CATALOG_DIR, "payments/fixture-pay"), join(tempDir, "payments/fixture-pay-two"), { recursive: true });
+    await fs.cp(join(CATALOG_DIR, "shipping/fixture-ship"), join(tempDir, "tax/fixture-tax-a"), { recursive: true });
+    await fs.cp(join(CATALOG_DIR, "shipping/fixture-ship"), join(tempDir, "tax/fixture-tax-b"), { recursive: true });
+
+    const payTwoManifestPath = join(tempDir, "payments/fixture-pay-two/recipe.json");
+    const payTwoManifest = JSON.parse(await fs.readFile(payTwoManifestPath, "utf8")) as Record<string, unknown> & {
+      id: string;
+      providerKind: string;
+      openlupPlatformRange: string;
+      wiring: { webhookRoute?: { method: string; suggestedPath: string; ackStatus: number } };
+      credentials: Array<{ envSuggestion: string }>;
+    };
+    payTwoManifest.id = "payments/fixture-pay-two";
+    payTwoManifest.providerKind = "fixture_pay_two";
+    payTwoManifest.wiring.webhookRoute = {
+      method: "POST",
+      suggestedPath: "/api/bff/payment/webhooks/fixture-pay-two",
+      ackStatus: 200,
+    };
+    payTwoManifest.credentials = payTwoManifest.credentials.map((c) => ({
+      ...c,
+      envSuggestion: `${c.envSuggestion}_TWO`,
+    }));
+    await fs.writeFile(payTwoManifestPath, `${JSON.stringify(payTwoManifest, null, 2)}\n`, "utf8");
+
+    const taxAManifestPath = join(tempDir, "tax/fixture-tax-a/recipe.json");
+    const taxAManifest = JSON.parse(await fs.readFile(taxAManifestPath, "utf8")) as Record<string, unknown> & {
+      id: string;
+      domain: string;
+      providerKind: string;
+      credentials: Array<{ envSuggestion: string }>;
+    };
+    taxAManifest.id = "tax/fixture-tax-a";
+    taxAManifest.domain = "tax";
+    taxAManifest.providerKind = "fixture_tax_a";
+    taxAManifest.credentials = taxAManifest.credentials.map((c) => ({ ...c, envSuggestion: "FIXTURE_TAX_A_KEY" }));
+    await fs.writeFile(taxAManifestPath, `${JSON.stringify(taxAManifest, null, 2)}\n`, "utf8");
+
+    const taxBManifestPath = join(tempDir, "tax/fixture-tax-b/recipe.json");
+    const taxBManifest = JSON.parse(await fs.readFile(taxBManifestPath, "utf8")) as Record<string, unknown> & {
+      id: string;
+      domain: string;
+      providerKind: string;
+      credentials: Array<{ envSuggestion: string }>;
+    };
+    taxBManifest.id = "tax/fixture-tax-b";
+    taxBManifest.domain = "tax";
+    taxBManifest.providerKind = "fixture_tax_b";
+    taxBManifest.credentials = taxBManifest.credentials.map((c) => ({ ...c, envSuggestion: "FIXTURE_TAX_B_KEY" }));
+    await fs.writeFile(taxBManifestPath, `${JSON.stringify(taxBManifest, null, 2)}\n`, "utf8");
+
+    const baseIndex = JSON.parse(await fs.readFile(join(CATALOG_DIR, "index.json"), "utf8")) as {
+      schemaVersion: number;
+      platformVersion: string;
+      recipes: Array<Record<string, unknown>>;
+    };
+    const payEntry = baseIndex.recipes.find((r) => r.id === "payments/fixture-pay")!;
+    const shipEntry = baseIndex.recipes.find((r) => r.id === "shipping/fixture-ship")!;
+    await fs.writeFile(
+      join(tempDir, "index.json"),
+      `${JSON.stringify(
+        {
+          ...baseIndex,
+          recipes: [
+            payEntry,
+            {
+              ...payEntry,
+              id: "payments/fixture-pay-two",
+              providerKind: "fixture_pay_two",
+              manifestPath: "payments/fixture-pay-two/recipe.json",
+            },
+            {
+              ...shipEntry,
+              id: "tax/fixture-tax-a",
+              domain: "tax",
+              providerKind: "fixture_tax_a",
+              manifestPath: "tax/fixture-tax-a/recipe.json",
+            },
+            {
+              ...shipEntry,
+              id: "tax/fixture-tax-b",
+              domain: "tax",
+              providerKind: "fixture_tax_b",
+              manifestPath: "tax/fixture-tax-b/recipe.json",
+            },
+          ],
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
 
     // 2. Multi-provider allowed for payments
-    const multiPay = await runCli(["recipe", "plan", "payments/adyen", "payments/mollie", "--json"]);
+    const multiPay = await runCli([
+      "recipe",
+      "plan",
+      "payments/fixture-pay",
+      "payments/fixture-pay-two",
+      "--catalog",
+      tempDir,
+      "--json",
+    ]);
     expect(multiPay.exitCode).toBe(0);
 
-    // 3. Duplicate singleton domain conflict (accounting)
-    const dupDomain = await runCli(["recipe", "plan", "accounting/quickbooks-online", "accounting/xero", "--json"]);
+    // 3. Duplicate singleton domain conflict (tax)
+    const dupDomain = await runCli([
+      "recipe",
+      "plan",
+      "tax/fixture-tax-a",
+      "tax/fixture-tax-b",
+      "--catalog",
+      tempDir,
+      "--json",
+    ]);
     expect(dupDomain.exitCode).toBe(1);
     const dupDomainBody = JSON.parse(dupDomain.stdout) as {
       state: string;
@@ -833,33 +967,23 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     expect(dupDomainBody.state).toBe("conflict");
     expect(dupDomainBody.conflicts.some((c) => c.code === "OPENLUP_E_RECIPE_PLAN_DOMAIN_CONFLICT")).toBe(true);
 
-    // 4. Duplicate envSuggestion + colliding webhookRoute.suggestedPath + incompatible openlupPlatformRange via temp catalog
-    const tempDir = await makeTempDir("openlup-recipe-plan-conflicts-");
-    await fs.cp(join(CATALOG_DIR, "payments/adyen"), join(tempDir, "payments/adyen"), { recursive: true });
-    await fs.cp(join(CATALOG_DIR, "payments/mollie"), join(tempDir, "payments/mollie"), { recursive: true });
-    await fs.copyFile(join(CATALOG_DIR, "index.json"), join(tempDir, "index.json"));
-    const mollieManifestPath = join(tempDir, "payments/mollie/recipe.json");
-    const mollieManifest = JSON.parse(await fs.readFile(mollieManifestPath, "utf8")) as {
-      openlupPlatformRange: string;
-      wiring: { webhookRoute?: { method: string; suggestedPath: string; ackStatus: number } };
-      credentials: Array<{ envSuggestion: string }>;
-    };
-    mollieManifest.openlupPlatformRange = "^9.0.0";
-    mollieManifest.wiring.webhookRoute = {
+    // 4. Duplicate envSuggestion + colliding webhookRoute.suggestedPath + incompatible openlupPlatformRange
+    payTwoManifest.openlupPlatformRange = "^9.0.0";
+    payTwoManifest.wiring.webhookRoute = {
       method: "POST",
-      suggestedPath: "/api/bff/payment/webhooks/adyen",
+      suggestedPath: "/api/bff/payment/webhooks/fixture-pay",
       ackStatus: 200,
     };
-    if (mollieManifest.credentials[0]) {
-      mollieManifest.credentials[0].envSuggestion = "ADYEN_API_KEY";
+    if (payTwoManifest.credentials[0]) {
+      payTwoManifest.credentials[0].envSuggestion = "FIXTURE_PAY_API_KEY";
     }
-    await fs.writeFile(mollieManifestPath, `${JSON.stringify(mollieManifest, null, 2)}\n`, "utf8");
+    await fs.writeFile(payTwoManifestPath, `${JSON.stringify(payTwoManifest, null, 2)}\n`, "utf8");
 
     const webhookAndRangeConflict = await runCli([
       "recipe",
       "plan",
-      "payments/adyen",
-      "payments/mollie",
+      "payments/fixture-pay",
+      "payments/fixture-pay-two",
       "--catalog",
       tempDir,
       "--json",
@@ -874,9 +998,9 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
 
     // 6. Bad args (64) and missing catalog (74)
     expect((await runCli(["recipe", "plan", "--json"])).exitCode).toBe(64);
-    expect((await runCli(["recipe", "plan", "payments/adyen", "--env", "staging", "--json"])).exitCode).toBe(64);
-    expect((await runCli(["recipe", "plan", "payments/adyen", "payments/adyen", "--json"])).exitCode).toBe(64);
-    expect((await runCli(["recipe", "plan", "payments/adyen", "--catalog", join(tempDir, "missing"), "--json"])).exitCode).toBe(
+    expect((await runCli(["recipe", "plan", "payments/fixture-pay", "--env", "staging", "--json"])).exitCode).toBe(64);
+    expect((await runCli(["recipe", "plan", "payments/fixture-pay", "payments/fixture-pay", "--json"])).exitCode).toBe(64);
+    expect((await runCli(["recipe", "plan", "payments/fixture-pay", "--catalog", join(tempDir, "missing"), "--json"])).exitCode).toBe(
       74,
     );
   });
@@ -902,15 +1026,15 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     ]);
     const [key, cert] = await Promise.all([fs.readFile(keyPath), fs.readFile(certPath)]);
 
-    // Build an in-memory copy of shipping/usps + index.json with sha256:-prefixed digests
-    const uspsDir = join(CATALOG_DIR, "shipping/usps");
-    const uspsManifestRaw = await fs.readFile(join(uspsDir, "recipe.json"), "utf8");
-    const uspsManifest = JSON.parse(uspsManifestRaw) as { files: { allFiles: readonly string[] } };
+    // Build an in-memory copy of shipping/fixture-ship + index.json with sha256:-prefixed digests
+    const shipDir = join(CATALOG_DIR, "shipping/fixture-ship");
+    const shipManifestRaw = await fs.readFile(join(shipDir, "recipe.json"), "utf8");
+    const shipManifest = JSON.parse(shipManifestRaw) as { files: { allFiles: readonly string[] } };
     const fileMap = new Map<string, Buffer>();
     const digests: Record<string, string> = {};
-    for (const rel of uspsManifest.files.allFiles) {
-      const bytes = await fs.readFile(join(uspsDir, ...rel.split("/")));
-      fileMap.set(`shipping/usps/${rel}`, bytes);
+    for (const rel of shipManifest.files.allFiles) {
+      const bytes = await fs.readFile(join(shipDir, ...rel.split("/")));
+      fileMap.set(`shipping/fixture-ship/${rel}`, bytes);
       const hex = createHash("sha256").update(bytes).digest("hex");
       // Mix "sha256:<hex>" and bare "<hex>" to prove both formats are accepted
       digests[rel] = rel === "recipe.json" ? `sha256:${hex}` : hex;
@@ -918,20 +1042,20 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
 
     const indexJson = JSON.stringify({
       schemaVersion: 1,
-      platformVersion: "1.6.0",
+      platformVersion: "1.7.0",
       recipes: [
         {
-          id: "shipping/usps",
+          id: "shipping/fixture-ship",
           domain: "shipping",
-          providerKind: "usps",
-          displayName: "USPS Shipping",
-          summary: "USPS shipping rate adapter recipe.",
-          status: "verified",
-          regions: ["US"],
-          capabilityTags: ["live-rates"],
-          openlupPlatformRange: "^1.4.0",
-          testedAgainstPlatformVersion: "1.6.0",
-          manifestPath: "shipping/usps/recipe.json",
+          providerKind: "fixture_ship",
+          displayName: "Fixture Ship (Synthetic Test Recipe)",
+          summary: "Minimal synthetic shipping rate recipe fixture.",
+          status: "exemplar",
+          regions: ["US", "EU"],
+          capabilityTags: ["live-rates", "courier"],
+          openlupPlatformRange: "^1.6.0",
+          testedAgainstPlatformVersion: "1.7.0",
+          manifestPath: "shipping/fixture-ship/recipe.json",
           fileDigests: digests,
         },
       ],
@@ -968,7 +1092,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
             JSON.stringify({
               schemaVersion: 1,
               recipes: {
-                "shipping/usps": {
+                "shipping/fixture-ship": {
                   status: `unverified-for-${installedVer}`,
                   verifiedCommitSha: verifiedSha,
                 },
@@ -984,7 +1108,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       const bytes = fileMap.get(normalizedPath);
       if (bytes) {
         res.writeHead(200, { "content-type": "application/octet-stream" });
-        if (mode === "tamper" && normalizedPath === "shipping/usps/server/index.ts") {
+        if (mode === "tamper" && normalizedPath === "shipping/fixture-ship/server/index.ts") {
           res.end(Buffer.concat([bytes, Buffer.from("\n// tampered\n")]));
         } else {
           res.end(bytes);
@@ -1067,9 +1191,9 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
 
       // 3. Tampered file SHA-256 mismatch refused (exit 1) with ZERO bytes written to disk
       mode = "tamper";
-      const tamperDest = join(appDir, "owned/adapters/shipping/usps");
+      const tamperDest = join(appDir, "owned/adapters/shipping/fixture-ship");
       const tamperRes = await invokeInProcess(
-        ["add", "shipping/usps", "--registry", baseUrl, "--dest", tamperDest, "--json"],
+        ["add", "shipping/fixture-ship", "--registry", baseUrl, "--dest", tamperDest, "--json"],
         appDir,
       );
       expect(tamperRes.exitCode).toBe(1);
@@ -1079,7 +1203,7 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       // 4. compatibility-matrix.json unverified-for-<installedVersion> refused without --allow-unverified, reports verifiedCommitSha
       mode = "unverified";
       const unverifiedRes = await invokeInProcess(
-        ["add", "shipping/usps", "--registry", baseUrl, "--dest", tamperDest, "--json"],
+        ["add", "shipping/fixture-ship", "--registry", baseUrl, "--dest", tamperDest, "--json"],
         appDir,
       );
       expect(unverifiedRes.exitCode).toBe(1);
@@ -1091,16 +1215,16 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
 
       // 4b. Pinning --ref <verifiedCommitSha> succeeds cleanly!
       const pinnedRes = await invokeInProcess(
-        ["add", "shipping/usps", "--registry", baseUrl, "--ref", verifiedSha, "--dest", tamperDest, "--json"],
+        ["add", "shipping/fixture-ship", "--registry", baseUrl, "--ref", verifiedSha, "--dest", tamperDest, "--json"],
         appDir,
       );
       expect(pinnedRes.exitCode).toBe(0);
       expect(pinnedRes.sourceKind).toBe("remote");
 
       // 4c. --allow-unverified also succeeds on unverified ref
-      const allowUnvDest = join(appDir, "owned/adapters-allow/shipping/usps");
+      const allowUnvDest = join(appDir, "owned/adapters-allow/shipping/fixture-ship");
       const allowUnvRes = await invokeInProcess(
-        ["add", "shipping/usps", "--registry", baseUrl, "--allow-unverified", "--dest", allowUnvDest, "--json"],
+        ["add", "shipping/fixture-ship", "--registry", baseUrl, "--allow-unverified", "--dest", allowUnvDest, "--json"],
         appDir,
       );
       expect(allowUnvRes.exitCode).toBe(0);

@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 1,
+  "id": "payments/fixture-pay",
+  "domain": "payments",
+  "providerKind": "fixture_pay",
+  "displayName": "Fixture Pay (Synthetic Test Recipe)",
+  "summary": "Minimal synthetic payment recipe fixture used by offline @openlup/platform recipe CLI tests.",
+  "providerApiVersion": "v1",
+  "regions": [
+    "global",
+    "US",
+    "EU"
+  ],
+  "capabilityTags": [
+    "dropin",
+    "cards",
+    "recurring-unattended",
+    "webhooks"
+  ],
+  "status": "exemplar",
+  "openlupPlatformRange": "^1.6.0",
+  "testedAgainstPlatformVersion": "1.7.0",
+  "contractImports": [
+    "@openlup/platform/payments",
+    "@openlup/platform/payments/contracts",
+    "@openlup/platform/payments/testing",
+    "@openlup/platform/recipe-guardrails"
+  ],
+  "conformanceRunner": {
+    "importPath": "@openlup/platform/payments/testing",
+    "exportName": "runPaymentAdapterConformance",
+    "mode": "safety"
+  },
+  "sdkPolicy": "zero-dep-fetch",
+  "egressOrigins": [
+    "https://api-test.fixture-pay.example.test",
+    "https://api-live.fixture-pay.example.test"
+  ],
+  "webhookAuth": "hmac-sha256-canonical",
+  "browserSurface": {
+    "kind": "adapter-component",
+    "entry": "browser/index.ts",
+    "cspManifest": "browser/csp.json"
+  },
+  "supportedCurrenciesPolicy": "host-configured",
+  "staticCapabilities": {
+    "providerKind": "fixture_pay",
+    "supportedCurrencies": [],
+    "unattended": "supported",
+    "readback": "unsupported",
+    "close": "unsupported",
+    "exactAbsence": "unsupported",
+    "refundObservation": "unsupported",
+    "refundCreate": "unsupported",
+    "authorizationCaptureSplit": "unsupported"
+  },
+  "wiring": {
+    "factoryExport": "createFixturePayAdapter",
+    "configTypeExport": "FixturePayAdapterConfig",
+    "starterSeam": "owned/payment-rail.ts",
+    "starterMountSymbol": "createOwnedPaymentRail",
+    "webhookRoute": {
+      "method": "POST",
+      "suggestedPath": "/api/bff/payment/webhooks/fixture-pay",
+      "ackStatus": 200
+    },
+    "browser": {
+      "mountExport": "describeFixturePaySurface",
+      "starterMountTarget": "ownedPaymentElement"
+    }
+  },
+  "credentials": [
+    {
+      "configKey": "apiKey",
+      "envSuggestion": "FIXTURE_PAY_API_KEY",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "webhookSecretHex",
+      "envSuggestion": "FIXTURE_PAY_WEBHOOK_SECRET",
+      "secret": true,
+      "required": true,
+      "target": "webhook",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "clientKey",
+      "envSuggestion": "FIXTURE_PAY_CLIENT_KEY",
+      "secret": false,
+      "required": true,
+      "target": "browser",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
+  "liveQualification": {
+    "status": "offline-protocol-only",
+    "checklist": "LIVE_QUALIFICATION.md"
+  },
+  "files": {
+    "serverEntry": "server/index.ts",
+    "clientContract": "server/client-contract.ts",
+    "conformanceTest": "tests/conformance.test.ts",
+    "mountProofTest": "tests/mount-proof.test.ts",
+    "liveQualificationDoc": "LIVE_QUALIFICATION.md",
+    "allFiles": [
+      "LIVE_QUALIFICATION.md",
+      "browser/csp.json",
+      "browser/index.ts",
+      "recipe.json",
+      "server/adapter.ts",
+      "server/client-contract.ts",
+      "server/index.ts",
+      "tests/conformance.test.ts",
+      "tests/mount-proof.test.ts"
+    ]
+  }
+}

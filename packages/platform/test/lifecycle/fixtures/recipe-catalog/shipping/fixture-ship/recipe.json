@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "id": "shipping/fixture-ship",
+  "domain": "shipping",
+  "providerKind": "fixture_ship",
+  "displayName": "Fixture Ship (Synthetic Test Recipe)",
+  "summary": "Minimal synthetic shipping rate recipe fixture used by offline @openlup/platform recipe CLI tests.",
+  "providerApiVersion": "v1",
+  "regions": [
+    "US",
+    "EU"
+  ],
+  "capabilityTags": [
+    "live-rates",
+    "courier"
+  ],
+  "status": "exemplar",
+  "openlupPlatformRange": "^1.6.0",
+  "testedAgainstPlatformVersion": "1.7.0",
+  "contractImports": [
+    "@openlup/platform/recipe-guardrails",
+    "@openlup/platform/shipping",
+    "@openlup/platform/shipping/contracts",
+    "@openlup/platform/shipping/testing"
+  ],
+  "conformanceRunner": {
+    "importPath": "@openlup/platform/shipping/testing",
+    "exportName": "runShippingRateAdapterConformance",
+    "mode": "baseline"
+  },
+  "sdkPolicy": "zero-dep-fetch",
+  "egressOrigins": [
+    "https://api.fixture-ship.example.test"
+  ],
+  "webhookAuth": "none",
+  "browserSurface": {
+    "kind": "none"
+  },
+  "supportedCurrenciesPolicy": "host-configured",
+  "staticCapabilities": {
+    "contractVersion": "shipping.carrier_rate.v1",
+    "providerKind": "fixture_ship",
+    "multiParcel": false,
+    "dimensionsRequired": false,
+    "supportedOriginCountries": [
+      "US"
+    ],
+    "supportedDestinationCountries": [
+      "US"
+    ],
+    "supportedCurrencies": [],
+    "deliveryKinds": [
+      "courier"
+    ],
+    "requiresCredentials": true
+  },
+  "wiring": {
+    "factoryExport": "createFixtureShipAdapter",
+    "configTypeExport": "FixtureShipAdapterConfig",
+    "starterSeam": "owned/quote-shipping.ts",
+    "starterMountSymbol": "createQuoteShipping"
+  },
+  "credentials": [
+    {
+      "configKey": "apiKey",
+      "envSuggestion": "FIXTURE_SHIP_API_KEY",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
+  "liveQualification": {
+    "status": "offline-protocol-only",
+    "checklist": "LIVE_QUALIFICATION.md"
+  },
+  "files": {
+    "serverEntry": "server/index.ts",
+    "clientContract": "server/client-contract.ts",
+    "conformanceTest": "tests/conformance.test.ts",
+    "mountProofTest": "tests/mount-proof.test.ts",
+    "liveQualificationDoc": "LIVE_QUALIFICATION.md",
+    "allFiles": [
+      "LIVE_QUALIFICATION.md",
+      "recipe.json",
+      "server/adapter.ts",
+      "server/client-contract.ts",
+      "server/index.ts",
+      "tests/conformance.test.ts",
+      "tests/mount-proof.test.ts"
+    ]
+  }
+}

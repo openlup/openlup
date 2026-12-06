@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "providerKind": "fixture_pay",
+  "notes": "Synthetic CSP fixture for recipe CLI tests.",
+  "environments": {
+    "test": {
+      "script-src": [
+        "https://checkout-test.fixture-pay.example.test"
+      ],
+      "style-src": [
+        "https://checkout-test.fixture-pay.example.test"
+      ],
+      "frame-src": [
+        "https://checkout-test.fixture-pay.example.test"
+      ],
+      "connect-src": [
+        "https://checkout-test.fixture-pay.example.test",
+        "https://analytics-test.fixture-pay.example.test"
+      ],
+      "img-src": [
+        "https://checkout-test.fixture-pay.example.test"
+      ]
+    },
+    "live": {
+      "script-src": [
+        "https://checkout-live.fixture-pay.example.test"
+      ],
+      "style-src": [
+        "https://checkout-live.fixture-pay.example.test"
+      ],
+      "frame-src": [
+        "https://checkout-live.fixture-pay.example.test"
+      ],
+      "connect-src": [
+        "https://checkout-live.fixture-pay.example.test"
+      ],
+      "img-src": [
+        "https://checkout-live.fixture-pay.example.test"
+      ]
+    }
+  }
+}
