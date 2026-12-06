@@ -544,6 +544,17 @@ test('a provider continuation keeps a replacement payable and refuses an address
     const payment = flow.getSnapshot().payment;
     assert.deepEqual(payment.kind === 'awaiting_payment' && [payment.view, payment.destination], ['redirect', destination], JSON.stringify(payment));
   });
+  // The same attempt and order written in upper case are the same references, as everywhere else in the flow.
+  for (const [page, sandbox] of pages) await t.test(`a replacement whose reply writes its references in upper case, ${page}`, async t => {
+    const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+      'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement })],
+      'checkout.payment': [{ ok: true, value: { ...inspection(destination), orderRef: latest.toUpperCase(), attemptRef: attempt.toUpperCase() } }],
+    } });
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.deepEqual(payment.kind === 'awaiting_payment' && [payment.view, payment.destination], ['redirect', destination], JSON.stringify(payment));
+  });
   // A reply that names another attempt, or another order, than the recovery names is never the buyer's continuation: the
   // named attempt stays waiting with no link, and a reply of another order is refused like any read of another order.
   for (const [page, sandbox] of pages) {
@@ -551,7 +562,7 @@ test('a provider continuation keeps a replacement payable and refuses an address
       await t.test(`a replacement whose reply names another attempt, ${url}, ${page}`, async t => {
         const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
           'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement })],
-          'checkout.payment': [{ ok: true, value: { ...inspection(url), attemptRef: 'attempt-other' } }],
+          'checkout.payment': [{ ok: true, value: { ...inspection(url), attemptRef: native(8) } }],
         } });
         flow.begin();
         await settle();

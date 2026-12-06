@@ -1542,8 +1542,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         // reply naming the order and attempt this recovery names. Any other reply leaves the named attempt waiting.
         const named = isRecord(value.recreatedExecution) ? value.recreatedExecution : null;
         const providerAction = isRecord(execution?.action) && execution.action.kind === 'redirect' && value.sandboxPayment !== true
-          && (named === null || sameOrderRef(execution.orderRef, named.latestOrderRef)
-            && typeof execution.attemptRef === 'string' && execution.attemptRef === named.attemptRef);
+          // Attempt references are compared like order references: UUIDs in any letter case, anything else exactly.
+          && (named === null || sameOrderRef(execution.orderRef, named.latestOrderRef) && sameOrderRef(execution.attemptRef, named.attemptRef));
         const recreatedAttempt = isRecord(value.recreatedExecution) && execution?.methodKey === null && execution.paymentBlocked !== true
           && !providerAction;
         const shown = admittedExecution && !recreatedAttempt
