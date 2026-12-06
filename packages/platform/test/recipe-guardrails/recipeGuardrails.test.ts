@@ -176,18 +176,73 @@ describe("@openlup/platform/recipe-guardrails", () => {
       "recipes-no-ambient-fetch.yml",
       "recipes-no-environment-reads.yml",
     ]);
-    expect(createRecipeEslintConfig({ rootPrefix: "" })).toHaveLength(2);
+    expect(RECIPE_AST_GREP_RULES["recipes-no-environment-reads.yml"]).toContain(
+      "id: recipes-no-environment-reads-tsx",
+    );
+    expect(RECIPE_AST_GREP_RULES["recipes-no-environment-reads.yml"]).toContain(
+      "language: Tsx",
+    );
+    const eslintEntries = createRecipeEslintConfig({ rootPrefix: "" });
+    expect(eslintEntries).toHaveLength(2);
+    const browserRule = eslintEntries[1]?.rules["no-restricted-imports"] as [
+      string,
+      { patterns: Array<{ regex: string }> },
+    ];
+    const browserRegexes = browserRule[1].patterns.map((p) => p.regex);
+    expect(browserRegexes).toContain("^(?:\\.\\./){2,}");
+    expect(browserRegexes).toContain("^(?:@/|#|\\./.*\\.\\.)");
+    expect(browserRegexes).toContain("^node:");
+    expect(browserRegexes).toContain("^\\.\\./server(?:/|$)");
+
     const tier2 = discoverTier2PlatformProviders({
       "./payments/contracts": {},
       "./payments/testing": {},
       "./payments/example-gateway": {},
       "./fulfillment/native": {},
       "./fulfillment/example-warehouse": {},
+      "./constructor/foo": {},
+      "./toString/bar": {},
+      "./payments/foo--bar": {},
     });
     expect(tier2.map((p) => p.id)).toEqual([
       "fulfillment/example-warehouse",
       "payments/example-gateway",
     ]);
     expect(tier2.every((p) => p.tier === 2)).toBe(true);
+  });
+
+  it("handles null wiring and rejects path traversal in manifest paths without crashing", () => {
+    const nullWiring = validateRecipeManifest({
+      schemaVersion: 1,
+      browserSurface: { kind: "adapter-component" },
+      wiring: null,
+    });
+    expect(nullWiring.ok).toBe(false);
+
+    const traversal = validateRecipeManifest(
+      validManifest({
+        wiring: {
+          factoryExport: "createAcmePayAdapter",
+          configTypeExport: "AcmePayAdapterConfig",
+          starterSeam: "../../escape.ts",
+          starterMountSymbol: "createOwnedPaymentRail",
+        },
+        files: {
+          serverEntry: "../other/server/index.ts",
+          conformanceTest: "tests/conformance.test.ts",
+          mountProofTest: "tests/mount-proof.test.ts",
+          liveQualificationDoc: "LIVE_QUALIFICATION.md",
+          allFiles: [
+            "recipe.json",
+            "LIVE_QUALIFICATION.md",
+            "../other/server/index.ts",
+            "tests/conformance.test.ts",
+            "tests/mount-proof.test.ts",
+          ],
+        },
+      }),
+    );
+    expect(traversal.ok).toBe(false);
+    expect(traversal.errors.some((e) => e.includes("path traversal"))).toBe(true);
   });
 });

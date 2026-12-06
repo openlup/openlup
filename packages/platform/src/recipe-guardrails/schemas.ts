@@ -517,6 +517,23 @@ rule:
       "      has:",
       "        field: source",
       '        regex: "^[\'\\"]node:process[\'\\"]$"',
+      "---",
+      "id: recipes-no-environment-reads-tsx",
+      "language: Tsx",
+      "severity: error",
+      "message: Provider recipe browser components must not read ambient environment variables; inject credentials through explicit props or config (provider recipe contract).",
+      "files:",
+      '  - "**/browser/**/*.tsx"',
+      "ignores:",
+      '  - "**/*.test.tsx"',
+      "rule:",
+      "  any:",
+      `    - pattern: ${["process", "env"].join(".")}`,
+      `    - pattern: ${["import", "meta", "env"].join(".")}`,
+      "    - kind: import_statement",
+      "      has:",
+      "        field: source",
+      '        regex: "^[\'\\"]node:process[\'\\"]$"',
       "",
     ].join("\n"),
   });
@@ -566,14 +583,19 @@ export function discoverTier2PlatformProviders(
     a < b ? -1 : a > b ? 1 : 0,
   );
   for (const exportKey of keys) {
-    const match = /^\.\/([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*)$/u.exec(exportKey);
+    const match =
+      /^\.\/([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\/([a-z][a-z0-9]*(?:-[a-z0-9]+)*)$/u.exec(
+        exportKey,
+      );
     if (!match) continue;
     const domain = match[1]!;
     const provider = match[2]!;
+    if (!Object.hasOwn(TIER2_DOMAIN_SEAMS, domain)) continue;
     const seam = TIER2_DOMAIN_SEAMS[domain];
     if (!seam || seam.reservedSubpaths.has(provider)) continue;
     const pascal = provider
       .split("-")
+      .filter((part) => part.length > 0)
       .map((part) => `${part[0]!.toUpperCase()}${part.slice(1)}`)
       .join("");
     results.push({

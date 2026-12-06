@@ -259,6 +259,10 @@ export function validateAgainstJsonSchema(
   return errors;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export function validateRecipeManifest(
   manifest: unknown,
 ): RecipeValidationResult {
@@ -285,10 +289,10 @@ export function validateRecipeManifest(
       );
     }
 
-    const browserSurface = obj.browserSurface as
-      | Record<string, unknown>
-      | undefined;
-    const wiring = obj.wiring as Record<string, unknown> | undefined;
+    const browserSurface = isRecord(obj.browserSurface)
+      ? obj.browserSurface
+      : undefined;
+    const wiring = isRecord(obj.wiring) ? obj.wiring : undefined;
     if (
       browserSurface?.kind === "adapter-component" &&
       wiring !== undefined &&
@@ -301,7 +305,9 @@ export function validateRecipeManifest(
 
     if (Array.isArray(obj.credentials)) {
       for (let i = 0; i < obj.credentials.length; i += 1) {
-        const cred = obj.credentials[i] as Record<string, unknown> | undefined;
+        const cred = isRecord(obj.credentials[i])
+          ? obj.credentials[i]
+          : undefined;
         if (cred?.target === "browser" && cred.secret === true) {
           errors.push(
             `$.credentials[${i}].secret: browser credentials must set secret: false`,
@@ -310,11 +316,30 @@ export function validateRecipeManifest(
       }
     }
 
-    const files = obj.files as Record<string, unknown> | undefined;
+    const hasPathTraversal = (value: unknown): boolean =>
+      typeof value === "string" &&
+      (value.startsWith("/") ||
+        value.includes("\\") ||
+        value.split("/").some((seg) => seg === ".."));
+
+    if (wiring && hasPathTraversal(wiring.starterSeam)) {
+      errors.push(
+        `$.wiring.starterSeam: path traversal is not allowed ("${String(wiring.starterSeam)}")`,
+      );
+    }
+
+    const files = isRecord(obj.files) ? obj.files : undefined;
     if (files && Array.isArray(files.allFiles)) {
       const all = new Set(
         files.allFiles.filter((f): f is string => typeof f === "string"),
       );
+      for (const f of all) {
+        if (hasPathTraversal(f)) {
+          errors.push(
+            `$.files.allFiles: path traversal is not allowed ("${f}")`,
+          );
+        }
+      }
       const mustInclude = [
         ["files.serverEntry", files.serverEntry],
         ["files.clientContract", files.clientContract],
@@ -325,10 +350,17 @@ export function validateRecipeManifest(
         ["browserSurface.cspManifest", browserSurface?.cspManifest],
       ] as const;
       for (const [label, filePath] of mustInclude) {
-        if (typeof filePath === "string" && !all.has(filePath)) {
-          errors.push(
-            `$.files.allFiles: must include declared ${label} ("${filePath}")`,
-          );
+        if (typeof filePath === "string") {
+          if (hasPathTraversal(filePath)) {
+            errors.push(
+              `$.${label}: path traversal is not allowed ("${filePath}")`,
+            );
+          }
+          if (!all.has(filePath)) {
+            errors.push(
+              `$.files.allFiles: must include declared ${label} ("${filePath}")`,
+            );
+          }
         }
       }
     }
@@ -356,6 +388,19 @@ export function createRecipeEslintConfig(
   const normalizedPrefix =
     prefix.length > 0 && !prefix.endsWith("/") ? `${prefix}/` : prefix;
 
+  const basePatterns = [
+    {
+      regex: "^(?:\\.\\./){2,}",
+      message:
+        "Provider recipe code must not escape its own recipe root (provider recipe contract).",
+    },
+    {
+      regex: "^(?:@/|#|\\./.*\\.\\.)",
+      message:
+        "Provider recipes may only import public @openlup/* subpaths, Node built-ins (server only), and recipe-local relative modules.",
+    },
+  ];
+
   return [
     {
       files: [
@@ -367,18 +412,7 @@ export function createRecipeEslintConfig(
         "no-restricted-imports": [
           "error",
           {
-            patterns: [
-              {
-                regex: "^(?:\\.\\./){2,}",
-                message:
-                  "Provider recipe code must not escape its own recipe root (provider recipe contract).",
-              },
-              {
-                regex: "^(?:@/|#|\\./.*\\.\\.)",
-                message:
-                  "Provider recipes may only import public @openlup/* subpaths, Node built-ins (server only), and recipe-local relative modules.",
-              },
-            ],
+            patterns: [...basePatterns],
           },
         ],
       },
@@ -390,6 +424,7 @@ export function createRecipeEslintConfig(
           "error",
           {
             patterns: [
+              ...basePatterns,
               {
                 regex: "^node:",
                 message:
