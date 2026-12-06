@@ -969,8 +969,13 @@ test('HTTP validates the binding envelope before routing and releasing cookies',
   assert.equal(draft.cookie, undefined);
 
   bindings.resolveCatalogue = async () => ({ get ok(): true { throw new Error('test getter'); }, value: { products: [] } });
-  bindings.actions['offer.validate'] = async () => assert.fail('Unreadable catalogue reached the quote binding');
+  let quoted = 0;
+  bindings.actions['offer.validate'] = async () => {
+    quoted++;
+    return { ok: false, code: 'example_quote_reached' };
+  };
   const quote = await actionOn(port, 'offer.validate', { cart: { ...cart, lines: [{ sku: 'UNKNOWN', quantity: 1 }] } });
+  assert.equal(quoted, 0);
   assert.equal(quote.status, 503);
   // An unreadable catalogue is a dependency failure, not an invalid offer.validate success.
   assert.equal(JSON.parse(quote.bytes).code, 'starter_dependency_unavailable');

@@ -166,9 +166,21 @@ const successFix = 'Return a JSON value matching the starter operation’s succe
 const envelopeFix = 'Return { ok: true, value } with a value matching the operation’s success schema, or refuse with '
   + '{ ok: false, code } and a status of 400, 403, 409, 429 or 503.';
 
+// Failures the host raised itself, as opposed to refusals a binding or handler chose.
+const hostFailures = new WeakSet<object>();
+
+export function hostFailure<T extends Refusal>(refusal: T): T {
+  hostFailures.add(refusal);
+  return refusal;
+}
+
+export function isHostFailure(result: unknown): boolean {
+  return typeof result === 'object' && result !== null && hostFailures.has(result);
+}
+
 export function invalidActionResponse(operation: Operation, cause: string, field?: string, fix = successFix): Refusal {
   console.error(`starter_response_invalid\nObserved: ${operation}${field ? ` at ${field}` : ''}.\nCause: ${cause}\nFix: ${fix}\nRecheck: Run the action’s contract witness.`);
-  return { ok: false, code: 'starter_response_invalid', status: 503, fix, docs: actionAdmissionDocs, ...(field ? { field } : {}) };
+  return hostFailure({ ok: false, code: 'starter_response_invalid', status: 503, fix, docs: actionAdmissionDocs, ...(field ? { field } : {}) });
 }
 
 export function malformedEnvelopeResponse(operation: Operation): Refusal {

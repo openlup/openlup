@@ -6,7 +6,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 import { starterDiagnostic } from '../shared/refusals.ts';
-import { actionAdmission, dispatchAction, inspectActionEnvelope, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { actionAdmission, dispatchAction, hostFailure, inspectActionEnvelope, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type Result<T> = (Extract<ActionResult, { ok: true }> & { value: T }) | Extract<ActionResult, { ok: false }>;
@@ -220,10 +220,10 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
           const envelope = inspectActionEnvelope(result);
           if (envelope.kind === 'unreadable') throw new Error('The offer.validate binding returned an unreadable result.');
           if (envelope.kind === 'refusal') return envelope.result;
-          if (envelope.kind !== 'success') return { ok: false, code: 'starter_response_invalid' };
+          if (envelope.kind !== 'success') return hostFailure({ ok: false, code: 'starter_response_invalid' });
           const prepared = prepareActionSuccess('offer.validate', envelope.result, validated.data, Boolean(bindings.actions['offer.validate']));
           return prepared.ok && isOperationValue('offer.validate', prepared.wire.value)
-            ? { ...envelope.result, value: prepared.wire.value } : { ok: false, code: 'starter_response_invalid' };
+            ? { ...envelope.result, value: prepared.wire.value } : hostFailure({ ok: false, code: 'starter_response_invalid' });
         },
       };
       try {

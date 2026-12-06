@@ -194,6 +194,13 @@ test('internal quote answers on legacy and schema-backed mounts', async t => {
     return result() as ActionResult;
   };
   let release: (() => void) | undefined;
+  let quoted = 0;
+  const unreached: NonNullable<ApplicationBindings['actions']['offer.validate']> = async () => {
+    quoted++;
+    return { ok: false, code: 'example_quote_reached' };
+  };
+  const bindingInvalid = { ok: false, code: 'starter_response_invalid', status: 409 } as const;
+  const hostInvalid = '{"ok":false,"code":"starter_response_invalid"}';
   const refused = { ok: false, status: 403, code: 'example_quote_refused', reason: 'test refusal' } as const;
   const throttled = '{"ok":false,"code":"example_quote_throttled"}';
   const unavailable = '{"ok":false,"code":"starter_dependency_unavailable"}';
@@ -209,11 +216,9 @@ test('internal quote answers on legacy and schema-backed mounts', async t => {
     ['forwarded refusal with a non-enumerable status', 'store.forward',
       staged(() => Object.defineProperty({ ok: false, code: 'example_quote_throttled' }, 'status', { value: 429 })),
       [429, throttled, 'quote-test=staged'], [409, throttled, null]],
-    ['unreadable catalogue on the managed quote', 'offer.validate',
-      async () => assert.fail('Unreadable catalogue reached the quote binding'),
+    ['unreadable catalogue on the managed quote', 'offer.validate', unreached,
       [503, unavailable, null], undefined, unreadableCatalogue, unlisted],
-    ['unreadable catalogue on an owned quote', 'store.availableUnlisted',
-      async () => assert.fail('Unreadable catalogue reached the quote binding'),
+    ['unreadable catalogue on an owned quote', 'store.availableUnlisted', unreached,
       [503, unavailable, null], [503, unavailable, null], unreadableCatalogue],
     ['pending quote and a 5 ms fallback', 'store.race',
       () => new Promise(resolve => { release = () => resolve(preview); }),
@@ -222,6 +227,11 @@ test('internal quote answers on legacy and schema-backed mounts', async t => {
       [200, JSON.stringify(preview), 'quote-test=staged'], [200, JSON.stringify(preview), 'quote-test=staged']],
     ['valid quote refusal', 'store.forward', staged(() => refused),
       [403, JSON.stringify(refused), 'quote-test=staged'], [403, JSON.stringify(refused), null]],
+    ['binding refusal that uses the invalid-response code', 'store.forward', staged(() => bindingInvalid),
+      [409, JSON.stringify(bindingInvalid), 'quote-test=staged'], [409, JSON.stringify(bindingInvalid), null]],
+    // The host raised this refusal itself, so a legacy mount withholds the staged cookie, as in the first row.
+    ['forwarded host refusal for a malformed quote', 'store.forward', staged(() => ({ value: preview.value })),
+      [409, hostInvalid, null], [409, hostInvalid, null]],
   ];
   for (const [label, mount, binding, legacy, schema, catalogue, input = { answer: 'yes' }] of rows) {
     for (const [name, expected] of [[mount, legacy], [`${mount}Schema`, schema]] as const) {
@@ -230,6 +240,7 @@ test('internal quote answers on legacy and schema-backed mounts', async t => {
         delete bindings.resolveCatalogue;
         if (catalogue) bindings.resolveCatalogue = catalogue;
         bindings.actions['offer.validate'] = binding;
+        quoted = 0;
         try {
           const response = await fetch(`${origin}/api/actions/${name}`, { method: 'POST', signal: AbortSignal.timeout(5_000),
             headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': commandKey },
@@ -237,6 +248,7 @@ test('internal quote answers on legacy and schema-backed mounts', async t => {
           const body = await response.text();
           assert.deepEqual([response.status, body, response.headers.get('set-cookie')], expected);
           assert.equal(JSON.parse(body).code, JSON.parse(expected[1]).code);
+          assert.equal(quoted, 0);
         } finally {
           release?.();
           release = undefined;

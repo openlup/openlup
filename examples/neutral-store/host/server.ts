@@ -13,7 +13,7 @@ import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '
 import type { ActionResult } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, inspectActionEnvelope, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
+import { dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreOperations, storeMountPath } from './store-operations.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
@@ -338,7 +338,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         try {
           const status = result.ok ? 200 : result.status ?? 409;
           const bytes = JSON.stringify(result);
-          if (actionCookie !== undefined && (result.ok || result.code !== 'starter_response_invalid')) {
+          if (actionCookie !== undefined && !isHostFailure(result)) {
             response.setHeader('Set-Cookie', actionCookie);
           }
           sendJsonBytes(response, status, bytes);
