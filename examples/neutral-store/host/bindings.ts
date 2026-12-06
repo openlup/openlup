@@ -167,7 +167,7 @@ export function isActionRefusal(result: unknown): result is Refusal {
 
 export function isActionSuccess(result: unknown): result is Success {
   return isRecord(result) && Object.hasOwn(result, 'ok') && result.ok === true && Object.hasOwn(result, 'value')
-    && (result.replayed === undefined || typeof result.replayed === 'boolean');
+    && (!Object.hasOwn(result, 'replayed') || result.replayed === undefined || typeof result.replayed === 'boolean');
 }
 
 export function prepareWireRefusal(operation: Operation, result: Refusal): { ok: true; bytes: string; status: number } | Refusal {

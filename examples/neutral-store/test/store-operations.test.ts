@@ -201,7 +201,7 @@ test('owned schemas parse input before live effects or fixture reads and check t
   const name = 'store.schemaTest';
   const input: OperationInput<typeof name> = { answer: '  yes  ', quantity: '2' };
   const wire: OperationValue<typeof name> = { answer: 'yes', quantity: 2 };
-  let liveCalls = 0, fixtureReads = 0, replayed: boolean | undefined = false;
+  let liveCalls = 0, fixtureReads = 0, replayed: boolean | undefined = false, inherited = false;
   let liveValue: unknown = { ...wire, extension: null };
   let fixtureValue: unknown = { ...wire, extension: null };
   const definition: SchemaStoreOperation<typeof schemaInput, typeof schemaResult> = {
@@ -209,7 +209,8 @@ test('owned schemas parse input before live effects or fixture reads and check t
     handler(parsed) {
       liveCalls++;
       assert.deepEqual(parsed, wire);
-      return { ok: true, value: liveValue as typeof wire, replayed: replayed as boolean };
+      return inherited ? Object.assign(Object.create({ replayed: 'audit metadata' }) as object, { ok: true as const, value: liveValue as typeof wire })
+        : { ok: true, value: liveValue as typeof wire, replayed: replayed as boolean };
     },
     fixtures: { get 'account.signed_in'() {
       fixtureReads++;
@@ -243,6 +244,10 @@ test('owned schemas parse input before live effects or fixture reads and check t
   for (const request of cases) {
     assert.deepEqual(await request(name, input), { status: 200, body: { ok: true, value: { ...wire, extension: null } } });
   }
+  // A replay flag inherited from a prototype is not serialized and is not part of the envelope.
+  inherited = true;
+  assert.deepEqual(await live.action(name, input), { status: 200, body: { ok: true, value: { ...wire, extension: null } } });
+  inherited = false;
   replayed = false;
 
   const logs = t.mock.method(console, 'error', () => {});
