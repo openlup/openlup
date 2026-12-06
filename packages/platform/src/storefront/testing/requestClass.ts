@@ -3,9 +3,6 @@ import type { PageHandle } from "./contracts.js";
 /** What the interceptor did with a request. */
 type Decision = Awaited<ReturnType<Parameters<PageHandle["intercept"]>[0]>>;
 
-/** A request one of the runner's matchers matched. */
-export type Operation = "create" | "read";
-
 /**
  * Same-key creates an action that submits a create, with the steps up to the
  * next such action, may send besides its own request: the package
@@ -18,7 +15,7 @@ export const REPLAYS_PER_ACTION = 1;
  * for a same-key create, once the request's step ended.
  */
 export type RequestFacts = {
-  readonly operation: Operation;
+  readonly operation: string;
   /** For a create: an earlier create of the run carried the same command key. A read's key never counts. */
   readonly createKeySent: boolean;
   /**
@@ -43,7 +40,7 @@ export type RequestFacts = {
 /** How the runner counts one matched request. */
 export type RequestClass = {
   /** `create`: a distinct create command; `replay`: a create under a command key an earlier create sent. */
-  readonly kind: "read" | "create" | "replay";
+  readonly kind: "read" | "create" | "replay" | "extra";
   /** The counter it is charged to: the distinct-create budget, the replay allowance of its buyer action, or neither. */
   readonly charge: "creates" | "replays" | null;
   /** A read, or a replay sent after an order already existed: it can only observe the order, so a read-blocking control covers it. */
@@ -83,6 +80,9 @@ export type RequestClass = {
 export function classifyRequest(facts: RequestFacts): RequestClass {
   if (facts.operation === "read") {
     return { kind: "read", charge: null, observationChannel: true, observes: true, blockedObservation: facts.decision === "block" };
+  }
+  if (facts.operation !== "create") {
+    return { kind: "extra", charge: null, observationChannel: false, observes: false, blockedObservation: false };
   }
   if (!facts.createKeySent) {
     return { kind: "create", charge: "creates", observationChannel: false, observes: false, blockedObservation: false };

@@ -1,11 +1,11 @@
 import { progressOf } from "../registry/index.js";
-import type { StorefrontScenario } from "./contracts.js";
+import type { StorefrontCommandMatcher, StorefrontScenario } from "./contracts.js";
 import { createPageInteraction } from "./runnerInteraction.js";
 import { createStepInterceptor } from "./runnerInterceptor.js";
 import { createPassJudgement } from "./runnerJudgement.js";
 import { projectLedger, type JudgementPolicy, type Observation, type PassTrace, type Termination } from "./runnerTrace.js";
-import { BUYER_FIELDS, DEFAULT_BUYER, type CommandMatcher, type EffectiveControl, type RunName, type StorefrontRunOptions } from "./runnerTypes.js";
-import { anchorLocators, declaredBuyerFields, describeError } from "./runnerValidation.js";
+import { BUYER_FIELDS, DEFAULT_BUYER, type EffectiveControl, type RunName, type StorefrontRunOptions } from "./runnerTypes.js";
+import { declaredBuyerFields, describeError } from "./runnerValidation.js";
 
 export async function runScenarioPass(
   options: StorefrontRunOptions,
@@ -14,8 +14,8 @@ export async function runScenarioPass(
     readonly judgement: JudgementPolicy;
     readonly control: EffectiveControl;
     readonly isolates: boolean;
-    readonly create: CommandMatcher;
-    readonly read: CommandMatcher | undefined;
+    readonly matchers: readonly (readonly [string, StorefrontCommandMatcher])[];
+    readonly locators: Readonly<Record<string, string>>;
     readonly keyHeader: string;
     readonly timeoutMs: number;
     readonly quietMs: number;
@@ -24,7 +24,7 @@ export async function runScenarioPass(
   now: () => number,
 ): Promise<PassTrace> {
   const { page, observer, adapter, proofFile, outcomes } = options;
-  const { scenario, judgement, control, isolates, create, read, keyHeader, timeoutMs, quietMs } = context;
+  const { scenario, judgement, control, isolates, matchers, locators, keyHeader, timeoutMs, quietMs } = context;
   const subject = `storefront-${options.runId}-${run}@example.test`;
   const buyer: Record<string, string | boolean> = { email: subject };
   for (const [field, value] of Object.entries({ ...DEFAULT_BUYER, ...proofFile?.buyer })) {
@@ -53,12 +53,12 @@ export async function runScenarioPass(
     }
   };
   const underControl = (step: number) => run === "control" && step >= control.start;
-  const interceptor = createStepInterceptor({ run, subject, scenario, control, create, read, keyHeader, observer, record });
+  const interceptor = createStepInterceptor({ run, subject, scenario, control, matchers, keyHeader, observer, record });
   let operation = "";
   const interaction = createPageInteraction({
     pageOperation: name => { operation = name; },
     page, scenario, buyer, declaredBuyer: declaredBuyerFields(proofFile), entryPath, record,
-    locators: anchorLocators(adapter?.actions), timeoutMs, quietMs, checksAnchors: step => !underControl(step),
+    locators, timeoutMs, quietMs, checksAnchors: step => !underControl(step),
   });
   const before = await readObserver(null, "subject", () => observer.ledger(subject));
   if (before === null) return pass();

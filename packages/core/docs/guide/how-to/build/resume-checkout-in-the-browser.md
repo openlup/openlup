@@ -630,7 +630,18 @@ A store that runs `runStorefrontScenario` from `@openlup/platform/storefront/tes
 in its own harness may pass a `StorefrontAdapter`. Each adapter field
 overrides the proof file, which overrides the runner's defaults. Add a field
 only where your UI departs from the anchors, the default arrangement of the
-buyer's details or the default request matchers:
+buyer's details or the default request matchers.
+
+### Upgrade a custom testing harness
+
+1. Move state selectors from `actions` to `states`. Keep action selectors
+   in `actions`.
+2. Move `commands.keyHeader` to a sibling `keyHeader` in the adapter or
+   runner options. Keep the `create` and `read` matchers in `commands`.
+
+Harnesses that use markup anchors and the default header keep their proof
+declarations. Both selector maps use unprefixed names. Additional command
+names can record requests alongside `create` and `read` in the verdict.
 
 ```ts
 import {
@@ -644,13 +655,13 @@ import { digestStorefrontFiles, parseStorefrontProofFile } from "@openlup/platfo
 type Session = { query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }> };
 
 const adapter: StorefrontAdapter = {
-  // A selector replaces the anchor of this action.
+  states: { awaiting_payment: "#payment-panel" },
   actions: { place_order: "#checkout-submit" },
   commands: {
     create: { method: "POST", path: "/api/checkout" },
     read: (request) => request.method === "POST" && request.path === "/api/checkout/status",
-    keyHeader: "x-command-key",
   },
+  keyHeader: "x-command-key",
   autoProgress: [],
   recheck: "npx playwright test storefront --grep {scenario}",
 };

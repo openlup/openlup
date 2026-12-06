@@ -1,0 +1,80 @@
+{
+  "build": {
+    "clients": [],
+    "packages": [
+      {
+        "name": "@openlup/platform",
+        "version": "1.3.0"
+      }
+    ],
+    "proofFile": null,
+    "source": "claimed"
+  },
+  "channel": "browser_ui",
+  "completedAt": "1970-01-01T00:16:40.000Z",
+  "control": {
+    "applied": true,
+    "kind": "block_read",
+    "negates": "awaiting_payment"
+  },
+  "durations": {
+    "byPhase": {
+      "arrange": 0,
+      "control": 0,
+      "observe": 0,
+      "settle": 0,
+      "stimulus": 0
+    },
+    "totalMs": 0
+  },
+  "findings": [],
+  "formatVersion": 1,
+  "harness": {
+    "adapter": {
+      "digest": null,
+      "fields": [
+        "actions"
+      ],
+      "kind": "custom"
+    },
+    "autoProgress": [],
+    "catalogueVersion": 1,
+    "declaredOutcomes": [
+      "activation_pending",
+      "declined",
+      "pending",
+      "settled",
+      "settled_after_pending"
+    ],
+    "observer": "store",
+    "runnerVersion": "1.3.0"
+  },
+  "profile": "default",
+  "result": "passed",
+  "runId": "run-0001-abcd",
+  "scenario": "lost_response_reload",
+  "steps": [
+    {"action": null,"commands": [],"elapsedMs": 0,"expectedAnchor": null,"index": 0,"ledger": {"attempts": 0,"captures": 0,"holds": 0,"orders": 0,"payableOrders": 0},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "arrange","run": "clean"},
+    {"action": null,"commands": [],"elapsedMs": 0,"expectedAnchor": null,"index": 1,"ledger": {"attempts": 0,"captures": 0,"holds": 0,"orders": 0,"payableOrders": 0},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "stimulus","run": "clean"},
+    {"action": "place_order","commands": [{"key": {"present": true,"sameAs": null},"operation": "create","ordinal": 0}],"elapsedMs": 0,"expectedAnchor": null,"index": 2,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "stimulus","run": "clean"},
+    {"action": null,"commands": [{"key": {"present": false,"sameAs": null},"operation": "read","ordinal": 1}],"elapsedMs": 0,"expectedAnchor": null,"index": 3,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "stimulus","run": "clean"},
+    {"action": null,"commands": [{"key": {"present": false,"sameAs": null},"operation": "read","ordinal": 2}],"elapsedMs": 0,"expectedAnchor": null,"index": 4,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "arrange","run": "clean"},
+    {"action": "place_order","commands": [{"key": {"present": true,"sameAs": 0},"operation": "create","ordinal": 3}],"elapsedMs": 0,"expectedAnchor": null,"index": 5,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:continue_payment","state:awaiting_payment"],"path": "/checkout/pay","phase": "stimulus","run": "clean"},
+    {"action": null,"commands": [],"elapsedMs": 0,"expectedAnchor": "state:awaiting_payment","index": 6,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:continue_payment","state:awaiting_payment"],"path": "/checkout/pay","phase": "observe","run": "clean"},
+    {"action": null,"commands": [],"elapsedMs": 0,"expectedAnchor": null,"index": 7,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:continue_payment","state:awaiting_payment"],"path": "/checkout/pay","phase": "settle","run": "clean"},
+    {"action": null,"commands": [],"elapsedMs": 0,"expectedAnchor": null,"index": 0,"ledger": {"attempts": 0,"captures": 0,"holds": 0,"orders": 0,"payableOrders": 0},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "arrange","run": "control"},
+    {"action": null,"commands": [],"elapsedMs": 0,"expectedAnchor": null,"index": 1,"ledger": {"attempts": 0,"captures": 0,"holds": 0,"orders": 0,"payableOrders": 0},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "stimulus","run": "control"},
+    {"action": "place_order","commands": [{"key": {"present": true,"sameAs": null},"operation": "create","ordinal": 0}],"elapsedMs": 0,"expectedAnchor": null,"index": 2,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "stimulus","run": "control"},
+    {"action": null,"commands": [{"key": {"present": false,"sameAs": null},"operation": "read","ordinal": 1}],"elapsedMs": 0,"expectedAnchor": null,"index": 3,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "control","run": "control"},
+    {"action": null,"commands": [{"key": {"present": false,"sameAs": null},"operation": "read","ordinal": 2}],"elapsedMs": 0,"expectedAnchor": null,"index": 4,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "control","run": "control"},
+    {"action": "place_order","commands": [{"key": {"present": true,"sameAs": 0},"operation": "create","ordinal": 3}],"elapsedMs": 0,"expectedAnchor": null,"index": 5,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "control","run": "control"},
+    {"action": null,"commands": [],"elapsedMs": 0,"expectedAnchor": "state:awaiting_payment","index": 6,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "control","run": "control"},
+    {"action": null,"commands": [],"elapsedMs": 0,"expectedAnchor": null,"index": 7,"ledger": {"attempts": 0,"captures": 0,"holds": 1,"orders": 1,"payableOrders": 1},"observedAnchors": ["action:place_order"],"path": "/checkout","phase": "settle","run": "control"}
+  ],
+  "stimulus": {
+    "create": 2,
+    "read": 2
+  },
+  "tier": "fixture_preview",
+  "width": 1280
+}

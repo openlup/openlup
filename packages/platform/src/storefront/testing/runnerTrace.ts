@@ -1,5 +1,5 @@
 import type { StorefrontVerdict } from "../../lifecycle/index.js";
-import type { Operation, RequestFacts } from "./requestClass.js";
+import type { RequestFacts } from "./requestClass.js";
 import type { FieldNeed, Ledger, RunName, VerdictStep } from "./runnerTypes.js";
 import { copyVerdictJson } from "./serialize.js";
 
@@ -10,7 +10,7 @@ export type RunHeader = {
   identity: VerdictIdentity;
   started: number;
   declared: readonly string[];
-  matchers: readonly Operation[];
+  matchers: readonly string[];
   isolates: boolean;
 };
 

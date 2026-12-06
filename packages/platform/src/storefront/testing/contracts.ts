@@ -13,8 +13,8 @@ type StorefrontLedger = NonNullable<StorefrontVerdict["steps"][number]["ledger"]
  */
 type StorefrontMatchedRequest = { readonly method: string; readonly path: string };
 
-/** `{ method, path }` matches that method and exactly that path; a predicate decides for itself. */
-type StorefrontCommandMatcher = StorefrontMatchedRequest | ((request: StorefrontMatchedRequest) => boolean);
+/** A case-insensitive HTTP method and exact pathname, or a request predicate. @experimental */
+export type StorefrontCommandMatcher = StorefrontMatchedRequest | ((request: StorefrontMatchedRequest) => boolean);
 
 /** An anchor by its attribute group and value, or a custom CSS locator. */
 type StorefrontPageTarget =
@@ -54,10 +54,14 @@ export type StorefrontAdapter = {
     readonly edit: string | null;
     readonly page: PageHandle;
   }) => Promise<void>;
-  /** Action or state name to a CSS selector that replaces its attribute anchor. */
+  /** State name to a CSS selector that replaces its state attribute anchor. */
+  readonly states?: Readonly<Record<string, string>>;
+  /** Action name to a CSS selector that replaces its action attribute anchor. */
   readonly actions?: Readonly<Record<string, string>>;
-  /** `keyHeader` names the request header that carries the command key; its value is compared, never recorded. */
-  readonly commands?: { readonly create?: StorefrontCommandMatcher; readonly read?: StorefrontCommandMatcher; readonly keyHeader?: string };
+  /** Named request matchers that override the caller’s matchers by name. */
+  readonly commands?: Readonly<Record<string, StorefrontCommandMatcher>>;
+  /** Header carrying the command key. Its value is compared in memory. */
+  readonly keyHeader?: string;
   /** Action names the UI performs by itself. */
   readonly autoProgress?: readonly string[];
   /** As the proof file's `routes`. */
@@ -65,6 +69,18 @@ export type StorefrontAdapter = {
   /** Command that reruns one scenario; `{scenario}` is replaced by the scenario id. */
   readonly recheck?: string;
 };
+
+/** Verdict metadata uses the field names that originally carried each input. */
+export const adapterVerdictFields = {
+  arrange: "arrange",
+  states: "actions",
+  actions: "actions",
+  commands: "commands",
+  keyHeader: "commands",
+  autoProgress: "autoProgress",
+  routes: "routes",
+  recheck: "recheck",
+} as const satisfies Record<keyof StorefrontAdapter, string>;
 
 /**
  * Reads the ledger of one run subject (its e-mail): `orders` in any status,

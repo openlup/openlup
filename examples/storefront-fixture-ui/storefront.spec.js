@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { digestStorefrontFiles, parseStorefrontProofFile } from '@openlup/platform/lifecycle';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario } from '@openlup/platform/storefront/testing';
-import { arrangeCheckout, commandMatchers } from './storefront-adapter.js';
+import { arrangeCheckout, commandMatchers, keyHeader } from './storefront-adapter.js';
 
 const scenario = 'reload_pending_attempt';
 const address = `/api/fixtures/scenario/${scenario}`;
@@ -64,6 +64,7 @@ test('fixture runner recovers the pending attempt after reload', async ({ page }
       actions: { [storefrontAnchor.action.continue_payment]: '#continue-payment' },
       arrange: context => arrangeCheckout(context, address, () => expectNoHorizontalScroll(page)),
       commands: commandMatchers,
+      keyHeader,
     },
     observer: {
       kind: 'fixture',

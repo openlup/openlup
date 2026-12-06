@@ -13,7 +13,7 @@ import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/pl
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
   failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes, storefrontProofWidths,
-  starterStorefrontCommands, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
+  starterStorefrontCommands, starterStorefrontKeyHeader, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
   type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
 import { purchaseRecordKey } from '../shared/storefront-bindings.ts';
@@ -350,7 +350,7 @@ for (const scenario of storefrontScenarios) {
       const result = await runStorefrontScenario({
         ...storefrontRunnerOptions(tier),
         scenario, profile: proof.configuration, width, page: measuredPage, observer: session.observer, tier,
-        commands: { ...starterStorefrontCommands, create },
+        commands: { ...starterStorefrontCommands, create }, keyHeader: starterStorefrontKeyHeader,
         proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
         build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
@@ -610,6 +610,7 @@ for (const condition of ['enabled', 'disabled', 'moving'] as const) {
       width, page: handle, observer: session.observer, tier: 'fixture_preview',
       ...(condition === 'enabled' ? { adapter: { actions: { continue_payment: `${offer}:visible` } } } : {}),
       commands: { ...starterStorefrontCommands, create: proof.createCommand ?? starterStorefrontCommands.create },
+      keyHeader: starterStorefrontKeyHeader,
       proofFile: proof.proofFile, build: identity.build, harness: identity.harness, timeoutMs: 1_000,
       runId: randomUUID(), clock: { now: () => Date.now() },
     });
