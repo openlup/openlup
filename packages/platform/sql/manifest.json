@@ -1022,9 +1022,13 @@
       {
         "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
         "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+      },
+      {
+        "file": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
+        "sha256": "a11d12d9eb58bb4b57e1273fddea3d67729efe0d4d5104f76f101c35dcc357ee"
       }
     ],
-    "objectInventorySha256": "169f968de243b56c385dc9a4627f6a830aef0663a30373371894af6afc3c808f",
+    "objectInventorySha256": "6ba64abd013abad834eec3076d3891952301aec66efbc982985ea31abf65e995",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2070,14 +2074,18 @@
         {
           "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
           "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+        },
+        {
+          "file": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
+          "sha256": "a11d12d9eb58bb4b57e1273fddea3d67729efe0d4d5104f76f101c35dcc357ee"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "418a920ee3ff862f79069f04532b66d0ba666b1dcac73e9bb42f0e82fec7fbb3"
+          "withRestore": "c4657fe33b10f0e9178d8ba7b9d99ce125240e075d687fb4c798ff5725254690"
         },
         "separateMigrator": {
-          "withRestore": "c0a891c39c8054435592b607a7fbca36d0e3c8fc1f07bd55f2bbd890f3c38d2d"
+          "withRestore": "4e0c2a81e2d1f13aa5b5fa17ac9f2b2a818c240616a9790bb6f8c51c68b67343"
         }
       }
     },
@@ -3118,11 +3126,15 @@
         {
           "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
           "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+        },
+        {
+          "file": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
+          "sha256": "a11d12d9eb58bb4b57e1273fddea3d67729efe0d4d5104f76f101c35dcc357ee"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "bbfa294f6e72d0c4ab7fb0e1a3ae5abff916a5e88011239973d408baf6e9a8a4",
-        "operatorProvisioned": "1dd6213c1ddf09af6c3f6eff54ccb57e08cda459bee0a4816c26ac59c0911e2d"
+        "installerManaged": "a9252c7e04658499568a9b96143e70d772e55ba3677bad4808596f74cadadbe7",
+        "operatorProvisioned": "677cc777004fdd1eb49baad682559aea09df4da2acecfb0a0ac56bb4cb9045e4"
       }
     }
   },
@@ -4401,6 +4413,11 @@
       "file": "20261206150000_tax_calculation_inclusive_class_rates.sql",
       "source": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
       "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+    },
+    {
+      "file": "20261206194000_catalog_sku_product_tax_class_override.sql",
+      "source": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
+      "sha256": "a11d12d9eb58bb4b57e1273fddea3d67729efe0d4d5104f76f101c35dcc357ee"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",

@@ -227,7 +227,8 @@ export async function readPostgresCatalogActivationReadiness(transactions: Pick<
       reasons.push(...priceReasons);
       if (priceContext && "taxClassKey" in item) {
         const { taxClassKey } = item;
-        if (taxClassKey === null || taxClassKey !== definition.taxClass) reasons.push(classUnavailable);
+        const expectedTaxClass = sku.taxClassOverride ?? product.taxClass ?? definition.taxClass;
+        if (taxClassKey === null || taxClassKey !== expectedTaxClass) reasons.push(classUnavailable);
         else {
           try {
             const covered: unknown = installed.hasTaxClassMapping === undefined ? false

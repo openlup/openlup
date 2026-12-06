@@ -152,8 +152,10 @@ const skuShape = z.object({
   logisticsRef: z.string().min(1).max(500).refine(value => value.trim() === value).nullable(),
   memberships: z.array(z.object({ offerVersion: ref, admitted: z.boolean() }).strict()), source: claimSchema,
 }).strict();
+const taxClassKey = z.string().min(1).max(120).refine(value => !value.includes("\u0000") && !/[\uD800-\uDFFF]/u.test(value));
 const governedSkuShape = skuShape.extend({
   schemaVersion: z.literal(GOVERNED_PUBLICATION_VERSION), lifecycleState, optionDigest: digest,
+  taxClassOverride: taxClassKey.nullable().optional(),
 }).strict();
 export const catalogPublishedSkuSchema: z.ZodType<CatalogPublishedSku> = z.discriminatedUnion("schemaVersion", [skuShape.extend({ schemaVersion: z.undefined().optional() }), governedSkuShape]).superRefine((sku, context) => {
   if ("lifecycleState" in sku && (sku.status !== lifecycleProjection(sku.lifecycleState)
@@ -185,6 +187,7 @@ const productShape = z.object({
 }).strict();
 const governedProductShape = productShape.extend({
   schemaVersion: z.literal(GOVERNED_PUBLICATION_VERSION), lifecycleState, definitionDigest: digest,
+  taxClass: taxClassKey.nullable().optional(),
 }).strict().refine(product => product.status === lifecycleProjection(product.lifecycleState));
 export const catalogPublishedProductSchema: z.ZodType<CatalogPublishedProduct> = z.discriminatedUnion("schemaVersion", [productShape.extend({ schemaVersion: z.undefined().optional() }), governedProductShape]);
 export function assertNativeProductDocument(product: CatalogPublishedProduct): void {

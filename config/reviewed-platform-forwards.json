@@ -10586,6 +10586,51 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "mv5-catalog-sku-product-tax-class-override",
+        "path": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_draft_apply(text,text,text)",
+            "beforeSha256": "bc58a4851ffe1d024ccf887ba900e1dab2e079d76aa89854d0cb1d4aa4034d6c",
+            "searchPath": "pg_catalog, public, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_product_facts(uuid,jsonb,boolean)",
+            "beforeSha256": "a83204e3b7141ee8bdfd1daa829cfa931d072bf970af15bafb8c8537d7522474",
+            "searchPath": "pg_catalog, public, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_sku_projection(uuid,uuid,text,jsonb,boolean)",
+            "beforeSha256": "553c621835cc9c8b52f651cbc575aa3607defbaff7b3d115bfe20ac8e03959b6",
+            "searchPath": "pg_catalog, public, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_price_tax_class_v2(jsonb,jsonb,boolean)",
+            "beforeSha256": "e9774a4766239c498363ebd2837e061234f039c7d5be0f19e2c3f1422c881d39",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_record_command(jsonb)",
+            "beforeSha256": "e5cdb27f21eb4568338a39a4d02a31ce33d4b0d8b7b631e727f5e94ffba697f1",
+            "searchPath": "pg_catalog, public, pg_temp",
+            "qualifiedSecurityDefiner": true
+          },
+          {
+            "signature": "public.catalog_publication_tax_assignments(jsonb)",
+            "beforeSha256": "6f4ad0c2e5c81492bf9bee277cf5930cc7acb822ba9c22ec85e8d8edbf8ae10c",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_readiness_snapshot(text[],text,timestamptz)",
+            "beforeSha256": "1c0aa03f880396f6137430e0de56c7bcfb795483ae73f963aeea1801e5cde8ed",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -15685,6 +15730,47 @@
           "signature": "public.tax_calculation_terminal_v1(public.tax_calculations)",
           "beforeSha256": "adea5d5634f110f574f4a5852b3e8706ae8ef7680b7f24eeb56c855986c805f2",
           "afterSha256": "edddb793e4c3cdc00367ca62b86548ed8d032ae6fd12fad2de1a6c9aad7311c9"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
+      "sha256": "a11d12d9eb58bb4b57e1273fddea3d67729efe0d4d5104f76f101c35dcc357ee",
+      "functions": [
+        {
+          "signature": "public.catalog_draft_apply(text,text,text)",
+          "beforeSha256": "bc58a4851ffe1d024ccf887ba900e1dab2e079d76aa89854d0cb1d4aa4034d6c",
+          "afterSha256": "99700e13c339f04e99c399803c24cabee42616b377364884b0317799f279980a"
+        },
+        {
+          "signature": "public.catalog_publication_product_facts(uuid,jsonb,boolean)",
+          "beforeSha256": "a83204e3b7141ee8bdfd1daa829cfa931d072bf970af15bafb8c8537d7522474",
+          "afterSha256": "d816de29b0549c826d1767b9dbd3d3c5cbcdbc36c0d818d1387a7d16351aa7e8"
+        },
+        {
+          "signature": "public.catalog_publication_sku_projection(uuid,uuid,text,jsonb,boolean)",
+          "beforeSha256": "553c621835cc9c8b52f651cbc575aa3607defbaff7b3d115bfe20ac8e03959b6",
+          "afterSha256": "4088d0b92eeb1e689e4c8b70bb5158b5387de4b4881011e4216f70aa0951f304"
+        },
+        {
+          "signature": "public.catalog_publication_price_tax_class_v2(jsonb,jsonb,boolean)",
+          "beforeSha256": "e9774a4766239c498363ebd2837e061234f039c7d5be0f19e2c3f1422c881d39",
+          "afterSha256": "47b03aeb7542d2af8d183b89761a0629452de6a0a2e2fa4643277f55a43b863c"
+        },
+        {
+          "signature": "public.catalog_publication_record_command(jsonb)",
+          "beforeSha256": "e5cdb27f21eb4568338a39a4d02a31ce33d4b0d8b7b631e727f5e94ffba697f1",
+          "afterSha256": "3236e4605a185800e2663321979e67a4e4d91c361edae009edab58b34cc1fa41"
+        },
+        {
+          "signature": "public.catalog_publication_tax_assignments(jsonb)",
+          "beforeSha256": "6f4ad0c2e5c81492bf9bee277cf5930cc7acb822ba9c22ec85e8d8edbf8ae10c",
+          "afterSha256": "27fd781ffa9ce98e15867c1843dfc327b26a83dce94e8cba1216123ddcce130b"
+        },
+        {
+          "signature": "public.catalog_publication_readiness_snapshot(text[],text,timestamptz)",
+          "beforeSha256": "1c0aa03f880396f6137430e0de56c7bcfb795483ae73f963aeea1801e5cde8ed",
+          "afterSha256": "f10abeccd7c50c1fb704d02af3a423a7a40f298e5f08a3a43ac358cb25770288"
         }
       ]
     }

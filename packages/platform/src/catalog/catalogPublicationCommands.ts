@@ -248,6 +248,15 @@ export function createPostgresCatalogPublicationCommands<Context>(deps: Postgres
         if (issue) throw new CatalogPublicationError(issue.diagnostic, issue.outcome);
         const plan = result.compiled;
         requireCommand(plan && previous, "publication_preparation_unavailable", "dependency_unavailable");
+        const explicitTaxClasses = [...new Set([plan.product.taxClass, ...plan.skus.map(sku => sku.taxClassOverride)]
+          .filter((key): key is string => typeof key === "string"))].sort();
+        if (explicitTaxClasses.length) {
+          const { rows: activeClasses } = await db.query(
+            "SELECT key FROM public.catalog_tax_classes WHERE key = ANY($1::text[]) AND status = 'active' ORDER BY key FOR SHARE",
+            [explicitTaxClasses],
+          );
+          requireCommand(activeClasses.length === explicitTaxClasses.length, "catalog_publication_tax_class_unavailable", "validation_issue");
+        }
         const seal = publicationApprovalState(plan.product, plan.skus);
         if (action === "approve") {
           requireCommand(seal.digest === command.postStateDigest, "catalog_publication_post_state_changed");
