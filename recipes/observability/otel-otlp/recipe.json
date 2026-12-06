@@ -5,12 +5,22 @@
   "providerKind": "otel_otlp",
   "displayName": "OpenTelemetry OTLP/HTTP (JSON)",
   "summary": "Verified zero-SDK OpenTelemetry OTLP/HTTP JSON exporter recipe dispatching scrubbed spans, metrics, logs, and errors over a validated strict HTTPS collector origin with guaranteed fail-open semantics.",
+  "providerApiVersion": "OTLP/HTTP v1",
   "regions": [
     "global"
   ],
+  "capabilityTags": [
+    "spans",
+    "metrics",
+    "logs",
+    "errors",
+    "otlp-json",
+    "fail-open",
+    "pii-scrubbing"
+  ],
   "status": "verified",
   "openlupPlatformRange": "^1.4.0",
-  "testedAgainstPlatformVersion": "1.4.0-dev",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/platform/observability",
     "@openlup/platform/observability/contracts",
@@ -40,6 +50,36 @@
     "maxBatchSize": 100,
     "requiresCredentials": false
   },
+  "wiring": {
+    "factoryExport": "createOtelOtlpTelemetryAdapter",
+    "configTypeExport": "CreateOtelOtlpTelemetryAdapterOptions",
+    "starterSeam": "owned/observability-sink.ts",
+    "starterMountSymbol": "createOwnedObservabilitySink"
+  },
+  "credentials": [
+    {
+      "configKey": "collectorOrigin",
+      "envSuggestion": "OTEL_EXPORTER_OTLP_ENDPOINT",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "authorization",
+      "envSuggestion": "OTEL_EXPORTER_OTLP_AUTHORIZATION",
+      "secret": true,
+      "required": false,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"

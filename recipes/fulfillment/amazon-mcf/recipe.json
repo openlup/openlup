@@ -5,6 +5,7 @@
   "providerKind": "amazon_mcf",
   "displayName": "Amazon MCF (SP-API v2020-07-01)",
   "summary": "Zero-SDK Amazon MCF recipe (SP-API v2020-07-01 & FBA Inventory v1) with node:crypto AWS SigV4, single-flight LWA OAuth2, bridged HMAC-SHA256 notifications, reconciliation paging, and snapshot-only stock sync.",
+  "providerApiVersion": "SP-API v2020-07-01",
   "regions": [
     "global",
     "NA",
@@ -12,9 +13,18 @@
     "EU",
     "APAC"
   ],
+  "capabilityTags": [
+    "warehouse-3pl",
+    "dispatch",
+    "readback",
+    "stock-sync",
+    "sigv4",
+    "lwa-oauth2",
+    "webhooks"
+  ],
   "status": "exemplar",
   "openlupPlatformRange": "^1.3.0",
-  "testedAgainstPlatformVersion": "1.3.0",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/platform/fulfillment",
     "@openlup/platform/fulfillment/contracts",
@@ -117,6 +127,109 @@
       "mutationSurface": "provider_adapter"
     }
   },
+  "wiring": {
+    "factoryExport": "createAmazonMcfFulfillmentAdapter",
+    "configTypeExport": "CreateAmazonMcfFulfillmentAdapterOptions",
+    "webhookVerifierExport": "createAmazonMcfWebhookVerifier",
+    "starterSeam": "owned/fulfillment-adapter.ts",
+    "starterMountSymbol": "createOwnedFulfillmentRegistry",
+    "webhookRoute": {
+      "method": "POST",
+      "suggestedPath": "/api/bff/fulfillment/webhooks/amazon-mcf",
+      "ackStatus": 200,
+      "transportAuthNote": "Amazon SP-API delivers notifications via SQS/EventBridge; a host HTTPS bridge forwards raw bytes signed with x-mcf-timestamp and x-mcf-signature."
+    }
+  },
+  "credentials": [
+    {
+      "configKey": "lwaClientId",
+      "envSuggestion": "AMAZON_MCF_LWA_CLIENT_ID",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "lwaClientSecret",
+      "envSuggestion": "AMAZON_MCF_LWA_CLIENT_SECRET",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "lwaRefreshToken",
+      "envSuggestion": "AMAZON_MCF_LWA_REFRESH_TOKEN",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "accessKeyId",
+      "envSuggestion": "AMAZON_MCF_AWS_ACCESS_KEY_ID",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "secretAccessKey",
+      "envSuggestion": "AMAZON_MCF_AWS_SECRET_ACCESS_KEY",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "sessionToken",
+      "envSuggestion": "AMAZON_MCF_AWS_SESSION_TOKEN",
+      "secret": true,
+      "required": false,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "marketplaceId",
+      "envSuggestion": "AMAZON_MCF_MARKETPLACE_ID",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "webhookSigningSecrets",
+      "envSuggestion": "AMAZON_MCF_WEBHOOK_SIGNING_SECRET",
+      "secret": true,
+      "required": true,
+      "target": "webhook",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"

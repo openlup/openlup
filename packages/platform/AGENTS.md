@@ -45,6 +45,7 @@ or external-write authority. The application's own instructions govern.
 | `./accounting/contracts` | capability | experimental |
 | `./accounting/testing` | capability | testing |
 | `./adapter-kit` | rail | experimental |
+| `./recipe-guardrails` | rail | experimental |
 | `./bff` | rail | stable |
 | `./blob` | rail | stable |
 | `./catalog` | capability | stable |
