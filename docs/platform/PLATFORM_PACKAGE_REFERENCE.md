@@ -4633,10 +4633,13 @@ and out of imports from the `storefront` entry.
   step, safety and control language is at `testing` maturity, so its shape may
   change in a minor release with an upgrade note.
 - **`StorefrontAdapter`.** A store's departures from the defaults: an `arrange`
-  function up to the first buyer action, custom locators for actions and
-  states, command matchers for create and read requests and the key header,
-  auto-progress actions, routes and a recheck command. A field here overrides
-  the proof file, which overrides the run's defaults.
+  function up to the first buyer action, CSS selectors in separate `states`
+  and `actions` maps, a `commands` map and a sibling `keyHeader`,
+  auto-progress actions, routes and a recheck command. Names in the selector
+  maps are unprefixed and match `^[a-z][a-z0-9_]*$`. Each missing entry uses
+  its namespace's markup attribute. The same name can appear in both maps.
+  The adapter overrides runner matchers by name and can override the runner's
+  header. Its routes and auto-progress settings override the proof file.
 - **`StorefrontObserver`.** Reads one run subject's ledger (orders, payable
   orders, orders holding stock, payment attempts and captures).
   `payableOrdersInDatabase` exists only when the observer reads a database
@@ -4748,8 +4751,8 @@ and out of imports from the `storefront` entry.
   or with `stopAt` `{ kind: "stopped", stoppedAt, steps }`.
   Options: `scenario`, `page`, `observer`, `tier`, `profile`, `width`
   (required for `browser_ui` and equal to the page's width), `channel`
-  (default `browser_ui`), `commands` (`create`, `read` and `keyHeader`, default
-  `idempotency-key`), `proofFile`, `adapter`, `build` (`source` default
+  (default `browser_ui`), `commands` (named `StorefrontCommandMatcher` entries),
+  `keyHeader` (default `idempotency-key`), `proofFile`, `adapter`, `build` (`source` default
   `claimed`), `harness` (`runnerVersion`, the caller's claim, and
   `adapterDigest`), `runId` (8 to 40 letters, digits and hyphens), `clock`
   (`now()` in integer epoch milliseconds), `timeoutMs` (default 10,000),
@@ -4791,6 +4794,17 @@ and out of imports from the `storefront` entry.
   a count that is not a non-negative safe integer rejects
   `storefront_observer_count_invalid`, never zero. A host whose records live
   elsewhere supplies its own observer.
+
+  Both matcher maps use names matching `^[a-z][a-z0-9_]*$`. Each matcher is
+  a predicate receiving `{ method, path }` or a record with an HTTP method
+  token and a pathname starting with `/` and containing no query or fragment.
+  Method comparisons for records ignore case. The first match wins in this
+  order: `create`, `read`, then additional names in ascending code-unit order.
+  Additional commands appear in verdict steps and clean-run stimulus counts,
+  including zero counts. They pass through and confer no checkout authority.
+  Both sources are validated before merging. The header must be an HTTP
+  field-name token. The resolved `create` matcher is required, as is `read`
+  when the control blocks reads.
 
 **Reference pages.** The reader guide's [storefront scenarios](../../packages/core/docs/guide/reference/storefront-scenarios.md),
 [verdict](../../packages/core/docs/guide/reference/storefront-verdict.md) and

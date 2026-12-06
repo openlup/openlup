@@ -1,8 +1,7 @@
 import { parseStorefrontVerdict } from "../../lifecycle/index.js";
-import { storefrontAnchor } from "../index.js";
-import type { StorefrontScenario } from "./contracts.js";
+import { adapterVerdictFields, type StorefrontCommandMatcher, type StorefrontScenario } from "./contracts.js";
 import { storefrontScenarios } from "./scenarios.js";
-import { controlIdentity, effectiveControl, isName, isRecord, POLICIES, progressOf, scenarioProblem } from "../registry/index.js";
+import { controlIdentity, effectiveControl, isName, isRecord, OPEN_SET_PATTERN, POLICIES, progressOf, scenarioProblem } from "../registry/index.js";
 import {
   BUYER_FIELDS,
   CATALOGUE_VERSION,
@@ -11,7 +10,6 @@ import {
   DEFAULT_TIMEOUT_MS,
   RUN_ID,
   STOP_PREFIX,
-  type CommandMatcher,
   type Measurement,
   type ScenarioStep,
   type StorefrontRunOptions,
@@ -67,7 +65,7 @@ export function stopStateOf(stopAt: string, expectSteps: readonly (ScenarioStep 
   return `state:${state}`;
 }
 
-export function matches(matcher: CommandMatcher, request: { method: string; path: string }): boolean {
+export function matches(matcher: StorefrontCommandMatcher, request: { method: string; path: string }): boolean {
   if (typeof matcher === "function") {
     try {
       return matcher({ method: request.method, path: request.path }) === true;
@@ -130,13 +128,64 @@ export function describeStep(step: ScenarioStep, policy: string): string {
   return step.kind;
 }
 
-/** The adapter's `actions`, keyed by full anchor name: a state name becomes `state:<name>`, any other `action:<name>`. */
-export function anchorLocators(actions: Readonly<Record<string, string>> | undefined): Record<string, string> {
+const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u;
+
+function inputMap(value: unknown, path: string): Record<string, unknown> {
+  if (value === undefined) return {};
+  if (!isRecord(value)) throw invalid(`${path} is not a map.`, `Pass ${path} as a record keyed by name.`);
+  return value;
+}
+
+function anchorLocators(states: unknown, actions: unknown): Record<string, string> {
   const locators: Record<string, string> = {};
-  for (const [name, locator] of Object.entries(actions ?? {})) {
-    locators[Object.hasOwn(storefrontAnchor.state, name) ? `state:${name}` : `action:${name}`] = locator;
+  for (const [field, namespace, input] of [["states", "state", states], ["actions", "action", actions]] as const) {
+    const path = `adapter.${field}`;
+    const map = inputMap(input, path);
+    for (const name of Object.keys(map).sort()) {
+      const selector = map[name];
+      if (!OPEN_SET_PATTERN.test(name) || typeof selector !== "string" || selector.trim() === "") {
+        throw invalid(`${path}.${name} is not a named selector.`,
+          `Use unprefixed names matching ${OPEN_SET_PATTERN.source} and nonblank CSS selectors in ${path}.`);
+      }
+      locators[`${namespace}:${name}`] = selector;
+    }
   }
   return locators;
+}
+
+function commandMatchers(input: unknown, path: string, headerPath: string): Map<string, StorefrontCommandMatcher> {
+  const commands = new Map<string, StorefrontCommandMatcher>();
+  const map = inputMap(input, path);
+  for (const name of Object.keys(map).sort()) {
+    const matcher = map[name];
+    if (matcher === undefined) continue;
+    const field = `${path}.${name}`;
+    if (name === "keyHeader" && typeof matcher === "string") {
+      throw invalid(`${field} is a nested header.`, `Move it to ${headerPath} beside ${path}.`);
+    }
+    if (!OPEN_SET_PATTERN.test(name)) {
+      throw invalid(`${field} is not a command name.`, `Use names matching ${OPEN_SET_PATTERN.source} in ${path}.`);
+    }
+    if (typeof matcher === "function") {
+      commands.set(name, matcher as StorefrontCommandMatcher);
+      continue;
+    }
+    if (!isRecord(matcher) || typeof matcher.method !== "string" || !HTTP_TOKEN.test(matcher.method)
+      || typeof matcher.path !== "string" || !matcher.path.startsWith("/") || /[?#]/u.test(matcher.path)) {
+      throw invalid(`${field} is not a command matcher.`,
+        `Pass ${field} as a predicate or { method, path } with an HTTP method token and a path starting with / without query or fragment.`);
+    }
+    commands.set(name, { method: matcher.method, path: matcher.path });
+  }
+  return commands;
+}
+
+function validateKeyHeader(value: unknown, path: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !HTTP_TOKEN.test(value)) {
+    throw invalid(`${path} is not an HTTP field-name token.`, `Pass ${path} as a nonempty HTTP header name without whitespace.`);
+  }
+  return value;
 }
 
 export function validateRunOptions(options: StorefrontRunOptions) {
@@ -165,16 +214,26 @@ export function validateRunOptions(options: StorefrontRunOptions) {
   const control = effectiveControl(scenario, policy, autoProgress);
   const expectSteps = scenario.steps.filter((step): step is ScenarioStep & { kind: "expect" } => step.kind === "expect");
   const stopState = options.stopAt === undefined ? undefined : stopStateOf(options.stopAt, expectSteps);
-  const create = adapter?.commands?.create ?? options.commands?.create;
-  const read = adapter?.commands?.read ?? options.commands?.read;
-  const keyHeader = adapter?.commands?.keyHeader ?? options.commands?.keyHeader ?? DEFAULT_KEY_HEADER;
-  if (create === undefined) throw invalid("No create matcher is given.", "Pass commands.create, or give the adapter commands.create.");
-  if (control.blocked.includes("read") && read === undefined) throw invalid(`Scenario ${scenario.id} blocks reads but no read matcher is given.`, "Pass commands.read, or give the adapter commands.read.");
+  const commands = commandMatchers(options.commands, "commands", "keyHeader");
+  const callerKeyHeader = validateKeyHeader(options.keyHeader, "keyHeader");
+  const locators = anchorLocators(adapter?.states, adapter?.actions);
+  const adapterCommands = commandMatchers(adapter?.commands, "adapter.commands", "adapter.keyHeader");
+  const keyHeader = validateKeyHeader(adapter?.keyHeader, "adapter.keyHeader") ?? callerKeyHeader ?? DEFAULT_KEY_HEADER;
+  for (const [name, matcher] of adapterCommands) commands.set(name, matcher);
+  if (!commands.has("create")) throw invalid("No create matcher is given.", "Pass commands.create, or give the adapter commands.create.");
+  if (control.blocked.includes("read") && !commands.has("read")) throw invalid(`Scenario ${scenario.id} blocks reads but no read matcher is given.`, "Pass commands.read, or give the adapter commands.read.");
+  const names = ["create", "read", ...[...commands.keys()].filter(name => name !== "create" && name !== "read").sort()];
+  const matchers = names.flatMap(name => {
+    const matcher = commands.get(name);
+    return matcher === undefined ? [] : [[name, matcher] as const];
+  });
   const started = clock.now();
   utcInstant(started);
   const recheck = (adapter?.recheck ?? proofFile?.recheck)?.replaceAll("{scenario}", scenario.id)
     ?? `Run scenario ${scenario.id} again with the same harness.`;
-  const adapterFields = adapter === undefined ? [] : Object.keys(adapter).filter((key) => (adapter as Record<string, unknown>)[key] !== undefined).sort();
+  const adapterFields = adapter === undefined ? [] : [...new Set(Object.keys(adapter)
+    .filter((key) => (adapter as Record<string, unknown>)[key] !== undefined)
+    .map((key) => Object.hasOwn(adapterVerdictFields, key) ? adapterVerdictFields[key as keyof typeof adapterVerdictFields] : key))].sort();
   const declared = [...(outcomes?.capabilities ?? [])];
   const identity = {
     runId: options.runId,
@@ -205,14 +264,14 @@ export function validateRunOptions(options: StorefrontRunOptions) {
   const { build, harness } = JSON.parse(text) as Pick<RunHeader["identity"], "build" | "harness">;
   const header: RunHeader = {
     identity: { ...identity, build, harness }, started, declared,
-    matchers: read === undefined ? ["create"] : ["create", "read"],
+    matchers: matchers.map(([name]) => name),
     isolates: typeof options.page.clearClientState === "function",
   };
   const judgement: JudgementPolicy = {
     changedPayloadPolicy: policy, autoProgress, recheck,
     stopAt: stopState === undefined ? null : { request: options.stopAt!, anchor: stopState },
   };
-  return { scenario, header, judgement, control, create, read, keyHeader, timeoutMs, quietMs };
+  return { scenario, header, judgement, control, matchers, keyHeader, locators, timeoutMs, quietMs };
 }
 
 export function validateViewport(options: StorefrontRunOptions, channel: RunHeader["identity"]["channel"]): void {

@@ -3,7 +3,7 @@ import {
   type StorefrontFlowDescriptor as FlowDescriptor, type StorefrontFlowReadiness as FlowReadiness,
 } from "../../lifecycle/index.js";
 
-export type { PageHandle, StorefrontAdapter, StorefrontObserver, StorefrontScenario } from "./contracts.js";
+export type { PageHandle, StorefrontAdapter, StorefrontCommandMatcher, StorefrontObserver, StorefrontScenario } from "./contracts.js";
 export { createPageHandle } from "./pageHandle.js";
 export { createPostgresStorefrontObserver } from "./postgresObserver.js";
 export { runStorefrontScenario } from "./runner.js";

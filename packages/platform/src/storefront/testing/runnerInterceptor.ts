@@ -1,8 +1,8 @@
-import type { StorefrontObserver, StorefrontScenario } from "./contracts.js";
-import type { Operation, RequestFacts } from "./requestClass.js";
+import type { StorefrontCommandMatcher, StorefrontObserver, StorefrontScenario } from "./contracts.js";
+import type { RequestFacts } from "./requestClass.js";
 import { requestDisposition, requestFold, type ResolvedRequest } from "./runnerRequests.js";
 import type { Arrival, DecisionReason, Observation } from "./runnerTrace.js";
-import type { CommandMatcher, EffectiveControl, Ledger, RunName } from "./runnerTypes.js";
+import type { EffectiveControl, Ledger, RunName } from "./runnerTypes.js";
 import { describeError, matches } from "./runnerValidation.js";
 
 export function createStepInterceptor(input: {
@@ -10,13 +10,12 @@ export function createStepInterceptor(input: {
   readonly subject: string;
   readonly scenario: StorefrontScenario;
   readonly control: EffectiveControl;
-  readonly create: CommandMatcher;
-  readonly read: CommandMatcher | undefined;
+  readonly matchers: readonly (readonly [string, StorefrontCommandMatcher])[];
   readonly keyHeader: string;
   readonly observer: StorefrontObserver;
   readonly record: (event: Observation) => void;
 }) {
-  const { run, subject, scenario, control, create, read, keyHeader, observer, record } = input;
+  const { run, subject, scenario, control, matchers, keyHeader, observer, record } = input;
   const budget = requestFold(run, control, scenario.budget.creates);
   let current = newStep(null, false);
   let ordinal = 0;
@@ -43,8 +42,8 @@ export function createStepInterceptor(input: {
 
   const decide = (input: { method: string; path: string; header(name: string): string | null }) => {
     try {
-      const operation: Operation | null = matches(create, input) ? "create" : read !== undefined && matches(read, input) ? "read" : null;
-      if (operation === null) return Promise.resolve("pass" as const);
+      const operation = matchers.find(([, matcher]) => matches(matcher, input))?.[0];
+      if (operation === undefined) return Promise.resolve("pass" as const);
       const value = input.header(keyHeader);
       const present = value !== null && value !== "";
       const ownRequestSlot = operation === "create" && current.slot;
