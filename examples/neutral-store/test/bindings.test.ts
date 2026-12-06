@@ -1038,7 +1038,7 @@ test('operator receipts reject malformed native bounds and command echoes over H
       actorUserId: reference, occurredAt: amount.validFrom, payload: {} },
     replacement: { fulfillmentOrderId: alternate, orderId: reference, sequenceNo: 1, replacesFulfillmentOrderId: reference,
       reason: replacementInput.reason, status: 'created' } };
-  const cases: ReadonlyArray<readonly [string, ManagedOperation, ActionInput, unknown, unknown]> = [
+  const cases: ReadonlyArray<readonly [string, ManagedOperation, ActionInput, unknown, unknown, string?]> = [
     ['discount bound', 'operator.catalogPublication', previewInput, pricePreview,
       { ...pricePreview, priceSetup: { ...preview, subscription: { ...subscription, discountBps: 10_001 } } }],
     ['proposed amount bound', 'operator.catalogPublication', previewInput, pricePreview,
@@ -1070,26 +1070,27 @@ test('operator receipts reject malformed native bounds and command echoes over H
     ['return target', 'operator.returnReject', { returnRef: reference },
       { returnRequestId: reference, status: 'rejected', replayed: false }, { returnRequestId: alternate, status: 'rejected', replayed: false }],
     ['fresh cancellation status', 'operator.cancelUnpaid', transitionInput,
-      { ...transition, status: 'cancelled' }, { ...transition, status: 'pending_payment' }],
+      { ...transition, status: 'cancelled' }, { ...transition, status: 'pending_payment' }, 'value.status'],
     ['fresh external refund status', 'operator.externalRefund', transitionInput,
-      { ...transition, status: 'refunded' }, { ...transition, status: 'paid' }],
+      { ...transition, status: 'refunded' }, { ...transition, status: 'paid' }, 'value.status'],
     ['fresh return approval status', 'operator.returnApprove', { returnRef: reference },
-      { ...returnReceipt, status: 'approved' }, { ...returnReceipt, status: 'requested' }],
+      { ...returnReceipt, status: 'approved' }, { ...returnReceipt, status: 'requested' }, 'value.status'],
     ['fresh return rejection status', 'operator.returnReject', { returnRef: reference },
-      { ...returnReceipt, status: 'rejected' }, { ...returnReceipt, status: 'requested' }],
-    ['fresh hold status', 'operator.hold', { orderRef: reference, reason: hold.reason }, activeHold, releasedHold],
-    ['fresh release status', 'operator.release', { holdRef: reference }, releasedHold, activeHold],
+      { ...returnReceipt, status: 'rejected' }, { ...returnReceipt, status: 'requested' }, 'value.status'],
+    ['fresh hold status', 'operator.hold', { orderRef: reference, reason: hold.reason }, activeHold, releasedHold, 'value.hold.status'],
+    ['fresh release status', 'operator.release', { holdRef: reference }, releasedHold, activeHold, 'value.hold.status'],
     ['fresh label status', 'operator.label', { ...shipmentInput, providerKind: 'test', providerTrackingId: 'test-tracking' },
-      { ...shipment, status: 'label_created' }, { ...shipment, status: 'packed' }],
+      { ...shipment, status: 'label_created' }, { ...shipment, status: 'packed' }, 'value.status'],
     ['fresh handoff status', 'operator.handoff', shipmentInput,
-      { ...shipment, status: 'handed_over' }, { ...shipment, status: 'label_created' }],
+      { ...shipment, status: 'handed_over' }, { ...shipment, status: 'label_created' }, 'value.status'],
     ['fresh delivery status', 'operator.delivery', { ...shipmentInput, status: 'delivered' },
-      { ...shipment, status: 'delivered' }, { ...shipment, status: 'in_transit' }],
+      { ...shipment, status: 'delivered' }, { ...shipment, status: 'in_transit' }, 'value.status'],
     ['fresh replacement status', 'operator.replacement', replacementInput,
-      replacementReceipt, { ...replacementReceipt, replacement: { ...replacementReceipt.replacement, status: 'packed' } }],
+      replacementReceipt, { ...replacementReceipt, replacement: { ...replacementReceipt.replacement, status: 'packed' } }, 'value.replacement.status'],
   ];
-  for (const [label, operation, input, good, bad] of cases) {
-    await t.test(label, async () => {
+  for (const [label, operation, input, good, bad, field] of cases) {
+    await t.test(label, async t => {
+      const log = field && t.mock.method(console, 'error', () => {});
       for (const [value, status] of [[good, 200], [bad, 503]] as const) {
         bindings.actions[operation] = async (_, current) => {
           current.setCookie?.('response-test=staged');
@@ -1098,7 +1099,14 @@ test('operator receipts reject malformed native bounds and command echoes over H
         const response = await actionOn(port, operation, input);
         assert.equal(response.status, status, response.bytes);
         assert.deepEqual(response.cookie, status === 200 ? ['response-test=staged'] : undefined);
-        if (status === 503) assert.equal(JSON.parse(response.bytes).code, 'starter_response_invalid');
+        if (status === 503) {
+          const refusal = JSON.parse(response.bytes);
+          assert.equal(refusal.code, 'starter_response_invalid');
+          if (field && log) {
+            assert.equal(refusal.field, field);
+            assert.ok(log.mock.calls[0]?.arguments[0].includes(`Observed: ${operation} at ${field}.`));
+          }
+        }
       }
     });
   }

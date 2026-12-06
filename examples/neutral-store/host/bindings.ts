@@ -6,7 +6,7 @@ import type { ZodType } from 'zod';
 import type { StoreConfig } from '../shared/config.ts';
 import { managedOperations, operations } from '../shared/operation-types.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
-import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
+import { isStoreOperation, type ActionInput, type ActionResult, type ManagedOperation, type Operation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { evaluateOffer, isRecord, parseCart, validateCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -147,6 +147,7 @@ const safeFields = new Set([
   'replayed', 'retryRequestId', 'status', 'tax', 'termsRevision', 'token', 'total', 'subscriptionRef', 'saveOfferFor',
   'request', 'subscriptionId', 'subscriptionEditors', 'accountEvents', 'orders', 'products', 'candidates', 'documents',
   'addresses', 'ordererProfiles', 'preferences', 'preference', 'profile', 'buyerSnapshot', 'quantity', 'currentParcel',
+  'hold', 'replacement',
 ]);
 const safePath = (path: readonly PropertyKey[]) =>
   path.filter(part => typeof part === 'number' || (typeof part === 'string' && safeFields.has(part)));
@@ -174,11 +175,14 @@ export function malformedEnvelopeResponse(operation: Operation): Refusal {
   return invalidActionResponse(operation, 'The binding returned a malformed action envelope.', undefined, envelopeFix);
 }
 
+function isRefusalStatus(status: unknown): status is Refusal['status'] {
+  return status === undefined || status === 400 || status === 403 || status === 409 || status === 429 || status === 503;
+}
+
 function isActionRefusal(result: unknown): result is Refusal {
   return isRecord(result) && Object.hasOwn(result, 'ok') && result.ok === false
     && Object.hasOwn(result, 'code') && typeof result.code === 'string' && result.code.length > 0
-    && (result.status === undefined || result.status === 400 || result.status === 403 || result.status === 409
-      || result.status === 429 || result.status === 503)
+    && isRefusalStatus(result.status)
     && ['fix', 'docs', 'field', 'message', 'reason', 'path', 'subject'].every(key => result[key] === undefined || typeof result[key] === 'string')
     && (result.issues === undefined || Array.isArray(result.issues) && result.issues.every(issue => isRecord(issue)
       && typeof issue.path === 'string' && typeof issue.code === 'string'
@@ -201,11 +205,13 @@ export function inspectActionEnvelope(result: unknown) {
   }
 }
 
-export function prepareWireRefusal(operation: Operation, result: Refusal): { ok: true; bytes: string; status: number; wire: Refusal } | Refusal {
+export function prepareWireRefusal(operation: Operation, result: Refusal): { ok: true; bytes: string; status: number } | Refusal {
   try {
+    // Owned mounts can forward a quote refusal with a non-enumerable status.
+    const ownedStatus = isStoreOperation(operation) ? result.status : undefined;
     const bytes = JSON.stringify(result);
     const wire: unknown = JSON.parse(bytes);
-    if (isActionRefusal(wire)) return { ok: true, bytes, status: wire.status ?? 409, wire };
+    if (isRefusalStatus(ownedStatus) && isActionRefusal(wire)) return { ok: true, bytes, status: ownedStatus ?? wire.status ?? 409 };
   } catch {
     return invalidActionResponse(operation, 'The refusal could not be serialized.', undefined, envelopeFix);
   }
@@ -214,13 +220,13 @@ export function prepareWireRefusal(operation: Operation, result: Refusal): { ok:
 
 export function prepareWireSuccess(operation: Operation, result: Success, schema: () => ZodType,
   checkValue?: (value: unknown) => { cause: string; field: string } | undefined):
-  { ok: true; bytes: string; wire: Success } | { ok: false; refusal: Refusal; unreadable?: true } {
+  { ok: true; bytes: string; wire: Success } | { ok: false; refusal: Refusal } {
   const invalid = (cause: string, field?: string) => ({ ok: false, refusal: invalidActionResponse(operation, cause, field) }) as const;
   let bytes: string;
   try {
     bytes = JSON.stringify(result);
   } catch {
-    return { ...invalid('The success could not be serialized.'), unreadable: true };
+    return invalid('The success could not be serialized.');
   }
   try {
     const wire: unknown = JSON.parse(bytes);

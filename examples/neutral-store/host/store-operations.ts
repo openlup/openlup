@@ -6,7 +6,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 import { starterDiagnostic } from '../shared/refusals.ts';
-import { actionAdmission, dispatchAction, inspectActionEnvelope, malformedEnvelopeResponse, prepareActionSuccess, prepareWireRefusal,
+import { actionAdmission, dispatchAction, inspectActionEnvelope, invalidActionResponse, malformedEnvelopeResponse, prepareActionSuccess, prepareWireRefusal,
   type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
@@ -193,10 +193,40 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
       const readCatalogue = () => catalogue ??= bindings.resolveCatalogue?.(context.config)
         ?? Promise.resolve({ ok: true, value: { products: [...context.config.offer.products] } });
 
-      let quoteCalled = false;
+      let quoteSettled: Promise<void> | undefined;
       let finished = false;
       let quoteRefusal: Extract<ActionResult, { ok: false }> | undefined;
       let catalogueRefusal: Extract<ActionResult, { ok: false }> | undefined;
+      let invalidQuote: Extract<ActionResult, { ok: false }> | undefined;
+      function rejectInvalidQuote(refusal: NonNullable<typeof invalidQuote>): never {
+        invalidQuote = refusal;
+        throw new Error('The internal quote response is invalid.');
+      }
+      async function quote(payload: QuoteInput): Promise<QuoteResult> {
+        const validated = operationTypes['offer.validate'].input.safeParse(payload, { jitless: true });
+        if (!validated.success) return { ok: false, code: 'starter_input_invalid', status: 400 };
+        // The enclosing owned action sends the response after checking the quote.
+        const { accept: _accept, ...quoteContext } = context;
+        const result = await dispatchAction(bindings, 'offer.validate', validated.data, quoteContext);
+        const envelope = inspectActionEnvelope(result);
+        if (envelope.kind === 'refusal') {
+          const prepared = prepareWireRefusal('offer.validate', envelope.result);
+          if (!prepared.ok) return rejectInvalidQuote(prepared);
+          return envelope.result;
+        }
+        if (envelope.kind !== 'success') return rejectInvalidQuote(malformedEnvelopeResponse('offer.validate'));
+        const prepared = prepareActionSuccess('offer.validate', envelope.result, validated.data, Boolean(bindings.actions['offer.validate']));
+        if (!prepared.ok) return rejectInvalidQuote(prepared.refusal);
+        const { value } = prepared.wire;
+        if (!isOperationValue('offer.validate', value)) {
+          return rejectInvalidQuote(invalidActionResponse('offer.validate', 'The serialized quote fails the operation’s result contract.', 'value'));
+        }
+        try {
+          return { ...envelope.result, value };
+        } catch {
+          return rejectInvalidQuote(malformedEnvelopeResponse('offer.validate'));
+        }
+      }
       const operationContext: StoreOperationContext = {
         configuration: structuredClone(context.config),
         commandKey: context.commandKey,
@@ -220,34 +250,25 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
           }
           return known ? bindings.readAvailability(context.config, sku) : null;
         },
-        async quote(payload) {
-          if (finished || quoteCalled) return quoteRefusal = { ok: false, code: 'starter_store_quote_limit' };
-          if (!operation.quotes) return quoteRefusal = { ok: false, code: 'starter_store_quote_not_declared' };
-          quoteCalled = true;
-          const validated = operationTypes['offer.validate'].input.safeParse(payload, { jitless: true });
-          if (!validated.success) return { ok: false, code: 'starter_input_invalid', status: 400 };
-          const result = await dispatchAction(bindings, 'offer.validate', validated.data, context);
-          // The host's request handler answers any thrown error with 503 starter_dependency_unavailable, as before.
-          if (result === undefined) throw new Error('The offer.validate binding returned no result.');
-          const envelope = inspectActionEnvelope(result);
-          if (envelope.kind === 'unreadable') return malformedEnvelopeResponse('offer.validate');
-          if (envelope.kind === 'refusal') {
-            const prepared = prepareWireRefusal('offer.validate', envelope.result);
-            return prepared.ok ? prepared.wire : prepared;
-          }
-          if (envelope.kind !== 'success') return { ok: false, code: 'starter_response_invalid' };
-          const prepared = prepareActionSuccess('offer.validate', envelope.result, validated.data, Boolean(bindings.actions['offer.validate']));
-          if (!prepared.ok) return prepared.unreadable ? prepared.refusal : { ok: false, code: 'starter_response_invalid' };
-          const { value } = prepared.wire;
-          return isOperationValue('offer.validate', value)
-            ? { ...prepared.wire, value } : { ok: false, code: 'starter_response_invalid' };
+        quote(payload) {
+          if (finished || quoteSettled) return Promise.resolve(quoteRefusal = { ok: false, code: 'starter_store_quote_limit' });
+          if (!operation.quotes) return Promise.resolve(quoteRefusal = { ok: false, code: 'starter_store_quote_not_declared' });
+          const pending = quote(payload);
+          // Check a started quote even when the handler returns without awaiting it.
+          quoteSettled = pending.then(() => {}, () => {});
+          return pending;
         },
       };
       try {
         const result = await operation.handler(parsed, actor, operationContext);
-        return catalogueRefusal ?? quoteRefusal ?? result;
-      } finally {
         finished = true;
+        await quoteSettled;
+        return invalidQuote ?? catalogueRefusal ?? quoteRefusal ?? result;
+      } catch (cause) {
+        finished = true;
+        await quoteSettled;
+        if (invalidQuote) return invalidQuote;
+        throw cause;
       }
     },
   };
