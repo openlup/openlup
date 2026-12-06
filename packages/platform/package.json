@@ -578,6 +578,10 @@
     "1.6.0": {
       "snapshot": "d46f50cf14392958455593c93c4810cbd907ed90819902d614d393255d06b4db",
       "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681"
+    },
+    "1.7.0": {
+      "snapshot": "fa88fa5b3e1591ba751be1f0c75e01ac8f774747e15edd459e3ba4cb431d01ba",
+      "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681"
     }
   }
 }
