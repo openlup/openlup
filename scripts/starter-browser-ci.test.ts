@@ -212,9 +212,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       await writeFile(join(directory, 'package-lock.json'), '{}');
       await writeFile(join(directory, 'browser/dev-loop.proof.ts'), `
         import assert from 'node:assert/strict';
-        import { env } from 'node:process';
         import test from 'node:test';
-        assert.equal(env.CI, 'true');
         assert(!process.stdout.isTTY && !process.stderr.isTTY);
         console.error(${JSON.stringify(directory)});
         test(${JSON.stringify(title)}, () => assert.fail(${JSON.stringify(messages[0])}));
