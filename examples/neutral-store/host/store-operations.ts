@@ -215,7 +215,8 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
           const validated = operationTypes['offer.validate'].input.safeParse(payload, { jitless: true });
           if (!validated.success) return { ok: false, code: 'starter_input_invalid', status: 400 };
           const result = await dispatchAction(bindings, 'offer.validate', validated.data, context);
-          if (result === undefined) throw new Error('starter_dependency_unavailable');
+          // The host's request handler answers any thrown error with 503 starter_dependency_unavailable, as before.
+          if (result === undefined) throw new Error('The offer.validate binding returned no result.');
           if (isActionRefusal(result)) return result;
           if (!isActionSuccess(result)) return { ok: false, code: 'starter_response_invalid' };
           const prepared = prepareActionSuccess('offer.validate', result, validated.data, Boolean(bindings.actions['offer.validate']));
