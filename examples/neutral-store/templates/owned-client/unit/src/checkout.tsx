@@ -1,244 +1,273 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
-import { checkoutPaymentTerms, checkoutQuoteReview, readCheckoutQuote, type OperationInput } from '@starter/shared/operation-types';
-import { buildRoscaDisclosure } from '@starter/shared/rosca-disclosure';
-import { actWithNewKey } from '@starter/shared/transport';
+import { continuationMessage } from '@starter/shared/checkout-browser';
+import type {
+  AnswerLines, CheckoutContinuationText, CheckoutFlow, PanelStatus, ReviewBuyer, ReviewSnapshot,
+} from '@starter/shared/checkout-flow';
 import { createBrowserCart } from '@starter/shared/cart-draft';
 import { parseSelectionEntry } from '@starter/shared/selection-entry';
-import { readPaymentStatus } from '@starter/shared/storefront-bindings';
 import { routes } from '@starter/shared/routes';
-import { usePurchaseContinuation } from './use-snapshot';
-import { createCheckout, purchase, purchaseReference, recoveryStatus, type Checkout, type Config, type CreateInput, type Locale, type PaymentReading, type Quote } from './bindings';
-import { PaymentStatus } from './payment-status';
+import type { StoreConfig } from '@starter/shared/config';
+import type { Locale } from '@starter/shared/locales';
+import { createCheckoutFlow } from './bindings';
+import { useCheckoutFlow } from './use-snapshot';
+import { CardPayment, Output, Refusal, StateLine, displayAmount } from './payment-status';
 
-type Buyer = Pick<CreateInput, (typeof buyerFields)[number]['name']>;
+type Cart = NonNullable<ReturnType<typeof readCart>>;
+const { action, attribute, field } = storefrontAnchor;
+const reviewCopy = {
+  loading: 'Checking your total…',
+  refresh: 'The total changed. Review it and accept the terms again.',
+  unavailable: 'A total is unavailable. Check your cart and details, then try again.',
+  second: 'Next delivery',
+};
 
-const { action, field } = storefrontAnchor;
-const buyerFields = [
-  { name: 'email', label: 'Email', type: 'email', autoComplete: 'email', anchor: field.email },
-  { name: 'firstName', label: 'First name', autoComplete: 'given-name', anchor: field.first_name },
-  { name: 'lastName', label: 'Last name', autoComplete: 'family-name', anchor: field.last_name },
-  { name: 'phone', label: 'Phone', type: 'tel', autoComplete: 'tel', anchor: field.phone },
-  { name: 'line1', label: 'Address', autoComplete: 'address-line1', anchor: field.address_line1 },
-  { name: 'line2', label: 'Address line 2', autoComplete: 'address-line2', anchor: field.address_line2, optional: true },
-  { name: 'city', label: 'City', autoComplete: 'address-level2', anchor: field.city },
-  { name: 'postalCode', label: 'Postal code', autoComplete: 'postal-code', anchor: field.postal_code },
-  { name: 'subdivisionCode', label: 'Region', autoComplete: 'address-level1', anchor: field.address_region, optional: true },
-] as const;
-
-function readBuyer(form: HTMLFormElement): Buyer {
-  const values = new FormData(form);
-  const text = (name: string) => String(values.get(name) ?? '').trim();
-  return { email: text('email'), firstName: text('firstName'), lastName: text('lastName'),
-    phone: text('phone'), line1: text('line1'), line2: text('line2'), city: text('city'),
-    postalCode: text('postalCode'), subdivisionCode: text('subdivisionCode') || null };
+function readCart(config: StoreConfig) {
+  const selection = parseSelectionEntry(config, new URLSearchParams(location.search));
+  if (selection.kind === 'read') return selection.candidate;
+  if (selection.kind === 'refused') return null;
+  const draft = createBrowserCart(config, () => undefined, () => undefined);
+  try { return draft.get(); } finally { draft.close(); }
 }
 
-function displayAmount(minor: number, currency: string, locale: Locale): string {
-  const formatter = new Intl.NumberFormat(locale, { style: 'currency', currency });
-  return formatter.format(minor / 10 ** (formatter.resolvedOptions().maximumFractionDigits ?? 2));
+function buyerFields(config: StoreConfig) {
+  const limits = config.purchase.inputLimits;
+  const region = config.market.country === 'US' || config.purchase.taxBasis === 'tax_exclusive';
+  return [
+    { name: 'email', label: 'Email', type: 'email', autoComplete: 'email', anchor: field.email, maxLength: limits.email },
+    { name: 'firstName', label: 'First name', autoComplete: 'given-name', anchor: field.first_name, maxLength: limits.name },
+    { name: 'lastName', label: 'Last name', autoComplete: 'family-name', anchor: field.last_name, maxLength: limits.name },
+    { name: 'phone', label: 'Phone', type: 'tel', autoComplete: 'tel', anchor: field.phone, maxLength: limits.phone },
+    { name: 'line1', label: 'Address', autoComplete: 'address-line1', anchor: field.address_line1, maxLength: limits.text },
+    { name: 'line2', label: 'Address line 2', autoComplete: 'address-line2', anchor: field.address_line2, maxLength: limits.text, optional: true },
+    { name: 'city', label: 'City', autoComplete: 'address-level2', anchor: field.city, maxLength: limits.text },
+    ...(region ? [{ name: 'subdivisionCode', label: 'State or region', autoComplete: 'address-level1', anchor: field.address_region,
+      maxLength: 16, pattern: '^[A-Z0-9-]{1,16}$', optional: config.market.country !== 'US' }] : []),
+    { name: 'postalCode', label: 'Postal code', autoComplete: 'postal-code', anchor: field.postal_code, maxLength: limits.postalCode },
+  ] as const;
 }
 
-function Review({ quote, locale }: { quote: Quote; locale: Locale }) {
+/** The buyer's details as the form holds them; the flow trims and orders them. */
+function readBuyer(form: HTMLFormElement): ReviewBuyer {
+  const value = (name: string) => {
+    const control = form.elements.namedItem(name);
+    return control instanceof HTMLInputElement ? control.value : '';
+  };
+  return { firstName: value('firstName'), lastName: value('lastName'), email: value('email'), phone: value('phone'),
+    line1: value('line1'), line2: value('line2'), city: value('city'),
+    ...(form.elements.namedItem('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode') };
+}
+
+function Summary({ quote, locale }: { quote: NonNullable<ReviewSnapshot['quote']>; locale: Locale }) {
+  const money = (minor: number) => displayAmount(minor, quote.currency, locale);
   return <section className="summary" aria-label="Order summary">
     <h2>Order summary</h2>
     <ul>{quote.lines.map(line => <li key={line.sku}>{line.quantity} × {line.sku}</li>)}</ul>
     <dl>
-      <div><dt>Shipping</dt><dd>{displayAmount(quote.shippingMinor, quote.currency, locale)}</dd></div>
-      {quote.taxMinor !== undefined && <div><dt>{quote.taxIncluded ? 'Tax included' : 'Tax'}</dt>
-        <dd>{displayAmount(quote.taxMinor, quote.currency, locale)}</dd></div>}
-      <div><dt>Total</dt><dd>{displayAmount(quote.totalMinor, quote.currency, locale)}</dd></div>
-      {quote.secondTotalMinor !== undefined && <div><dt>Second delivery</dt>
-        <dd>{displayAmount(quote.secondTotalMinor, quote.currency, locale)}</dd></div>}
+      <div><dt>Shipping</dt><dd>{money(quote.shippingMinor)}</dd></div>
+      {quote.taxMinor !== undefined && <div data-review-tax=""><dt>{quote.taxIncluded === false ? 'Tax' : 'Tax included'}</dt><dd>{money(quote.taxMinor)}</dd></div>}
+      <div data-review-total=""><dt>Total</dt><dd>{money(quote.totalMinor)}</dd></div>
+      {typeof quote.secondTotalMinor === 'number' && <div><dt>{reviewCopy.second}</dt><dd>{money(quote.secondTotalMinor)}</dd></div>}
     </dl>
   </section>;
 }
 
-function CheckoutView({ checkout, config, locale, openStatus, sandboxPayments }: {
-  checkout: Checkout; config: Config; locale: Locale; openStatus: () => void; sandboxPayments: boolean;
-}) {
-  const snapshot = usePurchaseContinuation(checkout.controller);
-  const [cart] = useState(() => {
-    const selection = parseSelectionEntry(config, new URLSearchParams(location.search));
-    if (selection.kind === 'read') return selection.candidate;
-    if (selection.kind === 'refused') return null;
-    const draft = createBrowserCart(config, () => undefined, () => undefined);
-    try { return draft.get(); } finally { draft.close(); }
-  });
-  const subscription = cart?.mode === 'subscription';
-  const [buyer, setBuyer] = useState<Buyer | null>(null);
-  const [observation, setObservation] = useState<{ buyer: Buyer; quote: NonNullable<ReturnType<typeof readCheckoutQuote>> } | null>(null);
-  const quote = observation?.buyer === buyer ? observation?.quote ?? null : null;
-  const [issue, setIssue] = useState('');
-  const [consent, setConsent] = useState(false);
-  const [revision, setRevision] = useState(0);
-
-  useEffect(() => { void checkout.controller.begin(); }, [checkout]);
-  useEffect(() => {
-    if (!cart?.lines.length || !buyer) return;
-    let active = true;
-    const input = {
-      ...buyer, cart, locale, configuration: config.id, country: config.market.country,
-      termsRevision: config.legal.revision, checkoutScope: true,
-      ...(subscription ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
-    } satisfies OperationInput<'offer.validate'>;
-    const timer = setTimeout(() => {
-      void actWithNewKey('offer.validate', input).then(answer => {
-        if (!active) return;
-        const offered = answer.ok ? readCheckoutQuote(answer.value) : null;
-        if (offered && offered.mode === cart.mode && offered.currency === config.market.currency && checkoutQuoteReview(offered)?.checkoutScope) {
-          setObservation({ buyer, quote: offered });
-        } else setIssue('A total is unavailable. Check your cart and try again.');
-      });
-    }, 250);
-    return () => { active = false; clearTimeout(timer); };
-  }, [buyer, cart, config, locale, revision, subscription]);
-
-  useEffect(() => {
-    if (!quote?.acquisitionTerms || !quote.validUntil) return;
-    const timer = setTimeout(() => {
-      setObservation(null);
-      setConsent(false);
-      setRevision(value => value + 1);
-    }, Math.max(0, Date.parse(quote.validUntil) - Date.now()));
-    return () => clearTimeout(timer);
-  }, [quote]);
-
-  let disclosure: ReturnType<typeof buildRoscaDisclosure> | null = null;
-  if (quote && subscription) {
-    try {
-      disclosure = buildRoscaDisclosure({ quote, locale, legalRevision: config.legal.revision,
-        money: minor => displayAmount(minor, quote.currency, locale), cancelPath: `${routes.account[locale]}#subscriptions` });
-    } catch { /* An incomplete quote cannot be accepted. */ }
+/** The review the flow presents: loading, a refresh request, a refusal, a display-only estimate or a payable total. */
+function Review({ review, locale }: { review: ReviewSnapshot; locale: Locale }) {
+  const copy = reviewCopy;
+  let shown: ReactNode = null;
+  switch (review.kind) {
+    case 'loading': shown = <p>{copy.loading}</p>; break;
+    case 'refresh_required': shown = <p>{copy.refresh}</p>; break;
+    case 'unavailable': shown = <><p>{copy.unavailable}</p>{review.code !== undefined && <code>{review.code}</code>}</>; break;
+    case 'estimate': shown = <>{review.quote && <Summary quote={review.quote} locale={locale} />}
+      <p>Checkout requires the installed store host.</p></>; break;
+    case 'ready': shown = review.quote && <Summary quote={review.quote} locale={locale} />; break;
+    case 'idle': break;
   }
-
-  function updateBuyer(form: HTMLFormElement) {
-    setObservation(null);
-    setConsent(false);
-    const complete = Array.from(form.elements).every(input => !(input instanceof HTMLInputElement)
-      || input.type === 'checkbox' || input.validity.valid);
-    setBuyer(complete ? readBuyer(form) : null);
-  }
-
-  async function placeOrder(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const review = quote && checkoutQuoteReview(quote);
-    if (!cart || !consent || !review || (subscription && !disclosure) || checkout.controller.getSnapshot().busy) return;
-    const details = readBuyer(event.currentTarget);
-    if (JSON.stringify(details) !== JSON.stringify(buyer)) {
-      updateBuyer(event.currentTarget);
-      return;
-    }
-    const intent = { cart, configuration: config.id, email: details.email, firstName: details.firstName,
-      lastName: details.lastName, country: config.market.country, phone: details.phone, line1: details.line1,
-      line2: details.line2, city: details.city, postalCode: details.postalCode, subdivisionCode: details.subdivisionCode,
-      termsAccepted: true, termsRevision: config.legal.revision } satisfies Omit<CreateInput, 'locale' | 'expectedTotal'>;
-    const { expectedTotal, checkoutScope } = checkoutPaymentTerms(review);
-    const quoted = { expectedTotal, ...(review.acceptance ? { quoteAcceptance: review.acceptance } : {}) };
-    // Preserve one-time continuation records. Subscription identity also survives a renewed quote token.
-    const reviewed = JSON.stringify(subscription ? intent : { ...intent, ...quoted });
-    const body: CreateInput & { checkoutScope?: string } = { ...intent, locale, ...quoted,
-      ...(checkoutScope === undefined ? {} : { checkoutScope }),
-      ...(subscription ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
-      ...(disclosure ? { disclosureVersion: disclosure.disclosureVersion, renderedDisclosure: disclosure.renderedDisclosure } : {}),
-    };
-    setIssue('');
-    try {
-      checkout.adoptFingerprint(reviewed);
-      const { snapshot: after } = await checkout.controller.submit({ payload: { reviewed, body } });
-      if (after.result?.ok === false) {
-        if (['starter_quote_price_changed', 'starter_quote_refresh_required', 'starter_checkout_review_session_changed'].includes(after.result.code)
-          || after.result.code.startsWith('acquisition_terms_')) {
-          setIssue('Review the refreshed checkout total and accept the terms again.');
-          setConsent(false);
-          setObservation(null);
-          setRevision(value => value + 1);
-        } else setIssue(after.result.fix ?? after.result.code);
-      }
-    } catch { setIssue('Allow tab storage before placing your order.'); }
-  }
-
-  const reference = purchaseReference(snapshot.result, purchase(config.id));
-  const resumeOnDemand = snapshot.hasContinuation && !snapshot.result && checkout.pending()
-    && (snapshot.status === 'idle' || snapshot.status === 'unknown');
-  const canConsent = Boolean(quote && (!subscription || disclosure));
-  const read = async () => { await checkout.controller.resume(); };
-  return <main className="checkout">
-    <h1>Checkout</h1>
-    {issue && <p className="refusal" role="alert">{issue}</p>}
-    {cart?.lines.length ? <form onSubmit={placeOrder}
-      onInput={event => {
-        if (event.target instanceof HTMLInputElement && event.target.name) updateBuyer(event.currentTarget);
-      }}>
-      <div className="fields">
-        {buyerFields.map(input => <label key={input.name}>
-          {input.label}
-          <input name={input.name} type={'type' in input ? input.type : 'text'} autoComplete={input.autoComplete}
-            data-openlup-field={input.anchor}
-            required={!('optional' in input) || (input.name === 'subdivisionCode' && config.market.country === 'US')} />
-        </label>)}
-      </div>
-      {quote && <Review quote={quote} locale={locale} />}
-      {disclosure && <section aria-label="Subscription renewal terms" data-rosca-disclosure=""
-        data-disclosure-version={disclosure.disclosureVersion} data-disclosure-bytes={disclosure.byteLength}
-        data-pricing-mode={disclosure.pricingMode}>
-        <h2>Subscription renewal terms</h2>
-        <p data-rosca-disclosure-text="">{disclosure.renderedDisclosure}</p>
-      </section>}
-      <label className="consent">
-        <input type="checkbox" required data-openlup-field={field.terms_accepted}
-          checked={consent} disabled={!canConsent} onChange={event => setConsent(event.target.checked)} />
-        I accept the <a href={routes.terms[locale]}>store’s terms</a>.
-      </label>
-      <button data-openlup-action={action.place_order} disabled={!canConsent || !consent || snapshot.busy}>Place order</button>
-    </form> : <p>Choose items in your <a href={routes.cart[locale]}>cart</a>.</p>}
-    <PaymentStatus reading={snapshot} reference={reference} read={read} onPay={openStatus}
-      continuation={checkout.controller} sandboxPayments={sandboxPayments} resumeOnDemand={resumeOnDemand}
-      returned={checkout.returned}
-      startOver={async () => { await checkout.controller.startOver(); }} />
-  </main>;
+  return <div aria-live="polite" data-checkout-quote-summary="">{shown}{review.notice && <p>{copy.refresh}</p>}</div>;
 }
 
-export function CheckoutClient({ config, locale, completion, statusPath, sandboxPayments }: {
-  config: Config; locale: Locale; completion: boolean; statusPath: string; sandboxPayments: boolean;
+/** An order answer: its code and texts, the order's own total and tax, then the way to pay it. */
+function OrderLines({ lines, withLink, text, locale }: {
+  lines: AnswerLines; withLink: boolean; text: (key: CheckoutContinuationText) => string; locale: Locale;
 }) {
-  const [checkout] = useState(() => createCheckout(config.id, locale));
-  const [showStatus, setShowStatus] = useState(completion || location.pathname.replace(/\/+$/u, '') === statusPath);
-  const snapshot = usePurchaseContinuation(checkout.controller);
-  const [savedReading, setSavedReading] = useState<PaymentReading | null>(null);
-  const readingSaved = useRef(false);
-  const read = useCallback(async () => {
-    if (checkout.controller.getSnapshot().hasContinuation) {
-      await checkout.controller.resume();
-      return;
-    }
-    const saved = purchase(config.id);
-    if (!saved || readingSaved.current) return;
-    readingSaved.current = true;
-    setSavedReading(previous => ({ result: previous?.result ?? null, status: previous?.status ?? 'idle', busy: true }));
-    try {
-      const result = await readPaymentStatus(config.id, saved.token, saved.orderRef, checkout.returned.has(saved.orderRef));
-      setSavedReading({ result, status: recoveryStatus(result), busy: false });
-    } finally { readingSaved.current = false; }
-  }, [checkout, config.id]);
-  useEffect(() => {
-    if (showStatus && checkout.controller.getSnapshot().status === 'idle') {
-      void checkout.controller.begin().then(read);
-    }
-  }, [checkout, read, showStatus]);
-  if (!showStatus) return <CheckoutView checkout={checkout} config={config} locale={locale}
-    sandboxPayments={sandboxPayments} openStatus={() => {
-      history.replaceState(null, '', statusPath);
-      setShowStatus(true);
-    }} />;
-  const reference = purchaseReference(snapshot.result, purchase(config.id));
+  if (lines.uncertain || (lines.code && !lines.order && !lines.text && !lines.copy)) {
+    return <Refusal code={lines.code ?? 'starter_response_invalid'} text={lines.text ? text(lines.text) : undefined} />;
+  }
+  const order = lines.order;
+  return <div className="continuation-answer">
+    {lines.code && <code>{lines.code}</code>}
+    {lines.copy && <p>{lines.copy === 'recoveryPaid' ? 'Payment received.' : 'This order was cancelled.'}</p>}
+    {lines.text && <p>{text(lines.text)}</p>}
+    {order?.orderRef !== undefined && <>
+      <p data-order-ref="">{order.orderRef}</p>
+      {order.status !== undefined && <p>{order.status}</p>}
+      {order.total && order.tax && <p data-order-tax="">Sales tax {displayAmount(order.tax.amountMinor, order.tax.currency, locale)}</p>}
+      {order.total && <p data-order-total="">{displayAmount(order.total.amountMinor, order.total.currency, locale)}</p>}
+      {withLink && <a className="button-link" href={routes.completion[locale]}>Complete payment</a>}
+    </>}
+  </div>;
+}
+
+const showsLink = (status: PanelStatus) => status.kind === 'answer' && status.withLink && status.lines.order?.orderRef !== undefined
+  && !status.lines.uncertain && !(status.lines.code && !status.lines.order && !status.lines.text && !status.lines.copy);
+
+function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: StoreConfig; locale: Locale; cart: Cart; sandboxPayments: boolean }) {
+  const form = useRef<HTMLFormElement>(null);
+  const consent = useRef<HTMLInputElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const [flow, snapshot] = useCheckoutFlow(() => createCheckoutFlow({
+    config, locale, money: minor => displayAmount(minor, config.market.currency, locale),
+    cancelPath: `${routes.account[locale]}#subscriptions`, entry: { kind: 'checkout', mode: cart.mode }, sandboxPayments,
+    // Sandbox outcome controls follow the host's answer as well as the configuration; a replacement follows only the answer.
+    sandboxEligibility: 'answer',
+    readConsent: () => consent.current?.checked === true,
+  }));
+  const text = (key: CheckoutContinuationText) => continuationMessage(key, locale, config.purchase.attemptLimits.windowMs);
+  const { review } = snapshot;
+
+  useEffect(() => listen(flow, form.current!, consent, cart), [cart, flow]);
+  // Assent was withdrawn: the consent control clears.
+  useLayoutEffect(() => { if (consent.current) consent.current.checked = false; }, [review.clears]);
+  // The amount and any disclosure are on screen: assent may now apply to this revision.
+  useLayoutEffect(() => {
+    if (review.kind === 'ready' && !review.notice) flow.markReviewPresented(review.revision);
+  }, [flow, review.kind, review.notice, review.render, review.revision]);
+  const view = snapshot.checkout;
+  const focus = view?.panel.focus ?? 0;
+  useEffect(() => { if (focus > 0) panel.current?.focus(); }, [focus]);
+  if (!view) return null;
+
+  const { choices, separate } = snapshot.continuation;
+  const content = view.links.content;
+  // At most one visible element carries the continue-payment action: the payment link when one is shown, else resume.
+  const carrier = view.panel.shown && showsLink(view.panel.status) ? 'panel'
+    : content.kind === 'link' ? 'link' : view.panel.shown && choices !== 'none' ? 'resume' : null;
+  const continueOn = (place: typeof carrier) => carrier === place ? { [attribute.action]: action.continue_payment } : {};
+  const status = view.panel.status;
+  const fields = buyerFields(config);
+  return <>
+    {view.storageNotice !== 'none' && <div>
+      <p className="notice" data-storage-notice=""><code>{view.storageNotice}</code> {text(view.storageNotice)}</p>
+      {view.storageNotice !== 'starter_checkout_storage_unreadable' && <div className="actions">
+        <button type="button" className="secondary" disabled={view.controlsBusy} onClick={() => flow.resetCheckout()}>Start a new checkout</button>
+      </div>}
+    </div>}
+    <div className="checkout-layout">
+      <form ref={form} className="action-form" aria-busy={view.formBusy || undefined} onSubmit={event => {
+        event.preventDefault();
+        const target = event.currentTarget;
+        const submit = target.querySelector<HTMLButtonElement>('button[type="submit"]');
+        if (!submit || submit.disabled || review.previewOnly || !target.reportValidity()) return;
+        void flow.updateReview({ cart, buyer: readBuyer(target) }, { refresh: false });
+        void flow.placeOrder();
+      }}>
+        <div className="fields">
+          {fields.map(input => <label key={input.name}>
+            {input.label}
+            <input name={input.name} type={'type' in input ? input.type : 'text'} autoComplete={input.autoComplete}
+              maxLength={input.maxLength} {...('pattern' in input ? { pattern: input.pattern } : {})}
+              {...{ [attribute.field]: input.anchor }} required={!('optional' in input) || !input.optional} />
+          </label>)}
+        </div>
+        {review.kind === 'ready' && review.disclosure && <section aria-label="Subscription renewal terms" data-rosca-disclosure=""
+          data-disclosure-version={review.disclosure.disclosureVersion} data-disclosure-bytes={review.disclosure.byteLength}
+          data-pricing-mode={review.disclosure.pricingMode}>
+          <h2>Subscription renewal terms</h2>
+          <p data-rosca-disclosure-text="">{review.disclosure.renderedDisclosure}</p>
+        </section>}
+        <label className="consent" hidden={review.previewOnly}>
+          <input ref={consent} type="checkbox" name="termsAccepted" {...{ [attribute.field]: field.terms_accepted }} />
+          I accept the <a href={routes.terms[locale]}>store’s terms</a>.
+        </label>
+        <div className="actions">
+          <button type="submit" data-openlup-action={action.place_order} disabled={view.submitDisabled || !review.previewOnly && !review.canPlaceOrder}
+            aria-disabled={review.previewOnly ? 'true' : undefined}>Place order</button>
+        </div>
+        <div className="action-result" role="status" aria-live="polite">
+          <Output output={view.output} text={text} answer={lines => <OrderLines lines={lines} withLink={false} text={text} locale={locale} />} />
+        </div>
+      </form>
+      {/* The order's own total replaces the quote once the card form shows it. */}
+      {content.kind !== 'card' && <Review review={review} locale={locale} />}
+    </div>
+    <StateLine anchor={view.stateAnchor} locale={locale} />
+    <div aria-live="polite" data-payment-element-host="" hidden={view.links.hidden}>
+      {content.kind === 'link' && <a className="button-link" href={routes.completion[locale]} {...continueOn('link')}>Complete payment</a>}
+      {content.kind === 'answer' && <OrderLines lines={content.lines} withLink={false} text={text} locale={locale} />}
+      {content.kind === 'card' && <CardPayment key={content.card.id} card={content.card} locale={locale} />}
+    </div>
+    {view.panel.shown && <section ref={panel} className="panel" tabIndex={-1} aria-label={text('heading')}
+      aria-busy={view.controlsBusy || undefined} data-checkout-continuation="">
+      <h2>{text('heading')}</h2>
+      <p>{text('intro')}</p>
+      {choices !== 'none' && <div className="actions">
+        <button type="button" disabled={view.controlsBusy} {...continueOn('resume')} onClick={() => void flow.resume()}>{text('resume')}</button>
+        {choices === 'both' && <button type="button" className="secondary" disabled={view.controlsBusy}
+          {...{ [attribute.action]: action.start_over }} onClick={() => void flow.startOver()}>{text('abandon')}</button>}
+      </div>}
+      {choices === 'both' && <p className="small">{text('abandonDetail')}</p>}
+      {separate && <>
+        <button type="button" className="secondary" disabled={view.controlsBusy} onClick={() => void flow.startDifferent()}>{text('different')}</button>
+        <p className="small">{text(separate === 'check' ? 'abandonDetail' : 'differentDetail')}</p>
+      </>}
+      <div role="status" aria-live="polite" {...continueOn('panel')}>
+        {status.kind === 'loading' && <p>Loading…</p>}
+        {status.kind === 'different_started' && <p>{text('differentStarted')}</p>}
+        {status.kind === 'cancelled' && <p>This order was cancelled.</p>}
+        {status.kind === 'answer' && <OrderLines lines={status.lines} withLink={status.withLink} text={text} locale={locale} />}
+      </div>
+    </section>}
+  </>;
+}
+
+/**
+ * Buyer input goes to the flow: typing records it, and a complete form asks for a review once typing pauses or a field
+ * is left. Details already reviewed, or being reviewed, are not reviewed again, so leaving a field does not withdraw
+ * assent given meanwhile. The consent control records assent for the review on screen.
+ */
+function listen(flow: CheckoutFlow, form: HTMLFormElement, consent: { current: HTMLInputElement | null }, cart: Cart) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let reviewed: string | undefined;
+  const input = () => ({ cart, buyer: readBuyer(form) });
+  const terms = (event: Event) => (event.target as HTMLInputElement | null)?.name === 'termsAccepted';
+  const review = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    const next = input();
+    const key = JSON.stringify(next);
+    const current = ['ready', 'loading'].includes(flow.getSnapshot().review.kind) && key === reviewed;
+    const refresh = form.checkValidity() && !current;
+    if (refresh) reviewed = key;
+    void flow.updateReview(next, refresh ? undefined : { refresh: false });
+  };
+  const typed = (event: Event) => {
+    if (terms(event)) return;
+    void flow.updateReview(input(), { refresh: false });
+    clearTimeout(timer);
+    timer = form.checkValidity() ? setTimeout(review, 250) : undefined;
+  };
+  const changed = (event: Event) => {
+    if (terms(event)) flow.setConsent(flow.getSnapshot().review.revision, consent.current?.checked === true);
+    else review();
+  };
+  form.addEventListener('input', typed);
+  form.addEventListener('change', changed);
+  if (form.checkValidity()) review();
+  return () => {
+    clearTimeout(timer);
+    form.removeEventListener('input', typed);
+    form.removeEventListener('change', changed);
+  };
+}
+
+export function CheckoutView({ config, locale, sandboxPayments }: { config: StoreConfig; locale: Locale; sandboxPayments: boolean }) {
+  const [cart] = useState(() => readCart(config));
   return <main className="checkout">
-    <h1>Payment status</h1>
-    {!snapshot.hasContinuation && !reference && <p>No order to check yet.</p>}
-    <PaymentStatus reading={savedReading ?? snapshot} reference={reference} read={read}
-      continuation={checkout.controller} sandboxPayments={sandboxPayments}
-      returned={checkout.returned} />
-    <a href={routes.checkout[locale]}>Back to checkout</a>
+    <h1>Checkout</h1>
+    {cart?.lines.length
+      ? <CheckoutForm config={config} locale={locale} cart={cart} sandboxPayments={sandboxPayments} />
+      : <p>Choose items in your <a href={routes.cart[locale]}>cart</a>.</p>}
   </main>;
 }

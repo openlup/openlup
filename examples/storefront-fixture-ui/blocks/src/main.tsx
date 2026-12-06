@@ -1,21 +1,23 @@
 import { createRoot } from 'react-dom/client';
+import { captureCompletionEntry } from '@starter/shared/checkout-browser';
 import { configuration } from '@starter/shared/transport';
-import { captureCompletionEntry, currentPurchase } from '@starter/shared/storefront-bindings';
 import { routes } from '@starter/shared/routes';
-import { CheckoutClient } from './checkout';
-import { RecoveryView } from './recovery';
+import { CheckoutView } from './checkout';
+import { CompletionView } from './recovery';
 
-const root = createRoot(document.getElementById('root')!);
+// Before configuration is read or anything renders: a completion token or account handoff moves into the document's
+// credentials and leaves the address.
 captureCompletionEntry();
+const root = createRoot(document.getElementById('root')!);
 const path = location.pathname.replace(/\/+$/u, '');
 
 void configuration().then(({ config, sandboxPayments }) => {
   const locale = config.market.locales.find(item => path === routes.completion[item]
     || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`) ?? config.market.defaultLocale;
-  const completion = path === routes.completion[locale];
   document.documentElement.lang = locale;
-  const credential = completion ? currentPurchase(config.id) : null;
-  root.render(completion && credential?.token
-    ? <RecoveryView credential={{ ...credential, token: credential.token }} locale={locale} configuration={config.id} sandboxPayments={sandboxPayments === true} />
-    : <CheckoutClient config={config} locale={locale} completion={completion} sandboxPayments={sandboxPayments === true} statusPath={`${routes.checkout[locale]}/status`} />);
+  const sandbox = sandboxPayments === true;
+  if (path === routes.completion[locale] || path === `${routes.checkout[locale]}/status`) {
+    root.render(<CompletionView config={config} locale={locale} sandboxPayments={sandbox}
+      title={path === routes.completion[locale] ? 'Complete payment' : 'Payment status'} />);
+  } else root.render(<CheckoutView config={config} locale={locale} sandboxPayments={sandbox} />);
 }).catch(() => root.render(<main><p role="alert">Store configuration is unavailable. Try reloading this page.</p></main>));

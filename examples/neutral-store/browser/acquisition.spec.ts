@@ -29,6 +29,7 @@ import { createPageHandle } from '@openlup/platform/storefront/testing';
 import { copy } from '../owned/copy.ts';
 import { routes } from '../shared/routes.ts';
 import { readClientUnit } from '../client-unit.mjs';
+import { clientBuildHeader } from '../host/client-builds.ts';
 import { checkoutScopeHeader } from '../shared/api.ts';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
@@ -337,7 +338,9 @@ test('scaffold sends the current acquisition quote token to native checkout', as
   expect(typeof quote.quoteAcceptance).toBe('string');
   const disclosure = page.locator('[data-rosca-disclosure]');
   const { checkoutScope: _quoteOnly, ...buyer } = input;
-  expect(await call(page, 'checkout.create', { ...buyer, termsAccepted: true, expectedTotal: quote.expectedTotal,
+  // The review carries no locale; the flow adds the page's locale to the create.
+  const locale = configurations[material.id]!.market.defaultLocale;
+  expect(await call(page, 'checkout.create', { ...buyer, locale, termsAccepted: true, expectedTotal: quote.expectedTotal,
     disclosureVersion: await disclosure.getAttribute('data-disclosure-version'),
     renderedDisclosure: await disclosure.locator('[data-rosca-disclosure-text]').textContent() }))
     .toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
@@ -385,35 +388,54 @@ test('scaffold opens the account-selected native order after a recovery link', a
   expect(await response.json()).toMatchObject({ ok: true, value: { orderRef: second.orderRef } });
 });
 
-test('managed account handoff reaches completion with the just-issued credential while tab storage throws', async ({ page }) => {
-  test.skip(scaffoldUnderTest(), 'The managed client owns this handoff.');
-  const locale = configurations[material.id]!.market.defaultLocale;
-  const f = await pendingCheckout(page, locale);
-  await signIn(page, f.email, locale);
-  // Every later document of this page refuses tab storage: reading the property, and so every read and write, throws.
-  await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', { configurable: true,
-    get() { throw new DOMException('The tab refused storage.', 'SecurityError'); } }));
-  await page.reload();
-  const urls: string[] = [];
-  page.on('request', request => { urls.push(request.url()); });
-  // The page navigates as soon as the answer arrives, so the route keeps the issued token for the assertions.
-  let token = '';
-  await page.route('**/api/actions/checkout.recoveryStart', async route => {
-    const upstream = await route.fetch(); const body = await upstream.json(); token = body.value?.token ?? '';
-    await route.fulfill({ response: upstream, json: body });
+for (const client of ['managed', 'scaffold'] as const) {
+  test(`${client} account handoff reaches completion with the just-issued credential while tab storage throws`, async ({ page }) => {
+    test.skip(scaffoldUnderTest() !== (client === 'scaffold'), client === 'scaffold' ? 'Requires the scaffolded client.' : 'The managed client owns this handoff.');
+    const locale = configurations[material.id]!.market.defaultLocale;
+    const f = await pendingCheckout(page, locale);
+    await signIn(page, f.email, locale);
+    // Every later document of this page refuses tab storage: reading the property, and so every read and write, throws.
+    // Each request the page sends records the address it was sent from.
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'sessionStorage', { configurable: true,
+        get() { throw new DOMException('The tab refused storage.', 'SecurityError'); } });
+      const sent: string[] = [];
+      Object.defineProperty(window, '__handoffAddresses', { value: sent });
+      const send = window.fetch.bind(window);
+      window.fetch = (...args) => { sent.push(location.href); return send(...args); };
+    });
+    await page.reload();
+    const requests: { url: string; body: string }[] = [];
+    page.on('request', request => { requests.push({ url: request.url(), body: request.postData() ?? '' }); });
+    // The page navigates as soon as the answer arrives, so the route keeps the issued token for the assertions.
+    let token = '';
+    await page.route('**/api/actions/checkout.recoveryStart', async route => {
+      const upstream = await route.fetch(); const body = await upstream.json(); token = body.value?.token ?? '';
+      await route.fulfill({ response: upstream, json: body });
+    });
+    const served = page.waitForResponse(response => new URL(response.url()).pathname === routes.completion[locale]);
+    const inspected = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.recovery'));
+    const card = page.locator(`[data-order="${f.orderRef}"]`);
+    await card.getByRole('button', { name: copy[locale].completeOrderPayment, exact: true }).click();
+    // The completion document is the build under test.
+    expect((await served).headers()[clientBuildHeader]).toMatch(client === 'scaffold' ? /^owned:sha256:/u : /^managed:sha256:/u);
+    await inspected;
+    expect(typeof token === 'string' && token.length > 0).toBe(true);
+    // The completion document reads with the credential the account control just issued.
+    expect((await inspected).postDataJSON()).toEqual({ token, action: 'inspect' });
+    await expect(page.locator('main')).toContainText(f.orderRef);
+    // The handoff fragment left the address before anything else read it, and never travelled in a request.
+    await expect(page).toHaveURL(new URL(routes.completion[locale], material.baseURL).href);
+    expect(requests.filter(({ url }) => url.includes('purchase-handoff') || url.includes(token))).toEqual([]);
+    expect((await page.evaluate(() => (window as unknown as { __handoffAddresses: string[] }).__handoffAddresses))
+      .filter(address => address.includes('#'))).toEqual([]);
+    // Only the payment-status actions carry the credential, in their bodies.
+    const carriers = requests.filter(({ body }) => body.includes(token)).map(({ url }) => new URL(url).pathname);
+    expect(carriers.length).toBeGreaterThan(0);
+    expect(carriers.filter(path => !['/api/actions/checkout.recovery', '/api/actions/checkout.read', '/api/actions/checkout.payment']
+      .includes(path))).toEqual([]);
   });
-  const inspected = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.recovery'));
-  const card = page.locator(`[data-order="${f.orderRef}"]`);
-  await card.getByRole('button', { name: copy[locale].completeOrderPayment, exact: true }).click();
-  await inspected;
-  expect(typeof token === 'string' && token.length > 0).toBe(true);
-  // The completion document reads with the credential the account control just issued.
-  expect((await inspected).postDataJSON()).toEqual({ token, action: 'inspect' });
-  await expect(page.locator('main')).toContainText(f.orderRef);
-  // The handoff fragment left the address before anything else read it, and never travelled in a request.
-  await expect(page).toHaveURL(new URL(routes.completion[locale], material.baseURL).href);
-  expect(urls.filter(url => url.includes('purchase-handoff') || url.includes(token))).toEqual([]);
-});
+}
 
 test('account contracts preserve the signed-in projection', async ({ page }) => {
   const { email, subscriptionId } = await purchase(page, undefined, true);
