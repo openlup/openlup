@@ -118,15 +118,17 @@ export const invoiceCorrectionResult = z.object({ contractVersion: z.literal('cu
 export const invoiceInput = z.object({ orderRef: guid, documentRef: guid.optional() });
 export const invoiceDownload = z.object({ contentType: id, fileName: id, base64: z.base64(), documents: z.never().optional(),
   kind: z.never().optional(), buyerSnapshot: z.never().optional() });
-// Native invoice history returns PostgreSQL timestamp text in the database's DateStyle.
+// Native invoice history returns PostgreSQL timestamp text in the database's DateStyle, so accept
+// any nonempty text that parses as an instant rather than one style.
+const invoiceDate = id.refine(value => Number.isFinite(Date.parse(value)));
 const invoiceDocument = z.object({ documentRef: id, invoiceRef: id, parentDocumentRef: nullableText,
-  role: z.enum(['original', 'correction', 'replacement']), status: id, issuedAt: nullableText,
+  role: z.enum(['original', 'correction', 'replacement']), status: id, issuedAt: invoiceDate.nullable(),
   clearance: z.object({ state: z.enum(['accepted', 'not_submitted', 'pending', 'rejected', 'not_required', 'unsupported']),
     reference: nullableText }).nullable(),
   documentKind: nullableText, artifact: z.enum(['invoice', 'correction']), providerDocumentNumber: nullableText,
   totalGrossMinor: signedMinor.nullable(), currency: money.shape.currency,
   emailState: z.enum(['not_requested', 'pending', 'provider_accepted', 'failed']), isCurrent: z.boolean(),
-  createdAt: text, downloadAvailable: z.boolean() });
+  createdAt: invoiceDate, downloadAvailable: z.boolean() });
 const buyerSnapshot = z.object({ name: nullableText, email: nullableText, taxId: nullableText, companyName: nullableText,
   source: id, addressSource: id, ordererProfileId: guid.nullable(), billingAddressId: guid.nullable(), legacyFallback: z.boolean(),
   address: z.object({ line1: nullableText, line2: nullableText.optional(), city: nullableText, postalCode: nullableText,
