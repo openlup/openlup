@@ -368,6 +368,7 @@
     "test/fixtures/client-unit/vite.config.mjs.txt",
     "test/editor-contracts.test.ts",
     "test/editor-mail.test.ts",
+    "test/recipes-e2e.test.ts",
     "test/subscription-models.test.ts",
     "test/subscription-routes.test.ts",
     "release-inputs/openlup-core-v0.43.0/manifest.json",
@@ -381,6 +382,7 @@
     "release-inputs/openlup-core-v1.5.1/snapshot.json",
     "release-inputs/openlup-core-v1.6.0/manifest.json",
     "release-inputs/openlup-core-v1.6.0/package-lock.json",
-    "release-inputs/openlup-core-v1.6.0/snapshot.json"
+    "release-inputs/openlup-core-v1.6.0/snapshot.json",
+    "release-inputs/openlup-core-v1.7.0/snapshot.json"
   ]
 }

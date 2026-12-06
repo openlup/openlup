@@ -2422,6 +2422,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.7.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/scaffold-client.mjs",
       "class": "public-output"
     },
@@ -2835,6 +2839,10 @@
     },
     {
       "path": "examples/neutral-store/test/quote-shipping.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/recipes-e2e.test.ts",
       "class": "public-output"
     },
     {
@@ -4498,6 +4506,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/api/recipe-guardrails.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/api/risk-contracts.api.md",
       "class": "public-output"
     },
@@ -4535,6 +4547,10 @@
     },
     {
       "path": "packages/platform/api/subscriptions-contracts.api.md",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/api/subscriptions-retention.api.md",
       "class": "public-output"
     },
     {
@@ -7998,6 +8014,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/recipe-cli/cmdPlan.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/recipe-cli/cmdScaffoldVerify.mjs",
       "class": "public-output"
     },
@@ -8011,6 +8031,10 @@
     },
     {
       "path": "packages/platform/src/lifecycle/recipe-cli/manifest.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/registry.mjs",
       "class": "public-output"
     },
     {
@@ -9266,6 +9290,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/recipe-guardrails/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/recipe-guardrails/schemas.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/risk/contracts/index.ts",
       "class": "public-output"
     },
@@ -9907,6 +9939,18 @@
     },
     {
       "path": "packages/platform/src/subscriptions/rescheduleTimeZonePolicy.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/retention/accountFacts.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/retention/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/retention/vocabulary.ts",
       "class": "public-output"
     },
     {
@@ -12502,6 +12546,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/recipe-guardrails/recipeGuardrails.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/risk/adapters.test.ts",
       "class": "public-output"
     },
@@ -12818,6 +12866,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/subscriptions/retentionBrowser.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/subscriptions/retrySchedulePolicy.test.ts",
       "class": "public-output"
     },
@@ -12971,6 +13023,10 @@
     },
     {
       "path": "public/platform/og/social-preview.png",
+      "class": "public-output"
+    },
+    {
+      "path": "recipes/AGENTS.template.md",
       "class": "public-output"
     },
     {
@@ -30082,6 +30138,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261206140000_managed_promoted_mixed_vat_orders.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -32847,6 +32907,10 @@
     },
     {
       "path": "tests/postgres/subscriptionRetainedRenewal.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/subscriptionRetentionFacts.test.ts",
       "class": "public-output"
     },
     {

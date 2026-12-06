@@ -2,10 +2,18 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 253,
-        "exactTailCount": 143,
-        "objectInventorySha256": "d6992e9f19512f4d14bff29b03dde2f04d28ebc89bd1c18818a5270ebca40a3a",
+        "count": 255,
+        "exactTailCount": 145,
+        "objectInventorySha256": "169f968de243b56c385dc9a4627f6a830aef0663a30373371894af6afc3c808f",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+            "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+          },
+          {
+            "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+            "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
+          },
           {
             "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
             "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"
@@ -1021,10 +1029,18 @@
         ]
       },
       "bootstrap": {
-        "count": 259,
-        "exactTailCount": 144,
-        "objectInventorySha256": "b496c96e9283d9f15784a265598e80db63a0752f8331315eebcb5d98ba418aab",
+        "count": 261,
+        "exactTailCount": 146,
+        "objectInventorySha256": "418a920ee3ff862f79069f04532b66d0ba666b1dcac73e9bb42f0e82fec7fbb3",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+            "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+          },
+          {
+            "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+            "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
+          },
           {
             "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
             "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"
@@ -2064,10 +2080,18 @@
         ]
       },
       "separate": {
-        "count": 259,
-        "exactTailCount": 144,
-        "objectInventorySha256": "c180bdd4114098dc53ab086fd7177d9e9d3c338433b01b42cbbb49c6895a1050",
+        "count": 261,
+        "exactTailCount": 146,
+        "objectInventorySha256": "c0a891c39c8054435592b607a7fbca36d0e3c8fc1f07bd55f2bbd890f3c38d2d",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+            "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+          },
+          {
+            "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+            "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
+          },
           {
             "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
             "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"
@@ -3107,10 +3131,18 @@
         ]
       },
       "admin-managed": {
-        "count": 257,
-        "exactTailCount": 143,
-        "objectInventorySha256": "96550d50bcca078ca4f2d3891b2b2c19b34f32bc4a10eaca48ebb65edde2c636",
+        "count": 259,
+        "exactTailCount": 145,
+        "objectInventorySha256": "bbfa294f6e72d0c4ab7fb0e1a3ae5abff916a5e88011239973d408baf6e9a8a4",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+            "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+          },
+          {
+            "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+            "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
+          },
           {
             "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
             "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"
@@ -4142,10 +4174,18 @@
         ]
       },
       "admin-operator": {
-        "count": 257,
-        "exactTailCount": 143,
-        "objectInventorySha256": "0a11250af507656ee5302475abdb33c61cf8ce524930e3b5047180aa9a677c76",
+        "count": 259,
+        "exactTailCount": 145,
+        "objectInventorySha256": "1dd6213c1ddf09af6c3f6eff54ccb57e08cda459bee0a4816c26ac59c0911e2d",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261206150000_tax_calculation_inclusive_class_rates.sql",
+            "sha256": "17665fdea75699cda431413be72c3eb0dd313a6439e4ecd78d205a695299cd71"
+          },
+          {
+            "file": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+            "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9"
+          },
           {
             "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
             "sha256": "a24ba0543a1dde9ef9ba9432f18be9a97f4b5fe9d19fc03fcfa07bf5a701edda"

@@ -29,6 +29,71 @@ function input(): SubscriptionForecastCalculationInput {
 }
 const counts: SubscriptionForecastCounts = { activeSubscriptionCount: 2, excludedSubscriptionCount: 1 };
 
+describe("buildSubscriptionInventoryForecast input reads", () => {
+  const config = { stockMasterProvider: "source-a", providerSchema: z.literal("source-a") };
+  const emptyForecast = {
+    generatedAt: AT,
+    horizonDays: 60,
+    protectionDays: 45,
+    demand: [],
+    supply: [],
+    providerCurrent: [],
+    openHardReservations: [],
+    stock: [],
+    ...counts,
+  };
+
+  it("reads forecast inputs in the 1.5.1 order", () => {
+    const reads: PropertyKey[] = [];
+    const request = new Proxy(emptyForecast, {
+      get(target, property, receiver) {
+        reads.push(property);
+        return Reflect.get(target, property, receiver);
+      },
+    });
+
+    buildSubscriptionInventoryForecast(request, config);
+
+    expect(reads).toEqual([
+      "generatedAt", "horizonDays", "protectionDays",
+      "demand", "supply", "providerCurrent", "providerCurrent", "openHardReservations", "stock",
+      "generatedAt", "horizonDays", "protectionDays",
+      "activeSubscriptionCount", "excludedSubscriptionCount",
+    ]);
+  });
+
+  it("propagates a primitive from the second generatedAt read before reading either count", () => {
+    const failure = "generatedAt unavailable";
+    let generatedAtReads = 0;
+    const countReads: string[] = [];
+    const request = {
+      ...emptyForecast,
+      get generatedAt() {
+        if (++generatedAtReads === 2) throw failure;
+        return AT;
+      },
+      get activeSubscriptionCount() {
+        countReads.push("activeSubscriptionCount");
+        return counts.activeSubscriptionCount;
+      },
+      get excludedSubscriptionCount() {
+        countReads.push("excludedSubscriptionCount");
+        return counts.excludedSubscriptionCount;
+      },
+    };
+
+    let thrown: unknown;
+    try {
+      buildSubscriptionInventoryForecast(request, config);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(failure);
+    expect(countReads).toEqual([]);
+  });
+});
+
 describe("separate dated forecast calculation and retained inventory forecast", () => {
   it("orders same-date supply before demand, sorts SKUs and separates protection from horizon gaps", () => {
     const request = input();

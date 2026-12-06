@@ -15,6 +15,7 @@ import {
   type TelemetryAdapterTestSubject,
   type TelemetryScenarioHarness,
 } from "@openlup/platform/observability/testing";
+import { validateRecipeManifest } from "@openlup/platform/recipe-guardrails";
 import {
   AXIOM_ORIGIN,
   AXIOM_STATIC_CAPABILITIES,
@@ -40,7 +41,6 @@ import {
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const RECIPE_ROOT = resolve(THIS_DIR, "..");
-const RECIPES_ROOT = resolve(RECIPE_ROOT, "..", "..");
 
 function collectRelativeFiles(dir: string, root: string): string[] {
   const entries = readdirSync(dir, { withFileTypes: true });
@@ -284,17 +284,15 @@ describe("recipes/observability/axiom — Stages 1 & 2 conformance", () => {
       liveQualification: { status: string; checklist: string };
       files: { allFiles: string[] };
     };
-    const schema = JSON.parse(
-      readFileSync(resolve(RECIPES_ROOT, "schema", "recipe.schema.json"), "utf8"),
-    ) as { properties: { domain: { enum: string[] }; sdkPolicy: { enum: string[] } } };
-
+    expect(validateRecipeManifest(manifest)).toEqual({ ok: true, errors: [] });
+    expect(validateRecipeManifest({ ...manifest, extraKey: true }).ok).toBe(false);
     expect(manifest.schemaVersion).toBe(1);
     expect(manifest.id).toBe("observability/axiom");
-    expect(schema.properties.domain.enum).toContain(manifest.domain);
+    expect(manifest.domain).toBe("observability");
     expect(manifest.providerKind).toBe("axiom");
     expect(manifest.status).toBe("exemplar");
     expect(manifest.openlupPlatformRange).toBe("^1.4.0");
-    expect(manifest.testedAgainstPlatformVersion).toBe("1.4.0-dev");
+    expect(manifest.testedAgainstPlatformVersion).toBe("1.6.0");
     expect(manifest.egressOrigins).toEqual([AXIOM_ORIGIN]);
     expect(manifest.sdkPolicy).toBe("zero-dep-fetch");
     expect(manifest.webhookAuth).toBe("none");

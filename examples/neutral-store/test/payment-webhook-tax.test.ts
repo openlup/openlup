@@ -235,13 +235,17 @@ test('CSP header keeps strict sandbox defaults when payment rail is inactive and
 
   const activeDirectives = {
     scriptSrc: ['https://js.gateway.example'],
+    styleSrc: ['https://css.gateway.example'],
     frameSrc: ['https://js.gateway.example', 'https://hooks.gateway.example'],
+    childSrc: ['https://child.gateway.example'],
     connectSrc: ['https://api.gateway.example', 'https://telemetry.gateway.example'],
     imgSrc: ['https://*.gateway.example'],
   };
   const active = buildContentSecurityPolicy(activeDirectives);
   assert.match(active, /script-src 'self' https:\/\/js\.gateway\.example/);
+  assert.match(active, /style-src 'self' 'unsafe-inline' https:\/\/css\.gateway\.example/);
   assert.match(active, /frame-src https:\/\/js\.gateway\.example https:\/\/hooks\.gateway\.example/);
+  assert.match(active, /child-src https:\/\/child\.gateway\.example/);
   assert.match(active, /connect-src 'self' https:\/\/api\.gateway\.example https:\/\/telemetry\.gateway\.example/);
   assert.match(active, /img-src 'self' https:\/\/\*\.gateway\.example/);
   assert.match(active, /frame-ancestors 'none'; base-uri 'none'; form-action 'self'$/);
@@ -511,6 +515,16 @@ test('buildContentSecurityPolicy and createApplication reject unsafe CSP tokens,
       () => buildContentSecurityPolicy({ scriptSrc: [bad], frameSrc: [], connectSrc: [], imgSrc: [] }),
       /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
       `expected rejection for ${JSON.stringify(bad)}`,
+    );
+    assert.throws(
+      () => buildContentSecurityPolicy({ styleSrc: [bad] }),
+      /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
+      `expected styleSrc rejection for ${JSON.stringify(bad)}`,
+    );
+    assert.throws(
+      () => buildContentSecurityPolicy({ childSrc: [bad] }),
+      /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
+      `expected childSrc rejection for ${JSON.stringify(bad)}`,
     );
   }
   assert.throws(

@@ -126,6 +126,25 @@ describe("canonical invoice position snapshot", () => {
       .toMatchObject({ valid: true, deliveryGrossCents: 1, shippingDiscountCents: 10 });
   });
 
+  it("validates promoted mixed-VAT items with equal-price tie-break and post-discount delivery split", () => {
+    // 3000 @ 8% + 3000 @ 23%, order discount = 1 -> eff [2999@8% (net 2777), 3000@23% (net 2439)].
+    // Shipping 1490 split on [2999, 3000] -> [745@8% (net 690), 745@23% (net 606)].
+    const items = [
+      canonicalItem({
+        orderItemId: "item-1", allocationOrdinal: 1, catalogTotalGrossMinor: 3000,
+        discountAllocatedMinor: 1, unitGrossMinor: 2999, totalGrossMinor: 2999,
+        unitNetMinor: 2777, totalNetMinor: 2777, vatRateBps: 800, vatRate: "8",
+      }),
+      canonicalItem({
+        orderItemId: "item-2", allocationOrdinal: 2, catalogTotalGrossMinor: 3000,
+        discountAllocatedMinor: 0, unitGrossMinor: 3000, totalGrossMinor: 3000,
+        unitNetMinor: 2439, totalNetMinor: 2439, vatRateBps: 2300, vatRate: "23",
+      }),
+    ];
+    expect(sumCanonicalInvoicePositions([...items, mixedDelivery(745, 690, 800), mixedDelivery(745, 606, 2300)], "storefront"))
+      .toMatchObject({ valid: true, grossCents: 7489, netCents: 6512, itemDiscountAllocatedCents: 1 });
+  });
+
   it.each([
     ["missing VAT bps", (rows: CanonicalRow[]) => { delete rows[0].vatRateBps; }],
     ["negative VAT", (rows: CanonicalRow[]) => { rows[0].vatRate = "-1"; rows[0].vatRateBps = -100; }],

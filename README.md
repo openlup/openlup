@@ -27,6 +27,19 @@ The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
+The prepared 1.7.0 set adds an experimental browser-safe retention entry,
+`@openlup/platform/subscriptions/retention`, with the cancellation-offer policy,
+pause vocabularies and strict parsing of managed account retention rows. It
+restores the 1.5.1 input read order of `buildSubscriptionInventoryForecast`,
+lets fulfillment dispatch recipients carry an optional subdivision code,
+and the starter validates its typed action contracts and can build an owned
+React and Vite client from the application root install. An experimental
+`@openlup/platform/recipe-guardrails` entry validates provider recipe and CSP
+manifests, and `openlup recipe` gains remote registries and wiring plans.
+Inclusive composed quotes can pin per-SKU VAT class rates. Mixed-VAT carts can take order-total discounts once the host applies
+the matching forward migration and opts in with `mixedVatOrderDiscounts`. See
+the [1.7.0 upgrade notes](packages/core/docs/guide/upgrade/v1-7-0.md).
+
 The 1.6.0 set helps adopters run the managed SQL chain on plain PostgreSQL 17.
 The [replay and restore recipe](packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md)
 covers restricted database administration, Auth and PostgREST, a managed-dump

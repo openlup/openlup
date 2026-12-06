@@ -32,7 +32,7 @@ const contact = z.strictObject({ schemaVersion: count, source: token, revision: 
 const selection = z.strictObject({ providerRef: nullable, carrierRef: nullable, serviceRef: nullable, deliveryKind: z.enum(["parcel-locker", "courier"]),
   pickupPoint: z.strictObject({ id: token, provider: token, name: s, address: z.strictObject({ line1: s, postalCode: s, city: s, country: s }) }).nullable() });
 const request = z.strictObject({ requestKey: token, fulfillmentRef: token, orderRef: token, orderNumber: nullable, parcelRef: nullable, contactRevision: contact,
-  recipient: z.strictObject({ name: nullable, email: nullable, phone: nullable, line1: s, line2: nullable, city: s, postalCode: s, country: s, deliveryInstructions: nullable,
+  recipient: z.strictObject({ name: nullable, email: nullable, phone: nullable, line1: s, line2: nullable, city: s, subdivision: nullable.optional(), postalCode: s, country: s, deliveryInstructions: nullable,
   courierInstructions: nullable }), lines: z.array(z.strictObject({ skuRef: s, title: nullable, quantity: n, productRef: nullable, packRef: nullable, lotRef: nullable.optional(),
   expirationDate: nullable.optional() })), selection });
 const evidence = z.strictObject({ commandFingerprint: token, contactRevision: contact, providerRef: token, carrierRef: nullable, serviceRef: nullable,

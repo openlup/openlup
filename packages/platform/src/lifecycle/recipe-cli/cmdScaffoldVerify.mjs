@@ -23,13 +23,20 @@ export async function runScaffoldSubcommand({ values, positionals, isJson, cwd, 
     values.status !== undefined ||
     values.region !== undefined ||
     values.catalog !== undefined ||
-    values["skip-tests"] !== undefined
+    values.registry !== undefined ||
+    values.ref !== undefined ||
+    values["allow-unverified"] !== undefined ||
+    values["include-platform"] !== undefined ||
+    values.capability !== undefined ||
+    values["skip-tests"] !== undefined ||
+    values["allow-scaffold"] !== undefined ||
+    values.env !== undefined
   ) {
     refuse(
       64,
       "OPENLUP_E_CLI_INPUT",
       "Invalid arguments for `openlup recipe scaffold`.",
-      "Usage: openlup recipe scaffold --domain <domain> --provider <slug> [--dest <dir>] [--force] [--verify] [--json]",
+      "Usage: openlup recipe scaffold --domain <domain> --provider <slug> [--dest <dir>] [--force] [--verify] [--skip-typecheck] [--json]",
     );
     return;
   }
@@ -225,13 +232,24 @@ export async function runScaffoldSubcommand({ values, positionals, isJson, cwd, 
   const verifyCommand = shellCommand(["recipe", "verify", destDisplay]);
   let verification = null;
   if (values.verify === true) {
-    verification = await verifyRecipeAtPath(destDisplay, { skipTests: false, json: isJson }, cwd);
+    verification = await verifyRecipeAtPath(
+      destDisplay,
+      {
+        skipTests: false,
+        skipTypecheck: values["skip-typecheck"] === true,
+        allowScaffold: true,
+        json: isJson,
+      },
+      cwd,
+    );
   }
 
   const exitCode = verification ? verification.exitCode : 0;
   const state = verification
     ? verification.exitCode === 0
-      ? "scaffolded-and-verified"
+      ? verification.state === "scaffold-only"
+        ? "scaffold-only"
+        : "scaffolded-and-verified"
       : verification.state
     : "scaffolded";
   const report = {
@@ -262,22 +280,33 @@ export async function runVerifySubcommand({ values, positionals, isJson, cwd, em
     values.provider !== undefined ||
     values.status !== undefined ||
     values.region !== undefined ||
+    values.capability !== undefined ||
+    values["include-platform"] !== undefined ||
     values.dest !== undefined ||
     values.catalog !== undefined ||
+    values.registry !== undefined ||
+    values.ref !== undefined ||
+    values["allow-unverified"] !== undefined ||
     values.force !== undefined ||
-    values.verify !== undefined
+    values.verify !== undefined ||
+    values.env !== undefined
   ) {
     refuse(
       64,
       "OPENLUP_E_CLI_INPUT",
       "Invalid arguments for `openlup recipe verify`.",
-      "Usage: openlup recipe verify <recipe-dir> [--skip-tests] [--json]",
+      "Usage: openlup recipe verify <recipe-dir> [--skip-tests] [--skip-typecheck] [--allow-scaffold] [--json]",
     );
     return;
   }
   const report = await verifyRecipeAtPath(
     positionals[1],
-    { skipTests: values["skip-tests"] === true, json: isJson },
+    {
+      skipTests: values["skip-tests"] === true,
+      skipTypecheck: values["skip-typecheck"] === true,
+      allowScaffold: values["allow-scaffold"] === true,
+      json: isJson,
+    },
     cwd,
   );
   emit(report, renderVerifyText(report, renderFinding));

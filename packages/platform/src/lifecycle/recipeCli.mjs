@@ -1,15 +1,16 @@
-// Tool-only CLI module for `openlup recipe list|show|add|scaffold|verify`.
+// Tool-only CLI module for `openlup recipe list|show|add|scaffold|verify|plan`.
 // Zero third-party dependencies, zero ambient environment reads, strict path/symlink hardening.
 import { promises as fs } from "node:fs";
 import { parseArgs } from "node:util";
 import { runAddSubcommand } from "./recipe-cli/cmdAdd.mjs";
 import { runListSubcommand, runShowSubcommand } from "./recipe-cli/cmdListShow.mjs";
+import { runPlanSubcommand } from "./recipe-cli/cmdPlan.mjs";
 import { runScaffoldSubcommand, runVerifySubcommand } from "./recipe-cli/cmdScaffoldVerify.mjs";
 import { RECIPE_CLI_HELP } from "./recipe-cli/constants.mjs";
 
 export { RECIPE_CLI_HELP };
 
-export async function runRecipeCommand(args, { emit, refuse, renderFinding, setJson }) {
+export async function runRecipeCommand(args, { emit, refuse, renderFinding, setJson, fetchImpl, cwd: explicitCwd }) {
   let parsed;
   try {
     parsed = parseArgs({
@@ -18,6 +19,11 @@ export async function runRecipeCommand(args, { emit, refuse, renderFinding, setJ
         help: { type: "boolean" },
         json: { type: "boolean" },
         catalog: { type: "string" },
+        registry: { type: "string" },
+        ref: { type: "string" },
+        "allow-unverified": { type: "boolean" },
+        "include-platform": { type: "boolean" },
+        capability: { type: "string" },
         domain: { type: "string" },
         provider: { type: "string" },
         status: { type: "string" },
@@ -26,6 +32,9 @@ export async function runRecipeCommand(args, { emit, refuse, renderFinding, setJ
         force: { type: "boolean" },
         verify: { type: "boolean" },
         "skip-tests": { type: "boolean" },
+        "skip-typecheck": { type: "boolean" },
+        "allow-scaffold": { type: "boolean" },
+        env: { type: "string" },
       },
       strict: true,
       allowPositionals: true,
@@ -52,15 +61,15 @@ export async function runRecipeCommand(args, { emit, refuse, renderFinding, setJ
     refuse(
       64,
       "OPENLUP_E_CLI_INPUT",
-      "Missing recipe subcommand (expected list, show, add, scaffold, or verify).",
-      "Use `openlup recipe list`, `openlup recipe show <id>`, `openlup recipe add <id>`, `openlup recipe scaffold --domain <d> --provider <p>`, or `openlup recipe verify <path>`.",
+      "Missing recipe subcommand (expected list, show, add, scaffold, verify, or plan).",
+      "Use `openlup recipe list`, `openlup recipe show <id>`, `openlup recipe add <id>`, `openlup recipe scaffold --domain <d> --provider <p>`, `openlup recipe verify <path>`, or `openlup recipe plan <id1> ...`.",
     );
     return;
   }
 
   const subcommand = positionals[0];
-  const cwd = await fs.realpath(process.cwd());
-  const ctx = { values, positionals, isJson, cwd, emit, refuse, renderFinding };
+  const cwd = await fs.realpath(explicitCwd ?? process.cwd());
+  const ctx = { values, positionals, isJson, cwd, fetchImpl, emit, refuse, renderFinding };
 
   if (subcommand === "list") {
     await runListSubcommand(ctx);
@@ -82,11 +91,15 @@ export async function runRecipeCommand(args, { emit, refuse, renderFinding, setJ
     await runVerifySubcommand(ctx);
     return;
   }
+  if (subcommand === "plan") {
+    await runPlanSubcommand(ctx);
+    return;
+  }
 
   refuse(
     64,
     "OPENLUP_E_CLI_INPUT",
     `Unknown recipe subcommand: ${subcommand}`,
-    "Use `openlup recipe list`, `openlup recipe show <id>`, `openlup recipe add <id>`, `openlup recipe scaffold --domain <d> --provider <p>`, or `openlup recipe verify <path>`.",
+    "Use `openlup recipe list`, `openlup recipe show <id>`, `openlup recipe add <id>`, `openlup recipe scaffold --domain <d> --provider <p>`, `openlup recipe verify <path>`, or `openlup recipe plan <id1> ...`.",
   );
 }

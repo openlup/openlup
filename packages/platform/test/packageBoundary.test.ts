@@ -273,7 +273,7 @@ describe("package source boundary", () => {
       "marketing/analytics/purchaseFacts.ts", "marketing/consentEvidence.ts",
       "commerce/index.ts", "commerce/contracts/index.ts", "commerce/server/index.ts",
       "invoicing/index.ts", "invoicing/contracts/index.ts",
-      "subscriptions/index.ts", "subscriptions/contracts/index.ts",
+      "subscriptions/index.ts", "subscriptions/contracts/index.ts", "subscriptions/retention/index.ts",
       "fulfillment/index.ts", "fulfillment/contracts/index.ts", "fulfillment/omnipack/index.ts", "fulfillment/bindings.ts", "fulfillment/contracts/bindings.ts", "composition/fulfillmentContribution.ts",
       "payments/index.ts", "payments/contracts/index.ts", "payments/stripe/index.ts", "payments/tpay/index.ts", "payments/testing/index.ts",
       "shipping/index.ts", "shipping/contracts/index.ts",
@@ -346,7 +346,7 @@ describe("package source boundary", () => {
       exports: Record<string, unknown>;
     };
     expect(manifest.exports["./package.json"]).toBe("./package.json");
-    assertModuleExports(modules, graph, manifest.exports, (path) => existsSync(join(SOURCE_ROOT, path)), ["account-support/read-contracts", "account-support/postgres", "commerce/server/postgres", "channels/server", "channels/testing", "risk/server", "company-identity/server", "operations/server", "marketing/server", "marketing/server/postgres", "commerce/server", "commerce/server/destinations", "commerce/server/native-checkout", "invoicing/postgres", "pricing/browser", "communications/resend", "communications/klaviyo", "communications/testing", "payments/stripe", "payments/tpay", "payments/testing", "catalog/testing", "tax/stripe", "fulfillment/omnipack", "fulfillment/native", "fulfillment/testing", "shipping/testing", "accounting/testing", "observability/testing", "storefront/testing"]);
+    assertModuleExports(modules, graph, manifest.exports, (path) => existsSync(join(SOURCE_ROOT, path)), ["account-support/read-contracts", "account-support/postgres", "commerce/server/postgres", "channels/server", "channels/testing", "risk/server", "company-identity/server", "operations/server", "marketing/server", "marketing/server/postgres", "commerce/server", "commerce/server/destinations", "commerce/server/native-checkout", "invoicing/postgres", "pricing/browser", "communications/resend", "communications/klaviyo", "communications/testing", "payments/stripe", "payments/tpay", "payments/testing", "catalog/testing", "tax/stripe", "fulfillment/omnipack", "fulfillment/native", "fulfillment/testing", "shipping/testing", "accounting/testing", "observability/testing", "storefront/testing", "subscriptions/retention"]);
   });
 
   it("bundles the marketing server entry without PostgreSQL adapters or the optional pg peer", async () => {

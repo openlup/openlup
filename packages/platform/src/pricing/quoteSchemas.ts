@@ -314,8 +314,6 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
 
         if (!allowMixedVatRates) return false;
         if (quote.discounts.some((discount) => discount.appliesTo === "line")) return false;
-        // The native order-draft writer allocates an order discount to stored items differently.
-        if (discountTotal > 0) return false;
         const lineTaxConsistent = quote.lines.every((line) => {
           const expected = splitIncludedVat(line.lineSubtotalGross.amountMinor, line.tax.vatRateBps);
           return (

@@ -7,7 +7,7 @@ const text = z.string().nullable();
 export const nativeDeliveryContactSchema = z.object({
   schemaVersion: z.literal(1), source: z.string().trim().min(1).max(80), revision: z.number().int().positive(),
   recipientName: text, contactEmail: text, contactPhone: text, line1: text, line2: text,
-  city: text, postalCode: text, country: text, selectedDelivery: z.record(z.string(), z.unknown()).nullable(),
+  city: text, subdivision: text.optional(), postalCode: text, country: text, selectedDelivery: z.record(z.string(), z.unknown()).nullable(),
   deliveryInstructions: text, courierInstructions: text,
 }).strict();
 const scope = z.enum(['baseline','order_override','parcel','legacy_inferred','missing']);
@@ -49,6 +49,7 @@ function normalizedContact(value: z.infer<typeof nativeDeliveryContactSchema> | 
   return { ...value, source: value.source.trim(), recipientName: nullable(value.recipientName),
     contactEmail: nullable(value.contactEmail), contactPhone: nullable(value.contactPhone),
     line1: nullable(value.line1), line2: nullable(value.line2), city: nullable(value.city),
+    ...(value.subdivision !== undefined ? { subdivision: nullable(value.subdivision) } : {}),
     postalCode: nullable(value.postalCode), country: nullable(value.country),
     deliveryInstructions: nullable(value.deliveryInstructions), courierInstructions: nullable(value.courierInstructions) };
 }
