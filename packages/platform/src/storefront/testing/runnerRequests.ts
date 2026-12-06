@@ -30,9 +30,11 @@ export function requestFold(run: RunName, control: EffectiveControl, createLimit
     if (counters.replays > REPLAYS_PER_ACTION) replayExceededAt ??= step;
     return counters.replays > REPLAYS_PER_ACTION;
   };
+  const controlEligible = (step: number, facts: RequestFacts, observationChannel: boolean) =>
+    step >= control.start && (control.blocked.includes(facts.operation) || (observationChannel && control.blocked.includes("read")));
   const decide = (step: number, facts: RequestFacts, armed: boolean, active: boolean, count: typeof counters): Exclude<DecisionReason, "observer_fault"> => {
     const kind = classifyRequest(facts);
-    const eligible = step >= control.start && (control.blocked.includes(facts.operation) || (kind.observationChannel && control.blocked.includes("read")));
+    const eligible = controlEligible(step, facts, kind.observationChannel);
     if (eligible && active) blockedSetSeen += 1;
     if (kind.charge === "replays" && (active ? chargeReplay(step) : ++count.replays > REPLAYS_PER_ACTION)) return "replay_budget";
     if (kind.charge === "creates") {
@@ -59,6 +61,12 @@ export function requestFold(run: RunName, control: EffectiveControl, createLimit
     },
     evaluate(step: number, facts: RequestFacts, armed: boolean) {
       return decide(step, facts, armed, true, counters);
+    },
+    attributeLateDecision(step: number, facts: RequestFacts, reason: DecisionReason) {
+      // Late evaluations still establish pass-level control attribution without charging an open step's budget.
+      const kind = classifyRequest({ ...facts, decision: requestDisposition(reason) });
+      if (controlEligible(step, facts, kind.observationChannel)) blockedSetSeen += 1;
+      if (reason === "control" && kind.blockedObservation) blockedObservations += 1;
     },
     close(step: number, ledger: Ledger | null, resolved: readonly ResolvedRequest[]) {
       let observed = 0;

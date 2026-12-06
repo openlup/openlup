@@ -176,12 +176,12 @@ export async function runScenarioPass(
       const decision = judge.checkpoint();
       if (decision.kind === "halted" || decision.kind === "stop_candidate") {
         termination = decision;
-        return pass();
+        break;
       }
       if (decision.kind === "settle" && index < scenario.steps.length) index = scenario.steps.length - 1;
     }
-    termination = { kind: "complete", step: null };
-    if (database !== undefined) {
+    if (judge.checkpoint().kind === "complete") termination = { kind: "complete", step: null };
+    if (termination.kind === "complete" && database !== undefined) {
       const step = scenario.steps.length;
       const count = await readObserver(step, "database", database);
       if (count === null) termination = { kind: "halted", step };
@@ -190,5 +190,7 @@ export async function runScenarioPass(
   } finally {
     await cleanup();
   }
+  const finalDecision = judge.checkpoint();
+  if (finalDecision.kind === "halted") termination = finalDecision;
   return pass();
 }

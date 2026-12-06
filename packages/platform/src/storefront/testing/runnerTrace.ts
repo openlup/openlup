@@ -65,8 +65,8 @@ export type JudgementPolicy = {
 };
 
 /** Copy the ledger at the effect boundary, even when a port reuses its result object. */
-export function projectLedger({ orders, payableOrders, holds, attempts, captures }: Ledger): Ledger {
-  return { orders, payableOrders, holds, attempts, captures };
+export function projectLedger(ledger: Ledger): Ledger {
+  return structuredClone(ledger);
 }
 
 /** The one handoff from the recorder's buffers to the final fold. */

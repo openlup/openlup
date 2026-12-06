@@ -190,12 +190,12 @@ function fieldMeasurement(events: readonly Observation[], target: Locator, step:
 }
 
 function effectHalted(observations: readonly Observation[], step: number, underControl: boolean): boolean {
-  return observations.some((event, position) => event.step === step && (
+  return observations.some((event, position) =>
     (event.kind === "fault" && haltingFault(event)) || event.kind === "edit_missing" ||
     (event.kind === "fill" && event.status !== "pending" &&
       fieldStatus(fieldMeasurement(observations.slice(0, position), event.target, step), event.need, event.second, event.value) === "arrange_failed") ||
     (!underControl && event.kind === "arrange" && (event.status === "rejected" || event.status === "unsatisfied"))
-  ));
+  );
 }
 
 function addFault(event: Fault, run: RunName, at: string, outcome: string | undefined, add: AddFinding): void {
@@ -230,9 +230,10 @@ function orderFindings(findings: Judged[]): Judged[] {
 }
 
 function judgeInteractions(
-  events: readonly Observation[], run: RunName, index: number, at: string, scenario: StorefrontScenario, check: boolean, add: AddFinding,
+  events: readonly Observation[], run: RunName, index: number, where: (step: number | null) => string, scenario: StorefrontScenario, check: boolean, add: AddFinding,
 ) {
   const step = scenario.steps[index];
+  const at = where(index);
   const anchor = (target: Locator) => `${target.namespace}:${target.name}`;
   for (const [position, event] of events.entries()) {
     const diagnostic = () => {
@@ -270,7 +271,7 @@ function judgeInteractions(
     } else if (event.kind === "fault") {
       // The sampling attempt is evidence even if an earlier hard fault already ended the step.
       if (!event.afterSettle || !effectHalted(events.slice(0, position), index, !check)) {
-        addFault(event, run, at, step?.kind === "outcome" ? step.outcome : undefined, add);
+        addFault(event, run, where(event.step), step?.kind === "outcome" ? step.outcome : undefined, add);
       }
     } else if (event.kind === "edit_missing") {
       add("arrange_failed", "edit", run, index, { at, name: `field:${event.name}` });
@@ -354,13 +355,14 @@ export function createPassJudgement(
   let databaseAfter: number | null = null;
   let decision: Checkpoint = { kind: "complete", step: null };
   let index: number | null = null;
-  let startedSteps = false;
   let events: Observation[] = [];
-  let arrivals = new Map<number, Arrival>();
+  const arrivals = new Map<number, Arrival>();
+  let commands: VerdictStep["commands"] = [];
   type Evaluated = { request: Arrival; facts: RequestFacts };
   let evaluated = new Map<number, Evaluated>();
   let resolved: ResolvedRequest[] = [];
   const atStart = `Before the arrangement of the ${run} run`;
+  const where = (step: number | null) => step === null ? atStart : describe(step, run);
   const findingsAtStart = findings.length;
   const end = (event: Extract<Observation, { kind: "close" }>, index: number) => {
     const { path, elapsedMs, ledger } = event;
@@ -375,7 +377,7 @@ export function createPassJudgement(
     const produced = events.find(item => item.kind === "outcome" && item.status === "succeeded");
     const expected = step?.kind === "expect" ? progressOf(step, policy.changedPayloadPolicy) : null;
 
-    judgeInteractions(events, run, index, at, scenario, !underControl, add);
+    judgeInteractions(events, run, index, where, scenario, !underControl, add);
     let halted = effectHalted(events, index, underControl);
     if (!halted && offers?.kind === "offers" && expected !== null && anchors.includes(`state:${expected.state}`)
       && (lookup?.kind !== "lookup" || lookup.measurement?.visible !== false)) {
@@ -392,7 +394,7 @@ export function createPassJudgement(
       : step.kind === "arrange" || step.kind === "rearrange" ? "arrange" : step.kind === "expect" ? "observe" : "stimulus";
     steps.push({ index, run, phase, action: step?.kind === "act" && begin?.kind === "begin" && !begin.skipped ? step.action : null,
       expectedAnchor: expected === null ? null : `state:${expected.state}`,
-      observedAnchors: anchors, path, elapsedMs, commands: [...arrivals.values()].map(commandEntry), ledger: ledger === null ? null : { ...ledger } });
+      observedAnchors: anchors, path, elapsedMs, commands, ledger: ledger === null ? null : structuredClone(ledger) });
 
     // A skipped action that remains offered while the next state is absent did not auto-progress.
     const skipped = control.cleanSkip === null ? undefined : scenario.steps[control.cleanSkip];
@@ -429,10 +431,9 @@ export function createPassJudgement(
 
   const observe = (event: Observation) => {
     if (event.kind === "begin") {
-      startedSteps = true;
       index = event.step;
       events = [event];
-      arrivals = new Map();
+      commands = [];
       evaluated = new Map();
       resolved = [];
       budget.begin(event.submitsCreate);
@@ -443,16 +444,22 @@ export function createPassJudgement(
       if (event.phase === "before") databaseBefore = event.count;
       else databaseAfter = event.count;
     } else if (event.kind === "arrival") {
-      if (event.step === index) {
-        arrivals.set(event.request.ordinal, event.request);
-        budget.arrive(event.step ?? -1, event.request);
+      arrivals.set(event.request.ordinal, event.request);
+      budget.arrive(event.step ?? -1, event.request);
+      // The verdict keeps every command owned by this step, even after its settled evidence is closed.
+      if (event.step !== null && event.step === (index ?? steps.at(-1)?.index)) {
+        commands.push(commandEntry(event.request));
       }
     } else if (event.kind === "evaluate") {
-      const request = event.step === index ? arrivals.get(event.ordinal) : undefined;
+      const request = arrivals.get(event.ordinal);
       if (request === undefined) return;
       const facts = { ...request, ordersBefore: event.ordersBefore };
-      budget.evaluate(event.step ?? -1, facts, event.armed);
-      evaluated.set(event.ordinal, { request, facts });
+      if (event.step === index) {
+        budget.evaluate(event.step ?? -1, facts, event.armed);
+        evaluated.set(event.ordinal, { request, facts });
+      } else {
+        budget.attributeLateDecision(event.step ?? -1, facts, event.reason);
+      }
     } else if (event.kind === "disposition") {
       const item = event.step === index ? evaluated.get(event.ordinal) : undefined;
       if (item !== undefined) resolved.push({ ...item, value: event.value, reason: event.reason });
@@ -460,11 +467,17 @@ export function createPassJudgement(
       const closed = end(event, index);
       if (decision.kind !== "halted") decision = closed;
       index = null;
-      arrivals = new Map();
-      evaluated = new Map();
-    } else if (event.kind === "fault" && ((event.step === null && (!startedSteps || event.operation !== "request_ledger")) || event.operation === "database")) {
-      addFault(event, run, event.step === null ? atStart : describe(event.step, run), undefined, add);
-      if (haltingFault(event)) decision = { kind: "halted", step: event.step };
+    } else if (event.kind === "fault") {
+      // Keep faults that arrive during an open step in occurrence order, even when their request belongs to an earlier step.
+      if (index !== null && (event.operation === "request_ledger" || event.step === index)) {
+        events.push(event);
+      } else {
+        addFault(event, run, where(event.step), undefined, add);
+        // Cleanup can halt a completed pass. The stop-at decision was already made at close.
+        if (haltingFault(event) && decision.kind !== "stop_candidate" && decision.kind !== "halted") {
+          decision = { kind: "halted", step: event.step };
+        }
+      }
     } else if (index !== null && event.step === index) events.push(event);
   };
   return {
@@ -520,8 +533,9 @@ export function judgeRunTrace(trace: RunTrace, scenario: StorefrontScenario, pol
     const clean = folded[0];
     const { request, anchor } = policy.stopAt;
     if (clean?.decision.kind === "stop_candidate") {
+      const beforeSafety = findings.length;
       judgeSafety(clean.record, scenario, describe, add);
-      if (findings.length === 0) return { kind: "stopped", stoppedAt: request, steps: clean.record.steps };
+      if (findings.length === beforeSafety) return { kind: "stopped", stoppedAt: request, steps: clean.record.steps };
     }
     const last = clean?.record.steps.at(-1);
     const first = orderFindings(findings)[0];

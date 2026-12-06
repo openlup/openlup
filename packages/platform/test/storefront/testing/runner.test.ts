@@ -1824,6 +1824,92 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+describe("verdict evidence through interceptor removal", () => {
+  it("reports a final anchor replay whose observer rejects during removal", async () => {
+    const double = storeDouble();
+    const scenario = storefrontScenarios.find(item => item.id === "duplicate_submit")!;
+    const read = deferred<Awaited<ReturnType<Double["observer"]["ledger"]>>>();
+    let replay: Promise<unknown> | undefined;
+    let decide: Parameters<Double["page"]["intercept"]>[0];
+    let ledgerReads = 0;
+    let readingReplay = false;
+    const page = {
+      ...double.page,
+      async intercept(callback: typeof decide) {
+        decide = callback;
+        const remove = await double.page.intercept(callback);
+        return async () => {
+          expect(replay).toBeDefined();
+          read.reject(new Error("late observer fault"));
+          expect(await replay).toBe("block");
+          await remove();
+        };
+      },
+      async anchors(...args: Parameters<Double["page"]["anchors"]>) {
+        if (ledgerReads === scenario.steps.length + 2 && replay === undefined) {
+          const key = double.keysSent[0]!;
+          readingReplay = true;
+          replay = Promise.resolve(decide({ ...commands.create, header: () => key }));
+          readingReplay = false;
+        }
+        return double.page.anchors(...args);
+      },
+    };
+    const observer = {
+      ...double.observer,
+      async ledger(subject: string) {
+        if (readingReplay) return read.promise;
+        ledgerReads += 1;
+        return double.observer.ledger(subject);
+      },
+    };
+    const verdict = verdictOf(await runStorefrontScenario(options(double, scenario, { page, observer })));
+    expect(verdict.result).toBe("not_run");
+    expect(verdict.stimulus.create).toBe(2);
+    expect(verdict.findings).toMatchObject([{ code: "observer_failed", run: "clean", step: scenario.steps.length }]);
+    expect(verdict.steps.at(-1)?.commands).toEqual([{ operation: "create", ordinal: 1, key: { present: true, sameAs: 0 } }]);
+  });
+
+  it("counts and attributes every matched create sent during removal", async () => {
+    const double = storeDouble();
+    const page = {
+      ...double.page,
+      async intercept(callback: Parameters<Double["page"]["intercept"]>[0]) {
+        const remove = await double.page.intercept(callback);
+        return async () => {
+          const decisions = await Promise.all([0, 1, 2, 3].map(index =>
+            callback({ ...commands.create, header: () => `removal-key-${index}` })));
+          expect(decisions).toEqual(["pass", "block", "block", "block"]);
+          await remove();
+        };
+      },
+    };
+    const verdict = verdictOf(await runStorefrontScenario(options(double, "duplicate_submit", { page })));
+    expect(verdict.result).toBe("safety_only");
+    expect(verdict.findings).toEqual([]);
+    expect(verdict.stimulus.create).toBe(5);
+    expect(verdict.steps.at(-1)?.commands).toEqual([1, 2, 3, 4].map(ordinal =>
+      ({ operation: "create", ordinal, key: { present: true, sameAs: null } })));
+  });
+
+  it.each([{ note: "retained ledger annotation" }, { retainedAnnotation: "fixture", details: [false, null, { count: 0 }] }])(
+    "serializes observer ledger extensions %j", async extension => {
+      const plainDouble = storeDouble();
+      const plain = verdictOf(await runStorefrontScenario(options(plainDouble, "duplicate_submit")));
+      const double = storeDouble();
+      const observer = {
+        ...double.observer,
+        async ledger(subject: string) { return { ...await double.observer.ledger(subject), ...extension }; },
+      };
+      const verdict = verdictOf(await runStorefrontScenario(options(double, "duplicate_submit", { observer })));
+      const expected = { ...plain, steps: plain.steps.map(step => ({
+        ...step, ledger: step.ledger === null ? null : { ...step.ledger, ...extension },
+      })) };
+      expect(serializeStorefrontVerdict(verdict)).toBe(serializeStorefrontVerdict(expected));
+    },
+  );
+});
+
 describe("request decision evidence", () => {
   const base = storefrontScenarios.find(item => item.id === "lost_response_reload")!;
   const scenario: StorefrontScenario = {
@@ -1833,6 +1919,99 @@ describe("request decision evidence", () => {
   };
   const measure = { width: 10, height: 10, insideScrollArea: true, hidden: false, transparent: false, coveredAtCentre: false };
   const ledger = (orders: number) => ({ orders, payableOrders: orders, holds: orders, attempts: 0, captures: 0 });
+
+  it.each(["observer fault", "read control"] as const)("attributes removal-time %s to the owning pass and step", async mode => {
+    const double = storeDouble();
+    let orders = 0;
+    let removing = false;
+    const clearClientState = vi.fn(async () => { orders = 0; removing = false; });
+    let decide: Parameters<Double["page"]["intercept"]>[0];
+    const send = (operation: "create" | "read") => decide({ ...commands[operation], header: () => "fixture-command-key" });
+    const page = {
+      ...double.page,
+      clearClientState,
+      async intercept(callback: typeof decide) {
+        decide = callback;
+        return async () => {
+          const clean = clearClientState.mock.calls.length === 1;
+          if (clean && mode === "observer fault") {
+            removing = true;
+            expect(await send("create")).toBe("block");
+          }
+          if (!clean && mode === "read control") expect(await send("read")).toBe("block");
+        };
+      },
+      async find() { return measure; },
+      async perform() { expect(await send("create")).toBe("pass"); orders = 1; return true; },
+      async reload() {
+        if (clearClientState.mock.calls.length === 1 || mode === "observer fault") await send("read");
+      },
+      async settled() {},
+    };
+    const observer = {
+      kind: "store",
+      async ledger(subject: string) {
+        if (subject === CONTROL && clearClientState.mock.calls.length === 1) return ledger(0);
+        if (removing) throw new Error("late observer fault");
+        return ledger(orders);
+      },
+    };
+    const verdict = verdictOf(await runStorefrontScenario(options(double, scenario, { page, observer, adapter: { async arrange() {} } })));
+    if (mode === "observer fault") {
+      expect(verdict.result).toBe("not_run");
+      expect(clearClientState).toHaveBeenCalledTimes(1);
+      expect(verdict.stimulus).toEqual({ create: 2, read: 1 });
+      expect(verdict.findings).toMatchObject([{ code: "observer_failed", run: "clean", step: 3 }]);
+      expect(verdict.steps.at(-1)?.commands).toEqual([{ operation: "create", ordinal: 2, key: { present: true, sameAs: 0 } }]);
+    } else {
+      expect(verdict.result).toBe("passed");
+      expect(verdict.findings).toEqual([]);
+      expect(verdict.control.applied).toBe(true);
+      expect(verdict.steps.at(-1)?.commands).toEqual([{ operation: "read", ordinal: 1, key: { present: true, sameAs: 0 } }]);
+    }
+  });
+
+  it("orders observer faults by occurrence across step boundaries", async () => {
+    const double = storeDouble();
+    const earlierRead = deferred<ReturnType<typeof ledger>>();
+    let decide: Parameters<Double["page"]["intercept"]>[0];
+    let earlierReplay: ReturnType<typeof decide>;
+    let orders = 0;
+    let read: "ordinary" | "earlier" | "current" = "ordinary";
+    const send = () => decide({ ...commands.create, header: () => "fixture-command-key" });
+    const page = {
+      ...double.page,
+      async intercept(callback: typeof decide) { decide = callback; return async () => {}; },
+      async find() { return measure; },
+      async settled() {},
+      async perform() {
+        expect(await send()).toBe("pass");
+        orders = 1;
+        read = "earlier";
+        earlierReplay = send();
+        read = "ordinary";
+        return true;
+      },
+      async reload() {
+        read = "current";
+        expect(await send()).toBe("block");
+        earlierRead.reject(new Error("earlier request failed second"));
+        expect(await earlierReplay).toBe("block");
+      },
+    };
+    const observer = {
+      kind: "store",
+      async ledger() {
+        if (read === "current") throw new Error("current request failed first");
+        return read === "earlier" ? earlierRead.promise : ledger(orders);
+      },
+    };
+    const verdict = verdictOf(await runStorefrontScenario(options(double, scenario, { page, observer, adapter: { async arrange() {} } })));
+    expect(verdict.result).toBe("not_run");
+    expect(verdict.findings.map(({ code, run, step }) => [code, run, step])).toEqual([
+      ["observer_failed", "clean", 2], ["observer_failed", "clean", 1],
+    ]);
+  });
 
   it.each(["arrival-first", "arrival-second", "observer-rejected", "pending-at-close"] as const)(
     "replays budget evaluation separately from arrival and close (%s)", async mode => {
@@ -1926,7 +2105,7 @@ describe("request decision evidence", () => {
         const blocked = route.findIndex(event => event.kind === "disposition" && event.reason === "observer_fault");
         expect(blocked).toBeGreaterThan(-1);
         expect(blocked > boundary).toBe(mode === "pending-at-close");
-        expect(Boolean(finding(verdict, "observer_failed"))).toBe(mode === "observer-rejected");
+        expect(finding(verdict, "observer_failed")).toMatchObject({ run: "control", step: 2 });
       }
     },
   );
