@@ -81,13 +81,14 @@ to `@openlup/platform/adapter-kit` with dynamic platform versioning and
 isolated TypeScript typecheck (`--skip-typecheck`) plus bounded Vitest stderr
 capture during `openlup recipe verify`.
 
-Migration: `openlup recipe verify` now runs an isolated TypeScript typecheck and
-exits `74` (`OPENLUP_E_RECIPE_TSC_MISSING`) when TypeScript is not installed
-locally; install TypeScript in the application or pass `--skip-typecheck`.
-Standalone `openlup recipe verify` also exits `1`
+Migration: Every recipe verification (`openlup recipe verify`,
+`openlup recipe add --verify` and `openlup recipe scaffold --verify`) now runs an
+isolated TypeScript typecheck and exits `74` (`OPENLUP_E_RECIPE_TSC_MISSING`) when
+TypeScript is not installed locally; install TypeScript in the application or
+pass `--skip-typecheck`. Standalone `openlup recipe verify` also exits `1`
 (`OPENLUP_E_RECIPE_SCAFFOLD_UNIMPLEMENTED`) on unimplemented scaffold skeletons
-unless `--allow-scaffold` is passed; `openlup recipe scaffold --verify` exits
-`0` with `state: "scaffold-only"`. Other existing invocations need no action.
+unless `--allow-scaffold` is passed; a successful `openlup recipe scaffold --verify`
+exits `0` with `state: "scaffold-only"`.
 
 ### Provider recipe guardrails subpath and forward-tolerant manifest v1.1
 
