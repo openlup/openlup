@@ -921,7 +921,7 @@ test('HTTP validates the binding envelope before routing and releasing cookies',
     ['refusal without code', () => ({ ok: false }), 'starter_response_invalid'],
     ['refusal with invalid status', () => ({ ok: false, code: 'example', status: 201 }), 'starter_response_invalid'],
     ['success without value', () => ({ ok: true }), 'starter_response_invalid'],
-    ['undefined result', () => undefined, 'starter_dependency_unavailable'],
+    ['undefined result', () => undefined, 'starter_response_invalid'],
     ['throwing binding', () => { throw new Error('test binding unavailable'); }, 'starter_dependency_unavailable'],
   ] as const) {
     await t.test(label, async () => {

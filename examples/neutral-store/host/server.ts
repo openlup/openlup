@@ -334,8 +334,6 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       if (!checkedOperation) {
         if (result.ok) sendActionSuccess(result);
         else sendJson(response, result.status ?? 409, result);
-      } else if (result === undefined) {
-        sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
       } else if (isActionSuccess(result)) {
         sendActionSuccess(result, context.actor);
       } else if (isActionRefusal(result)) {
