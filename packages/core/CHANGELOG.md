@@ -10,6 +10,25 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.7.0]
+
+- Publishable on the npm `latest` dist-tag as `1.7.0`, from tag
+  `openlup-core-v1.7.0`.
+
+### Starter application (examples/neutral-store)
+
+The starter validates account, subscription, return and catalogue action contracts declared in `shared/operation-types.ts`. If a binding returns an invalid success, keep the command key and reread the affected state before repeating an action that can write.
+
+- A manually declared React/Vite starter client can build, type-check and run from the single npm installation at the application root. Set `host.client.dependencyMode` to `"application"` and use the Vite commands documented in the starter guide.
+
+Migration: Upgrade replaces pristine managed client dispatch, development scripts and the application package manifest. Reconcile customized copies with the target files and install the new root lock with `npm ci`. Keep existing owned declarations, source and isolated npm files. Application mode refuses local npm recipes or installs, missing root lock entries or installed packages, and unsupported build or development commands. Run `npm install` at the application root and commit the lockfile if a required lock entry is missing. No installed-policy step.
+
+The starter documents quote, checkout, payment and sign-in contracts in `shared/operation-types.ts`. If an installed binding returns an invalid success, the action answers `starter_response_invalid` and the purchase client can reread authoritative state with the original command identity.
+
+- Copy checkout, payment status and recovery with `./lifecycle scaffold client` after the application root install. The command activates the copied client for an absent or byte-pristine proof declaration. Live fixture preview labels owned checkout with the same simulated-order message as built preview.
+
+Migration: Upgrade replaces the pristine managed scaffold, template, host and development files and removes the managed template’s npm recipe. Reconcile customized managed files with the target and retain existing owned proof, client source and isolated npm files. New copies use the root install. For edited proof files merge the printed host declaration. If activation stops after copying, follow the reported recovery paths and run fixture proof before removing them. No installed-policy step.
+
 ## [1.6.0]
 
 - Publishable on the npm `latest` dist-tag as `1.6.0`, from tag
@@ -200,83 +219,3 @@ Migration: Upgrade installs the managed `shared/operation-types.ts` and replaces
   `openlup-core-v1.5.1`.
 
 - The package README now opens with what Core gives a subscription-first store, summarizes what is new in 1.5.0, and has a sharper npm description and keywords. The adoption and starter guides no longer pin the demo store to an older release. No code, API or schema changes.
-
-## [1.5.0]
-
-- Publishable on the npm `latest` dist-tag as `1.5.0`, from tag
-  `openlup-core-v1.5.0`.
-
-- `openlup-context search` no longer reports a word that a declaration file mentions only in a comment as a declaration occurrence. A query such as `PostgreSQL enqueue transaction` now ranks the matching guide and package documentation above comment prose in unrelated declarations.
-
-- The reader guide adds generated reference pages for storefront scenarios, the storefront verdict with each finding code's cause, fix and part at fault, and storefront capabilities.
-
-- The reader guide adds a page on resuming one purchase across reloads and lost responses in your own browser UI: the identity roles, the controller's bindings, the answer classifiers, the snapshot in TypeScript and React, the anchor names, and how to prove the page and repair a red storefront verdict. The troubleshooting page lists the storefront proof codes.
-
-- Filter `sqlAndSettingsDelta.portableAdvisories` in `openlup-context impact` to advisories whose `introducedIn` falls within the traversed upgrade window, and report `hiddenDormantSubpathsCount` when dormant new-domain subpaths are hidden.
-
-- Add offline upgrade impact analysis (`openlup-context impact`), capability-aware upgrade verification (`openlup-context doctor`), idempotent `AGENTS.md` managed-block sync (`openlup-context agents-sync`), the `impact_openlup_upgrade` MCP tool, and the bundled upgrade skill at `skills/openlup-upgrade/SKILL.md`.
-
-- `release-gates.json` gains `pack.upgrade`: versioned upgrade pages (`docs/guide/upgrade/v<version>.md`) form their own pack class with packed-byte, file and per-page caps, and no longer count toward `pack.guide`. The change is additive; the tarball totals still count every file.
-
-### Starter application (examples/neutral-store)
-
-- Each release set now commits its starter snapshot, and after publication its manifest and lock, under `examples/neutral-store/release-inputs/openlup-core-v<version>/` on the default branch. The adoption and starter guide pages name that directory.
-
-- `./lifecycle origin` prints as JSON the starter version a store was extracted from, read from `.starter-origin.json`; a store without a readable record gets a refusal with its fix.
-
-Migration: Upgrade replaces pristine `lifecycle.mjs`, `lifecycle-refusals.mjs` and `test/lifecycle.test.ts`. No installed-policy step.
-
-- The starter's payment-status page shows a signed-in buyer's pending payment attempt as awaiting the payment authority when the page holds no recovery token and no continuation that admits the attempt, and keeps reading it within the existing re-read limits, so a later capture is shown without a reload. The page offers no control on that attempt, also when a continuation that showed the sandbox controls lapses while the page reads. `checkout.payment` `inspect` answers the order's own client in that case, for an initial checkout order only, with exactly the order reference, the attempt reference, its state, whether payment is blocked and `readerAuthority: 'customer'`. Every refusal on that path is the answer the caller got before. Settling still requires the token or the continuation, and a continuation refused for its order keeps its refusal.
-
-Migration: pristine managed files are replaced. If apply reports local edits to `host/checkout-recovery.ts` or `client/pages/checkout.ts`, reconcile the signed-in client's attempt read and its view. No installed-policy step.
-
-- The starter's payment-status page shows any pending payment attempt as awaiting the payment authority, with only the sandbox controls that settle that attempt and never a control that begins another one. Every status read of the page, the first load included, starts in the status re-read state machine: while an attempt is pending, the page reads again 4 seconds after each read finishes, at most 60 times, and stops when the order reaches a final status, when the host refuses a read, when the buyer hides or leaves the page, or when client navigation replaces it. When a re-read of a pending attempt already shown finds the payment read refused, the page shows the refusal and stops instead of offering the payment form. A new sandbox payment that the host refuses because an earlier attempt has no known outcome yet is shown as waiting for the payment outcome. After 60 readings or a refusal, a sandbox action on the same attempt is answered by one read and starts no new loop. The storefront proof's sandbox driver declares `pending` and `settled_after_pending`, settling the pending attempt through the existing `checkout.paymentSimulate`, so `reload_pending_attempt` is expected to pass. The pending-attempt browser journeys run in two groups of their own in `browser-groups.mjs`, so each group fits its command time limit and the checkout attempt quota.
-
-Migration: pristine managed files are replaced. If apply reports local edits to `client/pages/checkout.ts` or `client/purchase.ts`, reconcile the view and re-read change; for `browser-groups.mjs`, keep your selections and add the two pending-attempt patterns before the remainder. No installed-policy step.
-
-### Starter browser specs keep their first-request stubs installed
-
-The starter's browser specs stub the first matching request through
-`browser/route-stub.ts`, a route that stays installed and lets later requests
-through, instead of an expiring `{ times }` route. Playwright can lose the
-events of a request sent while an expiring route turns interception off, which
-made a payment-status case time out intermittently. No product behaviour
-changes.
-
-Migration: Upgrade adds `examples/neutral-store/browser/route-stub.ts` and
-replaces pristine copies of
-`examples/neutral-store/browser/checkout-controller.spec.ts`,
-`examples/neutral-store/browser/storefront-anchors.spec.ts`,
-`examples/neutral-store/browser/native-operator.proof.ts` and
-`examples/neutral-store/ownership.json`. A customised copy of any of these
-files conflicts and is reconciled; a customised spec that still passes
-`{ times }` keeps running unchanged. No installed-policy step.
-
-- The starter gains the managed module `client/status-reread.ts`, one state machine that owns every status read of a page that polls a pending status: one read at a time, each bounded to 3 seconds, the next one 4 seconds after the previous read finished, at most 60 readings, and a stop on a final answer, a host refusal or disposal. It makes no request while the document is hidden: a `pageshow` that arrives while the document is still hidden starts nothing, and an owed read starts when the document becomes visible. `PageContext` gains `onDispose(callback)`, and the client router runs the outgoing page's disposers before it builds the next page. No page uses the module yet.
-
-Migration: pristine managed files are replaced, and `client/status-reread.ts` and `test/status-reread.test.ts` are added. An owned page built on `PageContext` needs no change; a test or owned code that constructs a `PageContext` itself adds `onDispose`. If apply reports local edits to `client/main.ts` or `client/context.ts`, reconcile the disposer change. No installed-policy step.
-
-- The starter gains the `proof:postgres` script (`./lifecycle proof postgres`), which proves the managed storefront pages against one disposable PostgreSQL database, and a managed runner spec `browser/storefront-runner.spec.ts`. The database browser recipe has eight groups: the storefront proof is group 6, installs only the proof file's configuration, and the remainder moves to group 7.
-
-Migration: pristine managed files are replaced and the runner spec is added. Specs under `owned/browser/` now run in the database configuration. If apply reports local edits to `playwright.database.config.ts` or `browser-groups.mjs`, keep them aside, restore the installed files, rerun apply and reconcile. No installed-policy step.
-
-- The starter gains the optional owned file `owned/storefront-proof.json`
-  (configuration, width and routes of its storefront proof) and the managed
-  proof kit `browser/storefront-proof-kit.ts`. Sandbox simulate buttons carry
-  `data-starter-sandbox-outcome` and post the new operations
-  `checkout.paymentSimulate` and `checkout.recoverySimulate`; the
-  `action: "simulate"` form of `checkout.payment` and `checkout.recovery`
-  still works in this release and retires later.
-
-Migration: Pristine managed starter files are replaced, and the kit,
-`shared/action-path.ts` and `test/storefront-proof-kit.test.ts` are added; upgrade never creates
-`owned/storefront-proof.json`, and a store without it is proven with the
-shipped values. If apply reports local edits to a managed file, keep them
-aside, restore the file from the installed starter version, rerun apply and
-reconcile. A customized payment page keeps the decline proof only if its
-sandbox buttons carry the marker. The kit refuses, with four parts, a proof
-file it cannot read (`starter_storefront_proof_file_unreadable`, including a
-dangling link), with more than one or an unknown configuration, with an
-adapter module, or with a shape the package parser refuses; host start is
-unaffected. No
-installed-policy step.
