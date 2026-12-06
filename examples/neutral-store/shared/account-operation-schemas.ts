@@ -135,17 +135,20 @@ const dateStyles: readonly DateStyle[] = [
   [String.raw`${weekday} (\d{2}) ${month} ${clock} (\d{4,}) ${zone}${era}`, ([, d, mo, h, mi, s, y]) => [[y, named(mo), d, h, mi, s]]],
   [String.raw`(\d{2})\.(\d{2})\.(\d{4,}) ${clock} ${zone}${era}`, ([, d, mo, y, h, mi, s]) => [[y, mo, d, h, mi, s]]],
 ];
-const realInstant = (reading: readonly (string | undefined)[]) => {
+// PostgreSQL uses the proleptic Gregorian calendar with no year zero, so 1 BC is astronomical year 0.
+// Its timestamptz range runs from 4713 BC to 294276 AD; a zone shift can move the shown year by one.
+const monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const realInstant = (beforeCommonEra: boolean) => (reading: readonly (string | undefined)[]) => {
   const [year = NaN, month = NaN, day = NaN, hour = NaN, minute = NaN, second = NaN] = reading.map(Number);
-  const calendar = new Date(0);
-  calendar.setUTCFullYear(year, month - 1, day);
-  return calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day
+  const astronomical = beforeCommonEra ? 1 - year : year, leap = (divisor: number) => astronomical % divisor === 0;
+  const days = (monthDays[month - 1] ?? 0) + (month === 2 && leap(4) && (!leap(100) || leap(400)) ? 1 : 0);
+  return year >= 1 && year <= (beforeCommonEra ? 4714 : 294277) && day >= 1 && day <= days
     && hour <= 23 && minute <= 59 && second <= 59;
 };
 const databaseTimestamp = (value: string) => value === 'infinity' || value === '-infinity'
   || dateStyles.some(([pattern, readings]) => {
     const match = new RegExp(`^${pattern}$`, 'u').exec(value);
-    return match !== null && readings([...match]).some(realInstant);
+    return match !== null && readings([...match]).some(realInstant(value.endsWith(' BC')));
   });
 const invoiceDate = z.union([date, text.refine(databaseTimestamp)]);
 const invoiceDocument = z.object({ documentRef: id, invoiceRef: id, parentDocumentRef: nullableText,
