@@ -540,6 +540,34 @@ test('scaffold creates a complete declaration when the proof file is absent', ()
   assert.equal(host.client.directory, 'owned/client');
 }));
 
+for (const [stream, command] of [
+  ['stdout', './lifecycle scaffold client | true'],
+  ['stderr', 'exec 3>&1; ./lifecycle scaffold client 2>&1 >&3 | true'],
+] as const) {
+  for (const proofState of ['absent', 'pristine'] as const) {
+    test(`scaffold publishes with closed ${stream} and a proof that starts ${proofState}`, () => withScaffold(async target => {
+      const proof = resolve(target, 'owned/storefront-proof.json');
+      if (proofState === 'absent') await unlink(proof);
+      const result = spawnSync('bash', ['-o', 'pipefail', '-c', command], { cwd: target, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout, /linkSync/u);
+      if (stream === 'stdout') assert.match(result.stderr, /linkSync/u);
+      const { readStorefrontProof } = await import('../browser/storefront-proof-kit.ts');
+      const preview = await readStorefrontProof(target, 'fixture_preview');
+      assert.equal(preview.source, 'file');
+      assert.equal(preview.client?.dependencyMode, 'application');
+      assert.equal(preview.proofFile.host?.surfaceClients?.checkout, 'owned');
+      assert(!(await readdir(resolve(target, 'owned'))).some(file => file.startsWith('.scaffold-')));
+    }));
+  }
+}
+
+test('scaffold preserves its refusal status with a closed stderr pipe', () => withScaffold(async target => {
+  const result = spawnSync('bash', ['-o', 'pipefail', '-c', './lifecycle scaffold client --all 2>&1 | true'],
+    { cwd: target, encoding: 'utf8' });
+  assert.equal(result.status, 2, result.stderr);
+}));
+
 for (const kind of ['symlink', 'directory'] as const) {
   test(`scaffold refuses a proof ${kind} and leaves its entry intact`, () => withScaffold(async (target, run) => {
     const path = resolve(target, 'owned/storefront-proof.json');
@@ -640,8 +668,9 @@ test('scaffold retains a symlink saved at displacement without following it', ()
   const stage = await retainedScaffold(target);
   assert.equal(await readlink(resolve(target, stage, 'original-proof')), '../unrelated-proof.json');
   assert.deepEqual(await readFile(unrelated), bytes);
-  assert(result.stderr.includes(stage + '/original-proof'));
-  assert.doesNotMatch(result.stderr, /linkSync/u);
+  const refusal = result.stderr.slice(result.stderr.indexOf('starter_client_scaffold_declaration_failed'));
+  assert(refusal.includes(stage + '/original-proof'));
+  assert.doesNotMatch(refusal, /linkSync/u);
 }));
 
 async function retainedScaffold(target: string) {
@@ -669,8 +698,8 @@ test('scaffold keeps its recovery command and files after interruption following
   await assert.rejects(access(path), { code: 'ENOENT' });
   const stage = await retainedScaffold(target);
   assert.deepEqual(await readFile(resolve(target, stage, 'original-proof')), bytes);
-  const command = result.stdout.split('\n').find(line => line.startsWith('node -e '));
-  assert(command?.endsWith(`'${stage}/original-proof'`), result.stdout);
+  const command = result.stderr.split('\n').find(line => line.startsWith('node -e '));
+  assert(command?.endsWith(`'${stage}/original-proof'`), result.stderr);
   const restore = spawnSync('/bin/sh', ['-c', command], { cwd: target, encoding: 'utf8' });
   assert.equal(restore.status, 0, restore.stderr);
   assert.deepEqual(await readFile(path), bytes);
