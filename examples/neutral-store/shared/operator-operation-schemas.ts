@@ -4,7 +4,7 @@ import { adminCommerceOrderHoldResponseSchema, adminCommerceOrderMarkRefundedRes
   omsFulfillmentBlockReasonSchema, omsFulfillmentStatusSchema, omsInventoryStatusSchema, omsPaymentStatusSchema,
 } from '@openlup/platform/commerce';
 import { customer360SearchResponseSchema, customer360SnapshotResponseSchema } from '@openlup/platform/account-support/read-contracts';
-import { buyerSnapshot, invoiceDate, returnResult } from './account-operation-schemas.ts';
+import { buyerSnapshot, invoiceDate, returnResult as returnLifecycleResult } from './account-operation-schemas.ts';
 
 const text = z.string();
 const locale = z.unknown().optional();
@@ -54,7 +54,7 @@ export const shipmentInput = z.strictObject({ locale,
   });
 export const invoiceInput = z.object({ orderRef: guid });
 
-const contact = z.object({ schemaVersion: z.literal(1), source: text, revision: count,
+const contact = z.object({ schemaVersion: z.literal(1), source: text.trim().min(1).max(80), revision: count,
   recipientName: nullableText, contactEmail: nullableText, contactPhone: nullableText, line1: nullableText, line2: nullableText,
   city: nullableText, postalCode: nullableText, country: nullableText, selectedDelivery: record.nullable(),
   deliveryInstructions: nullableText, courierInstructions: nullableText });
@@ -64,10 +64,10 @@ const deliveryContact = z.object({ baseline: contact.nullable(), effective: cont
   providerSubmissionState: z.enum(['not_materialized', 'not_started', 'draft', 'submitting', 'created', 'uncertain', 'failed',
     'cancel_requested', 'cancelled', 'unknown']), correctionAllowed: z.boolean() });
 const shipment = z.object({ id: guid, orderId: guid, clientId: guid.nullable(), status: shipmentStatus,
-  providerKind: nullableText, providerTrackingId: nullableText, deliveryContact: deliveryContact.nullable(),
+  providerKind: text.trim().min(1).nullable(), providerTrackingId: text.trim().min(1).nullable(), deliveryContact: deliveryContact.nullable(),
   shippingAddress: z.object({ addressId: guid.nullable(), clientId: guid, label: nullableText,
-    line1: text, line2: nullableText, city: text, postalCode: text, country: text }),
-  lines: z.array(z.object({ id: guid.nullable(), orderItemId: guid, skuId: guid, sku: text, title: nullableText,
+    line1: text.trim().min(1), line2: nullableText, city: text.trim().min(1), postalCode: text.trim().min(1), country: text.trim().min(2).max(3) }),
+  lines: z.array(z.object({ id: guid.nullable(), orderItemId: guid, skuId: guid, sku: text.trim().min(1), title: text.trim().min(1).nullable(),
     quantity: count, inventoryReservationIds: z.array(guid), productSnapshot: record })).min(1),
   payment: z.object({ paymentIntentId: guid, paymentStatus: omsPaymentStatusSchema,
     providerPaymentId: nullableText }),
@@ -93,7 +93,7 @@ export const replacementInput = z.strictObject({ orderRef: guid, confirmed: z.li
 export const fulfillmentMutation = z.object({ contractVersion: fulfillment, fulfillmentOrderId: guid, orderId: guid,
   status: shipmentStatus, replayed: z.boolean(), releasedReservationCount: minor.optional(), consumedReservationCount: minor.optional(),
   reservationDisposition: z.enum(['recorded', 'reservations_not_recorded']).optional() });
-export const replacementResult = adminCommerceOrderRequestReplacementShipmentResponseSchema.extend({ releasedHoldIds: z.array(guid) });
+export const replacementResult = adminCommerceOrderRequestReplacementShipmentResponseSchema.extend({ releasedHoldIds: z.array(z.uuid()) });
 
 const invoiceDocument = z.object({ documentRef: text, invoiceRef: text, parentDocumentRef: nullableText,
   role: z.enum(['original', 'correction']), status: text, correctionStatus: nullableText, createdAt: invoiceDate, issuedAt: invoiceDate.nullable(),
@@ -119,8 +119,55 @@ export const invoiceResult = z.object({ orderId: guid,
 export const returnRejectInput = z.strictObject({ returnRef: guid, locale, adminNote: text.trim().max(2000).optional() });
 export const returnApproveInput = returnRejectInput.extend({ refundMode: z.enum(['full', 'partial', 'none']).default('full'),
   refundAmountCents: minor.optional() }).refine(input => input.refundMode !== 'partial' || input.refundAmountCents !== undefined);
-export { returnResult };
-export const paymentLinkInput = z.strictObject({ orderRef: guid, delivery: z.enum(['copy', 'email']), locale });
-export const paymentLinkResult = adminCommerceOrderPaymentLinkResponseSchema;
+export const returnResult = returnLifecycleResult.extend({ status: z.enum(['requested', 'approved', 'rejected']) });
+export const paymentLinkInput = z.strictObject({ orderRef: guid, delivery: z.unknown(), locale });
+export const paymentLinkResult = adminCommerceOrderPaymentLinkResponseSchema.extend({ orderRef: guid });
 export const recoveryInput = z.strictObject({ customerRef: uuid, caseRef: uuid, locale: text });
 export const recoveryResult = z.object({ state: z.literal('queued') });
+
+export function paymentLinkWire(input: Record<string, unknown>) {
+  const request = paymentLinkInput.safeParse(input);
+  return request.success ? paymentLinkResult.refine(value => value.orderRef === request.data.orderRef.toLowerCase()
+    && (request.data.delivery === 'copy' || request.data.delivery === 'email')
+    && value.emailQueued === (request.data.delivery === 'email')) : z.never();
+}
+
+export function replacementWire(input: Record<string, unknown>) {
+  const request = replacementInput.safeParse(input);
+  return request.success ? replacementResult.refine(value => value.replacement.orderId === request.data.orderRef.toLowerCase()
+    && value.replacement.reason === request.data.reason) : z.never();
+}
+
+export function cancelFulfillmentWire(input: Record<string, unknown>) {
+  const request = cancelFulfillmentInput.safeParse(input);
+  return request.success ? fulfillmentMutation.refine(value => value.fulfillmentOrderId === request.data.shipmentRef.toLowerCase()
+    && value.status === 'cancelled') : z.never();
+}
+
+export function returnDecisionWire(input: Record<string, unknown>) {
+  const target = guid.safeParse(input.returnRef);
+  return target.success ? returnResult.refine(value => value.returnRequestId === target.data.toLowerCase()) : z.never();
+}
+
+export function holdWire(input: Record<string, unknown>) {
+  const request = holdInput.safeParse(input);
+  return request.success ? holdResult.refine(({ hold }) => hold.orderId === request.data.orderRef.toLowerCase()
+    && hold.reason === request.data.reason, { path: ['hold'] }) : z.never();
+}
+
+export function releaseWire(input: Record<string, unknown>) {
+  const request = releaseInput.safeParse(input);
+  return request.success ? holdResult.refine(({ hold }) => hold.id === request.data.holdRef.toLowerCase(), { path: ['hold'] }) : z.never();
+}
+
+export function orderTransitionWire(input: Record<string, unknown>) {
+  const request = orderTransitionInput.safeParse(input);
+  return request.success ? orderTransitionResult.refine(value => value.orderId === request.data.orderRef.toLowerCase(), { path: ['orderId'] }) : z.never();
+}
+
+export function shipmentMutationWire(input: Record<string, unknown>) {
+  const target = guid.safeParse(input.shipmentRef);
+  // Evidence replays can return the original parcel even on a changed selector.
+  return target.success ? fulfillmentMutation.refine(value => value.replayed || value.fulfillmentOrderId === target.data.toLowerCase(),
+    { path: ['fulfillmentOrderId'] }) : z.never();
+}

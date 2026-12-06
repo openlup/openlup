@@ -6,7 +6,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 import { starterDiagnostic } from '../shared/refusals.ts';
-import { actionAdmission, dispatchAction, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { actionAdmission, dispatchAction, isActionRefusal, isActionSuccess, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type Result<T> = (Extract<ActionResult, { ok: true }> & { value: T }) | Extract<ActionResult, { ok: false }>;
@@ -145,22 +145,30 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
     counts.set(key, (count ?? 0) + 1);
   }
 
+  function parseSchemaInput(name: StoreOperationName, input: ActionInput) {
+    const schema = entries.get(name)?.input;
+    if (!schema) return;
+    const checked = schema.safeParse(input, { jitless: true });
+    return checked.success ? { ok: true as const, value: checked.data } : { ok: false as const,
+      code: 'starter_input_invalid', status: 400 as const, fix: 'Send a JSON object matching the input schema in owned/host-mount.ts.' };
+  }
+
   return {
     names: [...entries.keys()],
     has: (name: StoreOperationName) => entries.has(name),
     resultSchema: (name: StoreOperationName) => entries.get(name)?.result,
+    parseSchemaInput,
     async dispatch(name: StoreOperationName, input: ActionInput, context: ActionContext, bindings: ApplicationBindings,
-      fixtureState?: string): Promise<ActionResult> {
+      fixtureState?: string, ownedInput?: Extract<ReturnType<typeof parseSchemaInput>, { ok: true }>): Promise<ActionResult> {
       const operation = entries.get(name);
       if (!operation) return { ok: false, code: 'starter_operation_unknown', status: 400 };
       const refusal = actionAdmission(operation.admission, context.actor);
       if (refusal) return refusal;
       let parsed: unknown;
       if (operation.input) {
-        const checked = operation.input.safeParse(input, { jitless: true });
-        if (!checked.success) return { ok: false, code: 'starter_input_invalid', status: 400,
-          fix: 'Send a JSON object matching the input schema in owned/host-mount.ts.' };
-        parsed = checked.data;
+        const checked = ownedInput ?? parseSchemaInput(name, input)!;
+        if (!checked.ok) return checked;
+        parsed = checked.value;
       } else {
         parsed = operation.parseInput(input);
         if (parsed === undefined) return { ok: false, code: 'starter_input_invalid', status: 400 };
@@ -174,7 +182,7 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
           return { ok: false, code: 'starter_store_fixture_answer_missing', path: storeMountPath, subject: name };
         }
         const answer = operation.fixtures[fixtureState]!;
-        return operation.result && answer?.ok ? answer : structuredClone(answer);
+        return operation.result ? answer : structuredClone(answer);
       }
       const { customerRef, operatorRef, principalRef } = context.actor;
       const actor: StoreOperationActor = { customerRef, operatorRef,
@@ -207,7 +215,9 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
           const validated = operationTypes['offer.validate'].input.safeParse(payload, { jitless: true });
           if (!validated.success) return { ok: false, code: 'starter_input_invalid', status: 400 };
           const result = await dispatchAction(bindings, 'offer.validate', validated.data, context);
-          if (!result.ok) return result;
+          if (result === undefined) throw new Error('starter_dependency_unavailable');
+          if (isActionRefusal(result)) return result;
+          if (!isActionSuccess(result)) return { ok: false, code: 'starter_response_invalid' };
           const prepared = prepareActionSuccess('offer.validate', result, validated.data, Boolean(bindings.actions['offer.validate']));
           return prepared.ok && isOperationValue('offer.validate', prepared.value)
             ? { ...result, value: prepared.value } : { ok: false, code: 'starter_response_invalid' };

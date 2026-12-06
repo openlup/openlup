@@ -162,7 +162,8 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     'operator.paymentLink': async (payload, context) => {
       if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
       const parsed = operatorSchemas.paymentLinkInput.safeParse(payload);
-      if (!parsed.success) return refused('starter_input_invalid');
+      // Keep the starter's original coercive admission and the native handler's typed delivery refusal.
+      if (!parsed.success || !['copy', 'email'].includes(String(parsed.data.delivery))) return refused('starter_input_invalid');
       const response: { result: Awaited<ReturnType<ActionBinding>> } = { result: refused('starter_payment_link_unavailable') };
       const handler = createAdminCheckoutPaymentLinkHandler<typeof response>({
         authorizeAdmin: async () => ({ ok: true, userId: context.actor.operatorRef!, isMachineActor: false }),

@@ -853,7 +853,7 @@ test('operator and intake replies preserve wire values and reject malformed bran
   const replayed = false;
   const draftPage = { outcome: 'listed', page: { items: [], nextCursor: null } };
   const structural = { outcome: 'unknown', issues: [] };
-  const governed = { candidateRef: 'catalog-candidate', candidateDigest: 'a'.repeat(64), issues: [],
+  const governed = { candidateRef: `v1:${reference}@1/unpublished`, candidateDigest: 'a'.repeat(64), issues: [],
     impact: { productId: reference, skuIds: [], priceOperationCount: 0 }, expectedHead: null };
   const price = { outcome: 'preview', variantId: reference, priceListId: reference, inGate: false,
     current: null, currentCount: 0, subscription: { kind: 'unresolved', reason: 'policy_missing' },
@@ -903,6 +903,132 @@ test('operator and intake replies preserve wire values and reject malformed bran
       assert.equal(refused.status, 503, refused.bytes);
       assert.equal(JSON.parse(refused.bytes).code, 'starter_response_invalid');
       assert.equal(refused.cookie, undefined);
+    });
+  }
+});
+
+test('HTTP validates the binding envelope before routing and releasing cookies', async t => {
+  const bindings = pendingBindings();
+  bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
+  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.mock.method(console, 'error', () => {});
+  for (const [label, answer, code] of [
+    ['missing discriminator', () => ({ value: { orderRef: reference } }), 'starter_response_invalid'],
+    ['nonboolean discriminator', () => ({ ok: 1, value: null }), 'starter_response_invalid'],
+    ['refusal without code', () => ({ ok: false }), 'starter_response_invalid'],
+    ['refusal with invalid status', () => ({ ok: false, code: 'example', status: 201 }), 'starter_response_invalid'],
+    ['success without value', () => ({ ok: true }), 'starter_response_invalid'],
+    ['undefined result', () => undefined, 'starter_dependency_unavailable'],
+    ['throwing binding', () => { throw new Error('test binding unavailable'); }, 'starter_dependency_unavailable'],
+  ] as const) {
+    await t.test(label, async () => {
+      bindings.actions['operator.order'] = async (_, current) => {
+        current.setCookie?.('response-test=staged');
+        return answer() as ActionResult;
+      };
+      const response = await actionOn(port, 'operator.order', { orderRef: reference });
+      assert.equal(response.status, 503, response.bytes);
+      assert.equal(JSON.parse(response.bytes).code, code);
+      assert.equal(response.cookie, undefined);
+    });
+  }
+});
+
+test('native payment link preserves its refusal after operator admission', async t => {
+  const bindings = pendingBindings();
+  bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
+  const pool = { query: () => assert.fail('Invalid delivery must reach no database read') } as unknown as pg.Pool;
+  bindings.actions = composePortalCapabilities(pool, async () => true);
+  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  for (const [delivery, code] of [[['copy'], 'starter_checkout_bad_request'], ['other', 'starter_input_invalid']] as const) {
+    const response = await actionOn(port, 'operator.paymentLink', { orderRef: reference, delivery });
+    assert.equal(response.status, 409);
+    assert.equal(response.bytes, JSON.stringify({ ok: false, code }));
+    assert.equal(response.cookie, undefined);
+  }
+});
+
+test('operator receipts reject malformed native bounds and command echoes over HTTP', async t => {
+  const bindings = pendingBindings();
+  bindings.authenticate = async () => ({ ...context.actor, operatorRef: reference });
+  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.mock.method(console, 'error', () => {});
+  const selector = { variantId: reference, priceListId: reference };
+  const alternate = '22222222-2222-4222-8222-222222222222';
+  const unitPriceMinor = 750;
+  const amount = { entryId: reference, unitPriceMinor, validFrom: '2035-01-01T00:00:00Z' };
+  const readiness = { ready: true, reasons: [] };
+  const subscription = { kind: 'derived', revisionId: reference, discountBps: 10_000,
+    roundingQuantumMinor: 1, derivedUnitPriceMinor: 0 };
+  const preview = { ...selector, outcome: 'preview', inGate: false, current: null, currentCount: 0, subscription,
+    readiness, proposed: { unitPriceMinor, readiness }, hasPending: false };
+  const pricePreview = { currency: 'XTS', listEffective: true, priceSetup: preview };
+  const apply = { ...selector, commandKey: context.commandKey, actorId: reference, previous: null, current: amount };
+  const priceApply = { currency: 'XTS', outcome: 'committed', receipt: apply };
+  const bundle = { idempotent: false, dryRun: false, code: 'test-bundle' };
+  const previewInput = { action: 'price-preview', ...selector, unitPriceMinor };
+  const applyInput = { action: 'price-apply', ...selector, unitPriceMinor, policyRevisionId: reference };
+  const bundleInput = { action: 'set_target_price', bundleCode: bundle.code, amountMinor: unitPriceMinor };
+  const payment = { orderRef: reference, token: recoveryToken, expiresAt: amount.validFrom, emailQueued: false };
+  const draftHead = { publicationId: reference, revision: 1, documentDigest: 'a'.repeat(64) };
+  const draft = { candidateRef: `v1:${reference}@1/${reference}@1`, candidateDigest: 'a'.repeat(64), issues: [],
+    impact: { productId: reference, skuIds: [], priceOperationCount: 0 }, expectedHead: draftHead };
+  const bundleList = { total: 1, bundles: [{ code: 'test-bundle', title: 'Bundle', status: 'draft', fulfillmentMode: 'virtual',
+    componentCount: 0, hasActiveTargetPrice: false, updatedAt: amount.validFrom }] };
+  const cases: ReadonlyArray<readonly [string, ManagedOperation, ActionInput, unknown, unknown]> = [
+    ['discount bound', 'operator.catalogPublication', previewInput, pricePreview,
+      { ...pricePreview, priceSetup: { ...preview, subscription: { ...subscription, discountBps: 10_001 } } }],
+    ['proposed amount bound', 'operator.catalogPublication', previewInput, pricePreview,
+      { ...pricePreview, priceSetup: { ...preview, proposed: { unitPriceMinor: 0, readiness } } }],
+    ['preview selector', 'operator.catalogPublication', previewInput, pricePreview,
+      { ...pricePreview, priceSetup: { ...preview, variantId: alternate } }],
+    ['preview amount', 'operator.catalogPublication', previewInput, pricePreview,
+      { ...pricePreview, priceSetup: { ...preview, proposed: { unitPriceMinor: 751, readiness } } }],
+    ['applied amount', 'operator.catalogPublication', applyInput, priceApply,
+      { ...priceApply, receipt: { ...apply, current: { ...amount, unitPriceMinor: 0 } } }],
+    ['applied selector', 'operator.catalogPublication', applyInput, priceApply,
+      { ...priceApply, receipt: { ...apply, priceListId: alternate } }],
+    ['applied command key', 'operator.catalogPublication', applyInput, priceApply,
+      { ...priceApply, receipt: { ...apply, commandKey: 'wrong-command-key' } }],
+    ['commit mode', 'operator.bundleCommand', bundleInput, bundle, { ...bundle, dryRun: true }],
+    ['bundle code', 'operator.bundleCommand', bundleInput, bundle, { ...bundle, code: 'different-bundle' }],
+    ['clone code', 'operator.bundleCommand', { action: 'clone', bundleCode: bundle.code, newCode: 'test-clone' },
+      { ...bundle, code: 'test-clone', bundleId: alternate }, { ...bundle, bundleId: alternate }],
+    ['composition count', 'operator.bundleCommand', { action: 'set_composition', bundleCode: bundle.code,
+      components: [{ sku: 'TEST', quantity: 1, isAddon: false }] }, { ...bundle, componentCount: 1 }, { ...bundle, componentCount: 0 }],
+    ['bundle persisted status', 'operator.bundles', {}, bundleList,
+      { ...bundleList, bundles: [{ ...bundleList.bundles[0], status: 'cancelled' }] }],
+    ['draft selected head', 'operator.catalogDrafts', { action: 'prepare', draftId: reference, expectedRevision: 1, expectedHead: draftHead },
+      draft, { ...draft, expectedHead: { ...draftHead, documentDigest: 'b'.repeat(64) } }],
+    ['payment link target', 'operator.paymentLink', { orderRef: reference, delivery: 'copy' },
+      payment, { ...payment, orderRef: alternate }],
+    ['payment link delivery', 'operator.paymentLink', { orderRef: reference, delivery: 'copy' },
+      payment, { ...payment, emailQueued: true }],
+    ['return target', 'operator.returnReject', { returnRef: reference },
+      { returnRequestId: reference, status: 'rejected', replayed: false }, { returnRequestId: alternate, status: 'rejected', replayed: false }],
+
+  ];
+  for (const [label, operation, input, good, bad] of cases) {
+    await t.test(label, async () => {
+      for (const [value, status] of [[good, 200], [bad, 503]] as const) {
+        bindings.actions[operation] = async (_, current) => {
+          current.setCookie?.('response-test=staged');
+          return { ok: true, value };
+        };
+        const response = await actionOn(port, operation, input);
+        assert.equal(response.status, status, response.bytes);
+        assert.deepEqual(response.cookie, status === 200 ? ['response-test=staged'] : undefined);
+        if (status === 503) assert.equal(JSON.parse(response.bytes).code, 'starter_response_invalid');
+      }
     });
   }
 });

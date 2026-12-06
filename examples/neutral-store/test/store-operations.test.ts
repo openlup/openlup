@@ -150,6 +150,10 @@ test('internal quotes check the serialized public response before returning a va
   ) });
   const { action } = await host(t, [operation], bindings);
   assert.deepEqual((await action(operation.name)).body, { ok: false, code: 'starter_response_invalid' });
+  bindings.actions['offer.validate'] = async () => ({ value: preview.value }) as typeof preview;
+  assert.deepEqual((await action(operation.name)).body, { ok: false, code: 'starter_response_invalid' });
+  bindings.actions['offer.validate'] = async () => undefined as unknown as typeof preview;
+  assert.deepEqual(await action(operation.name), { status: 503, body: { ok: false, code: 'starter_dependency_unavailable' } });
 });
 
 test('fixture mode selects an owned answer for the active state without invoking the handler', {
@@ -193,6 +197,7 @@ test('owned schemas parse input before live effects or fixture reads and check t
   const proof = await readFixtureProof();
   const activeConfig = selectConfiguration(proof.configurations[0]);
   const fixture = await createFixtureHost(activeConfig);
+  const selection = t.mock.method(fixture, 'selection');
   const name = 'store.schemaTest';
   const input: OperationInput<typeof name> = { answer: '  yes  ', quantity: '2' };
   const wire: OperationValue<typeof name> = { answer: 'yes', quantity: 2 };
@@ -225,6 +230,7 @@ test('owned schemas parse input before live effects or fixture reads and check t
   assert.equal(liveCalls, 0);
   assert.equal(fixtureReads, 0);
   assert.partialDeepStrictEqual(await scripted.action(name, { answer: false }), { status: 400, body: { code: 'starter_input_invalid' } });
+  assert.equal(selection.mock.callCount(), 0);
   assert.partialDeepStrictEqual(await scripted.action(name, input), { body: { code: 'starter_store_fixture_answer_missing' } });
   for (const request of cases) {
     assert.deepEqual(await request(name, { ...input, ignored: true }), { status: 200,

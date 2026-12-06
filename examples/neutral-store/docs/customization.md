@@ -74,7 +74,7 @@ The handler receives its parsed input, verified
 actor references and the configuration, command key, catalogue, availability
 and quote capabilities. Availability is a quantity for a catalogue SKU or
 `null` when the host has no published quantity for it. Keep runtime imports
-in the mount to owned files and installed `@openlup/*` packages.
+in the mount to owned files and installed `@openlup/*` packages. Schema-backed mounts may also import `zod`.
 
 Set `quotes: true` to re-quote a revised cart through the managed offer path.
 The host allows one quote call per action request. Public quote operations

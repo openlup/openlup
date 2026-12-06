@@ -13,7 +13,8 @@ import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '
 import type { ActionResult } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, pendingBindings, prepareActionSuccess, prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { dispatchAction, invalidActionResponse, isActionRefusal, isActionSuccess, pendingBindings, prepareActionSuccess, prepareWireRefusal,
+  prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreOperations, storeMountPath } from './store-operations.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
@@ -270,11 +271,16 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
         docs: actionAdmissionDocs }); return;
     }
+    const ownedInput = mode.dataMode === 'fixture' && isStoreOperation(operation) ? storeOperations.parseSchemaInput(operation, input) : undefined;
+    if (ownedInput && !ownedInput.ok) {
+      sendJson(response, ownedInput.status, ownedInput);
+      return;
+    }
     const fixture = mode.dataMode === 'fixture' ? mode.fixture.selection(request, origin) : undefined;
     const activeBindings = fixture?.bindings ?? bindings;
     let actionCookie: string | undefined;
     const ownedResult = isStoreOperation(operation) ? storeOperations.resultSchema(operation) : undefined;
-    const sendActionSuccess = (result: Extract<ActionResult, { ok: true }>) => {
+    const sendActionSuccess = (result: Extract<ActionResult, { ok: true }>, actor?: ActionContext['actor']) => {
       if (response.writableEnded) return;
       if (isStoreOperation(operation) && !ownedResult) {
         sendJson(response, 200, result);
@@ -283,7 +289,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       const quoteCanScope = fixture?.hasCheckoutSession ?? Boolean(activeBindings.actions['offer.validate']);
       const prepared = isStoreOperation(operation)
         ? prepareWireSuccess(operation, result, () => ownedResult!)
-        : prepareActionSuccess(operation, result, input, quoteCanScope);
+        : prepareActionSuccess(operation, result, input, quoteCanScope, actor && { commandKey, actor });
       if (!prepared.ok) {
         sendJson(response, 503, prepared);
         return;
@@ -322,11 +328,23 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     const peer = isStoreOperation(operation) && mode.dataMode !== 'database' && !actor.requesterKey ? requesterKeyFor(request) : undefined;
     if (peer) context.actor = { ...actor, requesterKey: peer };
     const result = isStoreOperation(operation)
-      ? await storeOperations.dispatch(operation, input, context, activeBindings, fixture?.state)
+      ? await storeOperations.dispatch(operation, input, context, activeBindings, fixture?.state, ownedInput)
       : await dispatchAction(activeBindings, operation, input, context);
     if (!response.writableEnded) {
-      if (result.ok) sendActionSuccess(result);
-      else sendJson(response, result.status ?? 409, result);
+      if (!checkedOperation) {
+        if (result.ok) sendActionSuccess(result);
+        else sendJson(response, result.status ?? 409, result);
+      } else if (result === undefined) {
+        sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
+      } else if (isActionSuccess(result)) {
+        sendActionSuccess(result, context.actor);
+      } else if (isActionRefusal(result)) {
+        const prepared = prepareWireRefusal(operation, result);
+        if (prepared.ok) sendJsonBytes(response, prepared.status, prepared.bytes);
+        else sendJson(response, 503, prepared);
+      } else {
+        sendJson(response, 503, invalidActionResponse(operation, 'The binding returned a malformed action envelope.'));
+      }
     }
     return;
   }
