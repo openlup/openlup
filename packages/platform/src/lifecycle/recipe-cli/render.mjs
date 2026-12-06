@@ -1,17 +1,34 @@
 // Human-readable output formatters for `openlup recipe` subcommands.
 
 export function renderListText(report) {
-  const header = `recipe list: ${report.filteredCount}/${report.totalCount} recipe(s) (${report.catalogPath})`;
+  const sourceLabel = report.catalogPath ?? "built-in platform";
+  const header = `recipe list: ${report.filteredCount}/${report.totalCount} provider(s) (${sourceLabel})`;
   if (report.recipes.length === 0) {
     return `${header}\nNo recipes matched the supplied filter(s).`;
   }
-  const rows = report.recipes.map(
-    (r) => `  - ${r.id.padEnd(32)} [${r.status.padEnd(12)}] ${r.displayName} (${r.openlupPlatformRange})`,
-  );
-  return `${header}\n${rows.join("\n")}\nInstall any recipe: npx --no -- openlup recipe add <id> --verify`;
+  const rows = report.recipes.map((r) => {
+    const tierTag = r.tier === 2 ? "T2" : "T3";
+    const rangeOrImport = r.tier === 2 ? r.importPath : r.openlupPlatformRange;
+    return `  - [${tierTag}] ${r.id.padEnd(32)} [${String(r.status).padEnd(12)}] ${r.displayName} (${rangeOrImport})`;
+  });
+  return `${header}\n${rows.join("\n")}\nInstall any Tier 3 recipe: npx --no -- openlup recipe add <id> --verify`;
 }
 
 export function renderShowText(report) {
+  if (report.tier === 2 && report.provider) {
+    const p = report.provider;
+    return [
+      `recipe show: ${p.id} (Tier 2 built-in)`,
+      `Name: ${p.displayName}`,
+      `Summary: ${p.summary}`,
+      `Import path: ${p.importPath}`,
+      `Capability tags: ${(p.capabilityTags ?? []).join(", ") || "none"}`,
+      ...(p.wiring
+        ? [`Starter seam: ${p.wiring.starterSeam} (${p.wiring.starterMountSymbol}) -> ${p.wiring.factoryExport}`]
+        : []),
+      `Install: ${report.installCommand}`,
+    ].join("\n");
+  }
   const m = report.manifest;
   return [
     `recipe show: ${m.id} (${m.status})`,
@@ -38,6 +55,11 @@ export function renderVerifyText(report, renderFinding) {
           `Manifest & inventory: ${report.stages.manifest.passed ? "PASS" : "FAIL"}`,
           `recipe-contract static isolation: ${report.stages.staticIsolation.passed ? "PASS" : "FAIL"} (${report.stages.staticIsolation.filesScanned} runtime file(s))`,
           `Platform compatibility: ${report.stages.platformCompatibility.state} (${report.stages.platformCompatibility.note})`,
+          ...(report.stages.typecheck
+            ? [
+                `TypeScript typecheck: ${report.stages.typecheck.state} (${report.stages.typecheck.filesChecked} file(s) in ${report.stages.typecheck.durationMs}ms)`,
+              ]
+            : []),
           `Stages 1-3 tests: ${report.stages.stages1to3Tests.state} (${report.stages.stages1to3Tests.numPassedTests}/${report.stages.stages1to3Tests.numTotalTests} passed in ${report.stages.stages1to3Tests.durationMs}ms)`,
         ]
       : []),
@@ -75,6 +97,40 @@ export function renderAddText(report, renderFinding) {
   ];
   if (report.verification) {
     lines.push("", renderVerifyText(report.verification, renderFinding));
+  }
+  return lines.join("\n");
+}
+
+export function renderPlanText(report, renderFinding) {
+  const lines = [
+    `recipe plan: ${report.state} (env=${report.env}, ${report.recipes.length} provider(s))`,
+    `Providers: ${report.recipes.map((r) => `${r.id} [T${r.tier}]`).join(", ")}`,
+    `Egress origins (${report.egressOrigins.length}): ${report.egressOrigins.join(", ") || "none"}`,
+  ];
+  for (const target of ["adapter", "webhook", "browser"]) {
+    const vars = report.envVars[target] ?? [];
+    if (vars.length > 0) {
+      lines.push(
+        `Env (${target}): ${vars.map((v) => `${v.envSuggestion}${v.required ? "" : "?"}${v.secret ? " [secret]" : ""}`).join(", ")}`,
+      );
+    }
+  }
+  const cspKeys = Object.keys(report.csp);
+  if (cspKeys.length > 0) {
+    lines.push(`CSP (${report.env}): ${cspKeys.map((k) => `${k}: ${report.csp[k].join(" ")}`).join("; ")}`);
+  }
+  if (report.webhookRoutes.length > 0) {
+    lines.push(
+      `Webhook routes: ${report.webhookRoutes.map((w) => `${w.method} ${w.suggestedPath} (${w.ackStatus})`).join(", ")}`,
+    );
+  }
+  if (report.starterSeams.length > 0) {
+    lines.push(
+      `Starter seams: ${report.starterSeams.map((s) => `${s.starterSeam}#${s.starterMountSymbol} <- ${s.recipeId}`).join(", ")}`,
+    );
+  }
+  if (report.findings.length > 0) {
+    lines.push("", ...report.findings.map(renderFinding));
   }
   return lines.join("\n");
 }

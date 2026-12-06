@@ -1,9 +1,221 @@
-// Offline Stages 1-3 Vitest runner for `openlup recipe verify`.
+// Offline Stages 1-3 Vitest runner and isolated TypeScript typecheck runner for `openlup recipe verify`.
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
-import { VITEST_TIMEOUT_MS } from "./constants.mjs";
+import { dirname, join, relative, resolve } from "node:path";
+import { MAX_VITEST_STDERR_BYTES, TSC_TIMEOUT_MS, VITEST_TIMEOUT_MS } from "./constants.mjs";
+import { isContained, statOrNull } from "./fsUtils.mjs";
+
+function appendCappedBuffer(state, chunk, maxBytes) {
+  if (state.truncated) return;
+  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+  const remaining = maxBytes - state.total;
+  if (remaining <= 0) {
+    state.truncated = true;
+    return;
+  }
+  if (buf.byteLength > remaining) {
+    state.chunks.push(buf.subarray(0, remaining));
+    state.total += remaining;
+    state.truncated = true;
+  } else {
+    state.chunks.push(buf);
+    state.total += buf.byteLength;
+  }
+}
+
+function finalizeCappedText(state) {
+  if (state.total === 0) return "";
+  const text = Buffer.concat(state.chunks).toString("utf8").trim();
+  if (!text) return "";
+  return state.truncated ? `${text}\n... [truncated]` : text;
+}
+
+async function buildExternalTsPaths(workspace, scratchDir) {
+  const paths = {};
+  const pkgNames = ["core", "outbox", "platform"];
+  for (const shortName of pkgNames) {
+    const candidates = [
+      join(workspace.workspaceRoot, "packages", shortName),
+      join(workspace.workspaceRoot, "node_modules", "@openlup", shortName),
+    ];
+    for (const pkgDir of candidates) {
+      const pkgJsonPath = join(pkgDir, "package.json");
+      if (!(await statOrNull(pkgJsonPath))) continue;
+      try {
+        const pkg = JSON.parse(await fs.readFile(pkgJsonPath, "utf8"));
+        const exportsMap = pkg?.exports;
+        if (exportsMap && typeof exportsMap === "object") {
+          for (const [subpath, target] of Object.entries(exportsMap)) {
+            const typesRel = typeof target === "object" && target !== null ? target.types : null;
+            if (typeof typesRel !== "string") continue;
+            const specifier =
+              subpath === "." ? `@openlup/${shortName}` : `@openlup/${shortName}/${subpath.replace(/^\.\//u, "")}`;
+            const absDts = resolve(pkgDir, typesRel);
+            paths[specifier] = [relative(scratchDir, absDts)];
+          }
+        }
+      } catch {
+        // Ignore unreadable package.json.
+      }
+      break;
+    }
+  }
+
+  const vitestDtsCandidates = [
+    join(workspace.workspaceRoot, "node_modules", "vitest", "dist", "index.d.mts"),
+    join(workspace.workspaceRoot, "node_modules", "vitest", "dist", "index.d.ts"),
+  ];
+  for (const vitestDts of vitestDtsCandidates) {
+    if (await statOrNull(vitestDts)) {
+      paths.vitest = [relative(scratchDir, vitestDts)];
+      break;
+    }
+  }
+  return paths;
+}
+
+async function hasEsmPackageJsonAncestor(startDir) {
+  let dir = startDir;
+  for (;;) {
+    const pkgPath = join(dir, "package.json");
+    if (await statOrNull(pkgPath)) {
+      try {
+        const pkg = JSON.parse(await fs.readFile(pkgPath, "utf8"));
+        return pkg?.type === "module";
+      } catch {
+        return false;
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+export async function runRecipeTypecheck(recipeDir, manifest, workspace) {
+  if (!workspace.tscEntry) {
+    return {
+      state: "unavailable",
+      passed: false,
+      filesChecked: 0,
+      durationMs: 0,
+      diagnostics: [],
+      errorCode: "OPENLUP_E_RECIPE_TSC_MISSING",
+      message: "Local TypeScript compiler (node_modules/typescript/bin/tsc) was not found in the workspace.",
+    };
+  }
+
+  const tsRelFiles = manifest.files.allFiles.filter((rel) => /\.(?:[cm]?tsx?)$/u.test(rel) && !rel.endsWith(".d.ts"));
+  if (tsRelFiles.length === 0) {
+    return {
+      state: "passed",
+      passed: true,
+      filesChecked: 0,
+      durationMs: 0,
+      diagnostics: [],
+    };
+  }
+
+  const absTsFiles = tsRelFiles.map((rel) => join(recipeDir, ...rel.split("/")));
+  const scratchDir = await fs.mkdtemp(join(tmpdir(), "openlup-recipe-tsc-"));
+  const tsconfigPath = join(scratchDir, "tsconfig.json");
+  const isExternalRecipe = !isContained(workspace.workspaceRoot, recipeDir);
+  const externalPaths = isExternalRecipe ? await buildExternalTsPaths(workspace, scratchDir) : null;
+  const hasEsmPkg = await hasEsmPackageJsonAncestor(recipeDir);
+
+  const tsconfig = {
+    compilerOptions: {
+      target: "ES2023",
+      module: hasEsmPkg ? "NodeNext" : "ESNext",
+      moduleResolution: hasEsmPkg ? "NodeNext" : "Bundler",
+      strict: true,
+      noEmit: true,
+      skipLibCheck: true,
+      esModuleInterop: true,
+      resolveJsonModule: true,
+      isolatedModules: true,
+      jsx: "react-jsx",
+      types: ["node"],
+      typeRoots: [join(workspace.workspaceRoot, "node_modules", "@types")],
+      ...(externalPaths && Object.keys(externalPaths).length > 0 ? { paths: externalPaths } : {}),
+    },
+    files: absTsFiles,
+  };
+
+  try {
+    await fs.writeFile(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    const started = performance.now();
+    let timedOut = false;
+    const outputState = { chunks: [], total: 0, truncated: false };
+
+    const exitCode = await new Promise((resolveCode) => {
+      const child = spawn(process.execPath, [workspace.tscEntry, "-p", tsconfigPath, "--pretty", "false"], {
+        cwd: workspace.workspaceRoot,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      child.stdout?.on("data", (chunk) => appendCappedBuffer(outputState, chunk, MAX_VITEST_STDERR_BYTES));
+      child.stderr?.on("data", (chunk) => appendCappedBuffer(outputState, chunk, MAX_VITEST_STDERR_BYTES));
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, TSC_TIMEOUT_MS);
+      child.on("error", () => {
+        clearTimeout(timer);
+        resolveCode(74);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolveCode(code ?? 1);
+      });
+    });
+
+    const durationMs = Math.round(performance.now() - started);
+    if (timedOut) {
+      return {
+        state: "failed",
+        passed: false,
+        filesChecked: absTsFiles.length,
+        durationMs,
+        diagnostics: [],
+        errorCode: "OPENLUP_E_RECIPE_TYPECHECK_FAILED",
+        message: `TypeScript typecheck timed out after ${TSC_TIMEOUT_MS}ms.`,
+      };
+    }
+
+    const rawOutput = finalizeCappedText(outputState);
+    if (exitCode === 0) {
+      return {
+        state: "passed",
+        passed: true,
+        filesChecked: absTsFiles.length,
+        durationMs,
+        diagnostics: [],
+      };
+    }
+
+    const diagnostics = rawOutput
+      ? rawOutput
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(0, 20)
+      : [];
+
+    return {
+      state: "failed",
+      passed: false,
+      filesChecked: absTsFiles.length,
+      durationMs,
+      diagnostics,
+      ...(rawOutput ? { outputSnippet: rawOutput } : {}),
+      errorCode: "OPENLUP_E_RECIPE_TYPECHECK_FAILED",
+      message: `Isolated TypeScript typecheck failed with exit code ${exitCode} (${diagnostics.length} diagnostic line(s)).`,
+    };
+  } finally {
+    await fs.rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
 
 export async function runRecipeVitest(recipeDir, manifest, workspace) {
   if (!workspace.vitestEntry) {
@@ -31,6 +243,7 @@ export async function runRecipeVitest(recipeDir, manifest, workspace) {
   const configSource = `import { createRequire } from "node:module";
 const req = createRequire(${JSON.stringify(join(workspace.workspaceRoot, "package.json"))});
 export default {
+  cacheDir: ${JSON.stringify(join(scratchDir, "vite-cache"))},
   plugins: [
     {
       name: "openlup-workspace-resolve",
@@ -53,6 +266,8 @@ export default {
     await fs.writeFile(configPath, configSource, { mode: 0o600, flag: "wx" });
     const started = performance.now();
     let timedOut = false;
+    const stderrState = { chunks: [], total: 0, truncated: false };
+
     const exitCode = await new Promise((resolveCode) => {
       const child = spawn(
         process.execPath,
@@ -70,9 +285,10 @@ export default {
         ],
         {
           cwd: workspace.workspaceRoot,
-          stdio: ["ignore", "ignore", "ignore"],
+          stdio: ["ignore", "ignore", "pipe"],
         },
       );
+      child.stderr?.on("data", (chunk) => appendCappedBuffer(stderrState, chunk, MAX_VITEST_STDERR_BYTES));
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill("SIGKILL");
@@ -87,6 +303,7 @@ export default {
       });
     });
     const durationMs = Math.round(performance.now() - started);
+    const stderrSnippet = finalizeCappedText(stderrState);
 
     if (timedOut) {
       return {
@@ -97,6 +314,7 @@ export default {
         numFailedTests: 0,
         durationMs,
         failedTests: [],
+        ...(stderrSnippet ? { stderrSnippet } : {}),
         errorCode: "OPENLUP_E_RECIPE_TESTS_FAILED",
         message: `Vitest timed out after ${VITEST_TIMEOUT_MS}ms while running Stages 1-3 suites.`,
       };
@@ -118,6 +336,7 @@ export default {
         numFailedTests: 0,
         durationMs,
         failedTests: [],
+        ...(stderrSnippet ? { stderrSnippet } : {}),
         errorCode: "OPENLUP_E_RECIPE_TESTS_FAILED",
         message: `Vitest exited with code ${exitCode} without producing a JSON test report.`,
       };
@@ -174,6 +393,7 @@ export default {
       numFailedTests,
       durationMs,
       failedTests,
+      ...(exitCode !== 0 && stderrSnippet ? { stderrSnippet } : {}),
       ...(passed
         ? {}
         : {

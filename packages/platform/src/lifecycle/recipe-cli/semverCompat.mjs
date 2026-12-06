@@ -1,8 +1,27 @@
 // SemVer range matching and workspace @openlup/platform compatibility evaluation.
-import { promises as fs } from "node:fs";
-import { dirname, join } from "node:path";
+import { promises as fs, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { asciiCompare, statOrNull } from "./fsUtils.mjs";
+
+const OWN_PLATFORM_PACKAGE_JSON = resolve(dirname(fileURLToPath(import.meta.url)), "../../../package.json");
+
+export function readOwnPlatformPackageJson() {
+  try {
+    const pkg = JSON.parse(readFileSync(OWN_PLATFORM_PACKAGE_JSON, "utf8"));
+    return pkg && typeof pkg === "object" ? pkg : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readOwnPlatformVersion() {
+  const pkg = readOwnPlatformPackageJson();
+  if (typeof pkg?.version === "string" && pkg.version.trim()) {
+    return pkg.version.trim();
+  }
+  return "1.6.0";
+}
 
 export function parseSemverTuple(version) {
   const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(String(version ?? "").trim());
@@ -116,6 +135,30 @@ export function satisfiesSimpleRange(installedStr, rangeStr) {
   return sawValidGroup ? false : null;
 }
 
+export function areRangesMutuallyCompatible(ranges, referenceVersion = null) {
+  const uniqueRanges = [...new Set(ranges.filter((r) => typeof r === "string" && r.trim()))];
+  if (uniqueRanges.length <= 1) return true;
+  const candidates = new Set();
+  if (referenceVersion) candidates.add(referenceVersion);
+  for (const range of uniqueRanges) {
+    const matches = range.match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/gu) ?? [];
+    for (const version of matches) {
+      candidates.add(version);
+      const tuple = parseSemverTuple(version);
+      if (tuple) {
+        candidates.add(`${tuple.major}.${tuple.minor}.${tuple.patch + 1}`);
+        candidates.add(`${tuple.major}.${tuple.minor + 1}.0`);
+      }
+    }
+  }
+  for (const candidate of candidates) {
+    if (uniqueRanges.every((range) => satisfiesSimpleRange(candidate, range) === true)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function resolveWorkspaceContext(startDir, cwd) {
   const roots = [startDir, cwd, dirname(fileURLToPath(import.meta.url))];
   for (const seed of roots) {
@@ -124,7 +167,9 @@ export async function resolveWorkspaceContext(startDir, cwd) {
       const monoPkg = join(dir, "packages", "platform", "package.json");
       const nodeModPkg = join(dir, "node_modules", "@openlup", "platform", "package.json");
       const vitestEntry = join(dir, "node_modules", "vitest", "vitest.mjs");
+      const tscEntry = join(dir, "node_modules", "typescript", "bin", "tsc");
       const hasVitest = Boolean(await statOrNull(vitestEntry));
+      const hasTsc = Boolean(await statOrNull(tscEntry));
 
       if (await statOrNull(monoPkg)) {
         const pkg = JSON.parse(await fs.readFile(monoPkg, "utf8"));
@@ -136,6 +181,7 @@ export async function resolveWorkspaceContext(startDir, cwd) {
           isMonorepoSource: true,
           hasUnreleasedChanges: hasChanges,
           vitestEntry: hasVitest ? vitestEntry : null,
+          tscEntry: hasTsc ? tscEntry : null,
         };
       }
       if (await statOrNull(nodeModPkg)) {
@@ -146,6 +192,7 @@ export async function resolveWorkspaceContext(startDir, cwd) {
           isMonorepoSource: false,
           hasUnreleasedChanges: false,
           vitestEntry: hasVitest ? vitestEntry : null,
+          tscEntry: hasTsc ? tscEntry : null,
         };
       }
       const parent = dirname(dir);
@@ -159,6 +206,7 @@ export async function resolveWorkspaceContext(startDir, cwd) {
     isMonorepoSource: false,
     hasUnreleasedChanges: false,
     vitestEntry: null,
+    tscEntry: null,
   };
 }
 
