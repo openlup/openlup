@@ -15735,12 +15735,12 @@
     },
     {
       "path": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
-      "sha256": "a11d12d9eb58bb4b57e1273fddea3d67729efe0d4d5104f76f101c35dcc357ee",
+      "sha256": "2d82b70641f989b2566c26b8d927e005df0f1f778dac4009fc135dea212ae7ef",
       "functions": [
         {
           "signature": "public.catalog_draft_apply(text,text,text)",
           "beforeSha256": "bc58a4851ffe1d024ccf887ba900e1dab2e079d76aa89854d0cb1d4aa4034d6c",
-          "afterSha256": "99700e13c339f04e99c399803c24cabee42616b377364884b0317799f279980a"
+          "afterSha256": "8c8f25a92fdcfb8dac79ba5c3ff0023156d147ffd05cf153138818215282b608"
         },
         {
           "signature": "public.catalog_publication_product_facts(uuid,jsonb,boolean)",

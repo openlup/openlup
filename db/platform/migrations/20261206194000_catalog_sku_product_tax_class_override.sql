@@ -83,7 +83,7 @@ BEGIN
       IF EXISTS (SELECT FROM jsonb_object_keys(p) k WHERE k NOT IN ('schemaVersion','product','skus') AND NOT (c->'schemaVersion' IN ('3'::jsonb, '4'::jsonb) AND k = 'publication'))
         OR EXISTS (SELECT FROM jsonb_object_keys(p->'product') k WHERE k NOT IN ('id','type','slug','primarySkuId','dimensions','sharedContent','documentRevision','attributes') AND NOT (c->'schemaVersion'='4'::jsonb AND k='taxClass'))
         OR (p->'product' ? 'attributes' AND jsonb_typeof(p->'product'->'attributes') IS DISTINCT FROM 'object')
-        OR (c->'schemaVersion'='4'::jsonb AND p->'product' ? 'taxClass' AND p->'product'->'taxClass' IS DISTINCT FROM 'null'::jsonb AND public.catalog_publication_text_valid(p->'product'->'taxClass',120,false) IS DISTINCT FROM true) THEN
+        OR (c->'schemaVersion'='4'::jsonb AND p->'product' ? 'taxClass' AND p->'product'->'taxClass' IS DISTINCT FROM 'null'::jsonb AND (jsonb_typeof(p->'product'->'taxClass') IS DISTINCT FROM 'string' OR char_length(p->'product'->>'taxClass')+(SELECT count(*) FROM regexp_split_to_table(p->'product'->>'taxClass','') ch WHERE octet_length(ch)=4) NOT BETWEEN 1 AND 120)) THEN
         RETURN jsonb_build_object('outcome','validation_issue','reason','payload_invalid');
       END IF;
     END IF;
@@ -285,7 +285,7 @@ BEGIN
         IF EXISTS (SELECT FROM jsonb_object_keys(s) k WHERE k NOT IN ('id','productId','code','options','netContent','identifiers','assetRefs','grossMass','logisticsRef','attributes','priceOperations') AND NOT (c->'schemaVersion'='4'::jsonb AND k='taxClassOverride'))
           OR (s ? 'attributes' AND jsonb_typeof(s->'attributes') IS DISTINCT FROM 'object')
           OR (s ? 'priceOperations' AND jsonb_typeof(s->'priceOperations') IS DISTINCT FROM 'array')
-          OR (c->'schemaVersion'='4'::jsonb AND s ? 'taxClassOverride' AND s->'taxClassOverride' IS DISTINCT FROM 'null'::jsonb AND public.catalog_publication_text_valid(s->'taxClassOverride',120,false) IS DISTINCT FROM true) THEN
+          OR (c->'schemaVersion'='4'::jsonb AND s ? 'taxClassOverride' AND s->'taxClassOverride' IS DISTINCT FROM 'null'::jsonb AND (jsonb_typeof(s->'taxClassOverride') IS DISTINCT FROM 'string' OR char_length(s->>'taxClassOverride')+(SELECT count(*) FROM regexp_split_to_table(s->>'taxClassOverride','') ch WHERE octet_length(ch)=4) NOT BETWEEN 1 AND 120)) THEN
           RETURN jsonb_build_object('outcome','validation_issue','reason','payload_invalid');
         END IF;
         FOR operation IN SELECT value FROM jsonb_array_elements(coalesce(s->'priceOperations','[]'::jsonb)) LOOP

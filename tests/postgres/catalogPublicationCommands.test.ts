@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseError, Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createPostgresCatalogDraftStoreV4,
+import { createPostgresCatalogDraftStoreV3, createPostgresCatalogDraftStoreV4,
   createPostgresCatalogPublicationCommands, createPostgresCommerceQuoteCatalogReadPort, createCatalogProductTypeRegistry, withCatalogPublicationRules,
   buildCatalogReleaseDraftV3, catalogDefinitionDigest, catalogInternalGtin, catalogVariantOptions, readPostgresCatalogMembershipPage,
   type CatalogProductInput, type CatalogDraftPayloadV4, type CatalogPublicationCommand, type CatalogPublicationManifestV2 } from "@openlup/platform/catalog";
@@ -2974,3 +2974,62 @@ it("publishes governed product.taxClass and sku.taxClassOverride, clears back to
     });
   }
 }, 60_000);
+
+it("executes v3 and v4 draft writes with taxClass and taxClassOverride under restricted draft-caller ACL", async () => {
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN");
+    await db.query("CREATE ROLE mv5_restricted_draft_caller NOINHERIT NOLOGIN");
+    await db.query("GRANT USAGE ON SCHEMA public TO mv5_restricted_draft_caller");
+    await db.query("GRANT SELECT, INSERT, UPDATE ON TABLE public.catalog_draft_heads, public.catalog_draft_sku_reservations TO mv5_restricted_draft_caller");
+    await db.query("GRANT SELECT, INSERT ON TABLE public.catalog_draft_revisions, public.catalog_draft_command_receipts TO mv5_restricted_draft_caller");
+    for (const table of ["catalog_draft_heads", "catalog_draft_sku_reservations", "catalog_draft_revisions", "catalog_draft_command_receipts"]) {
+      await db.query(`CREATE POLICY mv5_restricted_${table} ON public.${table} FOR ALL TO mv5_restricted_draft_caller USING (true) WITH CHECK (true)`);
+    }
+    await db.query("GRANT EXECUTE ON FUNCTION public.catalog_draft_apply(text,text,text), public.catalog_draft_get(uuid,integer,text), public.catalog_draft_list(uuid,integer), public.catalog_draft_record(uuid,integer) TO mv5_restricted_draft_caller");
+    await db.query("SET LOCAL ROLE mv5_restricted_draft_caller");
+
+    const v3Draft = authored(436);
+    const v3Cmd = canonicalCatalogDraftJson({
+      schemaVersion: 3, action: "create", draftId: v3Draft.draftId,
+      commandKey: randomUUID(), expectedRevision: 0, payload: v3Draft.payload,
+    });
+    expect(await createPostgresCatalogDraftStoreV3(db).apply({
+      canonicalCommand: v3Cmd, fingerprint: hash(v3Cmd), actorId: actor,
+    })).toMatchObject({ outcome: "committed", record: { revision: 1 } });
+
+    const v4Draft = authored(437);
+    const v4Payload: CatalogDraftPayloadV4 = {
+      ...structuredClone(v4Draft.payload),
+      schemaVersion: 4,
+      product: { ...structuredClone(v4Draft.payload.product), taxClass: "example:reduced" },
+      skus: [{ ...structuredClone(v4Draft.payload.skus[0]!), taxClassOverride: "example:standard" }],
+    };
+    const v4Cmd = canonicalCatalogDraftJson({
+      schemaVersion: 4, action: "create", draftId: v4Draft.draftId,
+      commandKey: randomUUID(), expectedRevision: 0, payload: v4Payload,
+    });
+    expect(await createPostgresCatalogDraftStoreV4(db).apply({
+      canonicalCommand: v4Cmd, fingerprint: hash(v4Cmd), actorId: actor,
+    })).toMatchObject({ outcome: "committed", record: { revision: 1 } });
+
+    const badDraft = authored(438);
+    const badPayload = {
+      ...structuredClone(badDraft.payload),
+      schemaVersion: 4,
+      product: { ...structuredClone(badDraft.payload.product), taxClass: "" },
+    };
+    const badCmd = JSON.stringify({
+      schemaVersion: 4, action: "create", draftId: badDraft.draftId,
+      commandKey: randomUUID(), expectedRevision: 0, payload: badPayload,
+    });
+    const badResult = await db.query<{ result: unknown }>(
+      "SELECT public.catalog_draft_apply($1::text, $2::text, $3::text) AS result",
+      [badCmd, hash(badCmd), actor],
+    );
+    expect(badResult.rows[0]?.result).toMatchObject({ outcome: "validation_issue", reason: "payload_invalid" });
+  } finally {
+    await db.query("ROLLBACK");
+    db.release();
+  }
+}, 30_000);
