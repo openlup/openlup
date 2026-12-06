@@ -25,8 +25,10 @@ const patterns = [
   // hold them: hosted runs measured about 141-143 s and 144-145 s of journeys for these selections, inside the
   // per-group command time limit. Per project database, which admits 36 checkout creates in 180 s, the first group
   // creates 18 and the second 12 across both locales. The first takes every pending-attempt journey the second leaves.
+  // The second also holds the subscription reviewed-total journey and its three creates: the group of the one-time
+  // reviewed-total and selection-entry journeys has no room left under that admission.
   'pending attempt |pending recreated attempt |payment status before a first attempt ',
-  'pending attempt re-read shows the late settlement |pending attempt after 60 readings |pending attempt loop reading without a token |pending attempt shown twice ',
+  'pending attempt re-read shows the late settlement |pending attempt after 60 readings |pending attempt loop reading without a token |pending attempt shown twice |subscription checkout refuses a total that moved ',
   catalogueProductsPattern,
 ];
 

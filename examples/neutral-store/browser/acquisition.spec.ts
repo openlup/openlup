@@ -1778,12 +1778,17 @@ for (const locale of market.locales) {
   });
   test(`${locale}: recovery extension terminal and captured execution suppress stale attempt controls`, async ({ page }) => {
     const token = 'rcv_' + 'a'.repeat(64), attempt = { latestOrderRef: randomUUID(), attemptRef: randomUUID() };
-    for (const terminalStatus of ['paid', undefined]) {
+    const lineage = { originalOrderRef: randomUUID(), latestOrderRef: attempt.latestOrderRef };
+    // A terminal recovery answer counts only with the lineage the host always sends; without it the page refuses it.
+    for (const [terminalStatus, named, shown] of [['paid', true, 'recoveryPaid'], [undefined, true, 'recoveryUnavailable'],
+      ['paid', false, 'recoveryUnavailable']] as const) {
       await page.route('**/api/actions/checkout.recovery', route => route.fulfill({ json: { ok: true, value: {
-        recoverable: false, terminalStatus, recreatedExecution: { ...attempt, state: terminalStatus ? 'dispatched' : 'captured' },
+        ...(named ? lineage : {}), recoverable: false, terminalStatus,
+        recreatedExecution: { ...attempt, state: terminalStatus ? 'dispatched' : 'captured' },
       } } }));
       await page.goto(routes.completion[locale] + '?' + new URLSearchParams({ token }));
-      await expect(page.locator('main')).toContainText(copy[locale][terminalStatus ? 'recoveryPaid' : 'recoveryUnavailable']);
+      await expect(page.locator('main')).toContainText(copy[locale][shown]);
+      if (shown !== 'recoveryPaid') await expect(page.locator('main')).not.toContainText(copy[locale].recoveryPaid);
       await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toHaveCount(0);
       await expect(page.getByRole('button', { name: copy[locale].recoveryPay, exact: true })).toHaveCount(0);
       await accessible(page.locator('main')); await page.unroute('**/api/actions/checkout.recovery');
