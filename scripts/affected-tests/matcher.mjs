@@ -16,7 +16,6 @@ const SCRIPT_SOURCE_PATTERN = /^scripts\/(.+)\.(?:ts|mts|cts|js|mjs|cjs)$/u;
 const ROOT_VITEST_PATTERNS = [
   /^(?:api|mcp|scripts|server)\/.+\.(?:test|spec)\.ts$/u,
   /^packages\/(?:outbox|platform)\/test\/.+\.(?:test|spec)\.ts$/u,
-  /^recipes\/.+\/tests\/.+\.(?:test|spec)\.ts$/u,
   /^src\/.+\.(?:test|spec)\.tsx?$/u,
   /^tests\/(?:golden-master|postgres|platform)\/.+\.(?:test|spec)\.ts$/u,
   /^tests\/preview\/checkout\/helpers\/.+\.test\.ts$/u,
@@ -287,14 +286,6 @@ export function collectTestFiles(rootDir = REPOSITORY_ROOT) {
   walkMatchingFiles(rootDir, "api", (fileRel) => TS_TEST_PATTERN.test(fileRel), found);
   walkMatchingFiles(rootDir, "server", (fileRel) => TS_TEST_PATTERN.test(fileRel), found);
   walkMatchingFiles(rootDir, "mcp", (fileRel) => TS_TEST_PATTERN.test(fileRel), found);
-
-  // recipes/**/tests/**/*.{test,spec}.{ts,tsx}
-  walkMatchingFiles(
-    rootDir,
-    "recipes",
-    (fileRel) => /(?:^|\/)tests\/.+\.(?:test|spec)\.(?:ts|tsx)$/u.test(fileRel),
-    found,
-  );
 
   return [...found].sort(compareCodeUnits);
 }

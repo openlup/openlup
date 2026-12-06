@@ -302,8 +302,8 @@ A provider recipe is a self-contained, source-owned provider integration. Adopte
 
 ### Recipe placement
 
-- All new provider integrations are authored as provider recipes under `recipes/<domain>/<provider>/`, or `recipes/multi/<provider>/` for multi-domain providers. No new vendor-specific subpath is added to `@openlup/platform` or `@openlup/core` without a topology trigger under the [package placement decision](#package-placement-decision-canonical); the existing opt-in reference adapters remain contract witnesses.
-- `recipes/` must remain repo-splittable into a standalone repository with `git subtree split --prefix=recipes` and zero code rewrites.
+- All new provider integrations are authored as provider recipes in the dedicated public catalog repository [`openlup/recipes`](https://github.com/openlup/recipes) (`<domain>/<provider>/`, or `multi/<provider>/` for multi-domain providers). No new vendor-specific subpath is added to `@openlup/platform` or `@openlup/core` without a topology trigger under the [package placement decision](#package-placement-decision-canonical); the existing opt-in reference adapters remain contract witnesses.
+- The former monorepo incubator under `recipes/` is retired in favor of `openlup/recipes`; `recipes/README.md` redirects contributors and agents to `https://github.com/openlup/recipes` and `openlup recipe list --registry official`.
 
 ### Recipe dependency and isolation rules
 
@@ -341,11 +341,10 @@ No recipe is listed as `verified` in `recipes/index.json` unless its test suite 
 
 ### Recipe contract enforcement
 
-- **Schema validation:** `recipes/schema/recipe.schema.json` and `recipes/schema/csp.schema.json` are validated in recipe verification tests.
-- **Strict TypeScript:** `npx --no -- tsc -p recipes/tsconfig.json --noEmit` passes with zero errors; Vitest strips types and cannot substitute for it.
-- **Import boundaries:** the root `eslint.config.js` (`packageExports`, `recipeEscapeBoundary`, `recipeServerAllowlist`, `recipeTestAllowlist`, `recipeBrowserAllowlist`) enforces the import parts of rules 1, 2 and 7: public `@openlup/*` exports only, no relative escape outside `recipes/` at any depth (with a catch-all fallback), no third-party vendor SDKs or bare Node built-ins, and no `node:*` or `../server` imports inside `recipes/**/browser/**`.
-- **Static guardrails:** `scripts/ast-grep/rules/domain-no-environment-reads.yml` blocks ambient environment reads and `node:process`; `scripts/ast-grep/rules/recipes-no-ambient-fetch.yml` (`recipes-no-ambient-fetch` and `recipes-no-ambient-fetch-tsx`) blocks ambient global `fetch(` across `recipes/**/server/**`, `recipes/**/core/**` and `recipes/**/browser/**`.
-- **Installed-version verification:** `openlup recipe verify` checks manifest parity, static isolation, the installed platform range and Stages 1–3.
+- **Schema validation:** `@openlup/platform/recipe-guardrails` (`RECIPE_SCHEMA_V1` and `CSP_SCHEMA_V1`, mirrored in `openlup/recipes` `schema/`) validates manifests in recipe verification tests and `openlup recipe verify`.
+- **Strict TypeScript:** `openlup recipe verify` runs isolated `tsc --noEmit` on each installed recipe, and `openlup/recipes` CI runs strict TypeScript across the catalog; Vitest strips types and cannot substitute for it.
+- **Import boundaries & static guardrails:** `openlup/recipes` CI enforces import boundaries and static guardrails (`@openlup/*` public exports only, zero ambient env reads or ambient global `fetch`, and Node-free `browser/` surfaces), and `openlup recipe verify` re-checks static isolation in adopter applications.
+- **Installed-version verification:** `openlup recipe verify` checks manifest parity, static isolation, isolated TypeScript typecheck, the installed platform range and Stages 1–3.
 
 ## Run an adapter conformance check
 
