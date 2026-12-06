@@ -30070,6 +30070,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261206140000_managed_promoted_mixed_vat_orders.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },

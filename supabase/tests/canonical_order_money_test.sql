@@ -7,7 +7,7 @@ INSERT INTO public.commerce_settings (key, value_text, value_minor) VALUES
   ('min_product_payable_minor', NULL, 1)
 ON CONFLICT (key) DO UPDATE SET value_text = EXCLUDED.value_text, value_minor = EXCLUDED.value_minor;
 
-SELECT plan(120);
+SELECT plan(125);
 INSERT INTO public.variant_formats (code,display_name) VALUES ('can','Synthetic can') ON CONFLICT (code) DO NOTHING;
 INSERT INTO public.variant_unit_forms (code,display_name) VALUES ('can','Synthetic can') ON CONFLICT (code) DO NOTHING;
 WITH fixture_provider AS (
@@ -1442,12 +1442,13 @@ SELECT throws_ok(
   '22023', 'commerce_order_draft_tax_totals_mismatch', 'mixed draft refuses wrong netTotal even when gross closes');
 SELECT throws_ok(
   $$SELECT public.commerce_create_order_draft_with_outbox(
-    'canonical-mixed-refused-discount', '{"contractVersion":"commerce.v0"}',
-    jsonb_set(draft_snapshot, '{totals}', (draft_snapshot->'totals') || jsonb_build_object(
-      'discountTotalGross', pg_temp.mixed_vat_money(1), 'totalGross', pg_temp.mixed_vat_money(5999),
-      'taxTotal', pg_temp.mixed_vat_money(782)))
+    'canonical-mixed-refused-line-discount', '{"contractVersion":"commerce.v0"}',
+    jsonb_set(draft_snapshot, '{discounts}', '[{"promotionId":"p-line","appliesTo":"line","amountOffMinor":1,"reasonCode":"line"}]'::jsonb) ||
+      jsonb_build_object('totals', (draft_snapshot->'totals') || jsonb_build_object(
+        'discountTotalGross', pg_temp.mixed_vat_money(1), 'totalGross', pg_temp.mixed_vat_money(5999),
+        'netTotal', pg_temp.mixed_vat_money(5216), 'taxTotal', pg_temp.mixed_vat_money(783)))
   ) FROM _mixed_vat_inputs$$,
-  '22023', 'commerce_order_draft_mixed_vat_rates', 'mixed draft refuses an order discount');
+  '22023', 'commerce_order_draft_mixed_vat_rates', 'mixed draft refuses untargeted line discounts');
 SELECT throws_ok(
   $$SELECT public.commerce_create_order_draft_with_outbox(
     'canonical-mixed-refused-no-weights', '{"contractVersion":"commerce.v0"}',
@@ -1572,6 +1573,112 @@ SELECT is(
   'true', 'the claimed mixed storefront invoice passes provider-bound preflight'
 )
 FROM public.accounting_invoice_issue_outbox WHERE invoice_id = 'ca000000-0000-4000-8000-000000000062';
+
+-- Promoted mixed-VAT order draft (equal-price tie-break + shipping split + invoice canonicalization).
+CREATE TEMP TABLE _mixed_vat_promoted_draft AS
+SELECT public.commerce_create_order_draft_with_outbox(
+  'canonical-mixed-draft-promoted-001',
+  jsonb_build_object('contractVersion', 'commerce.v0', 'quote',
+    jsonb_set(paid_snapshot, '{totals}', (paid_snapshot->'totals') || jsonb_build_object(
+      'discountTotalGross', pg_temp.mixed_vat_money(1),
+      'totalGross', pg_temp.mixed_vat_money(7489),
+      'netTotal', pg_temp.mixed_vat_money(6512),
+      'taxTotal', pg_temp.mixed_vat_money(977)
+    )) || '{"discounts":[{"promotionId":"ca000000-0000-4000-8000-000000000070","appliesTo":"order_total","amountOffMinor":1,"reasonCode":"order"}]}'::jsonb
+  ),
+  jsonb_set(paid_snapshot, '{totals}', (paid_snapshot->'totals') || jsonb_build_object(
+    'discountTotalGross', pg_temp.mixed_vat_money(1),
+    'totalGross', pg_temp.mixed_vat_money(7489),
+    'netTotal', pg_temp.mixed_vat_money(6512),
+    'taxTotal', pg_temp.mixed_vat_money(977)
+  )) || '{"discounts":[{"promotionId":"ca000000-0000-4000-8000-000000000070","appliesTo":"order_total","amountOffMinor":1,"reasonCode":"order"}]}'::jsonb
+) AS response
+FROM _mixed_vat_inputs;
+
+CREATE TEMP TABLE _mixed_promoted_id AS
+SELECT replace(response#>>'{orderDraft,orderId}', 'order_', '')::uuid AS order_id
+FROM _mixed_vat_promoted_draft;
+
+SELECT is(
+  ARRAY[orders.subtotal_cents, orders.discount_cents, orders.shipping_cents, orders.shipping_discount_cents,
+    orders.tax_cents, orders.total_cents],
+  ARRAY[6000,1,1490,0,977,7489],
+  'promoted mixed draft persists equal-price tie-break discount and split-delivery tax totals'
+)
+FROM public.commerce_orders orders WHERE id = (SELECT order_id FROM _mixed_promoted_id);
+
+SELECT is(
+  (SELECT array_agg(ARRAY[vat_rate_bps, discount_allocated_cents, effective_total_cents, effective_net_cents] ORDER BY allocation_ordinal)
+     FROM public.commerce_order_items WHERE order_id = (SELECT order_id FROM _mixed_promoted_id)),
+  ARRAY[[800,1,2999,2777],[2300,0,3000,2439]],
+  'promoted mixed draft breaks equal-price ties to earlier ordinal and computes per-rate effective net'
+);
+
+UPDATE public.commerce_orders SET status = 'paid' WHERE id = (SELECT order_id FROM _mixed_promoted_id);
+INSERT INTO public.commerce_payments (id, order_id, provider, provider_payment_id, status, amount_cents, currency)
+SELECT 'ca000000-0000-4000-8000-000000000071', order_id, 'synthetic_payment', 'pi_storefront_mixed_promoted', 'succeeded', 7489, 'XTS'
+FROM _mixed_promoted_id;
+INSERT INTO public.commerce_payment_intents (target_kind, order_id, payment_id, status, amount_cents, currency, provider_payment_id)
+SELECT 'one_time_order', order_id, 'ca000000-0000-4000-8000-000000000071', 'succeeded', 7489, 'XTS', 'pi_storefront_mixed_promoted'
+FROM _mixed_promoted_id;
+INSERT INTO public.accounting_invoices (
+  id, order_id, order_ref, invoice_ref, status, currency, buyer_snapshot, order_snapshot,
+  tax_snapshot, lines_snapshot, total_net_cents, total_gross_cents, provider_kind
+)
+SELECT 'ca000000-0000-4000-8000-000000000072', order_id, 'CANON-STOREFRONT-PROMOTED-VAT', 'CANON-STOREFRONT-PROMOTED-VAT:issue',
+  'issue_requested', 'XTS', '{}', '{}', '{}', '[]', 6512, 7489, 'fakturownia_test'
+FROM _mixed_promoted_id;
+
+SELECT is(
+  (SELECT array_agg(ARRAY[position->>'positionKind', (position->>'vatRateBps'), (position->>'totalGrossMinor'),
+      (position->>'totalNetMinor'), coalesce(position->>'discountAllocatedMinor', '-1')] ORDER BY ordinal)
+     FROM public.accounting_invoices invoice
+     CROSS JOIN LATERAL jsonb_array_elements(invoice.lines_snapshot) WITH ORDINALITY AS p(position, ordinal)
+     WHERE invoice.id = 'ca000000-0000-4000-8000-000000000072'),
+  ARRAY[
+    ARRAY['item','800','2999','2777','1'],
+    ARRAY['item','2300','3000','2439','0'],
+    ARRAY['delivery','800','745','690','-1'],
+    ARRAY['delivery','2300','745','606','-1']
+  ],
+  'promoted mixed storefront invoice persists exact item allocations and proportional delivery splits'
+);
+
+INSERT INTO public.accounting_invoice_issue_outbox (invoice_id, provider_kind)
+VALUES ('ca000000-0000-4000-8000-000000000072', 'fakturownia_test');
+CREATE TEMP TABLE _mixed_vat_promoted_claim AS
+SELECT public.accounting_invoice_issue_outbox_claim(10, 300, NULL, 'accounting.issue.v2');
+SELECT is(
+  public.accounting_invoice_issue_payment_preflight(
+    invoice_id, 'succeeded', 7489, 'XTS',
+    '{"source":"provider_api","provider":"synthetic_payment","providerPaymentId":"pi_storefront_mixed_promoted"}',
+    id, attempt_count
+  )->>'ok',
+  'true', 'the claimed promoted mixed storefront invoice passes provider-bound preflight'
+)
+FROM public.accounting_invoice_issue_outbox WHERE invoice_id = 'ca000000-0000-4000-8000-000000000072';
+
+SELECT is(
+  (SELECT public.commerce_create_order_draft_with_outbox(
+    'canonical-mixed-draft-zero-ship-weight-100pct-disc',
+    jsonb_build_object('contractVersion', 'commerce.v0', 'quote',
+      jsonb_set(paid_snapshot, '{totals}', (paid_snapshot->'totals') || jsonb_build_object(
+        'discountTotalGross', pg_temp.mixed_vat_money(6000),
+        'totalGross', pg_temp.mixed_vat_money(1490),
+        'netTotal', pg_temp.mixed_vat_money(1296),
+        'taxTotal', pg_temp.mixed_vat_money(194)
+      )) || '{"discounts":[{"promotionId":"ca000000-0000-4000-8000-000000000071","appliesTo":"order_total","amountOffMinor":6000,"reasonCode":"order"}]}'::jsonb
+    ),
+    jsonb_set(paid_snapshot, '{totals}', (paid_snapshot->'totals') || jsonb_build_object(
+      'discountTotalGross', pg_temp.mixed_vat_money(6000),
+      'totalGross', pg_temp.mixed_vat_money(1490),
+      'netTotal', pg_temp.mixed_vat_money(1296),
+      'taxTotal', pg_temp.mixed_vat_money(194)
+    )) || '{"discounts":[{"promotionId":"ca000000-0000-4000-8000-000000000071","appliesTo":"order_total","amountOffMinor":6000,"reasonCode":"order"}]}'::jsonb
+  )#>>'{orderDraft,replayed}' FROM _mixed_vat_inputs),
+  'false',
+  '100% discounted mixed draft falls back to catalog weights for shipping VAT split'
+);
 
 SELECT * FROM finish();
 ROLLBACK;

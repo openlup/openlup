@@ -10553,6 +10553,20 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "mv3-promoted-mixed-vat",
+        "path": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_create_promoted_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
+            "beforeSha256": "5632621487702b30f262cc4a7c33fd6150f1d97ef419da5ddd2d13b796d78816",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -15625,6 +15639,17 @@
           "signature": "public.subscriber_retention_source_refusal(text,text,text,text,uuid)",
           "beforeSha256": "1840f4129d339d7e7f3285a56d3c8d6a7c36a04a8f9301abbf2f1f614f243718",
           "afterSha256": "fdfda6e57ebd21721f4d29b2c8cbe50397aae1076c83954f33fa7145cce46075"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261206140001_promoted_mixed_vat_order_draft.sql",
+      "sha256": "034354e70b51a8a1831c73a0f77252b8bd72b2df1acd6821fbfdae3cb672b4c9",
+      "functions": [
+        {
+          "signature": "public.commerce_create_promoted_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
+          "beforeSha256": "5632621487702b30f262cc4a7c33fd6150f1d97ef419da5ddd2d13b796d78816",
+          "afterSha256": "bbbe6f645584e9d796da071201de8137e87d38946d7432eb33b7b92087de1776"
         }
       ]
     }

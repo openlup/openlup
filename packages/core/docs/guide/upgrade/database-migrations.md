@@ -35,16 +35,20 @@ verify the resulting capabilities before enabling the matching package code.
 ## Enable mixed VAT in managed checkout
 
 For applications using this repository's managed Supabase chain, apply
-`supabase/migrations/20261202180000_managed_mixed_vat_orders.sql` before opting
-in. Pass a `resolveLineTaxProfile` that selects a profile from the catalog
-item. Include the fallback `taxProfile` and every profile the resolver can
-return in `supportedTaxProfiles`.
+`supabase/migrations/20261202180000_managed_mixed_vat_orders.sql` and
+`supabase/migrations/20261206140000_managed_promoted_mixed_vat_orders.sql`
+before opting in. Pass a `resolveLineTaxProfile` that selects a profile from
+the catalog item. Include the fallback `taxProfile` and every profile the
+resolver can return in `supportedTaxProfiles`.
 
-Storefront drafts and invoices split charged delivery across VAT rates in
-proportion to item gross, with any spare minor unit assigned by largest
-remainder and then lower VAT rate. Mixed-rate drafts allow shipping discounts
-and refuse order discounts. A mixed-rate renewal must omit shipping totals
-entirely and have zero order discount.
+Storefront drafts and invoices allocate order discounts across lines by largest
+remainder with ties broken by input order, then split charged delivery across
+VAT rates in proportion to effective post-discount item gross (falling back to
+catalog gross when merchandise is fully discounted), with any spare minor unit
+assigned by largest remainder and then lower VAT rate. Mixed-rate drafts allow
+`order_total` and `shipping` discounts and refuse untargeted `line` discounts.
+A mixed-rate renewal must omit shipping totals entirely and have zero order
+discount.
 
 ## Upgrade managed pause and retention
 
