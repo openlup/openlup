@@ -5,12 +5,21 @@
   "providerKind": "axiom",
   "displayName": "Axiom (Ingest API v1)",
   "summary": "Exemplar zero-SDK Axiom ingest recipe over pinned HTTPS with dataset validation, Bearer token auth, ingress PII/secret scrubbing, bounded batching, and guaranteed fail-open telemetry delivery.",
+  "providerApiVersion": "Ingest v1",
   "regions": [
     "global"
   ],
+  "capabilityTags": [
+    "spans",
+    "metrics",
+    "logs",
+    "errors",
+    "fail-open",
+    "pii-scrubbing"
+  ],
   "status": "exemplar",
   "openlupPlatformRange": "^1.4.0",
-  "testedAgainstPlatformVersion": "1.4.0-dev",
+  "testedAgainstPlatformVersion": "1.6.0",
   "contractImports": [
     "@openlup/platform/observability",
     "@openlup/platform/observability/contracts",
@@ -40,6 +49,36 @@
     "maxBatchSize": 100,
     "requiresCredentials": true
   },
+  "wiring": {
+    "factoryExport": "createAxiomTelemetryAdapter",
+    "configTypeExport": "CreateAxiomTelemetryAdapterOptions",
+    "starterSeam": "owned/observability-sink.ts",
+    "starterMountSymbol": "createOwnedObservabilitySink"
+  },
+  "credentials": [
+    {
+      "configKey": "dataset",
+      "envSuggestion": "AXIOM_DATASET",
+      "secret": false,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    },
+    {
+      "configKey": "apiToken",
+      "envSuggestion": "AXIOM_API_TOKEN",
+      "secret": true,
+      "required": true,
+      "target": "adapter",
+      "modes": [
+        "test",
+        "live"
+      ]
+    }
+  ],
   "liveQualification": {
     "status": "offline-protocol-only",
     "checklist": "LIVE_QUALIFICATION.md"

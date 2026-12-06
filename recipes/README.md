@@ -1,7 +1,7 @@
 # OpenLup Provider Recipes Catalog
 
-Status: active incubation catalog (strictly repo-splittable per the [provider recipe contract](../docs/platform/ARCHITECTURE_AND_EXTENSIONS.md#provider-recipe-contract)).  
-Reader guide: [Install or scaffold a provider recipe](../packages/core/docs/guide/how-to/extend/provider-recipes.md).
+Status: active incubation catalog (strictly repo-splittable per the [provider recipe contract](https://github.com/openlup/openlup/blob/main/docs/platform/ARCHITECTURE_AND_EXTENSIONS.md#provider-recipe-contract)).  
+Reader guide: [Install or scaffold a provider recipe](https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/how-to/extend/provider-recipes.md) · Author guide: [AGENTS.template.md](AGENTS.template.md).
 
 Provider Recipes are lightweight, code-owned, zero-SDK (or structurally injected) integrations that implement OpenLup's neutral Tier 1 domain ports and run directly inside a merchant's store repository — with **0% app tax**, **zero third-party hosting**, and **full offline conformance + real-flow mount proofs**.
 

@@ -90,6 +90,7 @@ export const NON_ADAPTER_ENTRIES = [
   "composition",
   "http",
   "adapter-kit",
+  "recipe-guardrails",
   "accounting",
   "accounting/contracts",
   "accounting/testing",
