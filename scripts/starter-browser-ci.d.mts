@@ -7,6 +7,8 @@ export function withConnectionCleanup<T>(work: (defer: (release: () => unknown |
 export function scanPrivateOutput(output: string, privateValues?: string[]): void;
 export function browserContainerArguments(app: string, reference: string, name: string, localImage?: string, mounts?: string[]): string[];
 export function browserArguments(app: string, reference: string, name: string, localImage?: string): string[];
+type CandidateCommand = (file: string, args: string[], cwd?: string) => string;
+export function proveIncompleteStarterLock(application: string, prepare: (run: CandidateCommand) => unknown, run: CandidateCommand): void;
 export function runStarterBrowser(options: BrowserOptions): Promise<void>;
 export function acquireStarterPostgres(defer: (release: () => Promise<unknown>) => void, io?: {
   start: typeof import('../tests/helpers/postgresContainer.ts').runPostgresContainer;

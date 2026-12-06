@@ -48,8 +48,10 @@ starter. If you use an older starter, including 1.5.1, upgrade the starter first
 
 | Code | Cause | Fix |
 | --- | --- | --- |
-| `starter_client_declaration_invalid`, `starter_client_manifest_invalid` | The declared unit is incomplete or invalid. | Correct `host.client`, the unit manifest, lockfile, and TypeScript project. |
-| `starter_client_dependencies_missing`, `starter_client_platform_dependency` | The unit dependency installation or package boundary failed. | Keep OpenLup packages at the root and run `npm --prefix owned/client ci`. |
+| `starter_client_declaration_invalid` | The declared unit or its commands are invalid. | Correct `host.client` in the proof file. In application mode use `vite build` and an optional `vite` development command. |
+| `starter_client_dependencies_missing` | The declared client lacks a required root lock entry, installed dependency or tool. | For a missing root lock entry, run `npm install` at the application root and commit the lockfile. To restore installed dependencies, run `npm ci` at the application root in application mode or `npm --prefix owned/client ci` in isolated mode. |
+| `starter_client_manifest_invalid` | An application-mode unit has a local npm recipe or install, or the declared client's project is incomplete. | Keep the unit TypeScript project. In application mode remove its npm files and any `node_modules` inside the unit or directly under `owned/`. For an isolated client, supply its complete npm recipe. |
+| `starter_client_platform_dependency` | The isolated package or lock names an OpenLup package. | Keep OpenLup packages at the root, regenerate the unit lock and run `npm --prefix owned/client ci`. |
 | `starter_client_path_collision`, `starter_storefront_surface_client_mismatch` | A route does not match the declared client routing. | Align prefixes and proof surfaces and keep managed assets reachable. |
 | `starter_client_static_root_conflict`, `starter_client_inline_script` | A second root was supplied or the entry has an inline script. | Use the declared root and load scripts from assets. |
 | `starter_host_policy_invalid`, `starter_dev_origin_invalid`, `starter_dev_platform_unsupported` | The owned policy or development server failed its startup checks. | Use the permitted asset directives or run the development server and host on separate loopback ports on macOS or Linux. |

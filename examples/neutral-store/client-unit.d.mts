@@ -4,6 +4,7 @@ export interface ClientUnit {
   outputPath: string;
   paths: 'all' | readonly string[];
   buildCommand: string;
+  dependencyMode?: 'application';
   development?: { origin: string; command: string };
 }
 
@@ -18,5 +19,8 @@ export function parseClientUnit(value: unknown, root: string): ClientUnit | unde
 export function isWithin(root: string, path: string): boolean;
 export function matchesClientPrefix(path: string, prefix: string): boolean;
 export function clientServes(unit: ClientUnit | undefined, path: string): boolean;
+export function admitApplicationClient(root: string, unit: ClientUnit | undefined): {
+  tsc: string; vite: string; viteModule: string;
+} | undefined;
 export function checkClientInstall(unit: ClientUnit, install?: boolean): number;
 export function runClientTask(root: string, task: 'install' | 'typecheck' | 'build', unit?: ClientUnit): number;

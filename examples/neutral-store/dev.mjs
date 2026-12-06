@@ -1,8 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { delimiter, resolve } from 'node:path';
 import { env } from 'node:process';
-import { build } from 'vite';
-import { applicationRoot as root, clientRefusal, readClientUnit, runClientTask } from './client-unit.mjs';
+import { pathToFileURL } from 'node:url';
+import { admitApplicationClient, applicationRoot as root, clientRefusal, readClientUnit, runClientTask } from './client-unit.mjs';
 import { parseHostArguments } from './shared/config.ts';
 
 const args = process.argv.slice(2);
@@ -60,10 +60,18 @@ async function shutdown(code) {
 process.on('SIGINT', () => void shutdown(0));
 process.on('SIGTERM', () => void shutdown(0));
 try {
-  const status = runClientTask(root, 'build', unit) || (options.dataMode === 'fixture'
-    ? spawnSync('npm', ['run', 'build:fixture'], { cwd: root, stdio: 'inherit' }).status ?? 1 : 0);
+  const tools = admitApplicationClient(root, unit);
+  let status = runClientTask(root, 'build', unit);
+  if (!status && options.dataMode === 'fixture') {
+    const [file, args] = tools
+      ? [process.execPath, [tools.vite, 'build', '--mode', 'fixture', '--configLoader', 'runner']]
+      : ['npm', ['run', 'build:fixture']];
+    status = spawnSync(file, args, { cwd: root, stdio: 'inherit' }).status ?? 1;
+  }
   if (status !== 0) process.exit(status);
-  watcher = await build({ root, build: { watch: { chokidar: { usePolling: true, interval: 100 } } } });
+  const { build } = await import(tools ? pathToFileURL(tools.viteModule).href : 'vite');
+  watcher = await build({ root, ...(tools ? { configLoader: 'runner' } : {}),
+    build: { watch: { chokidar: { usePolling: true, interval: 100 } } } });
   if (shuttingDown) {
     await watcher.close();
   } else {
@@ -82,8 +90,13 @@ try {
           cwd: root, detached: true, stdio: 'inherit',
         });
         if (development) {
-          developmentChild = spawn(development.command, [], { cwd: unit.directory, detached: true, shell: true, stdio: 'inherit',
-            env: { ...env, PATH: [resolve(unit.directory, 'node_modules/.bin'), env.PATH].join(delimiter), OPENLUP_DEV_HOST: `http://127.0.0.1:${options.port}` } });
+          const childEnv = { ...env, OPENLUP_DEV_HOST: `http://127.0.0.1:${options.port}` };
+          developmentChild = tools
+            ? spawn(process.execPath, [tools.vite, '--configLoader', 'runner'], {
+              cwd: unit.directory, detached: true, stdio: 'inherit', env: childEnv,
+            })
+            : spawn(development.command, [], { cwd: unit.directory, detached: true, shell: true, stdio: 'inherit',
+              env: { ...childEnv, PATH: [resolve(unit.directory, 'node_modules/.bin'), env.PATH].join(delimiter) } });
           developmentChild.once('error', error => { console.error(error); void shutdown(1); });
           developmentChild.once('exit', () => { if (!shuttingDown) void shutdown(1); });
         }

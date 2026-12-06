@@ -304,7 +304,7 @@ const managedHeaderFixtures = [
   ['client/style.css', '', `/* ${managedHint} */`, '@charset "UTF-8";\n:root {}\n'],
 ] as const;
 
-const ordinaryPackageHash = '2c9b42addfe931eafa583e844eb774715c1da13c895038ac150814ac9ed9e03e';
+const ordinaryPackageHash = 'a816cb283413dce81c664802c04532488943100e2b908362ed3d9592fb48e6cf';
 
 test('extract creates an independent repository and refuses to overwrite an existing one', async () => {
   const { mkdir } = await import('node:fs/promises');
