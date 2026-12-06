@@ -763,14 +763,15 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   };
   actions['subscription.address'] = async (payload, context) => {
     if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required');
-    const subCheck = validateSubdivisionCode(context.config.market.country, payload.subdivisionCode);
     const destination = accountSchemas.destinationInput.safeParse(payload);
-    if (!destination.success || !['recipientName', 'line1', 'postalCode', 'city', 'phone'].every(key => text(payload[key], key === 'postalCode' ? context.config.purchase.inputLimits.postalCode
-        : key === 'phone' ? context.config.purchase.inputLimits.phone : context.config.purchase.inputLimits.text))
-      || (payload.line2 !== undefined && (typeof payload.line2 !== 'string' || payload.line2.length > context.config.purchase.inputLimits.text))
-      || payload.countryCode !== context.config.market.country
+    if (!destination.success) return refused('starter_input_invalid');
+    const { subscriptionRef, recipientName, line1, line2, city, postalCode, phone, countryCode, subdivisionCode } = destination.data;
+    const limits = context.config.purchase.inputLimits;
+    const subCheck = validateSubdivisionCode(context.config.market.country, subdivisionCode);
+    if (![recipientName, line1, city].every(value => text(value, limits.text)) || !text(postalCode, limits.postalCode)
+      || !text(phone, limits.phone) || (line2 !== undefined && line2.length > limits.text)
+      || countryCode !== context.config.market.country
       || !subCheck.ok) return refused('starter_input_invalid');
-    const { subscriptionRef } = destination.data;
     const templateVersion = await subscriptionHost.readTemplateVersion({ subscriptionId: subscriptionRef, clientId: context.actor.customerRef });
     if (templateVersion === null) return refused('starter_subscription_not_found');
     const key = command(context, 'address');
@@ -782,9 +783,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       const txDestinations = createPostgresDestinationPort(client);
       const result = await txDestinations.changeShippingAddress({ actorId: context.actor.principalRef, clientId: context.actor.customerRef,
         subscriptionId: subscriptionRef, idempotencyKey: key, expectedVersion: priorVersion ?? templateVersion,
-        newAddress: { recipientName: String(payload.recipientName), line1: String(payload.line1), city: String(payload.city),
-          postalCode: String(payload.postalCode), country: context.config.market.country, contactPhone: String(payload.phone),
-          ...(payload.line2 ? { line2: String(payload.line2) } : {}) }, now });
+        newAddress: { recipientName, line1, city, postalCode, country: countryCode, contactPhone: phone,
+          ...(line2 ? { line2 } : {}) }, now });
       if ('refusalCode' in result) {
         await client.query('ROLLBACK');
         return refused(result.refusalCode);
@@ -797,7 +797,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
              FROM public.subscription_events
             WHERE subscription_id = $1::uuid AND idempotency_key = $2
             LIMIT 1`,
-          [payload.subscriptionRef, subdivisionKey],
+          [subscriptionRef, subdivisionKey],
         )).rows[0];
         const matches = subCheck.value
           ? Boolean(existing
@@ -813,7 +813,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           `INSERT INTO public.subscription_events (subscription_id, event_type, idempotency_key, payload, occurred_at)
            VALUES ($1::uuid, 'subscription.destination_subdivision_updated', $2, $3::jsonb, $4::timestamptz)`,
           [
-            payload.subscriptionRef,
+            subscriptionRef,
             subdivisionKey,
             JSON.stringify({
               futureDestinationId: result.futureDestinationId,

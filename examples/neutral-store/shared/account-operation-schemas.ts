@@ -21,10 +21,14 @@ const digest = text.regex(/^[a-f0-9]{64}$/u);
 export const accountReadInput = z.strictObject({ saveOfferFor: text.optional() });
 export const nativeAccountReadInput = accountReadInput.extend({ saveOfferFor: uuid.optional() });
 export const accountOrdersInput = z.object({ orderRef: z.unknown().optional(), orderId: z.unknown().optional() })
-  .refine(input => {
+  .transform((input, ctx) => {
     const reference = input.orderRef ?? input.orderId;
-    return reference === undefined || uuid.safeParse(reference).success;
-  }, { path: ['orderRef'] });
+    if (reference === undefined) return { orderId: undefined };
+    const parsed = uuid.safeParse(reference);
+    if (parsed.success) return { orderId: parsed.data };
+    ctx.addIssue({ code: 'custom', path: ['orderRef'], message: 'Expected a UUID' });
+    return z.NEVER;
+  });
 const orderSummary = z.object({ orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
 export const accountOrder = z.object({ order: orderSummary, orders: z.never().optional() });
 export const accountOrderList = z.object({ orders: z.array(orderSummary), order: z.never().optional() });
@@ -114,16 +118,15 @@ export const invoiceCorrectionResult = z.object({ contractVersion: z.literal('cu
 export const invoiceInput = z.object({ orderRef: guid, documentRef: guid.optional() });
 export const invoiceDownload = z.object({ contentType: id, fileName: id, base64: z.base64(), documents: z.never().optional(),
   kind: z.never().optional(), buyerSnapshot: z.never().optional() });
-// Native history retains the text emitted by PostgreSQL's timestamptz cast.
-const invoiceDate = z.union([date, text.regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?[+-]\d{2}(?::\d{2})?$/u)]);
+// Native invoice history returns PostgreSQL timestamp text in the database's DateStyle.
 const invoiceDocument = z.object({ documentRef: id, invoiceRef: id, parentDocumentRef: nullableText,
-  role: z.enum(['original', 'correction', 'replacement']), status: id, issuedAt: invoiceDate.nullable(),
+  role: z.enum(['original', 'correction', 'replacement']), status: id, issuedAt: nullableText,
   clearance: z.object({ state: z.enum(['accepted', 'not_submitted', 'pending', 'rejected', 'not_required', 'unsupported']),
     reference: nullableText }).nullable(),
   documentKind: nullableText, artifact: z.enum(['invoice', 'correction']), providerDocumentNumber: nullableText,
   totalGrossMinor: signedMinor.nullable(), currency: money.shape.currency,
   emailState: z.enum(['not_requested', 'pending', 'provider_accepted', 'failed']), isCurrent: z.boolean(),
-  createdAt: invoiceDate, downloadAvailable: z.boolean() });
+  createdAt: text, downloadAvailable: z.boolean() });
 const buyerSnapshot = z.object({ name: nullableText, email: nullableText, taxId: nullableText, companyName: nullableText,
   source: id, addressSource: id, ordererProfileId: guid.nullable(), billingAddressId: guid.nullable(), legacyFallback: z.boolean(),
   address: z.object({ line1: nullableText, line2: nullableText.optional(), city: nullableText, postalCode: nullableText,
@@ -158,7 +161,7 @@ export const pauseResumeDate = z.union([
 ]);
 export const chargeTiming = z.literal(true);
 export const slideDate = text.refine(value => Number.isFinite(Date.parse(value)));
-const lifecycleInput = z.union([pauseResumeDate,
+export const lifecycleInput = z.union([pauseResumeDate,
   z.strictObject({ ...careFields, action: z.literal('slide'), newNextCycleAt: slideDate }),
   z.strictObject({ ...careFields, action: z.literal('pause'), pausePreset: id }),
   z.strictObject({ ...careFields, action: z.enum(['order_now', 'reactivate']), confirmedChargeTiming: chargeTiming }),
@@ -231,8 +234,14 @@ const quotedPreview = previewBase.extend({ preview: previewHeader.extend({ canAp
   quoteHash: digest, quoteExpiresAt: date });
 const absentPreviewPrices = { currentTotal: z.never().optional(), newTotal: z.never().optional(),
   delta: z.never().optional(), packageEdit: z.never().optional() };
+const sameMoney = (left: z.infer<typeof money>, right: z.infer<typeof money>) =>
+  left.amountMinor === right.amountMinor && left.currency === right.currency;
 export const previewResult = z.union([
-  quotedPreview.extend(pricedPreview),
+  quotedPreview.extend(pricedPreview).refine(({ currentTotal, newTotal, delta, packageEdit }) =>
+    sameMoney(currentTotal, packageEdit.currentRecurringPrice) && sameMoney(newTotal, packageEdit.newRecurringPrice)
+    && sameMoney(delta, packageEdit.delta) && delta.currency === newTotal.currency
+    && delta.amountMinor === newTotal.amountMinor - currentTotal.amountMinor,
+  { path: ['packageEdit'] }),
   quotedPreview.extend({ ...absentPreviewPrices, preview: quotedPreview.shape.preview.extend({
     action: editAction.exclude(['update_package_template', 'resize_bundle', 'update_bundle']),
   }) }),
@@ -282,7 +291,7 @@ const quantity = z.object({ dimension: z.enum(['mass', 'volume', 'count']), unsc
 // Published attributes can carry definition-specific localized text and references
 // as string maps. The wire exposes their values without the definitions.
 const attribute = z.union([text, z.boolean(), quantity, z.record(text, text)]);
-const product = z.object({ sku: id, slug: id, title: id, name: localized, description: localized, details: localized, media: text,
+const product = z.object({ sku: id, slug: id, title: text, name: localized, description: localized, details: localized, media: text,
   mediaAlt: localized, contents: text, prop65Warning: z.union([text, localized]).optional(), unitPrice: money,
   permittedPurchaseModes: z.array(z.enum(['one_time', 'subscription'])),
   physical: z.object({ netContent: quantity,

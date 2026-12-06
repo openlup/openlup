@@ -1,5 +1,5 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
-import { createPostgresCustomerSavedAddressPort, createCustomerSavedAddressRequestSchemas, CustomerSavedAddressRefused, createPostgresCustomerPreferencePort, createCustomerPreferenceSchemas } from '@openlup/platform/shipping';
+import { createPostgresCustomerSavedAddressPort, CustomerSavedAddressRefused, createPostgresCustomerPreferencePort, createCustomerPreferenceSchemas } from '@openlup/platform/shipping';
 import { accountPreferencePolicy } from '../owned/renewal.config.ts';
 import { savedAddressValidation, billingTaxPolicy } from '../owned/acquisition-policy.ts';
 import { createPostgresCommerceReturnsPort, createPostgresCommerceOmsPort, createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
@@ -124,17 +124,24 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
   const account = (correction: boolean): ActionBinding => async (payload, context) => {
     const { principalRef, customerRef } = context.actor;
     if (!principalRef || !customerRef) return refused('customer_session_required');
-    const { locale: _locale, ...fields } = payload;
-    const input = { ...fields, idempotencyKey: context.commandKey };
     // Reject caller-supplied identity and command keys rather than silently replacing them.
     const request = correction ? accountSchemas.invoiceCorrectionInput : accountSchemas.profileInput;
-    if (!request.safeParse(payload).success) return refused('starter_input_invalid');
-    const schema = correction ? mutationSchemas.correctionRequest : mutationSchemas.profileRequest;
-    if (!schema.safeParse(input).success) return refused('starter_input_invalid');
+    const declared = request.safeParse(payload);
+    if (!declared.success) return refused('starter_input_invalid');
+    const { locale: _locale, ...fields } = declared.data;
+    const input = { ...fields, idempotencyKey: context.commandKey };
     const port = createPostgresCustomerAccountMutationPort(pool, { principalId: principalRef, clientId: customerRef }, mutationSchemas, () => new Date().toISOString());
     // Intentionally separate native calls: profile writes and account-event append are not atomic.
-    const value = correction ? await port.requestInvoiceCorrection(principalRef, mutationSchemas.correctionRequest.parse(input))
-      : await port.updateProfile(principalRef, mutationSchemas.profileRequest.parse(input));
+    let value;
+    if (correction) {
+      const parsed = mutationSchemas.correctionRequest.safeParse(input);
+      if (!parsed.success) return refused('starter_input_invalid');
+      value = await port.requestInvoiceCorrection(principalRef, parsed.data);
+    } else {
+      const parsed = mutationSchemas.profileRequest.safeParse(input);
+      if (!parsed.success) return refused('starter_input_invalid');
+      value = await port.updateProfile(principalRef, parsed.data);
+    }
     return value ? { ok: true, value } : refused(correction ? 'starter_invoice_not_found' : 'customer_session_required');
   };
   const mutation = (replacement: boolean): ActionBinding => async (payload, context) => {
@@ -284,11 +291,12 @@ export function composeReturnCapabilities(pool: Pool, authorize: (context: Actio
   const port = createPostgresCommerceReturnsPort(pool);
   const request: ActionBinding = async (payload, context) => {
     if (!context.actor.principalRef || !context.actor.customerRef) return refused('customer_session_required');
-    if (!accountSchemas.returnEnvelope.safeParse(payload).success) return refused('starter_input_invalid');
+    const envelope = accountSchemas.returnEnvelope.safeParse(payload);
+    if (!envelope.success) return refused('starter_input_invalid');
     const reasons = context.config.returns.reasons.map(choice => choice.code);
     if (!reasons.length) return refused('starter_return_unavailable');
     const schema = createCommerceReturnsSchemas(reasons as [string, ...string[]]).returnRequestCreateSchema;
-    const parsed = schema.safeParse({ ...payload, orderId: payload.orderRef, idempotencyKey: context.commandKey });
+    const parsed = schema.safeParse({ ...envelope.data, orderId: envelope.data.orderRef, idempotencyKey: context.commandKey });
     if (!parsed.success) return refused('starter_input_invalid');
     try {
       const value = await port.createRequest({ ...parsed.data, requestedBy: context.actor.principalRef });
@@ -390,24 +398,19 @@ function scopedBilling(pool: Pool, scope: { principalId: string; clientId: strin
     hints: async (id: string) => (await profiles(id)).map(row => ({ id: row.profileId, isDefault: row.isDefault })),
   };
 }
-const preferenceRequests = {
-  billing: accountSchemas.billingInput, defaults: accountSchemas.defaultsInput, addresses: accountSchemas.addressesInput,
-  payment: accountSchemas.paymentPreferenceInput, delivery: accountSchemas.deliveryPreferenceInput,
-  selection: accountSchemas.savedAddressInput,
-};
 export function composeAccountPreferences(pool: Pool): ApplicationBindings['actions'] {
   const action = (kind: 'billing' | 'defaults' | 'addresses' | 'payment' | 'delivery' | 'selection'): ActionBinding => async (payload, context) => {
     const { principalRef, customerRef } = context.actor;
     if (!principalRef || !customerRef) return refused('customer_session_required');
-    const requestSchema = preferenceRequests[kind];
-    if (!requestSchema.safeParse(payload).success) return refused('starter_input_invalid');
-    const { locale: _locale, action: verb, ...input } = payload;
     const scope = { principalId: principalRef, clientId: customerRef };
+    const billing = () => scopedBilling(pool, scope);
     try {
-      const billing = scopedBilling(pool, scope);
       if (kind === 'billing') {
+        const parsed = accountSchemas.billingInput.safeParse(payload);
+        if (!parsed.success) return refused('starter_input_invalid');
+        const { locale: _locale, action: verb, ...input } = parsed.data;
         const response = { result: refused('starter_account_data_unavailable') as Awaited<ReturnType<ActionBinding>> };
-        const handler = createCustomerBillingProfilesHandler({ port: billing.port, tax: billingTaxPolicy,
+        const handler = createCustomerBillingProfilesHandler({ port: billing().port, tax: billingTaxPolicy,
           authenticate: async () => ({ ok: true as const, userId: principalRef }), messages: { authentication: 'starter_account_data_unavailable',
             invalid: 'starter_input_invalid', unlinked: 'customer_session_required', failed: 'starter_account_data_unavailable', invalidResponse: 'starter_account_data_unavailable' } }, {
           ...portalResponder, sendBffError(res, code) { res.result = refused(code === 'BAD_REQUEST' ? 'starter_input_invalid'
@@ -418,41 +421,57 @@ export function composeAccountPreferences(pool: Pool): ApplicationBindings['acti
         return response.result;
       }
       if (kind === 'defaults') {
+        const parsed = accountSchemas.defaultsInput.safeParse(payload);
+        if (!parsed.success) return refused('starter_input_invalid');
         return { ok: true, value: await createPostgresCustomerPreferencePort(pool, scope, accountPreferencePolicy,
-          { now: () => new Date().toISOString(), readOrdererHints: billing.hints }).getCustomerDefaultsSnapshot({ clientId: customerRef, checkoutKind: String(input.checkoutKind) }) };
+          { now: () => new Date().toISOString(), readOrdererHints: billing().hints }).getCustomerDefaultsSnapshot({ clientId: customerRef, checkoutKind: parsed.data.checkoutKind }) };
       }
       if (kind === 'selection') {
         // Do not parse the saved ID here: native admitted-key replay precedes that parsing.
+        const parsed = accountSchemas.savedAddressInput.safeParse(payload);
+        if (!parsed.success) return refused('starter_input_invalid');
+        const { subscriptionRef, savedAddressId, reason } = parsed.data;
         const value = await createPostgresDestinationPort(pool).selectSavedShippingAddress({ actorId: principalRef, clientId: customerRef,
-          subscriptionId: input.subscriptionRef as string, savedAddressId: input.savedAddressId as string, idempotencyKey: context.commandKey,
-          ...(typeof input.reason === 'string' ? { reason: input.reason } : {}), now: new Date().toISOString() });
+          subscriptionId: subscriptionRef, savedAddressId, idempotencyKey: context.commandKey,
+          ...(reason === undefined ? {} : { reason }), now: new Date().toISOString() });
         return { ok: true, value, replayed: value.status === 'replayed' };
       }
       if (kind === 'addresses') {
+        const declared = accountSchemas.addressesInput.safeParse(payload);
+        if (!declared.success) return refused('starter_input_invalid');
+        const { locale: _locale, action: verb, ...input } = declared.data;
         const validation = savedAddressValidation(context.config.market.country);
-        const schemas = createCustomerSavedAddressRequestSchemas(validation);
-        const parsed = verb === 'upsert' ? schemas.customerAddressUpsertRequestSchema.safeParse({ ...input, idempotencyKey: context.commandKey })
-          : verb === 'delete' ? schemas.customerAddressDeleteRequestSchema.safeParse({ ...input, idempotencyKey: context.commandKey }) : null;
-        if (parsed && !parsed.success) return refused('starter_input_invalid');
         const port = createPostgresCustomerSavedAddressPort(pool, scope, { validation, now: () => new Date().toISOString(),
-          readOrdererProfiles: billing.rows, inUseMessage: 'Saved address is used by an active subscription' });
+          readOrdererProfiles: billing().rows, inUseMessage: 'Saved address is used by an active subscription' });
         const request = { ...input, idempotencyKey: context.commandKey };
         const book = verb === 'read' ? await port.getAddressBook(principalRef)
-          : verb === 'delete' ? await port.deleteAddress(principalRef, { addressId: String(input.addressId), idempotencyKey: context.commandKey })
+          : declared.data.action === 'delete' ? await port.deleteAddress(principalRef, { addressId: declared.data.addressId, idempotencyKey: context.commandKey })
             : await port.upsertAddress(principalRef, request as Parameters<typeof port.upsertAddress>[1]);
         return book ? { ok: true, value: { ...book, billingProfilesAvailable: true } } : refused('customer_session_required');
       }
+      const request = kind === 'payment' ? accountSchemas.paymentPreferenceInput : accountSchemas.deliveryPreferenceInput;
+      const declared = request.safeParse(payload);
+      if (!declared.success) return refused('starter_input_invalid');
+      const { locale: _locale, action: verb, ...input } = declared.data;
       const schemas = createCustomerPreferenceSchemas(accountPreferencePolicy);
-      const parsed = kind === 'payment' ? schemas.payment.safeParse(input) : schemas.delivery.safeParse(input);
-      if (verb === 'save' && !parsed.success) return refused('starter_input_invalid');
       const port = createPostgresCustomerPreferencePort(pool, scope, accountPreferencePolicy,
-        { now: () => new Date().toISOString(), readOrdererHints: billing.hints });
-      const value = verb === 'read' ? kind === 'payment' ? await port.listPaymentPreferences(principalRef) : await port.listDeliveryPreferences(principalRef)
-        : kind === 'payment' ? await port.upsertPaymentPreference(principalRef, schemas.payment.parse(input))
-          : await port.upsertDeliveryPreference(principalRef, schemas.delivery.parse(input));
+        { now: () => new Date().toISOString(), readOrdererHints: billing().hints });
+      let value;
+      if (verb === 'read') value = kind === 'payment' ? await port.listPaymentPreferences(principalRef) : await port.listDeliveryPreferences(principalRef);
+      else if (kind === 'payment') {
+        const parsed = schemas.payment.safeParse(input);
+        if (!parsed.success) return refused('starter_input_invalid');
+        value = await port.upsertPaymentPreference(principalRef, parsed.data);
+      } else {
+        const parsed = schemas.delivery.safeParse(input);
+        if (!parsed.success) return refused('starter_input_invalid');
+        value = await port.upsertDeliveryPreference(principalRef, parsed.data);
+      }
       return value === null ? refused('customer_session_required') : { ok: true, value: verb === 'read' ? { preferences: value } : { preference: value } };
     } catch (error) {
-      if (error instanceof CustomerSavedAddressRefused) return refused(`starter_${error.code}`);
+      if (error instanceof CustomerSavedAddressRefused) {
+        return refused(error.code === 'address_invalid_input' ? 'starter_input_invalid' : `starter_${error.code}`);
+      }
       const message = error instanceof Error ? error.message : '';
       if (error && typeof error === 'object' && 'code' in error && error.code === '22P02') return refused('starter_address_invalid');
       const reasons: Record<string, string> = { customer_self_service_invalid_address: 'address_invalid', customer_self_service_forbidden: 'subscription_forbidden',

@@ -25,8 +25,7 @@ import {
   createPostgresSubscriptionSaveOfferAcceptor,
   type PostgresProviderRenewalBinding,
 } from '@openlup/platform/subscriptions';
-import type { ActionInput, ActionResult } from '../shared/api.ts';
-import { isUuid } from './recurring-fence.ts';
+import type { ActionResult } from '../shared/api.ts';
 import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { readAccountRenewal } from './account-renewal.ts';
@@ -541,12 +540,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   actions['account.read'] = async (payload, context) => {
     const principal = context.actor.principalRef;
     if (!principal) return refused('customer_session_required');
-    const { saveOfferFor } = payload;
-    if (!accountSchemas.nativeAccountReadInput.safeParse(payload).success) return invalidCareInput();
+    const parsed = accountSchemas.nativeAccountReadInput.safeParse(payload);
+    if (!parsed.success) return invalidCareInput();
+    const { saveOfferFor } = parsed.data;
     const actor = careActor(context.actor);
     let offerId: string | undefined;
-    if (Object.hasOwn(payload, 'saveOfferFor')) {
-      if (!isUuid(saveOfferFor)) return invalidCareInput();
+    if (saveOfferFor !== undefined) {
       if (!actor) return refused('customer_session_required');
       offerId = await ownedSubscription(pool, actor, saveOfferFor);
       if (!offerId) return refused('starter_subscription_not_found');
@@ -586,11 +585,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const present = (row: Record<string, unknown>) => ({ orderId: row.id, status: row.status,
       total: { amountMinor: row.total_cents, currency: row.currency }, createdAt: row.created_at,
       recoverableCheckout: row.status === 'pending_payment' && row.subscription_cycle_id == null });
-    const orderId = payload.orderRef ?? payload.orderId;
-    if (!accountSchemas.accountOrdersInput.safeParse(payload).success) return refused('starter_input_invalid');
+    const parsed = accountSchemas.accountOrdersInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    const { orderId } = parsed.data;
     if (orderId !== undefined) {
       try {
-        const order = await store.readCustomerOrder(context.actor.customerRef, orderId as string);
+        const order = await store.readCustomerOrder(context.actor.customerRef, orderId);
         return order ? success({ order: present(order) }) : refused('starter_order_not_found');
       } catch (error) {
         if (error instanceof Error && error.message.startsWith('native_account_order_money_')) return refused(error.message);
@@ -601,10 +601,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   };
   actions['account.consent'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');
-    if (!accountSchemas.consentInput.safeParse(payload).success) return refused('host_binding_required');
+    const parsed = accountSchemas.consentInput.safeParse(payload);
+    if (!parsed.success) return refused('host_binding_required');
     return asCustomer(context.actor.principalRef, async db => {
       const port = createPostgresCustomerNewsletterPreferencesPort(db);
-      try { return success(payload.granted === false ? await port.withdrawNewsletter() : await port.getPreferences()); }
+      try { return success(parsed.data.granted === false ? await port.withdrawNewsletter() : await port.getPreferences()); }
       catch (error) { if (error instanceof Error && error.message === 'host_binding_required') return refused('host_binding_required'); throw error; }
     });
   };
@@ -674,7 +675,6 @@ async function ownedSubscription(pool: pg.Pool, actor: CareActor, subscriptionRe
     WHERE s.id=$1::uuid AND c.id=$2::uuid AND c.principal_id=$3::uuid`, [subscriptionRef, actor.clientId, actor.actorId]);
   return owner?.id;
 }
-const closed = (input: ActionInput, keys: string[]) => Object.keys(input).length === keys.length && keys.every(key => Object.hasOwn(input, key));
 const invalidCareInput = () => ({ ...refused('starter_input_invalid'), status: 400 as const });
 const careTransaction = (pool: pg.Pool, begin = 'BEGIN ISOLATION LEVEL READ COMMITTED') => async <T>(work: (db: PgQueryExecutor) => Promise<T>) => {
   const db = await pool.connect();
@@ -720,9 +720,10 @@ export function composeCareActions(pool: pg.Pool, now = () => new Date().toISOSt
     return work({ actor, subscriptionId }, context.config.renewal.subscriptionCare);
   };
   return {
-    'subscription.cancelDirect': ((input, context) => closed(input, ['subscriptionRef'])
-      ? direct({ action: 'cancel', subscriptionRef: input.subscriptionRef }, context)
-      : Promise.resolve(invalidCareInput())) satisfies ActionBinding,
+    'subscription.cancelDirect': (async (input, context) => {
+      const parsed = accountSchemas.cancelDirectInput.safeParse(input);
+      return parsed.success ? direct({ action: 'cancel', ...parsed.data }, context) : invalidCareInput();
+    }) satisfies ActionBinding,
     'subscription.acceptSaveOffer': (async (input, context) => {
       const parsed = accountSchemas.saveOfferInput.safeParse(input);
       if (!parsed.success) return invalidCareInput();
@@ -739,7 +740,7 @@ export function composeCareActions(pool: pg.Pool, now = () => new Date().toISOSt
       const parsed = accountSchemas.feedbackEnvelope.safeParse(input);
       if (!parsed.success) return invalidCareInput();
       const { subscriptionRef, cancelCommandKey } = parsed.data;
-      const reason = accountSchemas.feedbackInput.shape.reasonCode.safeParse(input.reasonCode);
+      const reason = accountSchemas.feedbackInput.shape.reasonCode.safeParse(parsed.data.reasonCode);
       if (!reason.success) {
         return { ...refused(feedbackRefusals.invalid_reason), status: 400 };
       }
@@ -770,16 +771,24 @@ export function composeCareActions(pool: pg.Pool, now = () => new Date().toISOSt
 
 /** The session supplies authority; the package owns lifecycle, timing, receipts and all writes. */
 export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().toISOString(), direct = false): ActionBinding {
-  return async (input, context) => {
+  return async (payload, context) => {
     const refuse = (code: string) => ({ ok: false as const, code });
     const actor = careActor(context.actor);
     if (!actor) return refuse('customer_session_required');
-    if (direct && !accountSchemas.cancelDirectInput.safeParse({ subscriptionRef: input.subscriptionRef }).success) return invalidCareInput();
-    const admitted = accountSchemas.lifecycleEnvelope.safeParse(input);
+    const admitted = accountSchemas.lifecycleEnvelope.safeParse(payload);
     if (!admitted.success) return refuse('starter_input_invalid');
     const subscriptionId = await ownedSubscription(pool, actor, admitted.data.subscriptionRef);
     if (!subscriptionId) return refuse('starter_subscription_not_found');
     assertSubscriptionCare(context.config.renewal.subscriptionCare);
+    const parsed = accountSchemas.lifecycleInput.safeParse(admitted.data);
+    if (!parsed.success) {
+      const { action, confirmedChargeTiming } = admitted.data;
+      if ((action === 'order_now' || action === 'reactivate') && confirmedChargeTiming !== true) {
+        return refuse('subscription_command_charge_timing_not_confirmed');
+      }
+      return action === 'set_pause_resume_date' ? invalidCareInput() : refuse('starter_input_invalid');
+    }
+    const input = parsed.data;
     const port = createPostgresSubscriptionCommands({
       lifecycleTerms: context.config.renewal.subscriptionCare.terms,
       retentionReasonCodes: context.config.renewal.subscriptionCare.retentionReasons,
@@ -788,7 +797,12 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       async futureTerms() { return { outcome: 'refused', reason: 'subscription_command_unsupported_action' }; },
     });
     const base = { actor, subscriptionId, idempotencyKey: context.commandKey, now: now() };
-    const reason = typeof input.reason === 'string' ? input.reason : null;
+    if (input.action === 'set_pause_resume_date') {
+      const { action, mode } = input;
+      const command = mode === 'set' ? { ...base, action, mode, pausePreset: input.pausePreset } : { ...base, action, mode };
+      return apply(command);
+    }
+    const reason = input.reason ?? null;
     type ScheduleCommand = Extract<SubscriptionCommand, { action: 'skip' | 'slide' }>;
     const attribution = {
       ...(input.survey !== undefined && { survey: input.survey as NonNullable<ScheduleCommand['survey']> }),
@@ -796,25 +810,14 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
     };
     let command: SubscriptionCommand;
     switch (input.action) {
-      case 'set_pause_resume_date': {
-        const dateChange = accountSchemas.pauseResumeDate.safeParse(input);
-        if (!dateChange.success) return invalidCareInput();
-        const { action, mode } = dateChange.data;
-        command = mode === 'set' ? { ...base, action, mode, pausePreset: dateChange.data.pausePreset } : { ...base, action, mode };
-        break;
-      }
       case 'order_now': case 'reactivate':
-        if (!accountSchemas.chargeTiming.safeParse(input.confirmedChargeTiming).success) return refuse('subscription_command_charge_timing_not_confirmed');
-        command = { ...base, action: input.action, confirmedChargeTiming: true }; break;
+        command = { ...base, action: input.action, confirmedChargeTiming: input.confirmedChargeTiming }; break;
       case 'pause':
-        command = { ...base, action: 'pause', pausePreset: String(input.pausePreset), reason,
+        command = { ...base, action: 'pause', pausePreset: input.pausePreset, reason,
           survey: input.survey as Extract<SubscriptionCommand, { action: 'pause' }>['survey'] ?? null,
           saveOffer: input.saveOffer as Extract<SubscriptionCommand, { action: 'pause' }>['saveOffer'] ?? null }; break;
-      case 'slide': {
-        const slide = accountSchemas.slideDate.safeParse(input.newNextCycleAt);
-        if (!slide.success) return refuse('starter_input_invalid');
-        command = { ...base, action: 'slide', newNextCycleAt: slide.data, reason, ...attribution, confirmedChargeTiming: input.confirmedChargeTiming === true }; break;
-      }
+      case 'slide':
+        command = { ...base, action: 'slide', newNextCycleAt: input.newNextCycleAt, reason, ...attribution, confirmedChargeTiming: input.confirmedChargeTiming === true }; break;
       case 'cancel':
         command = { ...base, action: 'cancel', reason, confirmedChargeTiming: input.confirmedChargeTiming === true,
           survey: input.survey as Extract<SubscriptionCommand, { action: 'cancel' }>['survey'] ?? null,
@@ -824,13 +827,17 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       default:
         command = { ...base, action: 'resume', reason, confirmedChargeTiming: input.confirmedChargeTiming === true };
     }
-    try {
-      const result = await port.apply(command);
-      if ('supported' in result) return refuse(result.refusalCode);
-      if (result.outcome === 'refused') return refuse(result.reason);
-      return { ok: true, value: result, replayed: result.outcome === 'replayed' };
-    } catch (error) {
-      return admissionRefusal(error);
+    return apply(command);
+
+    async function apply(command: SubscriptionCommand): Promise<ActionResult> {
+      try {
+        const result = await port.apply(command);
+        if ('supported' in result) return refuse(result.refusalCode);
+        if (result.outcome === 'refused') return refuse(result.reason);
+        return { ok: true, value: result, replayed: result.outcome === 'replayed' };
+      } catch (error) {
+        return admissionRefusal(error);
+      }
     }
   };
 }

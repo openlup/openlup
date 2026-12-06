@@ -97,8 +97,10 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
         cadenceDays: config.offer.defaultCadenceDays });
       if (!account) return refused('customer_session_required');
       const { subscriptionId, status, nextCycleAt, cadenceDays, line } = account;
-      if (!accountSchemas.accountReadInput.safeParse(input).success) return refused('starter_input_invalid');
-      if (input.saveOfferFor !== undefined && input.saveOfferFor !== subscriptionId) return refused('starter_subscription_not_found');
+      const parsed = accountSchemas.accountReadInput.safeParse(input);
+      if (!parsed.success) return refused('starter_input_invalid');
+      const { saveOfferFor } = parsed.data;
+      if (saveOfferFor !== undefined && saveOfferFor !== subscriptionId) return refused('starter_subscription_not_found');
       const subscription = { subscriptionId, status, nextCycleAt, editCutoffAt: null };
       return success({
         profile: { clientId: 'fixture-customer', email: 'buyer@example.test', firstName: null, lastName: null, lifecycleStage: 'customer' },
