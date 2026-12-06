@@ -1998,3 +1998,60 @@ it("keeps a mismatched recovery qualification pending without dispatching", asyn
   expect(f.taxInputs).toHaveLength(1);
   expect(await row(f)).toMatchObject({ state: "pending", generation: 1, outcome_text: null });
 });
+
+describe("inclusive multi-VAT published classes", () => {
+  let originalStore: JourneyInstallation;
+  beforeAll(async () => {
+    originalStore = store;
+    store = await resources.installation("published-inclusive-multi-vat");
+  }, postgresSetupTimeoutMs);
+  afterAll(() => { store = originalStore; });
+
+  it("resolves inclusive multi-VAT published classes with classRates pin, pro-rata shipping, and missing-rule refusal", async () => {
+    const create = await publicationWriter(["class-0", "class-1"]);
+    const first = await create(1), second = await create(2);
+    const f = await installed({ basis: "inclusive", units: [123, 108], shipping: 100, adjust: true, cutoff: "long" });
+    f.now.planInput = {
+      ...f.now.planInput,
+      lines: f.now.planInput.lines.map((line, index) => ({ ...line, sku: index === 0 ? first.sku : second.sku })),
+      selected: {
+        ...f.now.planInput.baseline,
+        adjustments: [{
+          amountOffMinor: 11, adjustmentRef: "cent-off", evidenceRef: "offer-a",
+          appliesTo: "order_total", target: { lineKeys: f.now.planInput.lines.map(line => line.lineKey) },
+        }],
+      },
+    };
+    const request = { ...f.request, lines: f.request.lines.map((line, index) => ({ ...line, sku: index === 0 ? first.sku : second.sku })) };
+    const skuIdsByCode = new Map([[first.sku, first.skuId], [second.sku, second.skuId]]);
+    const readSelection = vi.fn<PublishedBinding["readSelection"]>(async () => ({ skuIdsByCode, expectedSelectionDigest: null }));
+    const query = vi.fn<PublishedBinding["runtime"]["query"]>((text, values) => store.runtime.query(text, values));
+    f.deps.publishedTaxClasses = { runtime: { query }, readSelection };
+
+    const baseFiscal = await f.deps.readFiscal!(f.owner);
+    f.deps.readFiscal = async () => ({ ...baseFiscal, classRates: [{ taxClass: "class-0", category: "standard", vatRateBps: 2300, legalBasis: "rule-std" }] });
+    exact(await f.bind().createQuote(f.owner, { ...request, key: randomUUID() }),
+      refusal("tax_rule_missing", "/planInput/lines", "Have the fiscal profile owner supply a rate rule for every merchandise tax class, then obtain a fresh quote."));
+
+    const classRates = [
+      { taxClass: "class-0", category: "standard", vatRateBps: 2300, legalBasis: "rule-std" },
+      { taxClass: "class-1", category: "reduced", vatRateBps: 800, legalBasis: "rule-red" },
+    ];
+    f.deps.readFiscal = async () => ({ ...baseFiscal, classRates });
+    const key = randomUUID();
+    const q = quote(await f.bind().createQuote(f.owner, { ...request, key }));
+    expect(q.payableMinor).toBe(320);
+    expect(q.lines[0]!.taxPositions[0]).toMatchObject({ rateDecimal: "23", taxabilityReason: "standard", ruleRef: "rule-std" });
+    expect(q.lines[1]!.taxPositions[0]).toMatchObject({ rateDecimal: "8", taxabilityReason: "reduced", ruleRef: "rule-red" });
+    expect(q.deliveryBuckets[0]!.parts).toHaveLength(2);
+    expect(q.deliveryBuckets[0]!.parts[0]!.taxPositions[0]).toMatchObject({ rateDecimal: "23", ruleRef: "rule-std" });
+    expect(q.deliveryBuckets[0]!.parts[1]!.taxPositions[0]).toMatchObject({ rateDecimal: "8", ruleRef: "rule-red" });
+    const expectedRevision = evaluationDigest("fiscal-profile", [baseFiscal.facts, baseFiscal.coordinates, classRates]);
+    expect(q.lines[0]!.taxPositions[0]!.resolution.policyRevision).toBe(expectedRevision);
+    expect(f.taxInputs).toHaveLength(0);
+
+    await first.publish();
+    const replayed = quote(await f.bind().createQuote(f.owner, { ...request, key }));
+    expect(replayed).toStrictEqual(q);
+  });
+});

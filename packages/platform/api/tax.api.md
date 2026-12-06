@@ -402,6 +402,12 @@ type Candidate = {
     delivery: readonly Delivery[];
     feeLines: readonly Fee[];
 };
+export type FiscalClassRate = {
+    taxClass: string;
+    category: string;
+    vatRateBps: number;
+    legalBasis: string;
+};
 type FiscalDetails = {
     facts: {
         country: string;
@@ -415,6 +421,7 @@ type FiscalDetails = {
         packId: string;
         packVersion: string;
     };
+    classRates?: readonly FiscalClassRate[];
 };
 export type FiscalSuccessEvidence = FiscalDetails & {
     policyRevision: string;

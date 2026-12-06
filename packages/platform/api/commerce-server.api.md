@@ -5194,13 +5194,14 @@ type ExclusiveBinding = {
     readCoverage: (installationRef: string, accountRef: string) => Promise<TaxCoverageRevision | null>;
     readTaxFacts: (owner: QuoteOwnerContext, plan: CommerceQuoteMoneyV2Plan, service: DestinationServicePinV2, document: CheckoutDestinationRead) => Promise<Pick<TaxInput, "market" | "shipFromRef" | "policyRevision" | "required">>;
     /** @experimental Resolve merchandise tax classes for fresh exclusive quotes after plan admission. */
-    publishedTaxClasses?: {
-        runtime: Parameters<typeof readPublishedSkuTaxAssignments>[0];
-        readSelection: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, skus: readonly string[]) => Promise<{
-            skuIdsByCode: ReadonlyMap<string, string>;
-            expectedSelectionDigest: string | null;
-        }>;
-    };
+    publishedTaxClasses?: PublishedTaxClassBinding;
+};
+type PublishedTaxClassBinding = {
+    runtime: Parameters<typeof readPublishedSkuTaxAssignments>[0];
+    readSelection: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, skus: readonly string[]) => Promise<{
+        skuIdsByCode: ReadonlyMap<string, string>;
+        expectedSelectionDigest: string | null;
+    }>;
 };
 /** @experimental Trusted host-authorized checkout owner. */
 export type QuoteOwnerContext = Omit<Begin["identity"], "evaluationKey">;
@@ -5236,6 +5237,8 @@ export interface DbBackedCommerceQuotePortV2Deps {
     readLimits: (rail: Rail) => Promise<LimitsReadResult>;
     clockToleranceMs: number;
     readFiscal?: (owner: QuoteOwnerContext) => Promise<Fiscal>;
+    /** @experimental Resolve merchandise tax classes for fresh inclusive quotes after plan admission. */
+    publishedTaxClasses?: PublishedTaxClassBinding;
     exclusive?: ExclusiveBinding;
 }
 /** @experimental Server quote entry for the opt-in native installation. */
@@ -9106,6 +9109,12 @@ type Candidate = {
     delivery: readonly Delivery[];
     feeLines: readonly Fee[];
 };
+export type FiscalClassRate = {
+    taxClass: string;
+    category: string;
+    vatRateBps: number;
+    legalBasis: string;
+};
 type FiscalDetails = {
     facts: {
         country: string;
@@ -9119,6 +9128,7 @@ type FiscalDetails = {
         packId: string;
         packVersion: string;
     };
+    classRates?: readonly FiscalClassRate[];
 };
 export type FiscalSuccessEvidence = FiscalDetails & {
     policyRevision: string;

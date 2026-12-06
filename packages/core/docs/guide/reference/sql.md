@@ -279,6 +279,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261202180002_subscription_retention.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/sql/20261202180002_subscription_retention.sql) |
 | [`20261202180003_subscriber_winback_exclusions.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/sql/20261202180003_subscriber_winback_exclusions.sql) |
 | [`20261206140001_promoted_mixed_vat_order_draft.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/sql/20261206140001_promoted_mixed_vat_order_draft.sql) |
+| [`20261206150000_tax_calculation_inclusive_class_rates.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/sql/20261206150000_tax_calculation_inclusive_class_rates.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |
