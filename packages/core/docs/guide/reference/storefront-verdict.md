@@ -85,7 +85,7 @@ Every field at every depth, each parent before its members. A path with `[]` nam
 | `harness.catalogueVersion` | `number` | The version of the runner's scenario catalogue: this runner writes 1, also for a scenario object the caller passed. | Computed by the runner |
 | `harness.adapter` | `object` | The store adapter the run used. | Computed by the runner |
 | `harness.adapter.kind` | `"default" \| "custom"`, open set | `default` when no adapter was given, `custom` otherwise. | Computed by the runner |
-| `harness.adapter.fields` | `string[]` | The adapter's own enumerable string-keyed fields with defined values, sorted and deduplicated. `keyHeader` is recorded under `commands`. Empty for `default`. | Computed by the runner |
+| `harness.adapter.fields` | `string[]` | The adapter's own enumerable string-keyed fields with defined values, projected to their original names, sorted and deduplicated. `states` is recorded under `actions`, and `keyHeader` under `commands`. Empty for `default`. | Computed by the runner |
 | `harness.adapter.digest` | `string`, or `null` | The digest of a `custom` adapter's module, as supplied by the caller; not verified, else `null`. | Supplied by the caller |
 | `harness.autoProgress` | `string[]` | The action names declared as ones the UI performs by itself, as supplied by the caller; not verified, else empty. | Supplied by the caller |
 | `harness.observer` | `"fixture" \| "package" \| "store"`, open set | The observer's `kind`, as the observer reports it; not verified: `package` for the platform's PostgreSQL observer, `fixture` or `store` for an observer the harness supplies. | Reported by the observer |

@@ -422,6 +422,17 @@ export type StorefrontAdapter = {
     /** Command that reruns one scenario; `{scenario}` is replaced by the scenario id. */
     readonly recheck?: string;
 };
+/** Verdict metadata uses the field names that originally carried each input. */
+export declare const adapterVerdictFields: {
+    readonly arrange: "arrange";
+    readonly states: "actions";
+    readonly actions: "actions";
+    readonly commands: "commands";
+    readonly keyHeader: "commands";
+    readonly autoProgress: "autoProgress";
+    readonly routes: "routes";
+    readonly recheck: "recheck";
+};
 /**
  * Reads the ledger of one run subject (its e-mail): `orders` in any status,
  * `payableOrders` awaiting payment, `holds` orders holding at least one stock

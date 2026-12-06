@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { parseStorefrontVerdict, type StorefrontVerdict } from "../../../src/lifecycle/index.js";
 import { runStorefrontScenario, serializeStorefrontVerdict, storefrontScenarios, type StorefrontAdapter, type StorefrontScenario } from "../../../src/storefront/testing/index.js";
@@ -129,6 +130,24 @@ describe("testing harness inputs", () => {
     expect(implicit.result).toBe("passed");
     expect(implicit.harness.adapter.fields).toEqual(["commands"]);
     expect(serializeStorefrontVerdict(explicit)).toBe(serializeStorefrontVerdict(implicit));
+  });
+
+  it.each([
+    ["state selector", ["actions"], { states: { awaiting_payment: "#payment-panel" } }],
+    ["command key header", ["commands"], { keyHeader: "idempotency-key" }],
+  ] as const)("preserves verdict bytes when migrating the %s", async (_input, fields, adapter) => {
+    const double = storeDouble({}, { locators: { "#payment-panel": "state:awaiting_payment" } });
+    const find = vi.spyOn(double.page, "find");
+    const verdict = verdictOf(await runStorefrontScenario(options(double, "lost_response_reload", {
+      adapter,
+      clock: { now: () => 1_000_000 },
+    })));
+    expect(verdict.result).toBe("passed");
+    if ("states" in adapter) expect(find).toHaveBeenCalledWith({ locator: "#payment-panel" }, expect.anything());
+    // Both legacy runs produced the same bytes apart from the adapter field list.
+    const baseline: StorefrontVerdict = JSON.parse(readFileSync(new URL("./fixtures/adapter-migration.json", import.meta.url), "utf8"));
+    const harness = { ...baseline.harness, adapter: { ...baseline.harness.adapter, fields } };
+    expect(serializeStorefrontVerdict(verdict)).toBe(`${JSON.stringify({ ...baseline, harness }, null, 2)}\n`);
   });
 });
 

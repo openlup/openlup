@@ -309,8 +309,8 @@ export type StorefrontVerdict = {
       /** `default` when no adapter was given, `custom` otherwise. */
       kind: "default" | "custom" | (string & {});
       /**
-       * The adapter's own enumerable string-keyed fields with defined values, sorted and deduplicated.
-       * `keyHeader` is recorded under `commands`. Empty for `default`.
+       * The adapter's own enumerable string-keyed fields with defined values, projected to their original names, sorted and deduplicated.
+       * `states` is recorded under `actions`, and `keyHeader` under `commands`. Empty for `default`.
        */
       fields: string[];
       /** The digest of a `custom` adapter's module, as supplied by the caller; not verified, else `null`. */

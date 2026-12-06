@@ -1,5 +1,5 @@
 import { parseStorefrontVerdict } from "../../lifecycle/index.js";
-import type { StorefrontCommandMatcher, StorefrontScenario } from "./contracts.js";
+import { adapterVerdictFields, type StorefrontCommandMatcher, type StorefrontScenario } from "./contracts.js";
 import { storefrontScenarios } from "./scenarios.js";
 import { controlIdentity, effectiveControl, isName, isRecord, OPEN_SET_PATTERN, POLICIES, progressOf, scenarioProblem } from "../registry/index.js";
 import {
@@ -231,10 +231,9 @@ export function validateRunOptions(options: StorefrontRunOptions) {
   utcInstant(started);
   const recheck = (adapter?.recheck ?? proofFile?.recheck)?.replaceAll("{scenario}", scenario.id)
     ?? `Run scenario ${scenario.id} again with the same harness.`;
-  // Keep the command key header under commands in verdict metadata, as before it moved beside the matchers.
   const adapterFields = adapter === undefined ? [] : [...new Set(Object.keys(adapter)
     .filter((key) => (adapter as Record<string, unknown>)[key] !== undefined)
-    .map((key) => key === "keyHeader" ? "commands" : key))].sort();
+    .map((key) => Object.hasOwn(adapterVerdictFields, key) ? adapterVerdictFields[key as keyof typeof adapterVerdictFields] : key))].sort();
   const declared = [...(outcomes?.capabilities ?? [])];
   const identity = {
     runId: options.runId,

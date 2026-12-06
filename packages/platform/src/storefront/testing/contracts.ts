@@ -70,6 +70,18 @@ export type StorefrontAdapter = {
   readonly recheck?: string;
 };
 
+/** Verdict metadata uses the field names that originally carried each input. */
+export const adapterVerdictFields = {
+  arrange: "arrange",
+  states: "actions",
+  actions: "actions",
+  commands: "commands",
+  keyHeader: "commands",
+  autoProgress: "autoProgress",
+  routes: "routes",
+  recheck: "recheck",
+} as const satisfies Record<keyof StorefrontAdapter, string>;
+
 /**
  * Reads the ledger of one run subject (its e-mail): `orders` in any status,
  * `payableOrders` awaiting payment, `holds` orders holding at least one stock
