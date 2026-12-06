@@ -2430,6 +2430,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/checkout-credentials.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/checkout-flow.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/checkout-review.ts",
       "class": "public-output"
     },
@@ -2507,6 +2515,10 @@
     },
     {
       "path": "examples/neutral-store/shared/selling-conditions.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/status-reread.ts",
       "class": "public-output"
     },
     {
@@ -2639,6 +2651,10 @@
     },
     {
       "path": "examples/neutral-store/test/checkout-continuation.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/checkout-flow.test.ts",
       "class": "public-output"
     },
     {

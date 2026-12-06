@@ -1,6 +1,7 @@
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { accountPreferencePolicy } from '../../owned/renewal.config.ts';
-import { rememberPurchase } from '../purchase.ts';
+import { documentCredentials } from '../purchase.ts';
+import { handoffToCompletion } from '../../shared/checkout-credentials.ts';
 import { actWithNewKey } from '../api.ts';
 import { currentRecoveryToken } from '../recovery-session.ts';
 import type { PageContext } from '../context.ts';
@@ -165,13 +166,15 @@ export function orderPortal(context: PageContext): HTMLElement {
     if (!isRecord(result.value) || !Array.isArray(result.value.orders)) return;
     for (const order of result.value.orders) {
       if (!isRecord(order) || typeof order.orderId !== 'string') continue;
+      const orderRef = order.orderId;
       const card = el('article', { class: 'panel', 'data-order': order.orderId }, el('h3', {}, order.orderId), renderValue(order));
       if (order.recoverableCheckout === true) append(card, actionForm(context, { operation: 'checkout.recoveryStart', submit: 'completeOrderPayment',
         input: () => ({ orderRef: order.orderId }), onSuccess(value) {
           if (!isRecord(value)) return;
-          if (value.recoverable === true && typeof value.token === 'string') {
-            rememberPurchase(context.config.id, { token: value.token, orderRef: order.orderId });
-            context.navigate(routes.completion[context.locale]);
+          const token = value.token;
+          if (value.recoverable === true && typeof token === 'string') {
+            handoffToCompletion(documentCredentials, context.config.id, { orderRef, token },
+              routes.completion[context.locale], path => { location.assign(path); });
           } else context.navigate(value.fallback === 'fresh_checkout' ? routes.builder[context.locale] : routes.account[context.locale]);
         } }));
       append(output, card);

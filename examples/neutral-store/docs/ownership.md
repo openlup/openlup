@@ -97,9 +97,12 @@ application INSERTs. Checkout does not import the install-only seed.
 `host/checkout-recovery.ts` composes the separate private recovery mailbox;
 the host owns and closes the native token transaction lane.
 The host names its single role-free lane after its capability, checkout recovery tokens, owns it and closes it.
-`client/purchase.ts` owns the purchase reload convenience and visible-response
-redaction; `shared/storefront-bindings.ts` owns the checkout continuation record
-that keeps one checkout key per purchase. Neither is an account authority. No demo customer seed or mandatory purchase sign-in exists.
+`shared/checkout-credentials.ts` owns the purchase reload convenience, its
+completion entry capture and the account handoff, and visible-response redaction;
+`client/purchase.ts` delegates to it. `shared/storefront-bindings.ts` owns the
+checkout continuation record that keeps one checkout key per purchase.
+`shared/checkout-flow.ts` is the one checkout and payment-status flow: the
+managed checkout and completion pages render its snapshot. None is an account authority. No demo customer seed or mandatory purchase sign-in exists.
 
 `playwright.database.config.ts` is the managed real-database UI recipe. Its
 ignored `.context/database-ui-hosts.json` contains one non-secret loopback UI

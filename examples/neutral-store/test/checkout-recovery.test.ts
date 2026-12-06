@@ -650,8 +650,8 @@ test('checkout.payment inspect answers the signed-in owner only where no token o
 });
 
 test('the payment-status view reads the signed-in owner answer first and offers it no control', async () => {
-  const source = await readFile(new URL('../client/pages/checkout-completion-page.ts', import.meta.url), 'utf8');
-  const view = source.slice(source.indexOf('const renderExecution ='), source.indexOf('const refusal ='));
+  const source = await readFile(new URL('../shared/checkout-flow.ts', import.meta.url), 'utf8');
+  const view = source.slice(source.indexOf('const renderExecution ='), source.indexOf('const refuseRead ='));
   const start = view.indexOf("if (value?.readerAuthority === 'customer') {"), blocked = view.indexOf('if (value?.paymentBlocked === true)');
   // First statement: a blocked owner answer is no payment answer (the form), never the blocked view of a continuation.
   assert.match(view, /keep: boolean\): RereadAnswer \| null => \{\s*(?:\/\/[^\n]*\n\s*)*if \(value\?\.readerAuthority === 'customer'\) \{/);
@@ -659,7 +659,8 @@ test('the payment-status view reads the signed-in owner answer first and offers 
   const branch = view.slice(start, blocked);
   assert.match(branch, /value\.paymentBlocked === false && typeof attemptRef === 'string' \? pendingAttempt\(/);
   assert.match(branch, /if \(!answer\) return null;/);
-  assert.doesNotMatch(branch, /actionForm|freshPay|buyerLinkControl/);
+  assert.doesNotMatch(branch, /formAction|freshPay|buyerLinkAction|simulateAction/);
+  assert.match(branch, /actions: \[\] \}/);
 });
 
 test('a continuation view with sandbox controls followed by the owner answer for the same attempt re-renders without a control', async t => {
@@ -691,7 +692,9 @@ test('a continuation view with sandbox controls followed by the owner answer for
       visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }],
     ['window', { setTimeout: (callback: () => void) => loop.push(callback), clearTimeout() {}, addEventListener() {}, removeEventListener() {} }],
     ['Node', FakeNode],
-    ['sessionStorage', { getItem: () => null, setItem() {}, removeItem() {} }],
+    // The signed-in customer's order, remembered without a token: its order read is the authority for the order.
+    ['sessionStorage', { getItem: (key: string) => key === 'neutral-store:purchase:v2:unit-owner-view' ? JSON.stringify({ orderRef }) : null,
+      setItem() {}, removeItem() {} }],
     ['fetch', async (url: string) => Response.json({ ok: true, value: String(url).endsWith('/checkout.read')
       ? { orderRef, status: 'pending_payment' } : answers.shift() })],
   ];
