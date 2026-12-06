@@ -90,7 +90,6 @@ export function buildSubscriptionInventoryForecast(input: {
 }, config: { stockMasterProvider: string; providerSchema: z.ZodType<string> }): InventorySubscriptionForecastResponse {
   const inventorySubscriptionForecastResponseSchema = createInventorySubscriptionForecastResponseSchema(config.providerSchema);
   const skus = calculateSubscriptionForecastSkus(input);
-  const totals = calculateSubscriptionForecastTotals(input, skus);
 
   return inventorySubscriptionForecastResponseSchema.parse({
     contractVersion: INVENTORY_CONTRACT_VERSION,
@@ -99,6 +98,6 @@ export function buildSubscriptionInventoryForecast(input: {
     horizonDays: input.horizonDays,
     protectionDays: input.protectionDays,
     skus,
-    totals,
+    totals: calculateSubscriptionForecastTotals(input, skus),
   });
 }
