@@ -1122,3 +1122,45 @@ test('the account handoff keeps the pair in tab storage, or carries it once in t
     assert.equal(other.current(config.id), null);
   });
 });
+
+test('payment snapshots carry safe order summary on redirect, recreate and attempt', async t => {
+  const total = { amountMinor: 5723, currency: config.market.currency };
+  const [page, sandbox] = ['owned', true] as const;
+  await t.test(`redirect carries order total (${page})`, async st => {
+    const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+      'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment', total } }],
+      'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched', canTokenPay: false, continuationAvailable: true, methodKey: null, canInlineRetry: false, action: { kind: 'redirect', url: 'https://provider.example.test/pay' } } }],
+    } });
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.equal(payment.kind, 'awaiting_payment');
+    assert.equal(payment.view, 'redirect');
+    assert.deepEqual(payment.order?.total, total);
+  });
+  await t.test(`recreate carries order total (${page})`, async st => {
+    const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox: false, replies: {
+      'checkout.recovery': [{ ok: true, value: { originalOrderRef: native(1), latestOrderRef: latest, recoverable: true, recoveryKind: 'recreate_expired', total } }],
+      'checkout.read': [{ ok: false, code: 'starter_recovery_expired' }],
+      'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: null, state: null, canTokenPay: false, continuationAvailable: false, methodKey: null, canInlineRetry: false } }],
+    } });
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.equal(payment.kind, 'awaiting_payment');
+    assert.equal(payment.view, 'recreate');
+    assert.deepEqual(payment.order?.total, total);
+  });
+  await t.test(`attempt carries order total (${page})`, async st => {
+    const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+      'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment', total } }],
+      'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'refused', methodKey: 'primary', canInlineRetry: false, canTokenPay: true, continuationAvailable: true } }],
+    } });
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.equal(payment.kind, 'attempt');
+    assert.equal(payment.view, 'attempt');
+    assert.deepEqual(payment.order?.total, total);
+  });
+});

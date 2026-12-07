@@ -539,6 +539,7 @@ export function proveStarterFixtureCommands(app: string) {
       assert.ifError(result.error);
       assert.equal(result.status, 0, result.stderr);
       assert(existsSync(join(client, "src/checkout.tsx")));
+      assert(existsSync(join(client, "src/style.css")));
       return result.stdout;
     };
     const manual = (bytes: Buffer) => {

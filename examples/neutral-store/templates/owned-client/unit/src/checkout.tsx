@@ -11,7 +11,7 @@ import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { createCheckoutFlow } from './bindings';
 import { useCheckoutFlow, usePresentedReview } from './use-snapshot';
-import { CardPayment, Output, Refusal, StateLine, displayAmount } from './payment-status';
+import { CardPayment, Output, Refusal, StateLine, displayAmount, usePaymentRegionFocus } from './payment-status';
 
 type Cart = NonNullable<ReturnType<typeof readCart>>;
 const { action, attribute, field, value: valueAnchor } = storefrontAnchor;
@@ -119,6 +119,8 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
   const form = useRef<HTMLFormElement>(null);
   const consent = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const paymentRegion = useRef<HTMLDivElement>(null);
+  const paymentHeading = useRef<HTMLHeadingElement>(null);
   const [flow, snapshot] = useCheckoutFlow(() => createCheckoutFlow({
     config, locale, money: minor => displayAmount(minor, config.market.currency, locale),
     cancelPath: `${routes.account[locale]}#subscriptions`, entry: { kind: 'checkout', mode: cart.mode }, sandboxPayments,
@@ -134,6 +136,9 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
   const view = snapshot.checkout;
   const focus = view?.panel.focus ?? 0;
   useEffect(() => { if (focus > 0) panel.current?.focus(); }, [focus]);
+  const hasPaymentStatus = Boolean(view && !view.links.hidden && view.links.content.kind !== 'none');
+  usePaymentRegionFocus(paymentRegion, paymentHeading, hasPaymentStatus,
+    `${snapshot.paymentView}:${view?.links.content.kind ?? 'none'}`);
   if (!view) return null;
 
   const { choices, separate } = snapshot.continuation;
@@ -171,6 +176,8 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
               {...{ [attribute.field]: input.anchor }} required={!('optional' in input) || !input.optional} />
           </label>)}
         </div>
+        {/* Present the reviewed total and tax breakdown before recurring disclosure, consent, and submission in DOM and visual order. */}
+        {content.kind !== 'card' && <Review review={review} locale={locale} />}
         {review.kind === 'ready' && review.disclosure && <section aria-label="Subscription renewal terms" data-rosca-disclosure=""
           data-disclosure-version={review.disclosure.disclosureVersion} data-disclosure-bytes={review.disclosure.byteLength}
           data-pricing-mode={review.disclosure.pricingMode}>
@@ -191,11 +198,10 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
           <Output output={view.output} text={text} answer={lines => <OrderLines lines={lines} withLink={false} text={text} locale={locale} />} />
         </div>
       </form>
-      {/* The order's own total replaces the quote once the card form shows it. */}
-      {content.kind !== 'card' && <Review review={review} locale={locale} />}
     </div>
     <StateLine anchor={view.stateAnchor} locale={locale} />
-    <div aria-live="polite" data-payment-element-host="" hidden={view.links.hidden}>
+    <div ref={paymentRegion} aria-live="polite" data-payment-element-host="" hidden={!hasPaymentStatus}>
+      <h2 ref={paymentHeading} tabIndex={-1}>Payment status</h2>
       {content.kind === 'link' && <a className="button-link" href={routes.completion[locale]} {...continueOn('link')}>Complete payment</a>}
       {content.kind === 'answer' && <OrderLines lines={content.lines} withLink={false} text={text} locale={locale} />}
       {content.kind === 'card' && <CardPayment key={content.card.id} card={content.card} locale={locale} />}

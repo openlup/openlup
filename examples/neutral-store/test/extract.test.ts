@@ -522,6 +522,7 @@ test('scaffold declares a split client, lists blocks and refuses to replace owne
     await readFile(resolve(target, 'templates/owned-client/unit', file)), file);
   assert(!files.some(file => /(?:^|\/)package(?:-lock)?\.json$/u.test(file)));
   assert(!(await readdir(resolve(target, 'owned'))).some(file => file.startsWith('.scaffold-')));
+  assert(files.includes('src/style.css'), 'scaffold should copy default stylesheet');
   const file = resolve(target, 'owned/client/src/checkout.tsx');
   const edit = Buffer.concat([await readFile(file), Buffer.from('\n// Store edit\n')]);
   await writeFile(file, edit);

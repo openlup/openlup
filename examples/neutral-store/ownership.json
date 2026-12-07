@@ -58,6 +58,7 @@
     "templates/owned-client/unit/src/main.tsx",
     "templates/owned-client/unit/src/payment-status.tsx",
     "templates/owned-client/unit/src/recovery.tsx",
+    "templates/owned-client/unit/src/style.css",
     "templates/owned-client/unit/src/use-snapshot.ts",
     "templates/owned-client/unit/tsconfig.json",
     "templates/owned-client/unit/vite.config.mjs",

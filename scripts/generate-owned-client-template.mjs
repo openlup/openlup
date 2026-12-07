@@ -10,7 +10,7 @@ const starter = 'examples/neutral-store';
 const target = `${starter}/templates/owned-client`;
 const fixture = ['index.html', 'tsconfig.json', 'vite.config.mjs'];
 const files = [...fixture, 'src/bindings.ts', 'src/checkout.tsx', 'src/env.d.ts', 'src/main.tsx',
-  'src/payment-status.tsx', 'src/recovery.tsx', 'src/use-snapshot.ts'].sort();
+  'src/payment-status.tsx', 'src/recovery.tsx', 'src/style.css', 'src/use-snapshot.ts'].sort();
 const blocks = [
   { id: 'checkout', anchors: {
     action: ['place_order', 'continue_payment', 'start_over', 'submit_payment', 'reload_payment_form'], state: ['awaiting_payment', 'details_changed', 'payment_form_ready', 'payment_form_loading', 'payment_form_failed', 'payment_form_unavailable'],

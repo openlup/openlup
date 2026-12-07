@@ -36,7 +36,8 @@ test('generated blocks use browser bindings and list catalogue states and anchor
   for (const file of browserFiles) {
     const source = await readFile(join(root, output, 'unit', file), 'utf8');
     expect(ownedClientImportViolations(`owned/client/${file}`, source), file).toEqual([]);
-    expect(source).not.toMatch(/\.css['"]/u);
+    if (file === 'src/main.tsx') expect(source).toMatch(/import ['"]\.\/style\.css['"]/u);
+    else expect(source).not.toMatch(/\.css['"]/u);
   }
   for (const block of manifest.blocks) {
     for (const state of block.fixtureStates) expect(storefrontFixtureStates.some(item => item.id === state), state).toBe(true);
@@ -56,7 +57,8 @@ test('every advertised block contains the local imports needed to build it', asy
       for (const { fileName } of ts.preProcessFile(bytes, true).importedFiles) {
         if (!fileName.startsWith('.')) continue;
         const path = posix.join(posix.dirname(file), fileName);
-        expect(['', '.ts', '.tsx'].some(ext => files.includes(path + ext)), `${id}: ${file} imports ${fileName}`).toBe(true);
+        expect(['', '.ts', '.tsx'].some(ext => files.includes(path + ext))
+          || (file === 'src/main.tsx' && fileName === './style.css' && files.includes(path)), `${id}: ${file} imports ${fileName}`).toBe(true);
       }
     }
   }

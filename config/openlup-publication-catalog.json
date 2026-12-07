@@ -2630,6 +2630,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/style.css",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/use-snapshot.ts",
       "class": "public-output"
     },
@@ -3023,6 +3027,10 @@
     },
     {
       "path": "examples/storefront-fixture-ui/blocks/src/recovery.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/style.css",
       "class": "public-output"
     },
     {
