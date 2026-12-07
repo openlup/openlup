@@ -14,6 +14,7 @@ export const storefrontRegistryDefinition: StorefrontRegistryDefinition = {
     supported: true,
     operations: ["checkout.create", "checkout.read", "checkout.continuation", "checkout.payment", "checkout.recovery"],
     channels: [{ id: "browser_ui", widths: [320, 1280] }],
+    tierWidths: { fixture_preview: [320, 1280], postgres_sandbox: [1280] },
     gaps: [{
       observed: "paid_pending_activation is outside the required postgres_sandbox coverage.",
       cause: "The starter PostgreSQL driver does not produce activation_pending.",

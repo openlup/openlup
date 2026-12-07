@@ -1,10 +1,11 @@
 import { expect } from "vitest";
+import type { StorefrontCapability } from "../../../src/lifecycle/index.js";
 import { knownChannels, knownTiers } from "../../../src/lifecycle/storefrontVerdictSchema.js";
 import { storefrontAnchor } from "../../../src/storefront/index.js";
 import { controlIdentity, effectiveControl, hasPolicyExpectation, POLICIES } from "../../../src/storefront/registry/scenarioControl.js";
 import { isName, scenarioProblem } from "../../../src/storefront/registry/scenarioValidation.js";
 import type {
-  StorefrontCapability, StorefrontFixtureDeclaration, StorefrontRegistryDefinition, StorefrontScenario,
+  StorefrontFixtureDeclaration, StorefrontRegistryDefinition, StorefrontScenario,
 } from "../../../src/storefront/registry/types.js";
 
 type FixtureShape = Omit<StorefrontFixtureDeclaration, "scenarios">;

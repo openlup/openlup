@@ -99,9 +99,8 @@ export interface PurchaseContinuation<TPayload, TResult, TOptions = undefined> {
  * only through these bindings. It holds no storage name, wire format,
  * provider, clock of its own or timer, and creating it calls no binding.
  *
- * The bindings object has no exported type name. A host names it as
- * `Parameters<typeof createPurchaseContinuation<TPayload, TRequest, TResult, TOptions>>[0]`
- * and a member as, for example, `…[0]["transport"]`.
+ * A host names the full bindings type as
+ * `PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions, C>`.
  *
  * Host obligations:
  *
@@ -171,7 +170,7 @@ export interface PurchaseContinuation<TPayload, TResult, TOptions = undefined> {
  *
  * @experimental
  */
-export function createPurchaseContinuation<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction>(bindings: {
+export interface PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction> {
   storage: ContinuationRecordStorageBinding;
   identifier: IdentifierBinding;
   changedPayload: ChangedPayloadPolicy;
@@ -198,7 +197,43 @@ export function createPurchaseContinuation<TPayload, TRequest, TResult, TOptions
     clock: { now: () => number };
     providerFacts: PaymentProviderFacts;
   };
-}): PurchaseContinuation<TPayload, TResult, TOptions> {
+}
+
+/**
+ * Pure grace-window helper for unanswered creates: returns `true` while
+ * `max(0, clock.now() - submittedAtMs) < requestTimeoutMs + lateCreateMs`.
+ * Non-finite inputs or negative bounds return `false`.
+ *
+ * @experimental
+ */
+export function isLateCreatePending(input: {
+  readonly clock: { readonly now: () => number };
+  readonly submittedAtMs: number;
+  readonly requestTimeoutMs: number;
+  readonly lateCreateMs: number;
+}): boolean {
+  const nowMs = input.clock.now();
+  if (
+    !Number.isFinite(nowMs)
+    || !Number.isFinite(input.submittedAtMs)
+    || !Number.isFinite(input.requestTimeoutMs)
+    || !Number.isFinite(input.lateCreateMs)
+    || input.requestTimeoutMs < 0
+    || input.lateCreateMs < 0
+  ) {
+    return false;
+  }
+  return Math.max(0, nowMs - input.submittedAtMs) < input.requestTimeoutMs + input.lateCreateMs;
+}
+
+/**
+ * Creates the controller of one purchase from typed host bindings.
+ *
+ * @experimental
+ */
+export function createPurchaseContinuation<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction>(
+  bindings: PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions, C>,
+): PurchaseContinuation<TPayload, TResult, TOptions> {
   return buildPurchaseContinuation(bindings, {
     firstAttempt: toAttemptNumber(0),
     applyPendingResume,

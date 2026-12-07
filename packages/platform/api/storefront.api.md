@@ -84,9 +84,10 @@ export declare function recoverAmbiguousSubmit<TRequest, TOptions, TResponse>(bi
  * `data-openlup-action={storefrontAnchor.action.proceed_to_checkout}`.
  *
  * `attribute` holds the four attribute names. In `action` (buyer actions),
- * `state` (states a buyer sees) and `field` (buyer-detail fields) every value
- * equals its key. Groups and members are only added: a member is never renamed,
- * and a wrong one is superseded by a new member.
+ * `state` (states a buyer sees), `field` (buyer-detail fields) and `value`
+ * (displayed money and disclosure values) every value equals its key. Groups
+ * and members are only added: a member is never renamed, and a wrong one is
+ * superseded by a new member.
  *
  * @experimental
  */
@@ -130,6 +131,15 @@ export declare const storefrontAnchor: Readonly<{
         readonly address_region: "address_region";
         readonly terms_accepted: "terms_accepted";
     }>;
+    readonly value: Readonly<{
+        readonly payable_total: "payable_total";
+        readonly recurring_total: "recurring_total";
+        readonly delivery_amount: "delivery_amount";
+        readonly tax_amount: "tax_amount";
+        readonly first_order_total: "first_order_total";
+        readonly cadence: "cadence";
+        readonly terms_revision: "terms_revision";
+    }>;
 }>;
 /**
  * The type of `storefrontAnchor`.
@@ -137,6 +147,12 @@ export declare const storefrontAnchor: Readonly<{
  * @experimental
  */
 export type StorefrontAnchor = typeof storefrontAnchor;
+/**
+ * Named displayed value anchors under `storefrontAnchor.value`.
+ *
+ * @experimental
+ */
+export type StorefrontValueName = keyof typeof storefrontAnchor.value;
 ```
 ## dist/storefront/bindings.d.ts
 
@@ -530,9 +546,9 @@ export { recoverAmbiguousSubmit } from "./ambiguousSubmit.js";
 export type { PendingResumeDecision } from "./pendingResume.js";
 export { applyPendingResume, checkPendingResume, decidePendingResume } from "./pendingResume.js";
 export type { ChangedPayloadPolicy, ClientEventReporter, ContinuationRecord, ContinuationRecordStorageBinding, IdentifierBinding, PaymentProviderFacts, PendingAction, PendingActionStorageBinding, StatusReading, StatusTransportBinding, StorageFailurePolicy, SubmitFailureClass, SubmitFailureClassifier, SubmitOutcomeClass, SubmitOutcomeClassifier, SubmitTransportBinding, } from "./bindings.js";
-export type { PurchaseContinuation, PurchaseContinuationSnapshot } from "./purchaseContinuation.js";
-export { createPurchaseContinuation } from "./purchaseContinuation.js";
-export type { StorefrontAnchor } from "./anchor.js";
+export type { PurchaseContinuation, PurchaseContinuationBindings, PurchaseContinuationSnapshot, } from "./purchaseContinuation.js";
+export { createPurchaseContinuation, isLateCreatePending } from "./purchaseContinuation.js";
+export type { StorefrontAnchor, StorefrontValueName } from "./anchor.js";
 export { storefrontAnchor } from "./anchor.js";
 export type { PaymentElementBinding, PaymentElementHandle, PaymentElementResult, PaymentElementView } from "./paymentElement.js";
 export { attachPaymentElement } from "./paymentElement.js";
@@ -818,9 +834,8 @@ export interface PurchaseContinuation<TPayload, TResult, TOptions = undefined> {
  * only through these bindings. It holds no storage name, wire format,
  * provider, clock of its own or timer, and creating it calls no binding.
  *
- * The bindings object has no exported type name. A host names it as
- * `Parameters<typeof createPurchaseContinuation<TPayload, TRequest, TResult, TOptions>>[0]`
- * and a member as, for example, `…[0]["transport"]`.
+ * A host names the full bindings type as
+ * `PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions, C>`.
  *
  * Host obligations:
  *
@@ -890,7 +905,7 @@ export interface PurchaseContinuation<TPayload, TResult, TOptions = undefined> {
  *
  * @experimental
  */
-export declare function createPurchaseContinuation<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction>(bindings: {
+export interface PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction> {
     storage: ContinuationRecordStorageBinding;
     identifier: IdentifierBinding;
     changedPayload: ChangedPayloadPolicy;
@@ -935,5 +950,26 @@ export declare function createPurchaseContinuation<TPayload, TRequest, TResult, 
         };
         providerFacts: PaymentProviderFacts;
     };
-}): PurchaseContinuation<TPayload, TResult, TOptions>;
+}
+/**
+ * Pure grace-window helper for unanswered creates: returns `true` while
+ * `max(0, clock.now() - submittedAtMs) < requestTimeoutMs + lateCreateMs`.
+ * Non-finite inputs or negative bounds return `false`.
+ *
+ * @experimental
+ */
+export declare function isLateCreatePending(input: {
+    readonly clock: {
+        readonly now: () => number;
+    };
+    readonly submittedAtMs: number;
+    readonly requestTimeoutMs: number;
+    readonly lateCreateMs: number;
+}): boolean;
+/**
+ * Creates the controller of one purchase from typed host bindings.
+ *
+ * @experimental
+ */
+export declare function createPurchaseContinuation<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction>(bindings: PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions, C>): PurchaseContinuation<TPayload, TResult, TOptions>;
 ```

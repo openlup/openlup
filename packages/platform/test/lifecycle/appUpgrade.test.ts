@@ -564,4 +564,45 @@ describe("application scaffold upgrade", () => {
     expect(escapedRun.status).toBe(74);
     expect(escapedRun.stdout).not.toContain("escaped");
   });
+
+  it("preserves a predecessor managed file handed off into candidate ownership.json#owned without conflicts", async () => {
+    const root = await scratch();
+    const prevOwnership = JSON.stringify({
+      schemaVersion: 1,
+      owned: [],
+      generated: [],
+      managed: ["ownership.json", "lifecycle.mjs", "package.json"],
+    });
+    const nextOwnership = JSON.stringify({
+      schemaVersion: 1,
+      owned: ["package.json"],
+      generated: [],
+      managed: ["ownership.json", "lifecycle.mjs"],
+    });
+    const prevPkg = '{"name":"starter","version":"1.0.0"}\n';
+    const customizedPkg = '{"name":"starter","version":"1.0.0","dependencies":{"lucide-react":"^0.400.0"}}\r\n';
+    await put(root, "ownership.json", prevOwnership);
+    await put(root, "lifecycle.mjs", "export {};\n");
+    await put(root, "package.json", customizedPkg);
+    const input: AppUpgradeInput = {
+      root,
+      schemaVersion: 1,
+      from: {
+        version: "1.9.0",
+        schema: { min: 1, max: 2 },
+        files: { "ownership.json": prevOwnership, "lifecycle.mjs": "export {};\n", "package.json": prevPkg },
+      },
+      to: {
+        version: "1.10.0",
+        schema: { min: 1, max: 2 },
+        files: { "ownership.json": nextOwnership, "lifecycle.mjs": "export {};\n" },
+      },
+    };
+    const plan = await planAppUpgrade(input);
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.files).toContainEqual({ path: "package.json", action: "preserved" });
+    await applyAppUpgrade(input);
+    expect(await fs.readFile(join(root, "package.json"), "utf8")).toBe(customizedPkg);
+    expect(await fs.readFile(join(root, "ownership.json"), "utf8")).toBe(nextOwnership);
+  });
 });

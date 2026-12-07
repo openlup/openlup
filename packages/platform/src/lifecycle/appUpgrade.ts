@@ -101,13 +101,14 @@ function fileConflict(path: string, reason: string, code: string, cause: string,
 }
 
 function starterOwnershipConflicts(
-  paths: string[], inventories: ReturnType<typeof ownership>[], hasAgentRules: boolean,
+  paths: string[], inventories: ReturnType<typeof ownership>[], hasAgentRules: boolean, handedOffToOwned: ReadonlySet<string>,
 ): AppUpgradeConflict[] {
   const conflicts: AppUpgradeConflict[] = [];
   const prefixes = [...new Set(inventories.flatMap(ownedPrefixes))].sort((a, b) => b.length - a.length);
   const ownedFiles = [...new Set(inventories.flatMap(inventory => Array.isArray(inventory?.owned)
     ? inventory.owned.filter((path: unknown): path is string => typeof path === "string" && path.length > 0) : []))].sort();
   for (const path of paths) {
+    if (handedOffToOwned.has(path)) continue;
     const entry = pathAlias(path);
     const prefix = prefixes.find(value => {
       const owned = pathAlias(value);
@@ -242,9 +243,14 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
     if (snapshotStarter) throw error;
     return null;
   }));
+  const candidateOwnedAliases = new Set(Array.isArray(candidateOwnership?.owned)
+    ? candidateOwnership.owned.filter((path: unknown): path is string => typeof path === "string" && path.length > 0).map(pathAlias)
+    : []);
+  const handedOffToOwned = new Set(paths.filter(path =>
+    before.has(path) && !after.has(path) && candidateOwnedAliases.has(pathAlias(path))));
   const starter = snapshotStarter || isStarterInventory(liveOwnership);
   if (starter) {
-    const conflicts = starterOwnershipConflicts(paths, [previousOwnership, candidateOwnership, liveOwnership], newRules !== undefined);
+    const conflicts = starterOwnershipConflicts(paths, [previousOwnership, candidateOwnership, liveOwnership], newRules !== undefined, handedOffToOwned);
     if (conflicts.length) {
       plan.conflicts = plan.conflicts.concat(conflicts);
       return { root, plan, target };
@@ -299,6 +305,10 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
         target.set(path, oldBytes);
         plan.files.push({ path, action: observed === null ? "create" : "replace" });
       }
+      continue;
+    }
+    if (!repair && handedOffToOwned.has(path)) {
+      plan.files.push({ path, action: "preserved" });
       continue;
     }
     if (converted) {
