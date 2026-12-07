@@ -15970,27 +15970,27 @@
     },
     {
       "path": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
-      "sha256": "3f9f84ebcd3fabd2c617316d6575353b4e6f0aac1449f2a16105ba637b97b1e5",
+      "sha256": "9611aa529215ad75820eda7cfe33fb375f316a891bda8ac58dfb2595fffcc42c",
       "functions": [
         {
           "signature": "public.subscription_apply_lifecycle_action(uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
           "beforeSha256": "e12c57fdd9b7ef3184a2918c42739b68f71ed291b40675a6bef08e1e7157d36e",
-          "afterSha256": "4551d83bf55ee819da02119576ab756ea55a020b919e124ec113650f2e5737fa"
+          "afterSha256": "e90d3f38a2746db5a32f52911e688eeece45f8ad45fe60852819096be904612e"
         },
         {
           "signature": "public.subscription_command_apply(uuid,uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
           "beforeSha256": "f90e0a746bd49974c27db45682b80c14f3b344676ea847d06855e10fec1fbf03",
-          "afterSha256": "afcf452431faab4271e2014ab64303b18232756398849ee2f909acdff27e52cd"
+          "afterSha256": "d3313da9d4c34cd1936307a4858826a71ff297784a949bc0991818b6321fd284"
         },
         {
           "signature": "public.customer_support_apply_subscription_action_v1(uuid,uuid,text,jsonb,integer,text,timestamptz)",
           "beforeSha256": "c4f71ec7bcecd1d489aa5e5e15a08d9aa2daae2d28970541b666ebbc1c1ca149",
-          "afterSha256": "5bb49e5655bcfbab798164ac988c4e111978f7c92302e458f93a548824cb2f40"
+          "afterSha256": "5930895999431dc629c75e25d67a4b8d8f5d897c91abdafaef7af9c4777bb385"
         },
         {
           "signature": "public.subscription_assert_pause_request_clock(uuid,timestamptz)",
           "beforeSha256": null,
-          "afterSha256": "8c0a9f590042a7a225ed8545276eee4c21c13e178220403fa66f617da35072c0"
+          "afterSha256": "34c2f281172518b161b0449d23f32356292796d9a453cb6d70b6bcec419d97df"
         }
       ]
     }

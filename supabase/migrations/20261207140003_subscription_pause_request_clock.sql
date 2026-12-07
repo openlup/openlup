@@ -1,24 +1,20 @@
--- Use a fresh snapshot after the caller locks the subscription. The row
--- defaults stamp created_at with the transaction's now(), even after a lock wait.
+-- Call under the subscription lock. In READ COMMITTED this query sees
+-- earlier writers that committed during the lock wait. Compare with the
+-- transaction clock, also used by the created_at defaults.
 CREATE FUNCTION private.customer_assert_pause_request_clock(p_subscription_id uuid, p_requested_at timestamptz)
 RETURNS void
 LANGUAGE plpgsql VOLATILE
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  -- A transaction snapshot taken before the lock can miss a committed edit.
-  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
-    RAISE EXCEPTION 'subscription_pause_request_clock_requires_read_committed'
-      USING ERRCODE = '0A000', HINT = 'Run fresh pause lifecycle writes in a READ COMMITTED transaction.';
-  END IF;
-
-  IF p_requested_at IS NULL OR NOT isfinite(p_requested_at) THEN
+  IF NOT isfinite(p_requested_at) THEN
     RAISE EXCEPTION 'customer_self_service_invalid_pause_request_clock';
   END IF;
 
   IF EXISTS (
     SELECT 1 FROM public.subscription_pause_windows w
     WHERE w.subscription_id = p_subscription_id
+      AND isfinite(w.starts_at) AND w.starts_at <= now()
       AND (w.starts_at, w.created_at) > (p_requested_at, now())
   ) OR EXISTS (
     SELECT 1 FROM public.subscription_events e
@@ -32,6 +28,7 @@ BEGIN
         'subscription.system.auto_resume',
         'subscription.paused'
       )
+      AND isfinite(e.occurred_at) AND e.occurred_at <= now()
       AND (e.occurred_at, e.created_at) > (p_requested_at, now())
   ) THEN
     RAISE EXCEPTION 'customer_self_service_invalid_pause_request_clock';
@@ -89,8 +86,6 @@ BEGIN
     RAISE EXCEPTION 'customer_self_service_invalid_pause_resume_status';
   END IF;
 
-  PERFORM private.customer_assert_pause_request_clock(target_subscription, requested_at);
-
   SELECT * INTO pause_window FROM public.subscription_pause_windows
   WHERE subscription_id = target_subscription AND resumed_at IS NULL
   ORDER BY starts_at DESC, created_at DESC LIMIT 1
@@ -116,6 +111,9 @@ BEGIN
     RAISE EXCEPTION 'customer_self_service_invalid_pause_resume_window';
   END IF;
 
+  PERFORM private.customer_assert_pause_request_clock(target_subscription, requested_at);
+  -- Give fixed-snapshot writers a serialization conflict even for a date-only edit.
+  UPDATE public.subscriptions SET updated_at = updated_at WHERE id = target_subscription;
   UPDATE public.subscription_pause_windows w
   SET pause_preset = pause_window.pause_preset, ends_at = pause_window.ends_at, updated_at = requested_at
   WHERE w.id = pause_window.id;
@@ -179,10 +177,6 @@ BEGIN
       RAISE EXCEPTION 'customer_self_service_conflict';
     END IF;
     RETURN public.customer_self_service_subscription_action_response(v_subscription, p_action, 'replayed', v_existing_event.id);
-  END IF;
-
-  IF p_action IN ('pause', 'resume', 'cancel', 'reactivate') THEN
-    PERFORM private.customer_assert_pause_request_clock(p_subscription_id, p_requested_at);
   END IF;
 
   IF p_action <> 'change_shipping_address'
@@ -251,6 +245,7 @@ BEGIN
     IF v_subscription.status <> 'active' OR (v_pause_preset <> 'indefinite' AND private.customer_pause_duration(v_pause_preset) IS NULL) THEN
       RAISE EXCEPTION 'customer_self_service_invalid_transition';
     END IF;
+    PERFORM private.customer_assert_pause_request_clock(p_subscription_id, p_requested_at);
     v_pause_ends_at := p_requested_at + private.customer_pause_duration(v_pause_preset);
     UPDATE public.subscriptions SET status = 'paused', updated_at = p_requested_at
      WHERE id = p_subscription_id RETURNING * INTO v_subscription;
@@ -259,6 +254,7 @@ BEGIN
     ON CONFLICT (subscription_id, idempotency_key) DO NOTHING;
   ELSIF p_action = 'resume' THEN
     IF v_subscription.status <> 'paused' THEN RAISE EXCEPTION 'customer_self_service_invalid_transition'; END IF;
+    PERFORM private.customer_assert_pause_request_clock(p_subscription_id, p_requested_at);
     v_next_cycle_at := v_subscription.next_cycle_at;
     IF v_next_cycle_at IS NOT NULL AND v_next_cycle_at <= p_requested_at THEN
       v_next_cycle_at := v_next_cycle_at + ((
@@ -271,6 +267,7 @@ BEGIN
      WHERE subscription_id = p_subscription_id AND resumed_at IS NULL;
   ELSIF p_action = 'cancel' THEN
     IF v_subscription.status NOT IN ('active', 'paused') THEN RAISE EXCEPTION 'customer_self_service_invalid_transition'; END IF;
+    PERFORM private.customer_assert_pause_request_clock(p_subscription_id, p_requested_at);
     UPDATE public.subscriptions SET status = 'cancelled', ended_at = COALESCE(ended_at, p_requested_at),
            cancellation_reason = COALESCE(NULLIF(v_payload #>> '{survey,reasonCode}', ''), v_reason),
            updated_at = p_requested_at
@@ -278,6 +275,7 @@ BEGIN
   ELSIF p_action = 'reactivate' THEN
     IF v_subscription.status <> 'cancelled' THEN RAISE EXCEPTION 'customer_self_service_invalid_transition'; END IF;
     PERFORM public.customer_self_service_assert_no_locked_cycle(p_subscription_id, v_subscription.next_cycle_at);
+    PERFORM private.customer_assert_pause_request_clock(p_subscription_id, p_requested_at);
     UPDATE public.subscriptions
        SET status = 'active',
            ended_at = NULL,
@@ -860,8 +858,6 @@ BEGIN
      WHERE cycle.subscription_id = p_subscription_id
        AND cycle.status IN ('payment_pending', 'retry_scheduled', 'payment_failed')
   ) THEN
-    PERFORM private.customer_assert_pause_request_clock(p_subscription_id, p_requested_at);
-
     -- Refuse rather than cancel an order the payer may still be paying. This is
     -- the helper's own in-flight predicate, restated so the two cannot disagree,
     -- asked one step earlier so the customer gets a renderable reason instead of
@@ -879,6 +875,8 @@ BEGIN
     ) THEN
       RAISE EXCEPTION 'customer_self_service_payment_blocked_attempt_in_flight';
     END IF;
+
+    PERFORM private.customer_assert_pause_request_clock(p_subscription_id, p_requested_at);
 
     FOR v_stale_cycle_id IN
       SELECT cycle.id
@@ -960,8 +958,6 @@ BEGIN
     );
   END IF;
 
-  PERFORM private.customer_assert_pause_request_clock(p_subscription_id, p_requested_at);
-
   -- Billing that had stopped starts again here, so the same confirmation
   -- `order_now` and `reactivate` require is required of this resume.
   IF COALESCE(p_payload->'confirmedChargeTiming', 'false'::jsonb) <> 'true'::jsonb THEN
@@ -971,6 +967,8 @@ BEGIN
   IF NOT public.subscription_method_chargeable_unattended(p_subscription_id, p_requested_at) THEN
     RAISE EXCEPTION 'customer_self_service_payment_method_not_chargeable';
   END IF;
+
+  PERFORM private.customer_assert_pause_request_clock(p_subscription_id, p_requested_at);
 
   v_resume := public.subscription_resume_after_expired_dunning(
     p_idempotency_key,
@@ -1332,7 +1330,7 @@ BEGIN
 
         v_delegate := public.customer_self_service_apply_subscription_action(
           v_auth_user_id, p_idempotency_key, p_subscription_id, p_action,
-          v_delegate_payload, CASE WHEN p_action IN ('pause', 'resume') THEN p_now ELSE v_now END
+          v_delegate_payload, CASE WHEN p_action IN ('pause', 'resume') AND NOT isfinite(p_now) THEN p_now ELSE v_now END
         );
 
         -- Stamp the row the delegate just wrote so an operator action stays tellable from

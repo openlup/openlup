@@ -94,11 +94,14 @@ permissions.
 Apply `supabase/migrations/20261207140003_subscription_pause_request_clock.sql`
 to refuse fresh pause lifecycle requests whose effective time and transaction
 creation time sort before a recorded pause window or pause lifecycle event.
-Supply a finite request timestamp, including when a trusted operator sends a
-pause or resume. Run fresh writes in a `READ COMMITTED` transaction so a
-request waiting on the subscription lock can see the previous writer's
-committed history. This also applies to the native command and lifecycle SQL.
-An idempotent retry still returns the original event.
+Only finite window starts and event times at or before the database transaction
+clock contribute to the ordering check. The subscription lock orders concurrent
+writes. In READ COMMITTED, a waiting request sees committed pause history in a
+fresh statement. In REPEATABLE READ and SERIALIZABLE, a concurrent lifecycle
+change, including a date-only edit, can raise PostgreSQL's serialization
+failure (`40001`) and require a transaction retry. An idempotent retry still
+returns the original event. Managed payment-recovery redemption continues to
+resume an expired dunning case using the database transaction clock.
 
 ## Upgrade native pause and retention
 

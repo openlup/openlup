@@ -1,24 +1,20 @@
--- Use a fresh snapshot after the caller locks the subscription. The row
--- defaults stamp created_at with the transaction's now(), even after a lock wait.
+-- Call under the subscription lock. In READ COMMITTED this query sees
+-- earlier writers that committed during the lock wait. Compare with the
+-- transaction clock, also used by the created_at defaults.
 CREATE FUNCTION public.subscription_assert_pause_request_clock(p_subscription_id uuid, p_requested_at timestamptz)
 RETURNS void
 LANGUAGE plpgsql VOLATILE
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  -- A transaction snapshot taken before the lock can miss a committed edit.
-  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
-    RAISE EXCEPTION 'subscription_pause_request_clock_requires_read_committed'
-      USING ERRCODE = '0A000', HINT = 'Run fresh pause lifecycle writes in a READ COMMITTED transaction.';
-  END IF;
-
-  IF p_requested_at IS NULL OR NOT isfinite(p_requested_at) THEN
+  IF NOT isfinite(p_requested_at) THEN
     RAISE EXCEPTION 'subscription_command_invalid_input' USING ERRCODE = '22023';
   END IF;
 
   IF EXISTS (
     SELECT 1 FROM public.subscription_pause_windows w
     WHERE w.subscription_id = p_subscription_id
+      AND isfinite(w.starts_at) AND w.starts_at <= now()
       AND (w.starts_at, w.created_at) > (p_requested_at, now())
   ) OR EXISTS (
     SELECT 1 FROM public.subscription_events e
@@ -30,9 +26,10 @@ BEGIN
         'subscription.customer_self_service.reactivate',
         'subscription.customer_self_service.set_pause_resume_date',
         'subscription.system.auto_resume',
-         'dunning_ladder_exhausted',
+        'dunning_ladder_exhausted',
         'subscription.paused'
       )
+      AND isfinite(e.occurred_at) AND e.occurred_at <= now()
       AND (e.occurred_at, e.created_at) > (p_requested_at, now())
   ) THEN
     RAISE EXCEPTION 'subscription_command_stale_request_clock' USING ERRCODE = '22023';
@@ -112,10 +109,6 @@ BEGIN
     v_outcome := 'replayed';
     v_event_id := v_existing.id;
   ELSE
-  IF p_action IN ('pause', 'resume', 'cancel') THEN
-    PERFORM public.subscription_assert_pause_request_clock(p_subscription_id, p_requested_at);
-  END IF;
-
   IF p_terms IS NULL OR jsonb_typeof(p_terms) IS DISTINCT FROM 'object'
     OR p_terms - ARRAY['pauseDays','pauseMonths','slideMinDays','slideMaxDays','orderNowDelayMinutes','reactivateDelayDays'] <> '{}'::jsonb
     OR NOT (p_terms ?& ARRAY['pauseDays','pauseMonths','slideMinDays','slideMaxDays','orderNowDelayMinutes','reactivateDelayDays']) THEN
@@ -137,6 +130,7 @@ BEGIN
     THEN
       RAISE EXCEPTION 'subscription_lifecycle_invalid_transition' USING ERRCODE = '22023';
     END IF;
+    PERFORM public.subscription_assert_pause_request_clock(p_subscription_id, p_requested_at);
     v_ends_at := p_requested_at + public.subscription_pause_preset_duration(v_preset, p_terms);
     -- Request time and transaction time can both tie. Record which rows were
     -- already present at that instant while holding the subscription lock.
@@ -161,6 +155,7 @@ BEGIN
     IF v_subscription.status <> 'paused' THEN
       RAISE EXCEPTION 'subscription_lifecycle_invalid_transition' USING ERRCODE = '22023';
     END IF;
+    PERFORM public.subscription_assert_pause_request_clock(p_subscription_id, p_requested_at);
     IF NOT EXISTS(SELECT 1 FROM public.subscription_dunning_cases WHERE subscription_id=p_subscription_id AND status='open') THEN
       PERFORM public.subscription_terminalize_unpaid_artifacts(p_subscription_id,p_requested_at,'subscription_resumed','skipped');
     END IF;
@@ -187,6 +182,7 @@ BEGIN
     IF v_subscription.status NOT IN ('active', 'paused') THEN
       RAISE EXCEPTION 'subscription_lifecycle_invalid_transition' USING ERRCODE = '22023';
     END IF;
+    PERFORM public.subscription_assert_pause_request_clock(p_subscription_id, p_requested_at);
     UPDATE public.subscriptions
        SET status = 'cancelled',
            ended_at = COALESCE(ended_at, p_requested_at),
@@ -292,8 +288,7 @@ DECLARE
  v_acceptance jsonb; v_basket jsonb;
  v_reschedule_tz text;
 BEGIN
- IF p_actor_id IS NULL OR p_client_id IS NULL
-  OR (p_action NOT IN ('pause','resume','cancel','reactivate','set_pause_resume_date') AND (p_now IS NULL OR NOT isfinite(p_now)))
+ IF p_actor_id IS NULL OR p_client_id IS NULL OR p_now IS NULL OR NOT isfinite(p_now)
   OR p_key IS NULL OR p_key<>btrim(p_key) OR char_length(p_key) NOT BETWEEN 8 AND 180
   OR p_payload IS NULL OR jsonb_typeof(p_payload)<>'object' OR p_action IS NULL THEN
   RAISE EXCEPTION 'subscription_command_invalid_input' USING ERRCODE='22023';
@@ -355,13 +350,6 @@ BEGIN
         AND COALESCE(e.payload->'commandKeyIdentity',e.payload#>'{payload,commandKeyIdentity}') IS NULL) THEN
     RAISE EXCEPTION 'subscription_command_idempotency_conflict' USING ERRCODE='22023';
    END IF;
-  END IF;
-  -- A retained lifecycle event can replay without a command receipt.
-  IF p_action IN ('reactivate','set_pause_resume_date')
-     OR (p_action IN ('pause','resume','cancel') AND NOT EXISTS (
-       SELECT 1 FROM public.subscription_events WHERE subscription_id=s.id AND idempotency_key=event_key
-     )) THEN
-   PERFORM public.subscription_assert_pause_request_clock(s.id,p_now);
   END IF;
   IF p_action='pause' THEN
    PERFORM public.subscription_pause_close_recovery(p_client_id,event_key,s.id,p_now);
@@ -479,6 +467,9 @@ BEGIN
     END IF;
     pause_window.ends_at:=greatest(pause_window.ends_at,p_now)+interval '14 days';
    END IF;
+   PERFORM public.subscription_assert_pause_request_clock(s.id,p_now);
+   -- Give fixed-snapshot writers a serialization conflict even for a date-only edit.
+   UPDATE public.subscriptions SET updated_at=updated_at WHERE id=s.id;
    UPDATE public.subscription_pause_windows w SET pause_preset=pause_window.pause_preset,
     ends_at=pause_window.ends_at,updated_at=p_now WHERE w.id=pause_window.id;
    INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
@@ -505,6 +496,7 @@ BEGIN
    target:=p_now+CASE p_action WHEN 'order_now' THEN make_interval(mins=>(p_terms->>'orderNowDelayMinutes')::integer)
     ELSE make_interval(days=>(p_terms->>'reactivateDelayDays')::integer) END;
    IF p_action='reactivate' THEN
+    PERFORM public.subscription_assert_pause_request_clock(s.id,p_now);
     UPDATE public.subscription_dunning_notifications SET status='skipped',recovery_url_path=NULL,
      error='subscription_cancelled',updated_at=p_now WHERE status='queued' AND case_id IN
       (SELECT id FROM public.subscription_dunning_cases WHERE subscription_id=s.id AND status='expired');
@@ -628,8 +620,7 @@ DECLARE
   v_subject public.clients%ROWTYPE;
   v_owner public.subscription_command_receipts%ROWTYPE;
   v_payload jsonb := COALESCE(p_payload, '{}'::jsonb);
-  v_now timestamptz := CASE WHEN p_action IN ('pause', 'resume') AND NOT isfinite(p_now)
-    THEN now() ELSE COALESCE(p_now, now()) END;
+  v_now timestamptz := COALESCE(p_now, now());
   v_fingerprint text;
   v_owner_key text;
   v_slide_min_days integer := 3;
@@ -653,7 +644,7 @@ BEGIN
      OR jsonb_typeof(v_payload) <> 'object'
      OR p_expected_version IS NULL OR p_expected_version < 1
      OR char_length(btrim(COALESCE(p_idempotency_key, ''))) NOT BETWEEN 8 AND 200
-     OR (p_action NOT IN ('pause', 'resume') AND NOT isfinite(v_now)) THEN
+     OR NOT isfinite(v_now) THEN
     RAISE EXCEPTION 'customer_support_subscription_command_invalid' USING ERRCODE = '22023';
   END IF;
   IF v_payload ? 'slideMinDays' THEN
@@ -760,7 +751,7 @@ BEGIN
     v_delegate := public.subscription_command_apply(
       p_operator_id, v_subject.id, v_owner_key, p_subscription_id, p_action,
       (v_payload - 'slideMinDays') || jsonb_build_object('actorKind', 'operator', 'operatorId', p_operator_id),
-      CASE WHEN p_action IN ('pause', 'resume') THEN p_now ELSE v_now END,
+      v_now,
       jsonb_build_object(
         'pauseDays', 14,
         'pauseMonths', 1,
@@ -778,9 +769,6 @@ BEGIN
       v_reason := v_delegate->>'reason';
       v_refusal_code := CASE v_reason
         WHEN 'subscription_command_stale_request_clock' THEN 'invalid_pause_request_clock'
-        WHEN 'subscription_command_invalid_input' THEN
-          CASE WHEN p_action IN ('pause', 'resume') AND (p_now IS NULL OR NOT isfinite(p_now))
-            THEN 'invalid_pause_request_clock' END
         WHEN 'subscription_command_payment_blocked' THEN 'payment_blocked'
         WHEN 'subscription_command_operation_busy' THEN 'payment_blocked'
         WHEN 'subscription_lifecycle_payment_blocked' THEN 'payment_blocked'

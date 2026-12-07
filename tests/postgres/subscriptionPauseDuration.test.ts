@@ -73,11 +73,11 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
       futureTerms: async () => { throw new Error("unexpected_future_terms"); } });
   }
   it("refuses stale cancellation and reactivation while the chronological indefinite pause stays open", async () => {
-    const f = await subjectWithLines(), port = commands(), start = "2030-09-10T12:00:00Z";
+    const f = await subjectWithLines(), port = commands(), start = "2026-09-10T12:00:00Z";
     const opening = await port.apply({ ...commandContext(f, start), ...pause });
     expect(opening).toMatchObject({ outcome: "applied" });
     const window = await env.owner.query("SELECT * FROM public.subscription_pause_windows WHERE subscription_id=$1", [f.subscription]);
-    const stale = commandContext(f, "2030-09-10T11:57:00Z");
+    const stale = commandContext(f, "2026-09-10T11:57:00Z");
     expect.soft(await port.apply({ ...stale, ...cancel })).toEqual(clockRefusal);
     expect.soft((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscription])).rows)
       .toEqual([{ status: "paused" }]);
@@ -85,10 +85,10 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
       .toEqual(window.rows);
     expect.soft((await env.owner.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1", [f.subscription])).rows)
       .toEqual([{ id: "eventId" in opening ? opening.eventId : null }]);
-    expect(await port.apply({ ...commandContext(f, "2030-09-10T12:01:00Z"), ...cancel })).toMatchObject({ outcome: "applied" });
-    expect.soft(await port.apply({ ...commandContext(f, "2030-09-10T12:00:30Z"), ...reactivate })).toEqual(clockRefusal);
-    expect(await port.apply({ ...commandContext(f, "2030-09-10T12:02:00Z"), ...reactivate })).toMatchObject({ outcome: "applied" });
-    expect(await port.apply({ ...commandContext(f, "2030-09-10T12:03:00Z"), ...pause, pausePreset: "indefinite" }))
+    expect(await port.apply({ ...commandContext(f, "2026-09-10T12:01:00Z"), ...cancel })).toMatchObject({ outcome: "applied" });
+    expect.soft(await port.apply({ ...commandContext(f, "2026-09-10T12:00:30Z"), ...reactivate })).toEqual(clockRefusal);
+    expect(await port.apply({ ...commandContext(f, "2026-09-10T12:02:00Z"), ...reactivate })).toMatchObject({ outcome: "applied" });
+    expect(await port.apply({ ...commandContext(f, "2026-09-10T12:03:00Z"), ...pause, pausePreset: "indefinite" }))
       .toMatchObject({ outcome: "applied" });
     expect(await run(days(start, 14))).toMatchObject({ resumed: 0, failed: 0 });
     expect((await env.owner.query(`SELECT s.status,w.resumed_at,w.ends_at FROM public.subscriptions s
@@ -102,7 +102,8 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     const direct = (action: string, now: string | null, requestKey = randomUUID()) => call(env.runtime,
       "subscription_apply_lifecycle_action", [f.client, requestKey, f.subscription, action, {}, now]);
     await expect(direct("cancel", days(AT, -1))).rejects.toMatchObject({ code: "22023", message: clockRefusal.reason });
-    for (const invalid of [null, "infinity", "-infinity"]) {
+    await expect(direct("cancel", null)).rejects.toMatchObject({ code: "23502", column: "updated_at" });
+    for (const invalid of ["infinity", "-infinity"]) {
       await expect(direct("cancel", invalid)).rejects.toMatchObject({ code: "22023", message: "subscription_command_invalid_input" });
     }
     await env.owner.query(`INSERT INTO public.subscription_events(subscription_id,event_type,occurred_at,idempotency_key)
@@ -127,50 +128,70 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     expect(await port.apply({ ...newer, now: stale.now })).toEqual({ ...applied, outcome: "replayed" });
     expect((await env.owner.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1", [f.subscription])).rows).toHaveLength(1);
   });
-  it("keeps date-edit replay available when the transaction uses a fixed snapshot", async () => {
+  it("ignores future and non-finite history for a pause and cancel at the database clock", async () => {
+    const f = await subjectWithLines(), port = commands();
+    await env.owner.query(`INSERT INTO public.subscription_pause_windows
+      (subscription_id,pause_preset,starts_at,resumed_at,idempotency_key)
+      VALUES($1,'indefinite',now()+interval '1 day',now()+interval '1 day',$2)`, [f.subscription, randomUUID()]);
+    await env.owner.query(`INSERT INTO public.subscription_events(subscription_id,event_type,occurred_at,idempotency_key)
+      SELECT $1,'subscription.customer_self_service.cancel',t,$2||ord
+      FROM unnest(ARRAY[now()+interval '1 day','infinity','-infinity']) WITH ORDINALITY AS times(t,ord)`,
+    [f.subscription, randomUUID()]);
+    const databaseClock = async () => (await env.owner.query<{ clock: Date }>(
+      "SELECT date_trunc('milliseconds',now()) AS clock")).rows[0].clock.toISOString();
+    expect(await port.apply({ ...commandContext(f, await databaseClock()), ...pause })).toMatchObject({ outcome: "applied" });
+    expect(await port.apply({ ...commandContext(f, await databaseClock()), ...cancel })).toMatchObject({ outcome: "applied" });
+  });
+  it.each(["REPEATABLE READ", "SERIALIZABLE"] as const)("applies fresh date edits and replays under %s", async isolation => {
     const f = await paused(), body = { actorKind: "customer", mode: "extend" }, key = randomUUID();
     const applied = await dateEdit(f, body, days(AT, 2), key);
     const db = await env.runtime.connect();
     try {
-      await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
-      const edit = (requestKey: string, now: string) => call(db, "subscription_command_apply",
+      await db.query(`BEGIN ISOLATION LEVEL ${isolation}`);
+      const edit = (requestKey: string, now: string | null) => call(db, "subscription_command_apply",
         [f.actor, f.client, requestKey, f.subscription, "set_pause_resume_date", body, now]);
       expect(await edit(key, AT)).toMatchObject({ status: "replayed", eventId: applied.eventId });
-      await expect(edit(randomUUID(), days(AT, 3))).rejects.toMatchObject({
-        code: "0A000", message: "subscription_pause_request_clock_requires_read_committed",
+      expect(await edit(randomUUID(), days(AT, 3))).toMatchObject({ status: "applied" });
+      await expect(edit(key, null)).rejects.toMatchObject({
+        code: "22023", message: "subscription_command_invalid_input",
       });
     } finally {
       await db.query("ROLLBACK");
       db.release();
     }
   });
-  it("refuses an equal effective clock when the newer history committed while waiting on the lock", async () => {
-    const f = await paused();
-    const holder = await env.runtime.connect(), waiter = await env.runtime.connect();
-    let pending: ReturnType<typeof call> | undefined;
-    try {
-      await waiter.query("BEGIN");
-      await holder.query("BEGIN");
-      const { pid } = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0];
-      await holder.query("SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE", [f.subscription]);
-      pending = call(waiter, "subscription_command_apply", [f.actor, f.client, randomUUID(), f.subscription, "cancel", {}, f.end]);
-      void pending.catch(() => undefined);
-      await expect.poll(async () => (await env.owner.query(`SELECT EXISTS (
-        SELECT 1 FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid))
-      ) AS blocked`, [pid])).rows[0].blocked, { timeout: 5000 }).toBe(true);
-      // The edit writes history without changing the subscription row the waiter locks.
-      expect(await call(holder, "subscription_command_apply", [f.actor, f.client, randomUUID(), f.subscription,
-        "set_pause_resume_date", { actorKind: "customer", mode: "extend" }, f.end])).toMatchObject({ status: "applied" });
-      await holder.query("COMMIT");
-      expect(await pending).toEqual({ status: "refused", reason: clockRefusal.reason });
-    } finally {
-      await holder.query("ROLLBACK");
-      await pending?.catch(() => undefined);
-      await waiter.query("ROLLBACK");
-      holder.release();
-      waiter.release();
-    }
-  });
+  it.each(["READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"] as const)(
+    "prevents a waiting cancel from missing a concurrent date edit under %s", async isolation => {
+      const f = await paused();
+      const holder = await env.runtime.connect(), waiter = await env.runtime.connect();
+      let pending: ReturnType<typeof call> | undefined;
+      try {
+        await waiter.query(`BEGIN ISOLATION LEVEL ${isolation}`);
+        await waiter.query("SELECT now()");
+        await holder.query("BEGIN");
+        const { pid } = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0];
+        await holder.query("SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE", [f.subscription]);
+        pending = call(waiter, "subscription_command_apply", [f.actor, f.client, randomUUID(), f.subscription, "cancel", {}, f.end]);
+        void pending.catch(() => undefined);
+        await expect.poll(async () => (await env.owner.query(`SELECT EXISTS (
+          SELECT 1 FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid))
+        ) AS blocked`, [pid])).rows[0].blocked, { timeout: 5000 }).toBe(true);
+        expect(await call(holder, "subscription_command_apply", [f.actor, f.client, randomUUID(), f.subscription,
+          "set_pause_resume_date", { actorKind: "customer", mode: "extend" }, f.end])).toMatchObject({ status: "applied" });
+        await holder.query("COMMIT");
+        if (isolation === "READ COMMITTED") {
+          expect(await pending).toEqual({ status: "refused", reason: clockRefusal.reason });
+        } else {
+          await expect(pending).rejects.toMatchObject({ code: "40001" });
+        }
+      } finally {
+        await holder.query("ROLLBACK");
+        await pending?.catch(() => undefined);
+        await waiter.query("ROLLBACK");
+        holder.release();
+        waiter.release();
+      }
+    });
   it("sets and extends the same window and replays its actor receipt after timed resume", async () => {
     const request = "2030-01-31T00:00:00.125Z", next = "2030-02-20T00:00:00.125Z";
     const f = await paused("2030-01-30T00:00:00.125Z", next);
@@ -181,7 +202,7 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     expect(await dateEdit(f, { mode: "extend" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_requires_dated" });
     expect(await dateEdit(f, { ...body, actorKind: "operator" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_pause_date_forbidden" });
     expect(await dateEdit({ ...f, actor: randomUUID() }, body, request)).toMatchObject({ status: "refused", reason: "subscription_command_pause_date_forbidden" });
-    expect(await dateEdit(f, body, "2030-01-29T00:00:00.125Z")).toMatchObject({ status: "refused", reason: clockRefusal.reason });
+    expect(await dateEdit(f, body, "2030-01-29T00:00:00.125Z")).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
     expect(await dateEdit(f, { mode: "unknown" }, request, key)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_mode" });
     expect((await env.owner.query("SELECT id FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2",
       [f.actor, key])).rows).toEqual([]);

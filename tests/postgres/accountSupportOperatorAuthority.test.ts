@@ -97,6 +97,9 @@ it("reports the stale pause lifecycle clock through the operator authority", asy
     .toMatchObject({ outcome: "refused", refusalCode: "invalid_pause_request_clock" });
   expect((await h.pool.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscription])).rows)
     .toEqual([{ status: "paused" }]);
+  expect(await call(h.pool, "customer_support_apply_subscription_action_v1", [
+    f.operator, f.subscription, "resume", {}, first.templateVersion, randomUUID(), null,
+  ])).toMatchObject({ outcome: "applied", subscriptionStatus: "active" });
 });
 it.each([3, 60])("delegates the %s-day slide window edge without changing the operator actor", async days => {
   const f = await fixture(); const target = later(days * 24);

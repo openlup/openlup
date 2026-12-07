@@ -77,6 +77,12 @@ it('uses the 24/72/168-hour ladder from each failure, and exhaustion remains ope
  await call(h.pool,'dunning_lifecycle_issue_recovery_token',[caseId,'d'.repeat(64),'2027-01-01']);
  await h.pool.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')",[f.subscription]);
  const token=(await h.pool.query('SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1',['d'.repeat(64)])).rows[0].id;
+ // This token schedules a retry on the existing obligation. A pause clock must not gate it.
+ await h.pool.query(`INSERT INTO public.subscription_events
+   (subscription_id,event_type,occurred_at,idempotency_key)
+   VALUES($1,'subscription.customer_self_service.set_pause_resume_date',$2,$3),
+     ($1,'subscription.customer_self_service.set_pause_resume_date',now()+interval '1 day',$4)`,
+ [f.subscription,later(now+2),randomUUID(),randomUUID()]);
  const auth=await call(h.pool,'subscription_retry_authorize_recovery',[f.operation,token,'method-1','usable-exhausted-evidence',later(now+1)]);
  await call(h.pool,'subscription_retry_schedule_recovery',[f.operation,`schedule-${f.operation}`,auth.id,later(now+1)]);
  const key=`authorized-${f.operation}`;
