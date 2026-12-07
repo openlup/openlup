@@ -184,6 +184,6 @@ export function fixtureBuildOutputsPresent(
   const client = proof?.host?.client;
   if ((!client || client.paths !== 'all') && !existsSync(join(rootDir, 'dist/index.html'))) return false;
   if (!existsSync(join(rootDir, '.context/fixture-browser/fixture-payment-element.js'))) return false;
-  if (client?.outputDirectory && !existsSync(join(rootDir, client.outputDirectory, 'index.html'))) return false;
+  if (client?.outputDirectory && !existsSync(join(rootDir, 'owned/client', client.outputDirectory, 'index.html'))) return false;
   return true;
 }

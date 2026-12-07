@@ -1474,7 +1474,8 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
   try {
     await mkdir(join(cacheApp, 'client'), { recursive: true });
     await mkdir(join(cacheApp, '.context/fixture-browser'), { recursive: true });
-    await mkdir(join(cacheApp, 'custom-owned/dist'), { recursive: true });
+    await mkdir(join(cacheApp, 'custom-dist'), { recursive: true });
+    await mkdir(join(cacheApp, 'owned/client/custom-dist'), { recursive: true });
     await writeFile(join(cacheApp, 'client/main.ts'), 'export const a = 1;\n');
     await writeFile(join(cacheApp, 'tsconfig.client-types.json'), '{"compilerOptions":{}}\n');
     const digestBefore = fixtureBuildInputDigest(cacheApp);
@@ -1483,11 +1484,12 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
     assert.notEqual(digestAfterClient, digestBefore);
     await writeFile(join(cacheApp, 'tsconfig.client-types.json'), '{"compilerOptions":{"strict":true}}\n');
     assert.notEqual(fixtureBuildInputDigest(cacheApp), digestAfterClient);
-    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: 'all', outputDirectory: 'custom-owned/dist' } } }), false);
     await writeFile(join(cacheApp, '.context/fixture-browser/fixture-payment-element.js'), '');
-    await writeFile(join(cacheApp, 'custom-owned/dist/index.html'), '<!doctype html>');
-    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: 'all', outputDirectory: 'custom-owned/dist' } } }), true);
-    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: ['/checkout'], outputDirectory: 'custom-owned/dist' } } }), false);
+    await writeFile(join(cacheApp, 'custom-dist/index.html'), '<!doctype html>');
+    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: 'all', outputDirectory: 'custom-dist' } } }), false);
+    await writeFile(join(cacheApp, 'owned/client/custom-dist/index.html'), '<!doctype html>');
+    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: 'all', outputDirectory: 'custom-dist' } } }), true);
+    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: ['/checkout'], outputDirectory: 'custom-dist' } } }), false);
   } finally {
     await rm(cacheApp, { recursive: true, force: true });
   }
