@@ -64,7 +64,7 @@ const SETTINGS = `
 
 const EXTENSIONS = `
   SELECT e.extname AS name, e.extversion AS version, n.nspname AS schema, r.rolname AS owner,
-    e.extconfig IS NOT NULL AS config, e.oid AS oid, pg_catalog.obj_description(e.oid,'pg_extension') AS comment
+    e.extconfig IS NOT NULL AS config, e.oid::bigint AS oid, pg_catalog.obj_description(e.oid,'pg_extension') AS comment
   FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace
     JOIN pg_catalog.pg_roles r ON r.oid=e.extowner`;
 
@@ -84,7 +84,7 @@ const selector = (schemas) => `
   routines AS (SELECT p.*,n.nspname FROM pg_catalog.pg_proc p JOIN selected n ON n.oid=p.pronamespace),
   types AS (SELECT t.*,n.nspname FROM pg_catalog.pg_type t JOIN selected n ON n.oid=t.typnamespace)`;
 
-function objectInventory(schemas) {
+function objectInventory(schemas, declaredRoots) {
   return `${selector(schemas)}, objects AS (
     SELECT 'pg_catalog.pg_namespace'::regclass AS classid, n.oid, 0 AS subid, 'schema' AS kind,
       n.nspname AS schema, n.nspname AS name, '' AS signature, n.nspowner AS owner, n.nspacl AS acl,
@@ -159,11 +159,11 @@ function objectInventory(schemas) {
       jsonb_build_object('sql',pg_catalog.pg_get_ruledef(w.oid),'enabled',w.ev_enabled)
       FROM pg_catalog.pg_rewrite w JOIN relations c ON c.oid=w.ev_class WHERE w.rulename<>'_RETURN'
   )
-  SELECT o.classid::oid AS classid,o.oid::bigint AS oid,o.subid,
+  SELECT o.classid::oid::bigint AS classid,o.oid::bigint AS oid,o.subid,
     jsonb_build_array(o.kind,o.schema,o.name,o.signature) AS key, r.rolname AS owner, o.definition,
     CASE WHEN o.subid>0 THEN pg_catalog.col_description(o.oid,o.subid)
       ELSE pg_catalog.obj_description(o.oid,o.classid::regclass::text::name) END AS comment,
-    o.acl IS NOT NULL AS explicit,
+    o.acl IS NOT NULL AS explicit, init.privtype AS "initialPrivilegeType",
     CASE WHEN o.acltype IS NOT NULL THEN (SELECT coalesce(jsonb_agg(jsonb_build_object('grantor',g.rolname,'grantee',e.rolname,
         'privilege',a.privilege_type,'grantOption',a.is_grantable)), '[]')
       FROM pg_catalog.aclexplode(coalesce(init.initprivs,pg_catalog.acldefault(o.acltype,o.owner))) a
@@ -181,7 +181,10 @@ function objectInventory(schemas) {
   FROM objects o LEFT JOIN pg_catalog.pg_roles r ON r.oid=o.owner
   LEFT JOIN pg_catalog.pg_init_privs init ON init.classoid=o.classid AND init.objoid=o.oid AND init.objsubid=o.subid
   WHERE NOT (o.kind='type' AND o.acl IS NULL AND pg_catalog.obj_description(o.oid,'pg_type') IS NULL
-    AND EXISTS (SELECT FROM types base WHERE base.typarray=o.oid AND base.typowner=o.owner))`;
+    AND EXISTS (SELECT FROM types base WHERE base.typarray=o.oid AND base.typowner=o.owner
+      AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid=d.refobjid
+        WHERE d.classid='pg_catalog.pg_class'::regclass AND d.objid=base.typrelid
+          AND d.refclassid='pg_catalog.pg_extension'::regclass AND d.deptype='e' AND e.extname=ANY(${list(declaredRoots)}))))`;
 }
 
 function defaultAcl(schemas) {
@@ -227,14 +230,14 @@ function inspectComment(text, reference) {
   }
 }
 
-export async function collectCatalogue(session, schemas) {
+export async function collectCatalogue(session, schemas, declaredRoots = []) {
   const database = await session.value(rowJson(DATABASE), "catalogue", "database");
   const roles = await session.rows(rowJson(ROLES), "catalogue", "roles");
   const memberships = await session.rows(rowJson(MEMBERSHIPS), "catalogue", "memberships");
   const settings = await session.rows(rowJson(SETTINGS), "catalogue", "settings");
   const extensions = await session.rows(rowJson(EXTENSIONS), "catalogue", "extensions");
   const eventTriggers = await session.rows(rowJson(EVENT_TRIGGERS), "catalogue", "event triggers");
-  const objects = await session.rows(rowJson(objectInventory(schemas)), "catalogue", "selected objects");
+  const objects = await session.rows(rowJson(objectInventory(schemas, declaredRoots)), "catalogue", "selected objects");
   const defaults = await session.rows(rowJson(defaultAcl(schemas)), "catalogue", "default ACLs");
   checkSettings(settings);
   inspectComment(database.comment, "database comment");
@@ -244,12 +247,199 @@ export async function collectCatalogue(session, schemas) {
   database.acl = sortRows(database.acl);
   for (const entry of [...objects, ...defaults]) {
     if (entry.acl) entry.acl = sortRows(entry.acl);
+    if (entry.initialAcl && declaredRoots.length) entry.initialAcl = sortRows(entry.initialAcl);
     if (entry.subjects) entry.subjects = sortRows(entry.subjects);
   }
   return { database, roles, memberships, settings, extensions, eventTriggers, objects, defaults };
 }
 
-export async function inspectSelection(session, schemas, extensions) {
+const address = ({ classid, oid, subid }) => [classid, oid, subid];
+const objectId = ({ type, identity }) => canonical([type, identity]);
+const addressId = (row) => canonical(address(row));
+const namespaceId = (name) => canonical(["schema", name, name, ""]);
+
+export function extensionFailure(side, reference, field) {
+  throw new RestoreFailure("extension", side + " " + reference + " " + field);
+}
+
+export function checkExtensionRoot(root, observed, side, reference) {
+  const refuse = (field) => extensionFailure(side, reference, field);
+  if (!observed || observed.name !== root.extname || observed.oid < 16384) refuse("root");
+  if (observed.schema !== root.schema) refuse("schema");
+  const version = side === "target" && root.versionPair ? root.versionPair.targetExtversion : root.extversion;
+  if (observed.version !== version) refuse("version");
+  if (observed.config) refuse("configuration relations");
+}
+
+export function extensionPairReceipts(declarations) {
+  return declarations.targetProvidedExtensions.filter(({ versionPair }) => versionPair)
+    .map(({ extname, schema, extversion, versionPair: { targetExtversion, ownerDecisionRef } }) =>
+      "restore/extension-pair " + JSON.stringify({ extname, schema, sourceExtversion: extversion, targetExtversion, ownerDecisionRef }));
+}
+
+function extensionMembers(names) {
+  return `WITH members AS (
+    SELECT e.extname AS root,d.classid,d.objid AS oid,d.objsubid AS subid
+    FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid=d.refobjid
+    WHERE d.deptype='e' AND d.refclassid='pg_catalog.pg_extension'::regclass
+      AND d.refobjsubid=0 AND e.extname=ANY(${list(names)})
+  ), views AS (
+    SELECT c.*,m.root FROM members m JOIN pg_catalog.pg_class c ON c.oid=m.oid
+    WHERE m.classid='pg_catalog.pg_class'::regclass AND m.subid=0 AND c.relkind='v'
+  ), attached AS (
+    SELECT v.root,d.classid,d.objid AS oid,d.objsubid AS subid,v.oid AS view,d.deptype,
+      d.deptype='i' AND d.refobjsubid=0 AND (w.oid IS NOT NULL OR t.oid IS NOT NULL) AS generated
+    FROM views v JOIN pg_catalog.pg_depend d ON d.refobjid=v.oid
+      AND d.refclassid='pg_catalog.pg_class'::regclass AND d.deptype IN ('a','i')
+    LEFT JOIN pg_catalog.pg_rewrite w ON d.classid='pg_catalog.pg_rewrite'::regclass AND w.oid=d.objid
+      AND w.ev_class=v.oid AND w.rulename='_RETURN' AND w.ev_type='1' AND w.ev_enabled='O' AND w.is_instead
+    LEFT JOIN pg_catalog.pg_type t ON d.classid='pg_catalog.pg_type'::regclass AND t.oid=d.objid
+      AND t.oid=v.reltype AND t.typrelid=v.oid AND t.typtype='c'
+    UNION ALL
+    SELECT v.root,d.classid,d.objid,d.objsubid,v.oid,d.deptype,
+      d.refobjsubid=0 AND d.objid=t.typarray AND a.typelem=t.oid AND a.typtype='b'
+    FROM views v JOIN pg_catalog.pg_type t ON t.oid=v.reltype
+    JOIN pg_catalog.pg_depend d ON d.refobjid=t.oid AND d.refclassid='pg_catalog.pg_type'::regclass AND d.deptype='i'
+    LEFT JOIN pg_catalog.pg_type a ON d.classid='pg_catalog.pg_type'::regclass AND a.oid=d.objid
+  ), all_objects AS (
+    SELECT m.*,NULL::oid AS view,NULL::"char" AS deptype,true AS generated,true AS "extensionMember" FROM members m
+    WHERE NOT EXISTS (SELECT FROM attached a WHERE (a.root,a.classid,a.oid,a.subid)=(m.root,m.classid,m.oid,m.subid))
+    UNION ALL
+    SELECT a.*,EXISTS (SELECT FROM members m WHERE (m.root,m.classid,m.oid,m.subid)=(a.root,a.classid,a.oid,a.subid)) FROM attached a
+  )
+  SELECT o.root,o.classid::bigint,o.oid::bigint,o.subid,i.type,i.identity,i.schema,o.deptype AS "dependencyType",o.generated,o."extensionMember",
+    CASE WHEN o.view IS NOT NULL THEN jsonb_build_object('type',v.type,'identity',v.identity) END AS "dependsOn",
+    CASE WHEN t.oid IS NOT NULL THEN jsonb_build_object('name',t.evtname,'event',t.evtevent,'enabled',t.evtenabled,
+      'tags',CASE WHEN t.evttags IS NULL THEN NULL ELSE ARRAY(SELECT tag FROM unnest(t.evttags) tag ORDER BY tag COLLATE "C") END,
+      'handler',handler.identity,'handlerOid',t.evtfoid::bigint,'owner',pg_catalog.pg_get_userbyid(t.evtowner)) END AS trigger,
+    CASE WHEN w.oid IS NOT NULL THEN pg_catalog.pg_get_ruledef(w.oid,false) END AS "ruleDefinition",
+    CASE WHEN w.oid IS NOT NULL OR t.oid IS NOT NULL THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+      pg_catalog.obj_description(o.oid,o.classid::regclass::text::name),'UTF8')),'hex') END AS "commentSha256",
+    p.prorettype='pg_catalog.event_trigger'::regtype AS "returnsEventTrigger",
+    CASE WHEN p.oid IS NOT NULL THEN jsonb_build_array(
+      p.prosupport::regproc::text,ARRAY(SELECT x::regtype::text FROM unnest(p.protrftypes) x),
+      p.prorettype::regtype::text,p.proretset,p.provariadic::regtype::text) END AS "routineAttributes",
+    CASE WHEN c.oid IS NOT NULL THEN jsonb_build_array(pg_catalog.pg_get_viewdef(c.oid,false),
+      (SELECT jsonb_agg(jsonb_build_array(a.attname,a.atttypid::regtype::text,a.atttypmod,
+        CASE WHEN a.attcollation<>0 THEN a.attcollation::regcollation::text END) ORDER BY a.attnum)
+        FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0),
+      ARRAY(SELECT x FROM unnest(c.reloptions) x ORDER BY x COLLATE "C")) END AS "viewDefinition",
+    CASE WHEN c.oid IS NOT NULL THEN c.relpersistence<>'p' OR c.relhastriggers OR
+      NOT EXISTS (SELECT FROM attached a WHERE a.view=c.oid AND a.classid='pg_catalog.pg_rewrite'::regclass AND a.generated) OR
+      EXISTS (SELECT FROM pg_catalog.pg_attrdef WHERE adrelid=c.oid) OR
+      EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid=c.oid AND attnum>0 AND
+        (attisdropped OR atthasdef OR attidentity<>'' OR attgenerated<>'')) OR
+      EXISTS (SELECT FROM pg_catalog.pg_rewrite WHERE ev_class=c.oid AND rulename<>'_RETURN') END AS "unsupportedView",
+    (SELECT jsonb_agg(jsonb_build_array(d.deptype,d.refobjsubid,r.type,r.identity,r.schema)
+        ORDER BY d.deptype,d.refobjsubid,r.type COLLATE "C",r.identity COLLATE "C")
+      FROM pg_catalog.pg_depend d CROSS JOIN LATERAL pg_catalog.pg_identify_object(d.refclassid,d.refobjid,d.refobjsubid) r
+      WHERE d.classid=o.classid AND d.objid=o.oid AND d.objsubid=o.subid) AS dependencies
+  FROM all_objects o
+  CROSS JOIN LATERAL pg_catalog.pg_identify_object(o.classid,o.oid,o.subid) i
+  LEFT JOIN LATERAL pg_catalog.pg_identify_object('pg_catalog.pg_class'::regclass,o.view,0) v ON o.view IS NOT NULL
+  LEFT JOIN pg_catalog.pg_proc p ON o.classid='pg_catalog.pg_proc'::regclass AND p.oid=o.oid
+  LEFT JOIN pg_catalog.pg_event_trigger t ON o.classid='pg_catalog.pg_event_trigger'::regclass AND t.oid=o.oid
+  LEFT JOIN pg_catalog.pg_rewrite w ON o.classid='pg_catalog.pg_rewrite'::regclass AND w.oid=o.oid
+  LEFT JOIN LATERAL pg_catalog.pg_identify_object('pg_catalog.pg_proc'::regclass,t.evtfoid,0) handler ON t.oid IS NOT NULL
+  LEFT JOIN views c ON o.classid='pg_catalog.pg_class'::regclass AND c.oid=o.oid`;
+}
+
+export function checkExtensionInventory(root, rows, objects, side, reference) {
+  const entries = [];
+  const memberAddresses = new Map(rows.filter(({ dependsOn }) => !dependsOn).map((row) => [objectId(row), row]));
+  const used = new Set();
+  for (const [kind, pins] of [["member", root.members], ["companion", root.companions ?? []]]) {
+    for (const [index, pin] of pins.entries()) {
+      const ref = reference + " " + kind + " " + (index + 1);
+      const refuse = (field) => extensionFailure(side, ref, field);
+      const matches = rows.filter((row) => objectId(row) === objectId(pin));
+      const row = matches[0];
+      if (matches.length !== 1 || row.subid !== 0 || row.oid < 16384 || Boolean(row.dependsOn) !== (kind === "companion")) refuse("identity");
+      if (row.schema !== pin.schema) refuse("namespace");
+      if (kind === "companion") {
+        if (!row.generated || !equal(row.dependsOn, pin.dependsOn) || row.dependencyType !== pin.dependencyType) refuse("dependency");
+        if (row.extensionMember !== (pin.extensionMember ?? false)
+          || (row.dependencies ?? []).filter(([type]) => type === "e").length !== Number(row.extensionMember)) refuse("membership");
+      } else if (!["function", "procedure", "view", "event trigger"].includes(pin.type)) refuse("unsupported member kind");
+      if (row.unsupportedView) refuse("attached view structure");
+      const object = objects.get(addressId(row));
+      if (row.trigger) {
+        for (const field of ["name", "event", "enabled", "tags", "handler"]) {
+          if (!equal(pin[field], row.trigger[field])) refuse(field);
+        }
+        const handler = memberAddresses.get(objectId({ type: "function", identity: pin.handler }));
+        if (!handler?.returnsEventTrigger || handler.oid !== row.trigger.handlerOid) refuse("handler membership");
+      } else if (pin.type !== "rule" && !object) refuse("catalogue projection");
+      const owner = row.trigger?.owner ?? object?.owner ?? null;
+      if (Boolean(owner) !== Object.hasOwn(pin, "targetOwner") || side === "target" && owner !== (pin.targetOwner ?? null)) refuse("owner");
+      if (pin.definitionSha256) {
+        const fingerprint = row.viewDefinition ? hash(row.viewDefinition) : sha256Bytes(object.definition.sql);
+        if (fingerprint !== pin.definitionSha256) refuse("definition");
+      }
+      const shape = hash([row.dependencies, row.routineAttributes, row.ruleDefinition, row.commentSha256, object?.definition ?? null]);
+      entries.push({ address: address(row), kind, ref, owner, targetOwner: pin.targetOwner ?? null, shape,
+        ...(row.trigger ? { triggerName: row.trigger.name } : {}) });
+      used.add(addressId(row));
+    }
+  }
+  if (used.size !== rows.length) extensionFailure(side, reference, "extra member or companion");
+  return entries;
+}
+
+export async function inspectDeclaredExtensions(session, catalogue, declarations, side) {
+  const { targetProvidedExtensions: roots, namespaces = [] } = declarations;
+  if (!roots.length) return null;
+  const addresses = [];
+  const keys = new Map();
+  const entries = [];
+  const objects = new Map(catalogue.objects.map((object) => [addressId(object), object]));
+  if (objects.size !== catalogue.objects.length) extensionFailure(side, "declaration", "ambiguous catalogue projection");
+  const names = roots.map(({ extname }) => extname);
+  const rootsMetadata = await session.rows(rowJson(`SELECT e.extname AS name, e.extrelocatable AS relocatable,
+    'pg_catalog.pg_extension'::regclass::oid::bigint AS classid,
+    e.extcondition IS NOT NULL AS "configCondition",
+    (SELECT jsonb_agg(r.extname ORDER BY r.extname COLLATE "C")
+     FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension r ON r.oid=d.refobjid
+     WHERE d.classid='pg_catalog.pg_extension'::regclass AND d.objid=e.oid
+       AND d.refclassid='pg_catalog.pg_extension'::regclass AND d.deptype='n') AS dependencies
+    FROM pg_catalog.pg_extension e WHERE e.extname=ANY(${list(names)})`), "extension", side + " root catalogue");
+  const rows = await session.rows(rowJson(extensionMembers(names)), "extension", side + " membership catalogue");
+  for (const [index, root] of roots.entries()) {
+    const ref = "extension " + (index + 1);
+    const observed = catalogue.extensions.find(({ name }) => name === root.extname);
+    checkExtensionRoot(root, observed, side, ref);
+    if (side === "target" && observed.owner !== root.targetOwner) extensionFailure(side, ref, "owner");
+    const metadata = rootsMetadata.find(({ name }) => name === root.extname);
+    if (!metadata) extensionFailure(side, ref, "catalogue projection");
+    if (metadata.configCondition) extensionFailure(side, ref, "configuration relations");
+    if (metadata.dependencies?.some((name) => name !== "plpgsql" && !names.includes(name))) extensionFailure(side, ref, "dependency");
+    const memberEntries = checkExtensionInventory(root, rows.filter(({ root: name }) => name === root.extname), objects, side, ref);
+    entries.push({ address: [metadata.classid, observed.oid, 0], kind: "root", name: root.extname, ref, owner: observed.owner, targetOwner: root.targetOwner,
+      shape: hash(metadata) });
+    entries.push(...memberEntries);
+    for (const entry of memberEntries) {
+      const row = objects.get(canonical(entry.address));
+      if (row) keys.set(canonical(row.key), entry.ref);
+      if (row?.key[0] === "v") {
+        for (const { key } of catalogue.objects) {
+          if (key[0] === "column" && key[1] === row.key[1] && key[2] === row.key[2]) keys.set(canonical(key), entry.ref);
+        }
+      }
+    }
+  }
+  for (const [index, pin] of namespaces.entries()) {
+    const ref = "namespace " + (index + 1);
+    const schema = catalogue.objects.find(({ key }) => canonical(key) === namespaceId(pin.schema));
+    if (!schema || schema.oid < 16384 || schema.extension) extensionFailure(side, ref, "identity");
+    if (side === "target" && schema.owner !== pin.targetOwner) extensionFailure(side, ref, "owner");
+    entries.push({ address: address(schema), kind: "namespace", name: pin.schema, ref, owner: schema.owner, targetOwner: pin.targetOwner });
+  }
+  for (const entry of entries) addresses.push(entry.address);
+  if (new Set(addresses.map(canonical)).size !== addresses.length) extensionFailure(side, "declaration", "ambiguous addresses");
+  return { entries, addresses, keys };
+}
+
+export async function inspectSelection(session, schemas, extensions, declaredRoots = []) {
   const crossing = await session.value(`SELECT pg_catalog.to_json(EXISTS (
     SELECT FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class p ON p.oid=i.inhparent
       JOIN pg_catalog.pg_class c ON c.oid=i.inhrelid JOIN pg_catalog.pg_namespace pn ON pn.oid=p.relnamespace
@@ -280,9 +470,11 @@ export async function inspectSelection(session, schemas, extensions) {
       LEFT JOIN extension_objects self ON self.classid=o.cid AND self.objid=o.oid
       LEFT JOIN extension_objects dep ON dep.classid=d.refclassid AND dep.objid=d.refobjid
       LEFT JOIN owned other ON other.cid=d.refclassid AND other.oid=d.refobjid
-      WHERE self.extname IS NULL AND (
+      WHERE (self.extname IS NULL OR self.extname=ANY(${list(declaredRoots)})) AND (
         dep.extname=ANY(${list(extensions)}) OR
-        (d.refobjid>=16384 AND other.oid IS NULL AND coalesce(dep.extname,'')<>'pg_trgm')
+        (d.refobjid>=16384 AND other.oid IS NULL AND coalesce(dep.extname,'')<>'pg_trgm'
+          AND NOT (d.refclassid='pg_catalog.pg_extension'::regclass AND EXISTS (
+            SELECT FROM pg_catalog.pg_extension e WHERE e.oid=d.refobjid AND e.extname=ANY(${list(declaredRoots)}))))
       )
     ))::text;`);
   if (dependency) throw new RestoreFailure("dependency", "catalogue dependency");

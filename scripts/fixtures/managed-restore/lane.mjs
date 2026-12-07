@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, copyFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -224,8 +224,357 @@ async function authHealthy(tools, auth, attempts = 75) {
   throw new Error("restore/auth (health). Keep the fixture target sealed.");
 }
 
+const extensionHandler = (body = "NULL") => `CREATE OR REPLACE FUNCTION a3.probe()
+  RETURNS event_trigger LANGUAGE plpgsql SET search_path TO pg_catalog AS $$ BEGIN ${body}; END $$;`;
+const extensionTrigger = ({ event = "ddl_command_end", tag = "CREATE TABLE", handler = "probe", name = "a3_probe" } = {}) =>
+  `CREATE EVENT TRIGGER ${name} ON ${event} WHEN TAG IN ('${tag}') EXECUTE FUNCTION a3.${handler}();`;
+const extensionSchemas = "CREATE SCHEMA a3 AUTHORIZATION postgres;";
+const installCrypto = "SET ROLE postgres; CREATE EXTENSION pgcrypto WITH SCHEMA a3; RESET ROLE;";
+const recreateTrigger = (overrides) => "ALTER EXTENSION restore_ddl_probe DROP EVENT TRIGGER a3_probe; DROP EVENT TRIGGER a3_probe;"
+  + extensionTrigger(overrides) + "ALTER EXTENSION restore_ddl_probe ADD EVENT TRIGGER a3_probe;";
+const extensionScripts = {
+  restore_ddl_probe: {
+    versions: ["2.0", "2.1"],
+    sql: extensionHandler() + extensionHandler().replace("a3.probe()", "a3.other()") + extensionTrigger(),
+  },
+  restore_view_probe: { versions: ["1.0"], sql: "CREATE VIEW a3.projected AS SELECT 1::integer AS value;" },
+  restore_table_probe: { versions: ["1.0"], sql: "CREATE TABLE a3.stored (value integer);" },
+};
+
+function fixtureDeclaration(read, name) {
+  const [root] = JSON.parse(read(`SET search_path=pg_catalog;
+    SELECT jsonb_agg(jsonb_build_object('extname',extname,'schema',nspname,'extversion',extversion,'targetOwner',rolname))
+    FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace JOIN pg_roles r ON r.oid=e.extowner
+    WHERE extname='${name}';`));
+  root.members = JSON.parse(read(`SET search_path=pg_catalog;
+    SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('type',i.type,'identity',i.identity,'schema',i.schema,
+      'targetOwner',pg_get_userbyid(coalesce(p.proowner,c.relowner,t.evtowner,y.typowner)),
+      'definition',CASE WHEN p.oid IS NOT NULL THEN pg_get_functiondef(p.oid)
+        WHEN c.relkind='v' THEN jsonb_build_array(pg_get_viewdef(c.oid,false),
+          (SELECT jsonb_agg(jsonb_build_array(attname,atttypid::regtype::text,atttypmod,NULL) ORDER BY attnum)
+           FROM pg_attribute WHERE attrelid=c.oid AND attnum>0),'[]'::jsonb)::text END,
+      'name',t.evtname,'event',t.evtevent,'enabled',t.evtenabled,'tags',t.evttags,'handler',h.identity))
+      ORDER BY i.type,i.identity), '[]')
+    FROM pg_depend d JOIN pg_extension e ON e.oid=d.refobjid AND e.extname='${name}'
+    CROSS JOIN LATERAL pg_identify_object(d.classid,d.objid,d.objsubid) i
+    LEFT JOIN pg_proc p ON d.classid='pg_proc'::regclass AND p.oid=d.objid
+    LEFT JOIN pg_class c ON d.classid='pg_class'::regclass AND c.oid=d.objid
+    LEFT JOIN pg_type y ON d.classid='pg_type'::regclass AND y.oid=d.objid
+    LEFT JOIN pg_event_trigger t ON d.classid='pg_event_trigger'::regclass AND t.oid=d.objid
+    LEFT JOIN LATERAL pg_identify_object('pg_proc'::regclass,t.evtfoid,0) h ON t.oid IS NOT NULL
+    WHERE d.deptype='e' AND d.refclassid='pg_extension'::regclass AND d.refobjsubid=0;`)).map(({ definition, ...row }) => ({
+    ...row, schema: row.schema ?? null,
+    ...(definition ? { definitionSha256: createHash("sha256").update(row.type === "view" ? JSON.stringify(JSON.parse(definition)) : definition).digest("hex") } : {}),
+  }));
+  if (name === "restore_view_probe") {
+    const view = root.members.find(({ type }) => type === "view");
+    root.companions = JSON.parse(read(`SET search_path=pg_catalog;
+      WITH view AS (SELECT * FROM pg_class WHERE oid='a3.projected'::regclass), children AS (
+        SELECT 'pg_rewrite'::regclass AS classid,w.oid,NULL::text AS owner FROM pg_rewrite w JOIN view ON ev_class=view.oid
+        UNION ALL SELECT 'pg_type'::regclass,t.oid,pg_get_userbyid(t.typowner) FROM pg_type t
+          JOIN view ON t.oid=view.reltype OR t.typelem=view.reltype
+      ) SELECT jsonb_agg(jsonb_build_object('type',i.type,'identity',i.identity,'schema',i.schema,'targetOwner',c.owner))
+      FROM children c CROSS JOIN LATERAL pg_identify_object(c.classid,c.oid,0) i;`)).map(({ targetOwner, ...row }) => ({
+      ...row, ...(targetOwner ? { targetOwner } : {}), dependsOn: { type: "view", identity: view.identity }, dependencyType: "i",
+      ...(root.members.some(({ type, identity }) => row.type === type && row.identity === identity) ? { extensionMember: true } : {}),
+    }));
+    root.members = root.members.filter((member) => !root.companions.some(({ type, identity }) => type === member.type && identity === member.identity));
+  }
+  return { version: 1, targetProvidedExtensions: [root], namespaces: [{ schema: "a3", targetOwner: "postgres" }] };
+}
+
+const extensionFootprint = `SELECT pg_catalog.md5(jsonb_build_array(
+    (SELECT jsonb_agg(to_jsonb(e) ORDER BY oid) FROM pg_extension e),
+    (SELECT jsonb_agg(to_jsonb(d) ORDER BY classid,objid,objsubid,refobjid,deptype) FROM pg_depend d WHERE objid>=16384),
+    (SELECT jsonb_agg(to_jsonb(p) ORDER BY oid) FROM pg_proc p WHERE oid>=16384),
+    (SELECT jsonb_agg(to_jsonb(t) ORDER BY oid) FROM pg_event_trigger t)
+  )::text);`;
+
+async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, onTarget, resetTarget, dropTarget, launchHealthy,
+  setTrgmAvailable, log, cleanOutput, syntheticProfile }) {
+  const file = join(dir, "extensions.json");
+  const emptyDelta = join(dir, "no-fence-edits.json");
+  writeFileSync(emptyDelta, '{"version":1,"memberships":[],"databaseAcl":[]}', { mode: 0o600 });
+  const delta = ["--temporary-source-grants", emptyDelta];
+  const profile = { profilePath: syntheticProfile };
+  const fresh = (declared = true) => {
+    const capture = mkdtempSync(join(dir, "extension-capture-"));
+    return { capture, argv: [...args.map((value) => value === captures ? capture : value),
+      ...(declared ? ["--target-extension-declarations", file] : [])] };
+  };
+  const run = (cli, tail, refusal, overrides) => invoke(tail, refusal, { ...profile, ...overrides }, cli.argv);
+  const fingerprint = () => onTarget(FINGERPRINT) + onTarget(extensionFootprint);
+  const document = (value) => writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
+  const bind = async (value) => {
+    document(value);
+    const cli = fresh();
+    await run(cli, ["--pre-fence-capture"]);
+    await run(cli, ["--capture-fence-baseline", ...delta]);
+    return cli;
+  };
+  const refuse = async (cli, reason) => {
+    const before = fingerprint();
+    const beforeSource = onSource(FINGERPRINT) + onSource(extensionFootprint);
+    let write = false;
+    for (const tail of [["--preflight-only", ...delta], delta]) {
+      await run(cli, tail, reason, {
+        spawn(command, commandArgs, options) {
+          write ||= options.env.PGOPTIONS?.includes("default_transaction_read_only=off") ?? false;
+          return spawn(command, commandArgs, options);
+        },
+        async beforeTargetAdmission(session) {
+          const command = session.command.bind(session);
+          session.command = (input, check, ...rest) => {
+            write ||= typeof input === "string" && input.startsWith("BEGIN ISOLATION LEVEL REPEATABLE READ READ WRITE;");
+            return command(input, check, ...rest);
+          };
+        },
+      });
+    }
+    requireFixture(!write && before === fingerprint() && beforeSource === onSource(FINGERPRINT) + onSource(extensionFootprint)
+      && !existsSync(join(cli.capture, "restored.json")), "unchanged catalogues and roles after " + reason);
+  };
+  const installProbe = (sql, version) => sql(extensionSchemas
+    + `CREATE EXTENSION restore_ddl_probe WITH SCHEMA a3 VERSION '${version}';
+      ALTER FUNCTION a3.probe() OWNER TO postgres; ALTER FUNCTION a3.other() OWNER TO postgres;`, "install DDL probe");
+  const removeProbe = (sql) => sql("DROP EXTENSION restore_ddl_probe; DROP SCHEMA a3;");
+  const stock = fresh(false);
+  onTarget(extensionSchemas + installCrypto);
+  await run(stock, ["--preflight-only"], "restore/target (empty database)");
+  onSource(extensionSchemas + installCrypto + `SET ROLE postgres;
+    COMMENT ON EXTENSION pgcrypto IS 'Synthetic extension comment';
+    COMMENT ON SCHEMA a3 IS 'Synthetic namespace comment';
+    GRANT USAGE ON SCHEMA a3 TO fixture_reader;
+    CREATE TABLE public.digest_seed (value text);
+    INSERT INTO public.digest_seed VALUES ('abc');
+    CREATE VIEW public.digest_view AS SELECT encode(a3.digest(value,'sha256'),'hex') AS digest FROM public.digest_seed;
+    RESET ROLE;`);
+  await run(stock, ["--preflight-only"], "restore/profile (extension");
+  const crypto = fixtureDeclaration(onSource, "pgcrypto");
+  const cryptoCli = await bind(crypto);
+  await run(cryptoCli, ["--preflight-only", ...delta]);
+  const cryptoAddresses = JSON.stringify(JSON.parse(readFileSync(join(cryptoCli.capture, "f0.json"), "utf8")).plan.extensions);
+  for (const [seed, undo, reason] of [
+    ["DROP EXTENSION pgcrypto;", installCrypto, "target extension 1 root"],
+    ["DROP EXTENSION pgcrypto; CREATE EXTENSION pgcrypto WITH SCHEMA a3;", "DROP EXTENSION pgcrypto;" + installCrypto, "target extension 1 owner"],
+    ["ALTER EXTENSION pgcrypto SET SCHEMA public;", "ALTER EXTENSION pgcrypto SET SCHEMA a3;", "target extension 1 schema"],
+    ["ALTER EXTENSION pgcrypto DROP FUNCTION a3.digest(text,text);", "ALTER EXTENSION pgcrypto ADD FUNCTION a3.digest(text,text);", "member "],
+    ["CREATE FUNCTION a3.extra() RETURNS int LANGUAGE sql RETURN 1; ALTER EXTENSION pgcrypto ADD FUNCTION a3.extra();",
+      "ALTER EXTENSION pgcrypto DROP FUNCTION a3.extra(); DROP FUNCTION a3.extra();", "extra member or companion"],
+    ["ALTER EXTENSION pgcrypto DROP FUNCTION a3.digest(text,text); ALTER FUNCTION a3.digest(text,text) SET SCHEMA public; ALTER EXTENSION pgcrypto ADD FUNCTION public.digest(text,text);",
+      "ALTER EXTENSION pgcrypto DROP FUNCTION public.digest(text,text); ALTER FUNCTION public.digest(text,text) SET SCHEMA a3; ALTER EXTENSION pgcrypto ADD FUNCTION a3.digest(text,text);", "member "],
+  ]) {
+    onTarget(seed);
+    await refuse(cryptoCli, reason);
+    onTarget(undo);
+  }
+  const inventory = (name) => onTarget(`SELECT jsonb_build_array(e.oid,e.extversion,e.extowner,
+    (SELECT jsonb_agg(jsonb_build_array(classid,objid,objsubid) ORDER BY classid,objid,objsubid)
+      FROM pg_depend d WHERE d.refclassid='pg_extension'::regclass AND d.refobjid=e.oid AND d.refobjsubid=0 AND deptype='e'))
+    FROM pg_extension e WHERE extname='${name}';`);
+  await run(cryptoCli, ["--preflight-only", ...delta]);
+  const cryptoBefore = inventory("pgcrypto");
+  requireFixture(cryptoAddresses.includes("pgcrypto"), "pgcrypto selected at F0");
+  await run(cryptoCli, delta);
+  requireFixture(inventory("pgcrypto") === cryptoBefore && onTarget(`SELECT digest FROM public.digest_view;
+    SELECT obj_description(oid,'pg_extension') FROM pg_extension WHERE extname='pgcrypto';
+    SELECT obj_description('a3'::regnamespace,'pg_namespace');
+    SELECT has_schema_privilege('fixture_reader','a3','USAGE');`) === [
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "Synthetic extension comment", "Synthetic namespace comment", "t",
+  ].join("\n"), "pgcrypto runtime, retained addresses and metadata");
+  log("target-provided:pgcrypto passed");
+  onSource("DROP VIEW public.digest_view; DROP TABLE public.digest_seed; DROP EXTENSION pgcrypto; DROP SCHEMA a3;");
+  await resetTarget();
+
+  installProbe(onSource, "2.1");
+  installProbe(onTarget, "2.1");
+  const probe = fixtureDeclaration(onSource, "restore_ddl_probe");
+  const exact = await bind(probe);
+  await run(exact, ["--preflight-only", ...delta]);
+  requireFixture(onTarget(`SET ROLE postgres; SELECT NOT (rolsuper OR rolreplication OR rolbypassrls)
+    AND NOT pg_has_role(current_user,'ci_bootstrap','SET') FROM pg_roles WHERE rolname=current_user;`) === "t", "restricted DDL probe writer");
+  for (const [seed, undo, reason] of [
+    [extensionHandler("PERFORM 1"), extensionHandler(), "definition"],
+    ["ALTER FUNCTION a3.probe() OWNER TO ci_bootstrap;", "ALTER FUNCTION a3.probe() OWNER TO postgres;", "owner"],
+    ["SET ROLE postgres; REVOKE EXECUTE ON FUNCTION a3.probe() FROM PUBLIC;", "SET ROLE postgres; GRANT EXECUTE ON FUNCTION a3.probe() TO PUBLIC;", "privileges"],
+  ]) {
+    onTarget(seed);
+    await refuse(exact, reason);
+    onTarget(undo);
+    // Reset the explicit ACL to the fixture's original catalogue state.
+    if (reason === "privileges") {
+      removeProbe(onTarget);
+      installProbe(onTarget, "2.1");
+    }
+  }
+  log("target-provided:inventory-mismatch passed");
+  for (const [seed, undo, reason] of [
+    ["CREATE FUNCTION a3.stray() RETURNS int LANGUAGE sql RETURN 1;", "DROP FUNCTION a3.stray();", "a3.stray()"],
+    [extensionTrigger({ name: "stray_trigger" }), "DROP EVENT TRIGGER stray_trigger;", "stray_trigger"],
+  ]) {
+    onTarget(seed);
+    await refuse(exact, "empty database " + (reason.endsWith(")") ? "pg_proc " : "pg_event_trigger ") + reason);
+    onTarget(undo);
+  }
+  log("target-provided:stray-object passed");
+  for (const [seed, undo, reason] of [
+    ["ALTER EVENT TRIGGER a3_probe RENAME TO a3_renamed;", "ALTER EVENT TRIGGER a3_renamed RENAME TO a3_probe;", "identity"],
+    ["ALTER EXTENSION restore_ddl_probe DROP EVENT TRIGGER a3_probe;", "ALTER EXTENSION restore_ddl_probe ADD EVENT TRIGGER a3_probe;", "identity"],
+    [recreateTrigger({ event: "ddl_command_start" }), recreateTrigger(), " event"],
+    ["ALTER EVENT TRIGGER a3_probe DISABLE;", "ALTER EVENT TRIGGER a3_probe ENABLE;", " enabled"],
+    [recreateTrigger({ tag: "ALTER TABLE" }), recreateTrigger(), " tags"],
+    [recreateTrigger({ handler: "other" }), recreateTrigger(), " handler"],
+  ]) {
+    onTarget(seed);
+    await refuse(exact, reason);
+    onTarget(undo);
+  }
+  const alternate = "CREATE ROLE a3_trigger_alt NOLOGIN SUPERUSER;";
+  onSource(alternate);
+  onTarget(alternate);
+  requireFixture(onTarget(`SET ROLE postgres; SELECT NOT pg_has_role(current_user,'a3_trigger_alt','SET')
+    AND NOT pg_has_role(current_user,'a3_trigger_alt','USAGE');`) === "t", "writer cannot assume alternate trigger owner");
+  const alternateProfile = join(dir, "alternate-extension-profile.json");
+  const pinned = JSON.parse(readFileSync(syntheticProfile, "utf8"));
+  pinned.extensionHostRoles = ["a3_trigger_alt"];
+  pinned.roles.push({ name: "a3_trigger_alt", action: "exclude" });
+  writeFileSync(alternateProfile, JSON.stringify(pinned), { mode: 0o600 });
+  const ordinaryProfile = profile.profilePath;
+  profile.profilePath = alternateProfile;
+  const altCli = await bind(probe);
+  onTarget("ALTER EVENT TRIGGER a3_probe OWNER TO a3_trigger_alt;");
+  await refuse(altCli, "owner");
+  onTarget("ALTER EVENT TRIGGER a3_probe OWNER TO ci_bootstrap; DROP ROLE a3_trigger_alt;");
+  onSource("DROP ROLE a3_trigger_alt;");
+  profile.profilePath = ordinaryProfile;
+  onTarget(extensionHandler("PERFORM 2"));
+  onSource(extensionHandler("PERFORM 2"));
+  await refuse(exact, "source extension 1 member");
+  await run(fresh(), ["--pre-fence-capture"], "definition");
+  onTarget(extensionHandler());
+  onSource(extensionHandler());
+  let drifted;
+  await run(exact, delta, "target extension 1 member 1 enabled", {
+    async beforeTargetAdmission(session) {
+      const command = session.command.bind(session);
+      session.command = (input, check, ...rest) => {
+        requireFixture(typeof input !== "string" || !input.startsWith("BEGIN ISOLATION LEVEL REPEATABLE READ READ WRITE;"),
+          "serialized declaration refusal precedes the writable transaction");
+        return command(input, check, ...rest);
+      };
+    },
+    checkpoint(name) {
+      if (name === "archive-closed") {
+        onTarget("ALTER EVENT TRIGGER a3_probe DISABLE;");
+        drifted = fingerprint();
+      }
+    },
+  });
+  requireFixture(drifted === fingerprint(), "serialized refusal leaves the target as observed");
+  onTarget("ALTER EVENT TRIGGER a3_probe ENABLE;");
+  const before = fingerprint();
+  let liveCreate = false;
+  let applied = false;
+  let commits = 0;
+  const diagnostic = [];
+  await run(exact, delta, "target extension 1 member", {
+    log: (line) => diagnostic.push(line),
+    async beforeTargetAdmission(session) {
+      const command = session.command.bind(session);
+      session.command = (input, check, ...rest) => {
+        if (input === "COMMIT;" && check === "commit") commits += 1;
+        return command(input, check, ...rest);
+      };
+    },
+    async checkpoint(name, { session, activeCreates }) {
+      if (name === "schema-create-readback") {
+        await assertTemporaryCreate(session, activeCreates);
+        requireFixture(await session.value("SELECT pg_catalog.to_json(pg_has_role('postgres','fixture_loader','SET'))::text;"), "live SET membership");
+        liveCreate = true;
+      }
+      if (name === "archive-applied") {
+        applied = true;
+        await session.command(extensionHandler("PERFORM 3"), "fixture");
+      }
+    },
+  });
+  requireFixture(applied && liveCreate && commits === 0 && fingerprint() === before
+    && onTarget("SELECT to_regclass('public.loader_owned') IS NULL;") === "t"
+    && diagnostic.some((line) => line.includes("Discard this restore attempt")) && !existsSync(join(exact.capture, "restored.json")),
+  "extension drift rolls back on the writer and withholds COMMIT");
+  dropTarget();
+  await resetTarget();
+  log("target-provided:event-trigger-drift passed");
+
+  installProbe(onTarget, "2.0");
+  await refuse(exact, "target extension 1 version");
+  const pair = structuredClone(probe);
+  pair.targetProvidedExtensions[0].versionPair = { targetExtversion: "2.0", ownerDecisionRef: "OD-fixture-1" };
+  const directed = await bind(pair);
+  await run(directed, ["--preflight-only", ...delta]);
+  const pairAddresses = inventory("restore_ddl_probe");
+  const receipts = [];
+  await run(directed, delta, undefined, { log: (line) => receipts.push(line) });
+  requireFixture(receipts.some((line) => line.includes('"sourceExtversion":"2.1","targetExtversion":"2.0","ownerDecisionRef":"OD-fixture-1"'))
+    && inventory("restore_ddl_probe") === pairAddresses, "directed pair receipt and unchanged target addresses");
+  for (const line of receipts) cleanOutput(line, "extension receipt confidentiality");
+  const auth = await launchHealthy();
+  await run(directed, ["--verify-only", ...delta]);
+  await auth?.();
+  log("target-provided:directed-pair passed");
+  removeProbe(onSource);
+  await resetTarget();
+
+  for (const [name, change, reason] of [
+    ["restore_view_probe", "CREATE OR REPLACE VIEW a3.projected AS SELECT 1 AS value, 2 AS appended;", "definition"],
+    ["restore_table_probe", "ALTER TABLE a3.stored ADD COLUMN appended integer;", "unsupported member kind"],
+  ]) {
+    const install = extensionSchemas + "SET ROLE postgres; CREATE EXTENSION " + name + " WITH SCHEMA a3; RESET ROLE;";
+    onSource(install);
+    onTarget(install);
+    const value = fixtureDeclaration(onSource, name);
+    if (name === "restore_view_probe") {
+      const view = await bind(value);
+      await run(view, ["--preflight-only", ...delta]);
+      const reinstall = "DROP EXTENSION restore_view_probe; DROP SCHEMA a3;" + install;
+      onTarget("CREATE TABLE a3.extra_table (); ALTER EXTENSION restore_view_probe ADD TABLE a3.extra_table;");
+      await refuse(view, "extra member or companion");
+      onTarget(reinstall);
+      onTarget(change);
+      await refuse(view, reason);
+      onTarget(reinstall);
+      await run(view, delta);
+      requireFixture(onTarget("SELECT value FROM a3.projected;") === "1", "preinstalled view and generated companions survive streamed restore");
+    } else {
+      // F0 refuses the unsupported source inventory before it can be sealed.
+      document(value);
+      onTarget(change);
+      const before = fingerprint();
+      await run(fresh(), ["--preflight-only"], reason);
+      await run(fresh(), ["--pre-fence-capture"], reason);
+      requireFixture(fingerprint() === before, "unsupported relation admission leaves target untouched");
+    }
+    onSource("DROP EXTENSION " + name + "; DROP SCHEMA a3;");
+    await resetTarget();
+  }
+  log("target-provided:relation-structure passed");
+  onSource(`DROP FUNCTION extensions.pgrst_ddl_watch(); ALTER SCHEMA extensions OWNER TO postgres;
+    ALTER EXTENSION pg_trgm SET SCHEMA extensions;`);
+  const relocated = fresh(false);
+  await run(relocated, ["--pre-fence-capture"]);
+  await run(relocated, ["--capture-fence-baseline", ...delta]);
+  setTrgmAvailable(false);
+  await refuse(relocated, "restore/target (extension version)");
+  setTrgmAvailable(true);
+  await run(relocated, ["--preflight-only", ...delta]);
+  await run(relocated, delta);
+  requireFixture(onTarget(`SELECT extversion || '@' || nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
+    WHERE extname='pg_trgm';`) === "1.6@extensions", "stock pg_trgm version in extensions");
+  log("target-provided:reserved-pg-trgm passed");
+}
+
 export async function runFencedFixture({ postgresImage, authImage, targetProfile = "stock", labels = [], log = console.log, extended = true,
-  tracker = createResourceTracker() }) {
+  targetProvided = false, tracker = createResourceTracker() }) {
   const dir = mkdtempSync(join(tmpdir(), "openlup-fenced-"));
   const token = randomBytes(6).toString("hex");
   const source = "openlup-restore-source-" + token;
@@ -233,7 +582,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
   const tools = "openlup-restore-tools-" + token;
   const network = "openlup-restore-network-" + token;
   const cloud = targetProfile === "cloudsql";
-  const targetBootstrap = cloud ? "cloudsqladmin" : "fixture_bootstrap";
+  const sourceBootstrap = targetProvided ? "ci_bootstrap" : "supabase_admin";
+  const targetBootstrap = targetProvided ? sourceBootstrap : cloud ? "cloudsqladmin" : "fixture_bootstrap";
   const sourcePassword = "source-" + randomBytes(16).toString("hex") + "!$(&)'";
   const targetPassword = "target-" + randomBytes(16).toString("hex") + "!$(&)'";
   const authPassword = "auth-" + randomBytes(16).toString("hex") + "!$(&)'";
@@ -281,13 +631,13 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       { environment: { ...processEnvironment, POSTGRES_PASSWORD: secrets[credential] } }, { [credential]: "POSTGRES_PASSWORD" });
       track("container", container);
     };
-    pg(source, "supabase_admin", "fixture_source", "source");
+    pg(source, sourceBootstrap, "fixture_source", "source");
     docker(["run", "--pull=never", "-d", "--name", tools, "--network", network, ...labels,
       "--mount", "type=bind,source=" + dir + ",destination=" + dir, postgresImage, "sleep", "infinity"]);
     track("container", tools);
     await ready(source);
     const prepare = "CREATE ROLE postgres LOGIN CREATEROLE CREATEDB;\n";
-    sql(source, "supabase_admin", "fixture_source", prepare + "ALTER DATABASE fixture_source OWNER TO postgres;\n"
+    sql(source, sourceBootstrap, "fixture_source", prepare + "ALTER DATABASE fixture_source OWNER TO postgres;\n"
       + fixture("fenced.sql") + passwordSql("postgres", sourcePassword) + passwordSql("supabase_auth_admin", authPassword), "source setup");
     const authLogin = cloud ? "CREATE ROLE supabase_auth_admin LOGIN;" : "SET SESSION AUTHORIZATION postgres; CREATE ROLE supabase_auth_admin LOGIN;";
     const newTarget = async () => {
@@ -303,7 +653,7 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       track("container", migrate);
       launchAuth(["run", "--pull=never", "--rm", "--name", migrate, ...labels, "--network", network, ...AUTH_ARGS, authImage, "auth", "migrate"],
         "sourceAuth", "restore/auth source migration");
-      sql(source, "supabase_admin", "fixture_source", `
+      sql(source, sourceBootstrap, "fixture_source", `
         ALTER FUNCTION auth.uid() SET search_path TO pg_catalog;
         ALTER FUNCTION auth.role() SET search_path TO pg_catalog;
         ALTER FUNCTION auth.email() SET search_path TO pg_catalog;
@@ -325,14 +675,14 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
     writeFileSync(passfile, target + ":5432:fixture_target:" + (cloud ? targetBootstrap : "postgres") + ":" + targetPassword + "\n", { mode: 0o600 });
     const environment = {
       PATH: bin + ":" + processEnvironment.PATH,
-      ...endpoint("SOURCE", source, "supabase_admin", "fixture_source"),
+      ...endpoint("SOURCE", source, sourceBootstrap, "fixture_source"),
       ...endpoint("TARGET", target, cloud ? targetBootstrap : "postgres", "fixture_target"),
       SOURCE_PGPASSWORD: sourcePassword,
       TARGET_PGPASSFILE: passfile,
       PGPASSWORD: secrets.inherited,
       GOTRUE_JWT_SECRET: jwt,
     };
-    for (const [host, user, database] of [[source, "supabase_admin", "fixture_source"],
+    for (const [host, user, database] of [[source, sourceBootstrap, "fixture_source"],
       [target, cloud ? targetBootstrap : "postgres", "fixture_target"]]) {
       const probeArgs = ["exec", tools, "psql", "-X", "-w", "-h", host, "-U", user, "-d", database, "-c", "SELECT 1"];
       requireFixture(credentialsScoped(sentinels, probeArgs, processEnvironment), "Docker child credential scope");
@@ -343,9 +693,13 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       "--role-map", roleMapPath, "--adopter-roles", fixtureRoles, "--provider-profile", targetProfile];
     const delta = ["--temporary-source-grants", join(fixtureDir, "delta.json")];
     const syntheticProfile = join(dir, "cloud-profile.json");
-    if (cloud) {
+    if (cloud || targetProvided) {
       const document = JSON.parse(readFileSync(profilePath, "utf8"));
-      document.providerGrantors.push(profileFixture.additionalProviderAclGrantor);
+      if (cloud) document.providerGrantors.push(profileFixture.additionalProviderAclGrantor);
+      if (targetProvided) {
+        document.roles.find(({ name }) => name === document.bootstrapRole).name = sourceBootstrap;
+        document.bootstrapRole = sourceBootstrap;
+      }
       writeFileSync(syntheticProfile, JSON.stringify(document), { mode: 0o600 });
     }
     const targetOptions = cloud ? { ...cloudStandIn(), profilePath: syntheticProfile } : {};
@@ -376,7 +730,7 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         "CLI phase " + tail[0] + " (exit " + result.status + ") " + output.trim());
       requireFixture(onSource(FINGERPRINT) === sourceBefore, "unchanged source after normal CLI phase");
     };
-    const onSource = (input, check) => sql(source, "supabase_admin", "fixture_source", input, check);
+    const onSource = (input, check) => sql(source, sourceBootstrap, "fixture_source", input, check);
     const onTarget = (input, check) => sql(target, targetBootstrap, "fixture_target", input, check);
     let untouched = onTarget(FINGERPRINT, "target catalogue fingerprint");
     const assertTargetUntouched = () => requireFixture(onTarget(FINGERPRINT) === untouched, "untouched target catalogue");
@@ -385,6 +739,48 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       await newTarget();
       untouched = onTarget(FINGERPRINT, "fresh target catalogue fingerprint");
     };
+    if (targetProvided) {
+      const stage = (container) => {
+        for (const [name, { versions, sql: body }] of Object.entries(extensionScripts)) {
+          for (const [suffix, content] of [[".control", "relocatable = true\nsuperuser = " + (name === "restore_ddl_probe")
+            + "\ndefault_version = '" + versions.at(-1) + "'\n"],
+            ...versions.map((version) => ["--" + version + ".sql", body])]) {
+            docker(["exec", "-i", "-u", "root", container, "sh", "-c",
+              'cat > "$(pg_config --sharedir)/extension/$1"', "extension-fixture", name + suffix], { input: content });
+          }
+        }
+      };
+      stage(source);
+      stage(target);
+      await targetProvidedFixtures({ dir, args, captures, invoke, onSource, onTarget, log, cleanOutput, syntheticProfile,
+        async resetTarget() {
+          await discardTarget();
+          stage(target);
+        },
+        dropTarget() {
+          const maintenance = (statement) => sql(target, targetBootstrap, "postgres", statement, "discard failed target");
+          maintenance("DROP DATABASE fixture_target;");
+          requireFixture(maintenance("SELECT count(*) FROM pg_database WHERE datname='fixture_target';") === "0", "failed target discarded");
+        },
+        setTrgmAvailable(available) {
+          docker(["exec", "-u", "root", target, "sh", "-c",
+            'cd "$(pg_config --sharedir)/extension" && mv -- "$1" "$2"', "stock-trgm",
+            available ? "pg_trgm.control.fixture" : "pg_trgm.control",
+            available ? "pg_trgm.control" : "pg_trgm.control.fixture"]);
+        },
+        async launchHealthy() {
+          if (!authImage) return;
+          onTarget(passwordSql("supabase_auth_admin", authPassword), "prepare restored Auth login");
+          const auth = "openlup-restore-auth-" + token;
+          track("container", auth);
+          launchAuth(["run", "--pull=never", "-d", "--name", auth, ...labels, "--network", network, ...AUTH_ARGS, authImage],
+            "targetAuth", "restore/auth launch");
+          await authHealthy(tools, auth);
+          return () => docker(["rm", "-f", "-v", auth]);
+        },
+      });
+      return;
+    }
     const unchangedPhase = async (tail, expect, override = {}, cli) => {
       const previous = onSource(FINGERPRINT);
       let writable = false;

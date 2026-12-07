@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import { tokenizeSecurityDefinerStatements } from "./migrations/security-definer.ts";
-import { extractAclRoles, extractAclTocLines, quoteIdent } from "./public-ci-managed-services.mjs";
+import { extractAclRoles, quoteIdent } from "./public-ci-managed-services.mjs";
 import { RestoreFailure } from "./managed-restore-pg.mjs";
 import { equal, literal, PRIVILEGES, qualified } from "./managed-restore-catalog.mjs";
 
@@ -124,7 +124,8 @@ function verifiedImplicitAcl({ statement, kind, operand, privilege, grantee, gra
 
 // Archive SQL is checked once before writes and again when it is consumed.
 // Mutation permissions and role rewrites come from the same inventory both times.
-export function archiveGrammar({ objects, defaults = [], extensions, projectRole, targetProfile, stripGrantor, data }) {
+export function archiveGrammar({ objects, defaults = [], extensions, projectRole, targetProfile, stripGrantor, data,
+  preinstalledKeys = new Set(), declaredNames = new Set(), admin }) {
   const inventory = new Map();
   for (const entry of objects) {
     const key = JSON.stringify(entry.key.slice(0, 3));
@@ -263,6 +264,7 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
         if (explicit) end += 3;
         if (end !== tokens.length - 1 || !sourceGrantor) refuse();
         const targetGrantor = explicit ? role(by + 2) : null;
+        if (!defaultGrant && preinstalledKeys.has(JSON.stringify(entry.key)) && projectRole(sourceGrantor) !== admin) refuse();
         const strip = explicit && targetProfile === "cloudsql" && stripGrantor(sourceGrantor, targetGrantor, grantContext?.role);
         if (grantContext && grantContext.source !== sourceGrantor) refuse();
         let privilegeCount = 0;
@@ -343,7 +345,7 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
         if (kind === "EXTENSION") {
           if (initial !== "CREATE" || word(tokens[index]) !== "IF" || word(tokens[index + 1]) !== "NOT" || word(tokens[index + 2]) !== "EXISTS") refuse();
           const extension = extensions.get(identifier(tokens[index + 3]));
-          if (!extension || word(tokens[index + 4]) !== "WITH" || word(tokens[index + 5]) !== "SCHEMA"
+          if (!extension || declaredNames.has(extension.name) || word(tokens[index + 4]) !== "WITH" || word(tokens[index + 5]) !== "SCHEMA"
             || identifier(tokens[index + 6]) !== extension.schema || tokens.length !== index + 8) refuse();
           return { sql: text.slice(0, tokens[0].start) };
         }
@@ -377,7 +379,7 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
           const kinds = kind === "TABLE" && initial === "CREATE" ? ["r", "p"] : KINDS.get(kind);
           if (!kinds || kind === "DOMAIN") refuse();
           const operand = object(kinds, index, { kind, create: initial === "CREATE" });
-          if (operand.entry.extension) refuse();
+          if (operand.entry.extension || preinstalledKeys.has(JSON.stringify(operand.entry.key))) refuse();
           const owner = initial === "ALTER" && word(tokens[operand.end]) === "OWNER";
           if (owner) {
             if (word(tokens[operand.end + 1]) !== "TO" || tokens.length !== operand.end + 4
@@ -432,6 +434,8 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
           entry = operand.entry;
         }
         if (!entry || entry.comment !== (isString(tokens[is + 1]) ? tokens[is + 1].value : null)) refuse();
+        if ((declaredNames.has(entry.name) || entry.key && preinstalledKeys.has(JSON.stringify(entry.key)))
+          && projectRole(entry.owner) !== admin) refuse();
       } else if (initial === "REFRESH" && word(tokens[1]) === "MATERIALIZED" && word(tokens[2]) === "VIEW") {
         if (!data || tokens.length !== object(["m"], 3).end + 1) refuse();
       } else refuse();
@@ -695,17 +699,41 @@ export function readArchive(path, grammar, observe) {
   return frameArchive(createReadStream(path), grammar, observe);
 }
 
-export function archiveToc(toc, roles, profile, objects) {
+export function archiveToc(toc, roles, profile, objects, declared) {
   const allowed = [...roles, "-", "pg_database_owner"].sort((a, b) => b.length - a.length);
   const schemaIds = new Set(objects.filter(({ key }) => key[0] === "schema").map(({ oid }) => String(oid)));
   const keep = [];
-  const acls = extractAclTocLines(toc);
-  for (const line of toc.split("\n")) {
-    if (!line || line.startsWith(";")) continue;
+  const selected = new Map((declared?.entries ?? []).map((entry) => [entry.address.slice(0, 2).join(":"), entry]));
+  const triggerComments = new Set((declared?.entries ?? []).filter(({ triggerName }) => triggerName)
+    .map(({ triggerName, owner }) => "COMMENT - EVENT TRIGGER " + triggerName + " " + owner));
+  const removed = new Set();
+  const dumpIds = new Set();
+  const parsed = toc.split("\n").filter((line) => line && !line.startsWith(";")).map((line) => {
     const match = /^(\d+); (\d+) (\d+) (\S.*)$/u.exec(line);
     if (!match || !line.endsWith(" ") && !allowed.some((owner) => line.endsWith(" " + owner))) {
       throw new RestoreFailure("profile", "archive inventory");
     }
+    return { line, match };
+  });
+  for (const { line, match } of parsed) {
+    const [, dumpId, classId, oid, description] = match;
+    if (declared && dumpIds.has(dumpId)) throw new RestoreFailure("extension", "source archive duplicate dump ID");
+    dumpIds.add(dumpId);
+    const address = classId + ":" + oid;
+    const entry = selected.get(address);
+    if (entry) {
+      const creation = entry.kind === "root" ? "EXTENSION - " + entry.name + " "
+        : entry.kind === "namespace" ? "SCHEMA - " + entry.name + " " + entry.owner : null;
+      if (creation !== description || removed.has(address)) {
+        throw new RestoreFailure("extension", "source archive " + entry.ref + " unexpected entry");
+      }
+      removed.add(address);
+      continue;
+    }
+    if (declared && description.startsWith("TABLE DATA ") && selected.has("1259:" + oid)) {
+      throw new RestoreFailure("extension", "source archive configuration data");
+    }
+    if (triggerComments.has(description)) throw new RestoreFailure("extension", "source archive event trigger comment authority");
     if (/^(?:COMMENT - )?EXTENSION - /u.test(match[4])) {
       const extension = match[4].split(" - ").at(-1).trimEnd();
       if (profile.excludedExtensions.some(({ name }) => name === extension)) continue;
@@ -714,7 +742,10 @@ export function archiveToc(toc, roles, profile, objects) {
     if (match[2] === "2615" && schemaIds.has(match[3]) && match[4].startsWith("SCHEMA - ")) continue;
     keep.push(line);
   }
-  return { keep, acls };
+  if ([...selected].some(([address, { kind }]) => ["root", "namespace"].includes(kind) && !removed.has(address))) {
+    throw new RestoreFailure("extension", "source archive missing creation entry");
+  }
+  return { keep };
 }
 
 export function inspectArchiveAcl(text, roles) {

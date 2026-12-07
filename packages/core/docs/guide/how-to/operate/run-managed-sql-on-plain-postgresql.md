@@ -557,7 +557,8 @@ scoped `PGPASSFILE` or `PGPASSWORD` per endpoint. Use `PGSSLROOTCERT` for TLS ve
 
 Map every role except listed provider roles and the database owner. Memberships involving
 excluded roles refuse. Capture checks six provider triggers and their routines.
-Use `plpgsql` and optional `pg_trgm` 1.6 with default member ACLs. Domains and
+Use `plpgsql`, optional `pg_trgm` 1.6 with default member ACLs, and explicitly
+declared [target-provided extensions](#target-provided-extensions). Domains and
 ordinary inheritance refuse. Select both partition endpoints. Match catalogue
 bounds and `ALTER TABLE` expression bytes. Pin routine `search_path` to retained
 schemas or use SQL-standard bodies with catalogue dependencies. Bodies that
@@ -569,7 +570,7 @@ Stock role creation needs a pre-fence bootstrap grant to the admin with
 explicit source ACL. With `--provider-profile cloudsql` check SET authority and
 grantor role scopes with direct ADMIN edges.
 
-Keep both JSON files outside the capture directory. A null side means absence.
+Keep the role map and fence delta files outside the capture directory. A null side means absence.
 A null grantee is `PUBLIC`. Use empty arrays for no edits.
 
 ```json
@@ -611,6 +612,114 @@ target login and JWT. Verify uses rollback-only inspection before traffic or log
 On drift, quiesce writers, copy `f0.json` byte for byte to a new private directory
 and recapture with the original options and delta, or undo the fence and restart.
 Reuse an empty target after pre-write refusal. Discard failed or uncertain writes.
+
+#### Target-provided extensions
+
+Install the selected build on the sealed target before preflight. Keep the
+declaration outside the capture directory and pass it to every fenced phase.
+The runner binds the exact file bytes to
+F0, the fenced baseline and the accepted restore. Changing even the formatting
+requires fresh capture from F0. The installed versions must match by default.
+An omitted file or an empty declaration adds zero extensions to the selection.
+The stock `pg_trgm` install always uses the source version and schema.
+
+```json
+{
+  "version": 1,
+  "targetProvidedExtensions": [{
+    "extname": "empty_probe",
+    "schema": "public",
+    "extversion": "1.0",
+    "targetOwner": "fixture_owner",
+    "members": []
+  }]
+}
+```
+
+Read `pg_extension` joined to `pg_namespace` and `pg_roles` for the installed
+name, schema, version and owner. Collect the complete direct member set using the
+extension's OID in each database. Run these reads in a read-only transaction with
+only `pg_catalog` on the search path and the serialization settings in
+`scripts/managed-restore-catalog.mjs`.
+
+```sql
+SELECT i.type, i.identity, i.schema, d.classid, d.objid, d.objsubid
+FROM pg_catalog.pg_extension e
+JOIN pg_catalog.pg_depend d ON d.refobjid = e.oid
+CROSS JOIN LATERAL pg_catalog.pg_identify_object(d.classid, d.objid, d.objsubid) i
+WHERE e.extname = 'empty_probe'
+  AND d.refclassid = 'pg_catalog.pg_extension'::regclass
+  AND d.refobjsubid = 0 AND d.deptype = 'e';
+```
+
+- Each member pins `type`, `identity`, `schema` (JSON null for objects without
+  a namespace) and `targetOwner`. Use the catalogue's exact identity, including
+  case and routine signature. Add top-level `namespaces` entries with `schema`
+  and `targetOwner` for every user-created schema used by a root, member or
+  companion. The runner selects those schemas and checks other objects in them
+  under the ordinary restore rules.
+- For functions and procedures, set `definitionSha256` to the lowercase SHA-256
+  of the exact UTF-8 bytes from `pg_get_functiondef(objid)`. PostgreSQL can
+  compute this with `encode(sha256(convert_to(pg_get_functiondef(objid), 'UTF8')), 'hex')`.
+- For an ordinary view, hash the UTF-8 bytes of a compact JSON array containing
+  `pg_get_viewdef(objid, false)`, the columns in `attnum` order, and the relation
+  options sorted under the C collation. Encode each column as an array of name,
+  `atttypid::regtype::text`, `atttypmod`, and `attcollation::regcollation::text`
+  (JSON null for zero). Use `[]` for absent relation options. Walk the internal
+  dependencies in `pg_depend` to identify the generated `_RETURN` rule and any
+  row and array types. Pin them in the root's `companions` array with `type`,
+  `identity`, `schema`, `targetOwner` where present, `dependencyType` and
+  `dependsOn` containing the view's `type` and `identity`. Verify the generated
+  array type through its dependency on the view's row type. Set
+  `extensionMember: true` for companions that also appear in the direct
+  membership query, and list them once in `companions`.
+- For an event trigger, pin `name`, `event` (`evtevent`), `enabled`
+  (`evtenabled`), `tags` (`evttags` sorted under the C collation, preserving
+  null), and `handler` (the canonical identity of `evtfoid`). Pin the handler
+  as a function member of the same root. Use readback of `pg_proc.proowner`,
+  `pg_class.relowner`, `pg_type.typowner` and `pg_event_trigger.evtowner` for
+  the owner pins, as applicable.
+
+Preinstalled objects must match the admitted owner and member privileges,
+including the underlying extension ACL and effective privileges after replay.
+A privileged source bootstrap owner can bind to the target's provisioned
+bootstrap identity. The restricted writer receives no role grant for it.
+Stored-data members, extension configuration relations, view defaults,
+additional attached objects and metadata operations outside the writer's
+authority cause pre-write refusal.
+
+Only one root per file can carry a directed version pair. Add the
+`versionPair` block to that root and keep the source version in `extversion`.
+
+```json
+{"versionPair":{"targetExtversion":"2.0","ownerDecisionRef":"OD-example-1"}}
+```
+
+Keep the approval and evidence in your controlled change record. Record the
+declaration digest, directional versions, schema and footprint, exact server
+and package builds, dated approval, catalogue readbacks and upstream SQL
+comparison where available. Exercise the workload and applicable fixes against
+the packaged target build. For an audit extension, check effective preload and
+settings and match unique CREATE, DROP and required read probes to delivered
+audit records. Run reads with the deployed login and role changes and include
+a known-audited positive control. Requalify when the tuple, package build,
+footprint or required evidence changes.
+
+Add the option to the `RESTORE` command above before running any phase.
+
+```bash
+RESTORE+=(--target-extension-declarations ./target-extensions.json)
+"${RESTORE[@]}" --preflight-only
+# Complete the pre-fence and fenced-baseline captures above.
+"${RESTORE[@]}" "${DELTA[@]}"
+# Start Auth on the sealed target and wait for health.
+"${RESTORE[@]}" --verify-only "${DELTA[@]}"
+```
+
+Extension refusals give the endpoint, declaration entry and failed field.
+Use the pinned installation or qualify an updated declaration and repeat
+capture and preflight. Successful pair restores report both installed versions
+and the approval reference.
 
 ## Parity checklist
 

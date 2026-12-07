@@ -13,6 +13,7 @@ const REMEDIES = {
   selection: "Check the requested schemas and dependencies before retrying.",
   dependency: "Remove the retained dependency or supply its reviewed profile entry.",
   definition: "Resolve the definition mismatch and capture a fresh baseline.",
+  extension: "Provision the declared extension footprint or qualify an updated declaration and repeat capture and preflight.",
   globals: "Quiesce role changes and capture the pre-fence state again.",
   authority: "Review the role map and declare exactly the observed fence changes.",
   stability: "Reestablish quiescence and capture a replacement fence baseline.",
@@ -60,7 +61,7 @@ export class RestorePostgres {
       });
       return { process, completion };
     } catch {
-      throw new RestoreFailure("client", command);
+      throw new RestoreFailure("client", command, safeStatus());
     }
   }
 

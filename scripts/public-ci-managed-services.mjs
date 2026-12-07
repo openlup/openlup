@@ -94,17 +94,32 @@ export const EMPTY_DATABASE_CATALOGUES = Object.freeze([
 ]);
 const EMPTY_DATABASE_CATALOGUE_SET = new Set(EMPTY_DATABASE_CATALOGUES);
 
-const emptyCatalogueBranch = (name) => {
-  if (name === "pg_user_mapping") {
-    return `SELECT '${name}' AS catalogue WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_user_mappings WHERE umid >= 16384)`;
-  }
-  if (name === "pg_subscription") {
-    return `SELECT '${name}' AS catalogue WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_subscription WHERE oid >= 16384 AND subdbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))`;
-  }
-  return `SELECT '${name}' AS catalogue WHERE EXISTS (SELECT 1 FROM pg_catalog.${name} WHERE oid >= 16384)`;
+const emptyCatalogueSource = (name) => {
+  const [table, oid] = name === "pg_user_mapping" ? ["pg_user_mappings", "umid"] : [name, "oid"];
+  const database = name === "pg_subscription" ? " AND subdbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())" : "";
+  return { oid, from: `FROM pg_catalog.${table} WHERE ${oid} >= 16384${database}` };
 };
 
+const emptyCatalogueBranch = (name) => `SELECT '${name}' AS catalogue WHERE EXISTS (SELECT 1 ${emptyCatalogueSource(name).from})`;
 export const EMPTY_DATABASE_CHECK_SQL = `SELECT catalogue FROM (${NL}  ${EMPTY_DATABASE_CATALOGUES.map(emptyCatalogueBranch).join(`${NL}  UNION ALL${NL}  `)}${NL}) non_empty${NL}ORDER BY catalogue;${NL}`;
+
+export function declaredEmptyDatabaseCheckSql(addresses) {
+  const rows = addresses.map((address) => {
+    if (address.length !== 3 || address.some((part) => !Number.isInteger(part) || part < 0 || part >= 2 ** 32)) {
+      throw new Error("invalid extension address");
+    }
+    return `(${address[0]}::oid,${address[1]}::oid,${address[2]})`;
+  });
+  const branches = EMPTY_DATABASE_CATALOGUES.map((name) => {
+    const { oid, from } = emptyCatalogueSource(name);
+    return `SELECT 'pg_catalog.${name}'::regclass AS classid,${oid} AS oid ${from}`;
+  });
+  return `WITH exempt(classid,oid,subid) AS (VALUES ${rows.join(",")}), inventory AS (${branches.join(" UNION ALL ")})
+    SELECT pg_catalog.json_build_object('catalogue',o.classid::text,'identity',i.identity)::text
+    FROM inventory o CROSS JOIN LATERAL pg_catalog.pg_identify_object(o.classid,o.oid,0) i
+    WHERE NOT EXISTS (SELECT FROM exempt e WHERE e.classid=o.classid AND e.oid=o.oid AND e.subid=0)
+    ORDER BY o.classid,o.oid LIMIT 1;`;
+}
 
 export const EXISTING_MANAGED_ROLES_CHECK_SQL = `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN (${MANAGED_CLUSTER_ROLES.map((role) => `'${role}'`).join(", ")}) ORDER BY rolname;${NL}`;
 
@@ -2271,6 +2286,7 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
         const { runFencedFixture } = await import("./fixtures/managed-restore/lane.mjs");
         await runFencedFixture(ctx);
         await runFencedFixture({ ...ctx, targetProfile: "cloudsql" });
+        await runFencedFixture({ ...ctx, targetProvided: true });
       }
     }
   } catch (error) {
