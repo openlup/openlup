@@ -18,7 +18,7 @@ openlup catalogue project --trusted-packs ./owned/catalogue.ts [--json]
 openlup settings list|show|preview|explain [--help] [--json] (experimental)
 openlup settings mcp [--app <module>] [--configuration <id>] [--database-url <url>] (experimental, read-only stdio)
 openlup settings check --app <module> [--configuration <id>] [--json] (experimental, offline)
-openlup recipe list|show|add|scaffold|verify|plan [--help] [--json] (experimental)
+openlup recipe list|show|add|scaffold|verify|plan|doctor|mcp [--help] [--json] (experimental)
 
 Upgrade snapshots use the existing AppVersionSnapshot contract. All unlisted paths are application-owned; upstream-unchanged files preserve local edits. Apply requires an exclusive maintenance window. Rerun identical inputs to resume. No SQL, package installation or hooks run.
 Upgrade impact, doctor and agents sync delegate directly to the installed @openlup/core openlup-context tool offline.

@@ -134,3 +134,28 @@ export function renderPlanText(report, renderFinding) {
   }
   return lines.join("\n");
 }
+
+export function renderDoctorText(report, renderFinding) {
+  const lines = [
+    `recipe doctor: ${report.state} (${report.installedCount} installed, ${report.wiredCount} wired, strictStage4=${report.strictStage4})`,
+    `Adapters dir: ${report.adaptersDir}${report.seamRoot ? ` | Seam root: ${report.seamRoot}` : ""}`,
+  ];
+  if (report.recipes.length === 0) {
+    lines.push("No installed recipes discovered from provenance records.");
+  } else {
+    for (const r of report.recipes) {
+      const cspLabel = r.cspRequired ? (r.cspWired ? "wired" : "MISSING") : "n/a";
+      const statusTag = r.broken
+        ? "BROKEN"
+        : `wired=${r.wired}, csp=${cspLabel}, tree=${r.treeIntegrity}, stage4=${r.liveQualificationStatus}`;
+      lines.push(`  - ${r.recipeId} (${r.dest}) [${statusTag}]`);
+    }
+  }
+  if (report.warnings.length > 0) {
+    lines.push("", ...report.warnings.map((w) => `WARN ${w.code} (${w.recipeId}): ${w.message}`));
+  }
+  if (report.findings.length > 0) {
+    lines.push("", ...report.findings.map(renderFinding));
+  }
+  return lines.join("\n");
+}

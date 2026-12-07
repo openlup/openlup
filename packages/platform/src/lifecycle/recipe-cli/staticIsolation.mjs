@@ -12,7 +12,7 @@ import {
 import { isContained } from "./fsUtils.mjs";
 import { lexSourceForStaticScan } from "./sourceLexer.mjs";
 
-function extractModuleSpecifiers(tokens) {
+export function extractModuleSpecifiers(tokens) {
   const specifiers = new Set();
   let hasDynamicNonLiteralImport = false;
 

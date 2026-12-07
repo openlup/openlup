@@ -30,7 +30,10 @@ export async function runScaffoldSubcommand({ values, positionals, isJson, cwd, 
     values.capability !== undefined ||
     values["skip-tests"] !== undefined ||
     values["allow-scaffold"] !== undefined ||
-    values.env !== undefined
+    values.env !== undefined ||
+    values["adapters-dir"] !== undefined ||
+    values["seam-root"] !== undefined ||
+    values["strict-stage4"] !== undefined
   ) {
     refuse(
       64,
@@ -289,7 +292,10 @@ export async function runVerifySubcommand({ values, positionals, isJson, cwd, em
     values["allow-unverified"] !== undefined ||
     values.force !== undefined ||
     values.verify !== undefined ||
-    values.env !== undefined
+    values.env !== undefined ||
+    values["adapters-dir"] !== undefined ||
+    values["seam-root"] !== undefined ||
+    values["strict-stage4"] !== undefined
   ) {
     refuse(
       64,
