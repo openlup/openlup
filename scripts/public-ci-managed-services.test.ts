@@ -1886,7 +1886,7 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
 
     const safety = extractRoleSafetyBlock(readManagedMigrationChain());
     expect(safety).toContain(DEFAULT_GUARDED_WRITER_ROLE); expect(safety).toContain("channel_purchase_writer_role_unsafe");
-    for (const frag of ["substitutes that role name in place of `openlup_channel_purchase_writer`", "already carries the `auth-host-grants` privileges", "query the source catalogues once (returning exact identifiers and `pg_namespace.oid` as JSON)", "remove only that schema's `SCHEMA` entry from `restore.list` by its dump ID", "pg_restore --exit-on-error --no-publications --no-subscriptions -L restore.list -f - source.dump", 'psql -v ON_ERROR_STOP=1 -X -w "service=$TARGET_SERVICE"', "discard applies only after the first target write"]) expect(guideMarkdown).toContain(frag);
+    for (const frag of ["substitutes that role name in place of `openlup_channel_purchase_writer`", "already carries the `auth-host-grants` privileges", "query the source catalogues once (returning exact identifiers and `pg_namespace.oid` as JSON)", "remove only that schema's `SCHEMA` entry from `restore.list` by its dump ID", "pg_restore --exit-on-error --no-publications --no-subscriptions -L restore.list -f - source.dump", 'psql -v ON_ERROR_STOP=1 -X -q -w "service=$TARGET_SERVICE"', "discard applies only after the first target write"]) expect(guideMarkdown).toContain(frag);
   });
 
   it("admits only the declared collation version pair and refuses every other database property drift (A7.1/A7.2)", () => {
@@ -2062,7 +2062,9 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(restoreFn.indexOf("restore_auth_pending_unrehearsed")).toBeLessThan(restoreFn.indexOf('dispatch("archive-capture")'));
     expect(restoreFn.indexOf("assertSourceFenced(authLedger)")).toBeLessThan(restoreFn.indexOf('dispatch("archive-capture")'));
     expect(runnerSource).toContain('"auth:pending-unrehearsed"');
-    for (const frag of ["restore_passfile_invalid", "set -euo pipefail", "restore_auth_pending_unrehearsed", "default_transaction_read_only"]) expect(guideMarkdown).toContain(frag);
+    for (const frag of ["restore_passfile_invalid", "set -euo pipefail", "restore_auth_pending_unrehearsed", "is not a fence", '} 2>/dev/null | psql -v ON_ERROR_STOP=1 -X -q -w "service=$TARGET_SERVICE" >/dev/null 2>&1 || fail "target archive replay"']) expect(guideMarkdown).toContain(frag);
+    expect(guideMarkdown).not.toContain("Alternatively, set `default_transaction_read_only");
+    for (const line of guideMarkdown.match(/pg_dumpall [^`\n]*/gu) ?? []) if (/--globals-only/u.test(line)) expect(line).toMatch(/^pg_dumpall -w --globals-only --no-role-passwords /u);
     for (const frag of ["--check=auth-ledger", "migrationVersions", "restore_auth_source_changed", "restore_auth_migration_gap", "restore_auth_unknown_migration", "--allow-pending", "### Qualify an Auth image"]) expect(guideMarkdown).toContain(frag);
     expect(ciChecksMarkdown).toContain("migrationVersions");
   });
@@ -2115,6 +2117,16 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
       expect(messageOf(() => runOperatorCheck([...target, "--allow-pending"], withAdmitted(JSON.stringify({ ...evidence, ...tamper }))))).toMatch(/^restore_auth_source_changed: the admitted evidence/u);
     }
     expect(messageOf(() => runOperatorCheck(source, { ...deps, readFile: () => { throw new Error(`EACCES ${canaryUrl}`); } }))).toBe("restore_auth_source_changed: admitted evidence file unreadable");
+    // A-3: the connection address is a bare IP with an optional prefix; a credential-bearing value refuses without echo.
+    for (const serverAddr of [canaryUrl, `${canaryPassword}@10.0.0.5`, "10.0.0.5:5432", "db.canary.test", "10.0.0.5/33", "10.0.0.5/32?x=1", ""]) {
+      const tampered = messageOf(() => runOperatorCheck(target, withAdmitted(JSON.stringify({ ...evidence, connection: { ...LEDGER_CONNECTION, serverAddr } }))));
+      expect(tampered).toBe("restore_auth_source_changed: the admitted evidence is inconsistent or names another Auth pin, inventory or source; take a fresh fenced read");
+      connection = { ...LEDGER_CONNECTION, serverAddr };
+      const live = messageOf(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], deps));
+      expect(live).toBe("restore_auth_ledger_unavailable: the auth.schema_migrations ledger is missing, empty, unreadable or malformed");
+      connection = LEDGER_CONNECTION;
+    }
+    for (const serverAddr of [null, "127.0.0.1", "::1/128", "fd00::5"]) expect(parseAuthLedger(JSON.stringify({ rows: [{ version: "1", digest: h("a") }], otherSessions: 0, connection: { ...LEDGER_CONNECTION, serverAddr } })).connection.serverAddr).toBe(serverAddr);
     expect(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], { ...deps, readPin: () => ({ ...pin, migrationVersions: [] }) })).toThrow(/^restore_auth_inventory_invalid:/u);
     expect(() => parseOperatorCheckArgs(["--check=auth-ledger", "--source-service=a", "--target-service=b"])).toThrow("cli_invalid: --check=auth-ledger takes exactly one of --source-service or --target-service");
     expect(() => parseOperatorCheckArgs(["--check=auth-ledger", "--target-service=b"])).toThrow("cli_invalid: a target auth-ledger check needs --admitted");

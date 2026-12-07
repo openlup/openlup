@@ -6,7 +6,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer, isIP } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { env as processEnvironment, platform as processPlatform } from "node:process";
 import { fileURLToPath } from "node:url";
@@ -535,12 +535,19 @@ export function validateAuthInventory(pin) {
   if (!isVersionList(pin?.migrationVersions)) throw new Error(`restore_auth_inventory_invalid: Auth ${pinLabel(pin)} has no valid, nonempty, unique migrationVersions inventory`);
   return pin.migrationVersions;
 }
+// inet_server_addr()::text is a bare IP address with an optional prefix length; nothing else (no scheme, userinfo, host name, path or query) is evidence.
+const isServerAddr = (value) => {
+  if (value === null) return true;
+  const match = typeof value === "string" ? /^([0-9A-Fa-f:.]{2,45})(?:\/(\d{1,3}))?$/u.exec(value) : null;
+  const family = match ? isIP(match[1]) : 0;
+  return family !== 0 && (match[2] === undefined || Number(match[2]) <= (family === 4 ? 32 : 128));
+};
 export function parseAuthLedger(stdout) {
   let parsed = null;
   try { parsed = JSON.parse(String(stdout ?? "").trim()); } catch { parsed = null; }
   const rows = parsed?.rows;
   const c = parsed?.connection;
-  const connectionOk = c && typeof c === "object" && typeof c.database === "string" && typeof c.user === "string" && (c.serverAddr === null || typeof c.serverAddr === "string") && (c.serverPort === null || Number.isInteger(c.serverPort));
+  const connectionOk = c && typeof c === "object" && typeof c.database === "string" && typeof c.user === "string" && isServerAddr(c.serverAddr) && (c.serverPort === null || (Number.isInteger(c.serverPort) && c.serverPort > 0 && c.serverPort < 65536));
   if (!Array.isArray(rows) || !Number.isInteger(parsed.otherSessions) || !connectionOk || rows.some((r) => typeof r?.digest !== "string" || !MD5_HEX.test(r.digest)) || !isVersionList(rows.map((r) => r?.version))) {
     throw new Error("restore_auth_ledger_unavailable: the auth.schema_migrations ledger is missing, empty, unreadable or malformed");
   }
