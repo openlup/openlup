@@ -33,19 +33,22 @@ export function defaultNow(): string {
   return new Date().toISOString();
 }
 
-export function validateProviderChargeInput(due: DueSubscription): string | null {
-  const resolution = resolveSubscriptionPaymentMethodStatus({
-    clientId: due.clientId,
-    methodClientId: due.methodClientId,
-    providerKind: due.providerKind,
-    providerCustomerRef: due.providerCustomerRef,
-    providerMethodRef: due.providerMethodRef,
-    methodKind: due.methodKind,
-    methodStatus: due.methodStatus,
-    methodActive: due.methodActive,
-    methodExpiresAt: due.methodExpiresAt,
-    payerEmail: due.payerEmail,
-  });
+export function validateProviderChargeInput(due: DueSubscription, now?: Date | string): string | null {
+  const resolution = resolveSubscriptionPaymentMethodStatus(
+    {
+      clientId: due.clientId,
+      methodClientId: due.methodClientId,
+      providerKind: due.providerKind,
+      providerCustomerRef: due.providerCustomerRef,
+      providerMethodRef: due.providerMethodRef,
+      methodKind: due.methodKind,
+      methodStatus: due.methodStatus,
+      methodActive: due.methodActive,
+      methodExpiresAt: due.methodExpiresAt,
+      payerEmail: due.payerEmail,
+    },
+    now === undefined ? {} : { now },
+  );
   return resolution.canAttemptCharge ? null : resolution.preflightReason ?? "payment_method_invalid";
 }
 

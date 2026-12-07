@@ -5342,6 +5342,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/catalog/publicationTaxClass.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/catalog/publicationValidation.ts",
       "class": "public-output"
     },
@@ -9290,6 +9294,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/promotions/evaluateQuoteAdjustmentsV2.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/promotions/index.ts",
       "class": "public-output"
     },
@@ -10526,6 +10534,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/catalog/publicationTaxClass.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/catalog/referenceCatalogHandler.test.ts",
       "class": "public-output"
     },
@@ -11663,6 +11675,10 @@
     },
     {
       "path": "packages/platform/test/identity/postgresCustomerMe.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/identity/postgresCustomerRecovery.test.ts",
       "class": "public-output"
     },
     {
@@ -13007,6 +13023,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/nativeRenewalTerms.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/nativeStockWaitNetFixedTax.test.ts",
       "class": "public-output"
     },
     {
@@ -29794,6 +29814,14 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261207120001_payment_recovery_server_clock.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261207140001_managed_cancel_expired_dunning.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -30307,6 +30335,10 @@
     },
     {
       "path": "supabase/tests/payment_reconciliation_prepared_attempt_watchdog_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/payment_recovery_server_clock_test.sql",
       "class": "public-output"
     },
     {
@@ -32451,6 +32483,10 @@
     },
     {
       "path": "tests/postgres/subscriptionExactInstallation.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/subscriptionExpiredDunningAndStockWait.test.ts",
       "class": "public-output"
     },
     {

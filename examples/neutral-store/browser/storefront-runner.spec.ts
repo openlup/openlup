@@ -556,8 +556,11 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
   });
 
   test('scaffold recovery uses the latest account selection after a link', async ({ page, baseURL }) => {
+    const { action, attribute } = storefrontAnchor;
     await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
     await expect(page.locator('main h1')).toHaveText('Complete payment');
+    // Wait for the link's initial recovery/read/payment inspection to settle so it cannot race with the account write or reload.
+    await expect(page.locator(`[${attribute.action}="${action.continue_payment}"]`)).toBeVisible();
     const saved = { orderRef: 'a'.repeat(64), token: 'rcv_' + 'b'.repeat(43) };
     // This is the account action's saved purchase followed by its query-free navigation.
     await page.evaluate(({ key, saved }) => sessionStorage.setItem(key, JSON.stringify(saved)),

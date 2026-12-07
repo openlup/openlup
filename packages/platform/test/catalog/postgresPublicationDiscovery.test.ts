@@ -341,3 +341,61 @@ it("composes readiness and checkout with the same tax class map", async () => {
   expect(await read()).toMatchObject({ items: [{ ready: true }, readyItems[1]] });
   expect(await checkout()).toMatchObject({ kind: "final" });
 });
+
+it("resolves per-SKU taxClassOverride and product.taxClass precedence for tax_exclusive readiness (DATA-3)", async () => {
+  const priceContext = { priceListId: productId, regionCode: "ZZ", currency: "XXX", amountBasis: "tax_exclusive" as const };
+  const makeExclusive = (
+    productPatch: Record<string, unknown>,
+    skuPatch: Record<string, unknown>,
+    taxClassKey: string | null,
+  ) => ({
+    kind: "batch",
+    value: {
+      ...batch([{
+        ...subject,
+        evidence: {
+          ...subject.evidence,
+          product: { ...product, schemaVersion: 3, lifecycleState: "active", definitionDigest: digest, ...productPatch },
+          sku: { ...sku, schemaVersion: 3, lifecycleState: "active", optionDigest: digest, ...skuPatch },
+        },
+        taxClassKey,
+      }, absentItem]).value,
+      priceContext,
+    },
+  });
+
+  // 1. Classless type + product.taxClass = null + active per-SKU taxClassOverride succeeds when mapped.
+  const seenOverride = vi.fn((context: { taxClassKey: string }) => context.taxClassKey === "example:reduced");
+  expect(await readPostgresCatalogActivationReadiness(
+    owner(makeExclusive({ taxClass: null }, { taxClassOverride: "example:reduced" }, "example:reduced")).lane,
+    { registry, assess: () => [], hasTaxClassMapping: seenOverride },
+    readiness,
+  )).toEqual({ protocol: "governed", headDigest: digest, items: readyItems });
+  expect(seenOverride).toHaveBeenCalledWith({ ...priceContext, taxClassKey: "example:reduced" });
+
+  // 2. Product taxClass = "example:standard" + SKU taxClassOverride = "example:reduced" validates "example:reduced" (not "example:standard").
+  const onlyStandardMapped = vi.fn((context: { taxClassKey: string }) => context.taxClassKey === "example:standard");
+  expect(await readPostgresCatalogActivationReadiness(
+    owner(makeExclusive({ taxClass: "example:standard" }, { taxClassOverride: "example:reduced" }, "example:reduced")).lane,
+    { registry: { resolve: () => ({ ...definition, taxClass: "example:type-default" }) }, assess: () => [], hasTaxClassMapping: onlyStandardMapped },
+    readiness,
+  )).toMatchObject({ items: [{ ready: false, reasons: ["catalog_publication_price_class_map_mismatch"] }, readyItems[1]] });
+  expect(onlyStandardMapped).toHaveBeenCalledWith({ ...priceContext, taxClassKey: "example:reduced" });
+
+  // 3. If packet reports product.taxClass instead of sku.taxClassOverride, readiness refuses with catalog_publication_tax_class_unavailable.
+  onlyStandardMapped.mockClear();
+  expect(await readPostgresCatalogActivationReadiness(
+    owner(makeExclusive({ taxClass: "example:standard" }, { taxClassOverride: "example:reduced" }, "example:standard")).lane,
+    { registry: { resolve: () => ({ ...definition, taxClass: "example:type-default" }) }, assess: () => [], hasTaxClassMapping: onlyStandardMapped },
+    readiness,
+  )).toMatchObject({ items: [{ ready: false, reasons: ["catalog_publication_tax_class_unavailable"] }, readyItems[1]] });
+  expect(onlyStandardMapped).not.toHaveBeenCalled();
+
+  // 4. Null sku.taxClassOverride falls back to product.taxClass.
+  expect(await readPostgresCatalogActivationReadiness(
+    owner(makeExclusive({ taxClass: "example:standard" }, { taxClassOverride: null }, "example:standard")).lane,
+    { registry: { resolve: () => ({ ...definition, taxClass: "example:type-default" }) }, assess: () => [], hasTaxClassMapping: onlyStandardMapped },
+    readiness,
+  )).toEqual({ protocol: "governed", headDigest: digest, items: readyItems });
+  expect(onlyStandardMapped).toHaveBeenCalledWith({ ...priceContext, taxClassKey: "example:standard" });
+});

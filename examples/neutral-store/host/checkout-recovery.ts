@@ -245,7 +245,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
     }
     try {
       if (action === 'pay') {
-        if (latest.status === 'paid' || activeAttempt?.state === 'captured') return await paidRefusal();
+        if (['paid', 'fulfillment_pending', 'fulfilled'].includes(latest.status) || activeAttempt?.state === 'captured') return await paidRefusal();
         // A dispatched replacement replays its exact receipt, never another attempt or the source's continuation.
         if (latest.status === 'pending_payment' && latest.recreatedFromOrderId) {
           const receipt = await currentReceipt({ recoverable: false, fallback: 'fresh_checkout' });

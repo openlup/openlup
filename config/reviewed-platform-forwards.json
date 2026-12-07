@@ -10631,6 +10631,93 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "purchase-order-commit-reservations",
+        "path": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_record_settlement(text,uuid,text,text,jsonb,timestamptz)",
+            "beforeSha256": "a964ca16e50e8903d6da680679362bba260f581cfa35493480afd2cf7d2cfe02",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.fulfillment_expire_purchase_reservations(timestamptz,integer)",
+            "beforeSha256": "051edc88775ab7c17f82cc810fc26239f9403af9b59760c88ac37b269b388db1",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.fulfillment_release_purchase_reservation(text,uuid,text,jsonb,timestamptz)",
+            "beforeSha256": "5190e7c4f39746bbc27437423685a18bd63e8b89a3887470df2081e7796e86c5",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_refund_apply_result(text,uuid,uuid,text,timestamptz,text,text,text)",
+            "beforeSha256": "d8c0b0e5842cbdd68c63ba1d99f22b2bb1b6885cf56ac3068c9248d33bc298cb",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "catalog-mv5-withdrawal-and-price-v2-tax-class",
+        "path": "db/platform/migrations/20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_publication_decide_prices_v2(jsonb,jsonb,jsonb,jsonb,jsonb,timestamptz)",
+            "beforeSha256": "6eb1e66baea605bac4a0a70a5646327a3d6a17f716abd16dcbfd4b407b47cd07",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_assess_prices_v2(jsonb)",
+            "beforeSha256": "fdb05657dd6287853166e57ceb64411d3265bf741331c9f372c44b8101926dcc",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_lock_effective_base_price_v2(uuid,uuid,uuid)",
+            "beforeSha256": "1432fce741baca02630579a3c78be5f98cf37d97f8dfe2016753357f6774c36a",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_record_command(jsonb)",
+            "beforeSha256": "3236e4605a185800e2663321979e67a4e4d91c361edae009edab58b34cc1fa41",
+            "searchPath": "pg_catalog, public, pg_temp",
+            "qualifiedSecurityDefiner": true
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.catalog_publication_price_plan_tax_classes_v2(jsonb,jsonb,jsonb,jsonb,boolean)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_lock_price_plan_skus_v2(jsonb,jsonb,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "subscription-expired-dunning-and-stock-wait-closure",
+        "path": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_command_apply(uuid,uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
+            "beforeSha256": "bac7b95d5af63605248946795486606b0ab1403df286e99afc5524afa525078e",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_refuse_renewal_preflight(uuid,uuid,text,timestamptz)",
+            "beforeSha256": "dc921e1a9df6344251e693c0e1e2a09d552653f2321057cd01639371a1f752ba",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -15771,6 +15858,84 @@
           "signature": "public.catalog_publication_readiness_snapshot(text[],text,timestamptz)",
           "beforeSha256": "1c0aa03f880396f6137430e0de56c7bcfb795483ae73f963aeea1801e5cde8ed",
           "afterSha256": "f10abeccd7c50c1fb704d02af3a423a7a40f298e5f08a3a43ac358cb25770288"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
+      "sha256": "96b20b32f4a2bff4b2277ad38a47a4a961665850c3ce5eb6b08665dbb24dd1ed",
+      "functions": [
+        {
+          "signature": "public.commerce_record_settlement(text,uuid,text,text,jsonb,timestamptz)",
+          "beforeSha256": "a964ca16e50e8903d6da680679362bba260f581cfa35493480afd2cf7d2cfe02",
+          "afterSha256": "a8cb79bb75f4115bc745ab7a439a198418aaa6d06c8b9478b7e901fa02a596c8"
+        },
+        {
+          "signature": "public.fulfillment_expire_purchase_reservations(timestamptz,integer)",
+          "beforeSha256": "051edc88775ab7c17f82cc810fc26239f9403af9b59760c88ac37b269b388db1",
+          "afterSha256": "ea75f7cad49f12f29b3870a3d10e2e6042da99b989a669ac19e1cd4e161ca881"
+        },
+        {
+          "signature": "public.fulfillment_release_purchase_reservation(text,uuid,text,jsonb,timestamptz)",
+          "beforeSha256": "5190e7c4f39746bbc27437423685a18bd63e8b89a3887470df2081e7796e86c5",
+          "afterSha256": "21c8085b33aa15710ed035284bb57f2b7329b3f5a676855ed9de05f68ef52dc2"
+        },
+        {
+          "signature": "public.payment_refund_apply_result(text,uuid,uuid,text,timestamptz,text,text,text)",
+          "beforeSha256": "d8c0b0e5842cbdd68c63ba1d99f22b2bb1b6885cf56ac3068c9248d33bc298cb",
+          "afterSha256": "73b8eef08398798e225f27e6281f3cb23b9114fd7c858c8eee9fd19082d85765"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql",
+      "sha256": "e46fa4afadcccbfa75df193c721e60eeb7bf5be4491a8f4317b3325c68ff553c",
+      "functions": [
+        {
+          "signature": "public.catalog_publication_decide_prices_v2(jsonb,jsonb,jsonb,jsonb,jsonb,timestamptz)",
+          "beforeSha256": "6eb1e66baea605bac4a0a70a5646327a3d6a17f716abd16dcbfd4b407b47cd07",
+          "afterSha256": "4ed39bb481e492597184af8fff7edc2d147d4984f4ea8c6ade696a05ab91d24e"
+        },
+        {
+          "signature": "public.catalog_publication_assess_prices_v2(jsonb)",
+          "beforeSha256": "fdb05657dd6287853166e57ceb64411d3265bf741331c9f372c44b8101926dcc",
+          "afterSha256": "9bc9675dd76383eec5c03551fac5a9c8a854a4b3187dad33336a576e8cec3c68"
+        },
+        {
+          "signature": "public.catalog_publication_lock_effective_base_price_v2(uuid,uuid,uuid)",
+          "beforeSha256": "1432fce741baca02630579a3c78be5f98cf37d97f8dfe2016753357f6774c36a",
+          "afterSha256": "eeaf4d6f90e270d806640a88aa4dded591fa294f5b178ed9bec91dc7ce412d07"
+        },
+        {
+          "signature": "public.catalog_publication_record_command(jsonb)",
+          "beforeSha256": "3236e4605a185800e2663321979e67a4e4d91c361edae009edab58b34cc1fa41",
+          "afterSha256": "9da9285b1f87b4e2fdb6439e48b755d068318dfcdf1e9c0e81e47de7f82d5630"
+        },
+        {
+          "signature": "public.catalog_publication_price_plan_tax_classes_v2(jsonb,jsonb,jsonb,jsonb,boolean)",
+          "beforeSha256": null,
+          "afterSha256": "d2f0786cec885dec1aa051c3f931b4cd57f7562ac0515d5567f4675655e42bef"
+        },
+        {
+          "signature": "public.catalog_publication_lock_price_plan_skus_v2(jsonb,jsonb,jsonb,jsonb)",
+          "beforeSha256": null,
+          "afterSha256": "cf0aebcd7f4eee01faaef4072f1bb747c34a9bb4f0323d450c134161d068b3d1"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
+      "sha256": "6f3890b98684a33d1611e892b2c657cc8631c01112b44922f0963c184fd26fb1",
+      "functions": [
+        {
+          "signature": "public.subscription_command_apply(uuid,uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
+          "beforeSha256": "bac7b95d5af63605248946795486606b0ab1403df286e99afc5524afa525078e",
+          "afterSha256": "f90e0a746bd49974c27db45682b80c14f3b344676ea847d06855e10fec1fbf03"
+        },
+        {
+          "signature": "public.subscription_refuse_renewal_preflight(uuid,uuid,text,timestamptz)",
+          "beforeSha256": "dc921e1a9df6344251e693c0e1e2a09d552653f2321057cd01639371a1f752ba",
+          "afterSha256": "7eab39d463f6cf095d3b86255e669e0d95ea29765ae22a24a422b73372bb9493"
         }
       ]
     }

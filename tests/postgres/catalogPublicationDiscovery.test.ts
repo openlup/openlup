@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { readPostgresCatalogMembershipPage, type CatalogMembershipPageInput } from "@openlup/platform/catalog";
+import { catalogInternalGtin, createCatalogProductTypeRegistry, readPostgresCatalogActivationReadiness, readPostgresCatalogMembershipPage, withCatalogPublicationRules, type CatalogMembershipPageInput } from "@openlup/platform/catalog";
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { documentRow, fixture, graph, hash, insertGraph, installCatalogueReadGrants, installPublicationActors, json, membershipSignature,
   publicationDocuments, publicFunctionGrants, installAfter, stageProductRows, transaction, type Graph } from "./catalogPublicationFixture.js";
@@ -524,4 +524,111 @@ it("excludes withdrawn governed members before paginating fresh-sale rights", as
   expect(await page(byOffer(offerVersion, "one_time"))).toMatchObject({
     items: [{ skuId: fixedId(701) }], nextCursor: null,
   });
+});
+
+it("resolves per-SKU taxClassOverride on classless and overridden governed products in tax_exclusive activation readiness (DATA-3)", async () => {
+  const rulesArtifact = Buffer.from(`
+    const wire = value => JSON.stringify(Object.fromEntries(Object.entries(value).sort(([a],[b]) => a < b ? -1 : 1)));
+    module.exports = {
+      validateContent: () => [], validateProduct: () => [],
+      identifyDocument: ({ schemaVersion, id, productSlug, revisionNo, name }) =>
+        ({ schemaId: "example:document.v" + schemaVersion, documentRef: id, productSlug, revisionNo, name }),
+      inspectDocument(text) { return { ...this.identifyDocument(JSON.parse(text)), canonicallyEncoded: wire(JSON.parse(text)) === text }; },
+      matchesDocument: (document, text) => wire(document) === text,
+      deriveSkuFacts: () => ({ derived: 12 }), classifySkuChange: () => "compatible",
+    };
+  `);
+  const registry = createCatalogProductTypeRegistry(withCatalogPublicationRules({
+    id: "example:rules", namespace: "example", version: 1, openlupRange: "1.x", capabilities: {}, taxClasses: [],
+    types: [{
+      key: "example:article", version: 1,
+      units: [{ code: "openlup:g", dimension: "mass", integral: false }],
+      netContentUnits: ["openlup:g"],
+      dimensions: [{ key: "finish", kind: "choice", values: ["matte", "gloss"] }],
+      axes: [{ key: "finish", attributeKey: "finish" }],
+      attributes: [{ key: "finish", scope: "variant", valueType: { kind: "enum", values: [{ id: "matte" }, { id: "gloss" }] },
+        required: false, cardinality: { min: 0, max: 1 }, filterable: false, facetable: false, public: true, displayOrder: 0, labels: {} }],
+    }],
+  }, () => rulesArtifact).types);
+  const offerVersion = "test:exclusive-override";
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN");
+    await db.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('settlement_region','ZZ'),('settlement_currency','XXX')
+      ON CONFLICT(key) DO UPDATE SET value_text=EXCLUDED.value_text`);
+    await db.query("UPDATE public.price_lists SET status='draft' WHERE status='active' AND region_code='ZZ' AND currency='XXX'");
+    const listId = randomUUID();
+    await db.query(`INSERT INTO public.price_lists(id,name,region_code,currency,amount_basis,valid_from)
+      VALUES($1,'Exclusive discovery list','ZZ','XXX','tax_exclusive','-infinity')`, [listId]);
+    await db.query(`INSERT INTO public.catalog_tax_classes(key,label,status) VALUES
+      ('example:disc-a','Class A','active'),
+      ('example:disc-b','Class B','active'),
+      ('example:disc-retired','Retired','retired')
+      ON CONFLICT(key) DO UPDATE SET status=EXCLUDED.status`);
+
+    const seedExclusive = async (seq: number, productTaxClass: string | null | undefined, skuOverride: string | null | undefined) => {
+      const issue = await graph(db, fixture(), null, true, { lifecycle: "active" });
+      if (productTaxClass !== undefined) issue.product.taxClass = productTaxClass;
+      if (skuOverride !== undefined) issue.facts.taxClassOverride = skuOverride;
+      issue.facts.logisticsRef = "example:stock";
+      issue.facts.grossMass = { dimension: "mass", unit: "openlup:g", unscaled: "120", scale: 0 };
+      issue.facts.identifiers = [{ scheme: "gs1:gtin", issuer: "example:internal", value: catalogInternalGtin(seq), packagingLevel: "unit",
+        quantity: 1, isPrimary: true, label: null, sourceRef: null }];
+      issue.facts.memberships = [{ offerVersion, admitted: true }];
+      await insertGraph(db, issue);
+      await db.query(`UPDATE public.catalog_skus SET gross_mass_dimension='mass',gross_mass_unit='openlup:g',
+        gross_mass_unscaled=120,gross_mass_scale=0 WHERE id=$1`, [issue.skuId]);
+      await db.query(`INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor,amount_kind,valid_from)
+        VALUES($1,$2,'one_time',1500,'net','-infinity'),($1,$2,'subscription',1400,'net','-infinity')`, [listId, issue.skuId]);
+      return issue;
+    };
+
+    const classlessWithOverride = await seedExclusive(901, null, "example:disc-b");
+    const productOverriddenBySku = await seedExclusive(902, "example:disc-a", "example:disc-b");
+    const retiredProductOverriddenBySku = await seedExclusive(903, "example:disc-retired", "example:disc-b");
+    const digest = (await db.query("SELECT public.catalog_publication_read_head()->>'headDigest' AS digest")).rows[0]!.digest as string;
+
+    const codes = [classlessWithOverride.facts.code, productOverriddenBySku.facts.code, retiredProductOverriddenBySku.facts.code];
+    const packet = (await db.query("SELECT public.catalog_publication_readiness_snapshot($1::text[],$2,clock_timestamp()) AS result", [codes, digest])).rows[0]!.result;
+    expect(packet.value.items.map((item: { taxClassKey: string | null }) => item.taxClassKey))
+      .toEqual(["example:disc-b", "example:disc-b", "example:disc-b"]);
+
+    const packetLane = { run: <T>(work: (tx: { query: (sql: string) => Promise<{ rows: { result: unknown }[] }> }) => Promise<T>) =>
+      work({ query: async sql => ({ rows: sql.startsWith("SELECT") ? [{ result: packet }] : [] }) }) };
+    const seenKeys: string[] = [];
+    const mappedB = await readPostgresCatalogActivationReadiness(packetLane, {
+      registry,
+      assess: () => [],
+      hasTaxClassMapping: context => {
+        seenKeys.push(context.taxClassKey);
+        return context.taxClassKey === "example:disc-b";
+      },
+    }, { skuCodes: codes, expectedHeadDigest: digest });
+    expect(mappedB).toMatchObject({
+      protocol: "governed",
+      items: [
+        { skuId: classlessWithOverride.skuId, ready: true, reasons: [] },
+        { skuId: productOverriddenBySku.skuId, ready: true, reasons: [] },
+        { skuId: retiredProductOverriddenBySku.skuId, ready: true, reasons: [] },
+      ],
+    });
+    expect(seenKeys).toEqual(["example:disc-b", "example:disc-b", "example:disc-b"]);
+
+    const onlyAMapped = await readPostgresCatalogActivationReadiness(packetLane, {
+      registry,
+      assess: () => [],
+      hasTaxClassMapping: context => context.taxClassKey === "example:disc-a",
+    }, { skuCodes: codes, expectedHeadDigest: digest });
+    expect(onlyAMapped).toMatchObject({
+      protocol: "governed",
+      items: [
+        { skuId: classlessWithOverride.skuId, ready: false, reasons: ["catalog_publication_price_class_map_mismatch"] },
+        { skuId: productOverriddenBySku.skuId, ready: false, reasons: ["catalog_publication_price_class_map_mismatch"] },
+        { skuId: retiredProductOverriddenBySku.skuId, ready: false, reasons: ["catalog_publication_price_class_map_mismatch"] },
+      ],
+    });
+  } finally {
+    await db.query("ROLLBACK");
+    db.release();
+  }
 });

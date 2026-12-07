@@ -1541,11 +1541,13 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         // A provider action on a provider rail is the buyer's continuation instead, with or without a method, but only from a
         // reply naming the order and attempt this recovery names. Any other reply leaves the named attempt waiting.
         const named = isRecord(value.recreatedExecution) ? value.recreatedExecution : null;
-        const providerAction = isRecord(execution?.action) && execution.action.kind === 'redirect' && value.sandboxPayment !== true
-          // Attempt references are compared like order references: UUIDs in any letter case, anything else exactly.
-          && (named === null || sameOrderRef(execution.orderRef, named.latestOrderRef) && sameOrderRef(execution.attemptRef, named.attemptRef));
-        const recreatedAttempt = isRecord(value.recreatedExecution) && execution?.methodKey === null && execution.paymentBlocked !== true
-          && !providerAction;
+        const redirectAction = isRecord(execution?.action) && execution.action.kind === 'redirect';
+        // Attempt references are compared like order references: UUIDs in any letter case, anything else exactly.
+        const matchesNamed = named !== null && execution !== null
+          && sameOrderRef(execution.orderRef, named.latestOrderRef) && sameOrderRef(execution.attemptRef, named.attemptRef);
+        const providerAction = redirectAction && value.sandboxPayment !== true && (named === null || matchesNamed);
+        const recreatedAttempt = named !== null && execution?.paymentBlocked !== true
+          && (redirectAction ? !providerAction : execution?.methodKey === null);
         const shown = admittedExecution && !recreatedAttempt
           ? renderExecution({ orderRef: value.latestOrderRef, token: credential.token }, execution,
             { answer: value, replacement: isRecord(value.recreatedExecution) }, keep) : null;
@@ -1586,7 +1588,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       return unauthorized();
     }
     learned(result.value);
-    if (result.value.status === 'paid') {
+    if (paidStatuses.includes(result.value.status)) {
       settled(result.value);
       const awaitingActivation = result.value.activationPending === true;
       showState({ kind: awaitingActivation ? 'paid_pending_activation' : 'paid',

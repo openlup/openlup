@@ -12,6 +12,8 @@ import { checkoutLateCreateMs } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { configurations } from '../owned/store.config.ts';
+import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
+import { pricingPolicy } from '../host/quote-composition.ts';
 
 const original = Object.values(configurations)[0]!;
 const config = { ...original, purchase: { ...original.purchase, responseFloorMs: 0 } };
@@ -120,10 +122,12 @@ test('a limited resume returns the order without a token', async () => {
 });
 
 test('paid and closed orders resume without a token', async () => {
-  const paid = order({ status: 'paid' });
-  const host = continuation(paid);
-  assert.deepEqual(await host.call('resume'), { ok: true, value: presented(paid), replayed: true });
-  assert.ok(!host.log.includes('issue'));
+  for (const status of ['paid', 'fulfillment_pending', 'fulfilled']) {
+    const paid = order({ status });
+    const host = continuation(paid);
+    assert.deepEqual(await host.call('resume'), { ok: true, value: presented(paid), replayed: true });
+    assert.ok(!host.log.includes('issue'));
+  }
   for (const status of ['cancelled', 'expired']) {
     const closed = continuation(order({ status }));
     assert.deepEqual(await closed.call('resume'), { ok: false, code: 'starter_checkout_not_payable' });
@@ -286,6 +290,7 @@ test('an incomplete order can be abandoned to start over', async () => {
 
 test('a dispatched attempt makes the order not abandonable', async () => {
   for (const [current, code] of [['pending_payment', 'starter_checkout_not_abandonable'], ['paid', 'starter_checkout_paid'],
+    ['fulfillment_pending', 'starter_checkout_paid'], ['fulfilled', 'starter_checkout_paid'],
     ['cancelled', 'starter_checkout_not_payable']] as const) {
     for (const cancel of [{ cancelled: false },
       Object.assign(new Error('commerce_checkout_compensation_renewal_order_unsupported'), { code: '22023' }),
@@ -305,6 +310,7 @@ test('a concurrent aggregate change is transient and asks for a repeat', async (
 
 test('the safety predicate refuses before the compensation port', async () => {
   for (const [status, code] of [['pending_payment', 'starter_checkout_not_abandonable'], ['paid', 'starter_checkout_paid'],
+    ['fulfillment_pending', 'starter_checkout_paid'], ['fulfilled', 'starter_checkout_paid'],
     ['cancelled', 'starter_checkout_not_payable']] as const) {
     // A capture that lands before the predicate makes it false; the re-read names the order's state.
     const host = continuation(order(), { safe: false, current: { status } });
@@ -317,12 +323,68 @@ test('abandon answers without a cancel for no, paid, closed or limited orders', 
   const none = continuation(undefined);
   assert.deepEqual(await none.call('abandon'), { ok: true, value: { abandoned: false } });
   assert.ok(!none.log.includes('meter'));
-  assert.deepEqual(await continuation(order({ status: 'paid' })).call('abandon'), { ok: false, code: 'starter_checkout_paid' });
+  for (const status of ['paid', 'fulfillment_pending', 'fulfilled']) {
+    assert.deepEqual(await continuation(order({ status })).call('abandon'), { ok: false, code: 'starter_checkout_paid' });
+  }
   assert.deepEqual(await continuation(order({ status: 'cancelled' })).call('abandon'),
     { ok: true, value: { abandoned: false, orderRef: orderId, status: 'cancelled' } });
   const limited = continuation(order(), { admitted: false });
   assert.deepEqual(await limited.call('abandon'), { ok: false, code: 'starter_attempt_limited' });
   assert.ok(!limited.log.includes('integrity') && !limited.log.includes('cancel'));
+});
+
+test('checkout.read with a recovery token treats fulfillment_pending and fulfilled orders as paid', async () => {
+  const recoveryToken = 'rcv_' + 'a'.repeat(43);
+  for (const status of ['fulfillment_pending', 'fulfilled'] as const) {
+    // Direct inspect path when the order has already moved past paid.
+    const directDb = {
+      async query(sql: string) {
+        if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
+        throw new Error(`unexpected statement: ${sql}`);
+      },
+    } as unknown as Pool;
+    const directRecovery = {
+      tokens: {
+        async inspect() {
+          return { tokenState: 'order_not_recoverable', status, orderId, clientId: signedIn.customerRef! };
+        },
+      },
+    };
+    const directActions = composePurchaseCapabilities(directDb, {} as never, async () => ({ allowed: true }), directRecovery as never,
+      { predecessors: unavailable });
+    assert.deepEqual(
+      await directActions['checkout.read']!({ token: recoveryToken }, { config, actor: guest, commandKey }),
+      { ok: true, value: { status: 'paid', orderRef: orderId } },
+    );
+
+    // Concurrent transition between initial inspect() (pending_payment) and authorizedOrder() (no pending row).
+    let inspectCalls = 0;
+    const raceDb = {
+      async query(sql: string) {
+        if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
+        if (sql.includes('FROM public.commerce_orders')) return { rows: [] };
+        throw new Error(`unexpected statement: ${sql}`);
+      },
+    } as unknown as Pool;
+    const raceRecovery = {
+      tokens: {
+        async inspect() {
+          inspectCalls += 1;
+          return inspectCalls === 1
+            ? { tokenState: 'active', status: 'pending_payment', orderId, clientId: signedIn.customerRef! }
+            : { tokenState: 'order_not_recoverable', status, orderId, clientId: signedIn.customerRef! };
+        },
+        async validate() { return null; },
+      },
+    };
+    const raceActions = composePurchaseCapabilities(raceDb, {} as never, async () => ({ allowed: true }), raceRecovery as never,
+      { predecessors: unavailable });
+    assert.deepEqual(
+      await raceActions['checkout.read']!({ token: recoveryToken, orderRef: orderId }, { config, actor: guest, commandKey }),
+      { ok: true, value: { status: 'paid', orderRef: orderId } },
+    );
+    assert.equal(inspectCalls, 2);
+  }
 });
 
 test('an incomplete order younger than the stall bound is in progress for abandon', async () => {
@@ -341,4 +403,93 @@ test('a missing runtime entry answers unavailable without a cancel and releases 
   assert.deepEqual(await host.call('abandon'), { ok: false, code: 'starter_purchase_unavailable' });
   assert.ok(host.log.includes('predicate') && !host.log.includes('cancel'));
   assert.deepEqual(host.log.slice(-2), ['unlock', 'release']);
+});
+
+test('checkout.create honors fulfillment_pending and fulfilled on exact replay, changed replay, and post-draft read', async () => {
+  const canonicalDigest = (doc: unknown) => createHash('sha256').update(canonicalCatalogDraftJson(doc), 'utf8').digest('hex');
+  const sku = config.offer.products[0]!.sku;
+  const qty = config.offer.minUnits;
+  const input = {
+    locale: config.market.defaultLocale, email: 'buyer@example.test', configuration: config.id, country: config.market.country,
+    termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer', phone: '00000',
+    line1: '1 Example Lane', city: 'Example', postalCode: '00000',
+    cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku, quantity: qty }] },
+  };
+  const key = derived(guest);
+  const scope = {
+    schemaVersion: 1, ownerNamespace: `starter-demo:${config.id}`, clientId: signedIn.customerRef!,
+    lane: 'starter-checkout', requestKey: key, acceptanceTokenDigest: null,
+  };
+  const exactSubmitDigest = canonicalDigest(['catalog.checkout-submit.v1', scope, { ...input, email: input.email }]);
+  const starterRequest = canonicalDigest({
+    mode: 'one_time', cadenceDays: null, lines: [{ sku, quantity: qty }], promoCodes: [], pricingPolicy,
+    checkout: {
+      configuration: input.configuration, country: input.country, termsRevision: input.termsRevision,
+      firstName: input.firstName, lastName: input.lastName, phone: input.phone,
+      line1: input.line1, line2: null, city: input.city, postalCode: input.postalCode,
+      email: input.email, purchaser: null,
+    },
+  });
+  const snapshot = {
+    quote: {
+      taxIncluded: true, currency: config.market.currency,
+      subtotalGross: { amountMinor: 1000, currency: config.market.currency },
+      discountTotalGross: { amountMinor: 0, currency: config.market.currency },
+      totalGross: { amountMinor: 1000, currency: config.market.currency },
+      taxTotal: { amountMinor: 0, currency: config.market.currency },
+      lines: [{ sku, quantity: qty, unitPriceGross: { amountMinor: 1000, currency: config.market.currency },
+        lineSubtotalGross: { amountMinor: 1000, currency: config.market.currency } }],
+      context: { mode: 'one_time', cadenceDays: null, starterRequest },
+    },
+  };
+
+  for (const status of ['fulfillment_pending', 'fulfilled'] as const) {
+    const stored = order({ status, completed: true, submit: { submitDigest: exactSubmitDigest, acceptanceTokenDigest: null } });
+    let issuedTokens = 0;
+    const makeCreateHost = (row: Stored & { snapshot: unknown; created_at?: string }) => {
+      const query = async (sql: string) => {
+        if (sql.includes('pg_advisory_lock') || sql.includes('pg_advisory_unlock')) return { rows: [] };
+        if (sql.includes('commerce_order_draft_receipts')) return { rows: [row] };
+        if (sql.includes('catalog_admission_replay_order_draft')) return { rows: [] };
+        if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
+        if (sql.includes('FROM public.commerce_orders')) return { rows: [{ ...row, created_at: row.created_at ?? '2030-01-01T00:00:00.000Z' }] };
+        if (sql.includes('FROM public.commerce_order_items')) return { rows: [{ id: '00000000-0000-4000-8000-000000000010', sku_id: '00000000-0000-4000-8000-000000000011', quantity: qty }] };
+        if (sql.includes('commerce_register_order_destination')) return { rows: [{ result: { replayed: true }, response: { replayed: true } }] };
+        if (sql.includes('fulfillment_record_stock_current')) return { rows: [{ response: { replayed: true, readBack: true } }] };
+        if (sql.includes('fulfillment_reserve_purchase_order')) return { rows: [{ result: { replayed: true, reservationId: '00000000-0000-4000-8000-000000000012' } }] };
+        if (sql.includes('commerce_payment_control_open_intent') || sql.includes('commerce_open_settlement_intent') || sql.includes('settlement_intents')) return { rows: [{ result: { replayed: true, intent_id: '00000000-0000-4000-8000-000000000013' } }] };
+        throw new Error(`unexpected statement: ${sql}`);
+      };
+      const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
+      const recovery = { tokens: { async issue() { issuedTokens += 1; return '00000000-0000-4000-8000-000000000009'; } }, async deliver() {} };
+      const noopPredecessors: AcquisitionPredecessors = {
+        eligibility() { throw new Error('eligibility must not run'); },
+        checkout() { return { createOrderDraft() { throw new Error('draft must not run'); } } as never; },
+      };
+      return composePurchaseCapabilities(db, {} as never, async () => ({ allowed: true }), recovery as never, { predecessors: noopPredecessors })['checkout.create']!;
+    };
+
+    // 1. Exact-payload replay of a completed draft (line 366).
+    const exactAction = makeCreateHost({ ...stored, snapshot });
+    assert.deepEqual(
+      await exactAction(input, { config, actor: guest, commandKey }),
+      { ok: true, value: presented(stored), replayed: true },
+    );
+    assert.equal(issuedTokens, 0);
+
+    // 2. Changed-payload replay under continuable key (line 297).
+    assert.deepEqual(
+      await exactAction({ ...input, line1: '2 Different Lane' }, { config, actor: guest, commandKey }),
+      { ok: false, code: 'starter_checkout_paid' },
+    );
+
+    // 3. Post-draft read on an incomplete draft that already settled past paid (line 477).
+    const incomplete = order({ status, completed: false, submit: { submitDigest: exactSubmitDigest, acceptanceTokenDigest: null } });
+    const postDraftAction = makeCreateHost({ ...incomplete, snapshot });
+    assert.deepEqual(
+      await postDraftAction(input, { config, actor: guest, commandKey }),
+      { ok: true, value: presented(incomplete), replayed: true },
+    );
+    assert.equal(issuedTokens, 0);
+  }
 });

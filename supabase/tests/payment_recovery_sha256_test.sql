@@ -99,7 +99,7 @@ SELECT public.subscription_handle_payment_failure_dunning(
   'd1000000-0000-0000-0000-000000000001',
   'd10d0000-0000-0000-0000-000000000001',
   (SELECT intent_id FROM _open_intent),
-  1, '2026-06-20T00:00:00Z'::timestamptz, 'card_declined', '2026-06-12T12:00:00Z'::timestamptz
+  1, now() + interval '8 days', 'card_declined', now()
 , NULL, pg_temp.fixture_failed_attempt((SELECT intent_id FROM _open_intent), 'd1c00000-0000-0000-0000-000000000001', 1)) AS r;
 
 -- Raw token is recoverable from the recovery URL the RPC returns.
@@ -147,7 +147,7 @@ VALUES (
 
 CREATE TEMP TABLE _rec_sha AS
 SELECT public.subscription_record_payment_recovery_request(
-  'recovery-sha256-redeem', (SELECT raw FROM _open_token), 'pm_sha_ref', 'card', '2026-06-13T00:00:00Z'::timestamptz
+  'recovery-sha256-redeem', (SELECT raw FROM _open_token), 'pm_sha_ref', 'card', now()
 ) AS r;
 SELECT is(
   (SELECT r->'subscriptionPaymentRecovery'->>'nextAction' FROM _rec_sha),
@@ -179,14 +179,14 @@ UPDATE public.commerce_payment_method_refs
    SET consent_snapshot = jsonb_build_object(
          'recoveryCaseId', (SELECT case_id FROM _open_token)
        ),
-       updated_at = '2026-06-13T00:00:01Z'::timestamptz
+       updated_at = now() + interval '1 second'
  WHERE subscription_id = 'd1000000-0000-0000-0000-000000000001'
    AND provider_method_ref = 'pm_sha_ref';
 
 SELECT public.subscription_try_schedule_recovery_retry(
   (SELECT case_id FROM _open_token),
   'pm_sha_ref',
-  '2026-06-13T00:00:01Z'::timestamptz
+  now() + interval '1 second'
 );
 
 SELECT ok(
@@ -223,12 +223,12 @@ VALUES (
   'd1000000-0000-0000-0000-000000000001',
   'd0000000-0000-0000-0000-000000000001',
   md5('LEGACY-OPEN-TOKEN-0123456789abcdef'),
-  'repair_payment', '2026-07-31T00:00:00Z'
+  'repair_payment', now() + interval '30 days'
 );
 SELECT throws_like(
   $$ SELECT public.subscription_record_payment_recovery_request(
        'recovery-md5-redeem', 'LEGACY-OPEN-TOKEN-0123456789abcdef', 'pm_legacy_ref', 'card',
-       '2026-06-13T01:00:00Z'::timestamptz) $$,
+       now()) $$,
   '%payment_recovery_token_invalid%',
   'legacy MD5 token rejected as token-invalid (SHA-256-only after fallback drop)'
 );
@@ -322,7 +322,7 @@ VALUES (
   'd2000000-0000-0000-0000-000000000001',
   'd0000000-0000-0000-0000-000000000001',
   encode(sha256(convert_to('EXPIRED-RESUME-NOT-WIRED-TOKEN', 'UTF8')), 'hex'),
-  'resume_subscription', '2026-07-31T00:00:00Z'
+  'resume_subscription', now() + interval '30 days'
 );
 
 SELECT is(
@@ -338,7 +338,7 @@ SELECT is(
 SELECT is(
   (SELECT public.subscription_record_payment_recovery_request(
      'recovery-expired-generic-redeem', 'EXPIRED-RESUME-NOT-WIRED-TOKEN',
-     'pm_resume_ref', 'card', '2026-06-13T01:30:00Z'::timestamptz)
+     'pm_resume_ref', 'card', now())
    #>> '{subscriptionPaymentRecovery,nextAction}'),
   'resume_subscription',
   'generic payment recovery resumes an expired-dunning journey'
@@ -382,7 +382,7 @@ SELECT is(
 -- the resumed subscription was active and permanently absent from it.
 SELECT is(
   (SELECT count(*)::integer
-     FROM public.subscription_list_due_for_renewal(50, '2026-06-20T00:00:00Z'::timestamptz)
+     FROM public.subscription_list_due_for_renewal(50, now() + interval '3 days')
     WHERE subscription_id = 'd2000000-0000-0000-0000-000000000001'),
   1,
   'the redeemed expired resume is due-listable again'

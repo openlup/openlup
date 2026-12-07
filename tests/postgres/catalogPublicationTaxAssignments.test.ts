@@ -863,5 +863,25 @@ it("resolves product taxClass and SKU taxClassOverride with precedence, null fal
     expect(await read(db, selection([pair(prodOverride)]))).toStrictEqual(inconsistent);
     await applyTaxOverlay(prodOverride, "x".repeat(121), null);
     expect(await read(db, selection([pair(prodOverride)]))).toStrictEqual(inconsistent);
+
+    // Retiring the product type default ("standard") still allows active product.taxClass or sku.taxClassOverride to resolve,
+    // while an un-overridden SKU inheriting the retired default refuses with tax_class_missing (DATA-2 Sub-case B).
+    await applyTaxOverlay(prodOverride, "reduced", null);
+    await db.query("UPDATE public.catalog_tax_classes SET status='retired' WHERE key='standard'");
+    const revOverRetiredDefaultProd = await selectionRevision([pair(prodOverride)], [prodOverride], db);
+    expect(await read(db, selection([pair(prodOverride)], revOverRetiredDefaultProd))).toStrictEqual({
+      kind: "published",
+      revision: revOverRetiredDefaultProd,
+      assignments: [assigned(prodOverride, revOverRetiredDefaultProd, "reduced")],
+    });
+    await applyTaxOverlay(prodOverride, null, "zero");
+    const revOverRetiredDefaultSku = await selectionRevision([pair(prodOverride)], [prodOverride], db);
+    expect(await read(db, selection([pair(prodOverride)], revOverRetiredDefaultSku))).toStrictEqual({
+      kind: "published",
+      revision: revOverRetiredDefaultSku,
+      assignments: [assigned(prodOverride, revOverRetiredDefaultSku, "zero")],
+    });
+    await applyTaxOverlay(prodOverride, null, null);
+    expect(await read(db, selection([pair(prodOverride)]))).toStrictEqual(missingClass);
   });
 });
