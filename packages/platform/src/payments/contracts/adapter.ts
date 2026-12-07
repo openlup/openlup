@@ -6,7 +6,10 @@ import type {
   PaymentRetryAdviceCode,
   StoredMandateSnapshot,
 } from "@openlup/core/payment";
-import type { PaymentAbsencePort, PaymentReadbackPort, PaymentVerifyNormalizePort } from "./evidence.js";
+import type { PaymentAbsencePort, PaymentMoney, PaymentReadbackPort, PaymentVerifyNormalizePort } from "./evidence.js";
+
+/** Canonical payment method family identifiers supported across adapters. */
+export type PaymentMethodFamily = "card" | "wallet" | "bank-redirect" | "one-time-code" | "ach";
 
 declare const transientSecret: unique symbol;
 
@@ -75,7 +78,7 @@ export interface PaymentAttemptPort {
     clientId?: string;
     customerRef?: string;
     saveForFutureUse?: boolean;
-    methodSelection?: { family: "card" | "wallet" | "bank-redirect" | "one-time-code"; channelRef?: string };
+    methodSelection?: { family: PaymentMethodFamily; channelRef?: string };
     /** Transient dispatch input only; never persist, audit, log or diagnose. */
     payer?: { email: string; name?: string };
     storedMethod?: { reference: string; mandate: StoredMandateSnapshot };
@@ -90,7 +93,7 @@ export interface PaymentAdapterCapabilities extends Omit<PaymentProviderCapabili
   captureFlows: readonly {
     kind: string;
     handoff: PaymentMethodHandoff["kind"] | "customer-authorization";
-    methodFamilies: readonly ("card" | "wallet" | "bank-redirect" | "one-time-code")[];
+    methodFamilies: readonly PaymentMethodFamily[];
   }[];
   supportedCurrencies: readonly string[];
   unattended: "supported" | "unsupported";
@@ -98,9 +101,63 @@ export interface PaymentAdapterCapabilities extends Omit<PaymentProviderCapabili
   close: "supported" | "unsupported";
   exactAbsence: "supported" | "unsupported";
   refundObservation: "supported" | "unsupported";
-  refundCreate: "unsupported";
-  authorizationCaptureSplit: "unsupported";
+  refundCreate: "supported" | "unsupported";
+  authorizationCaptureSplit: "supported" | "unsupported";
 }
+
+/** Request to create a provider-side refund against a settled payment. */
+export interface PaymentRefundCreateRequest {
+  providerPaymentRef: string;
+  providerIdempotencyKey: string;
+  money: PaymentMoney;
+  reason?: string;
+}
+
+/** Result of creating a provider-side refund; terminal money remains evidence-owned. */
+export type PaymentRefundCreateResult =
+  | {
+      kind: "accepted";
+      providerRefundRef: string;
+      status: "pending" | "succeeded";
+      money: PaymentMoney;
+      diagnostics?: Readonly<Record<string, string | number | boolean | null>>;
+    }
+  | {
+      kind: "refused";
+      refusal: PaymentRefusalEnvelope;
+      diagnostics?: Readonly<Record<string, string | number | boolean | null>>;
+    }
+  | {
+      kind: "unsupported";
+    };
+
+/** Request to capture funds against an existing payment authorization. */
+export interface PaymentAuthorizationCaptureRequest {
+  providerAuthorizationRef: string;
+  providerIdempotencyKey: string;
+  money: PaymentMoney;
+  /** Optional authorized ceiling known to the host; captures exceeding it must refuse. */
+  authorizedMoney?: PaymentMoney;
+  finalCapture?: boolean;
+}
+
+/** Result of capturing a payment authorization; terminal money remains evidence-owned. */
+export type PaymentAuthorizationCaptureResult =
+  | {
+      kind: "captured";
+      providerCaptureRef: string;
+      status: "pending" | "succeeded";
+      money: PaymentMoney;
+      diagnostics?: Readonly<Record<string, string | number | boolean | null>>;
+    }
+  | {
+      kind: "refused";
+      refusal: PaymentRefusalEnvelope;
+      diagnostics?: Readonly<Record<string, string | number | boolean | null>>;
+    }
+  | {
+      kind: "unsupported";
+    };
 
 /** The neutral bundle an adapter factory returns; optional ports match declared capabilities. */
 export interface PaymentAdapter {
@@ -110,6 +167,10 @@ export interface PaymentAdapter {
   readbackPort: PaymentReadbackPort;
   absencePort?: PaymentAbsencePort;
   methodPort?: import("./repair.js").PaymentRepairMethodPort;
+  /** Present when capabilities.refundCreate === "supported". */
+  createRefund?(request: PaymentRefundCreateRequest): Promise<PaymentRefundCreateResult>;
+  /** Present when capabilities.authorizationCaptureSplit === "supported". */
+  captureAuthorization?(request: PaymentAuthorizationCaptureRequest): Promise<PaymentAuthorizationCaptureResult>;
 }
 
 export type AdapterCaptureHandoff = PaymentMethodHandoff["kind"] | "customer-authorization";

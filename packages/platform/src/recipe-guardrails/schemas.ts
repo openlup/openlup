@@ -214,6 +214,7 @@ export const RECIPE_SCHEMA_V1: JsonSchemaNode = Object.freeze<JsonSchemaNode>({
       enum: [
         "hmac-sha256-raw",
         "hmac-sha256-canonical",
+        "hmac-sha1",
         "standard-webhooks",
         "jws-x5u",
         "ed25519",

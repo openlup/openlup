@@ -1,4 +1,10 @@
-import type { PaymentAdapter, PaymentAttemptPort, PaymentExecutionEnvelope } from "./adapter.js";
+import type {
+  PaymentAdapter,
+  PaymentAttemptPort,
+  PaymentAuthorizationCaptureRequest,
+  PaymentExecutionEnvelope,
+  PaymentRefundCreateRequest,
+} from "./adapter.js";
 import type { PaymentAbsenceEnvelope, PaymentAbsencePort, PaymentReadbackEnvelope, PaymentReadbackPort } from "./evidence.js";
 
 /** A fixture binds its own identity, adapter ports and inputs; scenarios accept multiple subjects. */
@@ -9,6 +15,10 @@ export interface PaymentAdapterConformanceSubject {
   readbackInput: Parameters<PaymentReadbackPort["readPayment"]>[0];
   /** Required when the adapter supplies an absence port. */
   absenceInput?: Parameters<PaymentAbsencePort["proveAbsence"]>[0];
+  /** Required when capabilities.refundCreate === "supported". */
+  refundCreateInput?: PaymentRefundCreateRequest;
+  /** Required when capabilities.authorizationCaptureSplit === "supported". */
+  authorizationCaptureInput?: PaymentAuthorizationCaptureRequest;
 }
 
 /** Runner-independent observations; never include transient input or raw diagnostics. */
