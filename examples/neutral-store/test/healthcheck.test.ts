@@ -10,7 +10,7 @@ import { env } from 'node:process';
 import { applicationHealthcheck } from '../host/healthcheck.ts';
 import { parseHostArguments } from '../shared/config.ts';
 import { configurations } from '../owned/store.config.ts';
-import { runChild, watchChild } from './child-signal.ts';
+import { childScope, childTestTimeoutMs } from './child-signal.ts';
 
 const root = new URL('../', import.meta.url).pathname;
 function execute(script: string) {
@@ -18,9 +18,10 @@ function execute(script: string) {
   return once(child, 'exit').then(([code]) => code);
 }
 
-test('the direct host explains how to correct a refused port flag', async () => {
+test('the direct host explains how to correct a refused port flag', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   assert.equal(parseHostArguments(['--port', '6000', '--listen', '0.0.0.0']).port, 6000);
-  const direct = await runChild(process.execPath, ['host/server.ts', '--port', '1023'], {
+  const direct = await children.run(process.execPath, ['host/server.ts', '--port', '1023'], {
     cwd: root, env: { ...env, OPENLUP_STARTER_PORT: '4320' },
   });
   assert.equal(direct.status, 1, direct.stderr);
@@ -28,7 +29,8 @@ test('the direct host explains how to correct a refused port flag', async () => 
   assert.doesNotMatch(direct.stderr, /OPENLUP_STARTER_PORT|lifecycle up/u);
 });
 
-test('real lifecycle probe sends the configured Host; wrong Host and connection errors fail', async () => {
+test('real lifecycle probe sends the configured Host; wrong Host and connection errors fail', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   await mkdir(resolve(root, '.context'), { recursive: true });
   const directory = await mkdtemp(resolve(root, '.context/healthcheck-'));
   let close: (() => Promise<void>) | undefined;
@@ -44,9 +46,9 @@ test('real lifecycle probe sends the configured Host; wrong Host and connection 
     assert.ok(address && typeof address !== 'string');
     const port = address.port;
     await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
-    const host = watchChild(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port)], { cwd: directory });
+    const host = children.watch(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port)], { cwd: directory });
     close = async () => { await host.stop(); };
-    await host.line(/^Neutral store local candidate: /u);
+    await host.line(new RegExp(`^Neutral store local candidate: http://127\\.0\\.0\\.1:${port}$`, 'u'));
     const probe = applicationHealthcheck(config.publicOrigin, port)!;
     assert.deepEqual(probe.test.slice(0, 3), ['CMD', 'node', '-e']);
     assert.equal(await execute(probe.test[3]!), 0);

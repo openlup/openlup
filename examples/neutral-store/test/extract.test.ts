@@ -20,12 +20,15 @@ import { readCurrentPackManifest } from '../../../scripts/packages/pack-manifest
 import { resolveNpmCli } from '../../../scripts/local-toolchain.mjs';
 // eslint-disable-next-line no-restricted-imports -- the source-only extraction witness checks the candidate upgrade engine before it is packed
 import { applyAppUpgrade, planAppUpgrade } from '../../../packages/platform/src/lifecycle/appUpgrade.ts';
-import { runChild, watchChild, type WatchedChild } from './child-signal.ts';
+import { childScope, type ChildScope, type WatchedChild } from './child-signal.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Source-release tests keep scratch inside this application.
 const scratch = resolve(root, '.context', 'extract-');
-const hostAddress = /http:\/\/127\.0\.0\.1:\d+/u;
+// The preview host's own readiness banner on stdout; a refusal on stderr that names a URL never matches.
+const hostBanner = /^Neutral store local candidate: (http:\/\/127\.0\.0\.1:\d+)$/u;
+// Extraction, typecheck and nested suites run before a child starts; the children's guard fires inside this bound.
+const extractedTestTimeoutMs = 600_000;
 
 /** Run an extracted application's default test discovery with an empty environment and report its failing tests. */
 function passExtractedSuite(target: string): string {
@@ -461,14 +464,14 @@ test('extract creates an independent repository and refuses to overwrite an exis
   }
 });
 
-async function withExtractedMarket(check: (target: string) => void | Promise<void>) {
+async function withExtractedMarket<Children>(check: (target: string, children: Children) => void | Promise<void>, children?: Children) {
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);
   try {
     execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
     await writeFile(resolve(target, 'owned/market.config.ts'),
       "export const market = { locales: ['pl'], defaultLocale: 'pl' } as const;\n");
-    await check(target);
+    await check(target, children as Children);
   } finally { await rm(target, { recursive: true, force: true }); }
 }
 
@@ -886,7 +889,7 @@ test('scaffold payments send only token payment fields and replay only an uncert
   } finally { hooks.deregister(); }
 });
 
-test('typechecks the extracted starter with an owned market and operation and starts after upgrade', () => withExtractedMarket(async target => {
+test('typechecks the extracted starter with an owned market and operation and starts after upgrade', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket(async (target, children: ChildScope) => {
   const owned = {
     'owned/operation-types.ts': `export type { StoreOperation } from '../host/store-operations.ts';
 declare module '../shared/operation-types.ts' {
@@ -941,9 +944,9 @@ export async function witness() {
   for (const [path, bytes] of Object.entries(owned)) assert.deepEqual(await readFile(resolve(target, path)), Buffer.from(bytes));
 
   execFileSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8', stdio: 'pipe' });
-  const child = watchChild(process.execPath, ['host/server.ts', '--port', '0', '--listen', '127.0.0.1'], { cwd: target });
+  const child = children.watch(process.execPath, ['host/server.ts', '--port', '0', '--listen', '127.0.0.1'], { cwd: target });
   try {
-    const origin = hostAddress.exec(await child.line(hostAddress))?.[0];
+    const origin = hostBanner.exec(await child.line(hostBanner))?.[1];
     assert.ok(origin);
     const response = await fetch(origin + '/api/actions/store.proposal', { method: 'POST',
       headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': 'store-upgrade-witness' },
@@ -951,9 +954,9 @@ export async function witness() {
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { ok: true, value: { proposal: 'yes' } });
   } finally { await child.stop(); }
-}));
+}, childScope(t, extractedTestTimeoutMs)));
 
-test('npm start reports mount repair guidance before opening a listener', () => withExtractedMarket(async target => {
+test('npm start reports mount repair guidance before opening a listener', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket(async (target, children: ChildScope) => {
   const mountPath = resolve(target, 'owned/host-mount.ts');
   const definition = "{ name: 'store.example', admission: 'public', parseInput() {}, handler() {} }";
   const testEnv = { ...env };
@@ -967,7 +970,7 @@ test('npm start reports mount repair guidance before opening a listener', () => 
       /Cause: .*admission.*\nFix: .*admission.*public.*customer.*operator/u],
   ] as const) {
     await writeFile(mountPath, `export const storeOperations = ${source};`);
-    const run = await runChild(process.execPath, start, { cwd: target, env: testEnv });
+    const run = await children.run(process.execPath, start, { cwd: target, env: testEnv });
     assert.equal(run.status, 1, run.stderr + run.stdout);
     assert.doesNotMatch(run.stdout, /http:\/\/127\.0\.0\.1:/u);
     assert.ok(run.stderr.includes(code), run.stderr);
@@ -976,14 +979,11 @@ test('npm start reports mount repair guidance before opening a listener', () => 
     if (subject) assert.ok(run.stderr.includes(JSON.stringify(subject)), run.stderr);
   }
   await writeFile(mountPath, `export const storeOperations = [${definition}];`);
-  const host = watchChild(process.execPath, start, { cwd: target, env: testEnv, detached: true });
+  const host = children.watch(process.execPath, start, { cwd: target, env: testEnv });
   try {
-    assert.match(await host.line(hostAddress), hostAddress);
-  } finally {
-    if (host.child.exitCode === null && host.child.pid) process.kill(-host.child.pid);
-    await host.exit();
-  }
-}));
+    assert.match(await host.line(hostBanner), hostBanner);
+  } finally { await host.stop(); }
+}, childScope(t, extractedTestTimeoutMs)));
 
 test('the extracted client typecheck links the current optional operation registration', { timeout: 90_000 }, () => withExtractedMarket(async target => {
   const unit = resolve(target, 'owned/client');
@@ -1052,13 +1052,15 @@ if (answer.ok) {
   check();
 }));
 
-test('an extracted client unit owns its dependencies, build and served paths', { timeout: 120_000 }, async () => {
+const clientUnitTimeoutMs = 120_000;
+test('an extracted client unit owns its dependencies, build and served paths', { timeout: clientUnitTimeoutMs }, async t => {
+  const children = childScope(t, clientUnitTimeoutMs);
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);
   const testEnvironment = { ...env };
   delete testEnvironment.NODE_TEST_CONTEXT;
   const npm = (...args: string[]) => spawnSync('npm', args, { cwd: target, encoding: 'utf8', env: testEnvironment });
-  const start = (...args: string[]) => runChild(process.execPath, ['host/server.ts', ...args], { cwd: target });
+  const start = (...args: string[]) => children.run(process.execPath, ['host/server.ts', ...args], { cwd: target });
   const diagnostic = (code: string) => new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+`, 'u');
   const success = (result: ReturnType<typeof npm>) => assert.equal(result.status, 0, result.stderr + result.stdout);
   const unit = resolve(target, 'owned/client');
@@ -1130,8 +1132,8 @@ test('an extracted client unit owns its dependencies, build and served paths', {
     await writeFile(resolve(unit, 'dist/icon.avif'), 'image witness');
     await writeFile(resolve(unit, 'dist/text.woff2'), 'font witness');
 
-    host = watchChild(process.execPath, ['host/server.ts', '--port', '0', '--dev-origin', 'http://localhost:4321'], { cwd: target });
-    const origin = hostAddress.exec(await host.line(hostAddress))?.[0];
+    host = children.watch(process.execPath, ['host/server.ts', '--port', '0', '--dev-origin', 'http://localhost:4321'], { cwd: target });
+    const origin = hostBanner.exec(await host.line(hostBanner))?.[1];
     assert.ok(origin);
     const managed = await fetch(origin + '/checkout');
     const owned = await fetch(origin + '/configure/step');
@@ -1525,7 +1527,8 @@ test('extraction refuses unknown, duplicated or incomplete flags and release inp
 });
 
 
-test('a third owned-only registry supplies the host default and shared offer rules', async () => {
+test('a third owned-only registry supplies the host default and shared offer rules', { timeout: extractedTestTimeoutMs }, async t => {
+  const children = childScope(t, extractedTestTimeoutMs);
   const { mkdir } = await import('node:fs/promises');
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);
@@ -1571,9 +1574,9 @@ export function selectConfiguration(id: string = defaultConfigurationId): StoreC
     assert.ok(address && typeof address !== 'string');
     const port = address.port;
     await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-    host = watchChild(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port), '--listen', '127.0.0.1'], { cwd: target });
+    host = children.watch(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port), '--listen', '127.0.0.1'], { cwd: target });
     const origin = `http://127.0.0.1:${port}`;
-    await host.line(new RegExp(`^Neutral store local candidate: ${origin}$`, 'u'));
+    assert.equal(hostBanner.exec(await host.line(hostBanner))?.[1], origin);
     const response = await fetch(origin + '/api/config');
     assert.ok(response.ok, `third configuration host answered ${response.status}`);
     const body = await response.json() as { config: typeof config };

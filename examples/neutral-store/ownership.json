@@ -170,6 +170,7 @@
     "test/bindings.test.ts",
     "test/catalogue-products.test.ts",
     "test/catalogue-upgrade-fixture.ts",
+    "test/child-signal.test.ts",
     "test/child-signal.ts",
     "test/fixture-host.test.ts",
     "test/healthcheck.test.ts",

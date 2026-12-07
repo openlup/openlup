@@ -31,7 +31,7 @@ import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { checkoutCompletionUrl } from '../shared/routes.ts';
 import { isOperationValue, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 import { act } from '../shared/transport.ts';
-import { runChild } from './child-signal.ts';
+import { childScope, childTestTimeoutMs } from './child-signal.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const proof = existsSync(new URL('../owned/storefront-proof.json', import.meta.url)) ? await readFixtureProof() : undefined;
@@ -525,13 +525,14 @@ test('fixture host refuses HTML without an explicit body and ordinary preview se
   assert.equal(original.headers.get('x-robots-tag'), null);
 });
 
-test('supplied static roots require a client entry and keep credential files private', async t => {
+test('supplied static roots require a client entry and keep credential files private', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   const directory = await mkdtemp(join(tmpdir(), 'openlup-static-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const build = join(directory, 'client');
   await mkdir(build);
   const startRefused = async (args: string[], code: string) => {
-    const result = await runChild(process.execPath, ['host/server.ts', ...args], { cwd: root });
+    const result = await children.run(process.execPath, ['host/server.ts', ...args], { cwd: root });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, new RegExp(`Error: ${code}\\n`, 'u'));
     assert.equal(result.stdout, '');
@@ -560,13 +561,14 @@ test('supplied static roots require a client entry and keep credential files pri
     '--database-url-file', linkedUrl]), /starter_database_url_options_conflict/u);
 });
 
-test('host exits with its listen error when the requested port is occupied', async t => {
+test('host exits with its listen error when the requested port is occupied', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   const occupied = createServer().listen(0, '127.0.0.1');
   t.after(() => new Promise<void>(resolve => occupied.close(() => resolve())));
   await once(occupied, 'listening');
   const address = occupied.address();
   assert.ok(address && typeof address !== 'string');
-  const result = await runChild(process.execPath, ['host/server.ts', '--port', String(address.port)], { cwd: root });
+  const result = await children.run(process.execPath, ['host/server.ts', '--port', String(address.port)], { cwd: root });
   assert.equal(result.status, 1, result.stderr);
   assert.equal(result.stderr, `listen EADDRINUSE: address already in use 127.0.0.1:${address.port}\n`);
   assert.equal(result.stdout, '');
@@ -1185,7 +1187,8 @@ test('framed fixture permits one ancestor and issues a partitioned session cooki
   assert.equal(await paymentModule.text(), 'export { paymentElement } from "/assets/fixture-payment-element.js";\n');
 });
 
-test('CLI refuses incompatible origin and framing options before opening a listener', async () => {
+test('CLI refuses incompatible origin and framing options before opening a listener', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   const db = ['--database-url', 'postgresql://starter_runtime@database/neutral_store'];
   const dbFile = ['--database-url-file', 'unused'];
   const origin = ['--public-origin', 'https://preview.example.test'];
@@ -1206,7 +1209,7 @@ test('CLI refuses incompatible origin and framing options before opening a liste
     [['--public-origin', 'http://preview.example.test'], 'starter_public_origin_tls_required'],
     [[...origin, ...origin], 'starter_argument_duplicate'],
   ] as const) {
-    const result = await runChild(process.execPath, ['host/server.ts', ...args], { cwd: root });
+    const result = await children.run(process.execPath, ['host/server.ts', ...args], { cwd: root });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, new RegExp(code, 'u'));
     assert.equal(result.stdout, '');
@@ -1249,7 +1252,8 @@ test('production builds exclude fixture payment code and only fixture hosts serv
   assert.match(await (await customFixture.get('/checkout')).text(), /data-openlup-fixture-banner/u);
 });
 
-test('startup refuses credential options, ambiguous exposure and unsupported defaults', async t => {
+test('startup refuses credential options, ambiguous exposure and unsupported defaults', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   for (const [args, code] of [
     [['--database-url', 'postgresql://starter_runtime@database/neutral_store'], 'starter_fixture_credentials_forbidden'],
     [['--database-url-file', 'unused'], 'starter_fixture_credentials_forbidden'],
@@ -1260,7 +1264,7 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
     [['--fixture-default-state', 'unknown'], 'starter_fixture_state_unknown'],
     [['--fixture-default-state', 'checkout.tax_added'], 'starter_fixture_tax_adapter_required'],
   ] as const) {
-    const result = await runChild(process.execPath, ['host/server.ts', ...fixtureArgs, ...args], { cwd: root });
+    const result = await children.run(process.execPath, ['host/server.ts', ...fixtureArgs, ...args], { cwd: root });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+`, 'u'));
     assert.equal(result.stdout, '');
