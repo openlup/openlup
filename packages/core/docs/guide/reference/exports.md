@@ -94,6 +94,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./marketing/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/marketing-contracts.api.md) |
 | `./marketing/server` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/marketing-server.api.md) |
 | `./marketing/server/postgres` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/marketing-server-postgres.api.md) |
+| `./marketing/testing` | capability | testing | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/marketing-testing.api.md) |
 | `./migrations` | rail | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/migrations.api.md) |
 | `./observability` | rail | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/observability.api.md) |
 | `./observability/contracts` | rail | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/observability-contracts.api.md) |

@@ -92,6 +92,7 @@ or external-write authority. The application's own instructions govern.
 | `./marketing/contracts` | capability | stable |
 | `./marketing/server` | capability | stable |
 | `./marketing/server/postgres` | capability | stable |
+| `./marketing/testing` | capability | testing |
 | `./migrations` | rail | stable |
 | `./observability` | rail | experimental |
 | `./observability/contracts` | rail | experimental |

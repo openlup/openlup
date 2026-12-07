@@ -164,6 +164,7 @@ Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualifie
 | `./marketing/contracts` | capability | stable |
 | `./marketing/server` | capability | stable |
 | `./marketing/server/postgres` | capability | stable |
+| `./marketing/testing` | capability | testing |
 | `./migrations` | rail | stable |
 | `./observability` | rail | experimental |
 | `./observability/contracts` | rail | experimental |

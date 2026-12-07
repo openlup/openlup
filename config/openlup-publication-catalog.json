@@ -4446,6 +4446,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/api/marketing-testing.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/api/marketing.api.md",
       "class": "public-output"
     },
@@ -8210,6 +8214,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/marketing/contracts/conversionEvents.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/marketing/contracts/index.ts",
       "class": "public-output"
     },
@@ -8219,6 +8227,10 @@
     },
     {
       "path": "packages/platform/src/marketing/contracts/prelaunch.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/marketing/conversionEvents.ts",
       "class": "public-output"
     },
     {
@@ -8282,6 +8294,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/marketing/server/conversionNormalization.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/marketing/server/directPorts.ts",
       "class": "public-output"
     },
@@ -8323,6 +8339,10 @@
     },
     {
       "path": "packages/platform/src/marketing/server/research/surveyResponseSubmitHandler.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/marketing/testing/index.ts",
       "class": "public-output"
     },
     {
@@ -11919,6 +11939,10 @@
     },
     {
       "path": "packages/platform/test/marketing/contracts.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/marketing/conversionEventPort.test.ts",
       "class": "public-output"
     },
     {

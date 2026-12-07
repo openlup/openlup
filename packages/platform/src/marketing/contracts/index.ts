@@ -16,3 +16,4 @@ export type * from "./prelaunch.js";
 export type * from "./analytics.js";
 export type * from "./contactLegal.js";
 export type * from "./partnerAcquisition.js";
+export type * from "./conversionEvents.js";

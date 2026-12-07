@@ -189,6 +189,7 @@ No symbol of this package differs from its subpath's maturity or is deprecated.
 | `./marketing/contracts` | capability | stable |
 | `./marketing/server` | capability | stable |
 | `./marketing/server/postgres` | capability | stable |
+| `./marketing/testing` | capability | testing |
 | `./migrations` | rail | stable |
 | `./observability` | rail | experimental |
 | `./observability/contracts` | rail | experimental |
@@ -514,6 +515,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./inventory` | `previewRenewalStockProtection` | experimental | no |
 | `./inventory` | `readRenewalStockProtectionOverride` | experimental | no |
 | `./kernel` | `DEFAULT_PLATFORM_BUNDLE` | stable | yes |
+| `./marketing/testing` | `ConversionEventScenarioHarness` | experimental | no |
 | `./migrations` | `applyPlatformCheckoutOwnerGrant` | experimental | no |
 | `./observability` | `__resetDeprecationNoticeRegistryForTests` | experimental | yes |
 | `./observability/testing` | `ScriptedTelemetryOutcome` | experimental | no |
