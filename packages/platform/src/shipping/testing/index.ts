@@ -18,3 +18,17 @@ export type {
   ScriptedShippingRateFake,
   ScriptedShippingRateOutcome,
 } from "./scriptedFake.js";
+export { runCarrierTrackingPortConformance } from "./carrierTrackingConformance.js";
+export type {
+  CarrierTrackingScenarioHarness,
+  CarrierTrackingPortTestSubject,
+  CarrierTrackingLedgerEntry,
+  CarrierTrackingConformanceEvidence,
+} from "./carrierTrackingConformance.js";
+export { runAddressValidationPortConformance } from "./addressValidationConformance.js";
+export type {
+  AddressValidationScenarioHarness,
+  AddressValidationPortTestSubject,
+  AddressValidationLedgerEntry,
+  AddressValidationConformanceEvidence,
+} from "./addressValidationConformance.js";

@@ -130,11 +130,11 @@ export declare const accountingExportResultSchema: z.ZodDiscriminatedUnion<[z.Zo
     reason: z.ZodEnum<{
         unsupported_currency: "unsupported_currency";
         authentication_failed: "authentication_failed";
+        provider_rejected: "provider_rejected";
         unbalanced_entry: "unbalanced_entry";
         invalid_record: "invalid_record";
         unsupported_entry_kind: "unsupported_entry_kind";
         missing_account_mapping: "missing_account_mapping";
-        provider_rejected: "provider_rejected";
     }>;
     retryable: z.ZodLiteral<false>;
     effectMayHaveSucceeded: z.ZodLiteral<false>;

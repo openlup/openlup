@@ -74,3 +74,23 @@ export {
   readShippingPaymentMethodPreferencesPolicy,
 } from "./paymentMethodPreferencesPolicy.js";
 export type { ShippingPaymentMethodPreferencesPolicy } from "./paymentMethodPreferencesPolicy.js";
+export type {
+  CarrierTrackingStatus,
+  CarrierTrackingCheckpoint,
+  CarrierTrackingSnapshot,
+  CarrierTrackingRegisterRequest,
+  CarrierTrackingLookupRequest,
+  CarrierTrackingFailureReason,
+  CarrierTrackingResult,
+  CarrierTrackingCapabilities,
+  CarrierTrackingPort,
+} from "./contracts/carrierTracking.js";
+export type {
+  AddressValidationInput,
+  ValidatedPostalAddress,
+  AddressDeliverability,
+  AddressValidationFailureReason,
+  AddressValidationResult,
+  AddressValidationCapabilities,
+  AddressValidationPort,
+} from "./contracts/addressValidation.js";
