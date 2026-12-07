@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
-import { createCheckoutFlow, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction, type ReviewInput } from '../shared/checkout-flow.ts';
+import { createCheckoutFlow, recoveryLineage, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction, type ReviewInput } from '../shared/checkout-flow.ts';
 import { completionHandoffPath, createCredentialStore, handoffToCompletion, purchaseRecordKey } from '../shared/checkout-credentials.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
@@ -1041,6 +1041,52 @@ test('a reply that arrives after disposal changes nothing and sends nothing', as
   assert.deepEqual(ops(), ['checkout.recovery']);
   assert.equal(flow.getSnapshot().payment.kind, before.snapshot.payment.kind);
   assert.equal(published, before.published);
+});
+
+test('recovery lineage and non-redirect replacement mismatch fences', async t => {
+  const replacement = { latestOrderRef: latest, attemptRef: attempt, state: 'dispatched' };
+  const pages = [['owned', { sandboxPayments: false, sandboxEligibility: 'answer' as const }], ['managed', { sandboxPayments: true }]] as const;
+  await t.test('paidOrder with mismatched orderRef is rejected', async st => {
+    const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, replies: {
+      'checkout.recovery': [recovery({ recoverable: false, paidOrder: { orderId: latest, orderRef: native(9), clientId: 'buyer-1' } })],
+    } });
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, 'refused');
+  });
+  await t.test('recoveryLineage rejects mismatched or non-record snapshots and admits matching PostgreSQL order_ prefix', () => {
+    for (const bad of [
+      { paidOrder: null },
+      { order: null },
+      { paidOrder: { orderId: native(9), orderRef: latest, clientId: 'buyer-1' } },
+      { paidOrder: { orderId: latest, orderRef: `order_${native(9)}`, clientId: 'buyer-1' } },
+      { order: { orderId: latest, orderRef: `order_${native(9)}` } },
+    ]) {
+      assert.equal(recoveryLineage({ originalOrderRef: native(1), latestOrderRef: latest, recoverable: true, ...bad }, native(1)).kind, 'invalid');
+    }
+    for (const good of [
+      { paidOrder: { orderId: latest, orderRef: latest, clientId: 'buyer-1' } },
+      { paidOrder: { orderId: latest, orderRef: `order_${latest}`, clientId: 'buyer-1' } },
+      { order: { orderId: latest, orderRef: `order_${latest}` } },
+    ]) {
+      assert.deepEqual(
+        recoveryLineage({ originalOrderRef: native(1), latestOrderRef: latest, recoverable: true, ...good }, native(1)),
+        { kind: 'valid', original: native(1), latest },
+      );
+    }
+  });
+  for (const [page, sandbox] of pages) {
+    await t.test(`a replacement whose non-redirect reply names another attempt with a methodKey, ${page}`, async st => {
+      const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+        'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement })],
+        'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: native(8), state: 'dispatched', methodKey: 'primary', canInlineRetry: false } }],
+      } });
+      flow.begin();
+      await settle();
+      const payment = flow.getSnapshot().payment;
+      assert.deepEqual(payment.kind === 'attempt' && [payment.view, payment.attempt.attemptRef], ['recreated', attempt], JSON.stringify(payment));
+    });
+  }
 });
 
 // The account handoff: the just-issued credential reaches completion with or without tab storage.

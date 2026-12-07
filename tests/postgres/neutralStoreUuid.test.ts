@@ -193,6 +193,8 @@ function uuidFixture(profile: string) {
     pool(options: ConstructorParameters<typeof Pool>[0]) {
       signal.throwIfAborted();
       const pool = new Pool(options);
+      // Keep the pool error observed during async teardown or forced database drops.
+      pool.on('error', () => {});
       pools.push(pool);
       return pool;
     },

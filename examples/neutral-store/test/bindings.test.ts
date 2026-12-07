@@ -17,7 +17,7 @@ import { createApplication } from '../host/server.ts';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
-import { composeNativeBindings } from '../host/native-composition.ts';
+import { composeNativeBindings, resolveOwnedPaymentComposition } from '../host/native-composition.ts';
 import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
 import { composeOperatorCapabilities } from '../host/operator-composition.ts';
 import { composeE4Capabilities, composePortalCapabilities } from '../host/e4-composition.ts';
@@ -1398,4 +1398,42 @@ test('account and catalogue HTTP contracts preserve response bytes and reject ma
   delete bindings.actions['storefront.catalogue'];
   assert.deepEqual(JSON.parse((await actionOn(port, 'storefront.catalogue', {})).bytes),
     { ok: false, code: 'host_binding_required' });
+});
+
+test('checkout.create validates request fields before resolving an unknown-SKU catalogue', async () => {
+  const bindings = pendingBindings();
+  let catalogueWalks = 0;
+  let boundCalls = 0;
+  bindings.resolveCatalogue = async () => {
+    catalogueWalks++;
+    return { ok: true, value: { products: [] } };
+  };
+  bindings.actions['checkout.create'] = async () => {
+    boundCalls++;
+    return { ok: true, value: null };
+  };
+  const result = await dispatchAction(bindings, 'checkout.create', {
+    cart: { ...cart, lines: [{ sku: 'UNKNOWN-SKU', quantity: config.offer.minUnits }] },
+  }, context);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'starter_input_invalid');
+  assert.equal(catalogueWalks, 0);
+  assert.equal(boundCalls, 0);
+});
+
+test('resolveOwnedPaymentComposition picks up ownedPaymentAdapters and ownedPaymentElement and refuses multiple adapters', () => {
+  const adapter = { capabilities: { providerKind: 'fixture_pay' } } as unknown as NonNullable<Parameters<typeof resolveOwnedPaymentComposition>[0]>['ownedPaymentAdapters'] extends readonly (infer T)[] | undefined ? T : never;
+  const element = { modulePath: '/assets/payment-element.mjs', csp: {} } as unknown as NonNullable<Parameters<typeof resolveOwnedPaymentComposition>[0]>['ownedPaymentElement'];
+  assert.deepEqual(resolveOwnedPaymentComposition({ ownedPaymentAdapters: [], ownedPaymentElement: element }), {
+    configuredPaymentAdapter: undefined,
+    paymentElement: undefined,
+  });
+  assert.deepEqual(resolveOwnedPaymentComposition({ ownedPaymentAdapters: [adapter], ownedPaymentElement: element }), {
+    configuredPaymentAdapter: adapter,
+    paymentElement: element,
+  });
+  assert.throws(
+    () => resolveOwnedPaymentComposition({ ownedPaymentAdapters: [adapter, adapter] }),
+    /starter_multiple_payment_adapters_unsupported/,
+  );
 });
