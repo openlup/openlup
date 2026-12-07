@@ -9374,6 +9374,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/risk/contracts/disputeAutomation.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/risk/contracts/externalFraud.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/risk/contracts/index.ts",
       "class": "public-output"
     },
@@ -9383,6 +9391,10 @@
     },
     {
       "path": "packages/platform/src/risk/contracts/types.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/risk/externalRiskConformance.ts",
       "class": "public-output"
     },
     {
@@ -12739,6 +12751,10 @@
     },
     {
       "path": "packages/platform/test/risk/contracts.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/risk/externalFraudAndDisputeConformance.test.ts",
       "class": "public-output"
     },
     {
