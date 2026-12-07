@@ -240,6 +240,103 @@ describe("checkout promotion-code adjustments", () => {
       atTime: "2026-07-14T10:00:00.000Z",
     });
   });
+
+  it("does not throw on a legacy-zeroed cart when a v2 product code is submitted", async () => {
+    const legacy = [legacyDiscount(3_000)];
+    const result = await applyPromotionCodesV2(baseInput({
+      referenceProductMinor: 3_000,
+      subtotalGrossMinor: 3_000,
+      shippingGrossMinor: 1_500,
+      discounts: legacy,
+      port: resolver(productCandidate({ valueBps: 8_000 })),
+    }));
+
+    expect(result.discounts).toEqual(legacy);
+    expect(result.codeRejections).toEqual([{ code: "SAVE80", reason: "better_price_exists" }]);
+  });
+
+  it("still applies a v2 free_shipping code on a legacy-zeroed cart without throwing", async () => {
+    const legacy = [legacyDiscount(3_000)];
+    const result = await applyPromotionCodesV2(baseInput({
+      referenceProductMinor: 3_000,
+      subtotalGrossMinor: 3_000,
+      shippingGrossMinor: 1_500,
+      discounts: legacy,
+      promoCodes: ["FREESHIP"],
+      port: resolver({ ...shippingCandidate(), code: "FREESHIP" }),
+    }));
+
+    expect(result.discounts).toEqual([
+      legacy[0],
+      expect.objectContaining({
+        code: "FREESHIP",
+        appliesTo: "shipping",
+        amountOffMinor: 1_500,
+        reasonCode: "promotion_code_v2",
+        promotionEngineVersion: "promotion-engine.v2",
+        floorApplied: false,
+      }),
+    ]);
+    expect(result.codeRejections).toEqual([]);
+  });
+
+  it("replaces a smaller matching legacy shipping discount with a v2 free_shipping code on a legacy-zeroed cart", async () => {
+    const legacyProduct = legacyDiscount(3_000);
+    const legacyShipping: CommerceQuoteDiscount = {
+      promotionId: "legacy-shipping",
+      code: "FREESHIP",
+      label: "Legacy partial shipping",
+      appliesTo: "shipping",
+      amountOffMinor: 500,
+      reasonCode: "promo:shipping",
+    };
+    const result = await applyPromotionCodesV2(baseInput({
+      referenceProductMinor: 3_000,
+      subtotalGrossMinor: 3_000,
+      shippingGrossMinor: 1_500,
+      discounts: [legacyProduct, legacyShipping],
+      promoCodes: ["FREESHIP"],
+      port: resolver({ ...shippingCandidate(), code: "FREESHIP" }),
+    }));
+
+    expect(result.discounts).toEqual([
+      legacyProduct,
+      expect.objectContaining({
+        code: "FREESHIP",
+        appliesTo: "shipping",
+        amountOffMinor: 1_500,
+        promotionEngineVersion: "promotion-engine.v2",
+      }),
+    ]);
+    expect(result.codeRejections).toEqual([]);
+  });
+
+  it("handles a sub-floor cart with v2 product and shipping codes cleanly", async () => {
+    const result = await applyPromotionCodesV2(baseInput({
+      referenceProductMinor: 50,
+      subtotalGrossMinor: 50,
+      shippingGrossMinor: 1_200,
+      promoCodes: ["SAVE80", "FREESHIP"],
+      port: resolver(
+        productCandidate({ code: "SAVE80", valueBps: 8_000 }),
+        {
+          ...shippingCandidate(),
+          codeId: "55555555-5555-4555-8555-555555555555",
+          code: "FREESHIP",
+        },
+      ),
+    }));
+
+    expect(result.discounts).toEqual([
+      expect.objectContaining({
+        code: "FREESHIP",
+        appliesTo: "shipping",
+        amountOffMinor: 1_200,
+        floorApplied: false,
+      }),
+    ]);
+    expect(result.codeRejections).toEqual([{ code: "SAVE80", reason: "better_price_exists" }]);
+  });
 });
 
 function baseInput(overrides: Partial<Parameters<typeof applyPromotionCodesV2>[0]> = {}) {

@@ -1,6 +1,6 @@
-import { evaluatePromotionAdjustmentsV2 } from "@openlup/core/promo";
 import type { PromotionCodeRejectionReason } from "@openlup/core/promo";
 import type { CommerceCodeRejection, CommerceCodeRejectionDetail, CommerceCodeRejectionReason, CommerceQuoteDiscount } from "../pricing/index.js";
+import { evaluateQuoteAdjustmentsV2 } from "./evaluateQuoteAdjustmentsV2.js";
 import type { PromotionCodeQuotePort } from "./promotionCodeQuotePort.js";
 export interface ApplyPromotionCodesV2Input {
   port?: PromotionCodeQuotePort;
@@ -59,7 +59,7 @@ export function createQuotePromotionCodeAdjustments({ minimumProductPayableMinor
     }
     const provisionalLegacyDiscounts = reduceProvisionalLegacyDiscounts(input.discounts, firstSubmittedByIdentity);
     const appliedLegacyCodes = new Set(provisionalLegacyDiscounts.flatMap((discount) => discount.code ? [normalize(discount.code)] : []));
-    const result = evaluatePromotionAdjustmentsV2(
+    const result = evaluateQuoteAdjustmentsV2(
       adjustmentContext(input, provisionalLegacyDiscounts),
       resolution.candidates,
     );
@@ -89,7 +89,7 @@ export function createQuotePromotionCodeAdjustments({ minimumProductPayableMinor
       const withoutMatchingLegacy = provisionalLegacyDiscounts.filter((discount) =>
         !(discount.appliesTo === appliesTo && discount.code && normalize(discount.code) === identity),
       );
-      const replacement = evaluatePromotionAdjustmentsV2(
+      const replacement = evaluateQuoteAdjustmentsV2(
         adjustmentContext(input, withoutMatchingLegacy),
         [candidate],
       ).adjustments[0];

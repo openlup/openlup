@@ -197,6 +197,26 @@ describe("payment state machine", () => {
       attempt: attempt({ status: "succeeded" }),
       event: event({ eventType: "payment.refunded", amountMinor: 0 }),
     })).toMatchObject({ ok: false, reason: "amount_mismatch" });
+    expect(applyProviderPaymentEvent({
+      intent: intent({ status: "succeeded" }),
+      attempt: attempt({ status: "succeeded" }),
+      event: event({ eventType: "payment.refunded", amountMinor: undefined }),
+    })).toMatchObject({ ok: false, reason: "amount_mismatch" });
+    expect(applyProviderPaymentEvent({
+      intent: intent({ status: "refunded" }),
+      attempt: attempt({ status: "succeeded" }),
+      event: event({ eventType: "payment.refunded", amountMinor: undefined }),
+    })).toMatchObject({ ok: false, reason: "amount_mismatch" });
+    expect(applyProviderPaymentEvent({
+      intent: intent({ status: "partially_refunded" }),
+      attempt: attempt({ status: "succeeded" }),
+      event: event({ eventType: "payment.refunded", amountMinor: undefined }),
+    })).toMatchObject({ ok: false, reason: "amount_mismatch" });
+    expect(applyProviderPaymentEvent({
+      intent: intent({ status: "refunded" }),
+      attempt: attempt({ status: "succeeded" }),
+      event: event({ eventType: "payment.refunded", amountMinor: 4200 }),
+    })).toMatchObject({ ok: true, value: { intent: { status: "refunded" } } });
   });
 
   it("records disputes except against a cancelled intent", () => {
