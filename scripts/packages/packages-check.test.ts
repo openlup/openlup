@@ -493,4 +493,44 @@ describe("API snapshot Migration blocks", () => {
     expect(compare(withdraw), "withdrawn, its gates file removed").toThrow(red);
     expect(compare((write, root) => { withdraw(write, root); write("packages/pub/CHANGELOG.md", changelog(BLOCK)); }), "the same with a block").not.toThrow();
   }, 60_000);
+  it("treats pure z.ZodEnum key-order and parenthesised string-union permutations as non-breaking, while refusing removals or renames", () => {
+    const enumBlock = (members: readonly string[]) => [
+      "export declare const statusSchema: z.ZodEnum<{",
+      ...members.map((m) => `    ${m}: "${m}";`),
+      "}>;",
+    ];
+    const from = (before: readonly string[], after: readonly string[]) =>
+      compare((write) => write(SNAPSHOT, snapshot(after)), { [SNAPSHOT]: snapshot(before) });
+
+    expect(
+      from(enumBlock(["draft", "created", "closed"]), enumBlock(["created", "closed", "draft"])),
+      "pure z.ZodEnum key reordering",
+    ).not.toThrow();
+    expect(
+      from(enumBlock(["draft", "created"]), enumBlock(["created", "draft", "archived"])),
+      "additive z.ZodEnum member with reordered keys",
+    ).not.toThrow();
+    expect(
+      from(enumBlock(["draft", "created", "closed"]), enumBlock(["draft", "created"])),
+      "removed z.ZodEnum member",
+    ).toThrow(red);
+    expect(
+      from(enumBlock(["draft", "created"]), enumBlock(["draft", "published"])),
+      "renamed z.ZodEnum member",
+    ).toThrow(red);
+    expect(
+      from(
+        ['declare const fields: readonly [...("alpha" | "beta" | "gamma")[]];'],
+        ['declare const fields: readonly [...("gamma" | "alpha" | "beta")[]];'],
+      ),
+      "pure parenthesised string-literal union reordering",
+    ).not.toThrow();
+    expect(
+      from(
+        ['declare const fields: readonly [...("alpha" | "beta" | "gamma")[]];'],
+        ['declare const fields: readonly [...("alpha" | "beta")[]];'],
+      ),
+      "removed member in parenthesised string-literal union",
+    ).toThrow(red);
+  }, 60_000);
 });
