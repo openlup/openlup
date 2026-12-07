@@ -217,6 +217,7 @@ describe("GCS-3 fails closed", () => {
     { signing: { algorithm: modes[0].algorithm, accessKeyId: pair.accessKeyId } },
     { signing: { ...options().signing, secretAccessKey: "" } },
     { signing: { ...options().signing, accessKeyId: " " } },
+    ...modes.map(({ algorithm }) => ({ signing: { ...options(algorithm).signing, accessKeyId: "fixture/extra" } })),
     { verifiedSignedUploadConstraints: new Set(["content_length", "other"]) },
   ])("rejects invalid factory input %#", (override) => {
     const { client } = xmlClient();
@@ -243,6 +244,24 @@ describe("GCS-3 fails closed", () => {
     const { client } = xmlClient();
     const blob = createGcsBlobStorage(client, { ...options(), verifiedSignedUploadConstraints: new Set() });
     await expect(blob.signedUploadUrl(input, { ...defaults, noOverwrite: true, ...override } as GcsSignedUploadOptions)).rejects.toThrow(code);
+    expect(signPut).not.toHaveBeenCalled();
+    expectUnused(client);
+  });
+
+  it.each(["signedUploadUrl", "urlFor", "upload"] as const)("redacts a signed PUT URL passed to %s as a raw key", async (operation) => {
+    const { client } = xmlClient();
+    const blob = createGcsBlobStorage(client, options());
+    const { url } = await blob.signedUploadUrl(key, defaults);
+    const signature = new URL(url).searchParams.get("X-Goog-Signature")!;
+    vi.mocked(signPut).mockClear();
+
+    const useAsKey = {
+      signedUploadUrl: () => blob.signedUploadUrl(url, defaults),
+      urlFor: () => blob.urlFor(url),
+      upload: () => blob.upload(url, new Uint8Array()),
+    };
+    const error = await Promise.resolve().then(async () => useAsKey[operation]()).catch((reason: unknown) => reason);
+    expectRedactedError(error, "blob_key_invalid", [url, signature]);
     expect(signPut).not.toHaveBeenCalled();
     expectUnused(client);
   });
@@ -275,11 +294,12 @@ describe("GCS-3 fails closed", () => {
 
   it("allows an unconstrained grant without verification and signs canonical spaces", async () => {
     const { client } = xmlClient();
-    const blob = createGcsBlobStorage(client, { bucket, signing: { algorithm: modes[0].algorithm, ...pair } });
+    const secretAccessKey = `${pair.secretAccessKey}/suffix`;
+    const blob = createGcsBlobStorage(client, { bucket, signing: { ...options().signing, secretAccessKey } });
     const contentType = 'text/plain; name="x  y"';
     const grant = await blob.signedUploadUrl(key, { ...defaults, contentType: `  ${contentType}  ` });
     expect(grant.headers).toEqual({ "Content-Type": contentType });
-    expect(verifies(grant, modes[0])).toBe(true);
+    expect(verifies(grant, modes[0], secretAccessKey)).toBe(true);
     expectUnused(client);
   });
 
@@ -317,6 +337,25 @@ function expectRedactedError(error: unknown, message: string, sentinels: string[
 runBlobPortContract("GCS XML", () => createGcsBlobStorage(xmlClient().client, options()));
 
 describe("GCS-4 composes the existing blob port", () => {
+  it("mints its own grant without accessing the client's legacy PUT presigner", async () => {
+    const { client } = xmlClient();
+    const transport = {
+      ...client,
+      async headObject(input: Parameters<S3ObjectClient["headObject"]>[0]) {
+        expect(this).toBe(transport);
+        return client.headObject(input);
+      },
+      get presignPutObject(): never {
+        throw new Error("legacy PUT presigner accessed");
+      },
+    };
+    const blob = createGcsBlobStorage(transport, options());
+    expect(verifies(await blob.signedUploadUrl(key, defaults), modes[0])).toBe(true);
+    expectUnused(client);
+    await expect(blob.exists(key)).resolves.toBe(false);
+    expect(client.headObject).toHaveBeenCalledWith({ Bucket: bucket, Key: key });
+  });
+
   it("delegates read capabilities only when supplied", async () => {
     const { client } = xmlClient();
     const { getObject, presignGetObject, ...writes } = client;
@@ -373,6 +412,19 @@ describe("GCS-4 composes the existing blob port", () => {
       const error = await blob.delete(invalid).catch((reason: unknown) => reason);
       expectRedactedError(error, "blob_key_invalid", [signature]);
     }
+    expectUnused(client);
+  });
+
+  it.each([
+    "https:/storage.googleapis.com/other-bucket/a",
+    `HTTPS:/storage.googleapis.com/${bucket}/a`,
+    ` http:storage.googleapis.com/${bucket}/a`,
+    "https:invalid%host/object.bin",
+  ])("rejects a noncanonical HTTP(S) URL before deleting %s", async (input) => {
+    const { client } = xmlClient();
+    const blob = createGcsBlobStorage(client, options());
+    const error = await blob.delete(input).catch((reason: unknown) => reason);
+    expectRedactedError(error, "blob_key_invalid", [input]);
     expectUnused(client);
   });
 

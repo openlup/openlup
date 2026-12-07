@@ -57,7 +57,7 @@ export function createGcsBlobStorage(
   if (
     typeof bucket !== "string" || !/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(bucket)
     || typeof algorithm !== "string" || !Object.hasOwn(signingModes, algorithm)
-    || !isHmacInput(accessKeyId) || !isHmacInput(secretAccessKey)
+    || !isHmacInput(accessKeyId) || accessKeyId.includes("/") || !isHmacInput(secretAccessKey)
   ) {
     throw invalidConfiguration();
   }
@@ -70,7 +70,14 @@ export function createGcsBlobStorage(
   }
 
   const baseUrl = `https://${host}/${bucket}`;
-  const delegate = createS3BlobStorage(client, { bucket, baseUrl, defaultContentType });
+  const delegate = createS3BlobStorage({
+    putObject: (input) => client.putObject(input),
+    headObject: (input) => client.headObject(input),
+    deleteObject: (input) => client.deleteObject(input),
+    listObjectsV2: (input) => client.listObjectsV2(input),
+    getObject: client.getObject?.bind(client),
+    presignGetObject: client.presignGetObject?.bind(client),
+  }, { bucket, baseUrl, defaultContentType });
   function urlFor(key: string): string {
     return `https://${host}${objectPath(bucket, key)}`;
   }
@@ -99,6 +106,8 @@ export function createGcsBlobStorage(
           key = keyOrUrl.slice(baseUrl.length + 1).split("/").map(decodeURIComponent).join("/");
           if (urlFor(key) !== keyOrUrl) throw invalidKey();
         } else {
+          // HTTP(S) URLs can omit slashes or start with spaces and still parse as URLs.
+          if (/^ *https?:/i.test(keyOrUrl)) throw invalidKey();
           assertObjectKey(key);
         }
       } catch {
@@ -171,10 +180,14 @@ function objectPath(bucket: string, key: string): string {
 }
 
 function assertObjectKey(key: string): string {
-  const validated = assertSafeBlobKey(key);
+  try {
+    assertSafeBlobKey(key);
+  } catch {
+    throw invalidKey();
+  }
   // In Unicode mode a matched surrogate is unpaired. Paired surrogates form one code point.
-  if (/[\uD800-\uDFFF]/u.test(validated)) throw invalidKey();
-  return validated;
+  if (/[\uD800-\uDFFF]/u.test(key)) throw invalidKey();
+  return key;
 }
 
 function encode(value: string): string {
