@@ -291,6 +291,8 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
     if (key[0] !== "routine" || extension === "pg_trgm") continue;
     const reference = "routine " + (ordinal + 1);
     const refuse = () => { throw new RestoreFailure("dependency", reference); };
+    const mappedLiteral = (token) => ["string", "escape-string", "dollar-string"].includes(token.kind)
+      && projector.mapping.has(token.value) && projector.mapping.get(token.value) !== token.value;
     if (!["sql", "plpgsql"].includes(definition.language) || definition.kind === "a") refuse();
     const settings = definition.settings ?? [];
     const searchPath = settings[0]?.startsWith("search_path=") ? settings[0].slice("search_path=".length) : null;
@@ -317,10 +319,13 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
           || name?.toLowerCase() === "search_path" && (["SET", "RESET"].includes(previous)
             || ["LOCAL", "SESSION"].includes(previous) && word(tokens[index - 2]) === "SET")
           || name === "all" && ["RESET", "DISCARD"].includes(previous)) refuse();
-        if (["string", "escape-string", "dollar-string"].includes(token.kind)
-          && projector.mapping.has(token.value) && projector.mapping.get(token.value) !== token.value) refuse();
+        if (mappedLiteral(token)) refuse();
       }
     }
+    // Argument defaults live in the rendered header, outside the body. A
+    // SQL-standard body is the suffix of the rendering; a quoted body is one token.
+    const header = definition.parsed ? definition.sql.slice(0, definition.sql.length - body.length) : definition.sql;
+    if (sqlTokens(header, reference, { complete: false, check: "dependency" }).flat().some(mappedLiteral)) refuse();
   }
 }
 

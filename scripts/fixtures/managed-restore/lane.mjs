@@ -196,10 +196,6 @@ async function ready(container) {
   throw new Error("fenced fixture PostgreSQL readiness failed");
 }
 
-function sql(container, user, database, input, check) {
-  return dockerCommand(["exec", "-i", container, "psql", "-X", "-w", "-qAt", "-U", user, "-d", database, "-v", "ON_ERROR_STOP=1"], { input, check });
-}
-
 function endpoint(prefix, host, user, database) {
   return Object.fromEntries(Object.entries({ PGHOST: host, PGPORT: "5432", PGUSER: user, PGDATABASE: database,
     PGSSLMODE: "disable" }).map(([name, value]) => [prefix + "_" + name, value]));
@@ -260,6 +256,9 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
     requireFixture(credentialsScoped(sentinels, args, options.environment ?? processEnvironment, allowed), "Docker child credential scope");
     return dockerCommand(args, options);
   };
+  // Admin SQL runs over the in-container socket; it still passes the child credential guard.
+  const sql = (container, user, database, input, check) =>
+    docker(["exec", "-i", container, "psql", "-X", "-w", "-qAt", "-U", user, "-d", database, "-v", "ON_ERROR_STOP=1"], { input, check });
   const launchAuth = (args, service, check) => {
     const environment = authEnvs[service];
     requireFixture(!Object.keys(environment).some((key) => /^(?:SOURCE_|TARGET_)?PG/u.test(key)), "Auth child connection scope");
@@ -335,8 +334,9 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
     };
     for (const [host, user, database] of [[source, "supabase_admin", "fixture_source"],
       [target, cloud ? targetBootstrap : "postgres", "fixture_target"]]) {
-      const probe = spawnSync("docker", ["exec", tools, "psql", "-X", "-w", "-h", host, "-U", user, "-d", database,
-        "-c", "SELECT 1"], { stdio: "ignore" });
+      const probeArgs = ["exec", tools, "psql", "-X", "-w", "-h", host, "-U", user, "-d", database, "-c", "SELECT 1"];
+      requireFixture(credentialsScoped(sentinels, probeArgs, processEnvironment), "Docker child credential scope");
+      const probe = spawnSync("docker", probeArgs, { stdio: "ignore" });
       requireFixture(probe.status === 2, "TCP client requires fixture credential");
     }
     const args = ["--restore", "--source-profile", "hosted-supabase-v1", "--capture-dir", captures,
@@ -437,6 +437,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         ["CREATE TABLE public.child () INHERITS (public.fixture_access);", "DROP TABLE public.child;", "restore/selection (inheritance)"],
         ["CREATE FUNCTION public.ambient_fn() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN hidden_fn(); END $$;",
           "DROP FUNCTION public.ambient_fn();", "restore/dependency (routine"],
+        ["CREATE FUNCTION public.default_owner(name text DEFAULT 'before_owner') RETURNS text LANGUAGE sql RETURN name;",
+          "DROP FUNCTION public.default_owner(text);", "restore/dependency (routine"],
         ["ALTER ROLE postgres BYPASSRLS; ALTER ROLE postgres SET row_security=off;",
           "ALTER ROLE postgres NOBYPASSRLS; ALTER ROLE postgres RESET row_security;", "restore/target (BYPASSRLS"],
       ]) {
