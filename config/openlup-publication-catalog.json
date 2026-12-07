@@ -24694,10 +24694,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/shipping/shippingConsumer.test.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/alert-dialog.tsx",
       "class": "public-output"
     },
@@ -32402,6 +32398,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/shippingConsumer.test.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/shippingNative.test.ts",
       "class": "public-output"
     },
@@ -32547,6 +32547,10 @@
     },
     {
       "path": "tests/postgres/subscriptionPublicRenewalFixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/subscriptionPublicRenewalRestart.test.ts",
       "class": "public-output"
     },
     {

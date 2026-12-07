@@ -895,6 +895,19 @@
     "tests/postgres/settingsWave3aPolicies.test.ts": [
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/shippingConsumer.test.tsx": [
+      "@src",
+      "packages/core/",
+      "packages/platform/",
+      "server/adapters/postgres/commerceSettings.ts",
+      "server/adapters/postgres/dataGateway.ts",
+      "server/adapters/postgres/migrationRunner.ts",
+      "server/domains/shipping/staticDeliverySelectionPort.ts",
+      "src/components/admin/ShippingRateCard.tsx",
+      "src/components/shipping/DeliveryMethodCard.tsx",
+      "src/components/shipping/ShippingFieldsCard.tsx",
+      "supabase/"
+    ],
     "tests/postgres/shippingNative.test.ts": [
       "@src"
     ],
@@ -967,6 +980,17 @@
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/subscriptionPublicRenewal.test.ts": [
+      "@src",
+      "docs/platform/SUBSCRIPTION_WORKFLOWS.md",
+      "packages/core/docs/guide/upgrade/database-migrations.md",
+      "packages/core/docs/guide/upgrade/v1-4-0.md",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalCases.ts",
+      "tests/postgres/subscriptionPublicRenewalFixture.ts",
+      "tests/postgres/subscriptionStockWaitCases.ts"
+    ],
+    "tests/postgres/subscriptionPublicRenewalRestart.test.ts": [
       "@src",
       "docs/platform/SUBSCRIPTION_WORKFLOWS.md",
       "packages/core/docs/guide/upgrade/database-migrations.md",

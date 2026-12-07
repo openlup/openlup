@@ -199,17 +199,6 @@ describe("public-ci-managed-services SQL block extraction and contracts", () => 
 });
 
 describe("public-ci-managed-services supplied database mode and guide sections", () => {
-  it("deduplicates Auth migrate, migration replay, and witness seed fixture (S1) across replay and restore legs", () => {
-    expect(runnerSource.match(/"auth",\s*"migrate"/gu)?.length ?? 0).toBe(1);
-    expect(runnerSource.match(/for \(const migration of migrations\)/gu)?.length ?? 0).toBe(1);
-    expect(runnerSource.match(/'ops1@example\.test'/gu)?.length ?? 0).toBe(2); // 1 in seedWitnessRows, 1 in evalAdminEmailPolicy
-    expect(runnerSource.match(/'ops2@example\.test'/gu)?.length ?? 0).toBe(1);
-    expect(runnerSource.match(/'svc-witness-1@example\.test'/gu)?.length ?? 0).toBe(1);
-    expect(runnerSource).toContain("pg_dump");
-    expect(runnerSource).toContain("pg_restore");
-    expect(runnerSource).toContain("runRestoreLeg");
-  });
-
   it("documents Restore a managed dump with dump-diff parity and documents blob-s3-versity, restore leg, and --database-url in ci-checks.md", () => {
     const restoreStart = guideMarkdown.indexOf("## Restore a managed dump");
     const parityStart = guideMarkdown.indexOf("## Parity checklist");

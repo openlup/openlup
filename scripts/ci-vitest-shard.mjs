@@ -21,6 +21,7 @@ import { refreshShardWeights } from "./ci-vitest-refresh-weights.mjs";
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_WEIGHTS_PATH = "config/vitest-shard-weights.json";
 export const DEFAULT_POSTGRES_DURATION_MS = 45_000;
+export const DEFAULT_SCRIPT_DURATION_MS = 2_000;
 export const SHARD_PLAN_SCHEMA_VERSION = 1;
 export { DEFAULT_QUARANTINE_PATH };
 const DEFAULT_QUARANTINE_RETRY = 2;
@@ -29,9 +30,14 @@ export const MAX_FLAKY_RETRY_FILES = 10;
 const RUN_ERRORS_REPORTER_PATH = resolve(REPOSITORY_ROOT, "scripts/ci-vitest-run-errors-reporter.mjs");
 
 export function fallbackDurationMs(filePath, defaultDurationMs) {
-  return filePath.startsWith("tests/postgres/")
-    ? Math.max(defaultDurationMs, DEFAULT_POSTGRES_DURATION_MS)
-    : defaultDurationMs;
+  if (filePath.startsWith("tests/postgres/")
+    || (filePath.startsWith("packages/platform/test/") && /postgres/i.test(filePath))) {
+    return Math.max(defaultDurationMs, DEFAULT_POSTGRES_DURATION_MS);
+  }
+  if (filePath.startsWith("scripts/")) {
+    return Math.max(defaultDurationMs, DEFAULT_SCRIPT_DURATION_MS);
+  }
+  return defaultDurationMs;
 }
 
 function compareCodeUnits(left, right) {

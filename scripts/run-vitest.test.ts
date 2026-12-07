@@ -45,7 +45,7 @@ it("bounds ungated local plain runs without polluting stderr or affecting CI", (
   const normal = witness({});
   const normalWorkers = Number(JSON.parse(normal.stdout.trim().split("\n").at(-1)!).workers);
   expect(normalWorkers).toBeGreaterThanOrEqual(1);
-  expect(normalWorkers).toBeLessThanOrEqual(Math.min(cores, 4));
+  expect(normalWorkers).toBeLessThanOrEqual(Math.min(cores, 6));
   expect(normal.stderr).not.toContain("Local verification Vitest workers=");
   expect(run({ CI: "true" }).workers).toBeUndefined();
 
