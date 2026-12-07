@@ -1061,38 +1061,6 @@ async function completeStorefrontProof(directory, tag, reports) {
   return 0;
 }
 
-function fixtureBuildInputDigest(rootDir) {
-  const hash = createHash('sha256');
-  const hashFile = file => {
-    if (!existsSync(file) || !lstatSync(file).isFile()) return;
-    hash.update(relative(rootDir, file).split(sep).join('/'));
-    hash.update('\0');
-    hash.update(readFileSync(file));
-    hash.update('\0');
-  };
-  const walk = dir => {
-    if (!existsSync(dir)) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) hashFile(full);
-    }
-  };
-  for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'index.html', 'client-unit.mjs', 'lifecycle.mjs']) {
-    hashFile(join(rootDir, file));
-  }
-  for (const dir of ['src', 'shared', 'owned', 'host', 'fixture-browser', 'public']) walk(join(rootDir, dir));
-  return hash.digest('hex');
-}
-
-function fixtureBuildOutputsPresent(rootDir, proof) {
-  if (!existsSync(join(rootDir, 'dist/index.html'))) return false;
-  if (!existsSync(join(rootDir, '.context/fixture-browser/fixture-payment-element.js'))) return false;
-  if (proof?.host?.client && !existsSync(join(rootDir, 'owned/client/dist/index.html'))) return false;
-  return true;
-}
-
 async function storefrontProofFixture(argv) {
   const command = 'Run `npm run proof:fixture`.';
   const tier = 'fixture_preview';
@@ -1131,6 +1099,7 @@ async function storefrontProofFixture(argv) {
     process.exitCode = 2;
     return;
   }
+  const { fixtureBuildInputDigest, fixtureBuildOutputsPresent } = await import('./host/client-builds.ts');
   const stampFile = join(kit.verdictDirectory, 'fixture-build-stamp.json');
   const buildDigest = fixtureBuildInputDigest(root);
   let cachedBuild = false;

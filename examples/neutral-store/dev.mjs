@@ -11,7 +11,7 @@ if (!['darwin', 'linux'].includes(process.platform)) throw clientRefusal('starte
   'Use the starter on macOS or Linux.');
 if (rawArgs[0] === '--serve-single-port') {
   const hostServeArgs = rawArgs.slice(1);
-  process.argv = [process.argv[0], 'host/server.ts', ...hostServeArgs];
+  process.argv = [process.argv[0], process.argv[1], ...hostServeArgs];
   const currentUnit = readClientUnit(root);
   const tools = admitApplicationClient(root, currentUnit);
   const { startHostApplication } = await import('./host/server.ts');
@@ -100,6 +100,12 @@ process.on('SIGTERM', () => void shutdown(0));
 try {
   const tools = admitApplicationClient(root, unit);
   let status = runClientTask(root, 'build', unit);
+  if (!status && useSinglePort && (!unit || unit.paths !== 'all') && options.dataMode !== 'fixture') {
+    const [file, buildArgs] = tools
+      ? [process.execPath, [tools.vite, 'build', '--configLoader', 'runner']]
+      : ['npm', ['run', 'build']];
+    status = spawnSync(file, buildArgs, { cwd: root, stdio: 'inherit' }).status ?? 1;
+  }
   if (!status && options.dataMode === 'fixture') {
     const [file, buildArgs] = tools
       ? [process.execPath, [tools.vite, 'build', '--mode', 'fixture', '--configLoader', 'runner']]

@@ -24,6 +24,7 @@ import { createFixtureHost, fixtureObserverAddress, fixtureScenarioAddress, fixt
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { actionAdmissionDocs } from '../host/origin-policy.ts';
 import { createApplication, type ViteDevSlot } from '../host/server.ts';
+import { fixtureBuildInputDigest, fixtureBuildOutputsPresent } from '../host/client-builds.ts';
 import { admitApplicationClient } from '../client-unit.mjs';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
@@ -1428,5 +1429,66 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
     viteServer.closeIdleConnections();
     viteServer.closeAllConnections();
     await new Promise<void>(resolve => viteServer.close(() => resolve()));
+  }
+
+  // CLI dev.mjs --serve-single-port starts once (no double-start EADDRINUSE) and serves Vite + SPA routes.
+  const cliChild = spawn(process.execPath, ['--experimental-strip-types', 'dev.mjs', '--serve-single-port', '--data-mode', 'fixture', '--port', '0'], {
+    cwd: root,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let cliStderr = '';
+  cliChild.stderr.on('data', chunk => { cliStderr += String(chunk); });
+  try {
+    const cliOrigin = await new Promise<string>((resolve, reject) => {
+      let stdout = '';
+      cliChild.stdout.on('data', chunk => {
+        stdout += String(chunk);
+        const match = /Fixture preview:\s+(http:\/\/127\.0\.0\.1:\d+)/u.exec(stdout);
+        if (match?.[1]) resolve(match[1]);
+      });
+      cliChild.once('exit', (code, signal) => reject(new Error(`dev.mjs exited early (${code ?? signal}): ${cliStderr}`)));
+    });
+    const [cliSpa, cliVite, cliMissing] = await Promise.all([
+      fetch(`${cliOrigin}/products/d3-2.5mg`),
+      fetch(`${cliOrigin}/@vite/client`),
+      fetch(`${cliOrigin}/assets/missing.js`),
+    ]);
+    assert.equal(cliSpa.status, 200);
+    assert.match(await cliSpa.text(), /\/@vite\/client/u);
+    assert.equal(cliVite.status, 200);
+    await cliVite.body?.cancel();
+    assert.equal(cliMissing.status, 404);
+    await cliMissing.body?.cancel();
+    assert.doesNotMatch(cliStderr, /EADDRINUSE/u);
+  } finally {
+    if (cliChild.exitCode === null && cliChild.signalCode === null) {
+      const closed = once(cliChild, 'close');
+      cliChild.kill('SIGTERM');
+      await closed;
+    }
+  }
+
+  // Build stamp cache invalidates on client/ and tsconfig.client-types.json edits and checks configured outputDirectory.
+  const cacheApp = await mkdtemp(join(tmpdir(), 'fixture-build-cache-'));
+  try {
+    await mkdir(join(cacheApp, 'client'), { recursive: true });
+    await mkdir(join(cacheApp, '.context/fixture-browser'), { recursive: true });
+    await mkdir(join(cacheApp, 'custom-owned/dist'), { recursive: true });
+    await writeFile(join(cacheApp, 'client/main.ts'), 'export const a = 1;\n');
+    await writeFile(join(cacheApp, 'tsconfig.client-types.json'), '{"compilerOptions":{}}\n');
+    const digestBefore = fixtureBuildInputDigest(cacheApp);
+    await writeFile(join(cacheApp, 'client/main.ts'), 'export const a = 2;\n');
+    const digestAfterClient = fixtureBuildInputDigest(cacheApp);
+    assert.notEqual(digestAfterClient, digestBefore);
+    await writeFile(join(cacheApp, 'tsconfig.client-types.json'), '{"compilerOptions":{"strict":true}}\n');
+    assert.notEqual(fixtureBuildInputDigest(cacheApp), digestAfterClient);
+    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: 'all', outputDirectory: 'custom-owned/dist' } } }), false);
+    await writeFile(join(cacheApp, '.context/fixture-browser/fixture-payment-element.js'), '');
+    await writeFile(join(cacheApp, 'custom-owned/dist/index.html'), '<!doctype html>');
+    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: 'all', outputDirectory: 'custom-owned/dist' } } }), true);
+    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: ['/checkout'], outputDirectory: 'custom-owned/dist' } } }), false);
+  } finally {
+    await rm(cacheApp, { recursive: true, force: true });
   }
 });
