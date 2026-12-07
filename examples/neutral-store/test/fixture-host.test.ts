@@ -8,6 +8,7 @@ import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { env } from 'node:process';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { request as playwrightRequest } from '@playwright/test';
@@ -1454,7 +1455,7 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
   // without leaking inherited OPENLUP_DEV_DATA_MODE=fixture into preview transforms.
   const scope = childScope(t, childTestTimeoutMs);
   const cliChild = scope.watch(process.execPath, ['--experimental-strip-types', 'dev.mjs', '--serve-single-port', '--port', '0'], {
-    cwd: root, env: { ...process.env, OPENLUP_DEV_DATA_MODE: 'fixture' },
+    cwd: root, env: { ...env, OPENLUP_DEV_DATA_MODE: 'fixture' },
   });
   let cliStderr = '';
   cliChild.child.stderr?.on('data', chunk => { cliStderr += String(chunk); });
