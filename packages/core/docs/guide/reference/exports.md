@@ -52,6 +52,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./adapter-kit` | rail | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/adapter-kit.api.md) |
 | `./bff` | rail | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/bff.api.md) |
 | `./blob` | rail | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/blob.api.md) |
+| `./blob/gcs` | rail | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/blob-gcs.api.md) |
 | `./catalog` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/catalog.api.md) |
 | `./catalog/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/catalog-contracts.api.md) |
 | `./catalog/testing` | capability | testing | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/api/catalog-testing.api.md) |

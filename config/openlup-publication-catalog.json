@@ -4278,6 +4278,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/api/blob-gcs.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/api/blob.api.md",
       "class": "public-output"
     },
@@ -4903,6 +4907,14 @@
     },
     {
       "path": "packages/platform/src/blob/filesystem.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/blob/gcs/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/blob/gcs/signPut.ts",
       "class": "public-output"
     },
     {
@@ -10335,6 +10347,14 @@
     },
     {
       "path": "packages/platform/test/blob/filesystem.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/blob/gcs.live.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/blob/gcs.test.ts",
       "class": "public-output"
     },
     {

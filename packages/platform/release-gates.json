@@ -64,6 +64,17 @@
       "entrypoint": "dist/blob/index.d.ts",
       "snapshot": "api/blob.api.md"
     },
+    "./blob/gcs": {
+      "role": "rail",
+      "maturity": "experimental",
+      "compatibilityPolicy": "experimental",
+      "packageSmokeEvidence": [
+        "test/packageBoundary.test.ts",
+        "test/blob/gcs.test.ts"
+      ],
+      "entrypoint": "dist/blob/gcs/index.d.ts",
+      "snapshot": "api/blob-gcs.api.md"
+    },
     "./catalog": {
       "role": "capability",
       "maturity": "stable",

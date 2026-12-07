@@ -373,3 +373,48 @@ export function compileReferenceDelegationTypes(consumer: string, compiler: stri
     command(process.execPath, [compiler, "-p", configuration], consumer);
   }
 }
+
+/** Compile and emit the GCS runtime witness using only the installed declarations. */
+export function compileGcsConsumer(consumer: string, compiler: string): void {
+  const file = join(consumer, "gcs-proof.ts");
+  writeFileSync(file, `
+import assert from "node:assert/strict";
+import { mock } from "node:test";
+import type { BlobStoragePort } from "@openlup/core/platform-runtime";
+import * as stableBlob from "@openlup/platform/blob";
+import { createGcsBlobStorage, type GcsBlobOptions, type GcsSignedUploadOptions } from "@openlup/platform/blob/gcs";
+
+assert.equal(Object.hasOwn(stableBlob, "createGcsBlobStorage"), false);
+const unexpected = async (): Promise<never> => { throw new Error("GCS grant consulted storage"); };
+const client = { putObject: unexpected, headObject: unexpected, deleteObject: unexpected, listObjectsV2: unexpected };
+const config = {
+  bucket: "fixture-bucket",
+  signing: { algorithm: "GOOG4-HMAC-SHA256", accessKeyId: "fixture-access", secretAccessKey: "fixture-secret" },
+  verifiedSignedUploadConstraints: new Set(["no_overwrite", "content_length_range"]),
+} satisfies GcsBlobOptions;
+const request = {
+  contentType: "application/octet-stream", expiresInSeconds: 300, noOverwrite: true, maxBytes: 4,
+} satisfies GcsSignedUploadOptions;
+const gcs = createGcsBlobStorage(client, config);
+const port: BlobStoragePort = gcs;
+assert.equal(port, gcs);
+mock.timers.enable({ apis: ["Date"], now: new Date("2035-06-01T12:00:00Z") });
+try {
+  const grant = await gcs.signedUploadUrl("reports/size 4 + café%!.bin", request);
+  assert.equal(grant.method, "PUT");
+  assert.deepEqual(grant.headers, {
+    "Content-Type": "application/octet-stream",
+    "x-goog-if-generation-match": "0",
+    "x-goog-content-length-range": "0,4",
+  });
+  const url = new URL(grant.url);
+  assert.equal(url.origin + url.pathname, "https://storage.googleapis.com/fixture-bucket/reports/size%204%20%2B%20caf%C3%A9%25%21.bin");
+  assert.equal(url.searchParams.get("X-Goog-Signature"), "7d7457bfb402d16f479d6e751ebd8f47359b2cb2e7402174ddbf87dc1acf803f");
+} finally {
+  mock.timers.reset();
+}
+`);
+  command(process.execPath, [
+    compiler, "--ignoreConfig", "--module", "NodeNext", "--target", "ES2022", "--strict", "--types", "node", file,
+  ], consumer, isolatedConsumerEnv());
+}

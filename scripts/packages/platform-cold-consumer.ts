@@ -12,7 +12,7 @@ import { REFERENCE_DELEGATION_CONSUMER_PROOF } from "./reference-delegation-cons
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from "./pack-manifest-input.ts";
 import { proveDistributionCliConsumer } from "./distribution-cli-proof.ts";
 import { OPTIONAL_PEERS, assertConsumerIsolation, assertExportInventoryWithAdapters, command, consumerNode, killProcessGroup, platformConsumerInstallArgs, root, spawnNeutralStarterConsumer } from "./cold-consumer/harness.ts";
-import { compileConsumerWithTax, compileMarketingAnalyticsConsumer, compileOperationsConsumer, compileReferenceDelegationTypes, compileS3LoaderConsumer } from "./cold-consumer/compiler.ts";
+import { compileConsumerWithTax, compileGcsConsumer, compileMarketingAnalyticsConsumer, compileOperationsConsumer, compileReferenceDelegationTypes, compileS3LoaderConsumer } from "./cold-consumer/compiler.ts";
 import { ACCOUNT_SUPPORT_COMPOSITION_PROOFS, ACCOUNT_SUPPORT_READ_SCENARIOS, type AccountSupportReadScenarioResult, proveAccountSupportCompositionConsumer, proveAccountSupportConsumer, proveAccountSupportReadsConsumer, proveSavedAddressFormatsConsumer, proveSelfServiceConsumer } from "./cold-consumer/account-support.ts";
 import { catalogMigrationExpectations, proveCatalogCompositionConsumer, proveCatalogConformanceConsumer, proveCatalogPricingPromotionsConsumer } from "./cold-consumer/catalog.ts";
 import { proveCommerceConsumer, proveCommerceServerConsumer, proveInvoicingConsumer, proveNativeDestinationConsumer, proveTaxAdapterConsumer, proveTaxLocalRateTableConsumer } from "./cold-consumer/commerce.ts";
@@ -84,6 +84,7 @@ export const NON_ADAPTER_ENTRIES = [
   "payments/testing",
   "shipping/testing",
   "bff",
+  "blob/gcs",
   "catalog/contracts",
   "communications/contracts",
   "communications/testing",
@@ -236,6 +237,9 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
       proveNativeDestinationConsumer(consumer, compiler);
       compileConsumer(consumer, entries, compiler);
       compileS3LoaderConsumer(consumer, compiler);
+      compileGcsConsumer(consumer, compiler);
+      consumerNode(consumer, 'await import("./gcs-proof.js");');
+      console.log("GCS cold consumer: signed PUT and stable blob export boundary passed");
       compileReferenceDelegationTypes(consumer, compiler);
       for (const proof of RISK_WORKFLOW_PROOFS) proveRiskWorkflowConsumer(consumer, compiler, proof);
       proveTaxLocalRateTableConsumer(consumer);

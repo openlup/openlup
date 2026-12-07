@@ -183,6 +183,79 @@ In the bucket's CORS rules, allow the application's origin, `PUT`,
 `Content-Type` and, for create-only uploads, `If-None-Match`. Non-browser
 clients should supply the returned headers with the exact-size body.
 
+### Constrain signed Cloud Storage uploads
+
+Compose the experimental `@openlup/platform/blob/gcs` entry with the
+[Cloud Storage XML client settings](run-managed-sql-on-plain-postgresql.md#first-target-cloud-sql-and-cloud-storage)
+for the same private bucket and HMAC pair. Use path-style addressing and
+`BLOB_S3_CHECKSUMS=when_required`. Select `PLATFORM_BLOB=s3` for this binder.
+
+```ts
+import { createS3ClientFromEnv } from "@openlup/platform/blob";
+import { createGcsBlobStorage } from "@openlup/platform/blob/gcs";
+import { createBundleComposer } from "@openlup/platform/composition";
+
+export function configureBlob(
+  env: Record<string, string | undefined>,
+  config: { bucket: string; accessKeyId: string; secretAccessKey: string },
+) {
+  const { bucket, ...pair } = config;
+  const blob = createGcsBlobStorage(createS3ClientFromEnv(env), {
+    bucket,
+    signing: { algorithm: "GOOG4-HMAC-SHA256", ...pair },
+    verifiedSignedUploadConstraints: new Set(["no_overwrite", "content_length_range"]),
+  });
+  const compose = createBundleComposer({
+    blob: (capability) => capability === "s3" ? blob : null,
+  });
+  return { blob, compose };
+}
+
+export function issueUpload(blob: ReturnType<typeof configureBlob>["blob"], key: string) {
+  return blob.signedUploadUrl(key, {
+    expiresInSeconds: 120,
+    contentType: "application/octet-stream",
+    noOverwrite: true,
+    maxBytes: 4096,
+  });
+}
+```
+
+Keep the typed handle in the server's grant issuer. Authorize the key and
+apply quotas before minting. Minting does no storage I/O. The endpoint
+enforces `x-goog-if-generation-match: 0` against live generations. A
+competing PUT fails without changing the generation or bytes. Deleting the
+live generation separately allows an unexpired grant to recreate it.
+Treat failed PUTs as failures and keep provider error codes.
+
+Start with GOOG4 range or AWS4 exact length. A max-only grant requires
+`content_length_range`. With `content_length` verified, request
+`maxBytes: 4, contentLengthBytes: 3` to sign an exact three-byte body within
+the cap. Bounds are inclusive and accept zero. AWS4 range requires separate
+qualification. An empty verification set permits unconstrained grants.
+
+Before attesting, qualify the requested combinations for the endpoint,
+bucket, algorithm, HMAC identity and service and client configuration.
+Requalify and create a fresh factory after changes, including key rotation.
+From a built checkout, supply the process-scoped `BLOB_S3_*` bucket and HMAC
+inputs for a disposable private bucket with versioning and soft delete off.
+The principal must be able to overwrite, read and delete test objects.
+
+```sh
+node --import tsx packages/platform/test/blob/gcs.live.ts --live --algorithm GOOG4-HMAC-SHA256 --size range
+node --import tsx packages/platform/test/blob/gcs.live.ts --live --algorithm AWS4-HMAC-SHA256 --size exact
+```
+
+The opt-in runner requires `412 PreconditionFailed` and unchanged generation,
+size and bytes on replay. A `403 AccessDenied` leaves the mode unqualified.
+
+Use the [signed-file helper above](#constrain-signed-s3-uploads) with a
+known-size `File` or `Blob`. Fetch supplies Host and Content-Length. Allow
+the application's origin, `PUT`, `Content-Type`, and the selected
+`x-goog-if-generation-match` and `x-goog-content-length-range` headers in
+bucket CORS. Test preflight and a PUT from that origin. Non-browser callers
+send the returned header values with the corresponding body.
+
 ## Select background work
 
 Supply `cron` to `serveNode` to register in-process timers. Use the deployment's

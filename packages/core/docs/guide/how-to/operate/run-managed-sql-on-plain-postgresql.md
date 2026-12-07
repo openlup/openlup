@@ -668,7 +668,9 @@ under the [install support policy](https://github.com/openlup/openlup/blob/openl
   `@openlup/platform` `s3` blob adapter: set
   `BLOB_S3_ENDPOINT=https://storage.googleapis.com`, `BLOB_S3_BUCKET=<bucket>`,
   and `BLOB_S3_REGION=auto` (or the bucket's region); set
-  `BLOB_S3_FORCE_PATH_STYLE=true` when path-style addressing is required.
+  `BLOB_S3_FORCE_PATH_STYLE=true` when path-style addressing is required. For
+  create-only, exact-length and capped signed PUTs, see
+  [Constrain signed Cloud Storage uploads](self-host.md#constrain-signed-cloud-storage-uploads).
 - **HMAC keys:** Create a dedicated service-account HMAC key pair and pass it
   via `BLOB_S3_ACCESS_KEY_ID` and `BLOB_S3_SECRET_ACCESS_KEY` (avoid
   user-account HMAC keys). The HMAC key inherits the service account's IAM

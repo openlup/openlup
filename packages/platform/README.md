@@ -122,6 +122,7 @@ Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualifie
 | `./adapter-kit` | rail | experimental |
 | `./bff` | rail | stable |
 | `./blob` | rail | stable |
+| `./blob/gcs` | rail | experimental |
 | `./catalog` | capability | stable |
 | `./catalog/contracts` | capability | stable |
 | `./catalog/testing` | capability | testing |
