@@ -130,14 +130,21 @@ describe("vercel blob storage", () => {
       { hasMore: true, cursor: "" },
       { hasMore: true, cursor: 17 },
       { hasMore: "true", cursor: "next" },
-      { hasMore: 0, cursor: "next" },
-      { hasMore: undefined, cursor: "next" },
     ])("refuses malformed continuation %j", async (continuation) => {
       const list = vi.fn().mockResolvedValueOnce({ blobs: [], ...continuation });
       const blob = createVercelBlobStorage({ sdk: { ...vercelBlob, list }, env: {} });
       await expect(blob[method]()).rejects.toThrow("blob_list_pagination_invalid");
       expect(list).toHaveBeenCalledExactlyOnceWith({});
     });
+
+    it.each([{ hasMore: 0 }, { hasMore: undefined }, { hasMore: null }])(
+      "treats a falsy hasMore as the last page %j", async (continuation) => {
+        const list = vi.fn().mockResolvedValueOnce({ blobs: [], cursor: "next", ...continuation });
+        const blob = createVercelBlobStorage({ sdk: { ...vercelBlob, list }, env: {} });
+        await expect(blob[method]()).resolves.toBeDefined();
+        expect(list).toHaveBeenCalledExactlyOnceWith({});
+      },
+    );
 
     it("refuses a cursor already seen on an earlier page", async () => {
       const list = vi.fn()

@@ -79,7 +79,7 @@ async function collectListedBlobs<T>(
   for (;;) {
     const page = await sdk.list({ ...input });
     for (const entry of page.blobs) entries.push(project(entry));
-    if (!("hasMore" in page) || page.hasMore === false) return entries;
+    if (!("hasMore" in page) || !page.hasMore) return entries;
     const cursor = "cursor" in page ? page.cursor : undefined;
     if (page.hasMore !== true || typeof cursor !== "string" || cursor.length === 0 || seen.has(cursor)) {
       throw new Error("blob_list_pagination_invalid");
