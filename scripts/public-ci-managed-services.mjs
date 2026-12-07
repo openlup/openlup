@@ -30,9 +30,9 @@ export const MANAGED_CLUSTER_ROLES = Object.freeze([
 ]);
 export const BASE_SELECTED_SCHEMAS = Object.freeze(["public", "private", "auth", "supabase_migrations", "openlup_admin"]);
 export const ROLE_SAFETY_MIGRATION = "20261030122000_channel_purchased_source.sql";
-export const DB_PROPERTY_KEYS = Object.freeze([
-  "encoding", "datlocprovider", "datcollate", "datctype", "datlocale", "daticurules", "datcollversion",
-]);
+export const DB_CREATION_KEYS = Object.freeze(["encoding", "datlocprovider", "datlocale", "datcollate", "datctype", "daticurules"]);
+export const DB_PROPERTY_KEYS = Object.freeze([...DB_CREATION_KEYS, "datcollversion", "actualcollversion"]);
+export const DB_PROPERTIES_SQL = "SELECT row_to_json(t)::text FROM (SELECT pg_catalog.pg_encoding_to_char(d.encoding) AS encoding, d.datlocprovider::text AS datlocprovider, d.datlocale, d.datcollate, d.datctype, d.daticurules, d.datcollversion, pg_catalog.pg_database_collation_actual_version(d.oid) AS actualcollversion FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()) t;\n";
 export const DATABASE_URL_PARAM_TO_PG_ENV = Object.freeze({
   sslmode: "PGSSLMODE",
   connect_timeout: "PGCONNECT_TIMEOUT",
@@ -483,12 +483,42 @@ export function buildOpenlupAdminAllowlistStatements(bypassPoliciesSql, targetAd
     "REVOKE ALL ON FUNCTION openlup_admin.apply_bypass_policies(fix boolean) FROM PUBLIC;", `GRANT ALL ON FUNCTION openlup_admin.apply_bypass_policies(fix boolean) TO ${a};`,
   ];
 }
-export function assertMatchingDatabaseProperties(srcProps, dstProps) {
-  const norm = (v) => (v === null || v === undefined ? null : String(v));
-  const fmt = (v) => (v === null ? "<null>" : v);
-  const keys = [...new Set([...DB_PROPERTY_KEYS, ...Object.keys(srcProps), ...Object.keys(dstProps)])];
-  const diffs = keys.filter((k) => norm(srcProps[k]) !== norm(dstProps[k])).map((k) => `${k}: source=${fmt(norm(srcProps[k]))} vs target=${fmt(norm(dstProps[k]))}`);
+// One declared, ordered source-to-target database collation version change; versions stay opaque strings.
+const COLLATION_VERSION_TOKEN = /^[A-Za-z0-9](?:[A-Za-z0-9_+]|\.(?!\.))*$/u;
+export function parseCollationVersionDelta(raw) {
+  if (raw === undefined || raw === null) return null;
+  const parts = typeof raw === "string" ? raw.split(":") : [];
+  if (parts.length !== 2 || !parts.every((p) => COLLATION_VERSION_TOKEN.test(p)) || parts[0] === parts[1]) {
+    throw new Error("restore_db_collation_delta_invalid: the collation version delta must be <source-version>:<target-version>, two distinct versions without whitespace, wildcards or ranges");
+  }
+  return Object.freeze({ source: parts[0], target: parts[1] });
+}
+const fmtDbValue = (v) => (v === null ? "<null>" : v);
+export function parseDatabaseObservation(stdout, side) {
+  try { return JSON.parse(String(stdout ?? "").trim()); } catch { throw new Error(`restore_db_observation_invalid: ${side} observation unreadable`); }
+}
+export function assertDatabaseObservation(props, side) {
+  const bad = !props || typeof props !== "object" ? "observation" : DB_PROPERTY_KEYS.find((k) => !Object.hasOwn(props, k) || (props[k] !== null && typeof props[k] !== "string"));
+  if (bad) throw new Error(`restore_db_observation_invalid: ${side} ${bad} missing or unreadable`);
+  if (props.datcollversion !== props.actualcollversion) {
+    throw new Error(`restore_db_collation_version_mismatch: ${side} datcollversion=${fmtDbValue(props.datcollversion)} actual=${fmtDbValue(props.actualcollversion)}`);
+  }
+  return props;
+}
+export function assertMatchingDatabaseProperties(srcProps, dstProps, { collationVersionDelta = null } = {}) {
+  const delta = parseCollationVersionDelta(collationVersionDelta);
+  assertDatabaseObservation(srcProps, "source");
+  assertDatabaseObservation(dstProps, "target");
+  const fields = delta ? DB_CREATION_KEYS : [...DB_CREATION_KEYS, "datcollversion"];
+  const diffs = fields.filter((k) => srcProps[k] !== dstProps[k]).map((k) => `${k}: source=${fmtDbValue(srcProps[k])} vs target=${fmtDbValue(dstProps[k])}`);
   if (diffs.length) throw new Error(`restore_db_property_mismatch: ${diffs.join("; ")}`);
+  if (delta && (srcProps.datcollversion !== delta.source || dstProps.datcollversion !== delta.target)) {
+    throw new Error(`restore_db_collation_delta_mismatch: declared ${delta.source}:${delta.target} vs observed source=${fmtDbValue(srcProps.datcollversion)} target=${fmtDbValue(dstProps.datcollversion)}`);
+  }
+}
+export function assertDatabaseObservationUnchanged(admitted, current, side) {
+  const changed = DB_PROPERTY_KEYS.filter((k) => !current || typeof current !== "object" || admitted[k] !== current[k]);
+  if (changed.length) throw new Error(`restore_db_collation_observation_changed: ${side} ${changed.join(", ")}`);
 }
 export function assertMatchingExtensions(srcExtensions, dstExtensions, label) {
   const toMap = (arr) => new Map(arr.map((e) => [e.extname, `${e.extversion}@${e.schema}`]));
@@ -1607,7 +1637,7 @@ async function runReplayLeg(ctx) {
 const captureError = (fn) => { try { fn(); return null; } catch (error) { return error instanceof Error ? error : new Error(String(error)); } };
 const dbExec = (container, database, user, password) => { const c = createDockerPsqlClient({ container, database }); return (sql, opts = {}) => c.exec({ user, password, input: `${sql}${NL}`, ...opts }); };
 const authEnvArgs = (dbUrl, jwtSecret, extra = []) => ["-e", "GOTRUE_DB_DRIVER=postgres", "-e", `GOTRUE_DB_DATABASE_URL=${dbUrl}`, "-e", "GOTRUE_API_HOST=0.0.0.0", "-e", "GOTRUE_API_PORT=9999", "-e", "API_EXTERNAL_URL=http://127.0.0.1:9999", "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000", "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`, ...extra];
-const queryDbProperties = (exec) => JSON.parse(exec("SELECT row_to_json(t)::text FROM (SELECT pg_catalog.pg_encoding_to_char(encoding) AS encoding, datlocprovider::text AS datlocprovider, datcollate, datctype, datlocale, daticurules, datcollversion FROM pg_catalog.pg_database WHERE datname = current_database()) t;", { tuplesOnly: true }).trim());
+const queryDbProperties = (exec, side) => parseDatabaseObservation(exec(DB_PROPERTIES_SQL, { tuplesOnly: true }), side);
 const queryExtensions = (exec) => JSON.parse(exec("SELECT coalesce(json_agg(json_build_object('extname', e.extname, 'extversion', e.extversion, 'schema', n.nspname) ORDER BY e.extname), '[]'::json)::text FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace;", { tuplesOnly: true }).trim());
 const queryExpectedBypassRoleDigest = (exec, roles) => JSON.parse(exec(`SELECT json_build_object('relkind', 'r', 'populated', true, 'rowCount', count(*)::bigint::text, 'contentHash', coalesce(md5(string_agg(h, '' ORDER BY h COLLATE "C")), md5('')))::text FROM (SELECT md5(ROW(pg_catalog.quote_ident(r)::regrole)::text) AS h FROM unnest(ARRAY[${roles.map(quoteLit).join(",")}]::text[]) AS r) AS rows;`, { tuplesOnly: true }).trim());
 const queryDatabaseAcl = (exec) => JSON.parse(exec("SELECT coalesce(json_agg(json_build_object('grantee', CASE WHEN a.grantee = 0::oid THEN 'PUBLIC' ELSE r.rolname END, 'privilege', a.privilege_type, 'grantable', a.is_grantable) ORDER BY 1, 2), '[]'::json)::text FROM pg_catalog.pg_database d CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(d.datacl, pg_catalog.acldefault('d', d.datdba))) a LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee WHERE d.datname = current_database();", { tuplesOnly: true }).trim());
@@ -1714,23 +1744,29 @@ function applyManagedRolesFromGlobals(dstDbClient, dstAdmin, { sourceGlobals, al
   const sql = buildManagedRolesSql(sourceGlobals, allowedRoles);
   if (sql) dstAdmin(sql);
 }
-function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, srcBootstrapPassword, dstBootstrapPassword, dstAdminPassword, dstAuthenticatorPassword, dstAuthAdminPassword, blocks, migrations, allowedRoles, adopterRoles = [], extraSchemas = [], label, skipSourceMvRefresh = false, targetCreateSqlOverride = null, targetAvailableExtVersionsOverride = null, preExistingTargetDb = false, injectTargetFaultAfterRestore = null, injectRestoreFailure = false }) {
+function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, srcBootstrapPassword, dstBootstrapPassword, dstAdminPassword, dstAuthenticatorPassword, dstAuthAdminPassword, blocks, migrations, allowedRoles, adopterRoles = [], extraSchemas = [], label, skipSourceMvRefresh = false, targetCreateSqlOverride = null, targetAvailableExtVersionsOverride = null, preExistingTargetDb = false, injectTargetFaultAfterRestore = null, injectRestoreFailure = false, collationVersionDelta = null, observeDatabase = null, dispatches = null }) {
+  parseCollationVersionDelta(collationVersionDelta);
+  const dispatch = (stepName) => dispatches?.push(stepName);
   const srcBoot = dbExec(srcContainer, srcDb, "ci_bootstrap", srcBootstrapPassword), dstBootRoot = dbExec(dstContainer, "postgres", "ci_bootstrap", dstBootstrapPassword);
   const dstDbClient = createDockerPsqlClient({ container: dstContainer, database: dstDb });
   const dstAdmin = (sql, opts = {}) => dstDbClient.exec({ user: "postgres", password: dstAdminPassword, input: `${sql}${NL}`, ...opts });
+  // observeDatabase is a test-only hook at the catalogue observation boundary; production restores read the live catalogue.
+  const observe = (exec, side, phase) => { const props = queryDbProperties(exec, side); return observeDatabase ? observeDatabase(side, phase, props) : props; };
+  const srcProps = assertDatabaseObservation(observe(srcBoot, "source", "initial"), "source");
   const baseSchemas = [...new Set([...BASE_SELECTED_SCHEMAS, ...extraSchemas])];
   const { pgTrgmSchema, openlupAdminPresent } = preflightSourceDatabase(srcBoot, { allowedRoles, selectedSchemas: baseSchemas });
   const selectedSchemas = pgTrgmSchema === "extensions" ? [...new Set([...baseSchemas, "extensions"])] : baseSchemas;
   const selectionFlags = buildSelectionFlags({ schemas: selectedSchemas, includePgTrgm: Boolean(pgTrgmSchema) });
   if (!skipSourceMvRefresh) {
     const mvs = srcBoot(`SELECT format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(ARRAY[${selectedSchemas.map(quoteLit).join(",")}]::text[]) AND c.relkind = 'm' AND c.relispopulated ORDER BY 1;`, { tuplesOnly: true }).trim().split(NL).filter(Boolean);
-    if (mvs.length) srcBoot(mvs.map((mv) => `REFRESH MATERIALIZED VIEW ${mv};`).join(NL));
+    if (mvs.length) { dispatch("source-mv-refresh"); srcBoot(mvs.map((mv) => `REFRESH MATERIALIZED VIEW ${mv};`).join(NL)); }
   }
-  const srcProps = queryDbProperties(srcBoot), srcDbAcl = queryDatabaseAcl(srcBoot), srcExtensions = queryExtensions(srcBoot);
+  const srcDbAcl = queryDatabaseAcl(srcBoot), srcExtensions = queryExtensions(srcBoot);
   const srcPgTrgm = srcExtensions.find((e) => e.extname === "pg_trgm") ?? null;
   const extensionsSchemaMeta = pgTrgmSchema === "extensions" ? JSON.parse(srcBoot("SELECT json_build_object('oid', n.oid::text, 'owner', r.rolname)::text FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles r ON r.oid = n.nspowner WHERE n.nspname = 'extensions';", { tuplesOnly: true }).trim()) : null;
   const schemaCreatePlan = JSON.parse(srcBoot(buildTemporarySchemaCreatePlanSql({ selectedSchemas, allowedRoles }), { tuplesOnly: true }).trim());
   const envelopeCandidates = [...new Set([DEFAULT_GUARDED_WRITER_ROLE, ...adopterRoles, ...schemaCreatePlan.map((p) => p.schemaOwner).filter((o) => o && o !== "postgres" && o !== "pg_database_owner")])];
+  dispatch("archive-capture");
   const dumpBytes = runPgDump(srcContainer, { database: srcDb, user: "ci_bootstrap", password: srcBootstrapPassword, args: ["--format=custom", "--no-publications", "--no-subscriptions", ...selectionFlags], binary: true });
   const srcSchemaDump = runPgDump(srcContainer, { database: srcDb, user: "ci_bootstrap", password: srcBootstrapPassword, args: ["--schema-only", "--create", "--format=plain", "--encoding=UTF8", "--no-publications", "--no-subscriptions", ...selectionFlags] });
   const dbSettingsAndAclsSql = extractDbSettingsAndAclsFromDump(srcSchemaDump, { sourceDb: srcDb, targetDb: dstDb });
@@ -1757,10 +1793,12 @@ function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, sr
     }
     const adminFlags = dstBootRoot("SELECT rolsuper, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'postgres';", { tuplesOnly: true }).trim();
     assert(adminFlags === "f|f|f", `[${label}] target postgres holds disallowed privileges: ${adminFlags}`);
-    if (!preExistingTargetDb) { dstBootRoot(targetCreateSqlOverride ?? buildCreateDatabaseSql(dstDb, srcProps, "postgres")); createdTargetDb = true; }
+    if (!preExistingTargetDb) { dispatch("target-create"); dstBootRoot(targetCreateSqlOverride ?? buildCreateDatabaseSql(dstDb, srcProps, "postgres")); createdTargetDb = true; }
     const nonEmpty = dstAdmin(EMPTY_DATABASE_CHECK_SQL, { tuplesOnly: true }).trim().split(NL).filter(Boolean);
     if (nonEmpty.length) throw new Error(`database_not_empty: ${nonEmpty.join(", ")}`);
-    assertMatchingDatabaseProperties(srcProps, queryDbProperties(dstAdmin));
+    const dstProps = observe(dstAdmin, "target", "initial");
+    assertMatchingDatabaseProperties(srcProps, dstProps, { collationVersionDelta });
+    dispatch("target-extension-role-setup");
     if (pgTrgmSchema === "public" && srcPgTrgm) dstAdmin(`CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public VERSION ${quoteLit(srcPgTrgm.extversion)};`);
     applyManagedRolesFromGlobals(dstDbClient, dstAdmin, { sourceGlobals: srcGlobalsOrdered, allowedRoles, blocks, adminPassword: dstAdminPassword, authenticatorPassword: dstAuthenticatorPassword, authAdminPassword: dstAuthAdminPassword });
     if (dbSettingsAndAclsSql) dstAdmin(dbSettingsAndAclsSql);
@@ -1793,6 +1831,7 @@ function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, sr
       const finalTocLines = removeSchemaEntriesByDumpId(tocLines, preCreateSchemaOids);
       must("docker", ["exec", "-i", dstContainer, "sh", "-c", `cat > ${stem}.list`], { input: `${finalTocLines.join(NL)}${NL}` });
       if (injectRestoreFailure) throw new Error("planted_restore_failure");
+      dispatch("archive-replay");
       must("docker", buildStreamedRestoreArgs({ container: dstContainer, database: dstDb, password: dstAdminPassword, listPath: `${stem}.list`, dumpPath: `${stem}.dump`, preloadPgTrgm: pgTrgmSchema === "public" }));
       restoreSucceeded = true;
       const tempRevokes = buildRestoreEnvelopeRevokesSql({ tempCreates, envelopeRoles: [], restoreSucceeded: true });
@@ -1833,6 +1872,11 @@ function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, sr
     }), `${label}:globals`);
     assertMatchingExtensions(srcExtensions, queryExtensions(dstAdmin), `${label}:extensions`);
     assertMatchingDataDigests(srcDigests, dstDigests, `${label}:data`, { expectedBypassRoleDigest });
+    // Final parity rereads both live observations: each must equal its admitted value, then the same declaration applies.
+    const srcFinal = observe(srcBoot, "source", "final"), dstFinal = observe(dstAdmin, "target", "final");
+    assertDatabaseObservationUnchanged(srcProps, srcFinal, "source");
+    assertDatabaseObservationUnchanged(dstProps, dstFinal, "target");
+    assertMatchingDatabaseProperties(srcFinal, dstFinal, { collationVersionDelta });
   } catch (error) {
     if (createdTargetDb) dstBootRoot(`DROP DATABASE IF EXISTS ${quoteIdent(dstDb)} WITH (FORCE);`);
     throw error;
@@ -1956,6 +2000,50 @@ async function runRestoreLeg(ctx) {
   dstBootRoot(icuCreate);
   assert(runPgDump(dstContainer, { database: "w_fault_icu", user: "ci_bootstrap", password: dstBootPw, args: ["--schema-only", "--create", "--format=plain", "--schema=public"] }).includes("&a < b"), "[fault:icu-rules] --create dump missing ICU_RULES");
   dstBootRoot("DROP DATABASE w_fault_icu WITH (FORCE);");
+  // A7 collation-version delta witnesses: a test-only version pair at the catalogue observation boundary, real PG17 DDL, archive replay and parity.
+  const targetStateSnapshot = (dbName) => {
+    const inDb = dbExec(dstContainer, dbName, "ci_bootstrap", dstBootPw);
+    return JSON.stringify([
+      dstBootRoot(`SELECT row_to_json(d)::text FROM (SELECT d.datname, pg_catalog.pg_get_userbyid(d.datdba) AS owner, pg_catalog.pg_encoding_to_char(d.encoding) AS encoding, d.datlocprovider::text AS datlocprovider, d.datlocale, d.datcollate, d.datctype, d.daticurules, d.datcollversion, d.datacl::text AS datacl, d.datconnlimit, (SELECT pg_catalog.array_agg(s.setconfig::text ORDER BY s.setrole) FROM pg_catalog.pg_db_role_setting s WHERE s.setdatabase = d.oid) AS settings FROM pg_catalog.pg_database d WHERE d.datname = ${quoteLit(dbName)}) d;`, { tuplesOnly: true }),
+      inDb(EMPTY_DATABASE_CHECK_SQL, { tuplesOnly: true }),
+      inDb("SELECT coalesce(json_agg(json_build_object('extname', extname, 'extversion', extversion, 'schema', extnamespace::regnamespace::text) ORDER BY extname), '[]'::json)::text FROM pg_catalog.pg_extension;", { tuplesOnly: true }),
+      dstBootRoot("SELECT coalesce(json_agg(json_build_object('role', rolname, 'super', rolsuper, 'inherit', rolinherit, 'createrole', rolcreaterole, 'createdb', rolcreatedb, 'login', rolcanlogin, 'replication', rolreplication, 'bypassrls', rolbypassrls, 'connlimit', rolconnlimit, 'config', rolconfig::text) ORDER BY rolname), '[]'::json)::text FROM pg_catalog.pg_roles WHERE rolname NOT LIKE 'pg\\_%' ESCAPE '\\';", { tuplesOnly: true }),
+      dstBootRoot("SELECT coalesce(json_agg(json_build_object('role', r.rolname, 'member', m.rolname, 'grantor', g.rolname, 'admin', a.admin_option, 'inherit', a.inherit_option, 'set', a.set_option) ORDER BY r.rolname, m.rolname, g.rolname), '[]'::json)::text FROM pg_catalog.pg_auth_members a JOIN pg_catalog.pg_roles r ON r.oid = a.roleid JOIN pg_catalog.pg_roles m ON m.oid = a.member JOIN pg_catalog.pg_roles g ON g.oid = a.grantor;", { tuplesOnly: true }),
+    ]);
+  };
+  const preWriteSteps = ["target-extension-role-setup", "archive-replay"];
+  const expectPreWriteRefusal = (dbName, createSql, opts, frags, tag, forbiddenSteps = preWriteSteps) => {
+    dstBootRoot(createSql);
+    try {
+      const before = targetStateSnapshot(dbName), dispatches = [];
+      expectFault({ ...opts, dstDb: dbName, preExistingTargetDb: true, dispatches }, frags, tag);
+      assert(targetStateSnapshot(dbName) === before, `[${tag}] target catalogue, extension, role or membership state changed before refusal`);
+      for (const stepName of forbiddenSteps) assert(!dispatches.includes(stepName), `[${tag}] ${stepName} dispatched before refusal: ${dispatches.join(",")}`);
+      return dispatches;
+    } finally { dstBootRoot(`DROP DATABASE IF EXISTS ${quoteIdent(dbName)} WITH (FORCE);`); }
+  };
+  const deltaVersions = { source: "900.1", target: "900.2" }, declaredDelta = `${deltaVersions.source}:${deltaVersions.target}`;
+  const observeDelta = (side, _phase, props) => ({ ...props, datcollversion: deltaVersions[side], actualcollversion: deltaVersions[side] });
+  const matchingCreate = (dbName, rules = "") => `CREATE DATABASE ${quoteIdent(dbName)} OWNER postgres TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US'${rules};`;
+  assert(!/COLLATION_VERSION/u.test(runPgDump(srcContainer, { database: srcDb, user: "ci_bootstrap", password: srcBootPw, args: ["--schema-only", "--create", "--format=plain", "--schema=public"] })), "[collation:delta] pinned PG17 schema dump emitted COLLATION_VERSION; normalization would be required");
+  const deltaDispatches = [];
+  restoreAndVerifyDatabase({ ...baseArgs, dstDb: "w_collation_delta", label: "collation:delta", collationVersionDelta: declaredDelta, observeDatabase: observeDelta, dispatches: deltaDispatches });
+  assert(deltaDispatches.includes("archive-replay"), `[collation:delta] expected archive replay, got: ${deltaDispatches.join(",")}`);
+  dstBootRoot("DROP DATABASE w_collation_delta WITH (FORCE);");
+  expectPreWriteRefusal("w_collation_undeclared", matchingCreate("w_collation_undeclared"), { observeDatabase: observeDelta }, ["restore_db_property_mismatch", `datcollversion: source=${deltaVersions.source} vs target=${deltaVersions.target}`], "collation:undeclared");
+  expectPreWriteRefusal("w_collation_icu_rules", matchingCreate("w_collation_icu_rules", " ICU_RULES '&a < b'"), { observeDatabase: observeDelta, collationVersionDelta: declaredDelta }, ["restore_db_property_mismatch", "daticurules"], "collation:fault-icu-rules");
+  const mvBefore = srcBoot("SELECT string_agg(id || ':' || label, ',' ORDER BY id) FROM public.restore_mv_witness;", { tuplesOnly: true }).trim();
+  srcAdmin("UPDATE public.restore_mv_source SET label = 'stale-collation-plant' WHERE id = 1;");
+  try {
+    const observeStale = (side, phase, props) => (side === "source" ? { ...observeDelta(side, phase, props), actualcollversion: "900.3" } : observeDelta(side, phase, props));
+    const staleDispatches = expectPreWriteRefusal("w_collation_stale", matchingCreate("w_collation_stale"), { observeDatabase: observeStale, collationVersionDelta: declaredDelta }, ["restore_db_collation_version_mismatch", "source datcollversion=900.1 actual=900.3"], "collation:stale-source", [...preWriteSteps, "source-mv-refresh", "archive-capture"]);
+    assert(staleDispatches.length === 0, `[collation:stale-source] expected no dispatch, got: ${staleDispatches.join(",")}`);
+    assert(srcBoot("SELECT string_agg(id || ':' || label, ',' ORDER BY id) FROM public.restore_mv_witness;", { tuplesOnly: true }).trim() === mvBefore, "[collation:stale-source] materialized view was refreshed before the refusal");
+  } finally { srcAdmin("UPDATE public.restore_mv_source SET label = 'initial' WHERE id = 1;"); }
+  const finalDispatches = [];
+  expectFault({ dstDb: "w_collation_final", dispatches: finalDispatches, observeDatabase: (_side, phase, props) => (phase === "final" ? { ...props, datcollversion: "900.7", actualcollversion: "900.7" } : props) }, ["restore_db_collation_observation_changed: source datcollversion, actualcollversion"], "collation:final-changed");
+  assert(finalDispatches.includes("archive-replay"), "[collation:final-changed] expected the change after real archive replay");
+  console.log(`[restore] Collation-version delta admission and refusals witnessed (${elapsed()})`);
   // T9: mutate an existing row (UPDATE) so counts remain equal and only contentHash detects staleness.
   srcAdmin("UPDATE public.restore_mv_source SET label = 'mutated-post-mv' WHERE id = 2;");
   const staleMvErr = expectFault({ dstDb: "w_fault_stale_mv", skipSourceMvRefresh: true }, ["data_parity_mismatch", "public.restore_mv_witness (contentHash):", '"rowCount":"2"'], "fault:stale-mv");
@@ -2194,7 +2282,55 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
   });
 }
 
+// Operator checks read live catalogues through password-free libpq service selectors (credentials stay in a
+// protected PGPASSFILE) and report fixed diagnostics without subprocess output, connection strings or credentials.
+const OPERATOR_CHECKS = new Set(["database-properties"]);
+const OPERATOR_SERVICE_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$/u;
+const OPERATOR_FLAGS = Object.freeze({ "--check": "check", "--source-service": "sourceService", "--target-service": "targetService", "--collation-version-delta": "collationVersionDelta", "--admitted": "admitted" });
+export const isOperatorCheck = (argv) => argv.some((arg) => arg === "--check" || arg.startsWith("--check="));
+export function parseOperatorCheckArgs(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i], eq = arg.indexOf("="), flag = eq === -1 ? arg : arg.slice(0, eq), key = OPERATOR_FLAGS[flag];
+    if (!key) throw new Error("cli_invalid: unknown operator check option");
+    if (Object.hasOwn(opts, key)) throw new Error(`duplicate ${flag} option`);
+    const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
+    if (value === undefined || (eq === -1 && value.startsWith("--")) || (value === "" && key !== "collationVersionDelta")) throw new Error(`missing value for ${flag}`);
+    opts[key] = value;
+  }
+  if (!OPERATOR_CHECKS.has(opts.check)) throw new Error("cli_invalid: unsupported --check value");
+  for (const key of ["sourceService", "targetService"]) if (opts[key] !== undefined && !OPERATOR_SERVICE_NAME.test(opts[key])) throw new Error("cli_invalid: invalid libpq service name");
+  if (!opts.sourceService) throw new Error("cli_invalid: --source-service is required");
+  if ((opts.collationVersionDelta !== undefined || opts.admitted) && !opts.targetService) throw new Error("cli_invalid: --collation-version-delta and --admitted need --target-service");
+  return { check: opts.check, sourceService: opts.sourceService, targetService: opts.targetService ?? null, collationVersionDelta: opts.collationVersionDelta ?? null, admitted: opts.admitted ?? null };
+}
+export function readOperatorService(service, sql, failure, runSubprocess = run) {
+  const result = runSubprocess("psql", ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", `service=${service}`], { input: sql });
+  if (!result || result.error || result.status !== 0) throw new Error(`${failure} (${Number.isInteger(result?.status) ? `exit ${result.status}` : "exit unknown"})`);
+  return result.stdout;
+}
+function checkDatabaseProperties(opts, { runSubprocess, readFile }) {
+  parseCollationVersionDelta(opts.collationVersionDelta);
+  const admitted = opts.admitted ? parseDatabaseObservation(readFile(opts.admitted, "utf8"), "admitted") : null;
+  if (admitted && (admitted.check !== "database-properties" || !admitted.target || admitted.collationVersionDelta !== opts.collationVersionDelta)) {
+    throw new Error("restore_db_collation_observation_changed: admitted evidence does not match this check or declaration");
+  }
+  const observeSide = (service, side) => parseDatabaseObservation(readOperatorService(service, DB_PROPERTIES_SQL, `restore_db_observation_invalid: ${side} observation read failed`, runSubprocess), side);
+  const source = observeSide(opts.sourceService, "source"), target = opts.targetService ? observeSide(opts.targetService, "target") : null;
+  if (admitted) { assertDatabaseObservationUnchanged(admitted.source, source, "source"); assertDatabaseObservationUnchanged(admitted.target, target, "target"); }
+  assertDatabaseObservation(source, "source");
+  if (target) assertMatchingDatabaseProperties(source, target, { collationVersionDelta: opts.collationVersionDelta });
+  return { check: "database-properties", source, target, collationVersionDelta: opts.collationVersionDelta, verdict: "admitted" };
+}
+export function runOperatorCheck(argv, { runSubprocess = run, readFile = readFileSync, writeOut = (text) => process.stdout.write(text) } = {}) {
+  const opts = parseOperatorCheckArgs(argv);
+  const evidence = checkDatabaseProperties(opts, { runSubprocess, readFile });
+  writeOut(`${JSON.stringify(evidence, null, 2)}${NL}`);
+  return evidence;
+}
+
 export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
+  if (isOperatorCheck(argv)) return runOperatorCheck(argv, depsOverrides);
   const { databaseUrl, adopterRoles, providerProfile } = parseCliArgs(argv);
   const parsedDb = databaseUrl ? parseDatabaseUrl(databaseUrl) : null;
   const secrets = parsedDb ? parsedDb.secrets : [];
