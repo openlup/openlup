@@ -543,14 +543,13 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   const stop = () => {
     if (closing) return;
     closing = true;
-    void viteDevSlot?.current?.close().finally(() => {
+    const finishClose = () => {
       server.close(() => { void bindings.close().finally(() => { process.exitCode = 0; }); });
       server.closeIdleConnections();
-    });
-    if (!viteDevSlot?.current) {
-      server.close(() => { void bindings.close().finally(() => { process.exitCode = 0; }); });
-      server.closeIdleConnections();
-    }
+      server.closeAllConnections();
+    };
+    if (viteDevSlot?.current) void viteDevSlot.current.close().finally(finishClose);
+    else finishClose();
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

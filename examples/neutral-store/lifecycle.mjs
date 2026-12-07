@@ -1099,7 +1099,8 @@ async function storefrontProofFixture(argv) {
     return;
   }
   const { fixtureBuildInputDigest, fixtureBuildOutputsPresent } = await import('./host/client-builds.ts');
-  const stampFile = join(kit.verdictDirectory, 'fixture-build-stamp.json');
+  const stampDir = resolve(root, '.context');
+  const stampFile = join(stampDir, 'fixture-build-stamp.json');
   const buildDigest = fixtureBuildInputDigest(root);
   let cachedBuild = false;
   if (scenario && fixtureBuildOutputsPresent(root, proof.proofFile)) {
@@ -1115,7 +1116,7 @@ async function storefrontProofFixture(argv) {
       process.exitCode = runPhase(phase, 'npm', ['run', phase]);
       if (process.exitCode !== 0) return;
     }
-    await mkdir(kit.verdictDirectory, { recursive: true });
+    await mkdir(stampDir, { recursive: true });
     await writeFile(stampFile, `${JSON.stringify({ digest: buildDigest })}\n`);
   }
   const tag = proofRunTag();

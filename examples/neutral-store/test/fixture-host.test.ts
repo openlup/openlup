@@ -1289,14 +1289,33 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
 });
 
 test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, dependencies pins, and single-port Vite dev', { ...requiresProof, timeout: childTestTimeoutMs }, async t => {
-  const host = await start(t, fixtureArgs);
-  const listResponse = await host.get('/api/fixtures/states');
+  const apiServer = createApplication(undefined, config, 0, {
+    dataMode: 'fixture',
+    fixture: await createFixtureHost(config, 'browse.default'),
+  });
+  apiServer.listen(0, '127.0.0.1');
+  await once(apiServer, 'listening');
+  t.after(async () => {
+    apiServer.closeIdleConnections();
+    apiServer.closeAllConnections();
+    await new Promise<void>(resolve => apiServer.close(() => resolve()));
+  });
+  const apiAddress = apiServer.address();
+  assert.ok(apiAddress && typeof apiAddress !== 'string');
+  const apiOrigin = `http://127.0.0.1:${apiAddress.port}`;
+  const listResponse = await fetch(`${apiOrigin}/api/fixtures/states`);
   assert.equal(listResponse.status, 200);
   const listed = await listResponse.json();
   assert.equal(listed.ok, true);
   assert.deepEqual(listed.states, fixtureStateList());
-  assert.equal((await host.request('/api/fixtures/states', { origin: host.origin, 'content-type': 'application/json', 'x-starter-request': '1' }, '{}')).status, 405);
-  assert.equal((await host.get('/api/fixtures/state')).status, 405);
+  const postStates = await fetch(`${apiOrigin}/api/fixtures/states`, {
+    method: 'POST', headers: { origin: apiOrigin, 'content-type': 'application/json', 'x-starter-request': '1' }, body: '{}',
+  });
+  assert.equal(postStates.status, 405);
+  await postStates.body?.cancel();
+  const getState = await fetch(`${apiOrigin}/api/fixtures/state`);
+  assert.equal(getState.status, 405);
+  await getState.body?.cancel();
 
   const framedPublicOrigin = 'https://preview.example.test';
   const framedHost = await start(t, [...fixtureArgs, '--public-origin', framedPublicOrigin, '--fixture-frame-ancestor', 'https://studio.example.test']);
@@ -1432,23 +1451,13 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
   }
 
   // CLI dev.mjs --serve-single-port starts once (no double-start EADDRINUSE) and serves Vite + SPA routes.
-  const cliChild = spawn(process.execPath, ['--experimental-strip-types', 'dev.mjs', '--serve-single-port', '--data-mode', 'fixture', '--port', '0'], {
-    cwd: root,
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const scope = childScope(t, childTestTimeoutMs);
+  const cliChild = scope.watch(process.execPath, ['--experimental-strip-types', 'dev.mjs', '--serve-single-port', '--data-mode', 'fixture', '--port', '0'], { cwd: root });
   let cliStderr = '';
-  cliChild.stderr.on('data', chunk => { cliStderr += String(chunk); });
+  cliChild.child.stderr?.on('data', chunk => { cliStderr += String(chunk); });
   try {
-    const cliOrigin = await new Promise<string>((resolve, reject) => {
-      let stdout = '';
-      cliChild.stdout.on('data', chunk => {
-        stdout += String(chunk);
-        const match = /Fixture preview:\s+(http:\/\/127\.0\.0\.1:\d+)/u.exec(stdout);
-        if (match?.[1]) resolve(match[1]);
-      });
-      cliChild.once('exit', (code, signal) => reject(new Error(`dev.mjs exited early (${code ?? signal}): ${cliStderr}`)));
-    });
+    const line = await cliChild.line(/^Fixture preview:\s+http:\/\/127\.0\.0\.1:\d+$/u);
+    const cliOrigin = line.replace(/^Fixture preview:\s+/u, '').trim();
     const [cliSpa, cliVite, cliMissing] = await Promise.all([
       fetch(`${cliOrigin}/products/d3-2.5mg`),
       fetch(`${cliOrigin}/@vite/client`),
@@ -1462,11 +1471,7 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
     await cliMissing.body?.cancel();
     assert.doesNotMatch(cliStderr, /EADDRINUSE/u);
   } finally {
-    if (cliChild.exitCode === null && cliChild.signalCode === null) {
-      const closed = once(cliChild, 'close');
-      cliChild.kill('SIGTERM');
-      await closed;
-    }
+    await cliChild.stop();
   }
 
   // Build stamp cache invalidates on client/ and tsconfig.client-types.json edits and checks configured outputDirectory.
