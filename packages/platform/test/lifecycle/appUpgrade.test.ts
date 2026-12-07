@@ -604,5 +604,26 @@ describe("application scaffold upgrade", () => {
     await applyAppUpgrade(input);
     expect(await fs.readFile(join(root, "package.json"), "utf8")).toBe(customizedPkg);
     expect(await fs.readFile(join(root, "ownership.json"), "utf8")).toBe(nextOwnership);
+    // CRLF line-ending repair on an upstream-changed managed file never overwrites a handed-off owned file.
+    const nextLifecycle = "export const v = 2;\n";
+    const repairInput: AppUpgradeInput = {
+      ...input,
+      to: { ...input.to, files: { ...input.to.files, "lifecycle.mjs": nextLifecycle } },
+      restore: { lineEndings: true },
+    };
+    await put(root, "ownership.json", prevOwnership);
+    await put(root, "package.json", prevPkg.replace(/\n$/u, "\r\n"));
+    await put(root, "lifecycle.mjs", "export {};\r\n");
+    const repairPlan = await planAppUpgrade(repairInput);
+    expect(repairPlan.conflicts).toEqual([]);
+    await applyAppUpgrade(repairInput);
+    expect(await fs.readFile(join(root, "package.json"), "utf8")).toBe(prevPkg.replace(/\n$/u, "\r\n"));
+    expect(await fs.readFile(join(root, "lifecycle.mjs"), "utf8")).toBe("export {};\n");
+    // Deleting the handed-off file or re-running after completion stays clean, while keeping it in to.files conflicts.
+    await fs.rm(join(root, "package.json"));
+    expect((await planAppUpgrade(input)).conflicts).toEqual([]);
+    expect((await planAppUpgrade({ ...input, from: input.to })).conflicts).toEqual([]);
+    const overlap = await planAppUpgrade({ ...input, to: { ...input.to, files: { ...input.to.files, "package.json": prevPkg } } });
+    expect(overlap.conflicts).toContainEqual(expect.objectContaining({ path: "package.json" }));
   });
 });

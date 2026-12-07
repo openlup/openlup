@@ -243,12 +243,13 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
     if (snapshotStarter) throw error;
     return null;
   }));
+  const starter = snapshotStarter || isStarterInventory(liveOwnership);
   const candidateOwnedAliases = new Set(Array.isArray(candidateOwnership?.owned)
     ? candidateOwnership.owned.filter((path: unknown): path is string => typeof path === "string" && path.length > 0).map(pathAlias)
     : []);
-  const handedOffToOwned = new Set(paths.filter(path =>
-    before.has(path) && !after.has(path) && candidateOwnedAliases.has(pathAlias(path))));
-  const starter = snapshotStarter || isStarterInventory(liveOwnership);
+  const handedOffToOwned = starter
+    ? new Set(paths.filter(path => before.has(path) && !after.has(path) && candidateOwnedAliases.has(pathAlias(path))))
+    : new Set<string>();
   if (starter) {
     const conflicts = starterOwnershipConflicts(paths, [previousOwnership, candidateOwnership, liveOwnership], newRules !== undefined, handedOffToOwned);
     if (conflicts.length) {
@@ -294,10 +295,10 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
     const newBytes = after.has(path) ? Buffer.from(after.get(path)!, "utf8") : null;
     const equal = (bytes: Buffer | null) => observed === null ? bytes === null : bytes !== null && observed.equals(bytes);
     const upstreamUnchanged = oldBytes !== null && newBytes !== null && oldBytes.equals(newBytes);
-    const converted = Boolean(starter && !upstreamUnchanged && oldBytes && observed && !equal(oldBytes) && !equal(newBytes)
-      && normalizedLines(observed).equals(normalizedLines(oldBytes)));
+    const converted = Boolean(starter && !upstreamUnchanged && !handedOffToOwned.has(path) && oldBytes && observed
+      && !equal(oldBytes) && !equal(newBytes) && normalizedLines(observed).equals(normalizedLines(oldBytes)));
     if (repair) {
-      if (!repairPath && !converted) continue;
+      if (!repairPath && (!converted || handedOffToOwned.has(path))) continue;
       if (!oldBytes && observed) plan.conflicts.push(fileConflict(path, "the predecessor has no file at this path",
         "upgrade_managed_file_edited", "The target introduces this managed path.",
         "Move the existing file into owned/ and leave the managed path absent."));

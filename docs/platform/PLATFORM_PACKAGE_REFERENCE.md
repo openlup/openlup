@@ -4548,18 +4548,18 @@ and provider facts only through the host bindings a store passes in.
   purchase, the next command that reads the record shows the new purchase
   instead. An answer clears the stored record and pending-action marker only
   while they still belong to the purchase it answers. "Paid, activation
-  pending" is a status of its own. The bindings object has no exported type
-  name: a host names it as
-  `Parameters<typeof createPurchaseContinuation<TPayload, TRequest, TResult, TOptions>>[0]`
-  and a member as, for example, `…[0]["transport"]`.
+  "Pending" is a status of its own. The bindings object type is exported as
+  `PurchaseContinuationBindings` (`@experimental`), alongside pure clock-injected
+  `isLateCreatePending` (`@experimental`).
 - **Embedded element.** `attachPaymentElement` connects an experimental
   `PaymentElementBinding` to `recordReturn`. The store supplies the provider
   loader, keeps the handoff in memory and reads the order status after the
   buyer returns. A failed load can remount the same action.
 - **Markup anchors.** Production markup reads its `data-openlup-*` attribute
-  names and the action, state and field names from the `storefrontAnchor`
-  constant (experimental) instead of string literals. Names are only added; a
-  wrong one is superseded, not renamed.
+  names and the action, state, field and value names from the `storefrontAnchor`
+  constant (`storefrontAnchor.value` + `StorefrontValueName`, `@experimental`)
+  instead of string literals. Names are only added; a wrong one is superseded,
+  not renamed.
 - **Maturity.** The entry is `stable`. The identity types and constructors, the
   continuation record, its storage, transport, identifier and failure-classifier
   bindings with `SubmitFailureClass`, the four continuation-record functions,

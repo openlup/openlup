@@ -149,7 +149,7 @@ export function evaluateObservedStorefrontFlow(
           `Use a required channel: ${descriptor.channels.map(item => item.id).join(", ")}.`);
       } else if (!requiredWidth) {
         refusal = refuse(`${place} has an incompatible width.`, "The width is outside the flow's required proof slots.",
-          effectiveWidths ? `Run the proof at a required width: ${effectiveWidths.join(", ")}px.` : "Run the proof without specifying a width.",
+          effectiveWidths?.length ? `Run the proof at a required width: ${effectiveWidths.join(", ")}px.` : "Run the proof without specifying a width.",
           effectiveWidths?.[0]);
       } else if (observers && !observers.includes(harness.observer)) {
         refusal = refuse(`${place} used observer ${harness.observer}.`, `The ${tier} tier requires a compatible observer.`,

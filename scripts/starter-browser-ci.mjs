@@ -1009,12 +1009,14 @@ export async function proveRetainedFixtureHistory(app, rejected, verify) {
   const { surfaces } = proof.proofFile.routes;
   const checkoutPath = proofOwnsCheckout(proof) ? surfaces.checkout : surfaces.cart;
   const { configurations, changedPayloadPolicy = POLICIES[0], autoProgress = [] } = proof.proofFile;
-  const requirements = purchaseContinuationFlow.tiers.find(item => item.id === tier).scenarios;
+  const tierSpec = purchaseContinuationFlow.tiers.find(item => item.id === tier);
+  const requirements = tierSpec.scenarios;
   const slots = new Map();
   for (const { id: scenario, result } of requirements) {
     for (const profile of configurations) {
-      for (const { id: channel, widths = [undefined] } of purchaseContinuationFlow.channels) {
-        for (const width of widths) {
+      for (const channelSpec of purchaseContinuationFlow.channels) {
+        const channel = channelSpec.id;
+        for (const width of tierSpec.widths ?? channelSpec.widths ?? [undefined]) {
           const slot = { scenario, tier, profile, channel, width };
           slots.set(fixtureSlotKey(slot), { slot, result });
         }

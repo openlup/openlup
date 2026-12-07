@@ -78,6 +78,13 @@ export function assertStorefrontRegistryDefinition(definition: StorefrontRegistr
         expect(channel.widths, widths).toBeUndefined();
       }
     }
+    for (const [tier, tierWidths] of Object.entries(flow.tierWidths ?? {})) {
+      const label = field(`tierWidths ${tier}`);
+      expect(knownTiers, label).toContain(tier);
+      expect(tierWidths.length, label).toBeGreaterThan(0);
+      assertUnique(tierWidths, label);
+      for (const width of tierWidths) expect(Number.isSafeInteger(width) && width > 0, `${label} ${width}`).toBe(true);
+    }
     for (const row of flow.scenarios) {
       const { id } = row.scenario;
       const label = `flow ${flow.id} scenario ${id}`;
