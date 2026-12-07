@@ -1,5 +1,93 @@
+import { types } from "node:util";
 import { z } from "zod";
-import { assertNoCanaryLeak, rejectProxy as rejectProxyValue } from "../_internal/conformanceGuards.js";
+
+function rejectProxyValue(value: unknown, onReject: () => never): void {
+  if (((typeof value === "object" && value !== null) || typeof value === "function") && types.isProxy(value)) {
+    onReject();
+  }
+}
+
+function containsSensitiveCanary(text: string, sensitiveValues: readonly string[]): boolean {
+  const lower = text.toLowerCase();
+  for (const secret of sensitiveValues) {
+    if (secret.length < 4) continue;
+    if (text.includes(secret)) return true;
+    const encoded = encodeURIComponent(secret);
+    if (text.includes(encoded) || lower.includes(encoded.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function assertNoCanaryLeak(
+  payload: unknown,
+  sensitiveValues: readonly string[] | undefined,
+  onLeak: () => never,
+): void {
+  if (!sensitiveValues || sensitiveValues.length === 0) return;
+  const seen = new WeakSet<object>();
+  const decoder = new TextDecoder();
+
+  const walk = (value: unknown): void => {
+    if (value === null || value === undefined) return;
+    if (typeof value === "string") {
+      if (containsSensitiveCanary(value, sensitiveValues)) onLeak();
+      return;
+    }
+    if (typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+
+    if (value instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && value instanceof SharedArrayBuffer)) {
+      walk(decoder.decode(new Uint8Array(value)));
+      return;
+    }
+    if (ArrayBuffer.isView(value)) {
+      walk(decoder.decode(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)));
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item);
+      return;
+    }
+    if (value instanceof URL) {
+      walk(value.href);
+    }
+    if (typeof Headers === "function" && value instanceof Headers) {
+      value.forEach((headerValue, headerName) => {
+        walk(headerName);
+        walk(headerValue);
+      });
+    }
+    if (value instanceof Map) {
+      for (const [k, v] of value.entries()) {
+        walk(k);
+        walk(v);
+      }
+    }
+    if (value instanceof Set) {
+      for (const v of value.values()) {
+        walk(v);
+      }
+    }
+    if (value instanceof Error) {
+      walk(value.name);
+      walk(value.message);
+      walk(value.stack);
+      if ("cause" in value) walk((value as Error & { cause?: unknown }).cause);
+    }
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key === "string") walk(key);
+      let propValue: unknown;
+      try {
+        propValue = Reflect.get(value, key);
+      } catch {
+        continue;
+      }
+      walk(propValue);
+    }
+  };
+
+  walk(payload);
+}
 import type {
   CreateHelpdeskTicketRequest,
   CreateHelpdeskTicketResult,
