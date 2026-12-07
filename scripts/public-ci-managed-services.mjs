@@ -520,6 +520,56 @@ export function assertDatabaseObservationUnchanged(admitted, current, side) {
   const changed = DB_PROPERTY_KEYS.filter((k) => !current || typeof current !== "object" || admitted[k] !== current[k]);
   if (changed.length) throw new Error(`restore_db_collation_observation_changed: ${side} ${changed.join(", ")}`);
 }
+// Auth ledger admission: the pinned GoTrue digest carries its exact auth.schema_migrations inventory; a source
+// ledger is admitted only when every source ID is known to that digest and no pending ID is at or below its head.
+const DECIMAL_ID = /^\d+$/u;
+const MD5_HEX = /^[0-9a-f]{32}$/u;
+const stripZeros = (v) => v.replace(/^0+(?=\d)/u, "");
+const numericCompare = (a, b) => { const x = stripZeros(a), y = stripZeros(b); return x.length - y.length || (x < y ? -1 : x > y ? 1 : 0); };
+const versionOrder = (a, b) => numericCompare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+const pinLabel = (pin) => `${pin?.tag ?? "<unknown>"}@${pin?.digest ?? "<unknown>"}`;
+const isVersionList = (list) => Array.isArray(list) && list.length > 0 && list.every((v) => typeof v === "string" && DECIMAL_ID.test(v)) && new Set(list).size === list.length;
+export const AUTH_LEDGER_SQL = `BEGIN READ ONLY;${NL}SELECT json_build_object('rows', coalesce((SELECT json_agg(json_build_object('version', s.version::text, 'digest', pg_catalog.md5(ROW(s.*)::text)) ORDER BY s.version::text COLLATE "C") FROM auth.schema_migrations s), '[]'::json), 'authSessions', (SELECT count(*) FROM pg_catalog.pg_stat_activity a WHERE a.usename = 'supabase_auth_admin' AND a.pid <> pg_catalog.pg_backend_pid()))::text;${NL}COMMIT;${NL}`;
+export function validateAuthInventory(pin) {
+  if (!isVersionList(pin?.migrationVersions)) throw new Error(`restore_auth_inventory_invalid: Auth ${pinLabel(pin)} has no valid, nonempty, unique migrationVersions inventory`);
+  return pin.migrationVersions;
+}
+export function parseAuthLedger(stdout) {
+  let parsed = null;
+  try { parsed = JSON.parse(String(stdout ?? "").trim()); } catch { parsed = null; }
+  const rows = parsed?.rows;
+  if (!Array.isArray(rows) || !Number.isInteger(parsed.authSessions) || rows.some((r) => typeof r?.digest !== "string" || !MD5_HEX.test(r.digest)) || !isVersionList(rows.map((r) => r?.version))) {
+    throw new Error("restore_auth_ledger_unavailable: the auth.schema_migrations ledger is missing, empty, unreadable or malformed");
+  }
+  return { versions: rows.map((r) => r.version), digests: Object.fromEntries(rows.map((r) => [r.version, r.digest])), authSessions: parsed.authSessions };
+}
+export function assertAuthLedgerCompatibility({ pin, sourceVersions }) {
+  const inventory = validateAuthInventory(pin);
+  if (!isVersionList(sourceVersions)) throw new Error("restore_auth_ledger_unavailable: the source auth.schema_migrations ledger is missing, empty, unreadable or malformed");
+  const head = [...sourceVersions].sort(versionOrder).at(-1), known = new Set(inventory), source = new Set(sourceVersions);
+  const unknown = sourceVersions.filter((v) => !known.has(v)).sort(versionOrder);
+  if (unknown.length) throw new Error(`restore_auth_unknown_migration: Auth ${pinLabel(pin)} does not know source migration ${unknown.join(", ")} (source head ${head})`);
+  const pending = inventory.filter((v) => !source.has(v)).sort(versionOrder);
+  const gaps = pending.filter((v) => numericCompare(v, head) <= 0);
+  if (gaps.length) throw new Error(`restore_auth_migration_gap: source head ${head} lacks earlier Auth ${pinLabel(pin)} migration ${gaps.join(", ")}`);
+  return { head, pending };
+}
+export function assertAuthReplayInventory(pin, replayVersions) {
+  const inventory = [...validateAuthInventory(pin)].sort(), replay = [...replayVersions].sort();
+  if (inventory.join(NL) !== replay.join(NL)) {
+    const missing = inventory.filter((v) => !replay.includes(v)), extra = replay.filter((v) => !inventory.includes(v));
+    throw new Error(`restore_auth_inventory_invalid: Auth ${pinLabel(pin)} replay ledger differs from migrationVersions (missing: ${missing.join(", ") || "<none>"}; unexpected: ${extra.join(", ") || "<none>"})`);
+  }
+}
+// Lists every ledger difference other than exactly the allowed pending additions; existing rows compare by full-row digest.
+export function diffAuthLedger(admitted, current, pending = []) {
+  const allowed = new Set(pending), diffs = [];
+  for (const [v, d] of Object.entries(admitted.digests)) if (!Object.hasOwn(current.digests, v)) diffs.push(`removed ${v}`); else if (current.digests[v] !== d) diffs.push(`changed ${v}`);
+  const added = Object.keys(current.digests).filter((v) => !Object.hasOwn(admitted.digests, v));
+  for (const v of added) if (!allowed.has(v)) diffs.push(`added ${v}`);
+  for (const v of pending) if (!added.includes(v)) diffs.push(`pending ${v} not applied`);
+  return diffs;
+}
 export function assertMatchingExtensions(srcExtensions, dstExtensions, label) {
   const toMap = (arr) => new Map(arr.map((e) => [e.extname, `${e.extversion}@${e.schema}`]));
   const sm = toMap(srcExtensions), dm = toMap(dstExtensions), names = [...new Set([...sm.keys(), ...dm.keys()])].sort();
@@ -1407,6 +1457,9 @@ async function replayChainAndVerify(ctx, {
 
   runAuthMigrate(ctx, { containerName: authMigrateContainer, networkArgs, authDbUrl, jwtSecret, secrets });
   console.log(`[${label}] Auth migrate completed (${elapsed()})`);
+  const replayLedger = parseAuthLedger(db.exec({ user: "supabase_auth_admin", password: authAdminPassword, tuplesOnly: true, input: AUTH_LEDGER_SQL, step: "auth ledger inventory read" }));
+  assertAuthReplayInventory(ctx.authPin, replayLedger.versions);
+  console.log(`[${label}] Auth ledger equals the ${ctx.authPin.tag} migrationVersions inventory (${replayLedger.versions.length} migrations) (${elapsed()})`);
 
   db.exec({ user: "supabase_auth_admin", password: authAdminPassword, input: blocks["auth-host-grants"], step: "auth-host-grants apply" });
   console.log(`[${label}] auth-host-grants applied (${elapsed()})`);
@@ -1711,6 +1764,16 @@ function runPgDump(container, { database, user, password, args, binary = false }
   if (res.status !== 0) throw new Error(`pg_dump failed: ${res.stderr?.toString("utf8")}`);
   return res.stdout;
 }
+const MEMBERSHIPS_SQL = "SELECT coalesce(json_agg(json_build_object('role', r.rolname, 'member', m.rolname, 'grantor', g.rolname, 'admin', a.admin_option, 'inherit', a.inherit_option, 'set', a.set_option) ORDER BY r.rolname, m.rolname, g.rolname), '[]'::json)::text FROM pg_catalog.pg_auth_members a JOIN pg_catalog.pg_roles r ON r.oid = a.roleid JOIN pg_catalog.pg_roles m ON m.oid = a.member JOIN pg_catalog.pg_roles g ON g.oid = a.grantor;";
+// Reads each auth sequence owned by supabase_auth_admin directly as its owner, keyed by its quoted schema-qualified name.
+function captureAuthSequences(exec) {
+  const names = JSON.parse(exec("SELECT coalesce(json_agg(q ORDER BY q COLLATE \"C\"), '[]'::json)::text FROM (SELECT format('%I.%I', n.nspname, c.relname) AS q FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'auth' AND c.relkind = 'S' AND c.relowner = 'supabase_auth_admin'::regrole) s;", { tuplesOnly: true }).trim());
+  if (!names.length) return {};
+  const lines = exec(["SET ROLE supabase_auth_admin;", ...names.map((q) => `SELECT json_build_object('name', ${quoteLit(q)}, 'lastValue', last_value::text, 'isCalled', is_called)::text FROM ${q};`), "RESET ROLE;"].join(NL), { tuplesOnly: true, singleTransaction: true });
+  const state = Object.fromEntries(lines.trim().split(NL).filter(Boolean).map((line) => { const r = JSON.parse(line); return [r.name, { lastValue: r.lastValue, isCalled: r.isCalled }]; }));
+  if (Object.keys(state).length !== names.length) throw new Error("restore_auth_startup_changed (sequence state): unreadable Auth sequence evidence");
+  return state;
+}
 const BOOTSTRAP_SET_ROLES = ["anon", "authenticated", "service_role", "authenticator", "supabase_auth_admin"];
 const BOOTSTRAP_ROLE_EDGES = new Set([...BOOTSTRAP_SET_ROLES.map((r) => `${r}->postgres`), ...["anon", "authenticated", "service_role"].map((r) => `${r}->authenticator`)]);
 export function buildManagedRolesSql(sourceGlobals, allowedRoles) {
@@ -1744,7 +1807,7 @@ function applyManagedRolesFromGlobals(dstDbClient, dstAdmin, { sourceGlobals, al
   const sql = buildManagedRolesSql(sourceGlobals, allowedRoles);
   if (sql) dstAdmin(sql);
 }
-function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, srcBootstrapPassword, dstBootstrapPassword, dstAdminPassword, dstAuthenticatorPassword, dstAuthAdminPassword, blocks, migrations, allowedRoles, adopterRoles = [], extraSchemas = [], label, skipSourceMvRefresh = false, targetCreateSqlOverride = null, targetAvailableExtVersionsOverride = null, preExistingTargetDb = false, injectTargetFaultAfterRestore = null, injectRestoreFailure = false, collationVersionDelta = null, observeDatabase = null, dispatches = null }) {
+function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, srcBootstrapPassword, dstBootstrapPassword, dstAdminPassword, dstAuthenticatorPassword, dstAuthAdminPassword, blocks, migrations, allowedRoles, adopterRoles = [], extraSchemas = [], label, skipSourceMvRefresh = false, targetCreateSqlOverride = null, targetAvailableExtVersionsOverride = null, preExistingTargetDb = false, injectTargetFaultAfterRestore = null, injectRestoreFailure = false, collationVersionDelta = null, observeDatabase = null, dispatches = null, authPin = null, injectDuringCapture = null, prepareTarget = null }) {
   parseCollationVersionDelta(collationVersionDelta);
   const dispatch = (stepName) => dispatches?.push(stepName);
   const srcBoot = dbExec(srcContainer, srcDb, "ci_bootstrap", srcBootstrapPassword), dstBootRoot = dbExec(dstContainer, "postgres", "ci_bootstrap", dstBootstrapPassword);
@@ -1761,6 +1824,11 @@ function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, sr
     const mvs = srcBoot(`SELECT format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(ARRAY[${selectedSchemas.map(quoteLit).join(",")}]::text[]) AND c.relkind = 'm' AND c.relispopulated ORDER BY 1;`, { tuplesOnly: true }).trim().split(NL).filter(Boolean);
     if (mvs.length) { dispatch("source-mv-refresh"); srcBoot(mvs.map((mv) => `REFRESH MATERIALIZED VIEW ${mv};`).join(NL)); }
   }
+  // Managed Auth entry (authPin set): admit the fenced source ledger before capture and require it unchanged after capture.
+  const readSourceLedger = () => parseAuthLedger(srcBoot(AUTH_LEDGER_SQL, { tuplesOnly: true }));
+  const assertFenced = (ledger) => { if (ledger.authSessions !== 0) throw new Error("restore_auth_source_changed: Auth sessions are connected to the source; fence Auth and its migrator and capture again"); };
+  let authLedger = null, authCompat = null;
+  if (authPin) { authLedger = readSourceLedger(); authCompat = assertAuthLedgerCompatibility({ pin: authPin, sourceVersions: authLedger.versions }); assertFenced(authLedger); }
   const srcDbAcl = queryDatabaseAcl(srcBoot), srcExtensions = queryExtensions(srcBoot);
   const srcPgTrgm = srcExtensions.find((e) => e.extname === "pg_trgm") ?? null;
   const extensionsSchemaMeta = pgTrgmSchema === "extensions" ? JSON.parse(srcBoot("SELECT json_build_object('oid', n.oid::text, 'owner', r.rolname)::text FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles r ON r.oid = n.nspowner WHERE n.nspname = 'extensions';", { tuplesOnly: true }).trim()) : null;
@@ -1775,8 +1843,16 @@ function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, sr
   const srcDigests = captureDataDigests(srcBoot, selectedSchemas, { assumableOwners: ["postgres", ...BOOTSTRAP_SET_ROLES, ...envelopeCandidates] });
   const srcBypassRoles = openlupAdminPresent ? srcBoot("SELECT r.rolname FROM openlup_admin.bypass_role b JOIN pg_catalog.pg_roles r ON r.oid = b.role ORDER BY 1;", { tuplesOnly: true }).trim().split(NL).filter(Boolean) : [];
   const expectedBypassRoleDigest = queryExpectedBypassRoleDigest(srcBoot, buildExpectedBypassRoleSet(srcBypassRoles));
+  if (injectDuringCapture) injectDuringCapture();
+  if (authPin) {
+    const recheck = readSourceLedger(), diffs = diffAuthLedger(authLedger, recheck);
+    if (diffs.length) throw new Error(`restore_auth_source_changed: the source ledger changed during capture (${diffs.join(", ")}); capture again under one continuous fence`);
+    assertFenced(recheck);
+  }
+  dispatch("target-preparation");
+  if (prepareTarget) prepareTarget();
   const stem = `/tmp/${label.replace(/[^a-z0-9]/giu, "_")}`;
-  let createdTargetDb = false;
+  let createdTargetDb = false, evidence = null;
   try {
     // Archive-wide role refusal (owners + ACL/DEFAULT ACL grantees, including dropped entries) and extension-version check BEFORE any target write.
     must("docker", ["exec", "-i", dstContainer, "sh", "-c", `cat > ${stem}.dump`], { input: dumpBytes });
@@ -1811,6 +1887,7 @@ function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, sr
     const existingSchemas = new Set(dstAdmin("SELECT nspname FROM pg_catalog.pg_namespace;", { tuplesOnly: true }).trim().split(NL).filter(Boolean));
     const preCreateSchemaOids = new Set(), tempCreates = [];
     let restoreSucceeded = false, tempCreatesRevoked = false, dstDigests = null, dstSchemaDump = null, dstGlobals = null;
+    evidence = { authLedger, authCompat, allowedRoles, selectedSchemas, selectionFlags, envelopeRoles, writerExists };
     try {
       if (envelopeRoles.length) dstAdmin(buildEnvelopeRoleGrantsSql(envelopeRoles));
       for (const item of schemaCreatePlan) {
@@ -1877,6 +1954,7 @@ function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, sr
     assertDatabaseObservationUnchanged(srcProps, srcFinal, "source");
     assertDatabaseObservationUnchanged(dstProps, dstFinal, "target");
     assertMatchingDatabaseProperties(srcFinal, dstFinal, { collationVersionDelta });
+    return { ...evidence, dstSchemaDump, dstDigests };
   } catch (error) {
     if (createdTargetDb) dstBootRoot(`DROP DATABASE IF EXISTS ${quoteIdent(dstDb)} WITH (FORCE);`);
     throw error;
@@ -1944,11 +2022,74 @@ async function runRestoreLeg(ctx) {
   ].join(NL));
   const srcSuperEval = evalAdminEmailPolicy(srcDbClient, { adminUser: "ci_bootstrap", adminPassword: srcBootPw, recipientId: srcRecipientId });
 
-  dstBootRoot(`${blocks["host-provided"]}\nALTER ROLE postgres PASSWORD ${quoteLit(dstAdminPw)};`);
-  const baseArgs = { srcContainer, dstContainer, srcDb, dstDb, srcBootstrapPassword: srcBootPw, dstBootstrapPassword: dstBootPw, dstAdminPassword: dstAdminPw, dstAuthenticatorPassword: dstAuthcPw, dstAuthAdminPassword: dstAuthAdmPw, blocks, migrations, allowedRoles: managedRoles, adopterRoles: cliOpts.adopterRoles };
+  // The managed Auth restore entry gates target host preparation behind the fenced source-ledger checks.
+  const baseArgs = { srcContainer, dstContainer, srcDb, dstDb, srcBootstrapPassword: srcBootPw, dstBootstrapPassword: dstBootPw, dstAdminPassword: dstAdminPw, dstAuthenticatorPassword: dstAuthcPw, dstAuthAdminPassword: dstAuthAdmPw, blocks, migrations, allowedRoles: managedRoles, adopterRoles: cliOpts.adopterRoles, authPin };
+  const sqlOnly = { authPin: null };
+  const mainSteps = [];
+  const mainEvidence = restoreAndVerifyDatabase({ ...baseArgs, label: "restore:main", dispatches: mainSteps, prepareTarget: () => dstBootRoot(`${blocks["host-provided"]}\nALTER ROLE postgres PASSWORD ${quoteLit(dstAdminPw)};`) });
+  assert(mainEvidence.authCompat.pending.length === 0, `[restore] expected an empty pending Auth migration set, got: ${mainEvidence.authCompat.pending.join(", ")}`);
+  console.log(`[restore] Main dump-diff restore & parity passed; source Auth ledger head ${mainEvidence.authCompat.head} admitted for ${authPin.tag} (${elapsed()})`);
 
-  restoreAndVerifyDatabase({ ...baseArgs, label: "restore:main" });
-  console.log(`[restore] Main dump-diff restore & parity passed (${elapsed()})`);
+  // A4: qualify the pinned Auth digest on the restored target before any login probe or application traffic.
+  const authStartupContainer = (tag) => `openlup-managed-services-${tag.replace(/[^a-z0-9]+/giu, "-")}-auth-${runToken}`;
+  const qualifyAuthStartup = async ({ dbName, evidence, steps, tag, injectAfterHealth = null, checkBaseline = null }) => {
+    const client = createDockerPsqlClient({ container: dstContainer, database: dbName });
+    const admin = (sql, opts = {}) => client.exec({ user: "postgres", password: dstAdminPw, input: `${sql}${NL}`, ...opts });
+    const outsideEnvelope = () => ({
+      globals: normalizeGlobalsDump(must("docker", ["exec", "-e", `PGPASSWORD=${dstAdminPw}`, dstContainer, "pg_dumpall", "--globals-only", "--no-role-passwords", "--encoding=UTF8", "-h", "127.0.0.1", "-U", "postgres"]), evidence.allowedRoles),
+      memberships: admin(MEMBERSHIPS_SQL, { tuplesOnly: true }).trim(),
+    });
+    const startupChanged = (kind, fn) => { try { fn(); } catch (error) { throw new Error(`restore_auth_startup_changed (${kind}): ${error instanceof Error ? error.message : String(error)}`); } };
+    const authC = authStartupContainer(tag);
+    let authStarted = false;
+    try {
+      const targetLedgerDiffs = diffAuthLedger(evidence.authLedger, parseAuthLedger(admin(AUTH_LEDGER_SQL, { tuplesOnly: true })));
+      if (targetLedgerDiffs.length) throw new Error(`restore_auth_target_ledger_mismatch (${tag}): ${targetLedgerDiffs.join(", ")}`);
+      const before = { ...outsideEnvelope(), sequences: captureAuthSequences(admin) };
+      if (checkBaseline) checkBaseline(before);
+      steps.push("auth-startup");
+      tracker.trackContainer(authC);
+      authStarted = true;
+      must("docker", ["run", "-d", "--name", authC, "--pull=never", ...labels, "--network", network, "-p", "127.0.0.1:0:9999", ...authEnvArgs(`postgres://supabase_auth_admin:${dstAuthAdmPw}@dstdb:5432/${dbName}?search_path=auth&sslmode=disable`, jwtSecret, ["-e", "GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated", "-e", "GOTRUE_MAILER_AUTOCONFIRM=true"]), authImage]);
+      assertNoVolumeMounts(authC, `${tag} auth`);
+      const authUrl = `http://127.0.0.1:${publishedPort(authC, 9999)}`;
+      assert((await (await waitForHttp(`${authUrl}/health`)).json()).version === authPin.tag, `[${tag}] Auth version mismatch`);
+      if (injectAfterHealth) injectAfterHealth();
+      let after = null;
+      try {
+        if (evidence.envelopeRoles.length) admin(buildEnvelopeRoleGrantsSql(evidence.envelopeRoles));
+        after = {
+          ledger: parseAuthLedger(admin(AUTH_LEDGER_SQL, { tuplesOnly: true })),
+          digests: captureDataDigests(admin, evidence.selectedSchemas),
+          schema: runPgDump(dstContainer, { database: dbName, user: "postgres", password: dstAdminPw, args: ["--schema-only", "--create", "--format=plain", "--encoding=UTF8", "--no-publications", "--no-subscriptions", ...evidence.selectionFlags] }),
+          sequences: captureAuthSequences(admin),
+        };
+      } finally {
+        if (evidence.envelopeRoles.length) admin(buildRestoreEnvelopeRevokesSql({ tempCreates: [], envelopeRoles: evidence.envelopeRoles, restoreSucceeded: true }));
+      }
+      for (const r of evidence.envelopeRoles) assert(admin(`SELECT pg_has_role('postgres', ${quoteLit(r)}, 'SET'), pg_has_role('postgres', ${quoteLit(r)}, 'USAGE');`, { tuplesOnly: true }).trim() === "f|f", `[${tag}] capture membership ${r} leaked on postgres`);
+      const outside = outsideEnvelope();
+      const ledgerDiffs = diffAuthLedger(evidence.authLedger, after.ledger, evidence.authCompat.pending);
+      if (ledgerDiffs.length) throw new Error(`restore_auth_startup_changed (ledger): ${ledgerDiffs.join(", ")}`);
+      const noAllowlist = { sourceOnly: new Set(), targetOnly: new Set(), requiredTargetStatements: [] };
+      startupChanged("schema", () => diffNormalizedStatements(normalizeSchemaDump(evidence.dstSchemaDump, { databaseName: dbName }), normalizeSchemaDump(after.schema, { databaseName: dbName }), noAllowlist, `${tag}:auth-startup:schema`));
+      startupChanged("data", () => assertMatchingDataDigests(evidence.dstDigests, after.digests, `${tag}:auth-startup:data`));
+      const sequenceDiffs = [...new Set([...Object.keys(before.sequences), ...Object.keys(after.sequences)])].sort().filter((q) => JSON.stringify(before.sequences[q] ?? null) !== JSON.stringify(after.sequences[q] ?? null)).map((q) => `${q}: before=${JSON.stringify(before.sequences[q] ?? null)} after=${JSON.stringify(after.sequences[q] ?? null)}`);
+      if (sequenceDiffs.length) throw new Error(`restore_auth_startup_changed (sequence state): ${sequenceDiffs.join("; ")}`);
+      startupChanged("globals", () => diffNormalizedStatements(before.globals, outside.globals, noAllowlist, `${tag}:auth-startup:globals`));
+      if (before.memberships !== outside.memberships) throw new Error(`restore_auth_startup_changed (memberships): ${before.memberships} vs ${outside.memberships}`);
+      if (evidence.writerExists) admin(extractRoleSafetyBlock(migrations));
+      admin("SELECT openlup_admin.apply_bypass_policies(false);");
+      return { authC, authUrl, before };
+    } catch (error) {
+      if (authStarted) run("docker", ["rm", "-f", "-v", authC]);
+      dstBootRoot(`DROP DATABASE IF EXISTS ${quoteIdent(dbName)} WITH (FORCE);`);
+      throw error;
+    }
+  };
+  const { authC: dstAuthC, authUrl: dstAuthUrl } = await qualifyAuthStartup({ dbName: dstDb, evidence: mainEvidence, steps: mainSteps, tag: "restore:main" });
+  for (const stepName of ["archive-replay", "auth-startup"]) assert(mainSteps.includes(stepName), `[restore] expected ${stepName} dispatch, got: ${mainSteps.join(",")}`);
+  console.log(`[restore] Auth ${authPin.tag} started on the restored target with unchanged ledger, schema, data, sequence and privilege evidence (${elapsed()})`);
 
   // Step 7: Runtime witnesses on restored target.
   assert(dstAdmin("SELECT count(*) FROM public.notification_recipients;", { tuplesOnly: true }).trim() === "2", "[restore] notification_recipients count mismatch");
@@ -1958,17 +2099,13 @@ async function runRestoreLeg(ctx) {
   assert(dstDbClient.execExpectFail({ user: "postgres", password: dstAdminPw, input: "BEGIN; CREATE POLICY w_restr ON public.notification_recipients AS RESTRICTIVE FOR ALL TO service_role USING (false); SELECT openlup_admin.apply_bypass_policies(false); ROLLBACK;\n" }).output.includes("restrictive policy"), "[restore] restrictive check failed");
   assert(dstDbClient.execExpectFail({ user: "postgres", password: dstAdminPw, input: "BEGIN; CREATE ROLE w_hop_mid NOLOGIN; CREATE ROLE w_hop_leaf NOLOGIN; GRANT service_role TO w_hop_mid WITH INHERIT TRUE; GRANT w_hop_mid TO w_hop_leaf WITH INHERIT TRUE; SELECT openlup_admin.apply_bypass_policies(false); ROLLBACK;\n" }).output.includes("w_hop_leaf"), "[restore] two-hop check failed");
 
-  const dstAuthC = `openlup-managed-services-dst-auth-${runToken}`, dstRestC = `openlup-managed-services-dst-rest-${runToken}`;
-  const dstAuthDbUrl = `postgres://supabase_auth_admin:${dstAuthAdmPw}@dstdb:5432/${dstDb}?search_path=auth&sslmode=disable`;
-  tracker.trackContainer(dstAuthC);
-  must("docker", ["run", "-d", "--name", dstAuthC, "--pull=never", ...labels, "--network", network, "-p", "127.0.0.1:0:9999", ...authEnvArgs(dstAuthDbUrl, jwtSecret, ["-e", "GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated", "-e", "GOTRUE_MAILER_AUTOCONFIRM=true"]), authImage]);
-  assertNoVolumeMounts(dstAuthC, "restore dst auth");
+  const dstRestC = `openlup-managed-services-dst-rest-${runToken}`;
   tracker.trackContainer(dstRestC);
   must("docker", ["run", "-d", "--name", dstRestC, "--pull=never", ...labels, "--network", network, "-p", "127.0.0.1:0:3000", "-e", `PGRST_DB_URI=postgres://authenticator:${dstAuthcPw}@dstdb:5432/${dstDb}?sslmode=disable`, "-e", "PGRST_DB_SCHEMAS=public", "-e", "PGRST_DB_ANON_ROLE=anon", "-e", `PGRST_JWT_SECRET=${jwtSecret}`, "-e", "PGRST_DB_CHANNEL=pgrst", postgrestImage]);
   assertNoVolumeMounts(dstRestC, "restore dst postgrest");
-  const dstAuthUrl = `http://127.0.0.1:${publishedPort(dstAuthC, 9999)}`, dstRestUrl = `http://127.0.0.1:${publishedPort(dstRestC, 3000)}`;
-  assert((await (await waitForHttp(`${dstAuthUrl}/health`)).json()).version === authPin.tag, "[restore] Auth version mismatch");
+  const dstRestUrl = `http://127.0.0.1:${publishedPort(dstRestC, 3000)}`;
   await waitForHttp(`${dstRestUrl}/`);
+  mainSteps.push("login-witness");
   const pwGrant = await readJsonOk(await fetch(`${dstAuthUrl}/token?grant_type=password`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "pre-dump-owner@example.test", password: userPassword }) }), "pre-dump password grant");
   assertAuthGrantResponse(pwGrant, preDumpOwner.id, "[restore] pre-dump password grant");
   const rfGrant = await readJsonOk(await fetch(`${dstAuthUrl}/token?grant_type=refresh_token`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: pwGrant.refresh_token }) }), "pre-dump refresh grant");
@@ -2008,7 +2145,7 @@ async function runRestoreLeg(ctx) {
       inDb(EMPTY_DATABASE_CHECK_SQL, { tuplesOnly: true }),
       inDb("SELECT coalesce(json_agg(json_build_object('extname', extname, 'extversion', extversion, 'schema', extnamespace::regnamespace::text) ORDER BY extname), '[]'::json)::text FROM pg_catalog.pg_extension;", { tuplesOnly: true }),
       dstBootRoot("SELECT coalesce(json_agg(json_build_object('role', rolname, 'super', rolsuper, 'inherit', rolinherit, 'createrole', rolcreaterole, 'createdb', rolcreatedb, 'login', rolcanlogin, 'replication', rolreplication, 'bypassrls', rolbypassrls, 'connlimit', rolconnlimit, 'config', rolconfig::text) ORDER BY rolname), '[]'::json)::text FROM pg_catalog.pg_roles WHERE rolname NOT LIKE 'pg\\_%' ESCAPE '\\';", { tuplesOnly: true }),
-      dstBootRoot("SELECT coalesce(json_agg(json_build_object('role', r.rolname, 'member', m.rolname, 'grantor', g.rolname, 'admin', a.admin_option, 'inherit', a.inherit_option, 'set', a.set_option) ORDER BY r.rolname, m.rolname, g.rolname), '[]'::json)::text FROM pg_catalog.pg_auth_members a JOIN pg_catalog.pg_roles r ON r.oid = a.roleid JOIN pg_catalog.pg_roles m ON m.oid = a.member JOIN pg_catalog.pg_roles g ON g.oid = a.grantor;", { tuplesOnly: true }),
+      dstBootRoot(MEMBERSHIPS_SQL, { tuplesOnly: true }),
     ]);
   };
   const preWriteSteps = ["target-extension-role-setup", "archive-replay"];
@@ -2044,6 +2181,39 @@ async function runRestoreLeg(ctx) {
   expectFault({ dstDb: "w_collation_final", dispatches: finalDispatches, observeDatabase: (_side, phase, props) => (phase === "final" ? { ...props, datcollversion: "900.7", actualcollversion: "900.7" } : props) }, ["restore_db_collation_observation_changed: source datcollversion, actualcollversion"], "collation:final-changed");
   assert(finalDispatches.includes("archive-replay"), "[collation:final-changed] expected the change after real archive replay");
   console.log(`[restore] Collation-version delta admission and refusals witnessed (${elapsed()})`);
+
+  // A4 Auth ledger witnesses: pre-write membership and continuity refusals on snapshotted pre-created targets,
+  // then post-Auth refusals on disposable restores (Auth stopped, target discarded, no login probe).
+  const srcAuthAdmin = (sql) => srcDbClient.exec({ user: "supabase_auth_admin", password: srcAuthAdmPw, input: `${sql}${NL}` });
+  const authPreWriteSteps = [...preWriteSteps, "target-preparation", "auth-startup"];
+  const plantedUnknown = "99999999999999";
+  srcAuthAdmin(`INSERT INTO auth.schema_migrations (version) VALUES (${quoteLit(plantedUnknown)});`);
+  try { expectPreWriteRefusal("w_auth_unknown", matchingCreate("w_auth_unknown"), {}, ["restore_auth_unknown_migration", plantedUnknown, authPin.digest], "auth:unknown-migration", authPreWriteSteps); }
+  finally { srcAuthAdmin(`DELETE FROM auth.schema_migrations WHERE version = ${quoteLit(plantedUnknown)};`); }
+  const plantedDuringCapture = "99999999999998";
+  try {
+    const changedSteps = expectPreWriteRefusal("w_auth_changed", matchingCreate("w_auth_changed"), { injectDuringCapture: () => srcAuthAdmin(`INSERT INTO auth.schema_migrations (version) VALUES (${quoteLit(plantedDuringCapture)});`) }, ["restore_auth_source_changed", `added ${plantedDuringCapture}`], "auth:source-changed", authPreWriteSteps);
+    assert(changedSteps.includes("archive-capture"), "[auth:source-changed] expected the change after an admitted initial read and capture");
+  } finally { srcAuthAdmin(`DELETE FROM auth.schema_migrations WHERE version = ${quoteLit(plantedDuringCapture)};`); }
+  const expectStartupRefusal = async (dbName, opts, qualifyOpts, frags, tag) => {
+    const steps = [];
+    const evidence = restoreAndVerifyDatabase({ ...baseArgs, ...opts, dstDb: dbName, label: tag, dispatches: steps });
+    let err = null;
+    try { await qualifyAuthStartup({ dbName, evidence, steps, tag, ...qualifyOpts }); steps.push("login-witness"); } catch (error) { err = error instanceof Error ? error : new Error(String(error)); }
+    for (const f of frags) assert(err?.message.includes(f), `[${tag}] expected "${f}", got: ${err?.message}`);
+    assert(steps.includes("auth-startup") && !steps.includes("login-witness"), `[${tag}] unexpected dispatches: ${steps.join(",")}`);
+    assert(run("docker", ["inspect", authStartupContainer(tag)]).status !== 0, `[${tag}] Auth container still present after refusal`);
+    assertAbsent(dbName, tag);
+  };
+  await expectStartupRefusal("w_auth_data", {}, { injectAfterHealth: () => dbExec(dstContainer, "w_auth_data", "postgres", dstAdminPw)("UPDATE public.restore_mv_source SET label = 'post-auth-plant' WHERE id = 2;") }, ["restore_auth_startup_changed (data)", "public.restore_mv_source (contentHash)"], "auth:data-change");
+  srcAuthAdmin("CREATE SEQUENCE auth.restore_sequence_witness; SELECT setval('auth.restore_sequence_witness', 2, true);");
+  try {
+    await expectStartupRefusal("w_auth_sequence", {}, {
+      checkBaseline: (before) => assert(JSON.stringify(before.sequences["auth.restore_sequence_witness"]) === JSON.stringify({ lastValue: "2", isCalled: true }), `[auth:sequence-reset] unexpected baseline: ${JSON.stringify(before.sequences)}`),
+      injectAfterHealth: () => createDockerPsqlClient({ container: dstContainer, database: "w_auth_sequence" }).exec({ user: "supabase_auth_admin", password: dstAuthAdmPw, input: "SELECT setval('auth.restore_sequence_witness', 2, false);\n" }),
+    }, ["restore_auth_startup_changed (sequence state)", "auth.restore_sequence_witness"], "auth:sequence-reset");
+  } finally { srcAuthAdmin("DROP SEQUENCE IF EXISTS auth.restore_sequence_witness;"); }
+  console.log(`[restore] Auth ledger admission, continuity and post-Auth parity refusals witnessed (${elapsed()})`);
   // T9: mutate an existing row (UPDATE) so counts remain equal and only contentHash detects staleness.
   srcAdmin("UPDATE public.restore_mv_source SET label = 'mutated-post-mv' WHERE id = 2;");
   const staleMvErr = expectFault({ dstDb: "w_fault_stale_mv", skipSourceMvRefresh: true }, ["data_parity_mismatch", "public.restore_mv_witness (contentHash):", '"rowCount":"2"'], "fault:stale-mv");
@@ -2123,16 +2293,16 @@ async function runRestoreLeg(ctx) {
     srcAdopterBoot(`UPDATE adopter_app."pipe|widget" SET val = 1.0000000000000002 WHERE id = 1;`);
     assert(captureDataDigests(srcAdopterBoot, ["adopter_app"]).get('adopter_app."pipe|widget"')?.contentHash !== hAfterNote, "[witness:x1] extra_float_digits=3 must distinguish 1.0 vs 1.0000000000000002");
     const adopterAllowed = buildManagedRoleSet({ adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles] });
-    restoreAndVerifyDatabase({ ...baseArgs, srcDb: "w_adopter_src", dstDb: "w_adopter_dst", allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles], extraSchemas: ["adopter_app", "adopter app", "shared space", "order"], label: "witness:adopter-role" });
+    restoreAndVerifyDatabase({ ...baseArgs, srcDb: "w_adopter_src", ...sqlOnly, dstDb: "w_adopter_dst", allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles], extraSchemas: ["adopter_app", "adopter app", "shared space", "order"], label: "witness:adopter-role" });
     const dstAdopterClient = createDockerPsqlClient({ container: dstContainer, database: "w_adopter_dst" });
     const dstAdopterAdmin = (sql, opts = {}) => dstAdopterClient.exec({ user: "postgres", password: dstAdminPw, input: `${sql}${NL}`, ...opts });
     assert(dstAdopterAdmin(`SELECT has_schema_privilege(${quoteLit(adopterPubCreate)}, 'public', 'CREATE'), has_schema_privilege(${quoteLit(adopterPubNoCreate)}, 'public', 'CREATE'), has_schema_privilege(${quoteLit(adopterRole)}, 'shared space', 'CREATE'), has_schema_privilege(${quoteLit(adopterRole)}, 'private', 'CREATE'), has_schema_privilege(${quoteLit(adopterRole)}, 'order', 'CREATE'), has_schema_privilege(${quoteLit(adopterPubNoCreate)}, 'adopter_app', 'CREATE'), pg_has_role(${quoteLit(adopterMember)}, ${quoteLit(adopterReader)}, 'SET'), pg_has_role(${quoteLit(adopterMember)}, ${quoteLit(adopterReader)}, 'USAGE'), pg_catalog.shobj_description((SELECT oid FROM pg_catalog.pg_database WHERE datname = 'w_adopter_dst'), 'pg_database'), pg_catalog.shobj_description((SELECT oid FROM pg_catalog.pg_roles WHERE rolname = ${quoteLit(adopterRole)}), 'pg_authid'), pg_catalog.obj_description((SELECT oid FROM pg_catalog.pg_extension WHERE extname = 'pg_trgm'), 'pg_extension'), (SELECT extversion FROM pg_catalog.pg_extension WHERE extname = 'pg_trgm'), (SELECT daticurules = '' FROM pg_catalog.pg_database WHERE datname = 'w_adopter_dst'), (SELECT relforcerowsecurity FROM pg_catalog.pg_class WHERE oid = 'public.adopter_rows'::regclass), has_database_privilege('supabase_auth_admin', 'w_adopter_dst', 'CREATE'), (SELECT relforcerowsecurity FROM pg_catalog.pg_class WHERE oid = 'private.pg_forced_rows'::regclass), (SELECT count(*) FROM private.pg_forced_rows);`, { tuplesOnly: true }).trim() === "t|f|f|f|f|f|t|f|adopter source database comment|adopter owner role comment|adopter custom pg_trgm comment|1.5|t|t|f|t|1", "[witness:v1-aa1] unexpected post-restore privileges, comments, pg_trgm version, ICU_RULES, forced RLS, or DB ACL");
     assert(dstAdopterClient.execExpectFail({ user: "postgres", password: dstAdminPw, input: 'SELECT 1 FROM "adopter app".spaced_items;\n' }).output.includes("permission denied"), "[witness:x4] postgres must not read adopter-owned table after envelope revocation");
     assert(captureError(() => runPgDump(dstContainer, { database: "w_adopter_dst", user: "postgres", password: dstAdminPw, args: ["--schema-only", '--schema="adopter app"'] }))?.message.includes("permission denied"), "[witness:y7] pg_dump as postgres must fail on adopter schema after envelope revocation");
     dstBootRoot(`DROP DATABASE IF EXISTS w_adopter_dst WITH (FORCE); DROP ROLE IF EXISTS ${adopterWitnessRoles.map(quoteIdent).join(", ")};`);
-    expectFault({ srcDb: "w_adopter_src", dstDb: "w_fault_priv_forced", allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles], extraSchemas: ["adopter_app", "adopter app", "shared space", "order"], injectTargetFaultAfterRestore: () => dbExec(dstContainer, "w_fault_priv_forced", "ci_bootstrap", dstBootPw)("INSERT INTO private.pg_forced_rows VALUES (3, false, 'planted-hidden');") }, ["data_parity_mismatch", "private.pg_forced_rows", '"rowCount":"2"', '"rowCount":"3"'], "fault:aa1-private-forced");
+    expectFault({ srcDb: "w_adopter_src", ...sqlOnly, dstDb: "w_fault_priv_forced", allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles], extraSchemas: ["adopter_app", "adopter app", "shared space", "order"], injectTargetFaultAfterRestore: () => dbExec(dstContainer, "w_fault_priv_forced", "ci_bootstrap", dstBootPw)("INSERT INTO private.pg_forced_rows VALUES (3, false, 'planted-hidden');") }, ["data_parity_mismatch", "private.pg_forced_rows", '"rowCount":"2"', '"rowCount":"3"'], "fault:aa1-private-forced");
     dstBootRoot(`DROP ROLE IF EXISTS ${adopterWitnessRoles.map(quoteIdent).join(", ")};`);
-    expectFault({ srcDb: "w_adopter_src", dstDb: "w_fault_ext_ver", allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles], extraSchemas: ["adopter_app", "adopter app", "shared space", "order"], injectTargetFaultAfterRestore: () => dbExec(dstContainer, "w_fault_ext_ver", "postgres", dstAdminPw)("ALTER EXTENSION pg_trgm UPDATE TO '1.6';") }, ["restore_extension_parity_mismatch", "pg_trgm: source=1.5@public vs target=1.6@public"], "fault:z4-ext-version");
+    expectFault({ srcDb: "w_adopter_src", ...sqlOnly, dstDb: "w_fault_ext_ver", allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles], extraSchemas: ["adopter_app", "adopter app", "shared space", "order"], injectTargetFaultAfterRestore: () => dbExec(dstContainer, "w_fault_ext_ver", "postgres", dstAdminPw)("ALTER EXTENSION pg_trgm UPDATE TO '1.6';") }, ["restore_extension_parity_mismatch", "pg_trgm: source=1.5@public vs target=1.6@public"], "fault:z4-ext-version");
     dstBootRoot(`DROP ROLE IF EXISTS ${adopterWitnessRoles.map(quoteIdent).join(", ")};`);
 
     // Pre-write refusal witnesses (X2, T4, Y3, Y8, Y10, Z1, Z4, AA1) against untouched empty target DB.
@@ -2142,7 +2312,7 @@ async function runRestoreLeg(ctx) {
         assert(dbExec(dstContainer, "w_t4_untouched", "postgres", dstAdminPw)(EMPTY_DATABASE_CHECK_SQL, { tuplesOnly: true }).trim() === "", `[${tag}] target DB was modified before refusal`);
         assert(dstBootRoot(`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${quoteLit(adopterRole)});`, { tuplesOnly: true }).trim() === "f", `[${tag}] target cluster role created before refusal`);
       };
-      const adopterPreWriteOpts = { srcDb: "w_adopter_src", dstDb: "w_t4_untouched", preExistingTargetDb: true, allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles], extraSchemas: ["adopter_app"] };
+      const adopterPreWriteOpts = { srcDb: "w_adopter_src", ...sqlOnly, dstDb: "w_t4_untouched", preExistingTargetDb: true, allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles], extraSchemas: ["adopter_app"] };
       const srcAdopterAdmin = dbExec(srcContainer, "w_adopter_src", "postgres", srcAdminPw);
       expectFault({ ...adopterPreWriteOpts, targetAvailableExtVersionsOverride: ["1.6"] }, ["restore_extension_version_unavailable", "pg_trgm version 1.5"], "fault:z4-ext-unavail");
       assertUntouched("fault:z4-ext-unavail");
@@ -2166,9 +2336,9 @@ async function runRestoreLeg(ctx) {
   srcBootRoot("CREATE DATABASE w_latin1_src OWNER postgres TEMPLATE template0 ENCODING 'LATIN1' LOCALE_PROVIDER 'libc' LC_COLLATE 'C' LC_CTYPE 'C';");
   try {
     dbExec(srcContainer, "w_latin1_src", "postgres", srcAdminPw)([blocks["bootstrap-roles"], "CREATE TABLE public.latin1_items (id integer PRIMARY KEY, label text NOT NULL); INSERT INTO public.latin1_items VALUES (1, E'caf\\xe9'); COMMENT ON TABLE public.latin1_items IS E'caf\\xe9';"].join(NL));
-    restoreAndVerifyDatabase({ ...baseArgs, srcDb: "w_latin1_src", dstDb: "w_latin1_dst", label: "witness:z2-latin1" });
+    restoreAndVerifyDatabase({ ...baseArgs, srcDb: "w_latin1_src", ...sqlOnly, dstDb: "w_latin1_dst", label: "witness:z2-latin1" });
     dstBootRoot("DROP DATABASE IF EXISTS w_latin1_dst WITH (FORCE);");
-    expectFault({ srcDb: "w_latin1_src", dstDb: "w_latin1_fault", injectTargetFaultAfterRestore: () => dbExec(dstContainer, "w_latin1_fault", "postgres", dstAdminPw)("COMMENT ON TABLE public.latin1_items IS E'caf\\xe8';") }, ["parity_diff_failed (fault:z2-latin1-comment:schema)", "café", "cafè"], "fault:z2-latin1-comment");
+    expectFault({ srcDb: "w_latin1_src", ...sqlOnly, dstDb: "w_latin1_fault", injectTargetFaultAfterRestore: () => dbExec(dstContainer, "w_latin1_fault", "postgres", dstAdminPw)("COMMENT ON TABLE public.latin1_items IS E'caf\\xe8';") }, ["parity_diff_failed (fault:z2-latin1-comment:schema)", "café", "cafè"], "fault:z2-latin1-comment");
   } finally { srcBootRoot("DROP DATABASE IF EXISTS w_latin1_src WITH (FORCE);"); }
   console.log(`[restore] All planted-fault, refusal, and adopter-role witnesses passed (${elapsed()})`);
 }
@@ -2303,9 +2473,9 @@ export function attachManagedServiceCleanup(tracker, suppliedMode = false, secre
 
 // Operator checks read live catalogues through password-free libpq service selectors (credentials stay in a
 // protected PGPASSFILE) and report fixed diagnostics without subprocess output, connection strings or credentials.
-const OPERATOR_CHECKS = new Set(["database-properties"]);
+const OPERATOR_CHECKS = new Set(["database-properties", "auth-ledger"]);
 const OPERATOR_SERVICE_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$/u;
-const OPERATOR_FLAGS = Object.freeze({ "--check": "check", "--source-service": "sourceService", "--target-service": "targetService", "--collation-version-delta": "collationVersionDelta", "--admitted": "admitted" });
+const OPERATOR_FLAGS = Object.freeze({ "--check": "check", "--source-service": "sourceService", "--target-service": "targetService", "--collation-version-delta": "collationVersionDelta", "--admitted": "admitted", "--allow-pending": "allowPending" });
 export const isOperatorCheck = (argv) => argv.some((arg) => arg === "--check" || arg.startsWith("--check="));
 export function parseOperatorCheckArgs(argv) {
   const opts = {};
@@ -2313,15 +2483,24 @@ export function parseOperatorCheckArgs(argv) {
     const arg = argv[i], eq = arg.indexOf("="), flag = eq === -1 ? arg : arg.slice(0, eq), key = OPERATOR_FLAGS[flag];
     if (!key) throw new Error("cli_invalid: unknown operator check option");
     if (Object.hasOwn(opts, key)) throw new Error(`duplicate ${flag} option`);
+    if (key === "allowPending") { if (eq !== -1) throw new Error("cli_invalid: --allow-pending takes no value"); opts[key] = true; continue; }
     const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
     if (value === undefined || (eq === -1 && value.startsWith("--")) || (value === "" && key !== "collationVersionDelta")) throw new Error(`missing value for ${flag}`);
     opts[key] = value;
   }
   if (!OPERATOR_CHECKS.has(opts.check)) throw new Error("cli_invalid: unsupported --check value");
   for (const key of ["sourceService", "targetService"]) if (opts[key] !== undefined && !OPERATOR_SERVICE_NAME.test(opts[key])) throw new Error("cli_invalid: invalid libpq service name");
-  if (!opts.sourceService) throw new Error("cli_invalid: --source-service is required");
-  if ((opts.collationVersionDelta !== undefined || opts.admitted) && !opts.targetService) throw new Error("cli_invalid: --collation-version-delta and --admitted need --target-service");
-  return { check: opts.check, sourceService: opts.sourceService, targetService: opts.targetService ?? null, collationVersionDelta: opts.collationVersionDelta ?? null, admitted: opts.admitted ?? null };
+  if (opts.check === "auth-ledger") {
+    // One service per auth-ledger check: the fenced source before and after capture, or the restored target around Auth startup.
+    if (Boolean(opts.sourceService) === Boolean(opts.targetService) || opts.collationVersionDelta !== undefined) throw new Error("cli_invalid: --check=auth-ledger takes exactly one of --source-service or --target-service");
+    if (opts.targetService && !opts.admitted) throw new Error("cli_invalid: a target auth-ledger check needs --admitted");
+    if (opts.allowPending && !opts.targetService) throw new Error("cli_invalid: --allow-pending applies only to a target auth-ledger check");
+  } else {
+    if (!opts.sourceService) throw new Error("cli_invalid: --source-service is required");
+    if ((opts.collationVersionDelta !== undefined || opts.admitted) && !opts.targetService) throw new Error("cli_invalid: --collation-version-delta and --admitted need --target-service");
+    if (opts.allowPending) throw new Error("cli_invalid: --allow-pending applies only to --check=auth-ledger");
+  }
+  return { check: opts.check, sourceService: opts.sourceService ?? null, targetService: opts.targetService ?? null, collationVersionDelta: opts.collationVersionDelta ?? null, admitted: opts.admitted ?? null, allowPending: Boolean(opts.allowPending) };
 }
 export function readOperatorService(service, sql, failure, runSubprocess = run) {
   const result = runSubprocess("psql", ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", `service=${service}`], { input: sql });
@@ -2341,9 +2520,29 @@ function checkDatabaseProperties(opts, { runSubprocess, readFile }) {
   if (target) assertMatchingDatabaseProperties(source, target, { collationVersionDelta: opts.collationVersionDelta });
   return { check: "database-properties", source, target, collationVersionDelta: opts.collationVersionDelta, verdict: "admitted" };
 }
-export function runOperatorCheck(argv, { runSubprocess = run, readFile = readFileSync, writeOut = (text) => process.stdout.write(text) } = {}) {
+function checkAuthLedger(opts, { runSubprocess, readFile, readPin }) {
+  const pin = readPin("managed-services-auth");
+  validateAuthInventory(pin);
+  const side = opts.sourceService ? "source" : "target";
+  let admitted = null;
+  if (opts.admitted) {
+    try { admitted = JSON.parse(readFile(opts.admitted, "utf8")); } catch { admitted = null; }
+    if (admitted?.check !== "auth-ledger" || admitted.pin?.digest !== pin.digest || !Array.isArray(admitted.pending)) throw new Error("restore_auth_source_changed: the admitted evidence is unreadable or names another Auth pin; take a fresh fenced read");
+    admitted.ledger = parseAuthLedger(JSON.stringify({ rows: Object.entries(admitted.ledger?.digests ?? {}).map(([version, digest]) => ({ version, digest })), authSessions: 0 }));
+  }
+  const ledger = parseAuthLedger(readOperatorService(opts.sourceService ?? opts.targetService, AUTH_LEDGER_SQL, `restore_auth_ledger_unavailable: ${side} ledger read failed`, runSubprocess));
+  if (side === "source" && ledger.authSessions !== 0) throw new Error("restore_auth_source_changed: Auth sessions are connected to the source; fence Auth and its migrator and capture again");
+  if (admitted) {
+    const diffs = diffAuthLedger(admitted.ledger, ledger, opts.allowPending ? admitted.pending : []);
+    if (diffs.length) throw new Error(side === "source" ? `restore_auth_source_changed: the source ledger changed since the admitted read (${diffs.join(", ")}); capture again under one continuous fence` : `restore_auth_target_ledger_mismatch: ${diffs.join(", ")}`);
+    return { ...admitted, ledger: { versions: ledger.versions, digests: ledger.digests }, verdict: opts.allowPending ? "admitted-after-auth-start" : "unchanged" };
+  }
+  const { head, pending } = assertAuthLedgerCompatibility({ pin, sourceVersions: ledger.versions });
+  return { check: "auth-ledger", pin: { tag: pin.tag, digest: pin.digest }, head, pending, ledger: { versions: ledger.versions, digests: ledger.digests }, verdict: "admitted" };
+}
+export function runOperatorCheck(argv, { runSubprocess = run, readFile = readFileSync, readPin = readCiImage, writeOut = (text) => process.stdout.write(text) } = {}) {
   const opts = parseOperatorCheckArgs(argv);
-  const evidence = checkDatabaseProperties(opts, { runSubprocess, readFile });
+  const evidence = opts.check === "auth-ledger" ? checkAuthLedger(opts, { runSubprocess, readFile, readPin }) : checkDatabaseProperties(opts, { runSubprocess, readFile });
   writeOut(`${JSON.stringify(evidence, null, 2)}${NL}`);
   return evidence;
 }
