@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { env as processEnv } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { catalogueUpgradeFixture } from './catalogue-upgrade-fixture.ts';
+import { childScope, childTestTimeoutMs } from './child-signal.ts';
 import { prepareRuntimeHandoff } from '../host/runtime-database.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
 
@@ -1422,11 +1423,10 @@ test('the starter host source does not read process environment variables', () =
   assert.doesNotMatch(readFileSync(join(root, 'host/server.ts'), 'utf8'), environmentRead);
 });
 
-test('the starter host checks the static root and reads a private database URL file', () => {
+test('the starter host checks the static root and reads a private database URL file', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   const { app } = proofApplication('proof-host-');
-  const start = (...args: string[]) => spawnSync(process.execPath, ['host/server.ts', ...args], {
-    cwd: app, env: {}, encoding: 'utf8', timeout: 20_000,
-  });
+  const start = (...args: string[]) => children.run(process.execPath, ['host/server.ts', ...args], { cwd: app, env: {} });
   try {
     mkdirSync(join(app, 'client-build'));
     mkdirSync(join(app, 'client-build/index.html'));
@@ -1436,8 +1436,7 @@ test('the starter host checks the static root and reads a private database URL f
       [['--database-url-file', 'missing'], 'starter_database_url_file_unreadable'],
       [['--database-url-file', 'client-build'], 'starter_database_url_file_unreadable'],
     ] as const) {
-      const result = start(...args);
-      assert.ifError(result.error);
+      const result = await start(...args);
       assert.equal(result.status, 1, result.stderr);
       assert.match(result.stderr, new RegExp(`Error: ${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+\\n`, 'u'));
     }
@@ -1445,7 +1444,7 @@ test('the starter host checks the static root and reads a private database URL f
     rmSync(join(app, 'client-build/index.html'), { recursive: true });
     writeFileSync(join(app, 'client-build/index.html'), '<title>Proof client</title>');
     writeFileSync(join(app, 'client-build/runtime-url'), '');
-    const exposed = start('--static-root', 'client-build', '--database-url-file', 'client-build/runtime-url');
+    const exposed = await start('--static-root', 'client-build', '--database-url-file', 'client-build/runtime-url');
     assert.equal(exposed.status, 1, exposed.stderr);
     assert.match(exposed.stderr, /Error: starter_database_url_file_exposed/u);
     writeFileSync(join(app, 'runtime-url'), '  postgresql://starter_runtime@database/proof\n', { mode: 0o600 });
@@ -1456,8 +1455,7 @@ test('the starter host checks the static root and reads a private database URL f
         process.exit(0);
       }
     `);
-    const accepted = start('--static-root', './client-build', '--database-url-file', 'runtime-url');
-    assert.ifError(accepted.error);
+    const accepted = await start('--static-root', './client-build', '--database-url-file', 'runtime-url');
     assert.equal(accepted.status, 0, accepted.stderr);
   } finally { rmSync(app, { recursive: true, force: true }); }
 });

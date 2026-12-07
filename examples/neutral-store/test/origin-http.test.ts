@@ -2,11 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer, connect } from 'node:net';
-import { setTimeout } from 'node:timers/promises';
 import { configurations } from '../owned/store.config.ts';
+import { childScope, childTestTimeoutMs, type ChildScope } from './child-signal.ts';
 
 const root = new URL('../', import.meta.url).pathname;
 async function fixture(origin?: unknown, insecure?: boolean) {
@@ -25,27 +24,18 @@ export function selectConfiguration() { return configurations.demo; }
 `);
   return directory;
 }
-async function start(directory: string, ...args: string[]) {
+async function start(children: ChildScope, directory: string, ...args: string[]) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const address = probe.address();
   assert.ok(address && typeof address !== 'string');
   const port = address.port;
   await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-  const child = spawn(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port), ...args],
-    { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'] });
-  const exited = once(child, 'exit');
-  let diagnostic = '';
-  child.stderr.on('data', value => { diagnostic += String(value); });
-  const ready = new Promise<void>((resolve, reject) => {
-    child.stdout.once('data', () => resolve());
-    child.once('exit', () => reject(new Error(diagnostic || 'host exited before ready')));
-  });
-  const timeout = new AbortController();
-  try { await Promise.race([ready, setTimeout(20_000, undefined, { signal: timeout.signal }).then(() => { throw new Error('host readiness timeout'); })]); }
-  catch (error) { child.kill(); await exited; throw error; }
-  finally { timeout.abort(); }
-  return { port, close: async () => { child.kill('SIGTERM'); await exited; } };
+  const host = children.watch(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port), ...args],
+    { cwd: directory });
+  try { await host.line(new RegExp(`^Neutral store local candidate: http://127\\.0\\.0\\.1:${port}$`, 'u')); }
+  catch (error) { await host.stop(); throw error; }
+  return { port, close: async () => { await host.stop(); } };
 }
 function http(port: number, method: string, path: string, headers: string[]) {
   return new Promise<{ status: number; body: unknown }>((resolve, reject) => {
@@ -65,11 +55,12 @@ function http(port: number, method: string, path: string, headers: string[]) {
 const write = (host: string, origin?: string) => [`Host: ${host}`, ...(origin === undefined ? [] : [`Origin: ${origin}`]),
   'X-Starter-Request: 1', 'Content-Type: application/json', 'Idempotency-Key: origin-policy-test-123456'];
 
-for (const configured of [false, true]) test(`real HTTP origin boundary: ${configured ? 'configured HTTPS' : 'default loopback'}`, async t => {
+for (const configured of [false, true]) test(`real HTTP origin boundary: ${configured ? 'configured HTTPS' : 'default loopback'}`, { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   const directory = await fixture(configured ? 'https://store.example.test' : undefined);
   let server: Awaited<ReturnType<typeof start>> | undefined;
   try {
-    server = await start(directory);
+    server = await start(children, directory);
     const host = configured ? 'store.example.test' : `localhost:${server.port}`;
     const origin = configured ? 'https://store.example.test' : `http://${host}`;
     const action = '/api/actions/application.status';
@@ -112,31 +103,34 @@ for (const configured of [false, true]) test(`real HTTP origin boundary: ${confi
   } finally { await server?.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test('host and lifecycle both refuse invalid origin before listening or Docker', async () => {
+test('host and lifecycle both refuse invalid origin before listening or Docker', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   const directory = await fixture('http://store.example.test');
   try {
     const bin = resolve(directory, 'bin');
     await mkdir(bin);
     await writeFile(resolve(bin, 'docker'), '#!/bin/sh\nprintf invoked > "$0.called"\nexit 91\n', { mode: 0o755 });
     for (const args of [['--experimental-strip-types', 'host/server.ts'], ['lifecycle.mjs', 'up']]) {
-      assert.throws(() => execFileSync(process.execPath, args, { cwd: directory, stdio: 'pipe', timeout: 20_000, env: { PATH: bin } }),
-        error => String((error as { stderr?: Buffer }).stderr).includes('starter_public_origin_tls_required'));
+      const refused = await children.run(process.execPath, args, { cwd: directory, env: { PATH: bin } });
+      assert.notEqual(refused.status, 0, refused.stderr);
+      assert.match(refused.stderr, /starter_public_origin_tls_required/u);
     }
     await assert.rejects(access(resolve(bin, 'docker.called')));
   } finally { await rm(directory, { recursive: true, force: true }); }
   const allowed = await fixture('http://store.example.test', true);
   let server: Awaited<ReturnType<typeof start>> | undefined;
-  try { server = await start(allowed);
+  try { server = await start(children, allowed);
     assert.equal((await http(server.port, 'POST', '/api/actions/application.status', write('store.example.test', 'http://store.example.test'))).status, 200);
   } finally { await server?.close(); await rm(allowed, { recursive: true, force: true }); }
 });
 
-test('a development proxy preserves the declared loopback authority and origin', async () => {
+test('a development proxy preserves the declared loopback authority and origin', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   const directory = await fixture();
   try {
     const authority = 'localhost:4321';
     const origin = `http://${authority}`;
-    const server = await start(directory, '--dev-origin', origin);
+    const server = await start(children, directory, '--dev-origin', origin);
     try {
       const action = '/api/actions/application.status';
       assert.equal((await http(server.port, 'POST', action, write(authority, origin))).status, 200);

@@ -31,6 +31,7 @@ import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { checkoutCompletionUrl } from '../shared/routes.ts';
 import { isOperationValue, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 import { act } from '../shared/transport.ts';
+import { childScope, childTestTimeoutMs } from './child-signal.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const proof = existsSync(new URL('../owned/storefront-proof.json', import.meta.url)) ? await readFixtureProof() : undefined;
@@ -524,24 +525,24 @@ test('fixture host refuses HTML without an explicit body and ordinary preview se
   assert.equal(original.headers.get('x-robots-tag'), null);
 });
 
-test('supplied static roots require a client entry and keep credential files private', async t => {
+test('supplied static roots require a client entry and keep credential files private', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   const directory = await mkdtemp(join(tmpdir(), 'openlup-static-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const build = join(directory, 'client');
   await mkdir(build);
-  const startRefused = (args: string[], code: string) => {
-    const result = spawnSync(process.execPath, ['host/server.ts', ...args], { cwd: root, encoding: 'utf8', timeout: 10_000 });
-    assert.ifError(result.error);
+  const startRefused = async (args: string[], code: string) => {
+    const result = await children.run(process.execPath, ['host/server.ts', ...args], { cwd: root });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, new RegExp(`Error: ${code}\\n`, 'u'));
     assert.equal(result.stdout, '');
   };
-  startRefused([...fixtureArgs, '--static-root', build], 'starter_static_root_invalid');
+  await startRefused([...fixtureArgs, '--static-root', build], 'starter_static_root_invalid');
   const outside = join(directory, 'outside.html');
   await writeFile(outside, '<body>Outside page</body>');
   const index = join(build, 'index.html');
   await symlink(outside, index);
-  startRefused([...fixtureArgs, '--static-root', build], 'starter_static_root_invalid');
+  await startRefused([...fixtureArgs, '--static-root', build], 'starter_static_root_invalid');
   await rm(index);
   await writeFile(index, '<body>Fixture client</body>');
   const urlFile = join(build, 'runtime-url');
@@ -549,26 +550,25 @@ test('supplied static roots require a client entry and keep credential files pri
   const linkedUrl = join(directory, 'runtime-url');
   await symlink(urlFile, linkedUrl);
   for (const path of [urlFile, linkedUrl]) {
-    startRefused(['--static-root', build, '--database-url-file', path], 'starter_database_url_file_exposed');
+    await startRefused(['--static-root', build, '--database-url-file', path], 'starter_database_url_file_exposed');
   }
-  startRefused(['--static-root', build, '--quote-acceptance-key-file', linkedUrl], 'starter_host_credential_file_exposed');
-  startRefused(['--static-root', build, '--database-url-file', join(directory, 'missing')], 'starter_database_url_file_unreadable');
+  await startRefused(['--static-root', build, '--quote-acceptance-key-file', linkedUrl], 'starter_host_credential_file_exposed');
+  await startRefused(['--static-root', build, '--database-url-file', join(directory, 'missing')], 'starter_database_url_file_unreadable');
   const invalidUrl = join(directory, 'invalid-url');
   await writeFile(invalidUrl, 'invalid database URL');
-  startRefused(['--static-root', build, '--database-url-file', invalidUrl], 'starter_runtime_connection_required');
+  await startRefused(['--static-root', build, '--database-url-file', invalidUrl], 'starter_runtime_connection_required');
   assert.throws(() => parseHostArguments(['--database-url', 'postgresql://starter_runtime@database/neutral_store',
     '--database-url-file', linkedUrl]), /starter_database_url_options_conflict/u);
 });
 
-test('host exits with its listen error when the requested port is occupied', async t => {
+test('host exits with its listen error when the requested port is occupied', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   const occupied = createServer().listen(0, '127.0.0.1');
   t.after(() => new Promise<void>(resolve => occupied.close(() => resolve())));
   await once(occupied, 'listening');
   const address = occupied.address();
   assert.ok(address && typeof address !== 'string');
-  const result = spawnSync(process.execPath, ['host/server.ts', '--port', String(address.port)],
-    { cwd: root, encoding: 'utf8', timeout: 10_000 });
-  assert.ifError(result.error);
+  const result = await children.run(process.execPath, ['host/server.ts', '--port', String(address.port)], { cwd: root });
   assert.equal(result.status, 1, result.stderr);
   assert.equal(result.stderr, `listen EADDRINUSE: address already in use 127.0.0.1:${address.port}\n`);
   assert.equal(result.stdout, '');
@@ -1187,7 +1187,8 @@ test('framed fixture permits one ancestor and issues a partitioned session cooki
   assert.equal(await paymentModule.text(), 'export { paymentElement } from "/assets/fixture-payment-element.js";\n');
 });
 
-test('CLI refuses incompatible origin and framing options before opening a listener', () => {
+test('CLI refuses incompatible origin and framing options before opening a listener', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   const db = ['--database-url', 'postgresql://starter_runtime@database/neutral_store'];
   const dbFile = ['--database-url-file', 'unused'];
   const origin = ['--public-origin', 'https://preview.example.test'];
@@ -1208,7 +1209,7 @@ test('CLI refuses incompatible origin and framing options before opening a liste
     [['--public-origin', 'http://preview.example.test'], 'starter_public_origin_tls_required'],
     [[...origin, ...origin], 'starter_argument_duplicate'],
   ] as const) {
-    const result = spawnSync(process.execPath, ['host/server.ts', ...args], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+    const result = await children.run(process.execPath, ['host/server.ts', ...args], { cwd: root });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, new RegExp(code, 'u'));
     assert.equal(result.stdout, '');
@@ -1251,7 +1252,8 @@ test('production builds exclude fixture payment code and only fixture hosts serv
   assert.match(await (await customFixture.get('/checkout')).text(), /data-openlup-fixture-banner/u);
 });
 
-test('startup refuses credential options, ambiguous exposure and unsupported defaults', async t => {
+test('startup refuses credential options, ambiguous exposure and unsupported defaults', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
   for (const [args, code] of [
     [['--database-url', 'postgresql://starter_runtime@database/neutral_store'], 'starter_fixture_credentials_forbidden'],
     [['--database-url-file', 'unused'], 'starter_fixture_credentials_forbidden'],
@@ -1262,7 +1264,7 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
     [['--fixture-default-state', 'unknown'], 'starter_fixture_state_unknown'],
     [['--fixture-default-state', 'checkout.tax_added'], 'starter_fixture_tax_adapter_required'],
   ] as const) {
-    const result = spawnSync(process.execPath, ['host/server.ts', ...fixtureArgs, ...args], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+    const result = await children.run(process.execPath, ['host/server.ts', ...fixtureArgs, ...args], { cwd: root });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+`, 'u'));
     assert.equal(result.stdout, '');
