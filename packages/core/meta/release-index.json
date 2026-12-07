@@ -1,7 +1,231 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.7.0",
+  "currentVersion": "1.8.0",
   "releases": [
+    {
+      "version": "1.8.0",
+      "previousVersion": "1.7.0",
+      "actionRequired": true,
+      "subpathsAdded": [
+        "@openlup/platform/marketing/testing"
+      ],
+      "symbolsAdded": [
+        "AddressDeliverability",
+        "AddressValidationCapabilities",
+        "AddressValidationConformanceEvidence",
+        "AddressValidationFailureReason",
+        "AddressValidationInput",
+        "AddressValidationLedgerEntry",
+        "AddressValidationPort",
+        "AddressValidationPortTestSubject",
+        "AddressValidationResult",
+        "AddressValidationScenarioHarness",
+        "CONVERSION_EVENT_CONTRACT_VERSION",
+        "CONVERSION_EVENT_NAMES",
+        "CarrierTrackingCapabilities",
+        "CarrierTrackingCheckpoint",
+        "CarrierTrackingConformanceEvidence",
+        "CarrierTrackingFailureReason",
+        "CarrierTrackingLedgerEntry",
+        "CarrierTrackingLookupRequest",
+        "CarrierTrackingPort",
+        "CarrierTrackingPortTestSubject",
+        "CarrierTrackingRegisterRequest",
+        "CarrierTrackingResult",
+        "CarrierTrackingScenarioHarness",
+        "CarrierTrackingSnapshot",
+        "CarrierTrackingStatus",
+        "ConsentPushChannel",
+        "ConsentPushConformanceAdapter",
+        "ConsentPushConformanceEvidence",
+        "ConsentPushConformanceFixture",
+        "ConsentPushConformanceSubject",
+        "ConsentPushReceipt",
+        "ConversionConsentDecision",
+        "ConversionConsentState",
+        "ConversionEventActionSource",
+        "ConversionEventAdapterTestSubject",
+        "ConversionEventBatchResult",
+        "ConversionEventCapabilities",
+        "ConversionEventConformanceEvidence",
+        "ConversionEventLedgerEntry",
+        "ConversionEventLineItem",
+        "ConversionEventName",
+        "ConversionEventPayload",
+        "ConversionEventPort",
+        "ConversionEventQualification",
+        "ConversionEventRefusalReason",
+        "ConversionEventResult",
+        "ConversionEventScenarioHarness",
+        "ConversionPayloadValidationResult",
+        "ConversionUserIdentifiers",
+        "EcommerceEventsConformanceAdapter",
+        "EcommerceEventsConformanceEvidence",
+        "EcommerceEventsConformanceFixture",
+        "EcommerceEventsConformanceSubject",
+        "NormalizedHashedIdentifiers",
+        "PaymentAuthorizationCaptureRequest",
+        "PaymentAuthorizationCaptureResult",
+        "PaymentMethodFamily",
+        "PaymentRefundCreateRequest",
+        "PaymentRefundCreateResult",
+        "PostgresTaxInclusiveInvoicePosition",
+        "PostgresTaxInclusiveInvoicePositionInputLine",
+        "PostgresTaxInclusiveInvoiceProjection",
+        "PostgresTaxInclusiveInvoiceProjectionInput",
+        "SmsPurpose",
+        "SmsSendRefusalReason",
+        "SmsSendRequest",
+        "SmsSendResult",
+        "SmsTransport",
+        "SmsTransportCapabilities",
+        "SmsTransportConformanceAdapter",
+        "SmsTransportConformanceEvidence",
+        "SmsTransportConformanceFixture",
+        "SmsTransportConformanceSubject",
+        "ValidatedPostalAddress",
+        "assertConversionConsent",
+        "conversionEventBatchResultSchema",
+        "conversionEventCapabilitiesSchema",
+        "conversionEventResultSchema",
+        "createConsentPushReceipt",
+        "createOpaqueSubjectReference",
+        "createSyncReceipt",
+        "evaluateConversionConsent",
+        "guardSmsSendRequest",
+        "hashConversionUserIdentifiers",
+        "isValidE164Phone",
+        "normalizeAndHashEmail",
+        "normalizeAndHashName",
+        "normalizeAndHashPhone",
+        "normalizeAndHashPostalCode",
+        "projectConversionEventStaticCapabilities",
+        "projectPostgresTaxInclusiveInvoicePositions",
+        "resolveConsentPushChannel",
+        "runAddressValidationPortConformance",
+        "runCarrierTrackingPortConformance",
+        "runConsentPushPortConformance",
+        "runConversionEventPortConformance",
+        "runEcommerceEventsPortConformance",
+        "runSmsTransportConformance",
+        "summarizeConversionEventBatch",
+        "validateConversionEventPayload",
+        "withSmsSendGuards"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": [
+          "pricing.mixedTaxRates"
+        ]
+      },
+      "starterEntriesCount": 1,
+      "changes": [
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Opt-in tax-inclusive EU/VAT invoice projection and mixed-VAT documentation",
+          "migration": "Additive exports (`projectPostgresTaxInclusiveInvoicePositions` and its TypeScript interfaces) on `@openlup/platform/invoicing` and optional `localDocumentTaxMode?: \"none\" | \"captured_inclusive_vat\"` on `createPostgresInvoiceStore` /..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Per-product and per-SKU tax class overrides on governed catalogue publications",
+          "migration": "`catalog.CatalogPublishedProduct`, `catalog.CatalogPublishedProductV3`, `catalog.CatalogPublishedSku`, and `catalog.CatalogPublishedSkuV3` add optional `taxClass?: string | null` / `taxClassOverride?: string | null` fields; apply..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "`openlup recipe doctor` and read-only `openlup recipe mcp`"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/communications",
+          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/communications/contracts",
+          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/communications/testing",
+          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/marketing",
+          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
+          "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/marketing/contracts",
+          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
+          "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/marketing/server",
+          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
+          "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/marketing/testing",
+          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
+          "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments/contracts",
+          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments/testing",
+          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/recipe-guardrails",
+          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/shipping",
+          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/shipping/contracts",
+          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/shipping/testing",
+          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`"
+        }
+      ]
+    },
     {
       "version": "1.7.0",
       "previousVersion": "1.6.0",
@@ -77,69 +301,69 @@
       "changes": [
         {
           "kind": "action_required",
+          "summary": "Storefront testing selectors and request matchers",
           "audience": "npm",
           "subpath": "@openlup/platform/storefront/testing",
-          "summary": "Storefront testing selectors and request matchers",
           "migration": "Move custom state selectors from `actions` to `states`, keeping action selectors in `actions`. Move `commands.keyHeader` beside `commands` in adapter and runner options, keeping `create` and `read` in `commands`. Harnesses using markup..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Inclusive multi-VAT class rates on composed quotes",
+          "audience": "npm",
           "migration": "Existing callers of `createDbBackedCommerceQuotePortV2` and single-rate `readFiscal` bindings continue working without changes. To enable per-SKU VAT classes on inclusive composed quotes, provide `publishedTaxClasses` on..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Optional recipient subdivision on fulfillment dispatch contracts"
+          "summary": "Optional recipient subdivision on fulfillment dispatch contracts",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Order-total discounts on mixed-VAT quotes and order drafts",
+          "audience": "npm",
           "migration": "apply `20261206140001_promoted_mixed_vat_order_draft.sql`, or the managed `20261206140000_managed_promoted_mixed_vat_orders.sql`, before passing `mixedVatOrderDiscounts: \"allocate\"`. A host with its own order-draft writer keeps the..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Storefront proof fault diagnostics",
+          "audience": "npm",
           "migration": "Existing scenario inputs and saved format-1 verdicts work as before. Use finding codes and step coordinates when checking the runner's findings."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Storefront proof requirements",
+          "audience": "npm",
           "migration": "Keep the same imports from `@openlup/platform/lifecycle` and `@openlup/platform/storefront/testing`. The API reports now follow the declarations into an internal module. Existing imports, proof files and fixture addresses continue to work."
         },
         {
           "kind": "feature",
+          "summary": "Provider recipe CLI remote registry, Store Wiring Plan, and isolated verification",
           "audience": "npm",
-          "subpath": "@openlup/platform/adapter-kit",
-          "summary": "Provider recipe CLI remote registry, Store Wiring Plan, and isolated verification"
+          "subpath": "@openlup/platform/adapter-kit"
         },
         {
           "kind": "feature",
+          "summary": "Provider recipe CLI remote registry, Store Wiring Plan, and isolated verification",
           "audience": "npm",
-          "subpath": "@openlup/platform/recipe-guardrails",
-          "summary": "Provider recipe CLI remote registry, Store Wiring Plan, and isolated verification"
+          "subpath": "@openlup/platform/recipe-guardrails"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "subpath": "@openlup/platform/recipe-guardrails",
           "summary": "Provider recipe guardrails subpath and forward-tolerant manifest v1.1",
+          "audience": "npm",
+          "subpath": "@openlup/platform/recipe-guardrails",
           "migration": "Existing v1 recipe manifests remain valid with `\"schemaVersion\": 1`. Recipe tests can import `validateRecipeManifest` and `validateRecipeCspManifest` directly from `@openlup/platform/recipe-guardrails` instead of reading..."
         },
         {
           "kind": "feature",
+          "summary": "Browser-safe subscription retention",
           "audience": "npm",
-          "subpath": "@openlup/platform/subscriptions/retention",
-          "summary": "Browser-safe subscription retention"
+          "subpath": "@openlup/platform/subscriptions/retention"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Subscription inventory forecast input read order"
+          "summary": "Subscription inventory forecast input read order",
+          "audience": "npm"
         }
       ]
     },

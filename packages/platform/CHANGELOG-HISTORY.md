@@ -4,6 +4,13 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.5.1]
+
+- Publishable on the npm `latest` dist-tag as `1.5.1`, from tag
+  `openlup-platform-v1.5.1`.
+
+- The package README now opens with what the platform runtime gives a subscription-first store, summarizes what is new in 1.5.0, and maps each capability to its subpaths. The npm description and keywords are sharper. No code, API or schema changes.
+
 ## [1.5.0]
 
 - Publishable on the npm `latest` dist-tag as `1.5.0`, from tag

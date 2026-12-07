@@ -10,6 +10,15 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.8.0]
+
+- Publishable on the npm `latest` dist-tag as `1.8.0`, from tag
+  `openlup-core-v1.8.0`.
+
+### Starter application (examples/neutral-store)
+
+The starter validates the input and serialized success contracts for all managed actions at their existing authority, policy and replay boundaries. Existing store mounts can keep `parseInput`. A store can also define a mount with synchronous Zod `input` and `result` schemas. The upgrade installs the managed schema files and preserves the owned mount, operation type declarations and client files. A partial schema pair or a pair combined with `parseInput` refuses startup until the mount uses one complete form.
+
 ## [1.7.0]
 
 - Publishable on the npm `latest` dist-tag as `1.7.0`, from tag
@@ -212,10 +221,3 @@ Migration: Run the packaged starter upgrade plan and apply steps. Apply replaces
 - The neutral starter provides Zod input and result schemas for its buy path, sign-in and account read, actionable host admission responses, and a signed-in account fixture.
 
 Migration: Upgrade installs the managed `shared/operation-types.ts` and replaces pristine client transport, admission and fixture files. Reconcile local changes to those files with the new overload, refusal fields and fixture binding. Keep client source in `owned/client/`, import the operation map from the shared path and restart with the upgraded package set before opening `account.signed_in`. Use the HTTP refusal's fix when a custom client fails admission. No installed-policy step.
-
-## [1.5.1]
-
-- Publishable on the npm `latest` dist-tag as `1.5.1`, from tag
-  `openlup-core-v1.5.1`.
-
-- The package README now opens with what Core gives a subscription-first store, summarizes what is new in 1.5.0, and has a sharper npm description and keywords. The adoption and starter guides no longer pin the demo store to an older release. No code, API or schema changes.

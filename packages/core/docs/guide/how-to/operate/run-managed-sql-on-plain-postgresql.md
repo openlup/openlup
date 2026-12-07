@@ -618,7 +618,7 @@ This section records operational configuration notes for operators who choose
 Google Cloud SQL for PostgreSQL and Google Cloud Storage as a first
 plain-PostgreSQL deployment target. It is **not** a support claim and does not
 make Cloud SQL or Cloud Storage an officially supported installation profile
-under the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/.github/INSTALL_SUPPORT_POLICY.md).
+under the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/.github/INSTALL_SUPPORT_POLICY.md).
 
 - **Edition:** Cloud SQL Enterprise or Enterprise Plus (standard PostgreSQL
   wire protocol; neither edition grants `SUPERUSER`).
