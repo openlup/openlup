@@ -82,5 +82,9 @@ const policy: RenewalCyclePolicy<DueSubscription, IntentInput, Intent, PaymentEx
 
 /** Application policy binds the unchanged package mechanism to M07 and its existing key dialect. */
 export async function chargeSubscriptionCycleOffSession(deps: ChargeDeps, due: DueSubscription): Promise<SubscriptionRenewalChargeResult> {
-  return executeRenewalCycle(deps, due, policy);
+  const resolveNow = deps.now ?? policy.defaultNow;
+  return executeRenewalCycle(deps, due, {
+    ...policy,
+    validateProvider: (row) => validateProviderChargeInput(row, resolveNow()),
+  });
 }

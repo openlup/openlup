@@ -120,6 +120,10 @@ export function createPaymentRecoveryRedeemHandler({
 
     let recovery: Awaited<ReturnType<PaymentRecoveryPort["recordSubscriptionPaymentRecovery"]>>;
     try {
+      // `requestedAt` is forwarded strictly so the RPC's idempotency fingerprint
+      // matches retries of the identical HTTP body. Token expiry, payment-method
+      // chargeability, cycle scheduling, and audit timestamps are enforced by the
+      // server clock (`now()` in both this pre-check and the database RPC).
       recovery = await recoveryPort.recordSubscriptionPaymentRecovery(admitted.data);
     } catch (error) {
       if (error instanceof PaymentRecoveryRecordError) {

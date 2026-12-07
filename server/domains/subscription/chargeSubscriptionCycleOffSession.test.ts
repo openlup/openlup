@@ -939,4 +939,50 @@ describe("chargeSubscriptionCycleOffSession", () => {
       );
     },
   );
+
+  it("honors injected deps.now for payment-method expiry validation and preflight block occurredAt", async () => {
+    const wallNowMs = Date.now();
+    const pastClockIso = new Date(wallNowMs - 60 * 24 * 60 * 60 * 1000).toISOString();
+    const pastExpiryIso = new Date(wallNowMs - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const futureClockIso = new Date(wallNowMs + 60 * 24 * 60 * 60 * 1000).toISOString();
+    const futureExpiryIso = new Date(wallNowMs + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    // Past-shifted clock: method expired under wall clock, valid under deps.now().
+    const pastFixture = makeClient({ cycleRows: [] });
+    const pastPort = mockExecutionPort({ attemptStatus: "processing" });
+    const pastResult = await chargeSubscriptionCycleOffSession(
+      {
+        persistence: createManagedSubscriptionRenewalPersistencePort(pastFixture.client),
+        deliveryAlignment: pastFixture.client,
+        chargeFailurePropagation: propagationOver(pastFixture.client),
+        paymentPort: makePaymentPort(),
+        executionPort: pastPort,
+        capability: cardRail,
+        now: () => pastClockIso,
+      },
+      due({ methodExpiresAt: pastExpiryIso }),
+    );
+    expect(pastResult.outcome).toBe("charged");
+    expect(pastPort.execute).toHaveBeenCalledTimes(1);
+
+    // Future-shifted clock: method valid under wall clock, expired under deps.now().
+    const futureFixture = makeClient({ cycleRows: [] });
+    const futurePort = mockExecutionPort({ attemptStatus: "processing" });
+    const futureResult = await chargeSubscriptionCycleOffSession(
+      {
+        persistence: createManagedSubscriptionRenewalPersistencePort(futureFixture.client),
+        deliveryAlignment: futureFixture.client,
+        chargeFailurePropagation: propagationOver(futureFixture.client),
+        paymentPort: makePaymentPort(),
+        executionPort: futurePort,
+        capability: cardRail,
+        now: () => futureClockIso,
+      },
+      due({ methodExpiresAt: futureExpiryIso }),
+    );
+    expect(futureResult).toMatchObject({ outcome: "failed", reason: "payment_method_invalid" });
+    expect(futurePort.execute).not.toHaveBeenCalled();
+    const applyCall = futureFixture.rpcCalls.find((c) => c.name === "commerce_payment_control_apply_result");
+    expect(applyCall?.args.p_occurred_at).toBe(futureClockIso);
+  });
 });

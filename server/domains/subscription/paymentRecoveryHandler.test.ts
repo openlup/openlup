@@ -54,6 +54,26 @@ describe("payment recovery redeem handler", () => {
     expect(res.status).toHaveBeenCalledWith(409);
   });
 
+  it("ignores a backdated client requestedAt when checking token expiry against the server clock", async () => {
+    const port = fakePort({
+      findTokenEvidenceByHash: vi.fn(async () => tokenEvidence({
+        expiresAt: "2026-06-06T11:59:59.000Z",
+      })),
+    });
+    const handler = createPaymentRecoveryRedeemHandler({
+      enabled: () => true,
+      authenticateCustomer: async () => ({ ok: true, userId: CUSTOMER_USER_ID }),
+      now: () => new Date("2026-06-06T12:00:00.000Z"),
+      recoveryPort: port,
+    });
+    const res = createResponse();
+
+    await handler(request({ requestedAt: "1999-01-01T00:00:00.000Z" }), res);
+
+    expect(port.recordSubscriptionPaymentRecovery).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+  });
+
   it("allows an owner-bound used token to reach the RPC idempotent replay path", async () => {
     const port = fakePort({
       findTokenEvidenceByHash: vi.fn(async () => tokenEvidence({
