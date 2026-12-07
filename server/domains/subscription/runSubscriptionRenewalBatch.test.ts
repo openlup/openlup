@@ -7,6 +7,7 @@ import {
   runSubscriptionRenewalBatch,
   type SubscriptionRenewalBatchDependencies,
 } from "./subscriptionRenewalInvocation.js";
+import { PLATFORM_DEFAULT_CURRENCY } from "../../../src/lib/currency/platformCurrency.js";
 const mockCharge = vi.hoisted(() => vi.fn());
 vi.mock("./chargeSubscriptionCycleOffSession.js", () => ({
   chargeSubscriptionCycleOffSession: mockCharge,
@@ -87,7 +88,7 @@ describe("runSubscriptionRenewalBatch", () => {
     const pastClock = new Date(wallNowMs - 60 * 24 * 60 * 60 * 1000);
     // Expired against wall clock Date.now(), but still valid against deps.clock.
     const methodExpiresAt = new Date(wallNowMs - 30 * 24 * 60 * 60 * 1000).toISOString();
-    const row = { ...due, methodExpiresAt };
+    const row = { ...due, currency: PLATFORM_DEFAULT_CURRENCY, methodExpiresAt };
     mockCharge.mockReset();
     mockCharge.mockResolvedValue({
       subscriptionId: row.subscriptionId, outcome: "charged",
@@ -124,7 +125,7 @@ describe("runSubscriptionRenewalBatch", () => {
     const futureClockIso = futureClock.toISOString();
     // Still valid against wall clock Date.now(), but expired against deps.clock.
     const methodExpiresAt = new Date(wallNowMs + 30 * 24 * 60 * 60 * 1000).toISOString();
-    const row = { ...due, currency: "PLN", methodExpiresAt };
+    const row = { ...due, currency: PLATFORM_DEFAULT_CURRENCY, methodExpiresAt };
     mockCharge.mockReset();
 
     const applyFailedResult = vi.fn(async () => ({ replayed: false, paymentAttemptId: "attempt-1" }));
