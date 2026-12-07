@@ -247,6 +247,7 @@
     "browser/states-sheet.ts",
     "verification-input.ts",
     "browser/storefront-runner.spec.ts",
+    "browser/scaffold-buyer-ui.ts",
     "shared/action-path.ts",
     "test/storefront-proof-kit.test.ts",
     "test/status-reread.test.ts",

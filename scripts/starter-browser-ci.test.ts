@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
 import { assertCanaryImage, assertDatabaseAccountCatalogueContracts, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
-import { assertScaffoldVerdictBinding, ownedExclusiveReviewTests, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness } from './starter-browser-ci.mjs';
+import { assertScaffoldVerdictBinding, ownedExclusiveReviewTests, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness, scaffoldBrowserTitles } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, reportFixtureProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
@@ -321,6 +321,30 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       });
       await expect(check()).resolves.toBeUndefined();
       for (const title of required) {
+        await expect(check(title)).rejects.toThrow('starter_browser_witness_results_missing');
+        await expect(check(title, 'skipped')).rejects.toThrow('starter_browser_witness_results_missing');
+      }
+    } finally {
+      logger.mockRestore();
+      await rm(directory, { recursive: true });
+    }
+  });
+
+  it('requires every scaffold buyer UI positive witness and defect control title to pass', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'fixture-scaffold-ui-results-'));
+    const report = join(directory, 'report.json');
+    const logger = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const check = (changed?: string, status?: 'skipped') => runRequiredBrowserWitness({
+        label: 'scaffold buyer UI', report, privateValues: [], recheck: 'Run the scaffold buyer UI fixture tests.',
+        requiredTitles: scaffoldBrowserTitles,
+        run: () => writeFile(report, JSON.stringify({ suites: [{ specs: scaffoldBrowserTitles
+          .filter(title => status || title !== changed)
+          .map(title => ({ title, tests: [{ results: [{ status: title === changed ? status : 'passed' }] }] })) }] })),
+      });
+      await expect(check()).resolves.toBeUndefined();
+      expect(scaffoldBrowserTitles.some(t => t.includes('scaffold buyer UI rejects planted defect:'))).toBe(true);
+      for (const title of scaffoldBrowserTitles) {
         await expect(check(title)).rejects.toThrow('starter_browser_witness_results_missing');
         await expect(check(title, 'skipped')).rejects.toThrow('starter_browser_witness_results_missing');
       }

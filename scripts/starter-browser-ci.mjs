@@ -336,9 +336,20 @@ export async function reportFixtureProof(output, privateValues, failedReport, lo
   for (const line of timedOut ? lines.slice(-20) : lines) log(line);
 }
 
-const scaffoldBrowserTitles = [
+export const scaffoldBrowserTitles = [
   'scaffold sends a host-valid subscription create after displaying renewal terms',
   'scaffold status reload reads a settled order from the saved reference',
+  'scaffold buyer UI serves the copied stylesheet with owned digest and default styling',
+  'scaffold buyer UI supports keyboard navigation and focus recovery at 320',
+  'scaffold buyer UI supports keyboard navigation and focus recovery at 1280',
+  'scaffold buyer UI reflows without horizontal overflow or clipping at 320',
+  'scaffold buyer UI displays quote terms and second delivery before consent',
+  'scaffold buyer UI displays order totals, card pair and fallback across valid and malformed cases',
+  'scaffold buyer UI rejects planted defect: missing_stylesheet',
+  'scaffold buyer UI rejects planted defect: suppressed_focus_outline',
+  'scaffold buyer UI rejects planted defect: wide_overflow_and_clipping',
+  'scaffold buyer UI rejects planted defect: hidden_quote_terms_and_consent',
+  'scaffold buyer UI rejects planted defect: hidden_order_total_or_tax',
 ];
 
 const livePreviewSpec = 'browser/dev-loop.proof.ts';

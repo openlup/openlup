@@ -1758,6 +1758,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/scaffold-buyer-ui.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/states-sheet.ts",
       "class": "public-output"
     },
