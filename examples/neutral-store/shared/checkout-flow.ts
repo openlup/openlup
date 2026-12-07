@@ -396,13 +396,18 @@ export interface SafeOrder {
 }
 
 export function safeOrder(value: Record<string, unknown>): SafeOrder {
+  const source = isRecord(value.order) ? value.order : value;
+  const orderRef = typeof value.orderRef === 'string' ? value.orderRef
+    : typeof value.latestOrderRef === 'string' ? value.latestOrderRef
+    : typeof source.orderRef === 'string' ? source.orderRef
+    : undefined;
   return {
-    ...(typeof value.orderRef === 'string' ? { orderRef: value.orderRef } : {}),
-    ...(typeof value.status === 'string' ? { status: value.status } : {}),
-    ...frozenOrderAmounts(value),
-    ...(typeof value.mode === 'string' ? { mode: value.mode } : {}),
-    ...(typeof value.cadenceDays === 'number' ? { cadenceDays: value.cadenceDays } : {}),
-    ...(value.activationPending === true ? { activationPending: true as const } : {}),
+    ...(orderRef !== undefined ? { orderRef } : {}),
+    ...(typeof source.status === 'string' ? { status: source.status } : {}),
+    ...frozenOrderAmounts(source),
+    ...(typeof source.mode === 'string' ? { mode: source.mode } : {}),
+    ...(typeof source.cadenceDays === 'number' ? { cadenceDays: source.cadenceDays } : {}),
+    ...(source.activationPending === true ? { activationPending: true as const } : {}),
   };
 }
 
@@ -1410,7 +1415,8 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     const simulate = simulateAction('checkout.recoverySimulate', outcome => ({ ...started, outcome }), { answer: eligible, replacement: true },
       { onSuccess: () => { reread.action(); } });
     if (simulate) actions.push(simulate);
-    const startedOrder = isRecord(eligible) && cardOrderTotal(eligible) ? { order: safeOrder(eligible) } : {};
+    const orderSource = isRecord(eligible) ? (isRecord(eligible.order) ? eligible.order : eligible) : null;
+    const startedOrder = orderSource && cardOrderTotal(orderSource) ? { order: safeOrder(eligible as Record<string, unknown>) } : {};
     const view: PaymentSnapshot = { kind: 'attempt', anchor: paymentAttemptAnchor(result.state), view: 'recreated',
       attempt: { orderRef: result.latestOrderRef, attemptRef: result.attemptRef, state: result.state, guidance: false },
       ...startedOrder, details: result, actions };
@@ -1576,7 +1582,10 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
             // The answer continues the inspected lineage: the same original order and a new latest order. Any other answer
             // is refused like a mismatched read, before it shows an attempt or a control.
             if (!continuesRecovery(result, lineage, value.latestOrderRef)) { unauthorized(); return; }
-            const answer = showStarted(result, false, { sandboxPayment: true });
+            const answer = showStarted(result, false, {
+              ...(isRecord(value.order) ? { order: value.order } : {}),
+              sandboxPayment: true,
+            });
             if (answer.kind === 'pending') reread.recreated(answer.attempt);
           },
           onFailure: code => {

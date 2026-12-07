@@ -543,6 +543,16 @@ test('scaffold prints the declaration for an edited proof file and preserves its
   assert.equal(await readFile(path, 'utf8'), proof);
 }));
 
+test('scaffolded client source typechecks cleanly against generated client types', () => withExtractedMarket(target => {
+  const scaffold = spawnSync('./lifecycle', ['scaffold', 'client'], { cwd: target, encoding: 'utf8' });
+  assert.equal(scaffold.status, 0, scaffold.stderr);
+  const tsc = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
+  const declarations = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.client-types.json'], { cwd: target, encoding: 'utf8' });
+  assert.equal(declarations.status, 0, declarations.stderr + declarations.stdout);
+  const check = spawnSync(process.execPath, [tsc, '--noEmit', '-p', 'owned/client/tsconfig.json'], { cwd: target, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr + check.stdout);
+}));
+
 test('scaffold creates a complete declaration when the proof file is absent', () => withScaffold(async (target, run) => {
   const path = resolve(target, 'owned/storefront-proof.json');
   const defaults = JSON.parse(await readFile(path, 'utf8'));

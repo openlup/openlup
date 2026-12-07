@@ -216,7 +216,7 @@ section[tabindex="-1"]:focus {
   font-variant-numeric: tabular-nums;
 }
 
-.summary [data-openlup-value="payable_total"] {
+.summary .payable-total {
   border-top: 1px solid var(--border);
   margin-top: 0.55rem;
   padding-top: 0.65rem;

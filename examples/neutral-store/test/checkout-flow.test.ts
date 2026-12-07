@@ -1125,7 +1125,7 @@ test('the account handoff keeps the pair in tab storage, or carries it once in t
 
 test('payment snapshots carry safe order summary on redirect, recreate and attempt', async t => {
   const total = { amountMinor: 5723, currency: config.market.currency };
-  const [page, sandbox] = ['owned', true] as const;
+  const [page, sandbox] = ['owned', { sandboxPayments: true }] as const;
   await t.test(`redirect carries order total (${page})`, async st => {
     const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
       'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment', total } }],
@@ -1138,9 +1138,13 @@ test('payment snapshots carry safe order summary on redirect, recreate and attem
     assert.equal(payment.view, 'redirect');
     assert.deepEqual(payment.order?.total, total);
   });
-  await t.test(`recreate carries order total (${page})`, async st => {
-    const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox: false, replies: {
-      'checkout.recovery': [{ ok: true, value: { originalOrderRef: native(1), latestOrderRef: latest, recoverable: true, recoveryKind: 'recreate_expired', total } }],
+  await t.test(`recreate carries nested recovery order total and preserves it across recreate pay (${page})`, async st => {
+    const nestedOrder = { orderId: latest, orderRef: `order_${latest}`, clientId: 'buyer-1', total };
+    const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox: { sandboxPayments: false }, replies: {
+      'checkout.recovery': [
+        { ok: true, value: { originalOrderRef: native(1), latestOrderRef: latest, recoverable: true, recoveryKind: 'recreate_expired', order: nestedOrder } },
+        { ok: true, value: { originalOrderRef: native(1), latestOrderRef: native(4), attemptRef: attempt, state: 'dispatched' } },
+      ],
       'checkout.read': [{ ok: false, code: 'starter_recovery_expired' }],
       'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: null, state: null, canTokenPay: false, continuationAvailable: false, methodKey: null, canInlineRetry: false } }],
     } });
@@ -1150,6 +1154,15 @@ test('payment snapshots carry safe order summary on redirect, recreate and attem
     assert.equal(payment.kind, 'awaiting_payment');
     assert.equal(payment.view, 'recreate');
     assert.deepEqual(payment.order?.total, total);
+    if (payment.kind === 'awaiting_payment') {
+      const recreateAction = payment.actions.find(item => item.kind === 'recreate');
+      assert.ok(recreateAction);
+      await flow.performPaymentAction({ id: recreateAction.id, kind: 'recreate' });
+      const started = flow.getSnapshot().payment;
+      assert.equal(started.kind, 'attempt');
+      assert.equal(started.view, 'recreated');
+      assert.deepEqual(started.order?.total, total);
+    }
   });
   await t.test(`attempt carries order total (${page})`, async st => {
     const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {

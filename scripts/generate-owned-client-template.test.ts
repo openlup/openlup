@@ -37,6 +37,7 @@ test('generated blocks use browser bindings and list catalogue states and anchor
     const source = await readFile(join(root, output, 'unit', file), 'utf8');
     expect(ownedClientImportViolations(`owned/client/${file}`, source), file).toEqual([]);
     if (file === 'src/main.tsx') expect(source).toMatch(/import ['"]\.\/style\.css['"]/u);
+    else if (file === 'src/env.d.ts') expect(source).toContain("declare module '*.css';");
     else expect(source).not.toMatch(/\.css['"]/u);
   }
   for (const block of manifest.blocks) {

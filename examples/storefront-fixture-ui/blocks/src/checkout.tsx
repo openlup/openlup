@@ -66,7 +66,7 @@ function Summary({ quote, locale }: { quote: NonNullable<ReviewSnapshot['quote']
     <dl>
       <div><dt>Shipping</dt><dd>{money(quote.shippingMinor)}</dd></div>
       {quote.taxMinor !== undefined && <div {...{ [attribute.value]: valueAnchor.tax_amount }}><dt>{quote.taxIncluded === false ? 'Tax' : 'Tax included'}</dt><dd>{money(quote.taxMinor)}</dd></div>}
-      <div {...{ [attribute.value]: valueAnchor.payable_total }}><dt>Total</dt><dd>{money(quote.totalMinor)}</dd></div>
+      <div className="payable-total" {...{ [attribute.value]: valueAnchor.payable_total }}><dt>Total</dt><dd>{money(quote.totalMinor)}</dd></div>
       {typeof quote.secondTotalMinor === 'number' && <div><dt>{reviewCopy.second}</dt><dd>{money(quote.secondTotalMinor)}</dd></div>}
     </dl>
   </section>;
