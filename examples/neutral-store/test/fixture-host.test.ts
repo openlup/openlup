@@ -1450,21 +1450,26 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
     await new Promise<void>(resolve => viteServer.close(() => resolve()));
   }
 
-  // CLI dev.mjs --serve-single-port starts once (no double-start EADDRINUSE) and serves Vite + SPA routes.
+  // CLI dev.mjs --serve-single-port starts once (no double-start EADDRINUSE) and serves Vite + SPA routes
+  // without leaking inherited OPENLUP_DEV_DATA_MODE=fixture into preview transforms.
   const scope = childScope(t, childTestTimeoutMs);
-  const cliChild = scope.watch(process.execPath, ['--experimental-strip-types', 'dev.mjs', '--serve-single-port', '--data-mode', 'fixture', '--port', '0'], { cwd: root });
+  const cliChild = scope.watch(process.execPath, ['--experimental-strip-types', 'dev.mjs', '--serve-single-port', '--port', '0'], {
+    cwd: root, env: { ...process.env, OPENLUP_DEV_DATA_MODE: 'fixture' },
+  });
   let cliStderr = '';
   cliChild.child.stderr?.on('data', chunk => { cliStderr += String(chunk); });
   try {
-    const line = await cliChild.line(/^Fixture preview:\s+http:\/\/127\.0\.0\.1:\d+$/u);
-    const cliOrigin = line.replace(/^Fixture preview:\s+/u, '').trim();
+    const line = await cliChild.line(/^Neutral store local candidate:\s+http:\/\/127\.0\.0\.1:\d+$/u);
+    const cliOrigin = line.replace(/^Neutral store local candidate:\s+/u, '').trim();
     const [cliSpa, cliVite, cliMissing] = await Promise.all([
       fetch(`${cliOrigin}/products/d3-2.5mg`),
       fetch(`${cliOrigin}/@vite/client`),
       fetch(`${cliOrigin}/assets/missing.js`),
     ]);
+    const cliSpaHtml = await cliSpa.text();
     assert.equal(cliSpa.status, 200);
-    assert.match(await cliSpa.text(), /\/@vite\/client/u);
+    assert.match(cliSpaHtml, /\/@vite\/client/u);
+    assert.doesNotMatch(cliSpaHtml, /data-openlup-fixture-banner/u);
     assert.equal(cliVite.status, 200);
     await cliVite.body?.cancel();
     assert.equal(cliMissing.status, 404);

@@ -399,7 +399,17 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     && (path.startsWith('/@') || path.startsWith('/src/') || path.startsWith('/node_modules/') || !unit || name === 'owned');
   if (isViteRoute) {
     const unhandled = await new Promise<boolean>((resolveNext, rejectNext) => {
+      let settled = false;
+      const onFinish = () => settle(false);
+      const onClose = () => settle(false);
+      const cleanup = () => { response.off('finish', onFinish); response.off('close', onClose); };
+      const settle = (value: boolean) => { if (!settled) { settled = true; cleanup(); resolveNext(value); } };
+      response.once('finish', onFinish);
+      response.once('close', onClose);
       viteDev.middlewares(request, response, err => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         if (err) rejectNext(err);
         else resolveNext(!response.writableEnded);
       });

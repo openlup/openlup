@@ -12,6 +12,8 @@ if (!['darwin', 'linux'].includes(process.platform)) throw clientRefusal('starte
 if (rawArgs[0] === '--serve-single-port') {
   const hostServeArgs = rawArgs.slice(1);
   process.argv = [process.argv[0], process.argv[1], ...hostServeArgs];
+  // In single-port mode, host/server.ts owns fixture banner placement; keep Vite's two-port banner transform off.
+  env.OPENLUP_DEV_DATA_MODE = 'preview';
   const currentUnit = readClientUnit(root);
   const tools = admitApplicationClient(root, currentUnit);
   const { startHostApplication } = await import('./host/server.ts');
@@ -100,7 +102,7 @@ process.on('SIGTERM', () => void shutdown(0));
 try {
   const tools = admitApplicationClient(root, unit);
   let status = runClientTask(root, 'build', unit);
-  if (!status && useSinglePort && (!unit || unit.paths !== 'all') && options.dataMode !== 'fixture') {
+  if (!status && useSinglePort && (!unit || unit.paths !== 'all')) {
     const [file, buildArgs] = tools
       ? [process.execPath, [tools.vite, 'build', '--configLoader', 'runner']]
       : ['npm', ['run', 'build']];
@@ -115,7 +117,7 @@ try {
   if (status !== 0) process.exit(status);
   if (useSinglePort) {
     child = spawn(process.execPath, ['--watch', '--watch-preserve-output', '--experimental-strip-types', 'dev.mjs', '--serve-single-port', ...hostArgs], {
-      cwd: root, detached: true, stdio: 'inherit',
+      cwd: root, detached: true, stdio: 'inherit', env: { ...env, OPENLUP_DEV_DATA_MODE: 'preview' },
     });
     child.on('error', error => { console.error(error); void shutdown(1); });
     child.on('exit', (code, signal) => {
