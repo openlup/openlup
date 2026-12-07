@@ -20,14 +20,31 @@ boundaries, typed ports and executable contract checks.
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.7.0.
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.8.0.
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath classifications.
 The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
-The prepared 1.8.0 set adds per-product `taxClass` and per-SKU `taxClassOverride`
+The prepared 1.9.0 set adds vendor-neutral `ExternalFraudPort` and
+`DisputeAutomationPort` (with conformance runners on `@openlup/platform/risk*`),
+`ReturnsPort` (with `runReturnsPortConformance` on `@openlup/platform/fulfillment*`),
+and `HelpdeskPort` (with `runHelpdeskPortConformance` on
+`@openlup/platform/account-support*`), adds storefront value anchors, per-tier
+viewport widths, and managed-to-owned upgrade handoff in
+`@openlup/platform/storefront` and `./lifecycle`, fixes multi-page pagination
+in `VercelBlobStorage.listDetailed(prefix)`, updates the Provider Recipes and
+browser checkout-flow guides, wires `ownedPaymentAdapters` and stronger recovery
+lineage/action fences in the starter, and resolves 13 confirmed bugs across
+inventory settlement reservations, catalogue tax-class withdrawals and
+tax-exclusive pricing, subscription dunning/stock-wait/clock handling, Node HTTP
+malformed URL containment, customer recovery conflicts, promotion-code sub-floor
+carts, Core amountless refund events, and starter checkout/recovery (shipping
+three additive native platform SQL migrations and two managed forwards). See the
+[1.9.0 upgrade notes](packages/core/docs/guide/upgrade/v1-9-0.md).
+
+The 1.8.0 set adds per-product `taxClass` and per-SKU `taxClassOverride`
 on governed catalogue drafts and publications (with one additive platform SQL
 migration), opt-in tax-inclusive EU/VAT invoice projection
 (`localDocumentTaxMode: "captured_inclusive_vat"` and

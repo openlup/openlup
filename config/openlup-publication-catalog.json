@@ -2434,6 +2434,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.9.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/scaffold-client.mjs",
       "class": "public-output"
     },

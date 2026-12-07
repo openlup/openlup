@@ -1,7 +1,104 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.8.0",
+  "currentVersion": "1.9.0",
   "releases": [
+    {
+      "version": "1.9.0",
+      "previousVersion": "1.8.0",
+      "actionRequired": true,
+      "subpathsAdded": [],
+      "symbolsAdded": [
+        "CancelReturnRequest",
+        "CancelReturnResult",
+        "CreateHelpdeskTicketRequest",
+        "CreateHelpdeskTicketResult",
+        "CreateReturnRequest",
+        "CreateReturnResult",
+        "DisputeAutomationCapabilities",
+        "DisputeAutomationConformanceEvidence",
+        "DisputeAutomationLedgerEntry",
+        "DisputeAutomationPort",
+        "DisputeAutomationPortConformanceOptions",
+        "DisputeAutomationScenarioHarness",
+        "DisputeEvidenceItem",
+        "DisputeEvidenceKind",
+        "DisputeStatus",
+        "DisputeStatusRequest",
+        "DisputeStatusResult",
+        "DisputeSubmissionOutcome",
+        "DisputeSubmissionRequest",
+        "DisputeSubmissionResult",
+        "ExternalFraudAddress",
+        "ExternalFraudCapabilities",
+        "ExternalFraudConformanceEvidence",
+        "ExternalFraudDecision",
+        "ExternalFraudEvaluationOutcome",
+        "ExternalFraudEvaluationPhase",
+        "ExternalFraudEvaluationRequest",
+        "ExternalFraudEvaluationResult",
+        "ExternalFraudLedgerEntry",
+        "ExternalFraudLineItem",
+        "ExternalFraudOutcomeKind",
+        "ExternalFraudOutcomeReport",
+        "ExternalFraudOutcomeReportResult",
+        "ExternalFraudPort",
+        "ExternalFraudPortConformanceOptions",
+        "ExternalFraudScenarioHarness",
+        "GetHelpdeskTicketRequest",
+        "GetHelpdeskTicketResult",
+        "GetReturnStatusRequest",
+        "GetReturnStatusResult",
+        "HelpdeskConformanceEvidence",
+        "HelpdeskConformanceLedgerEntry",
+        "HelpdeskPort",
+        "HelpdeskPortCapabilities",
+        "HelpdeskPortTestSubject",
+        "HelpdeskRefusalReason",
+        "HelpdeskScenarioHarness",
+        "HelpdeskTicketChannel",
+        "HelpdeskTicketPriority",
+        "HelpdeskTicketSnapshot",
+        "HelpdeskTicketStatus",
+        "PurchaseContinuationBindings",
+        "ReturnFailureReason",
+        "ReturnLineItem",
+        "ReturnResolution",
+        "ReturnStatus",
+        "ReturnsConformanceEvidence",
+        "ReturnsLedgerEntry",
+        "ReturnsPort",
+        "ReturnsPortCapabilities",
+        "ReturnsPortTestSubject",
+        "ReturnsScenarioHarness",
+        "StorefrontValueName",
+        "SyncHelpdeskCustomerContextRequest",
+        "SyncHelpdeskCustomerContextResult",
+        "isLateCreatePending",
+        "runDisputeAutomationPortConformance",
+        "runExternalFraudPortConformance",
+        "runHelpdeskPortConformance",
+        "runReturnsPortConformance"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
+        "db/platform/migrations/20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql",
+        "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Fixed `VercelBlobStorage.listDetailed(prefix)` to return blobs and their upload timestamps from every page in provider order. Invalid pagination rejects with `blob_list_pagination_invalid`."
+        }
+      ]
+    },
     {
       "version": "1.8.0",
       "previousVersion": "1.7.0",
@@ -127,102 +224,102 @@
       "changes": [
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Opt-in tax-inclusive EU/VAT invoice projection and mixed-VAT documentation",
+          "audience": "npm",
           "migration": "Additive exports (`projectPostgresTaxInclusiveInvoicePositions` and its TypeScript interfaces) on `@openlup/platform/invoicing` and optional `localDocumentTaxMode?: \"none\" | \"captured_inclusive_vat\"` on `createPostgresInvoiceStore` /..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Per-product and per-SKU tax class overrides on governed catalogue publications",
+          "audience": "npm",
           "migration": "`catalog.CatalogPublishedProduct`, `catalog.CatalogPublishedProductV3`, `catalog.CatalogPublishedSku`, and `catalog.CatalogPublishedSkuV3` add optional `taxClass?: string | null` / `taxClassOverride?: string | null` fields; apply..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "`openlup recipe doctor` and read-only `openlup recipe mcp`"
+          "summary": "`openlup recipe doctor` and read-only `openlup recipe mcp`",
+          "audience": "npm"
         },
         {
           "kind": "feature",
+          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners",
           "audience": "npm",
-          "subpath": "@openlup/platform/communications",
-          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners"
+          "subpath": "@openlup/platform/communications"
         },
         {
           "kind": "feature",
+          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners",
           "audience": "npm",
-          "subpath": "@openlup/platform/communications/contracts",
-          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners"
+          "subpath": "@openlup/platform/communications/contracts"
         },
         {
           "kind": "feature",
+          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners",
           "audience": "npm",
-          "subpath": "@openlup/platform/communications/testing",
-          "summary": "SMS transport contract, SMS MarketingSync extensions, and communications conformance runners"
+          "subpath": "@openlup/platform/communications/testing"
         },
         {
           "kind": "feature",
+          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
           "audience": "npm",
           "subpath": "@openlup/platform/marketing",
-          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
           "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
         },
         {
           "kind": "feature",
+          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
           "audience": "npm",
           "subpath": "@openlup/platform/marketing/contracts",
-          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
           "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
         },
         {
           "kind": "feature",
+          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
           "audience": "npm",
           "subpath": "@openlup/platform/marketing/server",
-          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
           "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
         },
         {
           "kind": "feature",
+          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
           "audience": "npm",
           "subpath": "@openlup/platform/marketing/testing",
-          "summary": "Server-side `ConversionEventPort`, PII hashing helpers, and conformance runner",
           "migration": "Additive exports on `@openlup/platform/marketing`, `@openlup/platform/marketing/contracts`, `@openlup/platform/marketing/server`, and the new testing subpath `@openlup/platform/marketing/testing` require no SQL schema migration and..."
         },
         {
           "kind": "feature",
+          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)",
           "audience": "npm",
-          "subpath": "@openlup/platform/payments/contracts",
-          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)"
+          "subpath": "@openlup/platform/payments/contracts"
         },
         {
           "kind": "feature",
+          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)",
           "audience": "npm",
-          "subpath": "@openlup/platform/payments/testing",
-          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)"
+          "subpath": "@openlup/platform/payments/testing"
         },
         {
           "kind": "feature",
+          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)",
           "audience": "npm",
-          "subpath": "@openlup/platform/recipe-guardrails",
-          "summary": "PaymentAdapter US hardening (`ach`, `refundCreate`, `authorizationCaptureSplit`, `event-delta` refunds, `hmac-sha1`)"
+          "subpath": "@openlup/platform/recipe-guardrails"
         },
         {
           "kind": "feature",
+          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`",
           "audience": "npm",
-          "subpath": "@openlup/platform/shipping",
-          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`"
+          "subpath": "@openlup/platform/shipping"
         },
         {
           "kind": "feature",
+          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`",
           "audience": "npm",
-          "subpath": "@openlup/platform/shipping/contracts",
-          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`"
+          "subpath": "@openlup/platform/shipping/contracts"
         },
         {
           "kind": "feature",
+          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`",
           "audience": "npm",
-          "subpath": "@openlup/platform/shipping/testing",
-          "summary": "Vendor-neutral carrier tracking and address validation ports in `@openlup/platform/shipping`"
+          "subpath": "@openlup/platform/shipping/testing"
         }
       ]
     },
