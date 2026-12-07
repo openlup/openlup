@@ -48,3 +48,15 @@ test('runtime URL argument accepts only the passwordless demonstration runtime i
     assert.throws(() => parseHostArguments(['--database-url', value]), /starter_runtime_connection_required/);
   }
 });
+
+test('partitioned session cookies follow framing origin policy', () => {
+  const framedOrigin = createOriginPolicy({ publicOrigin: 'https://preview.example.test' }, 4319, undefined, undefined, true);
+  assert.equal(framedOrigin.partitionedCookies, true);
+  const partitionedSessions = createSessions(framedOrigin.secureCookies, Date.now, { partitioned: framedOrigin.partitionedCookies });
+  const cookie = partitionedSessions.cookie('b'.repeat(43));
+  assert.ok(cookie.includes('; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age='));
+  const defaultOrigin = createOriginPolicy({ publicOrigin: 'https://preview.example.test' }, 4319);
+  assert.equal(defaultOrigin.partitionedCookies, undefined);
+  const defaultSessions = createSessions(defaultOrigin.secureCookies, Date.now, { partitioned: defaultOrigin.partitionedCookies });
+  assert.ok(defaultSessions.cookie('b'.repeat(43)).includes('; HttpOnly; SameSite=Lax; Max-Age='));
+});

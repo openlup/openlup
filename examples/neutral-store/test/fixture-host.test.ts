@@ -20,10 +20,11 @@ import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios } f
 import { createFixtureProofObserver } from '../browser/storefront-proof-kit.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
-import { createFixtureHost, fixtureObserverAddress, fixtureScenarioAddress, readFixtureProof } from '../host/fixture-mode.ts';
+import { createFixtureHost, fixtureObserverAddress, fixtureScenarioAddress, fixtureStateList, readFixtureProof } from '../host/fixture-mode.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { actionAdmissionDocs } from '../host/origin-policy.ts';
-import { createApplication } from '../host/server.ts';
+import { createApplication, type ViteDevSlot } from '../host/server.ts';
+import { admitApplicationClient } from '../client-unit.mjs';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
@@ -1283,5 +1284,149 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
     assert.equal((await retry.action('checkout.read', { token: target.searchParams.get('token') }, cookie)).value.attemptState, 'refused');
   } else {
     await assert.rejects(() => createFixtureHost(config), /starter_fixture_proof_unreadable/u);
+  }
+});
+
+test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, dependencies pins, and single-port Vite dev', { ...requiresProof, timeout: childTestTimeoutMs }, async t => {
+  const host = await start(t, fixtureArgs);
+  const listResponse = await host.get('/api/fixtures/states');
+  assert.equal(listResponse.status, 200);
+  const listed = await listResponse.json();
+  assert.equal(listed.ok, true);
+  assert.deepEqual(listed.states, fixtureStateList());
+  assert.equal((await host.request('/api/fixtures/states', { origin: host.origin, 'content-type': 'application/json', 'x-starter-request': '1' }, '{}')).status, 405);
+  assert.equal((await host.get('/api/fixtures/state')).status, 405);
+
+  const framedPublicOrigin = 'https://preview.example.test';
+  const framedHost = await start(t, [...fixtureArgs, '--public-origin', framedPublicOrigin, '--fixture-frame-ancestor', 'https://studio.example.test']);
+  const framedPost = (payload: string) => framedHost.request('/api/fixtures/state', {
+    host: 'preview.example.test', origin: framedPublicOrigin, 'content-type': 'application/json', 'x-starter-request': '1',
+  }, payload);
+  assert.equal((await framedPost('{}')).status, 400);
+  assert.equal((await framedPost(JSON.stringify({ stateId: 'unknown' }))).status, 404);
+  assert.equal((await framedPost(JSON.stringify({ stateId: 'checkout.tax_added' }))).status, 409);
+
+  const pendingResponse = await framedPost(JSON.stringify({ stateId: 'checkout.pending_attempt' }));
+  assert.equal(pendingResponse.status, 200);
+  const pendingCookieHeader = pendingResponse.headers.get('set-cookie') ?? '';
+  assert.match(pendingCookieHeader, /^openlup_fixture=[0-9a-f-]+; Path=\/; HttpOnly; SameSite=None; Secure; Partitioned$/u);
+  const cspHeader = pendingResponse.headers.get('content-security-policy') ?? '';
+  assert.match(cspHeader, /img-src 'self' data:/u);
+  assert.match(cspHeader, /font-src 'self' data:/u);
+  assert.match(cspHeader, /frame-ancestors https:\/\/studio\.example\.test/u);
+  const pendingJson = await pendingResponse.json();
+  assert.equal(pendingJson.ok, true);
+  assert.equal(pendingJson.state, 'checkout.pending_attempt');
+  const pendingCookie = pendingCookieHeader.split(';')[0]!;
+  const pendingToken = new URL(pendingJson.target, framedPublicOrigin).searchParams.get('token');
+  assert.ok(pendingToken);
+  const checkoutReadRes = await framedHost.request('/api/actions/checkout.read', {
+    host: 'preview.example.test', origin: framedPublicOrigin, 'content-type': 'application/json',
+    'x-starter-request': '1', 'idempotency-key': randomUUID(), cookie: pendingCookie,
+  }, JSON.stringify({ token: pendingToken }));
+  assert.equal((await checkoutReadRes.json()).value.attemptState, 'indeterminate');
+
+  const staticBuild = await mkdtemp(join(tmpdir(), 'openlup-dot-slug-'));
+  t.after(() => rm(staticBuild, { recursive: true, force: true }));
+  await writeFile(join(staticBuild, 'index.html'), '<!doctype html><html><body><div>Storefront</div></body></html>');
+  const dotSlugHost = await start(t, [...fixtureArgs, '--static-root', staticBuild]);
+  const dotSlug = await dotSlugHost.get('/products/d3-2.5mg');
+  assert.equal(dotSlug.status, 200);
+  assert.equal(dotSlug.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(await dotSlug.text(), /data-openlup-fixture-banner/u);
+  for (const missing of ['/assets/missing.js', '/missing.woff2']) {
+    const asset = await dotSlugHost.get(missing);
+    assert.equal(asset.status, 404, missing);
+    assert.equal(asset.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal((await asset.json()).code, 'starter_asset_unavailable');
+  }
+
+  // Application-mode client admission reads both dependencies and devDependencies.
+  const depDir = await mkdtemp(join(tmpdir(), 'openlup-client-deps-'));
+  t.after(() => rm(depDir, { recursive: true, force: true }));
+  const rootPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const relocatedPkg = {
+    ...rootPkg,
+    dependencies: { ...rootPkg.dependencies, react: rootPkg.devDependencies.react, 'react-dom': rootPkg.devDependencies['react-dom'] },
+    devDependencies: Object.fromEntries(Object.entries(rootPkg.devDependencies).filter(([k]) => k !== 'react' && k !== 'react-dom')),
+  };
+  const lockPackages = Object.fromEntries(
+    ['react', 'react-dom', '@types/react', '@types/react-dom', 'typescript', 'vite']
+      .map(name => [`node_modules/${name}`, { version: rootPkg.devDependencies[name] }]),
+  );
+  await writeFile(join(depDir, 'package.json'), JSON.stringify(relocatedPkg));
+  await writeFile(join(depDir, 'package-lock.json'), JSON.stringify({ packages: lockPackages }));
+  await mkdir(join(depDir, 'owned/client/src'), { recursive: true });
+  await writeFile(join(depDir, 'owned/client/tsconfig.json'), '{}');
+  for (const [pkgName, entryFiles] of [
+    ['react', ['package.json', 'jsx-runtime.js', 'jsx-dev-runtime.js']],
+    ['react-dom', ['package.json', 'client.js']],
+    ['@types/react', ['package.json', 'index.d.ts', 'jsx-runtime.d.ts', 'jsx-dev-runtime.d.ts']],
+    ['@types/react-dom', ['package.json', 'index.d.ts', 'client.d.ts']],
+    ['typescript', ['package.json', 'bin/tsc']],
+    ['vite', ['package.json', 'index.js', 'bin/vite.js', 'dist/node/index.js']],
+  ] as const) {
+    for (const rel of entryFiles) {
+      const dest = join(depDir, 'node_modules', pkgName, rel);
+      await mkdir(join(dest, '..'), { recursive: true });
+      if (rel === 'package.json') {
+        const version = rootPkg.devDependencies[pkgName];
+        const meta = pkgName === 'typescript' ? { name: pkgName, version, bin: { tsc: 'bin/tsc' } }
+          : pkgName === 'vite' ? { name: pkgName, version, main: 'index.js', exports: { '.': './dist/node/index.js' }, bin: { vite: 'bin/vite.js' } }
+          : pkgName.startsWith('@types/') ? { name: pkgName, version, types: 'index.d.ts' }
+          : { name: pkgName, version, exports: pkgName === 'react' ? { '.': './jsx-runtime.js', './jsx-runtime': './jsx-runtime.js', './jsx-dev-runtime': './jsx-dev-runtime.js' } : { '.': './client.js', './client': './client.js' } };
+        await writeFile(dest, JSON.stringify(meta));
+      } else {
+        await writeFile(dest, '');
+      }
+    }
+  }
+  const admitted = admitApplicationClient(depDir, {
+    directory: join(depDir, 'owned/client'), output: join(depDir, 'owned/client/dist'),
+    outputPath: 'owned/client/dist', paths: 'all', buildCommand: 'vite build', dependencyMode: 'application',
+  });
+  assert.ok(admitted?.viteModule.endsWith('dist/node/index.js'));
+
+  // Direct single-port Vite middleware + HMR attachment on host HTTP server.
+  const viteSlot: ViteDevSlot = {};
+  const viteServer = createApplication(undefined, config, 0, {
+    dataMode: 'fixture',
+    fixture: await createFixtureHost(config, 'browse.default'),
+  }, undefined, viteSlot);
+  const { createServer: createViteServer } = await import('vite');
+  const vite = await createViteServer({
+    root,
+    appType: 'custom',
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: { server: viteServer }, allowedHosts: ['127.0.0.1', 'localhost'], watch: { ignored: ['**/*'] } },
+  });
+  viteSlot.current = {
+    root,
+    middlewares: (request, response, next) => { vite.middlewares(request, response, next); },
+    transformIndexHtml: (url, html) => vite.transformIndexHtml(url, html),
+    close: () => vite.close(),
+  };
+  viteServer.listen(0, '127.0.0.1');
+  await once(viteServer, 'listening');
+  try {
+    const addr = viteServer.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const singleOrigin = `http://127.0.0.1:${addr.port}`;
+    const [viteClient, spaRoute, missingJs] = await Promise.all([
+      fetch(`${singleOrigin}/@vite/client`),
+      fetch(`${singleOrigin}/products/d3-2.5mg`),
+      fetch(`${singleOrigin}/assets/missing.js`),
+    ]);
+    assert.equal(viteClient.status, 200);
+    assert.match(await viteClient.text(), /createHotContext|updateStyle/u);
+    assert.equal(spaRoute.status, 200);
+    assert.match(await spaRoute.text(), /\/@vite\/client/u);
+    await missingJs.body?.cancel();
+    assert.equal(missingJs.status, 404);
+  } finally {
+    await vite.close();
+    viteServer.closeIdleConnections();
+    viteServer.closeAllConnections();
+    await new Promise<void>(resolve => viteServer.close(() => resolve()));
   }
 });

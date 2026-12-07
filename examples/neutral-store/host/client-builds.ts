@@ -132,9 +132,15 @@ export async function inspectClientBuilds(managed: string, unit?: ClientUnit, su
   return builds;
 }
 
-export function clientAssetPath(path: string, directory: string, owned: boolean): string | undefined {
+export function clientAssetCandidate(path: string, directory: string, owned: boolean): string | undefined {
   const local = owned && matchesClientPrefix(path, ownedAssetPrefix) ? path.slice(ownedAssetPrefix.length) : path;
   const candidate = resolve(directory, `.${local || '/'}`);
   if (!isWithin(directory, candidate)) return;
+  return candidate;
+}
+
+export function clientAssetPath(path: string, directory: string, owned: boolean): string | undefined {
+  const candidate = clientAssetCandidate(path, directory, owned);
+  if (candidate === undefined) return;
   return extname(candidate) ? candidate : resolve(directory, 'index.html');
 }

@@ -4,8 +4,8 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
-import { applicationRoot, clientRefusal, isWithin, readClientUnit } from '../client-unit.mjs';
-import { clientAssetPath, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
+import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
+import { clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
@@ -46,7 +46,7 @@ const configuredPort = options.port;
 // Listening on the container bridge is an explicit argument; Compose publishes loopback only.
 const host = options.listen;
 const { origins, frameAncestor } = previewOriginOptions(config, options);
-const originPolicy = createOriginPolicy(config, configuredPort, origins, options.devOrigin);
+const originPolicy = createOriginPolicy(config, configuredPort, origins, options.devOrigin, Boolean(frameAncestor));
 const maxBodyBytes = 64 * 1024;
 const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -56,8 +56,9 @@ const contentTypes: Record<string, string> = {
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
   '.map': 'application/json',
 };
+const staticAssetExtensions = new Set([...Object.keys(contentTypes), '.wasm', '.txt', '.xml', '.webmanifest', '.pdf']);
 
-const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const allowedCspSource = /^https:\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::([1-9]\d{0,4}))?$/;
 
 function hostOptionRefusal(code: string, observed: string, cause: string, fix: string, recheck: string): Error {
@@ -138,7 +139,8 @@ export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirecti
     "default-src 'self'",
     `script-src ${["'self'", ...script].join(' ')}`,
     `style-src ${["'self'", "'unsafe-inline'", ...style].join(' ')}`,
-    `img-src ${["'self'", ...img].join(' ')}`,
+    `img-src ${["'self'", ...img, 'data:'].join(' ')}`,
+    "font-src 'self' data:",
     `connect-src ${["'self'", ...connect].join(' ')}`,
     ...(frame.length ? [`frame-src ${frame.join(' ')}`] : []),
     ...(child.length ? [`child-src ${child.join(' ')}`] : []),
@@ -149,8 +151,19 @@ export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirecti
   return directives.join('; ');
 }
 
+export interface ViteDevHandle {
+  root: string;
+  middlewares: (request: IncomingMessage, response: ServerResponse, next: (error?: unknown) => void) => void;
+  transformIndexHtml: (url: string, html: string) => Promise<string>;
+  close: () => Promise<void>;
+}
+
+export interface ViteDevSlot {
+  current?: ViteDevHandle;
+}
+
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
-  mode: ApplicationMode = { dataMode: 'preview' }, mount = ownedStoreOperations) {
+  mode: ApplicationMode = { dataMode: 'preview' }, mount = ownedStoreOperations, viteDevSlot?: ViteDevSlot) {
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
@@ -170,9 +183,9 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const activeCsp = allowedFrame ? baseCsp.replace("frame-ancestors 'none'", `frame-ancestors ${allowedFrame}`) : baseCsp;
   const activePort = overridePort ?? configuredPort;
   const overridden = overrideConfig || overridePort !== undefined;
-  let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort) : originPolicy;
+  let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort, undefined, undefined, Boolean(allowedFrame)) : originPolicy;
   const server = createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -182,14 +195,14 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   if (activePort === 0) server.once('listening', () => {
     const address = server.address();
     if (address && typeof address !== 'string')
-      activeOriginPolicy = createOriginPolicy(activeConfig, address.port, overridden ? undefined : origins, overridden ? undefined : options.devOrigin);
+      activeOriginPolicy = createOriginPolicy(activeConfig, address.port, overridden ? undefined : origins, overridden ? undefined : options.devOrigin, Boolean(allowedFrame));
   });
   return server;
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
   activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode,
-  storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined): Promise<void> {
+  storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined, viteDev?: ViteDevHandle): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -378,17 +391,69 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
     return;
   }
-  const assetRoot = isFixtureAsset ? fixturePaymentRoot : directory;
-  const target = isFixtureAsset ? fixturePaymentFile : clientAssetPath(path, directory, name === 'owned');
-  if (target === undefined) { sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return; }
-  try {
-    const asset = await realpath(target);
-    if (!isWithin(assetRoot, asset)) {
-      sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return;
+  const isStaticAssetRequest = (candidatePath: string, urlPath: string) =>
+    urlPath.startsWith('/assets/')
+    || matchesClientPrefix(urlPath, '/_owned-client/assets/')
+    || staticAssetExtensions.has(extname(candidatePath).toLowerCase());
+  const isViteRoute = viteDev && !isFixtureAsset
+    && (path.startsWith('/@') || path.startsWith('/src/') || path.startsWith('/node_modules/') || !unit || name === 'owned');
+  if (isViteRoute) {
+    const unhandled = await new Promise<boolean>((resolveNext, rejectNext) => {
+      viteDev.middlewares(request, response, err => {
+        if (err) rejectNext(err);
+        else resolveNext(!response.writableEnded);
+      });
+    });
+    if (!unhandled || response.writableEnded) return;
+    if (isStaticAssetRequest(path, path)) {
+      sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
+      return;
     }
+    const indexHtml = resolve(viteDev.root, 'index.html');
+    const rawHtml = await readFile(indexHtml, 'utf8').catch(() => undefined);
+    if (rawHtml === undefined) {
+      sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
+      return;
+    }
+    const transformed = await viteDev.transformIndexHtml(`${url.pathname}${url.search}`, rawHtml);
+    const bytes = mode.dataMode === 'fixture' ? addFixtureBanner(transformed) : transformed;
+    if (bytes === undefined) {
+      sendJson(response, 500, { ok: false, code: 'starter_fixture_banner_unplaceable' });
+      return;
+    }
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    response.statusCode = 200;
+    response.end(request.method === 'HEAD' ? undefined : bytes);
+    return;
+  }
+  const assetRoot = isFixtureAsset ? fixturePaymentRoot : directory;
+  const candidate = isFixtureAsset ? fixturePaymentFile : clientAssetCandidate(path, directory, name === 'owned');
+  if (candidate === undefined) { sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return; }
+  let target = candidate;
+  let resolvedAsset = await realpath(candidate).catch(() => undefined);
+  if (resolvedAsset !== undefined && !isWithin(assetRoot, resolvedAsset)) {
+    sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return;
+  }
+  const assetInfo = resolvedAsset ? await stat(resolvedAsset).catch(() => undefined) : undefined;
+  if (!assetInfo?.isFile()) {
+    if (isFixtureAsset || isStaticAssetRequest(candidate, path)) {
+      sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' }); return;
+    }
+    target = resolve(directory, 'index.html');
+    resolvedAsset = await realpath(target).catch(() => undefined);
+    if (!resolvedAsset || !isWithin(assetRoot, resolvedAsset)) {
+      sendJson(response, resolvedAsset ? 403 : 404, { ok: false, code: resolvedAsset ? 'starter_path_invalid' : 'starter_asset_unavailable' });
+      return;
+    }
+  }
+  if (!resolvedAsset) {
+    sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
+    return;
+  }
+  try {
     const bytes = mode.dataMode === 'fixture' && extname(target) === '.html'
-      ? addFixtureBanner(await readFile(asset, 'utf8'))
-      : await readFile(asset);
+      ? addFixtureBanner(await readFile(resolvedAsset, 'utf8'))
+      : await readFile(resolvedAsset);
     if (bytes === undefined) {
       sendJson(response, 500, { ok: false, code: 'starter_fixture_banner_unplaceable' }); return;
     }
@@ -424,7 +489,14 @@ function sendJson(response: ServerResponse, status: number, value: unknown): voi
   sendJsonBytes(response, status, JSON.stringify(value));
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+export type ViteDevAttach = (context: {
+  server: ReturnType<typeof createServer>;
+  allowedHosts: string[];
+  unit: ReturnType<typeof readClientUnit>;
+  applicationRoot: string;
+}) => Promise<ViteDevHandle>;
+
+export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   const started = performance.now();
   let bindings = pendingBindings();
   let mode: ApplicationMode;
@@ -446,7 +518,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined, publicationPassword, { readinessJobs: true });
     mode = { dataMode: connectionString ? 'database' : 'preview' };
   }
-  const server = createApplication(bindings, undefined, undefined, mode);
+  const viteDevSlot: ViteDevSlot | undefined = attachViteDev ? {} : undefined;
+  const server = createApplication(bindings, undefined, undefined, mode, ownedStoreOperations, viteDevSlot);
+  if (attachViteDev && viteDevSlot) {
+    const allowedHosts = origins.length ? [...new Set(origins.map(origin => origin.hostname))] : ['127.0.0.1', 'localhost'];
+    viteDevSlot.current = await attachViteDev({ server, allowedHosts, unit, applicationRoot });
+  }
   server.requestTimeout = 25000;
   server.headersTimeout = 10000;
   // Report a listen failure such as EADDRINUSE explicitly; without a handler this host could exit 0 silently.
@@ -466,9 +543,20 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const stop = () => {
     if (closing) return;
     closing = true;
-    server.close(() => { void bindings.close().finally(() => { process.exitCode = 0; }); });
-    server.closeIdleConnections();
+    void viteDevSlot?.current?.close().finally(() => {
+      server.close(() => { void bindings.close().finally(() => { process.exitCode = 0; }); });
+      server.closeIdleConnections();
+    });
+    if (!viteDevSlot?.current) {
+      server.close(() => { void bindings.close().finally(() => { process.exitCode = 0; }); });
+      server.closeIdleConnections();
+    }
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
+  return { server, stop };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void startHostApplication();
 }

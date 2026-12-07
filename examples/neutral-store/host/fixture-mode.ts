@@ -82,14 +82,31 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
     response.end(JSON.stringify({ ok: false, ...finding }));
   };
 
-  async function open(request: IncomingMessage, response: ServerResponse, url: URL, state: StorefrontFixtureState, scenario?: StorefrontScenario) {
+  async function readJsonBody(request: IncomingMessage) {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    for await (const chunk of request) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buffer.byteLength;
+      if (bytes > 64 * 1024) return { ok: false as const, error: 'too_large' as const };
+      chunks.push(buffer);
+    }
+    try {
+      const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? { ok: true as const, value: parsed as Record<string, unknown> }
+        : { ok: false as const, error: 'invalid' as const };
+    } catch { return { ok: false as const, error: 'invalid' as const }; }
+  }
+
+  async function stageSession(request: IncomingMessage, response: ServerResponse, url: URL, state: StorefrontFixtureState, scenario?: StorefrontScenario) {
     const usesCheckoutSelection = scenario !== undefined || checkoutSelection(state);
     const mode = scenario?.purchaseMode ?? 'one_time';
     const entry = entries?.[mode];
     if ((usesCheckoutSelection || state.reach === 'selection') && !entry) {
       reply(response, 409, fixtureRefusal('starter_fixture_selection_entry_required', `No selection entry is defined for ${mode}.`,
         'The checkout uses the store selection entry to build the cart.', `Add routes.selectionEntry.${mode} to ${proofPath}.`, proofRecheck));
-      return;
+      return undefined;
     }
     const sessionId = randomUUID();
     const script = createFixtureBindings({
@@ -117,7 +134,13 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
     sessions.set(sessionId, { origin: url.origin, state: state.id, script, actions });
     const secure = url.protocol === 'https:' ? '; Secure' : '';
     const cookiePolicy = frameAncestor ? 'SameSite=None; Secure; Partitioned' : `SameSite=Lax${secure}`;
-    response.writeHead(303, { Location: target.href, 'Set-Cookie': `${name}=${sessionId}; Path=/; HttpOnly; ${cookiePolicy}` });
+    return { target, setCookie: `${name}=${sessionId}; Path=/; HttpOnly; ${cookiePolicy}` };
+  }
+
+  async function open(request: IncomingMessage, response: ServerResponse, url: URL, state: StorefrontFixtureState, scenario?: StorefrontScenario) {
+    const staged = await stageSession(request, response, url, state, scenario);
+    if (!staged) return;
+    response.writeHead(303, { Location: staged.target.href, 'Set-Cookie': staged.setCookie });
     response.end();
   }
 
@@ -136,6 +159,47 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
         return true;
       }
       if (!url.pathname.startsWith(prefix)) return false;
+      if (url.pathname === `${prefix}states`) {
+        if (request.method !== 'GET') {
+          response.writeHead(405, { Allow: 'GET' }).end();
+          return true;
+        }
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+          .end(JSON.stringify({ ok: true, states: fixtureStateList() }));
+        return true;
+      }
+      if (url.pathname === `${prefix}state`) {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { Allow: 'POST' }).end();
+          return true;
+        }
+        const bodyResult = await readJsonBody(request);
+        if (!bodyResult.ok) {
+          reply(response, bodyResult.error === 'too_large' ? 413 : 400, fixtureRefusal('starter_fixture_state_request_invalid',
+            bodyResult.error === 'too_large' ? 'The fixture state request exceeded the body size cap.' : 'The fixture state request body was not a JSON object.',
+            'Fixture state switching accepts a JSON object naming the target state.', 'Send `{ "stateId": "<id>" }` as JSON.', openRecheck));
+          return true;
+        }
+        const id = typeof bodyResult.value.stateId === 'string' ? bodyResult.value.stateId
+          : typeof bodyResult.value.id === 'string' ? bodyResult.value.id : undefined;
+        if (!id) {
+          reply(response, 400, fixtureRefusal('starter_fixture_state_request_invalid', 'The fixture state request is missing `stateId`.',
+            'Fixture state switching requires a string fixture state id.', 'Send `{ "stateId": "<id>" }` from `/api/fixtures/states`.', openRecheck));
+          return true;
+        }
+        const state = storefrontFixtureStates.find(value => value.id === id);
+        const finding = state ? stateRefusal(state) : member('state', id);
+        if (finding) { reply(response, state ? 409 : 404, finding); return true; }
+        const staged = await stageSession(request, response, url, state!);
+        if (!staged) return true;
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': staged.setCookie })
+          .end(JSON.stringify({
+            ok: true, id: state!.id, state: state!.id, address: `${prefix}state/${state!.id}`,
+            target: `${staged.target.pathname}${staged.target.search}`,
+            surface: state!.surface, anchor: state!.anchor, reach: state!.reach,
+          }));
+        return true;
+      }
       if (request.method !== 'GET') {
         response.writeHead(405, { Allow: 'GET' }).end();
         return true;

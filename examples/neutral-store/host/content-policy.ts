@@ -35,8 +35,10 @@ export async function readHostPolicy(root: string): Promise<Partial<Record<Direc
 export function addHostPolicy(base: string, additions: Awaited<ReturnType<typeof readHostPolicy>>): string {
   const policy = new Map(base.split('; ').map(entry => [entry.split(' ')[0]!, entry]));
   for (const [directive, sources] of Object.entries(additions)) {
-    const current = policy.get(directive) ?? `${directive} 'self'`;
-    policy.set(directive, [...new Set([...current.split(' '), ...sources])].join(' '));
+    const current = (policy.get(directive) ?? `${directive} 'self'`).split(' ');
+    const hasData = current.includes('data:');
+    const leading = hasData ? current.filter(token => token !== 'data:') : current;
+    policy.set(directive, [...new Set([...leading, ...sources, ...(hasData ? ['data:'] : [])])].join(' '));
   }
   return [...policy.values()].join('; ');
 }

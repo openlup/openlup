@@ -5,10 +5,18 @@ export interface NativeSession { principalId: string; email: string; kind: 'cust
 const cookieName = 'starter_session';
 
 /** The native redemption path alone receives the issuer; browsers get only an opaque cookie. */
-export function createSessions(secure: boolean, now: () => number = Date.now) {
+export interface SessionCookieOptions {
+  partitioned?: boolean | undefined;
+}
+
+export function createSessions(secure: boolean, now: () => number = Date.now, options: SessionCookieOptions = {}) {
   const sessions = new Map<string, NativeSession>();
-  const cookie = (value: string, seconds: number) =>
-    `${cookieName}=${value}; Path=/api/actions; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secure ? '; Secure' : ''}`;
+  const cookie = (value: string, seconds: number) => {
+    if (options.partitioned) {
+      return `${cookieName}=${value}; Path=/api/actions; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age=${seconds}`;
+    }
+    return `${cookieName}=${value}; Path=/api/actions; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secure ? '; Secure' : ''}`;
+  };
   return {
     issuer(kind: NativeSession['kind']) { return { async issue(identity: { principalId: string; email: string }) {
       for (const [key, value] of sessions) if (Date.parse(value.expiresAt) <= now()) sessions.delete(key);

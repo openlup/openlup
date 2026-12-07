@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { copyFile, mkdir, readFile, writeFile, access, lstat, mkdtemp, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { env } from 'node:process';
@@ -1060,6 +1061,38 @@ async function completeStorefrontProof(directory, tag, reports) {
   return 0;
 }
 
+function fixtureBuildInputDigest(rootDir) {
+  const hash = createHash('sha256');
+  const hashFile = file => {
+    if (!existsSync(file) || !lstatSync(file).isFile()) return;
+    hash.update(relative(rootDir, file).split(sep).join('/'));
+    hash.update('\0');
+    hash.update(readFileSync(file));
+    hash.update('\0');
+  };
+  const walk = dir => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) hashFile(full);
+    }
+  };
+  for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'index.html', 'client-unit.mjs', 'lifecycle.mjs']) {
+    hashFile(join(rootDir, file));
+  }
+  for (const dir of ['src', 'shared', 'owned', 'host', 'fixture-browser', 'public']) walk(join(rootDir, dir));
+  return hash.digest('hex');
+}
+
+function fixtureBuildOutputsPresent(rootDir, proof) {
+  if (!existsSync(join(rootDir, 'dist/index.html'))) return false;
+  if (!existsSync(join(rootDir, '.context/fixture-browser/fixture-payment-element.js'))) return false;
+  if (proof?.host?.client && !existsSync(join(rootDir, 'owned/client/dist/index.html'))) return false;
+  return true;
+}
+
 async function storefrontProofFixture(argv) {
   const command = 'Run `npm run proof:fixture`.';
   const tier = 'fixture_preview';
@@ -1098,9 +1131,24 @@ async function storefrontProofFixture(argv) {
     process.exitCode = 2;
     return;
   }
-  for (const phase of ['typecheck', 'build', 'build:fixture']) {
-    process.exitCode = runPhase(phase, 'npm', ['run', phase]);
-    if (process.exitCode !== 0) return;
+  const stampFile = join(kit.verdictDirectory, 'fixture-build-stamp.json');
+  const buildDigest = fixtureBuildInputDigest(root);
+  let cachedBuild = false;
+  if (scenario && fixtureBuildOutputsPresent(root, proof.proofFile)) {
+    try {
+      const prior = JSON.parse(await readFile(stampFile, 'utf8'));
+      cachedBuild = prior?.digest === buildDigest;
+    } catch { cachedBuild = false; }
+  }
+  if (cachedBuild) {
+    for (const phase of ['typecheck', 'build', 'build:fixture']) process.stdout.write(`storefront proof phase ${phase}: 0 ms\n`);
+  } else {
+    for (const phase of ['typecheck', 'build', 'build:fixture']) {
+      process.exitCode = runPhase(phase, 'npm', ['run', phase]);
+      if (process.exitCode !== 0) return;
+    }
+    await mkdir(kit.verdictDirectory, { recursive: true });
+    await writeFile(stampFile, `${JSON.stringify({ digest: buildDigest })}\n`);
   }
   const tag = proofRunTag();
   const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', 'browser/storefront-runner.spec.ts'] : [];
