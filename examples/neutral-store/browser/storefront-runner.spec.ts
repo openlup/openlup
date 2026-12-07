@@ -1140,10 +1140,49 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       }));
       await page.goto(`${baseURL}${routes.checkout[locale]}/status`);
       const accountLink = `a[href="${routes.account[locale]}"]`;
-      const actionBtn = `[data-payment-element-host] button, .payment-status button`;
-      await expect(page.locator(actionBtn).first()).toBeVisible();
-      await tabToLocator(page, 'main .payment-status button');
+      const settleBtn = `[data-starter-sandbox-outcome="captured"]`;
+      await expect(page.locator(settleBtn)).toBeVisible();
+      await tabToLocator(page, settleBtn);
+      await assertFocusVisibleRing(page, settleBtn);
+
+      // Unchanged return poll keeps focus and focus-visible ring on the active control.
       readPhase = 'pending_repeat';
+      const repeatPaymentRead = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.payment')));
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('pagehide'));
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await repeatPaymentRead;
+      await expect(page.locator(settleBtn)).toBeFocused();
+      await assertFocusVisibleRing(page, settleBtn);
+
+      // Control disappears on paid status -> focus recovers to region heading without outline.
+      readPhase = 'paid';
+      const paidStatusRead = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.read')));
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('pagehide'));
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await paidStatusRead;
+      await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toBeVisible();
+      await assertHeadingFocusedWithoutRing(page, 'main h1[tabindex="-1"]');
+
+      // Focus on an external link outside .payment-status stays on that link when status transitions to paid.
+      readPhase = 'pending_first';
+      await page.goto(`${baseURL}${routes.checkout[locale]}/status`);
+      await expect(page.locator(settleBtn)).toBeVisible();
+      await tabToLocator(page, settleBtn);
+      await tabToLocator(page, accountLink);
+      await expect(page.locator(accountLink)).toBeFocused();
+      readPhase = 'paid';
+      const externalPaidRead = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.read')));
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('pagehide'));
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await externalPaidRead;
+      await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toBeVisible();
+      await expect(page.locator(accountLink)).toBeFocused();
       await page.unroute(`**${actionPath('checkout.read')}`);
       await page.unroute(`**${actionPath('checkout.payment')}`);
 
@@ -1181,7 +1220,6 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       await expect(page.locator(`[${attribute.state}="${state.awaiting_authority}"]`)).toBeVisible();
       await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toHaveCount(0);
       releasePaid();
-      await page.reload();
       await submittedRead;
       await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toBeVisible();
       await assertHeadingFocusedWithoutRing(page, 'main h1[tabindex="-1"]');
@@ -1189,7 +1227,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
   }
 
   test('scaffold buyer UI reflows without horizontal overflow or clipping at 320', async ({ page, baseURL }) => {
-    const { attribute, field } = storefrontAnchor;
+    const { attribute } = storefrontAnchor;
     await page.setViewportSize({ width: 320, height: 900 });
     await page.goto(`${baseURL}/api/fixtures/state/checkout.consent_required`);
     await fillCheckoutByKeyboard(page, `reflow-${randomUUID()}@example.test`);
@@ -1211,7 +1249,6 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
 
   test('scaffold buyer UI displays quote terms and second delivery before consent', async ({ page, baseURL }) => {
     const { action, attribute, field } = storefrontAnchor;
-    const config = configurations[proof.configuration]!;
     const consentSelector = `[${attribute.field}="${field.terms_accepted}"]`;
     const submitSelector = `[${attribute.action}="${action.place_order}"]`;
 
@@ -1259,7 +1296,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
   });
 
   test('scaffold buyer UI displays order totals, card pair and fallback across valid and malformed cases', async ({ page, baseURL }) => {
-    const { action, attribute, field } = storefrontAnchor;
+    const { action, attribute } = storefrontAnchor;
     const config = configurations[proof.configuration]!;
     const locale = config.market.defaultLocale;
     const currency = config.market.currency;
@@ -1379,30 +1416,59 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
 
   test('scaffold buyer UI rejects planted defect: hidden_quote_terms_and_consent', async ({ page, baseURL }) => {
     const { action, attribute, field } = storefrontAnchor;
+    const quoteReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
     await page.goto(`${baseURL}/api/fixtures/state/checkout.consent_required`);
     await fillCheckoutByKeyboard(page, `defect-quote-${randomUUID()}@example.test`);
-    await expect(page.locator(`[${storefrontAnchor.attribute.value}="${storefrontAnchor.value.payable_total}"]`)).toBeVisible();
+    const q = (await (await quoteReply).json()).value;
+    const termsOptions = {
+      shippingText: formatStarterMoney(q.shippingMinor, q.currency),
+      taxLabel: q.taxIncluded === false ? 'Tax' as const : 'Tax included' as const,
+      taxText: formatStarterMoney(q.taxMinor, q.currency),
+      totalText: formatStarterMoney(q.totalMinor, q.currency),
+      consentSelector: `[${attribute.field}="${field.terms_accepted}"]`,
+      submitSelector: `[${attribute.action}="${action.place_order}"]`,
+    };
+    await assertQuoteTermsPresented(page, termsOptions);
     await page.evaluate(() => {
       document.querySelector('[data-openlup-value="payable_total"]')?.remove();
     });
-    await assertRejectsControl(() => assertQuoteTermsPresented(page, {
-      shippingText: ' ', taxLabel: 'Tax included', taxText: ' ', totalText: ' ',
-      consentSelector: `[${attribute.field}="${field.terms_accepted}"]`,
-      submitSelector: `[${attribute.action}="${action.place_order}"]`,
-    }));
+    await assertRejectsControl(() => assertQuoteTermsPresented(page, termsOptions));
   });
 
   test('scaffold buyer UI rejects planted defect: hidden_order_total_or_tax', async ({ page, baseURL }) => {
-    const { action, attribute } = storefrontAnchor;
-    await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_ready`);
-    await expect(page.locator('[data-card-payment-total]')).toBeVisible();
-    await page.evaluate(() => { document.querySelector('[data-card-payment-total]')?.remove(); });
-    await assertRejectsControl(() => assertOrderTotalPresented(page, {
-      containerSelector: '[data-card-payment-element]',
-      actionSelector: '[data-payment-element-mount]',
-      isCard: true,
-      expectedTotalText: formatStarterMoney(100, configurations[proof.configuration]!.market.currency),
-    }));
+    const currency = configurations[proof.configuration]!.market.currency;
+    const customAmount = { amountMinor: 5723, currency };
+    const customTax = { amountMinor: 321, currency };
+    await page.route(`**${actionPath('checkout.read')}`, async route => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      if (answer.ok && answer.value) {
+        answer.value.total = customAmount;
+        answer.value.tax = customTax;
+      }
+      await route.fulfill({ response, json: answer });
+    });
+    try {
+      const cardOptions = {
+        containerSelector: '[data-card-payment-element]',
+        actionSelector: '[data-payment-element-mount]',
+        isCard: true,
+        expectedTotalText: formatStarterMoney(customAmount.amountMinor, currency),
+        expectedCardTaxText: formatStarterMoney(customTax.amountMinor, currency),
+      };
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_ready`);
+      await assertOrderTotalPresented(page, cardOptions);
+      await page.evaluate(() => { document.querySelector('[data-card-payment-total]')?.remove(); });
+      await assertRejectsControl(() => assertOrderTotalPresented(page, cardOptions));
+
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_ready`);
+      await assertOrderTotalPresented(page, cardOptions);
+      await page.evaluate(() => { document.querySelector('[data-order-tax]')?.remove(); });
+      await assertRejectsControl(() => assertOrderTotalPresented(page, cardOptions));
+    } finally {
+      await page.unroute(`**${actionPath('checkout.read')}`);
+    }
   });
 }
 
