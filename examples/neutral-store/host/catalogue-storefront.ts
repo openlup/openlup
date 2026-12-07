@@ -9,7 +9,7 @@ import { editorProducts, starterCatalogue } from './editor-catalogue.ts';
 import type { ActionBinding } from './bindings.ts';
 
 const pageSize = 24;
-const readFix = 'Check PostgreSQL reachability, TLS, driver, runtime login and grants, and installed migrations. Reread the same SKU.';
+const readFix = 'Check PostgreSQL reachability, TLS, driver, runtime login and grants, installed migrations, and resolveCatalogue connectivity. Reread the same SKU.';
 const pageFix = 'Reduce active sellable SKUs through the catalogue workflow, then reread and quote.';
 const fixes = {
   starter_catalogue_presentation_invalid: ['presentation', 'The published title or local media reference does not fit the starter presentation.',

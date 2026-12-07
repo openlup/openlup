@@ -338,6 +338,10 @@ export function recoveryLineage(value: Record<string, unknown>, pinnedOrigin: st
   if (value.recreatedExecution !== undefined
     && (!isRecord(value.recreatedExecution) || !sameOrderRef(value.recreatedExecution.latestOrderRef, latest))) return { kind: 'invalid' };
   if (isRecord(value.order) && value.order.orderId !== undefined && !sameOrderRef(value.order.orderId, latest)) return { kind: 'invalid' };
+  if (isRecord(value.paidOrder) && (
+    (value.paidOrder.orderId !== undefined && !sameOrderRef(value.paidOrder.orderId, latest))
+    || (value.paidOrder.orderRef !== undefined && !sameOrderRef(value.paidOrder.orderRef, latest))
+  )) return { kind: 'invalid' };
   return { kind: 'valid', original, latest };
 }
 
@@ -1547,7 +1551,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
           && sameOrderRef(execution.orderRef, named.latestOrderRef) && sameOrderRef(execution.attemptRef, named.attemptRef);
         const providerAction = redirectAction && value.sandboxPayment !== true && (named === null || matchesNamed);
         const recreatedAttempt = named !== null && execution?.paymentBlocked !== true
-          && (redirectAction ? !providerAction : execution?.methodKey === null);
+          && (redirectAction ? !providerAction : (!matchesNamed || execution?.methodKey === null));
         const shown = admittedExecution && !recreatedAttempt
           ? renderExecution({ orderRef: value.latestOrderRef, token: credential.token }, execution,
             { answer: value, replacement: isRecord(value.recreatedExecution) }, keep) : null;
