@@ -28,7 +28,7 @@ const ADDRESS_VALIDATION_FAILURE_REASONS = [
   "configuration_error",
 ] as const satisfies readonly AddressValidationFailureReason[];
 
-const FALLBACK_UNSUPPORTED_COUNTRIES = ["AQ", "BV", "GS", "HM", "TF", "PL", "US", "JP", "BR"] as const;
+const FALLBACK_UNSUPPORTED_COUNTRIES = ["AQ", "BV", "GS", "HM", "TF", "DE", "US", "JP", "BR"] as const;
 
 const nonBlankString = (max: number) =>
   z.string().max(max).refine((value) => value.trim().length > 0, "must be non-blank");

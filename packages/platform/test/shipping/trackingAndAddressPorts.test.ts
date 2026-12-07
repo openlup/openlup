@@ -620,7 +620,7 @@ describe("AddressValidationPort contract and conformance", () => {
             city: "Warszawa",
             subdivision: "MZ",
             postalCode: "00-624",
-            countryCode: "PL",
+            countryCode: "DE",
           },
           readIoCount,
         };
