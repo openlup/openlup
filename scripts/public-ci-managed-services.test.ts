@@ -173,6 +173,14 @@ describe("target-provided extension declarations", () => {
     const inspect = (object: object, { preinstalled = [key], version = "1.3" } = {}) => () => inspectRoutineBodies([object], projector, profile, [],
       new Set(preinstalled.map((entry) => JSON.stringify(entry))), [{ name: "pgcrypto", version }]);
     expect(inspect(stock)).not.toThrow();
+    for (const schema of ["Mixed Case", "select", 'quo"te']) {
+      const quoted = ["routine", schema, "digest", "text, text"];
+      const rendered = '"' + schema.replaceAll('"', '""') + '"';
+      expect(inspect({ ...stock, key: quoted, definition: { ...definition, sql: sql.replace("a3.", rendered + ".") } },
+        { preinstalled: [quoted] })).not.toThrow();
+      expect(inspect({ ...stock, key: quoted, definition: { ...definition, sql: sql.replace("a3.", "a3_other.") } },
+        { preinstalled: [quoted] })).toThrow("restore/dependency (routine 1)");
+    }
     const unlisted = ["routine", "a3", "digest", "text, integer"];
     const withDefault = "text, text DEFAULT 'fixture_owner'::text";
     for (const refused of [

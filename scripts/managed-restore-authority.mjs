@@ -348,12 +348,14 @@ const PGCRYPTO_NATIVE_ROUTINES = new Map([
 
 const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, extensions) => {
   const pinned = extension === "pgcrypto" && PGCRYPTO_NATIVE_ROUTINES.get(key[2] + "(" + key[3] + ")");
-  const head = "CREATE OR REPLACE FUNCTION " + key[1] + ".";
-  return Boolean(pinned) && preinstalledKeys.has(JSON.stringify(key)) && /^[a-z_][a-z0-9_]*$/u.test(key[1])
+  // pg_get_functiondef renders the schema bare or double-quoted; the pinned hash covers the rest.
+  const head = /^CREATE OR REPLACE FUNCTION ([a-z_][a-z0-9_$]*|"(?:[^"]|"")+")\./u.exec(definition.sql);
+  const schema = head?.[1].startsWith('"') ? head[1].slice(1, -1).replaceAll('""', '"') : head?.[1];
+  return Boolean(pinned) && preinstalledKeys.has(JSON.stringify(key)) && schema === key[1]
     && extensions.some(({ name, version }) => name === "pgcrypto" && version === PGCRYPTO_VERSION)
     && definition.language === "c" && definition.kind === "f" && definition.settings === null
     && !/\bDEFAULT\b/iu.test(definition.arguments ?? "DEFAULT")
-    && definition.sql.startsWith(head) && sha256Bytes(definition.sql.slice(head.length)) === pinned;
+    && sha256Bytes(definition.sql.slice(head[0].length)) === pinned;
 };
 
 export function inspectRoutineBodies(objects, projector, profile, namespaces = [], preinstalledKeys = new Set(), extensions = []) {
