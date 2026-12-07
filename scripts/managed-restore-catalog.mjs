@@ -436,6 +436,11 @@ export async function inspectDeclaredExtensions(session, catalogue, declarations
     const schema = catalogue.objects.find(({ key }) => canonical(key) === namespaceId(pin.schema));
     if (!schema || schema.oid < 16384 || schema.extension) extensionFailure(side, ref, "identity");
     if (side === "target" && schema.owner !== pin.targetOwner) extensionFailure(side, ref, "owner");
+    // A label provider's access control is outside the catalogue comparison.
+    if (await session.value(`SELECT pg_catalog.to_json(EXISTS (SELECT FROM pg_catalog.pg_seclabel
+      WHERE classoid='pg_catalog.pg_namespace'::regclass AND objoid=${Number(schema.oid)}))::text;`, "extension", side + " namespace labels")) {
+      extensionFailure(side, ref, "security labels");
+    }
     entries.push({ address: address(schema), kind: "namespace", name: pin.schema, ref, owner: schema.owner, targetOwner: pin.targetOwner });
   }
   for (const entry of entries) addresses.push(entry.address);
