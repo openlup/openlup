@@ -50,7 +50,12 @@ import {
 
 const NL = String.fromCharCode(10);
 const FENCE = "```";
-const AUTH_LEDGER_FIXTURE = `${JSON.stringify({ rows: [{ version: "1", digest: "0".repeat(32) }], authSessions: 0 })}\n`;
+const LEDGER_CONNECTION = { database: "appdb", user: "postgres", serverAddr: "10.0.0.5/32", serverPort: 5432 };
+const AUTH_LEDGER_FIXTURE = `${JSON.stringify({ rows: [{ version: "1", digest: "0".repeat(32) }], otherSessions: 0, connection: LEDGER_CONNECTION })}\n`;
+// Operator checks take an injected environment and passfile stat; tests never read the real process environment.
+const OPERATOR_ENV = { PGPASSFILE: "/fixture/restore.pgpass", PGPASSWORD: "inherited-override", PGSERVICEFILE: "/fixture/other.conf", HOME: "/fixture" };
+const passfileStat = (mode = 0o100600, file = true) => () => ({ isFile: () => file, mode });
+const OPERATOR_DEPS = { env: OPERATOR_ENV, statFile: passfileStat() };
 const testPinWithInventory = (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test", ...(name === "managed-services-auth" ? { migrationVersions: ["1"] } : {}) });
 const runnerSource = readFileSync("scripts/public-ci-managed-services.mjs", "utf8");
 const guideMarkdown = readFileSync(GUIDE_PAGE_RELATIVE_PATH, "utf8");
@@ -1936,39 +1941,59 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
 
   it("reads operator database observations through a password-free service selector with fixed diagnostics (A7.5)", () => {
     const canaryPassword = "A7_CANARY_PASSWORD_91f3", canaryUrl = `postgresql://postgres:${canaryPassword}@db.canary.test:5432/source`;
-    const calls: Array<{ command: string; args: string[]; input?: string }> = [];
+    const calls: Array<{ command: string; args: string[]; input?: string; env?: Record<string, string> }> = [];
     const outputs: string[] = [];
-    const failing = (command: string, args: string[], options: { input?: string } = {}) => {
-      calls.push({ command, args, input: options.input });
+    const failing = (command: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}) => {
+      calls.push({ command, args, input: options.input, env: options.env });
       return { status: 2, stdout: `password=${canaryPassword} ${canaryUrl}`, stderr: `psql: error: ${canaryUrl} password=${canaryPassword}` };
     };
-    let message = "";
-    try { runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { runSubprocess: failing, writeOut: (t: string) => outputs.push(t) }); } catch (error) { message = error instanceof Error ? error.message : String(error); }
+    const messageOf = (fn: () => unknown) => { try { fn(); return ""; } catch (error) { return error instanceof Error ? error.message : String(error); } };
+    let message = messageOf(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { ...OPERATOR_DEPS, runSubprocess: failing, writeOut: (t: string) => outputs.push(t) }));
     expect(message).toBe("restore_db_observation_invalid: source observation read failed (exit 2)");
-    expect(calls).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: DB_PROPERTIES_SQL }]);
+    expect(calls.map(({ command, args, input }) => ({ command, args, input }))).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: DB_PROPERTIES_SQL }]);
+    expect(calls[0].env).toEqual({ PGPASSFILE: "/fixture/restore.pgpass", HOME: "/fixture" });
     expect(outputs).toEqual([]);
     for (const text of [message, ...outputs, ...calls.flatMap((c) => c.args)]) { expect(text).not.toContain(canaryPassword); expect(text).not.toContain("postgresql://"); }
-    message = "";
-    try { runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { runSubprocess: () => ({ status: null, signal: "SIGKILL", stdout: canaryUrl, stderr: canaryUrl }), writeOut: (t: string) => outputs.push(t) }); } catch (error) { message = error instanceof Error ? error.message : String(error); }
+    message = messageOf(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { ...OPERATOR_DEPS, runSubprocess: () => ({ status: null, signal: "SIGKILL", stdout: canaryUrl, stderr: canaryUrl }), writeOut: (t: string) => outputs.push(t) }));
     expect(message).toBe("restore_db_observation_invalid: source observation read failed (exit unknown)");
+    for (const [env, statFile] of [[{}, passfileStat()], [OPERATOR_ENV, passfileStat(0o100644)], [OPERATOR_ENV, passfileStat(0o100600, false)], [OPERATOR_ENV, () => { throw new Error(canaryUrl); }]] as const) {
+      const before = calls.length;
+      message = messageOf(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { env, statFile, runSubprocess: failing, writeOut: () => {} }));
+      expect(message).toBe("restore_passfile_invalid: PGPASSFILE must name a regular file with mode 0600");
+      expect(calls.length).toBe(before);
+    }
 
     const row = { encoding: "UTF8", datlocprovider: "i", datlocale: "en-US", datcollate: "en_US.utf8", datctype: "en_US.utf8", daticurules: null, datcollversion: "153.120", actualcollversion: "153.120" };
-    const rows: Record<string, object> = { "service=restore_source": row, "service=restore_target": { ...row, datcollversion: "153.121", actualcollversion: "153.121" } };
+    let rows: Record<string, unknown> = { "service=restore_source": row, "service=restore_target": { ...row, datcollversion: "153.121", actualcollversion: "153.121" } };
     const serving = (_command: string, args: string[]) => ({ status: 0, stdout: `${JSON.stringify(rows[args[args.length - 1]])}\n`, stderr: "" });
+    const deps = { ...OPERATOR_DEPS, runSubprocess: serving, writeOut: (t: string) => outputs.push(t) };
     const twoSided = ["--check=database-properties", "--source-service=restore_source", "--target-service", "restore_target"];
-    const evidence = runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121"], { runSubprocess: serving, writeOut: (t: string) => outputs.push(t) });
+    const evidence = runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121"], deps);
     expect(evidence).toMatchObject({ check: "database-properties", collationVersionDelta: "153.120:153.121", verdict: "admitted" });
     expect(JSON.parse(outputs[outputs.length - 1])).toEqual(evidence);
-    expect(() => runOperatorCheck(twoSided, { runSubprocess: serving, writeOut: () => {} })).toThrow(/restore_db_property_mismatch: datcollversion/u);
-    expect(() => runOperatorCheck([...twoSided, "--collation-version-delta="], { runSubprocess: serving, writeOut: () => {} })).toThrow(/^restore_db_collation_delta_invalid:/u);
+    expect(() => runOperatorCheck(twoSided, deps)).toThrow(/restore_db_property_mismatch: datcollversion/u);
+    // A-1: the source-only check validates the declaration and its source endpoint before any refresh or capture.
+    let served = 0;
+    const counting = (c: string, a: string[]) => { served++; return serving(c, a); };
+    for (const bad of ["", "153.120", "153.120:153.120"]) expect(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source", `--collation-version-delta=${bad}`], { ...deps, runSubprocess: counting })).toThrow(/^restore_db_collation_delta_invalid:/u);
+    expect(served).toBe(0);
+    expect(runOperatorCheck(["--check=database-properties", "--source-service=restore_source", "--collation-version-delta=153.120:153.121"], deps).verdict).toBe("admitted");
+    expect(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source", "--collation-version-delta=153.119:153.121"], deps)).toThrow(/^restore_db_collation_delta_mismatch: declared source 153\.119 vs observed source=153\.120$/u);
+    // A-5: a requested target must yield a valid observation.
+    for (const bad of [null, {}, "not-an-object"]) {
+      rows = { ...rows, "service=restore_target": bad };
+      expect(() => runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121"], deps)).toThrow(/^restore_db_observation_invalid: target /u);
+    }
+    rows = { ...rows, "service=restore_target": { ...row, datcollversion: "153.121", actualcollversion: "153.121" } };
     const admitted = JSON.stringify(evidence);
-    expect(runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121", "--admitted=db.json"], { runSubprocess: serving, readFile: () => admitted, writeOut: () => {} }).verdict).toBe("admitted");
-    const changedRows: Record<string, object> = { ...rows, "service=restore_target": { ...row, datcollversion: "153.122", actualcollversion: "153.122" } };
-    expect(() => runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121", "--admitted=db.json"], { runSubprocess: (_c: string, args: string[]) => ({ status: 0, stdout: JSON.stringify(changedRows[args[args.length - 1]]), stderr: "" }), readFile: () => admitted, writeOut: () => {} })).toThrow(/^restore_db_collation_observation_changed: target datcollversion, actualcollversion$/u);
-    expect(() => runOperatorCheck([...twoSided, "--admitted=db.json"], { runSubprocess: serving, readFile: () => admitted, writeOut: () => {} })).toThrow(/restore_db_collation_observation_changed: admitted evidence/u);
+    expect(runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121", "--admitted=db.json"], { ...deps, readFile: () => admitted }).verdict).toBe("admitted");
+    rows = { ...rows, "service=restore_target": { ...row, datcollversion: "153.122", actualcollversion: "153.122" } };
+    expect(() => runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121", "--admitted=db.json"], { ...deps, readFile: () => admitted })).toThrow(/^restore_db_collation_observation_changed: target datcollversion, actualcollversion$/u);
+    expect(() => runOperatorCheck([...twoSided, "--admitted=db.json"], { ...deps, readFile: () => admitted })).toThrow(/restore_db_collation_observation_changed: admitted evidence/u);
+    expect(messageOf(() => runOperatorCheck([...twoSided, `--admitted=${canaryUrl}`], { ...deps, readFile: () => { throw new Error(`ENOENT ${canaryUrl}`); } }))).toBe("restore_db_observation_invalid: admitted evidence file unreadable");
     expect(() => parseOperatorCheckArgs(["--check=database-properties", "--source-service=postgresql://u:p@h/db"])).toThrow("cli_invalid: invalid libpq service name");
     expect(() => parseOperatorCheckArgs(["--check=database-properties"])).toThrow("cli_invalid: --source-service is required");
-    expect(() => parseOperatorCheckArgs(["--check=database-properties", "--source-service=s", "--collation-version-delta=1:2"])).toThrow("cli_invalid: --collation-version-delta and --admitted need --target-service");
+    expect(() => parseOperatorCheckArgs(["--check=database-properties", "--source-service=s", "--admitted=x"])).toThrow("cli_invalid: --admitted needs --target-service");
     expect(() => parseOperatorCheckArgs(["--check=other", "--source-service=s"])).toThrow("cli_invalid: unsupported --check value");
     expect(() => parseOperatorCheckArgs(["--check=database-properties", "--source-service=s", "--database-url=x"])).toThrow("cli_invalid: unknown operator check option");
   });
@@ -1995,11 +2020,11 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(() => assertAuthReplayInventory(pin, ["1", "2"])).toThrow(/^restore_auth_inventory_invalid: .*missing: 3; unexpected: <none>/u);
     expect(() => assertAuthReplayInventory(pin, ["1", "2", "3", "4"])).toThrow(/missing: <none>; unexpected: 4/u);
     expect(() => assertAuthReplayInventory(pin, ["01", "2", "3"])).toThrow(/missing: 1; unexpected: 01/u);
-    const ledgerJson = (rows: Array<[string, string]>, authSessions = 0) => JSON.stringify({ rows: rows.map(([version, digest]) => ({ version, digest })), authSessions });
+    const ledgerJson = (rows: Array<[string, string]>, otherSessions = 0) => JSON.stringify({ rows: rows.map(([version, digest]) => ({ version, digest })), otherSessions, connection: LEDGER_CONNECTION });
     const h = (c: string) => c.repeat(32);
     const admitted = parseAuthLedger(ledgerJson([["1", h("a")], ["2", h("b")]]));
-    expect(admitted).toEqual({ versions: ["1", "2"], digests: { 1: h("a"), 2: h("b") }, authSessions: 0 });
-    for (const bad of ["", "not json", ledgerJson([]), ledgerJson([["1", "short"]]), ledgerJson([["x", h("a")]]), ledgerJson([["1", h("a")], ["1", h("b")]]), JSON.stringify({ rows: [{ version: "1", digest: h("a") }] })]) {
+    expect(admitted).toEqual({ versions: ["1", "2"], digests: { 1: h("a"), 2: h("b") }, otherSessions: 0, connection: LEDGER_CONNECTION });
+    for (const bad of ["", "not json", ledgerJson([]), ledgerJson([["1", "short"]]), ledgerJson([["x", h("a")]]), ledgerJson([["1", h("a")], ["1", h("b")]]), JSON.stringify({ rows: [{ version: "1", digest: h("a") }], otherSessions: 0 }), JSON.stringify({ rows: [{ version: "1", digest: h("a") }], connection: LEDGER_CONNECTION })]) {
       expect(() => parseAuthLedger(bad)).toThrow(/^restore_auth_ledger_unavailable:/u);
     }
     expect(diffAuthLedger(admitted, admitted)).toEqual([]);
@@ -2022,8 +2047,14 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(restoreFn.indexOf("assertAuthLedgerCompatibility(")).toBeGreaterThan(restoreFn.indexOf("REFRESH MATERIALIZED VIEW"));
     expect(restoreFn.indexOf("assertAuthLedgerCompatibility(")).toBeLessThan(restoreFn.indexOf('dispatch("archive-capture")'));
     expect(restoreFn.indexOf("const recheck = readSourceLedger()")).toBeGreaterThan(restoreFn.indexOf("captureDataDigests(srcBoot"));
-    expect(restoreFn.indexOf("const recheck = readSourceLedger()")).toBeLessThan(restoreFn.indexOf('dispatch("target-preparation")'));
-    expect(restoreFn.indexOf('dispatch("target-preparation")')).toBeLessThan(restoreFn.indexOf("cat > ${stem}.dump"));
+    expect(restoreFn.indexOf("const recheck = readSourceLedger()")).toBeLessThan(restoreFn.indexOf('dispatch("target-host-preparation")'));
+    expect(restoreFn.indexOf('dispatch("target-host-preparation")')).toBeLessThan(restoreFn.indexOf("cat > ${stem}.dump"));
+    // A-2/B-3: stock CI refuses pending Auth migrations at source admission, before capture and any target work.
+    expect(restoreFn.indexOf("restore_auth_pending_unrehearsed")).toBeGreaterThan(restoreFn.indexOf("assertAuthLedgerCompatibility("));
+    expect(restoreFn.indexOf("restore_auth_pending_unrehearsed")).toBeLessThan(restoreFn.indexOf('dispatch("archive-capture")'));
+    expect(restoreFn.indexOf("assertSourceFenced(authLedger)")).toBeLessThan(restoreFn.indexOf('dispatch("archive-capture")'));
+    expect(runnerSource).toContain('"auth:pending-unrehearsed"');
+    for (const frag of ["restore_passfile_invalid", "set -euo pipefail", "restore_auth_pending_unrehearsed", "default_transaction_read_only"]) expect(guideMarkdown).toContain(frag);
     for (const frag of ["--check=auth-ledger", "migrationVersions", "restore_auth_source_changed", "restore_auth_migration_gap", "restore_auth_unknown_migration", "--allow-pending", "### Qualify an Auth image"]) expect(guideMarkdown).toContain(frag);
     expect(ciChecksMarkdown).toContain("migrationVersions");
   });
@@ -2031,40 +2062,51 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
   it("reads the operator Auth ledger through a password-free selector with fixed diagnostics and checks continuity (A4.4)", () => {
     const canaryPassword = "A4_CANARY_PASSWORD_5c2e", canaryUrl = `postgres://supabase_auth_admin:${canaryPassword}@auth.canary.test/source`, canaryRow = "20240427152123|INSERT_CANARY_ROW_payload";
     const pin = { name: "managed-services-auth", tag: "v9.9.9", digest: "sha256:pinned", migrationVersions: ["1", "2", "3"] };
-    const calls: Array<{ command: string; args: string[]; input?: string }> = [];
+    const calls: Array<{ command: string; args: string[]; input?: string; env?: Record<string, string> }> = [];
     const outputs: string[] = [];
-    let message = "";
-    try {
-      runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], {
-        readPin: () => pin, writeOut: (t: string) => outputs.push(t),
-        runSubprocess: (command: string, args: string[], options: { input?: string } = {}) => { calls.push({ command, args, input: options.input }); return { status: 3, stdout: `${canaryRow}\n${canaryUrl}`, stderr: `ERROR: password=${canaryPassword} ${canaryUrl} ${canaryRow}` }; },
-      });
-    } catch (error) { message = error instanceof Error ? error.message : String(error); }
+    const messageOf = (fn: () => unknown) => { try { fn(); return ""; } catch (error) { return error instanceof Error ? error.message : String(error); } };
+    const message = messageOf(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], {
+      ...OPERATOR_DEPS, readPin: () => pin, writeOut: (t: string) => outputs.push(t),
+      runSubprocess: (command: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}) => { calls.push({ command, args, input: options.input, env: options.env }); return { status: 3, stdout: `${canaryRow}\n${canaryUrl}`, stderr: `ERROR: password=${canaryPassword} ${canaryUrl} ${canaryRow}` }; },
+    }));
     expect(message).toBe("restore_auth_ledger_unavailable: source ledger read failed (exit 3)");
-    expect(calls).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: AUTH_LEDGER_SQL }]);
+    expect(calls.map(({ command, args, input }) => ({ command, args, input }))).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: AUTH_LEDGER_SQL }]);
+    expect(calls[0].env).toEqual({ PGPASSFILE: "/fixture/restore.pgpass", HOME: "/fixture" });
     expect(outputs).toEqual([]);
     for (const text of [message, ...calls.flatMap((c) => c.args)]) for (const canary of [canaryPassword, "postgres://", "INSERT_CANARY_ROW"]) expect(text).not.toContain(canary);
 
     const h = (c: string) => c.repeat(32);
     let rows: Array<[string, string]> = [["1", h("a")], ["2", h("b")]];
-    let authSessions = 0;
-    const serving = () => ({ status: 0, stdout: JSON.stringify({ rows: rows.map(([version, digest]) => ({ version, digest })), authSessions }), stderr: "" });
-    const deps = { readPin: () => pin, runSubprocess: serving, writeOut: (t: string) => outputs.push(t) };
+    let otherSessions = 0, connection: Record<string, unknown> = LEDGER_CONNECTION;
+    const serving = () => ({ status: 0, stdout: JSON.stringify({ rows: rows.map(([version, digest]) => ({ version, digest })), otherSessions, connection, rawRow: canaryRow }), stderr: "" });
+    const deps = { ...OPERATOR_DEPS, readPin: () => pin, runSubprocess: serving, writeOut: (t: string) => outputs.push(t) };
     const evidence = runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], deps);
-    expect(evidence).toEqual({ check: "auth-ledger", pin: { tag: "v9.9.9", digest: "sha256:pinned" }, head: "2", pending: ["3"], ledger: { versions: ["1", "2"], digests: { 1: h("a"), 2: h("b") } }, verdict: "admitted" });
+    expect(evidence).toEqual({ check: "auth-ledger", pin: { tag: "v9.9.9", digest: "sha256:pinned", inventory: ["1", "2", "3"] }, sourceService: "restore_source", connection: LEDGER_CONNECTION, head: "2", pending: ["3"], ledger: { versions: ["1", "2"], digests: { 1: h("a"), 2: h("b") } }, verdict: "admitted" });
     expect(JSON.parse(outputs[outputs.length - 1])).toEqual(evidence);
-    const saved = JSON.stringify(evidence), withAdmitted = { ...deps, readFile: () => saved };
-    expect(runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source", "--admitted=auth-ledger.json"], withAdmitted).verdict).toBe("unchanged");
-    expect(runOperatorCheck(["--check=auth-ledger", "--target-service=restore_target", "--admitted=auth-ledger.json"], withAdmitted).verdict).toBe("unchanged");
-    authSessions = 1;
-    expect(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source", "--admitted=auth-ledger.json"], withAdmitted)).toThrow(/^restore_auth_source_changed: Auth sessions are connected/u);
-    authSessions = 0;
+    expect(outputs.join("")).not.toContain("INSERT_CANARY_ROW");
+    const saved = JSON.stringify(evidence), withAdmitted = (text = saved) => ({ ...deps, readFile: () => text });
+    const source = ["--check=auth-ledger", "--source-service=restore_source", "--admitted=auth-ledger.json"], target = ["--check=auth-ledger", "--target-service=restore_target", "--admitted=auth-ledger.json"];
+    expect(runOperatorCheck(source, withAdmitted()).verdict).toBe("unchanged");
+    expect(runOperatorCheck(target, withAdmitted()).verdict).toBe("unchanged");
+    otherSessions = 1;
+    expect(() => runOperatorCheck(source, withAdmitted())).toThrow(/^restore_auth_source_changed: other sessions are connected/u);
+    otherSessions = 0;
+    // A-4: admission and recheck bind one source service and one server connection.
+    expect(() => runOperatorCheck(["--check=auth-ledger", "--source-service=other_source", "--admitted=auth-ledger.json"], withAdmitted())).toThrow(/^restore_auth_source_changed: the admitted evidence/u);
+    connection = { ...LEDGER_CONNECTION, serverAddr: "10.0.0.6/32" };
+    expect(() => runOperatorCheck(source, withAdmitted())).toThrow(/^restore_auth_source_changed: the source connection differs/u);
+    connection = LEDGER_CONNECTION;
     rows = [["1", h("a")], ["2", h("c")]];
-    expect(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source", "--admitted=auth-ledger.json"], withAdmitted)).toThrow(/^restore_auth_source_changed: the source ledger changed since the admitted read \(changed 2\)/u);
+    expect(() => runOperatorCheck(source, withAdmitted())).toThrow(/^restore_auth_source_changed: the source ledger changed since the admitted read \(changed 2\)/u);
     rows = [["1", h("a")], ["2", h("b")], ["3", h("c")]];
-    expect(() => runOperatorCheck(["--check=auth-ledger", "--target-service=restore_target", "--admitted=auth-ledger.json"], withAdmitted)).toThrow(/^restore_auth_target_ledger_mismatch: added 3$/u);
-    expect(runOperatorCheck(["--check=auth-ledger", "--target-service=restore_target", "--admitted=auth-ledger.json", "--allow-pending"], withAdmitted).verdict).toBe("admitted-after-auth-start");
-    expect(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source", "--admitted=auth-ledger.json"], { ...deps, readPin: () => ({ ...pin, digest: "sha256:other" }), readFile: () => saved })).toThrow(/restore_auth_source_changed: the admitted evidence/u);
+    expect(() => runOperatorCheck(target, withAdmitted())).toThrow(/^restore_auth_target_ledger_mismatch: added 3$/u);
+    expect(runOperatorCheck([...target, "--allow-pending"], withAdmitted()).verdict).toBe("admitted-after-auth-start");
+    // A-3/B-2: saved evidence binds the exact inventory; head and pending are recomputed; tampered evidence refuses.
+    expect(() => runOperatorCheck([...target, "--allow-pending"], { ...withAdmitted(), readPin: () => ({ ...pin, migrationVersions: ["1", "2", "4"] }) })).toThrow(/^restore_auth_source_changed: the admitted evidence/u);
+    for (const tamper of [{ pending: ["999"] }, { head: "1" }, { pin: { ...evidence.pin, digest: "sha256:other" } }, { pin: { tag: "v9.9.9", digest: "sha256:pinned" } }, { ledger: { ...evidence.ledger, versions: ["1"] } }, { sourceService: "postgresql://u:p@h/db" }, { connection: null }, { check: "database-properties" }]) {
+      expect(messageOf(() => runOperatorCheck([...target, "--allow-pending"], withAdmitted(JSON.stringify({ ...evidence, ...tamper }))))).toMatch(/^restore_auth_source_changed: the admitted evidence/u);
+    }
+    expect(messageOf(() => runOperatorCheck(source, { ...deps, readFile: () => { throw new Error(`EACCES ${canaryUrl}`); } }))).toBe("restore_auth_source_changed: admitted evidence file unreadable");
     expect(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], { ...deps, readPin: () => ({ ...pin, migrationVersions: [] }) })).toThrow(/^restore_auth_inventory_invalid:/u);
     expect(() => parseOperatorCheckArgs(["--check=auth-ledger", "--source-service=a", "--target-service=b"])).toThrow("cli_invalid: --check=auth-ledger takes exactly one of --source-service or --target-service");
     expect(() => parseOperatorCheckArgs(["--check=auth-ledger", "--target-service=b"])).toThrow("cli_invalid: a target auth-ledger check needs --admitted");
