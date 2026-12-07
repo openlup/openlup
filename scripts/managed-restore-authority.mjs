@@ -61,24 +61,30 @@ export function selectSchemas(schemas, requested, profile, extensions) {
   return [...new Set([...defaults.filter((name) => selected.has(name)), ...requested, ...(trgmSchema ? [trgmSchema] : [])])].sort();
 }
 
-export function inspectProfile(catalogue, profile) {
+export function inspectProfile(catalogue, profile, declarations) {
+  const declared = new Set(declarations.targetProvidedExtensions.map(({ extname }) => extname));
   const excludedExtensions = new Map(profile.excludedExtensions.map((entry) => [entry.name, entry.schemas]));
   for (const [ordinal, { name, schema, owner, config, version }] of catalogue.extensions.entries()) {
     const excluded = excludedExtensions.get(name);
-    if (excluded?.includes(schema)) continue;
+    if (excluded?.includes(schema) || declared.has(name)) continue;
     if (config || !(
       name === "plpgsql" && schema === "pg_catalog" ||
       name === "pg_trgm" && profile.pgTrgmVersions.includes(version) && ["public", "extensions"].includes(schema) && owner === profile.databaseOwner
     )) throw new RestoreFailure("profile", "extension " + (ordinal + 1));
   }
   for (const [ordinal, entry] of catalogue.eventTriggers.entries()) {
+    if (declared.has(entry.extension)) continue;
     const fingerprint = triggerSignature(entry);
     if (!profile.eventTriggers.some((pin) => pin.definitionSha256 === fingerprint && pin.routineSha256 === sha256Bytes(entry.routineDefinition))) {
       throw new RestoreFailure("profile", "event trigger " + (ordinal + 1));
     }
   }
   for (const [ordinal, role] of catalogue.roles.entries()) {
-    if (role.super && role.name !== profile.bootstrapRole) throw new RestoreFailure("profile", "superuser role " + (ordinal + 1));
+    if (role.super && role.name !== profile.bootstrapRole
+      && !(profile.extensionHostRoles?.includes(role.name) && !role.login
+        && profile.roles.some(({ name, action }) => name === role.name && action === "exclude"))) {
+      throw new RestoreFailure("profile", "superuser role " + (ordinal + 1));
+    }
   }
 }
 
@@ -121,7 +127,8 @@ export function projectRoles(roles, profile, document, { admin, bootstrap }) {
     if (!target) throw new RestoreFailure("profile", reference);
     return target;
   };
-  return { mapping, role, bootstrap, roleNames: new Set(mapping.keys()), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor") };
+  const extensionRole = (name, reference) => name === profile.bootstrapRole ? bootstrap : role(name, reference);
+  return { mapping, role, extensionRole, bootstrap, roleNames: new Set(mapping.keys()), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor") };
 }
 
 function projectMemberships(edges, { role, mapping, grantor }, profile) {
@@ -139,11 +146,13 @@ function projectMemberships(edges, { role, mapping, grantor }, profile) {
   return memberships;
 }
 
-export function projectAuthority(authority, projector, profile) {
+export const projectAcl = (acl, principal) => acl && sortRows(acl.map((entry) => ({
+  ...entry, grantor: principal(entry.grantor, "ACL grantor"), grantee: principal(entry.grantee, "ACL grantee"),
+})));
+
+export function projectAuthority(authority, projector, profile, preinstalledKeys = new Set()) {
   const { role, mapping } = projector;
-  const mapAcl = (acl, principal = role) => acl && sortRows(acl.map((entry) => ({
-    ...entry, grantor: principal(entry.grantor, "ACL grantor"), grantee: principal(entry.grantee, "ACL grantee"),
-  })));
+  const mapAcl = (acl, principal = role) => projectAcl(acl, principal);
   const memberships = projectMemberships(authority.memberships, projector, profile);
   return {
     database: { ...authority.database, owner: role(authority.database.owner, "database owner"), acl: mapAcl(authority.database.acl) },
@@ -156,7 +165,8 @@ export function projectAuthority(authority, projector, profile) {
         throw new RestoreFailure("profile", "trusted extension member authority");
       }
       const owner = entry.extension === "pg_trgm"
-        ? (name, ref) => name === profile.bootstrapRole ? projector.bootstrap : role(name, ref) : role;
+        ? (name, ref) => name === profile.bootstrapRole ? projector.bootstrap : role(name, ref)
+        : preinstalledKeys.has(JSON.stringify(entry.key)) ? projector.extensionRole : role;
       return { ...entry, owner: owner(entry.owner, "retained object owner"), acl: mapAcl(entry.acl, owner),
         subjects: entry.subjects && sortRows(entry.subjects.map((principal) => role(principal, "policy subject"))) };
     })),
@@ -291,12 +301,13 @@ export async function inspectGlobals(postgres, authority, mapping) {
 
 const SEARCH_PATH_MUTATION = /\b(?:SET\s+(?:(?:LOCAL|SESSION)\s+)?"?search_path"?\b|RESET\s+(?:"?search_path"?\b|ALL\b)|DISCARD\s+ALL\b|set_config\s*\(\s*'search_path')/iu;
 
-export function inspectRoutineBodies(objects, projector, profile, namespaces = []) {
+export function inspectRoutineBodies(objects, projector, profile, namespaces = [], preinstalledKeys = new Set()) {
   const excludedSchemas = new Set([...profile.excludedSchemas, ...profile.excludedExtensions.flatMap(({ schemas }) => schemas)]);
   const retained = new Set(["pg_catalog", ...objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1])]);
   for (const name of namespaces) if (!retained.has(name)) excludedSchemas.add(name);
   for (const [ordinal, { key, definition, extension }] of objects.entries()) {
     if (key[0] !== "routine" || extension === "pg_trgm") continue;
+    if (preinstalledKeys.has(JSON.stringify(key)) && definition.language === "c" && definition.kind === "f" && definition.settings === null) continue;
     const reference = "routine " + (ordinal + 1);
     const refuse = () => { throw new RestoreFailure("dependency", reference); };
     const mappedLiteral = (token) => ["string", "escape-string", "dollar-string"].includes(token.kind)

@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { credentialsScoped, fingerprint } from "./fixtures/managed-restore/clients.mjs";
-import { archiveEnvironment, assertDistinctRestoreClusters, parseRestoreArgs, readRestoreInputs, restoreConnectionEnvironment, sha256Bytes } from "./managed-restore-input.mjs";
+import { archiveEnvironment, assertDistinctRestoreClusters, extensionDeclarationShape, parseRestoreArgs, readRestoreInputs, restoreConnectionEnvironment, sha256Bytes } from "./managed-restore-input.mjs";
 import { RestorePostgres } from "./managed-restore-pg.mjs";
-import { effectivePrivileges } from "./managed-restore-catalog.mjs";
-import { archiveGrammar, frameArchive } from "./managed-restore-stream.mjs";
+import { checkDeclarationExclusions } from "./managed-restore.mjs";
+import { checkExtensionInventory, checkExtensionRoot, effectivePrivileges, extensionPairReceipts } from "./managed-restore-catalog.mjs";
+import { archiveGrammar, archiveToc, frameArchive, inspectArchiveAcl } from "./managed-restore-stream.mjs";
 import { projectRoles, proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
 import { applyTarget, inspectTarget, targetPlan } from "./managed-restore-target.mjs";
 import {
@@ -69,6 +70,112 @@ const testPinWithInventory = (name: string) => ({ name, tag: "v1.0.0", digest: "
 const runnerSource = readFileSync("scripts/public-ci-managed-services.mjs", "utf8");
 const guideMarkdown = readFileSync(GUIDE_PAGE_RELATIVE_PATH, "utf8");
 const ciChecksMarkdown = readFileSync("docs/platform/contributing/ci-checks.md", "utf8");
+const emptyRoot = { extname: "empty_probe", schema: "public", extversion: "2.1", targetOwner: "fixture_owner", members: [] };
+const pairRoot = { ...emptyRoot, versionPair: { targetExtversion: "2.0", ownerDecisionRef: "OD-fixture-1" } };
+const declaration = (...roots: unknown[]) => ({ version: 1, targetProvidedExtensions: roots });
+
+describe("target-provided extension declarations", () => {
+  it("checks the target-provided version-pair contract", () => {
+    const source = { name: "empty_probe", schema: "public", version: "2.1", oid: 18000 };
+    const older = { ...source, version: "2.0" };
+    expect(extensionDeclarationShape(declaration(pairRoot))).toBe(true);
+    expect(() => checkExtensionRoot(emptyRoot, source, "target", "extension 1")).not.toThrow();
+    expect(() => checkExtensionRoot(pairRoot, source, "source", "extension 1")).not.toThrow();
+    expect(() => checkExtensionRoot(pairRoot, older, "target", "extension 1")).not.toThrow();
+    for (const [actual, side, field] of [
+      [{ ...source, version: "2.2" }, "source", "version"], [{ ...older, version: "1.9" }, "target", "version"],
+      [older, "source", "version"], [source, "target", "version"], [{ ...source, name: "another" }, "source", "root"],
+      [{ ...source, schema: "other" }, "source", "schema"], [{ ...older, config: true }, "target", "configuration relations"],
+    ] as const) {
+      expect(() => checkExtensionRoot(pairRoot, actual, side, "extension 1")).toThrow(side + " extension 1 " + field);
+    }
+    const otherRoot = { ...emptyRoot, extname: "second_probe" };
+    expect(extensionDeclarationShape(declaration(pairRoot, otherRoot))).toBe(true);
+    expect(() => checkExtensionRoot(otherRoot, { ...older, name: "second_probe" }, "target", "extension 2")).toThrow("extension 2 version");
+    for (const invalid of [
+      declaration({ ...pairRoot, versionPair: { targetExtversion: "2.0" } }),
+      declaration({ ...pairRoot, versionPair: { ...pairRoot.versionPair, targetExtversion: "2.1" } }),
+      declaration({ ...pairRoot, versionPair: { ...pairRoot.versionPair, ownerDecisionRef: "OD with spaces" } }),
+      declaration({ ...pairRoot, unexpected: true }), declaration(pairRoot, emptyRoot),
+      declaration(pairRoot, { ...pairRoot, extname: "another" }),
+      { ...declaration(emptyRoot), namespaces: [{ schema: "unused", targetOwner: "fixture_owner" }] },
+    ]) expect(extensionDeclarationShape(invalid)).toBe(false);
+  });
+
+  it("refuses target-provided reserved pg_trgm with or without a pair", () => {
+    for (const root of [emptyRoot, pairRoot]) {
+      expect(extensionDeclarationShape(declaration({ ...root, extname: "pg_trgm" }))).toBe(false);
+    }
+    expect(buildSelectionFlags({ schemas: ["public", "extensions"] })).toEqual(['--schema="public"', '--schema="extensions"', "--extension=pg_trgm"]);
+  });
+
+  it("checks target-provided TOC selection by verified addresses and scans roles before dropping entries", () => {
+    const root = "11; 3079 18000 EXTENSION - empty_probe ";
+    const schema = "12; 2615 18001 SCHEMA - probe_schema fixture_owner";
+    const sameName = "13; 1255 18002 FUNCTION public empty_probe() fixture_owner";
+    const metadata = ["14; 0 0 COMMENT - EXTENSION empty_probe ", "15; 0 0 COMMENT - SCHEMA probe_schema fixture_owner",
+      "16; 0 0 ACL - SCHEMA probe_schema fixture_owner"];
+    const admitted = { entries: [
+      { address: [3079, 18000, 0], kind: "root", ref: "extension 1", name: "empty_probe" },
+      { address: [2615, 18001, 0], kind: "namespace", ref: "namespace 1", name: "probe_schema", owner: "fixture_owner" },
+      { address: [1255, 18003, 0], kind: "member", ref: "extension 1 member 1" },
+      { address: [1259, 18004, 0], kind: "member", ref: "extension 1 member 2" },
+    ] };
+    const filter = (...lines: string[]) => archiveToc(lines.join("\n"), new Set(["fixture_owner"]), { excludedExtensions: [] }, [], admitted);
+    expect(filter(root, schema, sameName, ...metadata)).toEqual({ keep: [sameName, ...metadata] });
+    expect(() => filter(root, schema.replace("fixture_owner", "unlisted"), ...metadata)).toThrow("archive inventory");
+    expect(() => filter(root.replace("empty_probe", "other_probe"), schema)).toThrow("unexpected entry");
+    expect(() => filter(root, schema, "21; 1255 18003 FUNCTION public member() fixture_owner")).toThrow("unexpected entry");
+    expect(() => filter(root, schema, "22; 0 18004 TABLE DATA public member fixture_owner")).toThrow("configuration data");
+    expect(() => filter(root)).toThrow("missing creation entry");
+    expect(() => filter(root, schema, root.replace("11;", "21;"))).toThrow("unexpected entry");
+    expect(() => inspectArchiveAcl("GRANT USAGE ON SCHEMA probe_schema TO unlisted;", new Set(["fixture_owner"]))).toThrow("archive ACL");
+  });
+
+  const member = { type: "function", identity: "public.probe()", schema: "public", targetOwner: "fixture_owner", definitionSha256: sha256Bytes("original") };
+  const memberRow = { ...member, classid: 1255, oid: 18001, subid: 0, dependsOn: null, returnsEventTrigger: true };
+  const memberObject = (sql: string) => new Map([[JSON.stringify([1255, 18001, 0]), { owner: "fixture_owner", definition: { sql } }]]);
+
+  it("distinguishes null tags from empty tags and refuses unverified companion dependencies or view defaults", () => {
+    const trigger = { type: "event trigger", identity: "probe_trigger", schema: null, name: "probe_trigger", targetOwner: "fixture_owner",
+      event: "ddl_command_end", enabled: "O", tags: null, handler: member.identity };
+    const row = { ...trigger, classid: 3466, oid: 18002, subid: 0,
+      trigger: { ...trigger, handlerOid: memberRow.oid, owner: trigger.targetOwner, tags: [] } };
+    expect(() => checkExtensionInventory({ ...emptyRoot, members: [member, trigger] }, [memberRow, row], memberObject("original"), "target", "extension 1"))
+      .toThrow("member 2 tags");
+    const view = { type: "view", identity: "public.probe_view", schema: "public", targetOwner: member.targetOwner, definitionSha256: "a".repeat(64) };
+    const rule = { type: "rule", identity: '"_RETURN" on public.probe_view', schema: null, dependencyType: "i", dependsOn: { type: "view", identity: view.identity } };
+    const inspect = (unsupportedView: boolean, dependencyType: string) => checkExtensionInventory({ ...emptyRoot, members: [view], companions: [rule] },
+      [{ ...view, classid: 1259, oid: 18003, subid: 0, unsupportedView }, { ...rule, classid: 2618, oid: 18004, subid: 0, dependencyType, generated: false }],
+      new Map(), "target", "extension 1");
+    expect(() => inspect(true, "i")).toThrow("attached view structure");
+    const viewDef = [" SELECT 1 AS value;", [["value", "integer", -1, null]], []];
+    const projection = new Map([["[1259,18003,0]", { owner: view.targetOwner, definition: {} }]]);
+    const viewRoot = { ...emptyRoot, members: [{ ...view, definitionSha256: sha256Bytes(JSON.stringify(viewDef)) }], companions: [rule] };
+    const viewRow = { ...view, classid: 1259, oid: 18003, subid: 0, viewDefinition: viewDef };
+    const ruleRow = { ...rule, classid: 2618, oid: 18004, subid: 0, generated: true, extensionMember: false };
+    expect(() => checkExtensionInventory(viewRoot, [viewRow, { ...ruleRow, dependencyType: "a" }], projection, "target", "extension 1"))
+      .toThrow("companion 1 dependency");
+    expect(() => checkExtensionInventory(viewRoot, [viewRow, { ...ruleRow, extensionMember: true }], projection, "target", "extension 1"))
+      .toThrow("companion 1 membership");
+    expect(checkExtensionInventory(viewRoot, [viewRow, ruleRow], projection, "target", "extension 1")).toHaveLength(2);
+  });
+
+  it("keeps target-provided safe diagnostics and receipts free of raw child output and definitions", async () => {
+    const marker = "A3_SYNTHETIC_DIAGNOSTIC_MARKER";
+    expect(() => checkExtensionInventory({ ...pairRoot, members: [member] }, [memberRow], memberObject(marker), "target", "extension 1"))
+      .toThrow(/^restore\/extension \(target extension 1 member 1 definition\)\./u);
+    const postgres = new RestorePostgres({ PATH: process.env.PATH }, (_command, _args, options) =>
+      spawn(process.execPath, ["-e", "console.log(process.argv[1]); console.error(process.argv[1]); process.exitCode = 7;", marker], options));
+    await expect(postgres.localToolchain()).rejects.toThrow(/^restore\/client \(psql, exit 7\)\. Use the pinned PostgreSQL 17 tools and check the connection configuration\.$/u);
+    const failed = new RestorePostgres({}, () => { throw new Error(marker); });
+    await expect(failed.localToolchain()).rejects.toThrow(/^restore\/client \(psql, unavailable\)\. Use the pinned PostgreSQL 17 tools and check the connection configuration\.$/u);
+    const receipts = extensionPairReceipts(declaration({ ...pairRoot, members: [{ ...member, definitionSha256: sha256Bytes(marker) }] }));
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toContain("OD-fixture-1");
+    expect(receipts[0]).not.toContain(marker);
+  });
+});
 
 describe("public-ci-managed-services fenced restore input contracts", () => {
   const delta = { version: 1, memberships: [], databaseAcl: [] };
@@ -96,6 +203,50 @@ describe("public-ci-managed-services fenced restore input contracts", () => {
   const source = { systemIdentifier: "18446744073709551615", databaseOid: 16384, databaseName: "fixture_source" };
   const f0 = { version: 1, source, plan: {}, definitionSha256: "a".repeat(64), databaseProperties: {}, authority: {}, globals: [] };
   const f5 = (f0Sha256: string) => ({ version: 1, captureId: "5cd0df9e-2508-4cb0-b4c1-8d511782254d", f0Sha256, deltaSha256: sha256Bytes(JSON.stringify(delta)), stability: {} });
+
+  it("checks target extension declaration binding across all five phases", () => {
+    withCapture(({ dir, args, deltaArgs, write }) => {
+      const path = join(dir, "..", "extensions.json");
+      const option = ["--target-extension-declarations", path];
+      const bytes = JSON.stringify(declaration(emptyRoot));
+      const digest = sha256Bytes(bytes);
+      writeFileSync(path, bytes);
+      const read = (...tail: string[]) => readRestoreInputs(parseRestoreArgs([...args, ...option, ...tail]));
+      expect(read("--preflight-only").declarations.sha256).toBe(digest);
+      expect(read("--pre-fence-capture").declarations.sha256).toBe(digest);
+      expect(readRestoreInputs(parseRestoreArgs([...args, "--preflight-only"])).declarations.value.targetProvidedExtensions).toEqual([]);
+      writeFileSync(path, JSON.stringify(declaration()));
+      expect(read("--preflight-only").declarations.value.targetProvidedExtensions).toEqual([]);
+      expect(() => parseRestoreArgs([...args, "--preflight-only", ...option, ...option])).toThrow("restore/input/arguments");
+      expect(() => parseCliArgs(option)).toThrow();
+      expect(() => parseCliArgs(["--database-url", "placeholder", ...option])).toThrow();
+      for (const root of [emptyRoot, pairRoot]) {
+        writeFileSync(path, JSON.stringify(declaration({ ...root, extname: "pg_trgm" })));
+        expect(() => read("--preflight-only")).toThrow("document (target-extension-declarations)");
+      }
+      const profile = JSON.parse(readFileSync("config/managed-restore/hosted-supabase-v1.json", "utf8"));
+      expect(() => checkDeclarationExclusions(profile, declaration({ ...emptyRoot, extname: profile.excludedExtensions[0].name })))
+        .toThrow("profile exclusion");
+      writeFileSync(path, bytes);
+      const f0Hash = write("f0.json", JSON.stringify({ ...f0, plan: { extensionDeclarationsSha256: digest } }));
+      expect(read("--capture-fence-baseline", ...deltaArgs).declarations.sha256).toBe(digest);
+      writeFileSync(path, bytes + "\n");
+      expect(() => read("--capture-fence-baseline", ...deltaArgs)).toThrow("lineage (target-extension-declarations)");
+      expect(() => read("--preflight-only")).toThrow("lineage (target-extension-declarations)");
+      writeFileSync(path, bytes);
+      const f5Hash = write("f5.json", JSON.stringify(f5(f0Hash)));
+      expect(read(...deltaArgs).declarations.sha256).toBe(digest);
+      writeFileSync(path, bytes + "\n");
+      expect(() => read("--preflight-only", ...deltaArgs)).toThrow("lineage (target-extension-declarations)");
+      expect(() => read(...deltaArgs)).toThrow("lineage (target-extension-declarations)");
+      writeFileSync(path, bytes);
+      write("restored.json", JSON.stringify({ version: 1, f5Sha256: f5Hash, target: source,
+        expected: { extensionDeclarationsSha256: digest, extensionAddresses: [[3079, 18000, 0]] } }));
+      expect(read("--verify-only", ...deltaArgs).restored?.value.expected.extensionAddresses).toEqual([[3079, 18000, 0]]);
+      writeFileSync(path, bytes + "\n");
+      expect(() => read("--verify-only", ...deltaArgs)).toThrow("lineage (target-extension-declarations)");
+    });
+  });
 
   it("checks the A1-10 phase matrix before any connection fields are needed", () => {
     withCapture(({ args, deltaArgs, write }) => {
@@ -160,7 +311,7 @@ describe("public-ci-managed-services fenced restore input contracts", () => {
       async rows(_sql: string, _check?: string, reference?: string) { return reference === "extensions" ? [plpgsql] : []; },
     });
     const admit = (phase: "preflight" | "verify", target: object, collationVersionDelta: string | null, source: object = srcProps) =>
-      inspectTarget(targetSession(target), { schemas: ["public"], databaseProperties: source, extensions: [plpgsql], targetProfile: "stock", collationVersionDelta }, { empty: phase === "preflight" });
+      inspectTarget(targetSession(target), { schemas: ["public"], databaseProperties: source, extensions: [plpgsql], targetProfile: "stock", collationVersionDelta, declarations: { targetProvidedExtensions: [] } }, { empty: phase === "preflight" });
     const REFUSAL = "restore/target (creation properties)";
 
     it("takes the --check declaration flag in the target phases only and validates it before any connection", () => {

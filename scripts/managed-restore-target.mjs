@@ -1,10 +1,11 @@
 import {
   assertMatchingDatabaseProperties, buildEnvelopeRoleGrantsSql, buildRestoreEnvelopeRevokesSql, buildPreCreateSchemaSql,
   buildTemporarySchemaCreateGrantSql, buildDatabaseAclSyncSql, DEFAULT_GUARDED_WRITER_ROLE,
-  EMPTY_DATABASE_CHECK_SQL, quoteIdent,
+  declaredEmptyDatabaseCheckSql, EMPTY_DATABASE_CHECK_SQL, quoteIdent,
 } from "./public-ci-managed-services.mjs";
-import { canonical, equal, evidence, collectCatalogue, effectivePrivileges, inspectSelection, literal, readData, sortRows } from "./managed-restore-catalog.mjs";
-import { membershipKey, renderSetting, roleGrantSql, roleRevokeSql, createRoleSql } from "./managed-restore-authority.mjs";
+import { canonical, equal, evidence, collectCatalogue, effectivePrivileges, extensionFailure, inspectDeclaredExtensions,
+  inspectSelection, literal, readData, sortRows } from "./managed-restore-catalog.mjs";
+import { membershipKey, projectAcl, renderSetting, roleGrantSql, roleRevokeSql, createRoleSql } from "./managed-restore-authority.mjs";
 import { RestoreFailure } from "./managed-restore-pg.mjs";
 
 const TARGET_ADMIN = `SELECT pg_catalog.json_build_object(
@@ -56,12 +57,16 @@ export async function inspectTarget(session, context, { empty = true } = {}) {
     || context.targetProfile === "cloudsql" && signature.bootstrap !== "cloudsqladmin") {
     throw new RestoreFailure("target", "administrator signature");
   }
-  if (empty) {
+  const declaredNames = context.declarations.targetProvidedExtensions.map(({ extname }) => extname);
+  if (empty && !declaredNames.length) {
     await session.command(EMPTY_DATABASE_CHECK_SQL, "target", () => { throw new RestoreFailure("target", "empty database"); });
   }
-  const catalogue = await collectCatalogue(session, context.schemas);
+  const catalogue = await collectCatalogue(session, context.schemas, declaredNames);
+  const declared = await inspectDeclaredExtensions(session, catalogue, context.declarations, "target");
   admitDatabaseProperties(context.databaseProperties, catalogue.database.properties, context.collationVersionDelta);
-  if (catalogue.eventTriggers.length) throw new RestoreFailure("target", "creation properties");
+  if (!empty && catalogue.eventTriggers.some(({ extension }) => !declaredNames.includes(extension))) {
+    throw new RestoreFailure("target", "creation properties");
+  }
   const plpgsql = context.extensions.find(({ name }) => name === "plpgsql");
   const targetPlpgsql = catalogue.extensions.find(({ name }) => name === "plpgsql");
   if (!plpgsql || !targetPlpgsql || plpgsql.schema !== targetPlpgsql.schema || plpgsql.version !== targetPlpgsql.version) {
@@ -73,22 +78,70 @@ export async function inspectTarget(session, context, { empty = true } = {}) {
       WHERE name='pg_trgm' AND version=${literal(trgm.version)}))::text;`, "target");
     if (!available) throw new RestoreFailure("target", "extension version");
   }
-  if (empty && catalogue.extensions.some(({ name }) => name !== "plpgsql")) throw new RestoreFailure("target", "extension inventory");
+  const stockExtensions = catalogue.extensions.filter(({ name }) => !declaredNames.includes(name));
+  if (empty && !declared && stockExtensions.some(({ name }) => name !== "plpgsql")) throw new RestoreFailure("target", "extension inventory");
   if (!empty) {
     const installed = catalogue.extensions.find(({ name }) => name === "pg_trgm");
-    if (catalogue.extensions.length !== (trgm ? 2 : 1)
+    if (stockExtensions.length !== (trgm ? 2 : 1)
       || (trgm && (!installed || trgm.schema !== installed.schema || trgm.version !== installed.version || trgm.comment !== installed.comment || installed.owner !== signature.name))) {
       throw new RestoreFailure("parity", "extension inventory");
     }
-    await inspectSelection(session, context.schemas, []);
+    await inspectSelection(session, context.schemas, [], declaredNames);
   }
   const settings = context.targetProfile === "cloudsql" && empty ? await session.rows(
     `SELECT pg_catalog.to_json(name)::text FROM pg_catalog.pg_settings
       WHERE context='user' OR (context='superuser' AND pg_catalog.has_parameter_privilege(current_user,name,'SET'))
       ORDER BY name;`, "target") : [];
-  return { signature, catalogue, trgm, settings };
+  return { signature, catalogue, trgm, settings, declared };
 }
 
+export async function compareDeclaredTarget(session, source, target, projector, { addresses, parity = false } = {}) {
+  if (!source.declared) return;
+  const { declared, catalogue, signature } = target;
+  if (addresses && !equal(addresses, declared.addresses)) extensionFailure("target", "declaration", "address drift");
+  if (source.declared.keys.size !== declared.keys.size) extensionFailure("target", "declaration", "object projection");
+  for (const [index, entry] of source.declared.entries.entries()) {
+    if (entry.shape !== declared.entries[index].shape) extensionFailure("target", entry.ref, "structure or dependencies");
+  }
+  const hostOwners = source.declared.entries.some(({ owner }) => owner && !projector.mapping.get(owner));
+  if (hostOwners && !await session.value(`SELECT pg_catalog.to_json(NOT
+    (pg_catalog.pg_has_role(current_user,${literal(signature.bootstrap)},'SET')
+      OR pg_catalog.pg_has_role(current_user,${literal(signature.bootstrap)},'USAGE')))::text;`, "extension", "target host identity")) {
+    extensionFailure("target", "host identity", "restore role access");
+  }
+  const observed = new Map(catalogue.objects.map((row) => [canonical(row.key), row]));
+  for (const row of source.catalogue.objects) {
+    const key = canonical(row.key);
+    const ref = source.declared.keys.get(key);
+    if (!ref) continue;
+    const current = observed.get(key);
+    const role = projector.extensionRole;
+    if (!current || role(row.owner) !== current.owner) extensionFailure("target", ref, "owner");
+    if (!equal(row.definition, current.definition)) extensionFailure("target", ref, "definition");
+    if (row.explicit !== current.explicit || !equal(projectAcl(row.acl, role), current.acl)) extensionFailure("target", ref, "privileges");
+    if (row.initialPrivilegeType !== current.initialPrivilegeType || !equal(projectAcl(row.initialAcl, role), current.initialAcl)) {
+      extensionFailure("target", ref, "initial privileges");
+    }
+    if ((parity || row.comment === null || role(row.owner) !== signature.name) && row.comment !== current.comment) {
+      extensionFailure("target", ref, "comment");
+    }
+  }
+  for (const { name, ref } of source.declared.entries.filter(({ kind }) => kind === "root")) {
+    const root = source.catalogue.extensions.find((entry) => entry.name === name);
+    const current = catalogue.extensions.find((entry) => entry.name === name);
+    if ((parity || root.comment === null || current.owner !== signature.name) && root.comment !== current.comment) {
+      extensionFailure("target", ref, "comment");
+    }
+  }
+  if (!parity) {
+    const [extra] = await session.rows(declaredEmptyDatabaseCheckSql(declared.addresses), "target", "empty database");
+    if (extra) {
+      const identity = typeof extra.identity === "string" && /^[A-Za-z0-9_." (),-]{1,160}$/u.test(extra.identity)
+        ? " " + extra.identity : "";
+      throw new RestoreFailure("target", "empty database " + extra.catalogue + identity);
+    }
+  }
+}
 function dbAclChanges(expected, current) {
   if (expected.acl.some(({ grantor }) => grantor !== expected.owner)
     || current.acl.some(({ grantor }) => grantor !== current.owner)) throw new RestoreFailure("target", "database grantor");
@@ -125,9 +178,10 @@ function reproduceBypass(expected, existing, sourceProfile, projector, definitio
   return { ...expected, roles: sortRows(roles) };
 }
 
-function inspectionEdges(expected, { name: admin, bootstrap }, projector, cloud) {
+function inspectionEdges(expected, { name: admin, bootstrap }, projector, cloud, preinstalledKeys = new Set()) {
   const owners = [...new Set([
-    ...expected.objects.flatMap(({ owner, acl }) => [owner, ...(acl ?? []).map(({ grantor }) => grantor)]),
+    ...expected.objects.filter(({ key }) => !preinstalledKeys.has(canonical(key)))
+      .flatMap(({ owner, acl }) => [owner, ...(acl ?? []).map(({ grantor }) => grantor)]),
     ...expected.memberships.map(({ grantor }) => grantor),
     ...expected.defaults.map(({ owner }) => owner),
   ])].filter((role) => role && ![admin, bootstrap, "pg_database_owner"].includes(role));
@@ -143,8 +197,9 @@ export function assertVerifyExpectation(record, projected, target, definitions, 
   const wanted = reproduceBypass(projected, existing, sourceProfile, projector, definitions);
   const cloud = context.targetProfile === "cloudsql";
   const { name: admin, bootstrap } = target.signature;
-  const { tempEdges } = inspectionEdges(wanted, target.signature, projector, cloud);
-  if (!equal(record.sourceDefinitions, sortRows(definitions.map(({ key, definition, comment, extension }) => ({ key, definition, comment, extension }))))
+  const { tempEdges } = inspectionEdges(wanted, target.signature, projector, cloud, context.preinstalledKeys);
+  if (!equal(record.sourceDefinitions, sortRows(definitions.filter(({ key }) => !context.preinstalledKeys?.has(canonical(key)))
+    .map(({ key, definition, comment, extension }) => ({ key, definition, comment, extension }))))
     || !equal(record.data, data) || !equal(record.effective, effective) || !equal(record.inspection, { admin, bootstrap, cloud, tempEdges })) {
     throw new RestoreFailure("parity", "restored expectation binding");
   }
@@ -189,7 +244,7 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
     && !creation.some(({ name }) => name === edge.role && edge.member === admin && isAdminOnly(edge)))) {
     throw new RestoreFailure("plan", "stock bootstrap grantor");
   }
-  const { writer, tempEdges } = inspectionEdges(expected, target.signature, projector, cloud);
+  const { writer, tempEdges } = inspectionEdges(expected, target.signature, projector, cloud, context.preinstalledKeys);
   if (writer && persistent.some((edge) => (edge.role === writer || edge.member === writer)
     && !(edge.role === writer && edge.member === admin && edge.grantor === bootstrap && isAdminOnly(edge)))) {
     throw new RestoreFailure("plan", "guarded writer baseline");
@@ -216,13 +271,23 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   }
 
   const schemas = expected.objects.filter(({ key: [kind] }) => kind === "schema").map(({ key: [, name], ...row }) => ({ name, ...row }));
+  const preinstalledSchemas = new Set((context.declarations?.namespaces ?? []).map(({ schema }) => schema));
+  for (const row of schemas.filter(({ name }) => preinstalledSchemas.has(name))) {
+    const old = catalogue.objects.find(({ key }) => key[0] === "schema" && key[1] === row.name);
+    if (old.explicit && (!row.explicit || !equal(old.acl, row.acl))
+      || old.comment !== null && definitions.find(({ key }) => key[0] === "schema" && key[1] === row.name)?.comment === null) {
+      extensionFailure("target", "preinstalled namespace", "metadata baseline");
+    }
+  }
   const schemaOwners = new Map(schemas.map(({ name, owner }) => [name, owner === "pg_database_owner" ? admin : owner]));
   if (schemas.some(({ name, owner }) => name === "public" && owner !== catalogue.objects.find(({ key }) => key[0] === "schema" && key[1] === "public")?.owner)) {
     throw new RestoreFailure("target", "public schema owner");
   }
   const temporary = new Map();
-  for (const { key: [kind, schema], owner, extension } of expected.objects) {
-    if (extension || !owner || !["r", "p", "v", "m", "S", "routine", "type"].includes(kind) || owner === schemaOwners.get(schema) || owner === "pg_database_owner") continue;
+  for (const { key, owner, extension } of expected.objects) {
+    const [kind, schema] = key;
+    if (extension || context.preinstalledKeys?.has(canonical(key)) || !owner || !["r", "p", "v", "m", "S", "routine", "type"].includes(kind)
+      || owner === schemaOwners.get(schema) || owner === "pg_database_owner") continue;
     const row = schemas.find(({ name }) => name === schema);
     if (!row?.explicit) throw new RestoreFailure("target", "temporary CREATE with default schema ACL");
     temporary.set(JSON.stringify([schema, owner]), { schema, role: owner, schemaOwner: schemaOwners.get(schema) });
@@ -263,7 +328,7 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const laterMetadata = new Set(deferred.map(({ role }) => role));
   return {
     admin, bootstrap, cloud, expected, targetDb: catalogue.database.name, creation, oldForeignEdges, writer, tempEdges, deferred,
-    schemas, temporary: [...temporary.values()], dbBefore: catalogue.database, targetRoles: catalogue.roles,
+    schemas, preinstalledSchemas, temporary: [...temporary.values()], dbBefore: catalogue.database, targetRoles: catalogue.roles,
     baseSettings: catalogue.settings, laterMetadata, earlyReplay, lateReplay, initial: catalogue, trgm: target.trgm, sourceProfile,
   };
 }
@@ -332,7 +397,7 @@ function asSchemaOwner(entry, sql, admin) {
 
 async function schemaSetup(session, plan) {
   for (const schema of plan.schemas) {
-    if (schema.name === "public") continue;
+    if (schema.name === "public" || plan.preinstalledSchemas?.has(schema.name)) continue;
     await session.command(buildPreCreateSchemaSql(schema.name, schema.owner), "envelope");
   }
   if (plan.trgm) await session.command("CREATE EXTENSION pg_trgm WITH SCHEMA " + quoteIdent(plan.trgm.schema)
@@ -444,7 +509,7 @@ export async function verifyTarget(session, target, expected, options) {
     if (!equal(authority[key], expected.authority[key])) throw new RestoreFailure("parity", key);
   }
   const actual = new Map(target.catalogue.objects.map(({ key, definition, comment, extension }) =>
-    [canonical(key), { definition, comment, extension }]));
+    [canonical(key), { definition, comment, extension }]).filter(([key]) => !target.declared?.keys.has(key)));
   if (actual.size !== expected.sourceDefinitions.length) throw new RestoreFailure("parity", "definition inventory");
   for (const [ordinal, { key, ...definition }] of expected.sourceDefinitions.entries()) {
     const observed = actual.get(canonical(key));
