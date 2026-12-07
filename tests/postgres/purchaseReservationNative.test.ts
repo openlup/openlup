@@ -1062,3 +1062,278 @@ it("refuses duplicate UUID identities atomically while retaining single alias in
     expect((await readSnapshot("SELECT to_jsonb(s) row FROM public.fulfillment_stock_current s WHERE source_key=$1", [f.source])).rows).toEqual(stockBefore);
   }
 });
+
+async function pricedOrder(f: Stock, quantities = [2, 3], expiresAt = later(0.5)) {
+  const input = { ...await purchase(f, quantities), expiresAt };
+  const totalMinor = quantities.reduce((sum, q) => sum + q * 100, 0);
+  const db = await admin.connect();
+  try {
+    await db.query("BEGIN");
+    await db.query("UPDATE public.commerce_order_items SET unit_amount_minor=100,line_amount_minor=quantity*100 WHERE order_id=$1", [input.orderId]);
+    await db.query("UPDATE public.commerce_orders SET total_amount_minor=$2 WHERE id=$1", [input.orderId, totalMinor]);
+    await db.query("COMMIT");
+  } catch (error) { await db.query("ROLLBACK"); throw error; } finally { db.release(); }
+  const intent = randomUUID();
+  await admin.query(`INSERT INTO public.commerce_settlement_intents(id,order_id,channel_key,amount_minor,currency_code,open_idempotency_key)
+    VALUES($1,$2,'synthetic',$3,'XXX',$4)`, [intent, input.orderId, totalMinor, randomUUID()]);
+  const held = await port().reserveOrderItems(input);
+  return { input, intent, totalMinor, held };
+}
+
+async function providerBackedOrder(f: Stock, quantities = [2, 3], expiresAt = later(0.5)) {
+  const input = { ...await purchase(f, quantities), expiresAt };
+  const totalMinor = quantities.reduce((sum, q) => sum + q * 100, 0);
+  const db = await admin.connect();
+  try {
+    await db.query("BEGIN");
+    await db.query("UPDATE public.commerce_order_items SET unit_amount_minor=100,line_amount_minor=quantity*100 WHERE order_id=$1", [input.orderId]);
+    await db.query("UPDATE public.commerce_orders SET total_amount_minor=$2 WHERE id=$1", [input.orderId, totalMinor]);
+    await db.query("COMMIT");
+  } catch (error) { await db.query("ROLLBACK"); throw error; } finally { db.release(); }
+  const held = await port().reserveOrderItems(input);
+  const createdIntent = await call(runtime, "payment_provider_intent_create", [
+    `intent:${input.orderId}`, "one_time_order", input.orderId, null, null, totalMinor, "XXX", {}, "synthetic-provider", AT,
+  ]);
+  const intentId = createdIntent.paymentIntent.id as string;
+  const prepared = await call(runtime, "payment_provider_attempt_prepare", [
+    `prepare:${input.orderId}`, intentId, "synthetic-provider", `provider:${input.orderId}`, "a".repeat(64), "one_time_payment", null, {},
+  ]);
+  const attemptId = prepared.paymentAttempt.id as string;
+  await call(runtime, "payment_provider_attempt_finalize", [
+    `finalize:${input.orderId}`, intentId, attemptId, `provider:${input.orderId}`, "a".repeat(64),
+    `charge_${attemptId}`, null, "processing", null, {}, {},
+  ]);
+  return { input, intentId, attemptId, totalMinor, held };
+}
+
+it("commits paid purchase reservations on native settlement and preserves ATP, stock preview, stock sync, and oversell protection past original expires_at", async () => {
+  const f = await stock(10);
+  const order = await pricedOrder(f, [2, 3], later(0.5));
+  const pastExpiry = later(24);
+
+  // Before settlement, reservations are held with finite expiry; a declined attempt keeps them held.
+  expect((await rows(order.input.orderId)).map(r => ({ status: r.header.status, hasExpiry: r.header.expires_at !== null })))
+    .toEqual([{ status: "held", hasExpiry: true }, { status: "held", hasExpiry: true }]);
+  await call(runtime, "commerce_record_settlement", [randomUUID(), order.intent, "failed", null, { reason: "declined" }, AT]);
+  expect((await rows(order.input.orderId)).map(r => ({ status: r.header.status, hasExpiry: r.header.expires_at !== null })))
+    .toEqual([{ status: "held", hasExpiry: true }, { status: "held", hasExpiry: true }]);
+
+  // Native settlement transitions all purchase-order holds to committed with expires_at = NULL.
+  await call(runtime, "commerce_record_settlement", [randomUUID(), order.intent, "succeeded", "capture-ref", {}, AT]);
+  expect((await admin.query("SELECT status FROM public.commerce_orders WHERE id=$1", [order.input.orderId])).rows)
+    .toEqual([{ status: "paid" }]);
+  expect((await rows(order.input.orderId)).map(r => ({ status: r.header.status, expiresAt: r.header.expires_at, terminalReason: r.header.terminal_reason })))
+    .toEqual([
+      { status: "committed", expiresAt: null, terminalReason: null },
+      { status: "committed", expiresAt: null, terminalReason: null },
+    ]);
+
+  // Replay of reserveOrderItems reports committed status; direct release cannot unlock a still-paid committed hold.
+  expect(await port().reserveOrderItems({ ...order.input, now: pastExpiry })).toMatchObject({
+    replayed: true,
+    reservations: order.held.reservations.map(r => ({ reservationId: r.reservationId, status: "committed", replayed: true })),
+  });
+  expect(await release(order.held.reservations[0].reservationId, pastExpiry)).toMatchObject({
+    status: "committed",
+    replayed: true,
+  });
+  expect((await rows(order.input.orderId)).map(r => r.header.status)).toEqual(["committed", "committed"]);
+
+  // Well past original expires_at, ATP, stock preview, and stock sync still deduct all 5 committed units.
+  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 5, available_quantity: 5 });
+  const preview = await call(runtime, "inventory_new_purchase_stock_preview", [f.source, JSON.stringify([f.sku]), pastExpiry, JSON.stringify(14)]);
+  expect(preview).toMatchObject([{ sku: f.sku, activeHolds: 5, available: 5, availableForNewPurchases: 5 }]);
+  const stockSync = createPostgresFulfillmentStockSyncPort(runtime, { sourceKey: f.source, readLocalInventoryStock: async () => [] });
+  expect(await stockSync.readActiveReservations([f.sku], pastExpiry)).toEqual(new Map([[f.sku, 5]]));
+
+  // Overselling beyond the remaining 5 units fails; reserving the exact remaining 5 succeeds.
+  const oversell = { ...await purchase(f, [6]), now: pastExpiry, expiresAt: later(25) };
+  await expect(port().reserveOrderItems(oversell)).rejects.toThrow("inventory_external_provider_insufficient_available_stock");
+  const exact = { ...await purchase(f, [5]), now: pastExpiry, expiresAt: later(25) };
+  await port().reserveOrderItems(exact);
+  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 10, available_quantity: 0 });
+
+  // Late settlement occurring past original expires_at (before sweeper runs) also commits the held row.
+  const g = await stock(10);
+  const late = await pricedOrder(g, [3], later(0.5));
+  await call(runtime, "commerce_record_settlement", [randomUUID(), late.intent, "succeeded", "late-capture", {}, later(2)]);
+  expect((await rows(late.input.orderId)).map(r => ({ status: r.header.status, expiresAt: r.header.expires_at })))
+    .toEqual([{ status: "committed", expiresAt: null }]);
+  expect(await budget(g, later(24))).toMatchObject({ hard_hold_quantity: 3, available_quantity: 7 });
+});
+
+it("skips paid orders in fulfillment_expire_purchase_reservations while still expiring unpaid orders without starving limit", async () => {
+  await port().expireReservations({ now: later(100) });
+  const f = await stock(20);
+  const pastExpiry = later(24);
+
+  // Settled paid order (committed) + pre-upgrade paid & fulfillment_pending orders whose holds are still 'held'.
+  const settled = await pricedOrder(f, [2], later(0.5));
+  await call(runtime, "commerce_record_settlement", [randomUUID(), settled.intent, "succeeded", "cap-a", {}, AT]);
+
+  const legacyPaid = await purchase(f, [2]);
+  await port().reserveOrderItems({ ...legacyPaid, expiresAt: later(0.25) });
+  await admin.query("UPDATE public.commerce_orders SET status='paid',paid_at=$2 WHERE id=$1", [legacyPaid.orderId, AT]);
+
+  const legacyFulfilling = await purchase(f, [2]);
+  await port().reserveOrderItems({ ...legacyFulfilling, expiresAt: later(0.25) });
+  await admin.query("UPDATE public.commerce_orders SET status='fulfillment_pending',paid_at=$2 WHERE id=$1", [legacyFulfilling.orderId, AT]);
+
+  // Two unpaid orders with elapsed expiry.
+  const unpaidFirst = { ...await purchase(f, [2]), expiresAt: later(0.5) };
+  await port().reserveOrderItems(unpaidFirst);
+  const unpaidSecond = await pricedOrder(f, [2], later(0.75));
+
+  // Paid orders with earlier expires_at must neither be expired nor consume limit=1.
+  expect(await port().expireReservations({ now: pastExpiry, limit: 1 })).toMatchObject({ expiredCount: 1 });
+  expect((await rows(unpaidFirst.orderId))[0].header).toMatchObject({ status: "expired", terminal_reason: "reservation_expired" });
+  expect((await rows(settled.input.orderId))[0].header).toMatchObject({ status: "committed", expires_at: null });
+  expect((await rows(legacyPaid.orderId))[0].header.status).toBe("held");
+  expect((await rows(legacyFulfilling.orderId))[0].header.status).toBe("held");
+  expect((await rows(unpaidSecond.input.orderId))[0].header.status).toBe("held");
+
+  // While settlement locks an order FOR UPDATE, expiry skips it without failing or expiring it out from under settlement.
+  const settler = await runtime.connect();
+  try {
+    await settler.query("BEGIN");
+    await settler.query("SELECT id FROM public.commerce_orders WHERE id=$1 FOR UPDATE", [unpaidSecond.input.orderId]);
+    expect(await port().expireReservations({ now: pastExpiry })).toMatchObject({ expiredCount: 0 });
+    await call(settler, "commerce_record_settlement", [randomUUID(), unpaidSecond.intent, "succeeded", "cap-e", {}, AT]);
+    await settler.query("COMMIT");
+  } finally {
+    await settler.query("ROLLBACK");
+    settler.release();
+  }
+  expect((await rows(unpaidSecond.input.orderId))[0].header).toMatchObject({ status: "committed", expires_at: null });
+  expect(await port().expireReservations({ now: pastExpiry })).toMatchObject({ expiredCount: 0 });
+});
+
+it("captures and consumes committed purchase reservations in fulfillment past original expires_at", async () => {
+  const f = await stock(10);
+  const order = await pricedOrder(f, [2, 3], later(0.5));
+  const pastExpiry = later(24);
+  const expectedIds = order.held.reservations.map(r => r.reservationId).sort();
+
+  await call(runtime, "commerce_record_settlement", [randomUUID(), order.intent, "succeeded", "cap-fulfill", {}, AT]);
+  expect(await port().expireReservations({ now: pastExpiry })).toMatchObject({ expiredCount: 0 });
+
+  await admin.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('data1-fixture','3pl',true) ON CONFLICT DO NOTHING");
+  const opened = await call(runtime, "fulfillment_create_shipment", [`ship-${order.input.orderId}`, order.input.orderId, "data1-fixture"]);
+  const shipmentId = opened.shipment.id as string;
+
+  const captured = (await admin.query(
+    `SELECT a.reservation_id FROM public.fulfillment_parcel_line_reservations a
+      JOIN public.fulfillment_parcel_lines l ON l.id=a.line_id
+      WHERE l.shipment_id=$1 ORDER BY a.reservation_id`,
+    [shipmentId],
+  )).rows.map(r => r.reservation_id as string);
+  expect(captured).toEqual(expectedIds);
+
+  const consumeKey = `consume-${order.input.orderId}`;
+  expect(await call(runtime, "fulfillment_consume_parcel_reservations", [consumeKey, shipmentId]))
+    .toEqual({ consumedReservationIds: expectedIds, replayed: false });
+  expect(await call(runtime, "fulfillment_consume_parcel_reservations", [consumeKey, shipmentId]))
+    .toEqual({ consumedReservationIds: expectedIds, replayed: true });
+  expect((await rows(order.input.orderId)).map(r => ({ status: r.header.status, expiresAt: r.header.expires_at, terminalReason: r.header.terminal_reason })))
+    .toEqual([
+      { status: "consumed", expiresAt: null, terminalReason: null },
+      { status: "consumed", expiresAt: null, terminalReason: null },
+    ]);
+  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 0, available_quantity: 10 });
+});
+
+it("releases committed purchase reservations on full provider refund while preserving partial refunds, consumed stock, and unrelated orders", async () => {
+  const f = await stock(20);
+  const pastExpiry = later(24);
+
+  const target = await providerBackedOrder(f, [2, 3], later(0.5));
+  const unrelated = await providerBackedOrder(f, [4], later(0.5));
+
+  const settleProviderOrder = async (o: Awaited<ReturnType<typeof providerBackedOrder>>) => {
+    const captureEvent = await call(runtime, "payment_provider_event_ingest", [
+      "synthetic-provider", `evt-cap:${o.input.orderId}`, "payment.succeeded", `charge_${o.attemptId}`,
+      o.intentId, o.attemptId, o.totalMinor, "XXX", true,
+      { __paymentTruth: { fingerprint: "b".repeat(64), capturedAmountBasis: "provider_capture_v1" } },
+    ]);
+    await call(runtime, "payment_provider_result_apply", [
+      `apply-cap:${o.input.orderId}`, o.intentId, captureEvent.paymentEvent.id, "succeeded",
+      AT, null, null, null, "dunning", "/recover", "recovered", null,
+    ]);
+  };
+
+  await settleProviderOrder(target);
+  await settleProviderOrder(unrelated);
+  expect((await rows(target.input.orderId)).map(r => ({ status: r.header.status, expiresAt: r.header.expires_at })))
+    .toEqual([{ status: "committed", expiresAt: null }, { status: "committed", expiresAt: null }]);
+  expect((await rows(unrelated.input.orderId)).map(r => ({ status: r.header.status, expiresAt: r.header.expires_at })))
+    .toEqual([{ status: "committed", expiresAt: null }]);
+  expect(await port().expireReservations({ now: pastExpiry })).toMatchObject({ expiredCount: 0 });
+  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 9, available_quantity: 11 });
+
+  // Partial refund preserves committed reservations.
+  const partialEvent = await call(runtime, "payment_provider_event_ingest", [
+    "synthetic-provider", `evt-part:${target.input.orderId}`, "payment.refunded", `charge_${target.attemptId}`,
+    target.intentId, target.attemptId, 200, "XXX", true, {},
+  ]);
+  expect(await call(runtime, "payment_refund_apply_result", [
+    `apply-part:${target.input.orderId}`, target.intentId, partialEvent.paymentEvent.id, "partially_refunded",
+    pastExpiry, null, null, null,
+  ])).toMatchObject({ paymentResult: { status: "partially_refunded", replayed: false } });
+  expect((await rows(target.input.orderId)).map(r => r.header.status)).toEqual(["committed", "committed"]);
+  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 9, available_quantity: 11 });
+
+  // Mark one line's committed reservation as already consumed; full refund releases only the remaining committed hold.
+  const [unshippedId, shippedId] = target.held.reservations.map(r => r.reservationId);
+  await admin.query("UPDATE public.fulfillment_inventory_reservations SET status='consumed',expires_at=NULL WHERE id=$1", [shippedId]);
+  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 6, available_quantity: 14 });
+
+  const fullEvent = await call(runtime, "payment_provider_event_ingest", [
+    "synthetic-provider", `evt-full:${target.input.orderId}`, "payment.refunded", `charge_${target.attemptId}`,
+    target.intentId, target.attemptId, target.totalMinor, "XXX", true, {},
+  ]);
+  const fullKey = `apply-full:${target.input.orderId}`;
+  expect(await call(runtime, "payment_refund_apply_result", [
+    fullKey, target.intentId, fullEvent.paymentEvent.id, "refunded", pastExpiry, null, null, null,
+  ])).toMatchObject({ paymentResult: { status: "refunded", replayed: false } });
+
+  const targetById = new Map((await rows(target.input.orderId)).map(r => [r.header.id as string, r.header]));
+  expect(targetById.get(unshippedId)).toMatchObject({ status: "released", terminal_reason: "one_time_order_refunded", expires_at: null });
+  expect(targetById.get(shippedId)).toMatchObject({ status: "consumed", terminal_reason: null, expires_at: null });
+  expect((await rows(unrelated.input.orderId))[0].header).toMatchObject({ status: "committed", expires_at: null });
+  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 4, available_quantity: 16 });
+  const previewAfterRefund = await call(runtime, "inventory_new_purchase_stock_preview", [f.source, JSON.stringify([f.sku]), pastExpiry, JSON.stringify(14)]);
+  expect(previewAfterRefund).toMatchObject([{ sku: f.sku, activeHolds: 4, available: 16, availableForNewPurchases: 16 }]);
+
+  // Replaying full refund leaves every reservation intact.
+  const afterRefund = await rows(target.input.orderId);
+  expect(await call(runtime, "payment_refund_apply_result", [
+    fullKey, target.intentId, fullEvent.paymentEvent.id, "refunded", pastExpiry, null, null, null,
+  ])).toMatchObject({ paymentResult: { status: "refunded", replayed: true } });
+  expect(await rows(target.input.orderId)).toEqual(afterRefund);
+
+  // Full refund of an activated initial-subscription purchase order also releases its committed reservation.
+  const subOrder = await providerBackedOrder(f, [3], later(0.5));
+  await call(admin, "subscription_declare_provisional_activation", [randomUUID(), subOrder.input.orderId, 28, AT]);
+  await settleProviderOrder(subOrder);
+  expect((await rows(subOrder.input.orderId))[0].header).toMatchObject({ status: "committed", expires_at: null });
+  await call(runtime, "subscription_activate_from_captured_payment", [
+    randomUUID(),
+    subOrder.input.orderId,
+    createHash("sha256").update(subOrder.intentId).digest("hex"),
+  ]);
+  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 7, available_quantity: 13 });
+  const subRefundEvent = await call(runtime, "payment_provider_event_ingest", [
+    "synthetic-provider", `evt-sub-full:${subOrder.input.orderId}`, "payment.refunded", `charge_${subOrder.attemptId}`,
+    subOrder.intentId, subOrder.attemptId, subOrder.totalMinor, "XXX", true, {},
+  ]);
+  expect(await call(runtime, "payment_refund_apply_result", [
+    `apply-sub-full:${subOrder.input.orderId}`, subOrder.intentId, subRefundEvent.paymentEvent.id, "refunded",
+    pastExpiry, null, null, null,
+  ])).toMatchObject({ paymentResult: { status: "refunded", replayed: false } });
+  expect((await rows(subOrder.input.orderId))[0].header).toMatchObject({
+    status: "released",
+    terminal_reason: "subscription_activation_refunded",
+    expires_at: null,
+  });
+  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 4, available_quantity: 16 });
+});
