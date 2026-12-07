@@ -190,8 +190,9 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   if (deferred.some((edge) => catalogue.memberships.some((old) => equal(old, edge)))) throw new RestoreFailure("envelope", "occupied scratch membership");
 
   const settings = expected.settings;
-  if (cloud && settings.some(({ name }) => !target.settings.includes(name.toLowerCase()))) {
-    throw new RestoreFailure("envelope", "role setting authority");
+  if (cloud) {
+    const settable = new Set(target.settings.map((name) => name.toLowerCase()));
+    if (settings.some(({ name }) => !settable.has(name.toLowerCase()))) throw new RestoreFailure("envelope", "role setting authority");
   }
   const retainedRoles = new Set(expected.roles.map(({ name }) => name));
   const retainedSettings = new Set(settings.map(settingIdentity));
@@ -363,10 +364,12 @@ async function closeTemporary(session, plan, options, activeCreates) {
     const keep = schema.acl.some(({ grantee, privilege }) => grantee === entry.role && privilege === "CREATE");
     if (!keep) {
       const sql = "REVOKE CREATE ON SCHEMA " + quoteIdent(entry.schema) + " FROM " + quoteIdent(entry.role) + ";";
-      await session.command(asSchemaOwner(entry, sql, plan.admin), "envelope");
+      await session.command(!plan.cloud && plan.admin === "postgres"
+        ? buildRestoreEnvelopeRevokesSql({ tempCreates: [entry], envelopeRoles: [], restoreSucceeded: true })
+        : asSchemaOwner(entry, sql, plan.admin), "envelope");
     }
   }
-  for (const edge of [...plan.tempEdges].reverse()) {
+  for (const edge of plan.cloud ? [...plan.tempEdges].reverse() : plan.tempEdges) {
     await roleOperation(session, plan, options, plan.cloud ? roleRevokeSql(edge, true) : stockRevoke(edge), "revoke");
     await options.checkpoint?.("scratch-revoked", { session, edge, plan });
     const planned = plan.expected.memberships.filter((row) => samePair(row, edge) && !plan.deferred.includes(row));

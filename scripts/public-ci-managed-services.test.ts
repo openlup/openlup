@@ -4,11 +4,13 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { credentialsScoped, fingerprint } from "./fixtures/managed-restore/clients.mjs";
 import { archiveEnvironment, assertDistinctRestoreClusters, parseRestoreArgs, readRestoreInputs, restoreConnectionEnvironment, sha256Bytes } from "./managed-restore-input.mjs";
 import { RestorePostgres } from "./managed-restore-pg.mjs";
 import { effectivePrivileges } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, frameArchive } from "./managed-restore-stream.mjs";
 import { proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
+import { applyTarget } from "./managed-restore-target.mjs";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
@@ -225,6 +227,19 @@ describe("public-ci-managed-services fenced restore input contracts", () => {
     }
   });
 
+  it("checks each credential sentinel in argv and environment with only its assigned transport allowed (B-6)", () => {
+    const values = { source: "source-sentinel", target: "target-sentinel", jwt: "JWT-sentinel", auth: "Auth-sentinel" };
+    const sentinels = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, fingerprint(value)]));
+    const environment = { PGPASSWORD: values.source };
+    const allowed = { source: "PGPASSWORD" };
+    expect(credentialsScoped(sentinels, ["psql"], environment, allowed)).toBe(true);
+    for (const value of Object.values(values)) {
+      expect(credentialsScoped(sentinels, ["psql", "-v", "unused=" + value], environment, allowed)).toBe(false);
+      expect(credentialsScoped(sentinels, ["psql"], { ...environment, UNUSED: value }, allowed)).toBe(false);
+    }
+    expect(credentialsScoped(sentinels, ["psql"], { PGPASSWORD: values.target }, allowed)).toBe(false);
+  });
+
   it("exercises identity admission through the production psql child seam (A1-09)", async () => {
     const env = {
       SOURCE_PGHOST: "127.0.0.1", SOURCE_PGPORT: "5432", SOURCE_PGUSER: "source_reader", SOURCE_PGDATABASE: source.databaseName,
@@ -272,17 +287,19 @@ describe("public-ci-managed-services fenced archive admission", () => {
       acl: [{ grantor: "before_owner", grantee: "reader", privilege: "SELECT", grantOption: false }] },
     { key: ["column", "private", "before_owner", "value"],
       definition: { type: "text", collation: null, default: "'before_owner'", notNull: false } },
+    { key: ["column", "private", "before_owner", "threshold"], definition: { default: "(1 >= 2)" } },
+    { key: ["column", "private", "before_owner", "escaped"], definition: { default: String.raw`E'\\\\141'::text` } },
     { key: ["policy", "private", "before_owner", "fixture_read"], subjects: ["before_owner"],
       definition: { command: "*", permissive: true, using: "true", check: null } },
     { key: ["S", "private", "fixture_seq", ""] },
   ];
   const role = (name: string) => new Map([["before_owner", "after_owner"], ["reader", "reader"]]).get(name);
-  const grammar = (targetProfile = "stock") => archiveGrammar({
+  const grammar = (targetProfile = "stock", stripGrantor = (from: string, to: string, context: string) => from === "before_owner" && to === context) => archiveGrammar({
     objects,
     extensions: new Map(),
     projectRole: role,
     targetProfile,
-    stripGrantor: (from: string, to: string, context: string) => from === "before_owner" && to === context,
+    stripGrantor,
     data: true,
   });
   const sql = [
@@ -300,13 +317,13 @@ describe("public-ci-managed-services fenced archive admission", () => {
     "\\unrestrict fixtureToken",
     "",
   ].join(NL);
-  const consume = async (input: string, dialect = "stock") => {
+  const consume = async (input: string, dialect = "stock", stripGrantor?: Parameters<typeof grammar>[1]) => {
     async function* split() {
       const bytes = Buffer.from(input);
       for (let offset = 0; offset < bytes.length; offset += 3) yield bytes.subarray(offset, offset + 3);
     }
     const output = [];
-    for await (const chunk of frameArchive(split(), grammar(dialect))) output.push(chunk);
+    for await (const chunk of frameArchive(split(), grammar(dialect, stripGrantor))) output.push(chunk);
     return Buffer.concat(output).toString("utf8");
   };
 
@@ -330,6 +347,15 @@ describe("public-ci-managed-services fenced archive admission", () => {
       sql.replace("SELECT pg_catalog.setval", "COMMIT;\nSELECT pg_catalog.setval"),
       sql.replace("USING (true)", "USING (:fixture_variable)"),
     ]) await expect(consume(candidate)).rejects.toThrow(/^restore\/stream \(statement \d+\)/u);
+  });
+
+  it.each([
+    ["threshold", "(1 >= 2)", ["(1 > = 2)", "(1>=2)", "/* comment */ (1 >= 2)", "(1 >= 2) /* comment */"]],
+    ["escaped", String.raw`E'\\\\141'::text`, [String.raw`E'\\\\\\141'::text`]],
+  ] as const)("admits only the catalogue bytes for the %s default (A-1, B-3)", async (column, exact, variants) => {
+    const statement = (expression: string) => 'ALTER TABLE ONLY private."before_owner" ALTER COLUMN ' + column + " SET DEFAULT " + expression + ";";
+    await expect(consume(statement(exact) + NL)).resolves.toBe(statement(exact));
+    for (const expression of variants) await expect(consume(statement(expression) + NL)).rejects.toThrow(/^restore\/stream \(statement 1\)/u);
   });
 
   it("streams a COPY row larger than the previous subprocess buffer limit (A1-02)", async () => {
@@ -369,25 +395,48 @@ describe("public-ci-managed-services fenced archive admission", () => {
 
   it.each([
     { selector: "implicit", flags: [] }, { selector: "explicit", flags: ["--provider-profile", "stock"] },
-  ])("pins the $selector stock restore envelope (A2-03)", ({ flags }) => {
-    expect(parseCliArgs(flags).providerProfile).toBe("stock");
-    expect(applyProviderProfileToMigrations([], "stock", new Proxy({}, {
-      get() { throw new Error("stock must not consult the Cloud SQL digest"); },
-    }))).toEqual({ migrations: [], adaptation: null });
-    const envelopeRoles = ["order", 'role"x'];
-    const tempCreates = [{ schema: 'other"schema', schemaOwner: "order", role: 'role"x', keepAfterRestore: false }];
-    expect([
-      buildEnvelopeRoleGrantsSql(envelopeRoles),
-      buildTemporarySchemaCreateGrantSql(tempCreates[0]),
-      buildRestoreEnvelopeRevokesSql({ tempCreates, envelopeRoles, restoreSucceeded: true }),
-    ].join(NL)).toBe([
+  ])("pins the $selector stock restore envelope (A2-03)", async ({ flags }) => {
+    const { targetProfile } = parseRestoreArgs(["--restore", "--source-profile", "hosted-supabase-v1",
+      "--capture-dir", "capture", "--role-map", "roles.json", "--temporary-source-grants", "delta.json", ...flags]);
+    const unexpectedCloud = () => { throw new Error("stock renderer entered the Cloud SQL path"); };
+    const archive = await consume('SET SESSION AUTHORIZATION before_owner;\n'
+      + 'GRANT SELECT ON TABLE private."before_owner" TO reader GRANTED BY before_owner;\n'
+      + 'RESET SESSION AUTHORIZATION;\n', targetProfile, unexpectedCloud);
+    const admin = "postgres";
+    const tempEdges = ["order", 'role"x'].map((role) => ({
+      role, member: admin, grantor: admin, admin: false, inherit: true, set: true,
+    }));
+    const active = new Map<string, typeof tempEdges[number]>();
+    const schema = { name: 'other"schema', owner: "order", acl: [] };
+    const database = { owner: admin, comment: null, acl: [] };
+    const commands: string[] = [];
+    await applyTarget({
+      async command(sql: string) { commands.push(sql); },
+      async rows(sql: string) { return [...active.values()].filter(({ role }) => sql.includes("r.rolname='" + role + "'")); },
+      async value(sql: string) {
+        return sql.includes("has_schema_privilege") && commands.some((statement) => statement.includes("GRANT CREATE ON SCHEMA"));
+      },
+    }, {
+      admin, cloud: targetProfile === "cloudsql", initial: { memberships: [] }, creation: [], tempEdges,
+      earlyReplay: [], lateReplay: [], laterMetadata: new Set(), expected: { roles: [], settings: [], memberships: [], database },
+      dbBefore: database, schemas: [schema], temporary: [{ schema: schema.name, schemaOwner: schema.owner, role: 'role"x' }],
+    }, archive, {
+      oid10: unexpectedCloud,
+      checkpoint(name: string, { edge }: { edge: typeof tempEdges[number] }) {
+        if (name === "scratch-granted") active.set(edge.role, edge);
+        if (name === "scratch-revoked") active.delete(edge.role);
+      },
+    });
+    expect(commands).toEqual([
       'GRANT "order" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY "postgres";',
       'GRANT "role""x" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY "postgres";',
+      'CREATE SCHEMA "other""schema" AUTHORIZATION "order";',
       'SET ROLE "order"; GRANT CREATE ON SCHEMA "other""schema" TO "role""x"; RESET ROLE;',
+      'SET ROLE "after_owner";\nGRANT SELECT ON TABLE private."before_owner" TO reader GRANTED BY "after_owner";\nRESET ROLE;',
       'SET ROLE "order"; REVOKE CREATE ON SCHEMA "other""schema" FROM "role""x"; RESET ROLE;',
       'REVOKE "order" FROM "postgres" GRANTED BY "postgres";',
       'REVOKE "role""x" FROM "postgres" GRANTED BY "postgres";',
-    ].join(NL));
+    ]);
   });
 
   it("includes PUBLIC in the ordered effective ACL checks without treating it as a membership role (B-4)", async () => {

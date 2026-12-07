@@ -14,6 +14,7 @@ CREATE ROLE supabase_auth_admin LOGIN;
 CREATE ROLE service_role NOLOGIN;
 COMMENT ON ROLE fixture_metadata IS 'Neutral fixture metadata';
 ALTER ROLE fixture_metadata SET statement_timeout TO '5s';
+ALTER ROLE fixture_metadata SET "TimeZone" TO 'UTC';
 GRANT fixture_reader TO fixture_loader WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
 GRANT before_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
 CREATE SCHEMA private AUTHORIZATION before_owner;
@@ -32,10 +33,13 @@ ALTER DATABASE fixture_source SET statement_timeout TO '15s';
 CREATE SEQUENCE public.called START 3;
 SELECT nextval('public.called');
 CREATE SEQUENCE public.uncalled START 8;
-CREATE TABLE public.fixture_access (id int DEFAULT 1, value text);
+CREATE TABLE public.fixture_access (
+  id int DEFAULT 1, value text, threshold boolean DEFAULT (1 >= 2), escaped text DEFAULT E'\\\\141'
+);
 CREATE FUNCTION public.fixture_fn(integer) RETURNS integer LANGUAGE sql SET search_path TO pg_catalog AS $$ SELECT $1 $$;
 CREATE FUNCTION public.atomic_fn(i integer) RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT i; END;
-CREATE TABLE public.generated_ids (id bigint GENERATED ALWAYS AS IDENTITY, serial_id serial);
+CREATE FUNCTION public.pinned_atomic_fn(i integer) RETURNS integer LANGUAGE SQL SET search_path TO pg_catalog BEGIN ATOMIC SELECT i; END;
+CREATE TABLE public.generated_ids (id bigint GENERATED ALWAYS AS IDENTITY (START WITH -2 INCREMENT BY -1 CYCLE), serial_id serial);
 INSERT INTO public.fixture_access VALUES (1, 'original fixture');
 ALTER TABLE public.fixture_access ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.fixture_access FORCE ROW LEVEL SECURITY;

@@ -546,50 +546,31 @@ This recipe supports PostgreSQL 17-to-17 restores of OpenLup managed schemas plu
 
 ### Fenced restore from a checkout
 
-From the repository root, use the pinned PostgreSQL 17 clients on `PATH`.
-Use an empty, sealed target on a separate disposable instance. Both logins
-need read access to `pg_control_system()` to prove distinct system identifiers.
-Match the creation properties, extensions and administrator flags above.
+Run at the repository root with pinned PostgreSQL 17 tools. Seal an empty target
+on a separate disposable instance with the properties above. Both logins need
+`pg_control_system()` access. Give the source full visibility through FORCE RLS.
+Refresh materialized views and check metadata for secrets before capture.
 
-Set `SOURCE_PGHOST`, `SOURCE_PGPORT`, `SOURCE_PGUSER`, `SOURCE_PGDATABASE`
-and `SOURCE_PGSSLMODE`, plus the corresponding `TARGET_PG*` variables.
-Each endpoint takes one of `PGPASSFILE` or `PGPASSWORD` with its prefix.
-Use `PGSSLROOTCERT` with `verify-ca` or `verify-full`. Use literal host and
-database names. Review comments and settings for secrets before capture.
-The source needs complete read visibility, including FORCE RLS leaves.
-Refresh stale materialized views before the quiet interval.
+Set `SOURCE_PGHOST`, `SOURCE_PGPORT`, `SOURCE_PGUSER`, `SOURCE_PGDATABASE` and
+`SOURCE_PGSSLMODE` and their `TARGET_PG*` counterparts. Use literal names and one
+scoped `PGPASSFILE` or `PGPASSWORD` per endpoint. Use `PGSSLROOTCERT` for TLS verification.
 
-The hosted profile classifies the listed provider roles and requires an explicit
-role-map entry for every other role except the database owner. Listing a role
-in `--adopter-roles` alone does not classify it. The provider membership
-allowlist is empty. Any membership with an excluded granted role or member
-refuses. The six provider event triggers are checked at capture against exact
-signatures and backing routine definitions. The routine pins use PostgreSQL 17 definitions from
-[Supabase Postgres 17.6.1.166](https://github.com/supabase/postgres/blob/af61232a627931d1da9d392993780cecb6a472de/migrations/schema-17.sql).
-The supported extension set is stock `plpgsql` and optional `pg_trgm` 1.6
-with its installation-owned members and default ACLs. Preflight admits a
-closed set of PostgreSQL 17 dump statements and refuses unsupported DDL,
-including domains and ordinary inheritance.
-Run preflight before fencing to confirm your source matches these pins.
+Map every role except listed provider roles and the database owner. Memberships involving
+excluded roles refuse. Capture checks six provider triggers and their routines.
+Use `plpgsql` and optional `pg_trgm` 1.6 with default member ACLs. Domains and
+ordinary inheritance refuse. Select both partition endpoints. Match catalogue
+bounds and `ALTER TABLE` expression bytes. Pin routine `search_path` to retained
+schemas or use SQL-standard bodies with catalogue dependencies. Bodies that
+change the path refuse. The pinned `BYPASSRLS` translation refuses FORCE RLS and
+`row_security=off`.
 
-Use routines with a function-local `SET search_path` limited to retained
-schemas or SQL-standard bodies with catalogue-tracked dependencies.
-Declarative partitions must have both endpoints in the selection. Their
-parent and bounds must match at each verification gate.
-A target role that loses source `BYPASSRLS` requires the exact pinned bypass
-policy wherever it depends on RLS access. A selected FORCE RLS table or a
-retained `row_security=off` setting rules out that translation.
+Stock role creation needs a pre-fence bootstrap grant to the admin with
+`ADMIN TRUE, INHERIT FALSE, SET FALSE`. Temporary schema `CREATE` needs an
+explicit source ACL. With `--provider-profile cloudsql` check SET authority and
+grantor role scopes with direct ADMIN edges.
 
-On stock PostgreSQL, each role the restore creates needs a matching F0
-bootstrap-issued edge granting that role to the target administrator with
-`ADMIN TRUE, INHERIT FALSE, SET FALSE`. If a role needs temporary schema
-`CREATE`, the source schema needs an explicit ACL. The Cloud SQL profile
-checks whether its restricted administrator can set each retained GUC and
-whether each F0 grantor has a direct ADMIN edge and an executable role scope
-when its grant is replayed.
-
-Keep these JSON files outside the private capture directory. A null delta
-side denotes absence. A null grantee is `PUBLIC`. Use empty arrays for no edits.
+Keep both JSON files outside the capture directory. A null side means absence.
+A null grantee is `PUBLIC`. Use empty arrays for no edits.
 
 ```json
 {"version":1,"roles":[{"source":"before_owner","action":"map","target":"after_owner"}]}
@@ -597,13 +578,12 @@ side denotes absence. A null grantee is `PUBLIC`. Use empty arrays for no edits.
 
 ```json
 {"version":1,"memberships":[{"role":"reader","member":"loader","grantor":"installer",
-  "before":{"admin":true,"inherit":false,"set":false},"after":{"admin":true,"inherit":true,"set":false}}],
+  "before":null,"after":{"admin":false,"inherit":true,"set":false}}],
  "databaseAcl":[{"database":"source_db","grantor":"owner","grantee":null,"privilege":"CONNECT",
   "before":{"grantOption":false},"after":null}]}
 ```
 
-Keep the same literal `--schema` entries, `--adopter-roles` and profile throughout.
-Choose `--provider-profile cloudsql` for the Cloud SQL envelope.
+Keep `--schema`, `--adopter-roles` and profile fixed.
 
 ```bash
 mkdir -m 700 ./restore-capture
@@ -618,31 +598,19 @@ DELTA=(--temporary-source-grants ./temporary-source-grants.json)
 "${RESTORE[@]}" --capture-fence-baseline "${DELTA[@]}"
 "${RESTORE[@]}" --preflight-only "${DELTA[@]}"
 "${RESTORE[@]}" "${DELTA[@]}"
-# Prepare the restored Auth login credential while the target remains sealed.
-# Start pinned Auth with that login and wait for health.
+# While sealed, set the Auth login password, start pinned Auth and wait for health.
 "${RESTORE[@]}" --verify-only "${DELTA[@]}"
 ```
 
-Preflight reads both endpoints and reports the effective schemas and each
-role's preserve, map or exclude disposition. Supply the delta to preflight
-only with F5. The two capture commands read only the source and write
-`f0.json` and `f5.json`. Apply writes the target after archive admission
-and publishes `restored.json` after COMMIT. Allow space beside the capture
-directory for the archive and SQL spool.
+Preflight reads both endpoints, reports selection and role dispositions, and takes
+the delta once `f5.json` exists. Capture reads only the source. Apply admits the
+archive before writing and publishes `restored.json` after COMMIT. Leave space
+beside the capture directory for the archive and SQL spool. Give Auth its own
+target login and JWT. Verify uses rollback-only inspection before traffic or login.
 
-After apply, use your target credential management process to set the
-password for the restored Auth login. The capture and restore do not carry
-role passwords. Give pinned Auth its own target login and JWT credentials.
-Keep the target sealed while Auth starts and completes its health check.
-Verify reads both endpoints with rollback-only target inspection. Run it
-before login, refresh or routing traffic.
-
-For F5 drift, reestablish quiescence and copy the byte-identical F0 to a new
-private directory. Recapture F5 with the original options and delta. If F0
-no longer applies, undo the fence and start again. The operator owns undo.
-Reuse the empty target after a pre-write refusal. Discard failed or uncertain
-write attempts. Keep failed post-Auth targets sealed for diagnosis.
-Remove abandoned private spools after their clients exit.
+On drift, quiesce writers, copy `f0.json` byte for byte to a new private directory
+and recapture with the original options and delta, or undo the fence and restart.
+Reuse an empty target after pre-write refusal. Discard failed or uncertain writes.
 
 ## Parity checklist
 

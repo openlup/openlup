@@ -281,6 +281,8 @@ export async function inspectGlobals(postgres, authority, mapping) {
   return { globals, orderedMemberships: grammar.memberships };
 }
 
+const SEARCH_PATH_MUTATION = /\b(?:SET\s+(?:(?:LOCAL|SESSION)\s+)?"?search_path"?\b|RESET\s+(?:"?search_path"?\b|ALL\b)|DISCARD\s+ALL\b|set_config\s*\(\s*'search_path')/iu;
+
 export function inspectRoutineBodies(objects, projector, profile, namespaces = []) {
   const excludedSchemas = new Set([...profile.excludedSchemas, ...profile.excludedExtensions.flatMap(({ schemas }) => schemas)]);
   const retained = new Set(["pg_catalog", ...objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1])]);
@@ -298,14 +300,23 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
     if (!pinnedPath && (searchPath !== null || !definition.parsed) && !profile.routineExceptions.some((entry) =>
       equal(key, entry.key) && searchPath === entry.searchPath && sha256Bytes(definition.sql) === entry.definitionSha256)) refuse();
 
-    const statements = sqlTokens(definition.body || definition.sql, reference, { complete: false, check: "dependency" });
+    // pg_get_functiondef renders a SQL-standard body at the start of its own
+    // line, after any routine-level SET clauses.
+    const body = definition.parsed ? /^(?:BEGIN ATOMIC|RETURN)\b[\s\S]*/mu.exec(definition.sql)?.[0] : definition.body;
+    if (body === undefined) refuse();
+    if (SEARCH_PATH_MUTATION.test(body)) refuse();
+    const statements = sqlTokens(body, reference, { complete: false, check: "dependency" });
     for (const tokens of statements) {
       for (const [index, token] of tokens.entries()) {
         const name = identifier(token);
+        const previous = word(tokens[index - 1]);
         if (excludedSchemas.has(name) && tokens[index + 1]?.value === "."
           || ["DO", "EXECUTE", "CALL", "PREPARE"].includes(word(token)) || name === "set_config"
-          || word(token) === "CREATE" && !(definition.parsed && index === 0)
-          || ["role", "authorization", "search_path"].includes(name) && ["SET", "RESET"].includes(word(tokens[index - 1]))) refuse();
+          || word(token) === "CREATE"
+          || ["role", "authorization"].includes(name) && ["SET", "RESET"].includes(previous)
+          || name?.toLowerCase() === "search_path" && (["SET", "RESET"].includes(previous)
+            || ["LOCAL", "SESSION"].includes(previous) && word(tokens[index - 2]) === "SET")
+          || name === "all" && ["RESET", "DISCARD"].includes(previous)) refuse();
         if (["string", "escape-string", "dollar-string"].includes(token.kind)
           && projector.mapping.has(token.value) && projector.mapping.get(token.value) !== token.value) refuse();
       }

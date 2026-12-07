@@ -406,7 +406,7 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
             if (kinds.includes("routine") && !matchesSql(tokens.slice(0, -1),
               operand.entry.definition.sql.replace(/^CREATE OR REPLACE /u, "CREATE ").replace(/;\s*$/u, ""), reference)) refuse();
           }
-          if (initial === "ALTER" && !owner && !admittedAlter(kind, tokens, operand, part, find, reference)) refuse();
+          if (initial === "ALTER" && !owner && !admittedAlter(kind, text, tokens, operand, part, find)) refuse();
         }
       } else if (initial === "COMMENT") {
         if (word(tokens[1]) !== "ON") refuse();
@@ -496,16 +496,21 @@ function sequenceOptions({ type, start, increment, min, max, cache, cycle }) {
   const ascending = BigInt(increment) > 0n;
   const defaultMin = ascending ? "1" : "-" + limits[type];
   const defaultMax = ascending ? String(BigInt(limits[type]) - 1n) : "-1";
-  return `START WITH ${start} INCREMENT BY ${increment} ${min === defaultMin ? "NO MINVALUE" : "MINVALUE " + min}
-    ${max === defaultMax ? "NO MAXVALUE" : "MAXVALUE " + max} CACHE ${cache}${cycle ? " CYCLE" : ""}`;
+  return [
+    "START WITH " + start, "INCREMENT BY " + increment, min === defaultMin ? "NO MINVALUE" : "MINVALUE " + min,
+    max === defaultMax ? "NO MAXVALUE" : "MAXVALUE " + max, "CACHE " + cache, ...(cycle ? ["CYCLE"] : []),
+  ].join("\n    ");
 }
 
-function admittedAlter(kind, tokens, operand, part, find, reference) {
+function admittedAlter(kind, text, tokens, operand, part, find) {
   const { end: index, schema, name, entry } = operand;
   const next = word(tokens[index]);
   const following = word(tokens[index + 1]);
   const child = nameAt(tokens, index + 2);
   const exactTail = (words) => tokens.slice(index, -1).map(word).join(" ") === words;
+  // Strip only whitespace between the statement frame and the operand.
+  const rawOperand = (start, end = tokens.at(-1)) => text.slice(tokens[start - 1].end, end.start)
+    .replace(/^[ \t\r\n\f]+|[ \t\r\n\f]+$/gu, "");
   if (kind === "SEQUENCE") {
     return next === "OWNED" && following === "BY" && child?.schema && symbol(tokens[child.end], ".")
       && child.end + 3 === tokens.length
@@ -515,12 +520,12 @@ function admittedAlter(kind, tokens, operand, part, find, reference) {
     const row = find(KINDS.get(kind), child);
     if (!row || !equal(row.definition.parent, [schema, name])) return false;
     return kind === "INDEX" ? tokens.length === child.end + 1
-      : matchesSql(tokens.slice(child.end, -1), row.definition.partition, reference);
+      : rawOperand(child.end) === row.definition.partition;
   }
   if (kind !== "TABLE") return false;
   if (next === "ADD" && following === "CONSTRAINT") {
     const constraint = part("constraint", operand, identifier(tokens[index + 2]));
-    return constraint && matchesSql(tokens.slice(index + 3, -1), constraint.definition.sql, reference);
+    return constraint && rawOperand(index + 3) === constraint.definition.sql;
   }
   if (next === "ALTER" && following === "COLUMN") {
     const columnName = identifier(tokens[index + 2]);
@@ -528,7 +533,7 @@ function admittedAlter(kind, tokens, operand, part, find, reference) {
     if (!column) return false;
     const tail = tokens.slice(index + 3, -1);
     const [operation, action] = tail.map(word);
-    if (operation === "SET" && action === "DEFAULT") return matchesSql(tail.slice(2), column.default, reference);
+    if (operation === "SET" && action === "DEFAULT") return rawOperand(index + 5) === column.default;
     if (operation === "ADD" && action === "GENERATED") {
       const mode = column.identity === "a" ? "ALWAYS" : column.identity === "d" ? "BY DEFAULT" : null;
       const sequenceStart = mode === "ALWAYS" ? 7 : 8;
@@ -537,11 +542,11 @@ function admittedAlter(kind, tokens, operand, part, find, reference) {
       const sequence = nameAt(tail, sequenceStart + 1);
       const row = find(["S"], sequence);
       if (!row || !equal(row.definition.ownedBy, [schema, name, columnName]) || !symbol(tail.at(-1), ")")) return false;
-      return matchesSql(tail.slice(sequence.end, -1), sequenceOptions(row.definition.sequence), reference);
+      return rawOperand(index + 3 + sequence.end, tail.at(-1)) === sequenceOptions(row.definition.sequence);
     }
     const setting = { STATISTICS: column.statistics, STORAGE: { p: "PLAIN", e: "EXTERNAL", m: "MAIN", x: "EXTENDED" }[column.storage],
       COMPRESSION: { p: "pglz", l: "lz4" }[column.compression] }[action];
-    return operation === "SET" && setting != null && matchesSql(tail.slice(2), String(setting), reference);
+    return operation === "SET" && setting != null && rawOperand(index + 5) === String(setting);
   }
   if (next === "REPLICA" && following === "IDENTITY") {
     return exactTail("REPLICA IDENTITY " + { d: "DEFAULT", f: "FULL", n: "NOTHING" }[entry.definition.replicaIdentity]);
