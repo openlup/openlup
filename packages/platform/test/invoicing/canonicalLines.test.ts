@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { mapCanonicalIssueLines, mapInvoiceClaimToProviderSnapshot } from "../../src/invoicing/index.js";
+import { mapCanonicalIssueLines, mapInvoiceClaimToProviderSnapshot, projectPostgresTaxInclusiveInvoicePositions } from "../../src/invoicing/index.js";
 
 const item = { positionKind: "item", name: "Saved item", quantity: 1, unitGrossMinor: 1080, unitNetMinor: 1000, totalGrossMinor: 1080, totalNetMinor: 1000, vatRate: "8", vatRateBps: 800, catalogTotalGrossMinor: 1180, discountAllocatedMinor: 100 };
 const delivery = { positionKind: "delivery", name: "Host delivery", quantity: 1, unitGrossMinor: 108, unitNetMinor: 100, totalGrossMinor: 108, totalNetMinor: 100, vatRate: "8", vatRateBps: 800, shippingGrossMinor: 208, shippingDiscountMinor: 100 };
@@ -149,4 +149,68 @@ it("accepts mixed-VAT canonical items with split per-rate delivery positions and
       mapCanonicalIssueLines([itemReduced, itemStandard, deliveryReduced, badDelivery], 2279, 1973, options.defaultLineLabel),
     ).toThrow("accounting_invoice_canonical_delivery_mismatch");
   }
+});
+
+it("reconciles projectPostgresTaxInclusiveInvoicePositions with mapCanonicalIssueLines at zero minor-unit drift", () => {
+  const mixed = projectPostgresTaxInclusiveInvoicePositions({
+    lines: [
+      { description: "Kibble 8%", quantity: 3, catalogUnitGrossMinor: 101, catalogTotalGrossMinor: 303, vatRateBps: 800 },
+      { description: "Accessory 23%", quantity: 1, catalogUnitGrossMinor: 1230, catalogTotalGrossMinor: 1230, vatRateBps: 2300 },
+    ],
+    orderDiscountMinor: 150,
+    shippingGrossMinor: 250,
+    shippingDiscountMinor: 50,
+    totalGrossMinor: 1583,
+    deliveryDescription: "Courier",
+  });
+  expect(mapCanonicalIssueLines([...mixed.positions], mixed.totalGrossMinor, mixed.totalNetMinor, "Fallback")).toHaveLength(
+    mixed.positions.length,
+  );
+  expect(mixed.positions.filter(p => p.positionKind === "delivery").map(p => p.taxRateBps)).toEqual([800, 2300]);
+
+  const equalTie = projectPostgresTaxInclusiveInvoicePositions({
+    lines: [
+      { description: "First 8%", quantity: 1, catalogUnitGrossMinor: 1000, catalogTotalGrossMinor: 1000, vatRateBps: 800 },
+      { description: "Second 23%", quantity: 1, catalogUnitGrossMinor: 1000, catalogTotalGrossMinor: 1000, vatRateBps: 2300 },
+    ],
+    orderDiscountMinor: 1,
+    shippingGrossMinor: 201,
+    shippingDiscountMinor: 1,
+    totalGrossMinor: 2199,
+  });
+  expect(equalTie.positions[0]!.discountAllocatedMinor).toBe(1);
+  expect(equalTie.positions[1]!.discountAllocatedMinor).toBe(0);
+  expect(mapCanonicalIssueLines([...equalTie.positions], equalTie.totalGrossMinor, equalTie.totalNetMinor, "Fallback")).toHaveLength(4);
+
+  const zeroEffectiveLines = projectPostgresTaxInclusiveInvoicePositions({
+    lines: [
+      { description: "Reduced", quantity: 1, catalogUnitGrossMinor: 108, catalogTotalGrossMinor: 108, vatRateBps: 800 },
+      { description: "Standard", quantity: 1, catalogUnitGrossMinor: 123, catalogTotalGrossMinor: 123, vatRateBps: 2300 },
+    ],
+    orderDiscountMinor: 231,
+    shippingGrossMinor: 200,
+    shippingDiscountMinor: 0,
+    totalGrossMinor: 200,
+  });
+  expect(mapCanonicalIssueLines(
+    [...zeroEffectiveLines.positions],
+    zeroEffectiveLines.totalGrossMinor,
+    zeroEffectiveLines.totalNetMinor,
+    "Fallback",
+  )).toHaveLength(4);
+
+  const singleRate = projectPostgresTaxInclusiveInvoicePositions({
+    lines: [
+      { description: "Only 8%", quantity: 2, catalogUnitGrossMinor: 540, catalogTotalGrossMinor: 1080, vatRateBps: 800 },
+    ],
+    orderDiscountMinor: 100,
+    shippingGrossMinor: 208,
+    shippingDiscountMinor: 100,
+    totalGrossMinor: 1088,
+  });
+  expect(singleRate.positions).toHaveLength(2);
+  expect(singleRate.positions[1]).toMatchObject({
+    positionKind: "delivery", taxRateBps: 800, totalGrossMinor: 108, shippingGrossMinor: 208, shippingDiscountMinor: 100,
+  });
+  expect(mapCanonicalIssueLines([...singleRate.positions], singleRate.totalGrossMinor, singleRate.totalNetMinor, "Fallback")).toHaveLength(2);
 });

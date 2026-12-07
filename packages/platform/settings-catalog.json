@@ -1600,7 +1600,7 @@
       "kind": "cap",
       "runtime": {
         "level": "read-only",
-        "reason": "The strict quote contract rejects mixed tax rates in one quote."
+        "reason": "The default strict quote schema refuses mixed tax rates; opt in via allowMixedVatRates: true, resolveLineTaxProfile, and mixedVatOrderDiscounts (or publishedTaxClasses for inclusive v2 quotes)."
       },
       "change": {
         "reference": "docs/guide/how-to/build/quote-prices.md#resolve-prices-and-adjustments"
