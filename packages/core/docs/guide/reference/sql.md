@@ -281,6 +281,9 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261206140001_promoted_mixed_vat_order_draft.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/20261206140001_promoted_mixed_vat_order_draft.sql) |
 | [`20261206150000_tax_calculation_inclusive_class_rates.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/20261206150000_tax_calculation_inclusive_class_rates.sql) |
 | [`20261206194000_catalog_sku_product_tax_class_override.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/20261206194000_catalog_sku_product_tax_class_override.sql) |
+| [`20261207120000_purchase_order_commit_reservations.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/20261207120000_purchase_order_commit_reservations.sql) |
+| [`20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql) |
+| [`20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |
