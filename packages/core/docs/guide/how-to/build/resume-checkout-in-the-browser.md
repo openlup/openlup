@@ -1,6 +1,10 @@
 # Resume a checkout after a reload or lost response in the browser
 
-Requires starter 1.8.0 or later; check `.starter-origin.json`.
+Requires starter 1.5.0 or later; check `.starter-origin.json`.
+
+The fixture proof, state-list and `mark-disposable` commands shown here first
+ship in the 1.6.0 starter. If you use an older starter, including 1.5.1,
+upgrade the starter first.
 
 The controller binding works with the installed `@openlup/*` packages alone.
 The proof sections start at [The proof file](#the-proof-file).
@@ -499,10 +503,10 @@ Show a state anchor with visible text, on the element that shows the state.
 
 ## Run one flow per starter surface
 
-When a starter application exports `shared/checkout-browser.ts` and
-`shared/checkout-flow.ts`, its managed pages and scaffolded checkout, payment
-status and recovery blocks share one browser flow rather than sending
-checkout operations directly:
+When a starter application exposes `@starter/shared/checkout-browser` and
+`@starter/shared/checkout-flow` (available from starter 1.8.0), its managed
+pages and scaffolded checkout, payment status and recovery blocks share one
+browser flow rather than sending checkout operations directly:
 
 1. Wire `createBrowserCheckoutFlow({ ...options, transport: act })` in one
    client module (`bindings.ts` in the scaffold) and call
