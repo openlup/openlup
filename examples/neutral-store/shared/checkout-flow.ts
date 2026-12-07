@@ -322,10 +322,15 @@ export function sameOrderRef(left: unknown, right: unknown): boolean {
   return uuidShape.test(left) && uuidShape.test(right) ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
+function matchesLatestOrderRef(candidate: unknown, latest: string): boolean {
+  return sameOrderRef(candidate, latest) || (typeof candidate === 'string' && candidate.startsWith('order_') && sameOrderRef(candidate.slice(6), latest));
+}
+
 /**
  * The authorized lineage of a recovery success. A value that names no order and no terminal status (the fixture's
  * `{ recoverable: false }`) has none and falls through. Any other value must name its original and latest orders; a
- * pinned origin must be the original; a recreated execution and a named order must be the latest.
+ * pinned origin must be the original; a recreated execution, `order`, and `paidOrder` must match the latest order
+ * (accepting `'order_' + latest` on `orderRef` to match PostgreSQL recovery snapshots).
  */
 export function recoveryLineage(value: Record<string, unknown>, pinnedOrigin: string | undefined):
   { kind: 'none' } | { kind: 'valid'; original: string; latest: string } | { kind: 'invalid' } {
@@ -337,11 +342,12 @@ export function recoveryLineage(value: Record<string, unknown>, pinnedOrigin: st
   if (pinnedOrigin !== undefined && !sameOrderRef(original, pinnedOrigin)) return { kind: 'invalid' };
   if (value.recreatedExecution !== undefined
     && (!isRecord(value.recreatedExecution) || !sameOrderRef(value.recreatedExecution.latestOrderRef, latest))) return { kind: 'invalid' };
-  if (isRecord(value.order) && value.order.orderId !== undefined && !sameOrderRef(value.order.orderId, latest)) return { kind: 'invalid' };
-  if (isRecord(value.paidOrder) && (
-    (value.paidOrder.orderId !== undefined && !sameOrderRef(value.paidOrder.orderId, latest))
-    || (value.paidOrder.orderRef !== undefined && !sameOrderRef(value.paidOrder.orderRef, latest))
-  )) return { kind: 'invalid' };
+  for (const snapshot of [value.order, value.paidOrder]) {
+    if (snapshot === undefined) continue;
+    if (!isRecord(snapshot)
+      || (snapshot.orderId !== undefined && !sameOrderRef(snapshot.orderId, latest))
+      || (snapshot.orderRef !== undefined && !matchesLatestOrderRef(snapshot.orderRef, latest))) return { kind: 'invalid' };
+  }
   return { kind: 'valid', original, latest };
 }
 

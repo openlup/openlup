@@ -1054,17 +1054,26 @@ test('recovery lineage and non-redirect replacement mismatch fences', async t =>
     await settle();
     assert.equal(flow.getSnapshot().payment.kind, 'refused');
   });
-  await t.test('recoveryLineage rejects mismatched paidOrder.orderId and admits matching pair', () => {
-    assert.equal(
-      recoveryLineage({ originalOrderRef: native(1), latestOrderRef: latest, recoverable: true,
-        paidOrder: { orderId: native(9), orderRef: latest, clientId: 'buyer-1' } }, native(1)).kind,
-      'invalid',
-    );
-    assert.deepEqual(
-      recoveryLineage({ originalOrderRef: native(1), latestOrderRef: latest, recoverable: true,
-        paidOrder: { orderId: latest, orderRef: latest, clientId: 'buyer-1' } }, native(1)),
-      { kind: 'valid', original: native(1), latest },
-    );
+  await t.test('recoveryLineage rejects mismatched or non-record snapshots and admits matching PostgreSQL order_ prefix', () => {
+    for (const bad of [
+      { paidOrder: null },
+      { order: null },
+      { paidOrder: { orderId: native(9), orderRef: latest, clientId: 'buyer-1' } },
+      { paidOrder: { orderId: latest, orderRef: `order_${native(9)}`, clientId: 'buyer-1' } },
+      { order: { orderId: latest, orderRef: `order_${native(9)}` } },
+    ]) {
+      assert.equal(recoveryLineage({ originalOrderRef: native(1), latestOrderRef: latest, recoverable: true, ...bad }, native(1)).kind, 'invalid');
+    }
+    for (const good of [
+      { paidOrder: { orderId: latest, orderRef: latest, clientId: 'buyer-1' } },
+      { paidOrder: { orderId: latest, orderRef: `order_${latest}`, clientId: 'buyer-1' } },
+      { order: { orderId: latest, orderRef: `order_${latest}` } },
+    ]) {
+      assert.deepEqual(
+        recoveryLineage({ originalOrderRef: native(1), latestOrderRef: latest, recoverable: true, ...good }, native(1)),
+        { kind: 'valid', original: native(1), latest },
+      );
+    }
   });
   for (const [page, sandbox] of pages) {
     await t.test(`a replacement whose non-redirect reply names another attempt with a methodKey, ${page}`, async st => {

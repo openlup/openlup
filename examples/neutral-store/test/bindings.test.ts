@@ -1423,7 +1423,7 @@ test('checkout.create validates request fields before resolving an unknown-SKU c
 
 test('resolveOwnedPaymentComposition picks up ownedPaymentAdapters and ownedPaymentElement and refuses multiple adapters', () => {
   const adapter = { capabilities: { providerKind: 'fixture_pay' } } as unknown as NonNullable<Parameters<typeof resolveOwnedPaymentComposition>[0]>['ownedPaymentAdapters'] extends readonly (infer T)[] | undefined ? T : never;
-  const element = { assetPath: '/assets/payment-element.mjs', csp: {} } as unknown as NonNullable<Parameters<typeof resolveOwnedPaymentComposition>[0]>['ownedPaymentElement'];
+  const element = { modulePath: '/assets/payment-element.mjs', csp: {} } as unknown as NonNullable<Parameters<typeof resolveOwnedPaymentComposition>[0]>['ownedPaymentElement'];
   assert.deepEqual(resolveOwnedPaymentComposition({ ownedPaymentAdapters: [], ownedPaymentElement: element }), {
     configuredPaymentAdapter: undefined,
     paymentElement: undefined,
