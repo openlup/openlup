@@ -15,6 +15,7 @@ const blocks = [
   { id: 'checkout', anchors: {
     action: ['place_order', 'continue_payment', 'start_over', 'submit_payment', 'reload_payment_form'], state: ['awaiting_payment', 'details_changed', 'payment_form_ready', 'payment_form_loading', 'payment_form_failed', 'payment_form_unavailable'],
     field: ['email', 'first_name', 'last_name', 'phone', 'address_line1', 'address_line2', 'city', 'postal_code', 'address_region', 'terms_accepted'],
+    value: ['tax_amount', 'payable_total'],
   }, fixtureStates: ['checkout.consent_required', 'checkout.price_changed'] },
   { id: 'payment-status', anchors: {
     action: ['continue_payment', 'retry_payment'], state: ['awaiting_payment', 'awaiting_authority', 'declined', 'paid', 'paid_pending_activation'],
