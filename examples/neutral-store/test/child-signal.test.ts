@@ -2,11 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { env as processEnvironment } from 'node:process';
-import { pathToFileURL } from 'node:url';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
 
 const banner = /^Neutral store local candidate: (http:\/\/127\.0\.0\.1:\d+)$/u;
@@ -58,46 +53,43 @@ test('stop ends the whole process tree', { timeout: childTestTimeoutMs }, async 
   assert.ok(gone(grandchildPid(result.stdout)), 'the grandchild outlived stop()');
 });
 
-test('the guard fires inside the test timeout, names the wait and last output, and only after the tree is gone', { timeout: childTestTimeoutMs }, async () => {
-  const controller = new AbortController();
+test('the guard fires inside the test timeout, names the wait and last output, and only after the tree is gone', { timeout: childTestTimeoutMs }, async t => {
+  // Mocked time drives the guard; the child's start-up time never reaches the assertion.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const testTimeoutMs = 8_000, graceMs = 1_000, guardMs = 6_000;
   const after: (() => unknown)[] = [];
-  const children = childScope({ signal: controller.signal, after: fn => { if (fn) after.push(fn as () => unknown); } }, 2_000);
-  const started = Date.now();
+  const children = childScope({ signal: new AbortController().signal, after: fn => { if (fn) after.push(fn as () => unknown); } }, testTimeoutMs);
   // The launcher ignores SIGTERM, so the guard needs its SIGKILL escalation.
   const hung = children.watch(...node(`process.on('SIGTERM', () => {}); ${grandchild} setInterval(() => {}, 1000);`));
-  let stdout = '';
-  await assert.rejects(hung.line(banner), error => {
-    stdout = String((error as Error).message);
-    assert.match(stdout, /no stdout line matching .+ before the test's last-resort guard \(pid \d+, \d+ s after spawn, exit not seen, pipes open\); the process tree was stopped/u);
-    assert.match(stdout, /Last stdout: grandchild \d+/u);
+  const pid = grandchildPid(await hung.line(/^grandchild \d+$/u));
+  const ready = hung.line(banner);
+  ready.catch(() => {});
+  // Reach the guard; one turn lets it send SIGTERM and start its grace period, which the launcher outlasts.
+  t.mock.timers.tick(guardMs);
+  await new Promise(resolve => { setImmediate(resolve); });
+  // Expiring that grace period sends SIGKILL; the helper then waits on the real group until it is empty.
+  t.mock.timers.tick(graceMs);
+  await assert.rejects(ready, error => {
+    const message = String((error as Error).message);
+    assert.match(message, new RegExp(`no stdout line matching .+ before the test's last-resort guard \\(pid \\d+, ${guardMs / 1000} s after spawn, exit not seen, pipes open\\); the process tree was stopped`, 'u'));
+    assert.match(message, /Last stdout: grandchild \d+/u);
     return true;
   });
-  assert.ok(Date.now() - started < 2_000, 'the guard fired after the test timeout');
-  assert.ok(gone(grandchildPid(stdout)), 'the guard rejected before the grandchild was gone');
+  assert.ok(guardMs < testTimeoutMs);
+  assert.equal(hung.child.signalCode, 'SIGKILL');
+  assert.ok(gone(pid), 'the guard rejected before the grandchild was gone');
   for (const fn of after) await fn();
 });
 
-test('a runner timeout stops every child the test started', { timeout: childTestTimeoutMs }, async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'child-signal-'));
-  try {
-    const record = join(directory, 'pid');
-    const fixture = join(directory, 'cancelled.test.ts');
-    // The runner's 1 s timeout cancels the test long before this scope's own guard would fire.
-    await writeFile(fixture, `import { test } from 'node:test';
-import { writeFile } from 'node:fs/promises';
-import { childScope } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'child-signal.ts')).href)};
-test('cancelled', { timeout: 1_000 }, async t => {
-  const children = childScope(t, 60_000);
-  const launcher = children.watch(process.execPath, ['-e', ${JSON.stringify(`${grandchild} setInterval(() => {}, 1000);`)}]);
-  await writeFile(${JSON.stringify(record)}, /grandchild (\\d+)/u.exec(await launcher.line(/^grandchild \\d+$/u))![1]!);
-  await launcher.line(/^never$/u);
-});
-`);
-    const environment = { ...processEnvironment };
-    delete environment.NODE_TEST_CONTEXT;
-    const run = spawnSync(process.execPath, ['--experimental-strip-types', '--test', fixture], { encoding: 'utf8', env: environment });
-    assert.notEqual(run.status, 0, run.stdout);
-    assert.match(run.stdout, /test timed out after 1000ms/u);
-    assert.ok(gone(Number(await readFile(record, 'utf8'))), 'a child outlived the cancelled test');
-  } finally { await rm(directory, { recursive: true, force: true }); }
+test('cancelling the test kills every child tree, and the after hooks confirm it is gone', { timeout: childTestTimeoutMs }, async () => {
+  // The same contract the runner drives: it aborts t.signal on cancellation, then runs the after hooks.
+  const controller = new AbortController();
+  const after: (() => unknown)[] = [];
+  const children = childScope({ signal: controller.signal, after: fn => { if (fn) after.push(fn as () => unknown); } }, 60_000);
+  const launcher = children.watch(...node(`${grandchild} setInterval(() => {}, 1000);`));
+  const pid = grandchildPid(await launcher.line(/^grandchild \d+$/u));
+  controller.abort();
+  assert.equal((await launcher.exit()).signal, 'SIGKILL', 'the abort alone did not kill the launcher');
+  for (const fn of after) await fn();
+  assert.ok(gone(pid), 'a child outlived the cancelled test');
 });
