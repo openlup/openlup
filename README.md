@@ -269,6 +269,7 @@ revision without copying moving gap counts into this page.
 ## Documentation and contribution
 
 - [Reader guide](packages/core/docs/guide/README.md), [glossary](packages/core/docs/guide/glossary.md) and [upgrades](packages/core/docs/guide/upgrade/README.md).
+- [Provider recipes catalog](https://github.com/openlup/recipes) and [provider recipe guide](packages/core/docs/guide/how-to/extend/provider-recipes.md).
 - [Contributing](CONTRIBUTING.md), [maintainer documentation](docs/platform/README.md) and [source map](docs/platform/SOURCE_MAP.md).
 - [Releases](https://github.com/openlup/openlup/releases) and [issue reports](https://github.com/openlup/openlup/issues).
 - [Security reporting](SECURITY.md), [governance](.github/GOVERNANCE.md) and [Code of Conduct](CODE_OF_CONDUCT.md).
