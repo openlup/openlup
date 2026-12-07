@@ -785,6 +785,7 @@ export type SyncAudience = Readonly<{
 export type ProfileProjection = Readonly<{
     email: string;
     externalReference: string;
+    phone?: string | null;
     fields: Readonly<Partial<Record<"givenName" | "familyName" | "locale", string>>>;
     properties: Readonly<Record<string, string | number | boolean>>;
 }>;
@@ -911,6 +912,7 @@ export interface MarketingSyncProvider {
     readonly consent: ConsentReadPort;
     readonly erasure: ErasurePort;
 }
+export type ConsentPushChannel = "email" | "sms";
 export type ConsentPushRequest = Readonly<Omit<SyncRequest<"profile.sync">, "operation" | "audience" | "payload"> & {
     operation: "consent.push";
 } & ({
@@ -920,12 +922,14 @@ export type ConsentPushRequest = Readonly<Omit<SyncRequest<"profile.sync">, "ope
     payload: Readonly<{
         action: "grant";
         consentEvidenceReference: string;
+        channel?: ConsentPushChannel;
     }>;
 } | {
     audience: SyncAudience;
     payload: Readonly<{
         action: "withdraw";
         consentEvidenceReference: string;
+        channel?: ConsentPushChannel;
     }>;
 })>;
 declare const pushReceiptBrand: unique symbol;
@@ -934,6 +938,7 @@ type PushReceipt = Readonly<{
     operation: "consent.push";
     request: ConsentPushRequest;
 }>;
+export type ConsentPushReceipt = PushReceipt;
 type PushFailure = Exclude<SyncFailure, {
     kind: "unknown";
 }> | (Omit<Extract<SyncFailure, {
@@ -1108,6 +1113,67 @@ export interface PublicIntakeDeliveryPort {
         message: PublicIntakeDeliveryMessage;
     }): Promise<PublicIntakeDeliveryResult>;
 }
+```
+## dist/communications/contracts/sms.d.ts
+
+```ts
+/**
+ * Provider-neutral SMS transport contract and pure pre-dispatch guards.
+ *
+ * Designed for browser- and server-shareable contract usage without any
+ * provider SDK, HTTP client, or environment dependency.
+ */
+export type SmsPurpose = "otp" | "dunning" | "transactional" | "marketing";
+export interface SmsSendRequest {
+    readonly idempotencyKey: string;
+    readonly toE164: string;
+    readonly fromOrMessagingServiceId?: string;
+    readonly body: string;
+    readonly purpose: SmsPurpose;
+    readonly consentVerified?: boolean;
+    readonly metadata?: Readonly<Record<string, string>>;
+}
+export type SmsSendRefusalReason = "invalid_recipient" | "missing_consent" | "rate_limited" | "provider_rejected" | "configuration_error";
+export type SmsSendResult = {
+    readonly ok: true;
+    readonly providerMessageId: string;
+    readonly status: "queued" | "sent";
+} | {
+    readonly ok: false;
+    readonly reason: SmsSendRefusalReason;
+    readonly retryable: boolean;
+    readonly message: string;
+};
+export interface SmsTransportCapabilities {
+    readonly transactional: boolean;
+    readonly marketing: boolean;
+    readonly otp: boolean;
+    readonly dunning: boolean;
+    readonly messagingServiceId: boolean;
+    readonly idempotencyKey: boolean;
+}
+export interface SmsTransport {
+    readonly providerKind: string;
+    readonly capabilities: SmsTransportCapabilities;
+    send(request: SmsSendRequest): Promise<SmsSendResult>;
+}
+/**
+ * Validates that a phone number conforms to strict E.164 format
+ * (`+` followed by country code `[1-9]` and 6 to 14 additional digits, 7-15 digits total).
+ */
+export declare function isValidE164Phone(value: unknown): value is string;
+/**
+ * Pure pre-dispatch guard for SMS send requests.
+ * Refuses invalid E.164 recipients and unverified marketing SMS at zero I/O.
+ */
+export declare function guardSmsSendRequest(request: SmsSendRequest): Extract<SmsSendResult, {
+    ok: false;
+}> | null;
+/**
+ * Wraps an `SmsTransport` so invalid E.164 numbers and unverified marketing SMS
+ * are refused at zero I/O before invoking the underlying provider transport.
+ */
+export declare function withSmsSendGuards(transport: SmsTransport): SmsTransport;
 ```
 ## dist/communications/contracts/transactionalDelivery.d.ts
 
@@ -1584,6 +1650,8 @@ export * from './ecommerceEvents.js';
 export * from './postgresEcommerceEvents.js';
 export { withCheckoutRecoverySendEvidence } from './checkoutRecoverySendEvidence.js';
 export * from './ecommerceEventPrivacy.js';
+export * from './contracts/sms.js';
+export * from './marketingSyncHelpers.js';
 ```
 ## dist/communications/integrationEventSignature.d.ts
 
@@ -1619,6 +1687,30 @@ export interface ManagedTransactionalDeliveryStoreClient {
 }
 /** Managed adapter over the three receipt RPCs; access scope belongs to its binding. */
 export declare function createManagedTransactionalDeliveryStore(client: ManagedTransactionalDeliveryStoreClient): TransactionalDeliveryReceiptStore;
+```
+## dist/communications/marketingSyncHelpers.d.ts
+
+```ts
+import type { ConsentPushChannel, ConsentPushReceipt, ConsentPushRequest, SyncReceipt, SyncRequest } from "./contracts/marketingSync.js";
+/**
+ * Creates a branded opaque subject reference from a validated non-email identifier.
+ * Rejects empty strings, control characters, and values containing `@` so raw email
+ * addresses cannot be passed as opaque subject references.
+ */
+export declare function createOpaqueSubjectReference(reference: string): SyncRequest["subjectReference"];
+/**
+ * Constructs a frozen `SyncReceipt` for an admitted marketing-sync mutation.
+ */
+export declare function createSyncReceipt<O extends "profile.sync" | "erasure.request">(request: SyncRequest<O>): SyncReceipt<O>;
+/**
+ * Constructs a frozen `ConsentPushReceipt` for an admitted consent-push mutation.
+ */
+export declare function createConsentPushReceipt(request: ConsentPushRequest): ConsentPushReceipt;
+/**
+ * Resolves the effective consent-push channel, defaulting to `"email"` when omitted
+ * for backward compatibility with existing email-only callers.
+ */
+export declare function resolveConsentPushChannel(request: ConsentPushRequest): ConsentPushChannel;
 ```
 ## dist/communications/nativeOperations.d.ts
 

@@ -8,6 +8,7 @@ export type SyncBinding = Readonly<{ account: string; environment: string; names
 export type SyncAudience = Readonly<{ kind: "account-wide" } | { kind: "audience"; reference: string }>;
 export type ProfileProjection = Readonly<{
   email: string; externalReference: string;
+  phone?: string | null;
   fields: Readonly<Partial<Record<"givenName" | "familyName" | "locale", string>>>;
   properties: Readonly<Record<string, string | number | boolean>>;
 }>;
@@ -79,18 +80,20 @@ export interface MarketingSyncProvider {
   readonly profiles: ProfileSyncPort; readonly consent: ConsentReadPort; readonly erasure: ErasurePort;
 }
 
+export type ConsentPushChannel = "email" | "sms";
 export type ConsentPushRequest = Readonly<
   Omit<SyncRequest<"profile.sync">, "operation" | "audience" | "payload"> & {
     operation: "consent.push";
   } & (
     { audience: Extract<SyncAudience, { kind: "audience" }>;
-      payload: Readonly<{ action: "grant"; consentEvidenceReference: string }> } |
+      payload: Readonly<{ action: "grant"; consentEvidenceReference: string; channel?: ConsentPushChannel }> } |
     { audience: SyncAudience;
-      payload: Readonly<{ action: "withdraw"; consentEvidenceReference: string }> }
+      payload: Readonly<{ action: "withdraw"; consentEvidenceReference: string; channel?: ConsentPushChannel }> }
   )>;
 declare const pushReceiptBrand: unique symbol; // private, same receipt style
 type PushReceipt = Readonly<{ [pushReceiptBrand]: "consent.push";
   operation: "consent.push"; request: ConsentPushRequest }>;
+export type ConsentPushReceipt = PushReceipt;
 type PushFailure = Exclude<SyncFailure, { kind: "unknown" }> |
   (Omit<Extract<SyncFailure, { kind: "unknown" }>, "receipt"> & { receipt?: PushReceipt });
 export type ConsentPushResult = Readonly<Pick<ConsentPushRequest,

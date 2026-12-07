@@ -56,3 +56,5 @@ export * from './postgresEcommerceEvents.js';
 
 export { withCheckoutRecoverySendEvidence } from './checkoutRecoverySendEvidence.js';
 export * from './ecommerceEventPrivacy.js';
+export * from './contracts/sms.js';
+export * from './marketingSyncHelpers.js';

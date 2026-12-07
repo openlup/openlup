@@ -834,6 +834,7 @@ export * from "./inquiryContent.js";
 export * from "./optOutContent.js";
 export type * from "./marketingSync.js";
 export type * from "./ecommerceEvents.js";
+export * from "./sms.js";
 ```
 ## dist/communications/contracts/inquiryContent.d.ts
 
@@ -981,6 +982,7 @@ export type SyncAudience = Readonly<{
 export type ProfileProjection = Readonly<{
     email: string;
     externalReference: string;
+    phone?: string | null;
     fields: Readonly<Partial<Record<"givenName" | "familyName" | "locale", string>>>;
     properties: Readonly<Record<string, string | number | boolean>>;
 }>;
@@ -1107,6 +1109,7 @@ export interface MarketingSyncProvider {
     readonly consent: ConsentReadPort;
     readonly erasure: ErasurePort;
 }
+export type ConsentPushChannel = "email" | "sms";
 export type ConsentPushRequest = Readonly<Omit<SyncRequest<"profile.sync">, "operation" | "audience" | "payload"> & {
     operation: "consent.push";
 } & ({
@@ -1116,12 +1119,14 @@ export type ConsentPushRequest = Readonly<Omit<SyncRequest<"profile.sync">, "ope
     payload: Readonly<{
         action: "grant";
         consentEvidenceReference: string;
+        channel?: ConsentPushChannel;
     }>;
 } | {
     audience: SyncAudience;
     payload: Readonly<{
         action: "withdraw";
         consentEvidenceReference: string;
+        channel?: ConsentPushChannel;
     }>;
 })>;
 declare const pushReceiptBrand: unique symbol;
@@ -1130,6 +1135,7 @@ type PushReceipt = Readonly<{
     operation: "consent.push";
     request: ConsentPushRequest;
 }>;
+export type ConsentPushReceipt = PushReceipt;
 type PushFailure = Exclude<SyncFailure, {
     kind: "unknown";
 }> | (Omit<Extract<SyncFailure, {
@@ -1745,6 +1751,67 @@ export declare function createShipmentExceptionContentFactory(input: {
 }): {
     shipmentExceptionEmailContent: (locale: Locale, vars: ShipmentExceptionEmailVars, signoff: string) => ShipmentExceptionEmailContent;
 };
+```
+## dist/communications/contracts/sms.d.ts
+
+```ts
+/**
+ * Provider-neutral SMS transport contract and pure pre-dispatch guards.
+ *
+ * Designed for browser- and server-shareable contract usage without any
+ * provider SDK, HTTP client, or environment dependency.
+ */
+export type SmsPurpose = "otp" | "dunning" | "transactional" | "marketing";
+export interface SmsSendRequest {
+    readonly idempotencyKey: string;
+    readonly toE164: string;
+    readonly fromOrMessagingServiceId?: string;
+    readonly body: string;
+    readonly purpose: SmsPurpose;
+    readonly consentVerified?: boolean;
+    readonly metadata?: Readonly<Record<string, string>>;
+}
+export type SmsSendRefusalReason = "invalid_recipient" | "missing_consent" | "rate_limited" | "provider_rejected" | "configuration_error";
+export type SmsSendResult = {
+    readonly ok: true;
+    readonly providerMessageId: string;
+    readonly status: "queued" | "sent";
+} | {
+    readonly ok: false;
+    readonly reason: SmsSendRefusalReason;
+    readonly retryable: boolean;
+    readonly message: string;
+};
+export interface SmsTransportCapabilities {
+    readonly transactional: boolean;
+    readonly marketing: boolean;
+    readonly otp: boolean;
+    readonly dunning: boolean;
+    readonly messagingServiceId: boolean;
+    readonly idempotencyKey: boolean;
+}
+export interface SmsTransport {
+    readonly providerKind: string;
+    readonly capabilities: SmsTransportCapabilities;
+    send(request: SmsSendRequest): Promise<SmsSendResult>;
+}
+/**
+ * Validates that a phone number conforms to strict E.164 format
+ * (`+` followed by country code `[1-9]` and 6 to 14 additional digits, 7-15 digits total).
+ */
+export declare function isValidE164Phone(value: unknown): value is string;
+/**
+ * Pure pre-dispatch guard for SMS send requests.
+ * Refuses invalid E.164 recipients and unverified marketing SMS at zero I/O.
+ */
+export declare function guardSmsSendRequest(request: SmsSendRequest): Extract<SmsSendResult, {
+    ok: false;
+}> | null;
+/**
+ * Wraps an `SmsTransport` so invalid E.164 numbers and unverified marketing SMS
+ * are refused at zero I/O before invoking the underlying provider transport.
+ */
+export declare function withSmsSendGuards(transport: SmsTransport): SmsTransport;
 ```
 ## dist/communications/contracts/subscriptionActivationActionRequired.d.ts
 

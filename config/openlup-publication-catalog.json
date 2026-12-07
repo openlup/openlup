@@ -6518,6 +6518,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/communications/contracts/sms.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/communications/contracts/subscriptionActivationActionRequired.ts",
       "class": "public-output"
     },
@@ -6690,6 +6694,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/communications/marketingSyncHelpers.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/communications/nativeOperations.ts",
       "class": "public-output"
     },
@@ -6759,6 +6767,10 @@
     },
     {
       "path": "packages/platform/src/communications/shipmentNotifications.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/smsAndMarketingConformance.ts",
       "class": "public-output"
     },
     {
@@ -11139,6 +11151,10 @@
     },
     {
       "path": "packages/platform/test/communications/resend/protocol.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/communications/smsAndMarketingConformance.test.ts",
       "class": "public-output"
     },
     {

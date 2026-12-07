@@ -224,6 +224,114 @@ export interface ScriptedCommunicationsFake<Calls extends Record<string, unknown
 /** Per-operation FIFO transport fake. Inputs, credentials, and response bodies are never logged. */
 export declare function createScriptedCommunicationsFake<Calls extends Record<string, unknown>>(): ScriptedCommunicationsFake<Calls>;
 ```
+## dist/communications/smsAndMarketingConformance.d.ts
+
+```ts
+import type { EcommerceEventExportRequest, EcommerceEventExportResult, EcommerceEventsPort } from "./contracts/ecommerceEvents.js";
+import type { ConsentPushPort, ConsentPushRequest, ConsentPushResult } from "./contracts/marketingSync.js";
+import { type SmsSendRequest, type SmsSendResult, type SmsTransport, type SmsTransportCapabilities } from "./contracts/sms.js";
+export interface SmsTransportConformanceAdapter {
+    readonly adapter: SmsTransport;
+    readonly readEffectCount: () => number;
+    /** Optional reader returning the idempotency key forwarded to the underlying transport. */
+    readonly readForwardedIdempotencyKey?: () => string | null | undefined;
+}
+export interface SmsTransportConformanceFixture {
+    readonly input: SmsSendRequest;
+    readonly expected: SmsSendResult;
+    /** Total external mutations performed by this one invocation. */
+    readonly expectedEffects: number;
+}
+export interface SmsTransportConformanceSubject {
+    readonly subjectId: string;
+    /** Fresh offline adapter and counter for each fixture; never use live credentials. */
+    readonly create: (input: SmsSendRequest) => SmsTransportConformanceAdapter | Promise<SmsTransportConformanceAdapter>;
+    readonly fixtures: readonly SmsTransportConformanceFixture[];
+    readonly sensitiveValues?: readonly string[];
+}
+export interface SmsTransportConformanceEvidence {
+    readonly subjects: readonly {
+        readonly subjectId: string;
+        readonly kind: "sms";
+        readonly providerKind: string;
+        readonly capabilities: SmsTransportCapabilities;
+        readonly cases: readonly string[];
+    }[];
+}
+/**
+ * Offline conformance proof for `SmsTransport` adapters.
+ * Verifies capabilities, transactional/dunning send, zero-I/O refusal on invalid E.164
+ * phone numbers, zero-I/O refusal on unverified marketing SMS, idempotency key forwarding,
+ * and retryable rate-limit handling.
+ */
+export declare function runSmsTransportConformance(subjects: readonly SmsTransportConformanceSubject[]): Promise<SmsTransportConformanceEvidence>;
+export interface EcommerceEventsConformanceAdapter {
+    readonly adapter: EcommerceEventsPort;
+    readonly readEffectCount: () => number;
+}
+export interface EcommerceEventsConformanceFixture {
+    readonly input: EcommerceEventExportRequest;
+    readonly context?: Readonly<{
+        signal?: AbortSignal;
+        deadlineMs?: number;
+    }>;
+    readonly expected: EcommerceEventExportResult;
+    /** Total external mutations performed by this one invocation. */
+    readonly expectedEffects: number;
+}
+export interface EcommerceEventsConformanceSubject {
+    readonly subjectId: string;
+    /** Fresh offline adapter and counter for each fixture; never use live credentials. */
+    readonly create: (input: EcommerceEventExportRequest) => EcommerceEventsConformanceAdapter | Promise<EcommerceEventsConformanceAdapter>;
+    readonly fixtures: readonly EcommerceEventsConformanceFixture[];
+    readonly sensitiveValues?: readonly string[];
+}
+export interface EcommerceEventsConformanceEvidence {
+    readonly subjects: readonly {
+        readonly subjectId: string;
+        readonly kind: "ecommerce-events";
+        readonly cases: readonly string[];
+    }[];
+}
+/**
+ * Offline conformance proof for `EcommerceEventsPort` adapters.
+ * Verifies accepted live event export, zero-I/O refusal semantics, and retryable
+ * backpressure with finite positive retry delays.
+ */
+export declare function runEcommerceEventsPortConformance(subjects: readonly EcommerceEventsConformanceSubject[]): Promise<EcommerceEventsConformanceEvidence>;
+export interface ConsentPushConformanceAdapter {
+    readonly adapter: ConsentPushPort;
+    readonly readEffectCount: () => number;
+}
+export interface ConsentPushConformanceFixture {
+    readonly input: ConsentPushRequest;
+    readonly expected: ConsentPushResult;
+    /** Total external mutations performed by this one invocation. */
+    readonly expectedEffects: number;
+    /** Reinvoke this exact mutation and prove no second external effect. */
+    readonly replay?: boolean;
+}
+export interface ConsentPushConformanceSubject {
+    readonly subjectId: string;
+    /** Fresh offline adapter and counter for each fixture; never use live credentials. */
+    readonly create: (input: ConsentPushRequest) => ConsentPushConformanceAdapter | Promise<ConsentPushConformanceAdapter>;
+    readonly fixtures: readonly ConsentPushConformanceFixture[];
+    readonly sensitiveValues?: readonly string[];
+}
+export interface ConsentPushConformanceEvidence {
+    readonly subjects: readonly {
+        readonly subjectId: string;
+        readonly kind: "consent-push";
+        readonly cases: readonly string[];
+    }[];
+}
+/**
+ * Offline conformance proof for `ConsentPushPort` adapters (email and SMS channels).
+ * Verifies capability scope, grant/withdraw handling, zero-I/O refusals, receipt identity,
+ * and idempotent mutation replay without duplicate external effects.
+ */
+export declare function runConsentPushPortConformance(subjects: readonly ConsentPushConformanceSubject[]): Promise<ConsentPushConformanceEvidence>;
+```
 ## dist/communications/testing/index.d.ts
 
 ```ts
@@ -233,4 +341,6 @@ export type { CommunicationsAdapterConformanceEvidence, CommunicationsAdapterCon
 export { createInMemoryEmailTransport } from "../emailTransport.js";
 export { createScriptedCommunicationsFake, ScriptedCommunicationsTransportError, } from "../scriptedCommunicationsFake.js";
 export type { RecordedCommunicationsFault, ScriptedCommunicationsFake, ScriptedCommunicationsOutcome, } from "../scriptedCommunicationsFake.js";
+export { runConsentPushPortConformance, runEcommerceEventsPortConformance, runSmsTransportConformance, } from "../smsAndMarketingConformance.js";
+export type { ConsentPushConformanceAdapter, ConsentPushConformanceEvidence, ConsentPushConformanceFixture, ConsentPushConformanceSubject, EcommerceEventsConformanceAdapter, EcommerceEventsConformanceEvidence, EcommerceEventsConformanceFixture, EcommerceEventsConformanceSubject, SmsTransportConformanceAdapter, SmsTransportConformanceEvidence, SmsTransportConformanceFixture, SmsTransportConformanceSubject, } from "../smsAndMarketingConformance.js";
 ```
