@@ -208,7 +208,8 @@ function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = f
       extensionFailure("source", ref, "owner");
     }
   }
-  inspectRoutineBodies(source.catalogue.objects, actual, profile, source.namespaces, source.declared?.keys);
+  inspectRoutineBodies(source.catalogue.objects, actual, profile, source.namespaces, source.declared?.keys,
+    source.catalogue.extensions);
   const expected = projectAuthority(before, actual, profile, source.declared?.keys);
   return { actual, expected };
 }

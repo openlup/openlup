@@ -293,43 +293,68 @@ export async function inspectGlobals(postgres, authority, mapping) {
 
 const SEARCH_PATH_MUTATION = /\b(?:SET\s+(?:(?:LOCAL|SESSION)\s+)?"?search_path"?\b|RESET\s+(?:"?search_path"?\b|ALL\b)|DISCARD\s+ALL\b|set_config\s*\(\s*'search_path')/iu;
 
-// The complete native inventory of stock pgcrypto 1.3 on PostgreSQL 17, by
-// signature and C symbol. Every other native routine refuses below.
+// The complete native inventory of stock pgcrypto 1.3 on PostgreSQL 17. Each
+// SHA-256 covers the pg_get_functiondef bytes after the schema qualifier:
+// name, arguments and defaults, result, volatility, strictness, parallel
+// safety, security mode, settings, library and symbol. Every other native
+// routine, or any byte difference, takes the routine policy and refuses.
+const PGCRYPTO_VERSION = "1.3";
 const PGCRYPTO_NATIVE_ROUTINES = new Map([
-  ["digest(text, text)", "pg_digest"], ["digest(bytea, text)", "pg_digest"],
-  ["hmac(text, text, text)", "pg_hmac"], ["hmac(bytea, bytea, text)", "pg_hmac"],
-  ["crypt(text, text)", "pg_crypt"], ["gen_salt(text)", "pg_gen_salt"], ["gen_salt(text, integer)", "pg_gen_salt_rounds"],
-  ["encrypt(bytea, bytea, text)", "pg_encrypt"], ["decrypt(bytea, bytea, text)", "pg_decrypt"],
-  ["encrypt_iv(bytea, bytea, bytea, text)", "pg_encrypt_iv"], ["decrypt_iv(bytea, bytea, bytea, text)", "pg_decrypt_iv"],
-  ["gen_random_bytes(integer)", "pg_random_bytes"], ["gen_random_uuid()", "pg_random_uuid"],
-  ["pgp_sym_encrypt(text, text)", "pgp_sym_encrypt_text"], ["pgp_sym_encrypt(text, text, text)", "pgp_sym_encrypt_text"],
-  ["pgp_sym_encrypt_bytea(bytea, text)", "pgp_sym_encrypt_bytea"], ["pgp_sym_encrypt_bytea(bytea, text, text)", "pgp_sym_encrypt_bytea"],
-  ["pgp_sym_decrypt(bytea, text)", "pgp_sym_decrypt_text"], ["pgp_sym_decrypt(bytea, text, text)", "pgp_sym_decrypt_text"],
-  ["pgp_sym_decrypt_bytea(bytea, text)", "pgp_sym_decrypt_bytea"], ["pgp_sym_decrypt_bytea(bytea, text, text)", "pgp_sym_decrypt_bytea"],
-  ["pgp_pub_encrypt(text, bytea)", "pgp_pub_encrypt_text"], ["pgp_pub_encrypt(text, bytea, text)", "pgp_pub_encrypt_text"],
-  ["pgp_pub_encrypt_bytea(bytea, bytea)", "pgp_pub_encrypt_bytea"], ["pgp_pub_encrypt_bytea(bytea, bytea, text)", "pgp_pub_encrypt_bytea"],
-  ["pgp_pub_decrypt(bytea, bytea)", "pgp_pub_decrypt_text"], ["pgp_pub_decrypt(bytea, bytea, text)", "pgp_pub_decrypt_text"],
-  ["pgp_pub_decrypt(bytea, bytea, text, text)", "pgp_pub_decrypt_text"],
-  ["pgp_pub_decrypt_bytea(bytea, bytea)", "pgp_pub_decrypt_bytea"], ["pgp_pub_decrypt_bytea(bytea, bytea, text)", "pgp_pub_decrypt_bytea"],
-  ["pgp_pub_decrypt_bytea(bytea, bytea, text, text)", "pgp_pub_decrypt_bytea"],
-  ["pgp_key_id(bytea)", "pgp_key_id_w"], ["armor(bytea)", "pg_armor"], ["armor(bytea, text[], text[])", "pg_armor"],
-  ["dearmor(text)", "pg_dearmor"], ["pgp_armor_headers(text)", "pgp_armor_headers"],
+  ["digest(text, text)", "15f74ebd16b09d17039edb6efd0ddadb6a976332d20611abdd9cc9ab1afbcd2d"],
+  ["digest(bytea, text)", "3566611f7fdabb5af3b29820dc48a199c2f79cad5bdf753f39668a03e10f1005"],
+  ["hmac(text, text, text)", "7d2a427ccbfdd4b5e3d3266c4cdbf82e3e3de3c5d98e44edf65308419ceb4681"],
+  ["hmac(bytea, bytea, text)", "0e6582007aab818821c25b4ff1ed70598338563115b31086f7152c0e1d2a456f"],
+  ["crypt(text, text)", "a64d8e9613a202afe0d39154e7943cec607006f85785a62fbc6bba503fee87c8"],
+  ["gen_salt(text)", "9bc3608c3323f602d9eb9434e0e4fc73e1e8786e8d09bd6a0434f77e56423d01"],
+  ["gen_salt(text, integer)", "cde741b6fa32eb8f189340d959dedffbb851b4040f5beb11452b642a4ec092b9"],
+  ["encrypt(bytea, bytea, text)", "2366efc7133fb8792095e4d707bd3a7b6395e303f68f2076e3f55d5e3153cff5"],
+  ["decrypt(bytea, bytea, text)", "c4a5b1a1d3ae7cd07ee7b28383944216a6c66aa59a1c1e607c7865911ea2aea5"],
+  ["encrypt_iv(bytea, bytea, bytea, text)", "f24a641b6ab8cbf89912c2a0570cb28821e91f1602c17bd2df1ad537f8045244"],
+  ["decrypt_iv(bytea, bytea, bytea, text)", "a5508fc48d4a3aaa300220b7b689d6a2486010304ccd6d7d0ed1abaabe2a5339"],
+  ["gen_random_bytes(integer)", "db15ae22eb5aa1fb3bfa0fb730528eff14ef755872f62ba48f04291eb66df8c8"],
+  ["gen_random_uuid()", "99a544f92fae8ec8a2bc0d434383ec90d6bd79970299256fb5a216829fe2f26d"],
+  ["pgp_sym_encrypt(text, text)", "fb37630f1756aad854493866cdac972c2b778aa6f0780ca06522e66df11e21f7"],
+  ["pgp_sym_encrypt_bytea(bytea, text)", "5045290acde4ec7ab65f4cfb8a293f3044fb6854d5603b44b58b276c9828e7f6"],
+  ["pgp_sym_encrypt(text, text, text)", "9d1ec501921f04f342f8568f9fb3ffba22e57da5f2c74269bf836568756bce41"],
+  ["pgp_sym_encrypt_bytea(bytea, text, text)", "7d213a7fd13ad26ebf87b7c557b43cd109a45053d91eca463869547feaf33c0f"],
+  ["pgp_sym_decrypt(bytea, text)", "0183fbd7bc1253768a2887f8b16f0cacc0069253442107c2e3206000f7cf1a57"],
+  ["pgp_sym_decrypt_bytea(bytea, text)", "76ac930b2d4d7da49b05dd7f5b4e15a0c3e9ec06cd26d714bc6cafe3e269559b"],
+  ["pgp_sym_decrypt(bytea, text, text)", "e3378dae607df60f0e36300176e95da8e134359dff05040d10a97310fa67e7ca"],
+  ["pgp_sym_decrypt_bytea(bytea, text, text)", "d5cb86d3a51fc5c985593c91cffc635b5ae4240c9ec47efd37985b87d9f5de41"],
+  ["pgp_pub_encrypt(text, bytea)", "d5d1607944f27bc3c6e846852a9d8838c1d8fd27ac32ce0f1c7225c9c43a99d3"],
+  ["pgp_pub_encrypt_bytea(bytea, bytea)", "4a50f87ca056d78ec34e29ea3cde7044671f74b3076dfa044a9abbc77551250f"],
+  ["pgp_pub_encrypt(text, bytea, text)", "01c90d382439cfaee7a8424b9b85b953b8589b7c05e2409a76138dd8a4c807e2"],
+  ["pgp_pub_encrypt_bytea(bytea, bytea, text)", "eefb95ee0403ae59674e3eae6cbd66656d02d9ce8a348fa739efe69d1fac4931"],
+  ["pgp_pub_decrypt(bytea, bytea)", "14f2c2ef8ec17897b1fc27ffd756228f03f82d7338ee38b2e7f40a34f49b91dc"],
+  ["pgp_pub_decrypt_bytea(bytea, bytea)", "2404159a5631d41dfdcafd99d09b2cbb5043c6abf8b52c2fea667e7d6ac8572d"],
+  ["pgp_pub_decrypt(bytea, bytea, text)", "c29d3a902f931cdd4d3df170775152c221a3c94ac92b70ce28d1ff0f628407d7"],
+  ["pgp_pub_decrypt_bytea(bytea, bytea, text)", "9f34d38b753e039f5201ead6f99000d8f13c1fbc286f3fc607868fe65bc4c2ac"],
+  ["pgp_pub_decrypt(bytea, bytea, text, text)", "3583d0240635fd4d7efe1635668173f6c4efd50c7cbf30f3f760fdd7d65a9a4e"],
+  ["pgp_pub_decrypt_bytea(bytea, bytea, text, text)", "eedc89c2e944d4a5bf78e608645505222f39b867ce9eda1a961466e1defab2dd"],
+  ["pgp_key_id(bytea)", "277a1539616c67061c63098eebfb6a71d692b3144cdc7be80371bdc3d9491299"],
+  ["armor(bytea)", "656215e3a1bf8b80fbb96c82c4fa29518ce7bdb77467a5e8140a10fc60d2c00a"],
+  ["armor(bytea, text[], text[])", "ea7dc2443423097d85ae549af39af57abbf6cde0df075786772193f3556b96ba"],
+  ["dearmor(text)", "bcf6db1e865e023568a80003b815c1fbc7983d366cd126d31b0098ffdf26a169"],
+  ["pgp_armor_headers(text)", "1315596bc7c89ba7333b940c1bda94b35a47a68bd96d550d82ed4fb97e458082"],
 ]);
 
-const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys) => {
-  const symbol = extension === "pgcrypto" && PGCRYPTO_NATIVE_ROUTINES.get(key[2] + "(" + key[3] + ")");
-  return Boolean(symbol) && preinstalledKeys.has(JSON.stringify(key)) && definition.language === "c" && definition.kind === "f"
-    && definition.settings === null && definition.body === symbol
-    && definition.sql.endsWith("\nAS '$libdir/pgcrypto', $function$" + symbol + "$function$\n");
+const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, extensions) => {
+  const pinned = extension === "pgcrypto" && PGCRYPTO_NATIVE_ROUTINES.get(key[2] + "(" + key[3] + ")");
+  const head = "CREATE OR REPLACE FUNCTION " + key[1] + ".";
+  return Boolean(pinned) && preinstalledKeys.has(JSON.stringify(key)) && /^[a-z_][a-z0-9_]*$/u.test(key[1])
+    && extensions.some(({ name, version }) => name === "pgcrypto" && version === PGCRYPTO_VERSION)
+    && definition.language === "c" && definition.kind === "f" && definition.settings === null
+    && !/\bDEFAULT\b/iu.test(definition.arguments ?? "DEFAULT")
+    && definition.sql.startsWith(head) && sha256Bytes(definition.sql.slice(head.length)) === pinned;
 };
 
-export function inspectRoutineBodies(objects, projector, profile, namespaces = [], preinstalledKeys = new Set()) {
+export function inspectRoutineBodies(objects, projector, profile, namespaces = [], preinstalledKeys = new Set(), extensions = []) {
   const excludedSchemas = new Set([...profile.excludedSchemas, ...profile.excludedExtensions.flatMap(({ schemas }) => schemas)]);
   const retained = new Set(["pg_catalog", ...objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1])]);
   for (const name of namespaces) if (!retained.has(name)) excludedSchemas.add(name);
   for (const [ordinal, object] of objects.entries()) {
     const { key, definition, extension } = object;
-    if (key[0] !== "routine" || extension === "pg_trgm" || stockNativeRoutine(object, preinstalledKeys)) continue;
+    if (key[0] !== "routine" || extension === "pg_trgm" || stockNativeRoutine(object, preinstalledKeys, extensions)) continue;
     const reference = "routine " + (ordinal + 1);
     const refuse = () => { throw new RestoreFailure("dependency", reference); };
     const mappedLiteral = (token) => ["string", "escape-string", "dollar-string"].includes(token.kind)

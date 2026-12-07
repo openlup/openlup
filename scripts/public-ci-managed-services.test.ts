@@ -153,20 +153,25 @@ describe("target-provided extension declarations", () => {
 
   it("admits native routines only from the pinned stock pgcrypto inventory", () => {
     const profile = { excludedSchemas: [], excludedExtensions: [], routineExceptions: [] };
-    const projector = { mapping: new Map() };
+    const projector = { mapping: new Map([["fixture_owner", "mapped_owner"]]) };
     const key = ["routine", "a3", "digest", "text, text"];
-    const native = (symbol: string) => ({ kind: "f", language: "c", settings: null, body: symbol, parsed: false,
-      sql: "CREATE OR REPLACE FUNCTION a3.digest(text, text)\n RETURNS bytea\n LANGUAGE c\n IMMUTABLE PARALLEL SAFE STRICT\n"
-        + "AS '$libdir/pgcrypto', $function$" + symbol + "$function$\n" });
-    const inspect = (object: object, preinstalled = [key]) => () => inspectRoutineBodies([object], projector, profile, [],
-      new Set(preinstalled.map((entry) => JSON.stringify(entry))));
-    const stock = { key, definition: native("pg_digest"), extension: "pgcrypto" };
+    // pg_get_functiondef bytes of stock pgcrypto 1.3 digest(text, text) on PostgreSQL 17.
+    const sql = "CREATE OR REPLACE FUNCTION a3.digest(text, text)\n RETURNS bytea\n LANGUAGE c\n IMMUTABLE PARALLEL SAFE STRICT\n"
+      + "AS '$libdir/pgcrypto', $function$pg_digest$function$\n";
+    const definition = { kind: "f", language: "c", settings: null, body: "pg_digest", parsed: false, sql, arguments: "text, text" };
+    const stock = { key, definition, extension: "pgcrypto" };
+    const inspect = (object: object, { preinstalled = [key], version = "1.3" } = {}) => () => inspectRoutineBodies([object], projector, profile, [],
+      new Set(preinstalled.map((entry) => JSON.stringify(entry))), [{ name: "pgcrypto", version }]);
     expect(inspect(stock)).not.toThrow();
     const unlisted = ["routine", "a3", "digest", "text, integer"];
+    const withDefault = "text, text DEFAULT 'fixture_owner'::text";
     for (const refused of [
-      inspect({ ...stock, extension: "another_probe" }), inspect(stock, []),
-      inspect({ ...stock, definition: native("pg_hmac") }), inspect({ ...stock, key: unlisted }, [unlisted]),
-      inspect({ ...stock, definition: { ...native("pg_digest"), sql: native("pg_digest").sql.replace("$libdir/pgcrypto", "$libdir/other") } }),
+      inspect({ ...stock, extension: "another_probe" }), inspect(stock, { preinstalled: [] }), inspect(stock, { version: "1.2" }),
+      inspect({ ...stock, key: unlisted }, { preinstalled: [unlisted] }),
+      inspect({ ...stock, definition: { ...definition, sql: sql.replace("pg_digest", "pg_hmac") } }),
+      inspect({ ...stock, definition: { ...definition, sql: sql.replace("$libdir/pgcrypto", "$libdir/other") } }),
+      inspect({ ...stock, definition: { ...definition, arguments: withDefault, sql: sql.replace("(text, text)", "(" + withDefault + ")") } }),
+      inspect({ ...stock, definition: { ...definition, sql: sql.replace("IMMUTABLE", "VOLATILE") } }),
     ]) expect(refused).toThrow("restore/dependency (routine 1)");
   });
 

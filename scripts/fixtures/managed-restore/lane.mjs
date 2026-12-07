@@ -569,9 +569,12 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
     if (name === "restore_view_probe") {
       const view = await bind(value);
       await run(view, ["--preflight-only", ...delta]);
-      for (const column of [0, 1]) {
-        onTarget(seedSecurityLabel("'a3.projected'::regclass", "pg_class", column));
-        await refuse(view, "target extension 1 member 1 security labels");
+      for (const [seed, reason] of [
+        ...[0, 1].map((column) => [seedSecurityLabel("'a3.projected'::regclass", "pg_class", column), "target extension 1 member 1 security labels"]),
+        [seedSecurityLabel("'a3'::regnamespace", "pg_namespace"), "target namespace 1 security labels"],
+      ]) {
+        onTarget(seed);
+        await refuse(view, reason);
         onTarget(clearSecurityLabel);
       }
       const reinstall = "DROP EXTENSION restore_view_probe; DROP SCHEMA a3;" + install;
@@ -584,9 +587,14 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
       await run(view, delta);
       requireFixture(onTarget("SELECT value FROM a3.projected;") === "1", "preinstalled view and generated companions survive streamed restore");
       const auth = await launchHealthy();
-      onTarget(seedSecurityLabel("'a3.projected'::regclass", "pg_class", 1));
-      await refuse(view, "target extension 1 member 1 security labels", [["--verify-only", ...delta]]);
-      onTarget(clearSecurityLabel);
+      for (const [seed, reason] of [
+        [seedSecurityLabel("'a3.projected'::regclass", "pg_class", 1), "target extension 1 member 1 security labels"],
+        [seedSecurityLabel("'a3'::regnamespace", "pg_namespace"), "target namespace 1 security labels"],
+      ]) {
+        onTarget(seed);
+        await refuse(view, reason, [["--verify-only", ...delta]]);
+        onTarget(clearSecurityLabel);
+      }
       await run(view, ["--verify-only", ...delta]);
       await auth?.();
     } else {
