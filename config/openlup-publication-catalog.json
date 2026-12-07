@@ -13470,6 +13470,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/ast-grep/rule-tests/starter-no-legacy-review-anchor-test.yml",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/ast-grep/rule-tests/starter-no-legacy-review-anchor-tsx-test.yml",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/ast-grep/rules/bff-database-through-ports.yml",
       "class": "public-output"
     },
@@ -13487,6 +13495,10 @@
     },
     {
       "path": "scripts/ast-grep/rules/recipes-no-ambient-fetch.yml",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/ast-grep/rules/starter-no-legacy-review-anchor.yml",
       "class": "public-output"
     },
     {
