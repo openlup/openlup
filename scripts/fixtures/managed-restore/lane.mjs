@@ -231,6 +231,10 @@ const extensionTrigger = ({ event = "ddl_command_end", tag = "CREATE TABLE", han
   `CREATE EVENT TRIGGER ${name} ON ${event} WHEN TAG IN ('${tag}') EXECUTE FUNCTION a3.${handler}();`;
 const extensionSchemas = "CREATE SCHEMA a3 AUTHORIZATION postgres;";
 const installCrypto = "SET ROLE postgres; CREATE EXTENSION pgcrypto WITH SCHEMA a3; RESET ROLE;";
+// The pinned image has no label provider, so the bootstrap superuser seeds the catalogue row.
+const seedSecurityLabel = (object, catalogue, column = 0) => `INSERT INTO pg_catalog.pg_seclabel
+  VALUES (${object}, 'pg_catalog.${catalogue}'::regclass, ${column}, 'fixture', 'synthetic label');`;
+const clearSecurityLabel = "DELETE FROM pg_catalog.pg_seclabel WHERE provider='fixture';";
 const recreateTrigger = (overrides) => "ALTER EXTENSION restore_ddl_probe DROP EVENT TRIGGER a3_probe; DROP EVENT TRIGGER a3_probe;"
   + extensionTrigger(overrides) + "ALTER EXTENSION restore_ddl_probe ADD EVENT TRIGGER a3_probe;";
 const extensionScripts = {
@@ -288,7 +292,9 @@ const extensionFootprint = `SELECT pg_catalog.md5(jsonb_build_array(
     (SELECT jsonb_agg(to_jsonb(e) ORDER BY oid) FROM pg_extension e),
     (SELECT jsonb_agg(to_jsonb(d) ORDER BY classid,objid,objsubid,refobjid,deptype) FROM pg_depend d WHERE objid>=16384),
     (SELECT jsonb_agg(to_jsonb(p) ORDER BY oid) FROM pg_proc p WHERE oid>=16384),
-    (SELECT jsonb_agg(to_jsonb(t) ORDER BY oid) FROM pg_event_trigger t)
+    (SELECT jsonb_agg(to_jsonb(t) ORDER BY oid) FROM pg_event_trigger t),
+    (SELECT jsonb_agg(to_jsonb(d) ORDER BY classoid,objoid,objsubid) FROM pg_description d WHERE objoid>=16384),
+    (SELECT jsonb_agg(to_jsonb(s) ORDER BY classoid,objoid,objsubid,provider) FROM pg_seclabel s)
   )::text);`;
 
 async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, onTarget, resetTarget, dropTarget, launchHealthy,
@@ -313,11 +319,14 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
     await run(cli, ["--capture-fence-baseline", ...delta]);
     return cli;
   };
-  const refuse = async (cli, reason) => {
+  const refuse = async (cli, reason, phases = [["--preflight-only", ...delta], delta]) => {
     const before = fingerprint();
     const beforeSource = onSource(FINGERPRINT) + onSource(extensionFootprint);
+    const receipt = join(cli.capture, "restored.json");
+    const readReceipt = () => existsSync(receipt) ? readFileSync(receipt, "utf8") : null;
+    const previousReceipt = readReceipt();
     let write = false;
-    for (const tail of [["--preflight-only", ...delta], delta]) {
+    for (const tail of phases) {
       await run(cli, tail, reason, {
         spawn(command, commandArgs, options) {
           write ||= options.env.PGOPTIONS?.includes("default_transaction_read_only=off") ?? false;
@@ -333,7 +342,7 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
       });
     }
     requireFixture(!write && before === fingerprint() && beforeSource === onSource(FINGERPRINT) + onSource(extensionFootprint)
-      && !existsSync(join(cli.capture, "restored.json")), "unchanged catalogues and roles after " + reason);
+      && readReceipt() === previousReceipt, "unchanged catalogues, roles and receipt after " + reason);
   };
   const installProbe = (sql, version) => sql(extensionSchemas
     + `CREATE EXTENSION restore_ddl_probe WITH SCHEMA a3 VERSION '${version}';
@@ -390,8 +399,26 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
   installProbe(onSource, "2.1");
   installProbe(onTarget, "2.1");
   const probe = fixtureDeclaration(onSource, "restore_ddl_probe");
+  // The archive omits member comments, so a source-only comment refuses before writes.
+  onSource("COMMENT ON FUNCTION a3.probe() IS 'Synthetic member comment';");
+  await refuse(await bind(probe), "target extension 1 member 3 comment");
+  onSource("COMMENT ON FUNCTION a3.probe() IS NULL;");
+  // A pg_database_owner grant reaches different principals under different database owners.
+  for (const sql of [onSource, onTarget]) {
+    sql("SET ROLE postgres; REVOKE EXECUTE ON FUNCTION a3.probe() FROM PUBLIC; GRANT EXECUTE ON FUNCTION a3.probe() TO pg_database_owner;");
+  }
+  onSource("ALTER DATABASE fixture_source OWNER TO fixture_reader;");
+  await refuse(await bind(probe), "target declaration database owner");
+  onSource("ALTER DATABASE fixture_source OWNER TO postgres;");
+  for (const sql of [onSource, onTarget]) {
+    removeProbe(sql);
+    installProbe(sql, "2.1");
+  }
   const exact = await bind(probe);
   await run(exact, ["--preflight-only", ...delta]);
+  onTarget(seedSecurityLabel("'a3.probe()'::regprocedure", "pg_proc"));
+  await refuse(exact, "target extension 1 member 3 security labels");
+  onTarget(clearSecurityLabel);
   requireFixture(onTarget(`SET ROLE postgres; SELECT NOT (rolsuper OR rolreplication OR rolbypassrls)
     AND NOT pg_has_role(current_user,'ci_bootstrap','SET') FROM pg_roles WHERE rolname=current_user;`) === "t", "restricted DDL probe writer");
   for (const [seed, undo, reason] of [
@@ -454,25 +481,31 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
   await run(fresh(), ["--pre-fence-capture"], "definition");
   onTarget(extensionHandler());
   onSource(extensionHandler());
-  let drifted;
-  await run(exact, delta, "target extension 1 member 1 enabled", {
-    async beforeTargetAdmission(session) {
-      const command = session.command.bind(session);
-      session.command = (input, check, ...rest) => {
-        requireFixture(typeof input !== "string" || !input.startsWith("BEGIN ISOLATION LEVEL REPEATABLE READ READ WRITE;"),
-          "serialized declaration refusal precedes the writable transaction");
-        return command(input, check, ...rest);
-      };
-    },
-    checkpoint(name) {
-      if (name === "archive-closed") {
-        onTarget("ALTER EVENT TRIGGER a3_probe DISABLE;");
-        drifted = fingerprint();
-      }
-    },
-  });
-  requireFixture(drifted === fingerprint(), "serialized refusal leaves the target as observed");
-  onTarget("ALTER EVENT TRIGGER a3_probe ENABLE;");
+  // Drift planted right after the restore lock is granted refuses before the writable transaction.
+  for (const [sql, seed, undo, reason] of [
+    [onTarget, "ALTER EVENT TRIGGER a3_probe DISABLE;", "ALTER EVENT TRIGGER a3_probe ENABLE;", "target extension 1 member 1 enabled"],
+    [onSource, extensionHandler("PERFORM 4"), extensionHandler(), "source extension 1 member 3 definition"],
+  ]) {
+    let drifted;
+    await run(exact, delta, reason, {
+      async beforeTargetAdmission(session) {
+        const command = session.command.bind(session);
+        session.command = async (input, check, ...rest) => {
+          requireFixture(typeof input !== "string" || !input.startsWith("BEGIN ISOLATION LEVEL REPEATABLE READ READ WRITE;"),
+            "serialized declaration refusal precedes the writable transaction");
+          const result = await command(input, check, ...rest);
+          if (typeof input === "string" && input.startsWith("SELECT pg_catalog.pg_advisory_lock(")) {
+            sql(seed);
+            drifted = fingerprint();
+          }
+          return result;
+        };
+      },
+    });
+    requireFixture(drifted === fingerprint() && !existsSync(join(exact.capture, "restored.json")),
+      "serialized refusal leaves the target as observed");
+    sql(undo);
+  }
   const before = fingerprint();
   let liveCreate = false;
   let applied = false;
@@ -537,6 +570,11 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
     if (name === "restore_view_probe") {
       const view = await bind(value);
       await run(view, ["--preflight-only", ...delta]);
+      for (const column of [0, 1]) {
+        onTarget(seedSecurityLabel("'a3.projected'::regclass", "pg_class", column));
+        await refuse(view, "target extension 1 member 1 security labels");
+        onTarget(clearSecurityLabel);
+      }
       const reinstall = "DROP EXTENSION restore_view_probe; DROP SCHEMA a3;" + install;
       onTarget("CREATE TABLE a3.extra_table (); ALTER EXTENSION restore_view_probe ADD TABLE a3.extra_table;");
       await refuse(view, "extra member or companion");
@@ -546,6 +584,12 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
       onTarget(reinstall);
       await run(view, delta);
       requireFixture(onTarget("SELECT value FROM a3.projected;") === "1", "preinstalled view and generated companions survive streamed restore");
+      const auth = await launchHealthy();
+      onTarget(seedSecurityLabel("'a3.projected'::regclass", "pg_class", 1));
+      await refuse(view, "target extension 1 member 1 security labels", [["--verify-only", ...delta]]);
+      onTarget(clearSecurityLabel);
+      await run(view, ["--verify-only", ...delta]);
+      await auth?.();
     } else {
       // F0 refuses the unsupported source inventory before it can be sealed.
       document(value);

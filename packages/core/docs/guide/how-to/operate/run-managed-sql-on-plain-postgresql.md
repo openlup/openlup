@@ -700,8 +700,9 @@ Reuse an empty target after pre-write refusal. Discard failed or uncertain write
 Install the selected build on the sealed target before preflight. Keep the
 declaration outside the capture directory and pass it to every fenced phase.
 The runner binds the exact file bytes to
-F0, the fenced baseline and the accepted restore. Changing even the formatting
-requires fresh capture from F0. The installed versions must match by default.
+the pre-fence capture, the fenced baseline and the accepted restore. Changing
+even the formatting requires a new pre-fence capture. The installed versions
+must match by default.
 An omitted file or an empty declaration adds zero extensions to the selection.
 The stock `pg_trgm` install always uses the source version and schema.
 
@@ -762,13 +763,15 @@ WHERE e.extname = 'empty_probe'
   `pg_class.relowner`, `pg_type.typowner` and `pg_event_trigger.evtowner` for
   the owner pins, as applicable.
 
-Preinstalled objects must match the admitted owner and member privileges,
+Both databases must have the same projected owner. Preinstalled objects must
+match the admitted owner, comments and member privileges,
 including the underlying extension ACL and effective privileges after replay.
 A privileged source bootstrap owner can bind to the target's provisioned
 bootstrap identity. The restricted writer receives no role grant for it.
-Stored-data members, extension configuration relations, view defaults,
-additional attached objects and metadata operations outside the writer's
-authority cause pre-write refusal.
+Stored-data members, extension configuration relations, security labels,
+view defaults, additional attached objects, native routines other than stock
+`pgcrypto` and metadata operations outside the writer's authority cause
+pre-write refusal.
 
 Only one root per file can carry a directed version pair. Add the
 `versionPair` block to that root and keep the source version in `extversion`.

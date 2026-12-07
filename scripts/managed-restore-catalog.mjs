@@ -309,6 +309,7 @@ function extensionMembers(names) {
     SELECT a.*,EXISTS (SELECT FROM members m WHERE (m.root,m.classid,m.oid,m.subid)=(a.root,a.classid,a.oid,a.subid)) FROM attached a
   )
   SELECT o.root,o.classid::bigint,o.oid::bigint,o.subid,i.type,i.identity,i.schema,o.deptype AS "dependencyType",o.generated,o."extensionMember",
+    EXISTS (SELECT FROM pg_catalog.pg_seclabel s WHERE s.classoid=o.classid AND s.objoid=o.oid) AS "securityLabels",
     CASE WHEN o.view IS NOT NULL THEN jsonb_build_object('type',v.type,'identity',v.identity) END AS "dependsOn",
     CASE WHEN t.oid IS NOT NULL THEN jsonb_build_object('name',t.evtname,'event',t.evtevent,'enabled',t.evtenabled,
       'tags',CASE WHEN t.evttags IS NULL THEN NULL ELSE ARRAY(SELECT tag FROM unnest(t.evttags) tag ORDER BY tag COLLATE "C") END,
@@ -362,6 +363,8 @@ export function checkExtensionInventory(root, rows, objects, side, reference) {
         if (row.extensionMember !== (pin.extensionMember ?? false)
           || (row.dependencies ?? []).filter(([type]) => type === "e").length !== Number(row.extensionMember)) refuse("membership");
       } else if (!["function", "procedure", "view", "event trigger"].includes(pin.type)) refuse("unsupported member kind");
+      // A label provider's access control is outside the catalogue comparison.
+      if (row.securityLabels) refuse("security labels");
       if (row.unsupportedView) refuse("attached view structure");
       const object = objects.get(addressId(row));
       if (row.trigger) {

@@ -10,7 +10,7 @@ import { RestorePostgres } from "./managed-restore-pg.mjs";
 import { checkDeclarationExclusions } from "./managed-restore.mjs";
 import { checkExtensionInventory, checkExtensionRoot, effectivePrivileges, extensionPairReceipts } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, archiveToc, frameArchive, inspectArchiveAcl } from "./managed-restore-stream.mjs";
-import { projectRoles, proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
+import { inspectRoutineBodies, projectRoles, proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
 import { applyTarget, inspectTarget, targetPlan } from "./managed-restore-target.mjs";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
@@ -161,11 +161,30 @@ describe("target-provided extension declarations", () => {
     expect(checkExtensionInventory(viewRoot, [viewRow, ruleRow], projection, "target", "extension 1")).toHaveLength(2);
   });
 
+  it("admits native routines only from the pinned stock pgcrypto inventory", () => {
+    const profile = { excludedSchemas: [], excludedExtensions: [], routineExceptions: [] };
+    const projector = { mapping: new Map() };
+    const key = ["routine", "a3", "digest", "text, text"];
+    const native = (symbol: string) => ({ kind: "f", language: "c", settings: null, body: symbol, parsed: false,
+      sql: "CREATE OR REPLACE FUNCTION a3.digest(text, text)\n RETURNS bytea\n LANGUAGE c\n IMMUTABLE PARALLEL SAFE STRICT\n"
+        + "AS '$libdir/pgcrypto', $function$" + symbol + "$function$\n" });
+    const inspect = (object: object, preinstalled = [key]) => () => inspectRoutineBodies([object], projector, profile, [],
+      new Set(preinstalled.map((entry) => JSON.stringify(entry))));
+    const stock = { key, definition: native("pg_digest"), extension: "pgcrypto" };
+    expect(inspect(stock)).not.toThrow();
+    const unlisted = ["routine", "a3", "digest", "text, integer"];
+    for (const refused of [
+      inspect({ ...stock, extension: "another_probe" }), inspect(stock, []),
+      inspect({ ...stock, definition: native("pg_hmac") }), inspect({ ...stock, key: unlisted }, [unlisted]),
+      inspect({ ...stock, definition: { ...native("pg_digest"), sql: native("pg_digest").sql.replace("$libdir/pgcrypto", "$libdir/other") } }),
+    ]) expect(refused).toThrow("restore/dependency (routine 1)");
+  });
+
   it("keeps target-provided safe diagnostics and receipts free of raw child output and definitions", async () => {
     const marker = "A3_SYNTHETIC_DIAGNOSTIC_MARKER";
     expect(() => checkExtensionInventory({ ...pairRoot, members: [member] }, [memberRow], memberObject(marker), "target", "extension 1"))
       .toThrow(/^restore\/extension \(target extension 1 member 1 definition\)\./u);
-    const postgres = new RestorePostgres({ PATH: process.env.PATH }, (_command, _args, options) =>
+    const postgres = new RestorePostgres({}, (_command, _args, options) =>
       spawn(process.execPath, ["-e", "console.log(process.argv[1]); console.error(process.argv[1]); process.exitCode = 7;", marker], options));
     await expect(postgres.localToolchain()).rejects.toThrow(/^restore\/client \(psql, exit 7\)\. Use the pinned PostgreSQL 17 tools and check the connection configuration\.$/u);
     const failed = new RestorePostgres({}, () => { throw new Error(marker); });
