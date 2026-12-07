@@ -1337,3 +1337,59 @@ it("releases committed purchase reservations on full provider refund while prese
   });
   expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 4, available_quantity: 16 });
 });
+
+it.each([
+  ["cancel", {}, "cancelled"],
+  ["pause", { pausePreset: "2_weeks" }, "paused"],
+] as const)("releases committed purchase reservations on full provider refund after an activated initial subscription is %s", async (action, payload, expectedSubStatus) => {
+  const f = await stock(10);
+  const pastExpiry = later(24);
+  const subOrder = await providerBackedOrder(f, [3], later(0.5));
+  await call(admin, "subscription_declare_provisional_activation", [randomUUID(), subOrder.input.orderId, 28, AT]);
+
+  const captureEvent = await call(runtime, "payment_provider_event_ingest", [
+    "synthetic-provider", `evt-cap:${subOrder.input.orderId}`, "payment.succeeded", `charge_${subOrder.attemptId}`,
+    subOrder.intentId, subOrder.attemptId, subOrder.totalMinor, "XXX", true,
+    { __paymentTruth: { fingerprint: "b".repeat(64), capturedAmountBasis: "provider_capture_v1" } },
+  ]);
+  await call(runtime, "payment_provider_result_apply", [
+    `apply-cap:${subOrder.input.orderId}`, subOrder.intentId, captureEvent.paymentEvent.id, "succeeded",
+    AT, null, null, null, "dunning", "/recover", "recovered", null,
+  ]);
+  expect((await rows(subOrder.input.orderId))[0].header).toMatchObject({ status: "committed", expires_at: null });
+
+  const activation = await call(runtime, "subscription_activate_from_captured_payment", [
+    randomUUID(),
+    subOrder.input.orderId,
+    createHash("sha256").update(subOrder.intentId).digest("hex"),
+  ]);
+  const subscriptionId = activation.subscriptionId as string;
+  const clientId = (await admin.query("SELECT client_id FROM public.commerce_orders WHERE id=$1", [subOrder.input.orderId])).rows[0].client_id as string;
+
+  expect(await call(runtime, "subscription_command_apply", [
+    randomUUID(), clientId, `${action}:${subOrder.input.orderId}`, subscriptionId, action, payload, later(1),
+  ])).toMatchObject({ status: "applied" });
+  expect((await admin.query("SELECT status FROM public.subscriptions WHERE id=$1", [subscriptionId])).rows)
+    .toEqual([{ status: expectedSubStatus }]);
+
+  // Cancelling or pausing before first shipment leaves the paid purchase hold committed until refunded.
+  expect((await rows(subOrder.input.orderId))[0].header).toMatchObject({ status: "committed", expires_at: null });
+  expect(await budget(f, pastExpiry)).toMatchObject({ hard_hold_quantity: 3, available_quantity: 7 });
+
+  // Full provider refund must still release the committed purchase hold and restore full ATP.
+  const refundEvent = await call(runtime, "payment_provider_event_ingest", [
+    "synthetic-provider", `evt-refund:${subOrder.input.orderId}`, "payment.refunded", `charge_${subOrder.attemptId}`,
+    subOrder.intentId, subOrder.attemptId, subOrder.totalMinor, "XXX", true, {},
+  ]);
+  expect(await call(runtime, "payment_refund_apply_result", [
+    `apply-refund:${subOrder.input.orderId}`, subOrder.intentId, refundEvent.paymentEvent.id, "refunded",
+    pastExpiry, null, null, null,
+  ])).toMatchObject({ paymentResult: { status: "refunded", replayed: false } });
+  expect((await rows(subOrder.input.orderId))[0].header).toMatchObject({
+    status: "released",
+    terminal_reason: "subscription_activation_refunded",
+    expires_at: null,
+  });
+  expect(await port().expireReservations({ now: later(100) })).toMatchObject({ expiredCount: 0 });
+  expect(await budget(f, later(100))).toMatchObject({ hard_hold_quantity: 0, available_quantity: 10 });
+});

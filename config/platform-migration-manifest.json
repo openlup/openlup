@@ -1027,7 +1027,7 @@
     },
     {
       "file": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
-      "sha256": "6b0ca76d285c35e26d76fb2b75fbd2d244c674aba2a5896aaf78451acbef8e00"
+      "sha256": "96b20b32f4a2bff4b2277ad38a47a4a961665850c3ce5eb6b08665dbb24dd1ed"
     },
     {
       "file": "db/platform/migrations/20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql",
@@ -1038,7 +1038,7 @@
       "sha256": "6f3890b98684a33d1611e892b2c657cc8631c01112b44922f0963c184fd26fb1"
     }
   ],
-  "objectInventorySha256": "4025901aea5a68fbf69fee1882a6127cef2284bb868189fad8a32678841c28c3",
+  "objectInventorySha256": "9305bda129400f49dd9c224967e3978a7f978908eb16fa844352cd39eb826e1e",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2091,7 +2091,7 @@
       },
       {
         "file": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
-        "sha256": "6b0ca76d285c35e26d76fb2b75fbd2d244c674aba2a5896aaf78451acbef8e00"
+        "sha256": "96b20b32f4a2bff4b2277ad38a47a4a961665850c3ce5eb6b08665dbb24dd1ed"
       },
       {
         "file": "db/platform/migrations/20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql",
@@ -2104,10 +2104,10 @@
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "ef7c79a0933f9144db9b4f4635719c24e6262fd24a4dcf6318d8736eea01a2a5"
+        "withRestore": "2288cb5dd73b68b59764ec715347a0c74de2fb1adb7d748f3be7d3b9d0081b7c"
       },
       "separateMigrator": {
-        "withRestore": "baa68dfa4e7e25002490266c13e0a2d1029c8e09e9ffbb4bbc17c02a3d5b5b71"
+        "withRestore": "43be77effaf776e3276057427f64b0db71a3a9b93525e104922f6baa29d01443"
       }
     }
   },
@@ -3155,7 +3155,7 @@
       },
       {
         "file": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
-        "sha256": "6b0ca76d285c35e26d76fb2b75fbd2d244c674aba2a5896aaf78451acbef8e00"
+        "sha256": "96b20b32f4a2bff4b2277ad38a47a4a961665850c3ce5eb6b08665dbb24dd1ed"
       },
       {
         "file": "db/platform/migrations/20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql",
@@ -3167,8 +3167,8 @@
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "eea6ef80870744aacaa938cad6814e8d1d0827eaba0f02e15e6778599b55afe6",
-      "operatorProvisioned": "3c1d3653745de51323757f0778891a65c3bb3e9fd7d22d692a11cc38b21e8d65"
+      "installerManaged": "102227b254b01eaca522a2e19d717dba1c847ff3e361cda0439565d331c6d16d",
+      "operatorProvisioned": "1672dea71ea186422a94eeb1116eea8bbf7f280012c31501e3ad03602ac46924"
     }
   }
 }

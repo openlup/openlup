@@ -4,7 +4,7 @@
       "legacy": {
         "count": 259,
         "exactTailCount": 149,
-        "objectInventorySha256": "4025901aea5a68fbf69fee1882a6127cef2284bb868189fad8a32678841c28c3",
+        "objectInventorySha256": "9305bda129400f49dd9c224967e3978a7f978908eb16fa844352cd39eb826e1e",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
@@ -16,7 +16,7 @@
           },
           {
             "file": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
-            "sha256": "6b0ca76d285c35e26d76fb2b75fbd2d244c674aba2a5896aaf78451acbef8e00"
+            "sha256": "96b20b32f4a2bff4b2277ad38a47a4a961665850c3ce5eb6b08665dbb24dd1ed"
           },
           {
             "file": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
@@ -1047,7 +1047,7 @@
       "bootstrap": {
         "count": 265,
         "exactTailCount": 150,
-        "objectInventorySha256": "ef7c79a0933f9144db9b4f4635719c24e6262fd24a4dcf6318d8736eea01a2a5",
+        "objectInventorySha256": "2288cb5dd73b68b59764ec715347a0c74de2fb1adb7d748f3be7d3b9d0081b7c",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
@@ -1059,7 +1059,7 @@
           },
           {
             "file": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
-            "sha256": "6b0ca76d285c35e26d76fb2b75fbd2d244c674aba2a5896aaf78451acbef8e00"
+            "sha256": "96b20b32f4a2bff4b2277ad38a47a4a961665850c3ce5eb6b08665dbb24dd1ed"
           },
           {
             "file": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
@@ -2114,7 +2114,7 @@
       "separate": {
         "count": 265,
         "exactTailCount": 150,
-        "objectInventorySha256": "baa68dfa4e7e25002490266c13e0a2d1029c8e09e9ffbb4bbc17c02a3d5b5b71",
+        "objectInventorySha256": "43be77effaf776e3276057427f64b0db71a3a9b93525e104922f6baa29d01443",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
@@ -2126,7 +2126,7 @@
           },
           {
             "file": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
-            "sha256": "6b0ca76d285c35e26d76fb2b75fbd2d244c674aba2a5896aaf78451acbef8e00"
+            "sha256": "96b20b32f4a2bff4b2277ad38a47a4a961665850c3ce5eb6b08665dbb24dd1ed"
           },
           {
             "file": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
@@ -3181,7 +3181,7 @@
       "admin-managed": {
         "count": 263,
         "exactTailCount": 149,
-        "objectInventorySha256": "eea6ef80870744aacaa938cad6814e8d1d0827eaba0f02e15e6778599b55afe6",
+        "objectInventorySha256": "102227b254b01eaca522a2e19d717dba1c847ff3e361cda0439565d331c6d16d",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
@@ -3193,7 +3193,7 @@
           },
           {
             "file": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
-            "sha256": "6b0ca76d285c35e26d76fb2b75fbd2d244c674aba2a5896aaf78451acbef8e00"
+            "sha256": "96b20b32f4a2bff4b2277ad38a47a4a961665850c3ce5eb6b08665dbb24dd1ed"
           },
           {
             "file": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",
@@ -4240,7 +4240,7 @@
       "admin-operator": {
         "count": 263,
         "exactTailCount": 149,
-        "objectInventorySha256": "3c1d3653745de51323757f0778891a65c3bb3e9fd7d22d692a11cc38b21e8d65",
+        "objectInventorySha256": "1672dea71ea186422a94eeb1116eea8bbf7f280012c31501e3ad03602ac46924",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
@@ -4252,7 +4252,7 @@
           },
           {
             "file": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
-            "sha256": "6b0ca76d285c35e26d76fb2b75fbd2d244c674aba2a5896aaf78451acbef8e00"
+            "sha256": "96b20b32f4a2bff4b2277ad38a47a4a961665850c3ce5eb6b08665dbb24dd1ed"
           },
           {
             "file": "db/platform/migrations/20261206194000_catalog_sku_product_tax_class_override.sql",

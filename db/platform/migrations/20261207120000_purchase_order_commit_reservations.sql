@@ -311,7 +311,7 @@ BEGIN
     'paymentStatus','refunded','source','payment.control.v0'),updated_at=now() WHERE id=purchase.id;
    IF purchase.subscription_cycle_id IS NULL OR EXISTS(SELECT 1 FROM public.subscription_activations activation
     JOIN public.subscriptions sub ON sub.id=activation.subscription_id
-    WHERE activation.order_id=purchase.id AND sub.status IN ('active','pending_activation')) THEN
+    WHERE activation.order_id=purchase.id) THEN
     FOR held IN SELECT id FROM public.fulfillment_inventory_reservations WHERE purchase_order_id=purchase.id AND status IN ('held','committed') ORDER BY id FOR UPDATE LOOP
      PERFORM public.fulfillment_release_purchase_reservation('payment-refund:'||held.id,held.id,
       CASE WHEN purchase.subscription_cycle_id IS NULL THEN 'one_time_order_refunded' ELSE 'subscription_activation_refunded' END,'{}'::jsonb,p_occurred_at);

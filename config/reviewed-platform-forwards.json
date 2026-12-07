@@ -15863,7 +15863,7 @@
     },
     {
       "path": "db/platform/migrations/20261207120000_purchase_order_commit_reservations.sql",
-      "sha256": "6b0ca76d285c35e26d76fb2b75fbd2d244c674aba2a5896aaf78451acbef8e00",
+      "sha256": "96b20b32f4a2bff4b2277ad38a47a4a961665850c3ce5eb6b08665dbb24dd1ed",
       "functions": [
         {
           "signature": "public.commerce_record_settlement(text,uuid,text,text,jsonb,timestamptz)",
@@ -15883,7 +15883,7 @@
         {
           "signature": "public.payment_refund_apply_result(text,uuid,uuid,text,timestamptz,text,text,text)",
           "beforeSha256": "d8c0b0e5842cbdd68c63ba1d99f22b2bb1b6885cf56ac3068c9248d33bc298cb",
-          "afterSha256": "e215369fd5867dec1a38228ad52f93ebbcf3da2aa9b281ace2ac9be3551f5997"
+          "afterSha256": "73b8eef08398798e225f27e6281f3cb23b9114fd7c858c8eee9fd19082d85765"
         }
       ]
     },
