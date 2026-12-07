@@ -87,6 +87,10 @@
           "postal_code",
           "address_region",
           "terms_accepted"
+        ],
+        "value": [
+          "tax_amount",
+          "payable_total"
         ]
       },
       "fixtureStates": [

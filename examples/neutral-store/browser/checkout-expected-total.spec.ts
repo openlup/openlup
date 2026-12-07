@@ -75,7 +75,7 @@ async function checkout(page: Page, quantity: number, mode: 'one_time' | 'subscr
 
 function renderedTotal(page: Page, { amountMinor, currency }: Money, client: Client = 'managed') {
   const money = new Intl.NumberFormat(locale, { style: 'currency', currency }).format(amountMinor / 100);
-  if (client === 'owned') return expect(page.locator('[data-review-total]')).toHaveText('Total' + money);
+  if (client === 'owned') return expect(page.locator(`[${storefrontAnchor.attribute.value}="${storefrontAnchor.value.payable_total}"]`)).toHaveText('Total' + money);
   return expect(page.locator('.summary dl > div').filter({ has: page.getByText(labels.total, { exact: true }) }))
     .toHaveText(labels.total + money);
 }

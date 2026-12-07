@@ -785,7 +785,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     ] as const) await input(name).fill(value);
     await input(field.postal_code).blur();
     await reviewed;
-    await expect(page.locator('[data-review-total]')).toBeVisible();
+    await expect(page.locator(`[${storefrontAnchor.attribute.value}="${storefrontAnchor.value.payable_total}"]`)).toBeVisible();
     await input(field.terms_accepted).check();
     const submit = page.locator(`[${attribute.action}="${action.place_order}"]`);
     const created = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.create')));
@@ -979,7 +979,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     ] as const) await input(name).fill(value);
     await input(field.postal_code).blur();
     await reviewed;
-    await expect(page.locator('[data-review-total]')).toBeVisible();
+    await expect(page.locator(`[${storefrontAnchor.attribute.value}="${storefrontAnchor.value.payable_total}"]`)).toBeVisible();
     await input(field.terms_accepted).check();
     const sent = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.create')));
     await page.locator(`[${attribute.action}="${action.place_order}"]`).click();
