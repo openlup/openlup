@@ -1933,6 +1933,14 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(restoreFn.indexOf('observe(srcBoot, "source", "initial")')).toBeLessThan(restoreFn.indexOf("preflightSourceDatabase("));
     expect(restoreFn.indexOf('observe(srcBoot, "source", "initial")')).toBeLessThan(restoreFn.indexOf("REFRESH MATERIALIZED VIEW"));
     expect(restoreFn.indexOf("assertMatchingDatabaseProperties(srcProps, dstProps")).toBeLessThan(restoreFn.indexOf("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public"));
+    // A pre-created target passes the two-sided check over the bootstrap connection before host preparation writes to the cluster.
+    expect(restoreFn.indexOf('if (preExistingTargetDb) assertMatchingDatabaseProperties(srcProps, observe(dbExec(dstContainer, dstDb, "ci_bootstrap"')).toBeGreaterThan(-1);
+    expect(restoreFn.indexOf("if (preExistingTargetDb) assertMatchingDatabaseProperties(")).toBeLessThan(restoreFn.indexOf('dispatch("target-host-preparation")'));
+    expect(runnerSource).toContain('const preWriteSteps = ["target-host-preparation", "target-extension-role-setup", "archive-replay"];');
+    expect(runnerSource).toContain("assert(!hostPreparationRan, `[${tag}] target host preparation ran before refusal`);");
+    for (const frag of ["source.prefence.sql", "source.prefence.datacl", "never from the fenced `source.schema.sql`"]) expect(guideMarkdown).toContain(frag);
+    expect(guideMarkdown.indexOf("--collation-version-delta=$COLLATION_VERSION_DELTA\"} > source.db-observation.json")).toBeLessThan(guideMarkdown.indexOf("Now establish the writer fence."));
+    expect(guideMarkdown.indexOf("source.prefence.datacl 2>/dev/null")).toBeLessThan(guideMarkdown.indexOf("Now establish the writer fence."));
     expect(restoreFn.indexOf("assertMatchingDatabaseProperties(srcProps, dstProps")).toBeLessThan(restoreFn.indexOf("applyManagedRolesFromGlobals("));
     expect(restoreFn.indexOf("assertDatabaseObservationUnchanged(srcProps, srcFinal")).toBeGreaterThan(restoreFn.indexOf("assertMatchingDataDigests("));
     expect(runnerSource).not.toMatch(/REFRESH COLLATION VERSION/u);

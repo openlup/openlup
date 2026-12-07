@@ -1860,6 +1860,8 @@ function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, sr
     if (JSON.stringify(recheck.connection) !== JSON.stringify(authLedger.connection)) throw new Error("restore_auth_source_changed: the source connection changed during capture; capture again through one fixed configuration");
     assertSourceFenced(recheck);
   }
+  // A pre-created target is observed over the bootstrap connection and must pass the two-sided property check before any host preparation.
+  if (preExistingTargetDb) assertMatchingDatabaseProperties(srcProps, observe(dbExec(dstContainer, dstDb, "ci_bootstrap", dstBootstrapPassword), "target", "initial"), { collationVersionDelta });
   if (prepareTarget) { dispatch("target-host-preparation"); prepareTarget(); }
   const stem = `/tmp/${label.replace(/[^a-z0-9]/giu, "_")}`;
   let createdTargetDb = false, evidence = null;
@@ -2165,12 +2167,16 @@ async function runRestoreLeg(ctx) {
       dstBootRoot(MEMBERSHIPS_SQL, { tuplesOnly: true }),
     ]);
   };
-  const preWriteSteps = ["target-extension-role-setup", "archive-replay"];
+  const preWriteSteps = ["target-host-preparation", "target-extension-role-setup", "archive-replay"];
   const expectPreWriteRefusal = (dbName, createSql, opts, frags, tag, forbiddenSteps = preWriteSteps) => {
     dstBootRoot(createSql);
     try {
       const before = targetStateSnapshot(dbName), dispatches = [];
-      expectFault({ ...opts, dstDb: dbName, preExistingTargetDb: true, dispatches }, frags, tag);
+      let hostPreparationRan = false;
+      const hostPreparation = "prepareTarget" in opts ? opts.prepareTarget : baseArgs.prepareTarget;
+      const prepareTarget = hostPreparation && (() => { hostPreparationRan = true; hostPreparation(); });
+      expectFault({ ...opts, prepareTarget, dstDb: dbName, preExistingTargetDb: true, dispatches }, frags, tag);
+      assert(!hostPreparationRan, `[${tag}] target host preparation ran before refusal`);
       assert(targetStateSnapshot(dbName) === before, `[${tag}] target catalogue, extension, role or membership state changed before refusal`);
       for (const stepName of forbiddenSteps) assert(!dispatches.includes(stepName), `[${tag}] ${stepName} dispatched before refusal: ${dispatches.join(",")}`);
       return dispatches;
@@ -2202,7 +2208,7 @@ async function runRestoreLeg(ctx) {
   // A4 Auth ledger witnesses: pre-write membership and continuity refusals on snapshotted pre-created targets,
   // then post-Auth refusals on disposable restores (Auth stopped, target discarded, no login probe).
   const srcAuthAdmin = (sql) => srcDbClient.exec({ user: "supabase_auth_admin", password: srcAuthAdmPw, input: `${sql}${NL}` });
-  const authPreWriteSteps = [...preWriteSteps, "target-host-preparation", "auth-startup", "password-grant", "refresh-grant"];
+  const authPreWriteSteps = [...preWriteSteps, "auth-startup", "password-grant", "refresh-grant"];
   expectPreWriteRefusal("w_auth_pending", matchingCreate("w_auth_pending"), { authPin: { ...authPin, migrationVersions: [...authPin.migrationVersions, "99999999999990"] } }, ["restore_auth_pending_unrehearsed", "99999999999990"], "auth:pending-unrehearsed", authPreWriteSteps);
   const plantedUnknown = "99999999999999";
   srcAuthAdmin(`INSERT INTO auth.schema_migrations (version) VALUES (${quoteLit(plantedUnknown)});`);
