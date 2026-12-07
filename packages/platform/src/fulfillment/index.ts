@@ -41,3 +41,17 @@ export { createFulfillmentShipmentsOverviewHandler } from './shipmentsOverviewHa
 export { fulfillmentProgressPresentation } from './trackingProgress.js';
 export { createFulfillmentServices } from './bindings.js';
 export { createCapturedFulfillmentAdapter, type CapturedFulfillmentCommand } from './capturedAdapter.js';
+export type {
+  ReturnStatus,
+  ReturnFailureReason,
+  ReturnResolution,
+  ReturnsPortCapabilities,
+  ReturnLineItem,
+  CreateReturnRequest,
+  CreateReturnResult,
+  GetReturnStatusRequest,
+  GetReturnStatusResult,
+  CancelReturnRequest,
+  CancelReturnResult,
+  ReturnsPort,
+} from "./contracts/returns.js";

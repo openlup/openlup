@@ -15820,6 +15820,16 @@
       "path": "supabase/migrations/20261206140000_managed_promoted_mixed_vat_orders.sql",
       "sha256": "7bd09f91adb7a0dd6f2fb8f6c64a8dc60787ecd75f9610df55428a43b565342a",
       "prefixSha256": "618c0942250b495aa7203cb7e13bd26206df63e605a1f8214b6d4f5cfc7f1f89"
+    },
+    {
+      "path": "supabase/migrations/20261207120001_payment_recovery_server_clock.sql",
+      "sha256": "91e3927d72413dec5a73e50b5acc1d5bd1fdfeab54caa798e1e539da5653c930",
+      "prefixSha256": "10f66d9eb246876cfaee9ecba1340275ecdbbe6101e7611e566a6a2ccc349882"
+    },
+    {
+      "path": "supabase/migrations/20261207140001_managed_cancel_expired_dunning.sql",
+      "sha256": "fe53c819d0cdda77df0b40282ab90286954c6ba80772a38d1b40bbfaba5d3132",
+      "prefixSha256": "6dca3ff78bb4ed338413e1e8463595c7bbdda55b6ae6311b3eb40fa3100902df"
     }
   ]
 }

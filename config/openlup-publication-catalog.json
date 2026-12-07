@@ -7030,6 +7030,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/fulfillment/contracts/returns.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/fulfillment/contracts/store.ts",
       "class": "public-output"
     },
@@ -7331,6 +7335,10 @@
     },
     {
       "path": "packages/platform/src/fulfillment/testing/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/fulfillment/testing/returnsConformance.ts",
       "class": "public-output"
     },
     {
@@ -11479,6 +11487,10 @@
     },
     {
       "path": "packages/platform/test/fulfillment/replacementDelay.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/fulfillment/returnsConformance.test.ts",
       "class": "public-output"
     },
     {
