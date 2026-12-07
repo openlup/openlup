@@ -18,7 +18,7 @@ OpenLup separates platform contracts, built-in reference adapters, and the publi
 
 ## Live catalog coverage
 
-The public `openlup/recipes` catalog currently ships **41 verified/exemplar recipes across 13 domains**:
+The public `openlup/recipes` catalog currently ships **41 recipes across 13 domains** (12 exemplar, 28 verified, 1 experimental):
 
 `payments`, `fulfillment`, `shipping`, `tracking`, `address`, `tax`, `communications`, `analytics`, `accounting`, `invoicing`, `company-identity`, `observability`, and `channels`.
 
