@@ -363,7 +363,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       // Only a completed checkout can bypass resuming those installation-bound steps.
       if (prior && priorOrder?.completed === true) {
         const admitted = await admitRepeat(draftSession, context, key);
-        if (!['pending_payment','paid'].includes(priorOrder.status) || !await isInitialCheckoutOrder(draftSession,priorOrder.id)) return refused('starter_checkout_not_payable');
+        if (!(priorOrder.status === 'pending_payment' || paidStatuses.includes(priorOrder.status)) || !await isInitialCheckoutOrder(draftSession,priorOrder.id)) return refused('starter_checkout_not_payable');
         // A limited repeat still learns that its order exists, without a new link.
         if (!admitted || priorOrder.status !== 'pending_payment') return { ...success(present(priorOrder)),replayed: true };
         const issued = await continuationToken(draftSession, priorOrder.id);
@@ -474,7 +474,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       draftTransaction = false;
       await releaseDraftSession();
       const current = await readOrder(orderId);
-      if (!current || !await isInitialCheckoutOrder(db, current.id) || !['pending_payment', 'paid'].includes(current.status)) return refused('starter_checkout_not_payable');
+      if (!current || !await isInitialCheckoutOrder(db, current.id) || !(current.status === 'pending_payment' || paidStatuses.includes(current.status))) return refused('starter_checkout_not_payable');
       const quoteContext = isRecord(quoteSnapshot.quote.context)
         ? (quoteSnapshot.quote.context as Record<string, unknown>)
         : undefined;

@@ -12,6 +12,8 @@ import { checkoutLateCreateMs } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { configurations } from '../owned/store.config.ts';
+import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
+import { pricingPolicy } from '../host/quote-composition.ts';
 
 const original = Object.values(configurations)[0]!;
 const config = { ...original, purchase: { ...original.purchase, responseFloorMs: 0 } };
@@ -401,4 +403,93 @@ test('a missing runtime entry answers unavailable without a cancel and releases 
   assert.deepEqual(await host.call('abandon'), { ok: false, code: 'starter_purchase_unavailable' });
   assert.ok(host.log.includes('predicate') && !host.log.includes('cancel'));
   assert.deepEqual(host.log.slice(-2), ['unlock', 'release']);
+});
+
+test('checkout.create honors fulfillment_pending and fulfilled on exact replay, changed replay, and post-draft read', async () => {
+  const canonicalDigest = (doc: unknown) => createHash('sha256').update(canonicalCatalogDraftJson(doc), 'utf8').digest('hex');
+  const sku = config.offer.products[0]!.sku;
+  const qty = config.offer.minUnits;
+  const input = {
+    locale: config.market.defaultLocale, email: 'buyer@example.test', configuration: config.id, country: config.market.country,
+    termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer', phone: '00000',
+    line1: '1 Example Lane', city: 'Example', postalCode: '00000',
+    cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku, quantity: qty }] },
+  };
+  const key = derived(guest);
+  const scope = {
+    schemaVersion: 1, ownerNamespace: `starter-demo:${config.id}`, clientId: signedIn.customerRef!,
+    lane: 'starter-checkout', requestKey: key, acceptanceTokenDigest: null,
+  };
+  const exactSubmitDigest = canonicalDigest(['catalog.checkout-submit.v1', scope, { ...input, email: input.email }]);
+  const starterRequest = canonicalDigest({
+    mode: 'one_time', cadenceDays: null, lines: [{ sku, quantity: qty }], promoCodes: [], pricingPolicy,
+    checkout: {
+      configuration: input.configuration, country: input.country, termsRevision: input.termsRevision,
+      firstName: input.firstName, lastName: input.lastName, phone: input.phone,
+      line1: input.line1, line2: null, city: input.city, postalCode: input.postalCode,
+      email: input.email, purchaser: null,
+    },
+  });
+  const snapshot = {
+    quote: {
+      taxIncluded: true, currency: config.market.currency,
+      subtotalGross: { amountMinor: 1000, currency: config.market.currency },
+      discountTotalGross: { amountMinor: 0, currency: config.market.currency },
+      totalGross: { amountMinor: 1000, currency: config.market.currency },
+      taxTotal: { amountMinor: 0, currency: config.market.currency },
+      lines: [{ sku, quantity: qty, unitPriceGross: { amountMinor: 1000, currency: config.market.currency },
+        lineSubtotalGross: { amountMinor: 1000, currency: config.market.currency } }],
+      context: { mode: 'one_time', cadenceDays: null, starterRequest },
+    },
+  };
+
+  for (const status of ['fulfillment_pending', 'fulfilled'] as const) {
+    const stored = order({ status, completed: true, submit: { submitDigest: exactSubmitDigest, acceptanceTokenDigest: null } });
+    let issuedTokens = 0;
+    const makeCreateHost = (row: Stored & { snapshot: unknown; created_at?: string }) => {
+      const query = async (sql: string) => {
+        if (sql.includes('pg_advisory_lock') || sql.includes('pg_advisory_unlock')) return { rows: [] };
+        if (sql.includes('commerce_order_draft_receipts')) return { rows: [row] };
+        if (sql.includes('catalog_admission_replay_order_draft')) return { rows: [] };
+        if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
+        if (sql.includes('FROM public.commerce_orders')) return { rows: [{ ...row, created_at: row.created_at ?? '2030-01-01T00:00:00.000Z' }] };
+        if (sql.includes('FROM public.commerce_order_items')) return { rows: [{ id: '00000000-0000-4000-8000-000000000010', sku_id: '00000000-0000-4000-8000-000000000011', quantity: qty }] };
+        if (sql.includes('commerce_register_order_destination')) return { rows: [{ result: { replayed: true }, response: { replayed: true } }] };
+        if (sql.includes('fulfillment_record_stock_current')) return { rows: [{ response: { replayed: true, readBack: true } }] };
+        if (sql.includes('fulfillment_reserve_purchase_order')) return { rows: [{ result: { replayed: true, reservationId: '00000000-0000-4000-8000-000000000012' } }] };
+        if (sql.includes('commerce_payment_control_open_intent') || sql.includes('commerce_open_settlement_intent') || sql.includes('settlement_intents')) return { rows: [{ result: { replayed: true, intent_id: '00000000-0000-4000-8000-000000000013' } }] };
+        throw new Error(`unexpected statement: ${sql}`);
+      };
+      const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
+      const recovery = { tokens: { async issue() { issuedTokens += 1; return '00000000-0000-4000-8000-000000000009'; } }, async deliver() {} };
+      const noopPredecessors: AcquisitionPredecessors = {
+        eligibility() { throw new Error('eligibility must not run'); },
+        checkout() { return { createOrderDraft() { throw new Error('draft must not run'); } } as never; },
+      };
+      return composePurchaseCapabilities(db, {} as never, async () => ({ allowed: true }), recovery as never, { predecessors: noopPredecessors })['checkout.create']!;
+    };
+
+    // 1. Exact-payload replay of a completed draft (line 366).
+    const exactAction = makeCreateHost({ ...stored, snapshot });
+    assert.deepEqual(
+      await exactAction(input, { config, actor: guest, commandKey }),
+      { ok: true, value: presented(stored), replayed: true },
+    );
+    assert.equal(issuedTokens, 0);
+
+    // 2. Changed-payload replay under continuable key (line 297).
+    assert.deepEqual(
+      await exactAction({ ...input, line1: '2 Different Lane' }, { config, actor: guest, commandKey }),
+      { ok: false, code: 'starter_checkout_paid' },
+    );
+
+    // 3. Post-draft read on an incomplete draft that already settled past paid (line 477).
+    const incomplete = order({ status, completed: false, submit: { submitDigest: exactSubmitDigest, acceptanceTokenDigest: null } });
+    const postDraftAction = makeCreateHost({ ...incomplete, snapshot });
+    assert.deepEqual(
+      await postDraftAction(input, { config, actor: guest, commandKey }),
+      { ok: true, value: presented(incomplete), replayed: true },
+    );
+    assert.equal(issuedTokens, 0);
+  }
 });
