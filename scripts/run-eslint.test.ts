@@ -10,16 +10,18 @@ describe("run-eslint", () => {
     expect(resolveEslintConcurrency(["."], { CI: "true" })).toBe("auto");
   });
 
-  it("caps local concurrency by default", () => {
+  it("caps local concurrency and enables content caching by default", () => {
     expect(resolveEslintConcurrency(["."], {})).toBe(DEFAULT_LOCAL_ESLINT_CONCURRENCY);
     const invocation = eslintInvocation(["."], {});
-    expect(invocation.args).toEqual(["--concurrency", "2", "."]);
+    expect(invocation.args).toEqual(["--concurrency", "4", "--cache", "--cache-strategy", "content", "."]);
+    expect(eslintInvocation(["."], { CI: "true" }).args).toEqual(["--concurrency", "auto", "."]);
+    expect(eslintInvocation(["--no-cache", "."], {}).args).toEqual(["--concurrency", "4", "--no-cache", "."]);
   });
 
   it("honours explicit OPENLUP_ESLINT_CONCURRENCY locally", () => {
     expect(resolveEslintConcurrency(["."], { OPENLUP_ESLINT_CONCURRENCY: "3" })).toBe("3");
     expect(resolveEslintConcurrency(["."], { OPENLUP_ESLINT_CONCURRENCY: "off" })).toBe("off");
-    expect(resolveEslintConcurrency(["."], { OPENLUP_ESLINT_CONCURRENCY: "0" })).toBe("2");
+    expect(resolveEslintConcurrency(["."], { OPENLUP_ESLINT_CONCURRENCY: "0" })).toBe("4");
   });
 
   it("derives local concurrency from broker CPU tokens up to the cap", () => {
@@ -30,6 +32,8 @@ describe("run-eslint", () => {
   it("preserves caller-supplied --concurrency flags", () => {
     expect(resolveEslintConcurrency(["--concurrency", "1", "."], {})).toBeNull();
     expect(resolveEslintConcurrency(["--concurrency=auto", "."], {})).toBeNull();
-    expect(eslintInvocation(["--concurrency=1", "."], {}).args).toEqual(["--concurrency=1", "."]);
+    expect(eslintInvocation(["--concurrency=1", "."], {}).args).toEqual([
+      "--cache", "--cache-strategy", "content", "--concurrency=1", ".",
+    ]);
   });
 });

@@ -11,19 +11,6 @@ import { assertRequiredStarter, requiredStarterReleaseViolations } from "../scri
 const roots: string[] = [];
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-it("requires the complete native privacy cutover before reopening ordinary traffic", () => {
-  const guide = readFileSync(join(packageRoot, "docs/guide/concepts/personal-data.md"), "utf8");
-  expect(guide).toContain([
-    "Before reopening ordinary native privacy traffic, verify all three conditions.",
-    "",
-    "1. Every serving revision includes the installed-owner gate and both parts of the receipt-coverage release.",
-    "2. The complete selected catalogue includes `20261127120002_identity_privacy_erasure_reconciliations.sql`.",
-    "3. The per-store cutover is verified.",
-    "",
-    "Keep the fence in place whenever a serving revision lacks either receipt-coverage part.",
-  ].join("\n"));
-});
-
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });

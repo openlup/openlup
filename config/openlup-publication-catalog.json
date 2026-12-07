@@ -24706,10 +24706,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/shipping/shippingConsumer.test.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/alert-dialog.tsx",
       "class": "public-output"
     },
@@ -32411,6 +32407,10 @@
     },
     {
       "path": "tests/postgres/settingsWave4aPolicies.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/shippingConsumer.test.tsx",
       "class": "public-output"
     },
     {

@@ -895,6 +895,19 @@
     "tests/postgres/settingsWave3aPolicies.test.ts": [
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/shippingConsumer.test.tsx": [
+      "@src",
+      "packages/core/",
+      "packages/platform/",
+      "server/adapters/postgres/commerceSettings.ts",
+      "server/adapters/postgres/dataGateway.ts",
+      "server/adapters/postgres/migrationRunner.ts",
+      "server/domains/shipping/staticDeliverySelectionPort.ts",
+      "src/components/admin/ShippingRateCard.tsx",
+      "src/components/shipping/DeliveryMethodCard.tsx",
+      "src/components/shipping/ShippingFieldsCard.tsx",
+      "supabase/"
+    ],
     "tests/postgres/shippingNative.test.ts": [
       "@src"
     ],

@@ -28,7 +28,11 @@ function readFileTimings(log, files) {
 export function refreshShardWeights(log, manifest, files) {
   const measured = readFileTimings(log, files);
   if (measured.size === 0) throw new Error("No root Vitest file timings found in the input log.");
-  const durations = new Map(Object.entries(manifest.durationsMs));
+  const liveKeys = new Set(files);
+  for (const file of files) liveKeys.add(digestKeyForPath(file));
+  const durations = new Map(
+    Object.entries(manifest.durationsMs).filter(([key]) => liveKeys.has(key)),
+  );
   for (const [file, duration] of measured) {
     // Preserve existing keys and use the manifest's neutral key form for new ones.
     durations.set(durations.has(file) ? file : digestKeyForPath(file), duration);

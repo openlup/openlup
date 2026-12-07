@@ -74,7 +74,8 @@ export async function astGrepHygiene(options?: SpawnOptions): Promise<CheckResul
 export async function eslintChanged(changes: readonly Change[], options?: SpawnOptions): Promise<CheckResult> {
   const files = changes.filter(({ path, deleted }) => !deleted && SCRIPT.test(path)).map(({ path }) => path);
   if (files.length === 0) return { check: "eslint changed", status: "SKIP", detail: "no changed JS/TS files" };
-  const result = await executeAsync("npx", ["--no", "--", "eslint", "--", ...files], options);
+  const cacheArgs = processEnvironment.CI === "true" ? [] : ["--cache", "--cache-strategy", "content"];
+  const result = await executeAsync("npx", ["--no", "--", "eslint", ...cacheArgs, "--", ...files], options);
   return result.code === 0
     ? { check: "eslint changed", status: "PASS", detail: `${files.length} changed file(s) passed eslint (${result.seconds} s)` }
     : { check: "eslint changed", status: "FAIL", detail: `eslint failed on ${files.length} changed file(s)`, notes: tail(result.output) };

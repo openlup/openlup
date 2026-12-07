@@ -126,9 +126,10 @@ if (!env.VITEST_MAX_WORKERS && process.env.CI !== "true") {
   if (isCoverageRun) {
     env.VITEST_MAX_WORKERS = highLoad || dockerHeavyActive ? "40%" : "50%";
   } else {
-    // Bound ungated local plain runs so parallel sessions do not push host load
-    // above the broker's overload gate. Explicit caller pins still take precedence.
-    const ungatedCap = Math.max(1, Math.min(cores, 4, Math.max(2, Math.floor(cores / 4))));
+    // Align ungated local plain runs with vitest.config.ts's measured 37.5%
+    // sweet spot (capped at 6 workers) so local runs do not under-utilize
+    // multi-core hosts while staying below host overload. Explicit pins still win.
+    const ungatedCap = Math.max(1, Math.min(cores, 6, Math.max(2, Math.round(cores * 0.375))));
     const effective = highLoad || dockerHeavyActive ? Math.min(cores, 2) : ungatedCap;
     env.VITEST_MAX_WORKERS = String(Math.max(1, effective));
   }

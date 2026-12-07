@@ -7,11 +7,17 @@ import { pinnedDurationMs, type DurationSections } from "./ci-vitest-duration-ke
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_WEIGHTS_PATH = "config/vitest-shard-weights.json";
 export const DEFAULT_POSTGRES_DURATION_MS = 45_000;
+export const DEFAULT_SCRIPT_DURATION_MS = 2_000;
 
 export function fallbackSequencerDurationMs(relativePath: string, defaultDurationMs: number): number {
-  return relativePath.startsWith("tests/postgres/")
-    ? Math.max(defaultDurationMs, DEFAULT_POSTGRES_DURATION_MS)
-    : defaultDurationMs;
+  if (relativePath.startsWith("tests/postgres/")
+    || (relativePath.startsWith("packages/platform/test/") && /postgres/i.test(relativePath))) {
+    return Math.max(defaultDurationMs, DEFAULT_POSTGRES_DURATION_MS);
+  }
+  if (relativePath.startsWith("scripts/")) {
+    return Math.max(defaultDurationMs, DEFAULT_SCRIPT_DURATION_MS);
+  }
+  return defaultDurationMs;
 }
 
 const FALLBACK_MANIFEST: DurationSections = {
