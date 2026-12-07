@@ -12130,6 +12130,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/payments/paymentUsHardening.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/payments/payment_decline_notice_timing.json",
       "class": "public-output"
     },

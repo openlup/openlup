@@ -157,12 +157,16 @@ export async function runPaymentSafetyConformance(subject: PaymentAdapterTestSub
         ? result.kind === "money" && (result.outcome === "refunded" || result.outcome === "disputed")
         : result.kind === "refusal" && result.reason === "unsupported-event", "refund observation capability");
     },
-    refundCreate: () => absentOperation("refundCreate"),
-    authorizationCaptureSplit: () => absentOperation("authorizationCaptureSplit"),
+    refundCreate: () => capabilities.refundCreate === "supported"
+      ? requireFact(typeof adapter.createRefund === "function" && subject.refundCreateInput !== undefined, "refundCreate method and fixture present")
+      : absentOperation("refundCreate", "createRefund"),
+    authorizationCaptureSplit: () => capabilities.authorizationCaptureSplit === "supported"
+      ? requireFact(typeof adapter.captureAuthorization === "function" && subject.authorizationCaptureInput !== undefined, "authorizationCaptureSplit method and fixture present")
+      : absentOperation("authorizationCaptureSplit", "captureAuthorization"),
   };
-  function absentOperation(name: "refundCreate" | "authorizationCaptureSplit") {
+  function absentOperation(name: "refundCreate" | "authorizationCaptureSplit", methodName: "createRefund" | "captureAuthorization") {
     requireFact(capabilities[name] === "unsupported" && ![adapter, adapter.attemptPort, adapter.readbackPort]
-      .some(port => name in port), `${name} structurally unsupported`);
+      .some(port => name in port || methodName in port), `${name} structurally unsupported`);
   }
   const hostConsumed = ["unattendedChargeFlow", "methodHealth", "terminalOutcomeReporting", "mandateUpsertIsSubscriptionScoped"];
   for (const [name, proof] of Object.entries(proofs)) {

@@ -10,11 +10,16 @@ export type {
 } from "./preparedAttempt.js";
 export type {
   TransientSecret,
+  PaymentMethodFamily,
   PaymentMethodHandoff,
   PaymentRefusalEnvelope,
   PaymentExecutionEnvelope,
   PaymentAttemptPort,
   PaymentAdapterCapabilities,
+  PaymentRefundCreateRequest,
+  PaymentRefundCreateResult,
+  PaymentAuthorizationCaptureRequest,
+  PaymentAuthorizationCaptureResult,
   PaymentAdapter,
   AdapterCaptureHandoff,
   CoreCapabilityOverrides,
