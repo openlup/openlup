@@ -20,14 +20,31 @@ boundaries, typed ports and executable contract checks.
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.6.0.
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.7.0.
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath classifications.
 The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
-The prepared 1.7.0 set adds an experimental browser-safe retention entry,
+The prepared 1.8.0 set adds per-product `taxClass` and per-SKU `taxClassOverride`
+on governed catalogue drafts and publications (with one additive platform SQL
+migration), opt-in tax-inclusive EU/VAT invoice projection
+(`localDocumentTaxMode: "captured_inclusive_vat"` and
+`projectPostgresTaxInclusiveInvoicePositions`), vendor-neutral
+`ConversionEventPort` and PII hashing helpers with the new
+`@openlup/platform/marketing/testing` conformance subpath, `SmsTransport` and
+SMS `MarketingSync` extensions with communications conformance runners,
+`PaymentAdapter` US hardening (`ach`, widened `refundCreate` and
+`authorizationCaptureSplit` capabilities, `event-delta` refunds, and `hmac-sha1`
+webhook auth), `CarrierTrackingPort` and `AddressValidationPort` with shipping
+conformance runners, and `openlup recipe doctor` plus read-only
+`openlup recipe mcp` while retiring the monorepo `recipes/` incubator in favor
+of `openlup/recipes`. The starter validates all managed action contracts and
+runs the owned checkout client through the shared checkout flow. See the
+[1.8.0 upgrade notes](packages/core/docs/guide/upgrade/v1-8-0.md).
+
+The 1.7.0 set adds an experimental browser-safe retention entry,
 `@openlup/platform/subscriptions/retention`, with the cancellation-offer policy,
 pause vocabularies and strict parsing of managed account retention rows. It
 restores the 1.5.1 input read order of `buildSubscriptionInventoryForecast`,

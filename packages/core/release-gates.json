@@ -301,8 +301,8 @@
       "release-gates.json"
     ],
     "baseline": {
-      "version": "1.6.0",
-      "packedBytes": 835601
+      "version": "1.7.0",
+      "packedBytes": 842431
     },
     "browserEntries": {}
   },
