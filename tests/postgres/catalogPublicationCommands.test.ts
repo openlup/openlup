@@ -1313,6 +1313,265 @@ describe("publication activation prices", () => {
     expect(await api.execute(next.publish, who)).toMatchObject({ outcome: "committed", receipt: { changes: [] } });
     expect((await state()).rows[0]?.sellable_standalone).toBe(true);
   });
+
+  it("allows withdrawal-only publications after tax class retirement, active sibling edits alongside retired withdrawn SKU overrides, and overriding a retired type default (DATA-2)", async () => {
+    await authorPool.query(`INSERT INTO public.catalog_type_versions(type_key,version,definition,definition_digest,validator_ref)
+      VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [publicationType.key, publicationType.version, { taxClass: publicationTaxClass },
+      catalogDefinitionDigest(publicationType), publicationType.validatorRef]);
+    await authorPool.query(`INSERT INTO public.catalog_tax_classes VALUES
+      ($1,'Publication standard','active'),
+      ('example:data2-prod-retire','Product class to retire','active'),
+      ('example:data2-sku-retire','SKU override to retire','active'),
+      ('example:data2-active-a','Active replacement A','active'),
+      ('example:data2-active-b','Active replacement B','active')
+      ON CONFLICT (key) DO UPDATE SET status=EXCLUDED.status`, [publicationTaxClass]);
+
+    const api = native(undefined, authorPool);
+    const who = (await api.authorize(actor))!;
+    const commit = async (
+      data: ReturnType<typeof authored>,
+      rev: number,
+      draftPayload: CatalogDraftPayloadV4,
+      expectedHead: CatalogHeadRef | null,
+      changes: readonly { variantId: string; expectedRevision: number; state: "active" | "withdrawn" }[] = [],
+    ) => {
+      await save(data, rev, draftPayload, authorPool);
+      const prep = await prepare(data, rev, expectedHead, authorPool);
+      expect(await api.execute(prep.approve, who)).toMatchObject({ outcome: "committed" });
+      const pub = await api.execute({ ...prep.publish, changes: [...changes] }, who);
+      if (pub.outcome !== "committed" || !("head" in pub.receipt)) throw new Error(JSON.stringify(pub));
+      return pub.receipt;
+    };
+    const makeTwoSkuDraft = (seq: number) => {
+      const data = authored(seq);
+      data.payload.product.type = { key: publicationType.key, version: publicationType.version };
+      const draft: CatalogDraftPayloadV4 = { ...structuredClone(data.payload), schemaVersion: 4 };
+      const sku2Id = randomUUID(), sku2Code = `${data.code}-S2`;
+      const sku2Identifier = { scheme: "gs1:gtin", issuer: "example:internal", value: catalogInternalGtin(seq + 100), packagingLevel: "unit" } as const;
+      const sku2Facts = { ...draft.product.sharedContent.publicationSkus[0]!, skuCode: sku2Code };
+      draft.skus[0]!.grossMass = { ...draft.skus[0]!.netContent!, unscaled: "110" };
+      draft.skus[0]!.logisticsRef = "example:logistics-1";
+      draft.skus.push({
+        ...structuredClone(draft.skus[0]!),
+        id: sku2Id, code: sku2Code, options: { finish: { kind: "choice", value: "gloss" } },
+        identifiers: [sku2Identifier], logisticsRef: "example:logistics-2",
+      });
+      draft.product.sharedContent.publicationSkus.push(sku2Facts);
+      draft.product.sharedContent.requestedModes.push({ skuCode: sku2Code, modes: [] });
+      draft.publication.operations.push(
+        { op: "set_sku_metadata", skuCode: data.code, logisticsRef: "example:logistics-1" },
+        { op: "create_sku", productSlug: data.slug, documentRevisionNo: 1, skuId: sku2Id, ...sku2Facts },
+        { op: "create_identifier", skuCode: sku2Code, ...sku2Identifier, quantity: 1, isPrimary: true, label: null, sourceRef: null },
+        { op: "set_sku_metadata", skuCode: sku2Code, logisticsRef: "example:logistics-2" },
+      );
+      return { data, draft, sku2Id, sku2Code };
+    };
+
+    try {
+      // Sub-case A: Active product with product.taxClass + SKU taxClassOverride -> retire both -> partial withdrawal, sibling edits, restore refusal, full withdrawal.
+      const { data: p1, draft: p1v1, sku2Id, sku2Code } = makeTwoSkuDraft(441);
+      p1v1.product.taxClass = "example:data2-prod-retire";
+      p1v1.skus[1]!.taxClassOverride = "example:data2-sku-retire";
+      const r1 = await commit(p1, 1, p1v1, null);
+
+      await seedBasePrice(p1.skuId, authorPool, authorListId);
+      await seedBasePrice(sku2Id, authorPool, authorListId);
+      const p1v2 = structuredClone(p1v1);
+      p1v2.product.sharedContent.catalogAction = "revise";
+      p1v2.product.sharedContent.presentation = { routePath: { en: "/data2-p1" } };
+      p1v2.product.sharedContent.requestedModes = [
+        { skuCode: p1.code, modes: ["one_time"] },
+        { skuCode: sku2Code, modes: ["one_time"] },
+      ];
+      p1v2.product.sharedContent.offerMemberships = [
+        { skuCode: p1.code, offerVersion: "example:open", admitted: true },
+        { skuCode: sku2Code, offerVersion: "example:open", admitted: true },
+      ];
+      p1v2.publication.operations = [
+        { op: "set_product_presentation", productSlug: p1.slug, presentation: p1v2.product.sharedContent.presentation },
+        { op: "set_product_lifecycle", productSlug: p1.slug, expectedState: "draft", state: "active", children: [] },
+        { op: "set_sku_lifecycle", skuCode: p1.code, expectedState: "draft", state: "active" },
+        { op: "set_sku_lifecycle", skuCode: sku2Code, expectedState: "draft", state: "active" },
+        { op: "set_eligibility", skuCode: p1.code, sellableStandalone: true, sellableInSubscription: false },
+        { op: "set_eligibility", skuCode: sku2Code, sellableStandalone: true, sellableInSubscription: false },
+        { op: "set_offer_membership", skuCode: p1.code, offerVersion: "example:open", admitted: true },
+        { op: "set_offer_membership", skuCode: sku2Code, offerVersion: "example:open", admitted: true },
+      ];
+      const r2 = await commit(p1, 2, p1v2, r1.head, [
+        { variantId: p1.skuId, expectedRevision: 1, state: "active" },
+        { variantId: sku2Id, expectedRevision: 1, state: "active" },
+      ]);
+
+      // Retire BOTH product.taxClass and sku2.taxClassOverride!
+      await authorPool.query("UPDATE public.catalog_tax_classes SET status='retired' WHERE key IN ('example:data2-prod-retire','example:data2-sku-retire')");
+
+      // A1: Partial withdrawal-only of sku2 succeeds even though both product.taxClass and sku2.taxClassOverride are retired.
+      const p1v3 = structuredClone(p1v2);
+      p1v3.publication.operations = [
+        { op: "set_sku_lifecycle", skuCode: sku2Code, expectedState: "active", state: "withdrawn" },
+      ];
+      const r3 = await commit(p1, 3, p1v3, r2.head, [
+        { variantId: sku2Id, expectedRevision: 2, state: "withdrawn" },
+      ]);
+
+      // A2: Non-withdrawal edit on active sibling sku1 (migrating product.taxClass to active) succeeds while withdrawn sku2 preserves retired historical taxClassOverride.
+      const p1v4 = structuredClone(p1v3);
+      p1v4.product.taxClass = "example:data2-active-a";
+      p1v4.product.sharedContent.presentation = { routePath: { en: "/data2-p1-migrated" } };
+      p1v4.publication.operations = [
+        { op: "set_product_presentation", productSlug: p1.slug, presentation: p1v4.product.sharedContent.presentation },
+      ];
+      const r4 = await commit(p1, 4, p1v4, r3.head);
+
+      // Verify active sibling resolves cleanly and withdrawn SKU retains its historical retired override.
+      expect(await readPublishedSkuTaxAssignments(authorPool, {
+        expectedSelectionDigest: null,
+        skus: [{ skuId: p1.skuId, sku: p1.code }],
+      })).toMatchObject({ kind: "published", assignments: [{ skuId: p1.skuId, taxClassKey: "example:data2-active-a" }] });
+      await expect(readPublishedSkuTaxAssignments(authorPool, {
+        expectedSelectionDigest: null,
+        skus: [{ skuId: sku2Id, sku: sku2Code }],
+      })).rejects.toMatchObject({ code: "tax_class_missing" });
+
+      // A3: Another non-withdrawal edit on active sibling (leaving product.taxClass and withdrawn sku2 untouched) also succeeds.
+      const p1v5 = structuredClone(p1v4);
+      p1v5.product.sharedContent.presentation = { routePath: { en: "/data2-p1-edited-again" } };
+      p1v5.publication.operations = [
+        { op: "set_product_presentation", productSlug: p1.slug, presentation: p1v5.product.sharedContent.presentation },
+      ];
+      const r5 = await commit(p1, 5, p1v5, r4.head);
+
+      // A4: Restoring withdrawn sku2 back to active while its taxClassOverride is still retired MUST refuse.
+      const p1RestoreBad = structuredClone(p1v5);
+      p1RestoreBad.publication.operations = [
+        { op: "restore_sku", skuCode: sku2Code, expectedState: "withdrawn" },
+        { op: "set_eligibility", skuCode: sku2Code, sellableStandalone: true, sellableInSubscription: false },
+      ];
+      await save(p1, 6, p1RestoreBad, authorPool);
+      const prepRestoreBad = await prepare(p1, 6, r5.head, authorPool);
+      expect(await api.execute(prepRestoreBad.approve, who)).toMatchObject({
+        outcome: "validation_issue",
+        reason: "publication_tax_class_unavailable",
+      });
+
+      // A5: Retire product.taxClass ('example:data2-active-a') -> full product withdrawal-only succeeds with frozen tax classes!
+      await authorPool.query("UPDATE public.catalog_tax_classes SET status='retired' WHERE key='example:data2-active-a'");
+      const p1v7 = structuredClone(p1v5);
+      p1v7.publication.operations = [
+        {
+          op: "set_product_lifecycle",
+          productSlug: p1.slug,
+          expectedState: "active",
+          state: "withdrawn",
+          children: [
+            { skuCode: p1.code, expectedState: "active" as const },
+            { skuCode: sku2Code, expectedState: "withdrawn" as const },
+          ].sort((a, b) => a.skuCode < b.skuCode ? -1 : 1),
+        },
+      ];
+      const r7 = await commit(p1, 7, p1v7, r5.head, [
+        { variantId: p1.skuId, expectedRevision: 2, state: "withdrawn" },
+      ]);
+      expect(r7.head.revision).toBe(6);
+
+      // Sub-case B: Active product inheriting publicationTaxClass -> retire publicationTaxClass -> withdrawal-only succeeds, AND new drafts overriding retired type default succeed!
+      const pDefault = authored(442);
+      pDefault.payload.product.type = { key: publicationType.key, version: publicationType.version };
+      const pDefV1: CatalogDraftPayloadV4 = { ...structuredClone(pDefault.payload), schemaVersion: 4 };
+      pDefV1.skus[0]!.grossMass = { ...pDefV1.skus[0]!.netContent!, unscaled: "110" };
+      pDefV1.skus[0]!.logisticsRef = "example:logistics-def";
+      pDefV1.publication.operations.push({ op: "set_sku_metadata", skuCode: pDefault.code, logisticsRef: "example:logistics-def" });
+      const defR1 = await commit(pDefault, 1, pDefV1, null);
+      await seedBasePrice(pDefault.skuId, authorPool, authorListId);
+      const pDefV2 = structuredClone(pDefV1);
+      pDefV2.product.sharedContent.catalogAction = "revise";
+      pDefV2.product.sharedContent.presentation = { routePath: { en: "/data2-default-type" } };
+      pDefV2.product.sharedContent.requestedModes = [{ skuCode: pDefault.code, modes: ["one_time"] }];
+      pDefV2.product.sharedContent.offerMemberships = [{ skuCode: pDefault.code, offerVersion: "example:open", admitted: true }];
+      pDefV2.publication.operations = [
+        { op: "set_product_presentation", productSlug: pDefault.slug, presentation: pDefV2.product.sharedContent.presentation },
+        { op: "set_product_lifecycle", productSlug: pDefault.slug, expectedState: "draft", state: "active", children: [] },
+        { op: "set_sku_lifecycle", skuCode: pDefault.code, expectedState: "draft", state: "active" },
+        { op: "set_eligibility", skuCode: pDefault.code, sellableStandalone: true, sellableInSubscription: false },
+        { op: "set_offer_membership", skuCode: pDefault.code, offerVersion: "example:open", admitted: true },
+      ];
+      const defR2 = await commit(pDefault, 2, pDefV2, defR1.head, [
+        { variantId: pDefault.skuId, expectedRevision: 1, state: "active" },
+      ]);
+
+      // Retire the product type's default tax class!
+      await authorPool.query("UPDATE public.catalog_tax_classes SET status='retired' WHERE key=$1", [publicationTaxClass]);
+
+      // B1: Withdrawal-only on the product inheriting the retired type default succeeds!
+      const pDefV3 = structuredClone(pDefV2);
+      pDefV3.publication.operations = [
+        { op: "set_product_lifecycle", productSlug: pDefault.slug, expectedState: "active", state: "withdrawn",
+          children: [{ skuCode: pDefault.code, expectedState: "active" }] },
+      ];
+      await commit(pDefault, 3, pDefV3, defR2.head, [
+        { variantId: pDefault.skuId, expectedRevision: 2, state: "withdrawn" },
+      ]);
+
+      // B2: Draft inheriting retired type default without override still refuses.
+      const unoverridden = authored(443);
+      unoverridden.payload.product.type = { key: publicationType.key, version: publicationType.version };
+      const unoverriddenPayload: CatalogDraftPayloadV4 = { ...structuredClone(unoverridden.payload), schemaVersion: 4 };
+      await save(unoverridden, 1, unoverriddenPayload, authorPool);
+      const prepUnoverridden = await prepare(unoverridden, 1, null, authorPool);
+      expect(await api.execute(prepUnoverridden.approve, who)).toMatchObject({
+        outcome: "validation_issue",
+        reason: "publication_tax_class_unavailable",
+      });
+
+      // B3: Draft overriding retired type default via active product.taxClass succeeds!
+      const prodOverride = authored(444);
+      prodOverride.payload.product.type = { key: publicationType.key, version: publicationType.version };
+      const prodOverridePayload: CatalogDraftPayloadV4 = { ...structuredClone(prodOverride.payload), schemaVersion: 4 };
+      prodOverridePayload.product.taxClass = "example:data2-active-b";
+      await commit(prodOverride, 1, prodOverridePayload, null);
+
+      // B4: Draft overriding retired type default via active sku.taxClassOverride on every live SKU (with product.taxClass = null) succeeds!
+      const { data: skuOverrideAll, draft: skuOverrideAllPayload } = makeTwoSkuDraft(445);
+      skuOverrideAllPayload.product.taxClass = null;
+      skuOverrideAllPayload.skus[0]!.taxClassOverride = "example:data2-active-b";
+      skuOverrideAllPayload.skus[1]!.taxClassOverride = "example:data2-active-b";
+      await commit(skuOverrideAll, 1, skuOverrideAllPayload, null);
+
+      // B5: Draft with product.taxClass = null where only one of two live SKUs overrides retired type default refuses!
+      const { data: skuOverridePartial, draft: skuOverridePartialPayload } = makeTwoSkuDraft(446);
+      skuOverridePartialPayload.product.taxClass = null;
+      skuOverridePartialPayload.skus[0]!.taxClassOverride = "example:data2-active-b";
+      skuOverridePartialPayload.skus[1]!.taxClassOverride = null;
+      await save(skuOverridePartial, 1, skuOverridePartialPayload, authorPool);
+      const prepPartial = await prepare(skuOverridePartial, 1, null, authorPool);
+      expect(await api.execute(prepPartial.approve, who)).toMatchObject({
+        outcome: "validation_issue",
+        reason: "publication_tax_class_unavailable",
+      });
+
+      // B6: Direct native SQL check — even if a tax class is retired AFTER the TS check right before catalog_publication_record_command,
+      // native SQL independently refuses a live SKU inheriting a retired type default!
+      await authorPool.query("UPDATE public.catalog_tax_classes SET status='active' WHERE key=$1", [publicationTaxClass]);
+      const sqlRace = authored(447);
+      sqlRace.payload.product.type = { key: publicationType.key, version: publicationType.version };
+      const sqlRacePayload: CatalogDraftPayloadV4 = { ...structuredClone(sqlRace.payload), schemaVersion: 4 };
+      await save(sqlRace, 1, sqlRacePayload, authorPool);
+      const prepSqlRace = await prepare(sqlRace, 1, null, authorPool);
+      expect(await api.execute(prepSqlRace.approve, who)).toMatchObject({ outcome: "committed" });
+      const retireBeforeSqlPublish = native(async (db, sql, args) => {
+        if (sql.startsWith("SELECT public.catalog_publication_record_command") && JSON.parse(String(args?.[0])).action === "publish") {
+          await db.query("UPDATE public.catalog_tax_classes SET status='retired' WHERE key=$1", [publicationTaxClass]);
+        }
+        return db.query(sql, args);
+      }, authorPool);
+      expect(await retireBeforeSqlPublish.execute(prepSqlRace.publish, (await retireBeforeSqlPublish.authorize(actor))!)).toMatchObject({
+        outcome: "validation_issue",
+        reason: "publication_tax_class_unavailable",
+      });
+    } finally {
+      await authorPool.query("UPDATE public.catalog_tax_classes SET status='active' WHERE key=$1", [publicationTaxClass]);
+    }
+  }, 60_000);
 });
 
 
@@ -3033,3 +3292,291 @@ it("executes v3 and v4 draft writes with taxClass and taxClassOverride under res
     db.release();
   }
 }, 30_000);
+
+publicationTest("resolves per-SKU taxClassOverride in tax_exclusive Price V2 assessment, issuance, and locked readback (DATA-3)", async ({ publicationUrl }) => {
+  await pool.query(readFileSync("tests/postgres/fixtures/catalogPricePublicationV2/grants.sql", "utf8"));
+  await pool.query(`INSERT INTO public.catalog_tax_classes VALUES
+    ('example:data3-a','DATA-3 class A','active'),
+    ('example:data3-b','DATA-3 class B','active'),
+    ('example:data3-retired','DATA-3 retired','retired')
+    ON CONFLICT (key) DO UPDATE SET status=EXCLUDED.status`);
+
+  // Verify the two new private Price V2 helper routines remain owner-only.
+  const helperSigs = [
+    "public.catalog_publication_price_plan_tax_classes_v2(jsonb,jsonb,jsonb,jsonb,boolean)",
+    "public.catalog_publication_lock_price_plan_skus_v2(jsonb,jsonb,jsonb,jsonb)",
+  ];
+  expect((await pool.query(`SELECT r.rolname, f.sig
+    FROM pg_catalog.pg_roles r CROSS JOIN unnest($1::text[]) f(sig)
+    WHERE r.rolname IN ('anon','authenticated','service_role','openlup_catalog_publication')
+      AND has_function_privilege(r.oid,f.sig::regprocedure,'EXECUTE')`, [helperSigs])).rows).toEqual([]);
+  expect((await pool.query(`SELECT f.sig FROM unnest($1::text[]) f(sig)
+    WHERE has_function_privilege('public',f.sig::regprocedure,'EXECUTE')`, [helperSigs])).rows).toEqual([]);
+
+  const { rows: priorLists } = await pool.query<{ id: string }>(`UPDATE public.price_lists SET status='draft'
+    WHERE status='active' AND region_code='ZZ' AND currency='XXX' RETURNING id`);
+  const netListId = randomUUID();
+  await pool.query(`INSERT INTO public.price_lists(id,name,region_code,currency,amount_basis,valid_from)
+    VALUES($1,'DATA-3 exclusive list','ZZ','XXX','tax_exclusive',clock_timestamp()-interval '1 hour')`, [netListId]);
+  const publisher = new Pool({ connectionString: publicationUrl, max: 1 });
+  const claims = JSON.stringify({ sub: actor, role: "authenticated" });
+  const recordSql = "SELECT public.catalog_publication_record_command($1) AS result";
+  const assessmentSql = "SELECT public.catalog_publication_assess_prices_v2($1) AS result";
+  const readerSql = "SELECT * FROM public.catalog_publication_lock_effective_base_price_v2($1,$2,$3)";
+
+  const runPriceV2Scenario = async (options: {
+    seq: number;
+    productTaxClass: string | null | undefined;
+    sku1Override: string | null | undefined;
+    sku2Override: string | null | undefined;
+    priceSku2?: boolean;
+    taxClassKey: string;
+    expectedRefusal?: string;
+    mutateBeforeCheck?: (db: PoolClient) => Promise<void>;
+  }) => {
+    const data = authored(options.seq);
+    // Use classless type (example:article v1, definition = '{}').
+    const draftV1: CatalogDraftPayloadV4 = { ...structuredClone(data.payload), schemaVersion: 4 };
+    const sku2Id = randomUUID(), sku2Code = `${data.code}-ALT`;
+    const sku2Identifier = { scheme: "gs1:gtin", issuer: "example:internal", value: catalogInternalGtin(options.seq + 200), packagingLevel: "unit" } as const;
+    const sku2Facts = { ...draftV1.product.sharedContent.publicationSkus[0]!, skuCode: sku2Code };
+    draftV1.skus[0]!.grossMass = { ...draftV1.skus[0]!.netContent!, unscaled: "110" };
+    draftV1.skus[0]!.logisticsRef = "example:logistics-d3";
+    draftV1.skus.push({
+      ...structuredClone(draftV1.skus[0]!),
+      id: sku2Id, code: sku2Code, options: { finish: { kind: "choice", value: "gloss" } },
+      identifiers: [sku2Identifier],
+    });
+    if (options.productTaxClass !== undefined) draftV1.product.taxClass = options.productTaxClass;
+    if (options.sku1Override !== undefined) draftV1.skus[0]!.taxClassOverride = options.sku1Override;
+    if (options.sku2Override !== undefined) draftV1.skus[1]!.taxClassOverride = options.sku2Override;
+    draftV1.product.sharedContent.publicationSkus.push(sku2Facts);
+    draftV1.product.sharedContent.requestedModes.push({ skuCode: sku2Code, modes: [] });
+    draftV1.publication.operations.push(
+      { op: "set_sku_metadata", skuCode: data.code, logisticsRef: "example:logistics-d3" },
+      { op: "create_sku", productSlug: data.slug, documentRevisionNo: 1, skuId: sku2Id, ...sku2Facts },
+      { op: "create_identifier", skuCode: sku2Code, ...sku2Identifier, quantity: 1, isPrimary: true, label: null, sourceRef: null },
+      { op: "set_sku_metadata", skuCode: sku2Code, logisticsRef: "example:logistics-d3" },
+    );
+
+    // Publish initial draft (revision 1) via standard TS pipeline.
+    await save(data, 1, draftV1);
+    const prep1 = await prepare(data, 1, null);
+    const api = native();
+    const who = (await api.authorize(actor))!;
+    expect(await api.execute(prep1.approve, who)).toMatchObject({ outcome: "committed" });
+    const pub1 = await api.execute(prep1.publish, who);
+    if (pub1.outcome !== "committed" || !("head" in pub1.receipt)) throw new Error(JSON.stringify(pub1));
+    const head1 = pub1.receipt.head;
+
+    // Prepare revision 2 presentation update so compiler produces a sealed post-state for Price V2.
+    const draftV2 = structuredClone(draftV1);
+    draftV2.product.sharedContent.catalogAction = "revise";
+    draftV2.product.sharedContent.presentation = { title: `DATA-3 scenario ${options.seq}` };
+    draftV2.publication.operations = [
+      { op: "set_product_presentation", productSlug: data.slug, presentation: draftV2.product.sharedContent.presentation },
+    ];
+    await save(data, 2, draftV2);
+    const prep2 = await prepare(data, 2, head1);
+    let capturedApprove: { postStateText: string; postStateDigest: string } | undefined;
+    const rollbackMarker = new Error("capture seal");
+    const captureApi = native(async (db, sql, args) => {
+      if (sql.startsWith("SELECT public.catalog_publication_record_command")) {
+        capturedApprove = JSON.parse(String(args?.[0]));
+        throw rollbackMarker;
+      }
+      return db.query(sql, args);
+    });
+    await captureApi.execute(prep2.approve, (await captureApi.authorize(actor))!);
+    if (!capturedApprove) throw new Error("Missing captured seal");
+    const approveSeal = capturedApprove;
+
+    const { product: sealedProduct } = JSON.parse(approveSeal.postStateText) as { product: CatalogPublishedProduct };
+    const { rows: revSkus } = await pool.query<{ facts: CatalogPublishedSku }>(
+      `SELECT r.full_facts::jsonb AS facts FROM public.catalog_sku_revisions r
+       WHERE r.product_id=$1 AND r.publication_id=$2 ORDER BY r.sku_id::text COLLATE "C"`, [data.productId, head1.publicationId]);
+    const sealedSkus = revSkus.map(row => row.facts);
+
+    const edit1 = {
+      schemaVersion: 2, commandKey: randomUUID(), variantId: data.skuId, priceListId: netListId,
+      mode: "one_time", minQty: 1, amountKind: "net", unitPriceMinor: 2100,
+      expectedListAmountBasis: "tax_exclusive",
+      expected: { entryId: null, unitPriceMinor: null, amountKind: null },
+    };
+    const edit2 = {
+      schemaVersion: 2, commandKey: randomUUID(), variantId: sku2Id, priceListId: netListId,
+      mode: "one_time", minQty: 1, amountKind: "net", unitPriceMinor: 2200,
+      expectedListAmountBasis: "tax_exclusive",
+      expected: { entryId: null, unitPriceMinor: null, amountKind: null },
+    };
+    const edits = options.priceSku2 ? [edit1, edit2] : [edit1];
+    const priceContext = {
+      priceListId: netListId, regionCode: "ZZ", currency: "XXX", amountBasis: "tax_exclusive",
+      tax: { market: "ZZ", taxClassKey: options.taxClassKey, classMapRevision: "v1", classMapDigest: hash("data3-map") },
+    };
+    const seededSource = {
+      ...draftV2,
+      publication: { ...draftV2.publication, evidence: { ...draftV2.publication.evidence, priceContext } },
+      skus: draftV2.skus.map(s => ({ ...s, priceOperations: edits.filter(e => e.variantId === s.id) })),
+    };
+    const candidateRef = `v1:${data.draftId}@2/${head1.publicationId}@${head1.revision}`;
+    const candidateDigest = hash(`["catalog-candidate",1,${canonicalCatalogDraftJson(seededSource)},${canonicalCatalogDraftJson([
+      { ...draftV2.product.type, definitionDigest: catalogDefinitionDigest(installed) },
+    ])},${canonicalCatalogDraftJson(head1)}]`);
+
+    await transaction(pool, async db => {
+      await db.query("SET LOCAL session_replication_role=replica");
+      await db.query("UPDATE public.catalog_draft_revisions SET payload=$3 WHERE draft_id=$1 AND revision=$2", [data.draftId, 2, seededSource]);
+      await db.query("SET LOCAL session_replication_role=origin");
+      await db.query("SELECT set_config('request.jwt.claims',$1,true)", [claims]);
+      await db.query(recordSql, [{
+        action: "approve", productId: data.productId, candidateRef, candidateDigest, commandKey: randomUUID(),
+        reason: null, postStateText: approveSeal.postStateText, postStateDigest: approveSeal.postStateDigest,
+      }]);
+    });
+    const { rows: [{ id: approvalId }] } = await pool.query<{ id: string }>(
+      "SELECT id FROM public.catalog_publication_decisions WHERE product_id=$1 AND candidate_digest=$2",
+      [data.productId, candidateDigest]);
+
+    const publishCommand = {
+      schemaVersion: 2, action: "publish", productId: data.productId, commandKey: randomUUID(),
+      candidateRef, candidateDigest, expectedHead: head1, changes: [],
+    };
+    const publishPacket = {
+      ...publishCommand,
+      fingerprint: hash(canonicalCatalogDraftJson([publishCommand, actor])),
+      approvalId, product: sealedProduct, skus: sealedSkus,
+    };
+    const assessInput = {
+      action: "assess_price_v2", productId: data.productId, candidateRef, candidateDigest,
+      postState: { canonicalText: approveSeal.postStateText, digest: approveSeal.postStateDigest, skus: sealedSkus },
+    };
+
+    const verifyAllThree = async () => {
+      // 1. Assessment (read-only when no rollback-scoped mutation is injected)
+      const client = await pool.connect();
+      let verdict: { outcome: string; reason?: string };
+      try {
+        await client.query("BEGIN");
+        if (options.mutateBeforeCheck) await options.mutateBeforeCheck(client);
+        else await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        await client.query("SELECT set_config('request.jwt.claims',$1,true)", [claims]);
+        const { result } = (await client.query<{ result: string }>(assessmentSql, [assessInput])).rows[0]!;
+        verdict = JSON.parse(result) as { outcome: string; reason?: string };
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+      if (options.expectedRefusal) {
+        expect(verdict, `assessment seq=${options.seq}`).toMatchObject({ outcome: "blocked-input", reason: options.expectedRefusal });
+      } else {
+        expect(verdict, `assessment seq=${options.seq}`).toMatchObject({ outcome: "pass", postStateDigest: approveSeal.postStateDigest });
+      }
+
+      // 2. Issuance (READ COMMITTED READ WRITE as openlup_catalog_publication)
+      if (options.expectedRefusal) {
+        const issueClient = await pool.connect();
+        try {
+          await issueClient.query("BEGIN");
+          if (options.mutateBeforeCheck) await options.mutateBeforeCheck(issueClient);
+          await issueClient.query("SET LOCAL SESSION AUTHORIZATION openlup_catalog_publication");
+          await issueClient.query("UPDATE public.catalog_products SET name=$2,publication_facts=$3 WHERE id=$1",
+            [data.productId, sealedProduct.name, sealedProduct]);
+          await issueClient.query("SELECT set_config('request.jwt.claims',$1,true)", [claims]);
+          await expect(issueClient.query(recordSql, [publishPacket]), `issuance seq=${options.seq}`)
+            .rejects.toMatchObject({ code: "23514", message: options.expectedRefusal, constraint: options.expectedRefusal });
+        } finally {
+          await issueClient.query("ROLLBACK");
+          issueClient.release();
+        }
+
+        // 3. Locked readback on an already-issued publication fails with the same refusal when mutated.
+        if (options.mutateBeforeCheck) {
+          await transaction(publisher, async db => {
+            await db.query("SELECT set_config('request.jwt.claims',$1,true)", [claims]);
+            await db.query("UPDATE public.catalog_products SET name=$2,publication_facts=$3 WHERE id=$1",
+              [data.productId, sealedProduct.name, sealedProduct]);
+            await db.query(recordSql, [publishPacket]);
+          });
+          const readClient = await pool.connect();
+          try {
+            await readClient.query("BEGIN");
+            await options.mutateBeforeCheck(readClient);
+            await readClient.query("SELECT set_config('request.jwt.claims',$1,true)", [claims]);
+            await expect(readClient.query(readerSql, [data.skuId, netListId, approvalId]), `reader seq=${options.seq}`)
+              .rejects.toMatchObject({ code: "23514", message: options.expectedRefusal, constraint: options.expectedRefusal });
+          } finally {
+            await readClient.query("ROLLBACK");
+            readClient.release();
+          }
+        }
+      } else {
+        await transaction(publisher, async db => {
+          await db.query("SELECT set_config('request.jwt.claims',$1,true)", [claims]);
+          await db.query("UPDATE public.catalog_products SET name=$2,publication_facts=$3 WHERE id=$1",
+            [data.productId, sealedProduct.name, sealedProduct]);
+          const res = await db.query<{ result: string }>(recordSql, [publishPacket]);
+          expect(JSON.parse(res.rows[0]!.result)).toMatchObject({ schemaVersion: 3, head: { revision: 2 } });
+        });
+        // 3. Locked readback (READ COMMITTED READ WRITE) succeeds and returns the net base price.
+        await transaction(pool, async db => {
+          await db.query("SELECT set_config('request.jwt.claims',$1,true)", [claims]);
+          const read = await db.query(readerSql, [data.skuId, netListId, approvalId]);
+          expect(read.rows).toEqual([{ id: expect.any(String), unit_price_minor: 2100, amount_kind: "net" }]);
+        });
+      }
+    };
+
+    await verifyAllThree();
+  };
+
+  try {
+    // (1a) Classless type + product.taxClass = null + active per-SKU taxClassOverride on priced SKU-1 succeeds!
+    await runPriceV2Scenario({
+      seq: 451, productTaxClass: null, sku1Override: "example:data3-b", sku2Override: null,
+      taxClassKey: "example:data3-b",
+    });
+
+    // (1b) Classless type + product.taxClass = null + SKU-1 has active override, SKU-2 has null override, BOTH priced -> tax_class_unavailable!
+    await runPriceV2Scenario({
+      seq: 452, productTaxClass: null, sku1Override: "example:data3-b", sku2Override: null,
+      priceSku2: true, taxClassKey: "example:data3-b", expectedRefusal: "catalog_publication_tax_class_unavailable",
+    });
+
+    // (2a) Product with product.taxClass = 'A' and priced SKU-1 overriding 'B' accepts matching priceContext.tax.taxClassKey = 'B'!
+    await runPriceV2Scenario({
+      seq: 453, productTaxClass: "example:data3-a", sku1Override: "example:data3-b", sku2Override: null,
+      taxClassKey: "example:data3-b",
+    });
+
+    // (2b) Product with product.taxClass = 'A' and priced SKU-1 overriding 'B' REFUSES priceContext.tax.taxClassKey = 'A' (class map mismatch)!
+    await runPriceV2Scenario({
+      seq: 454, productTaxClass: "example:data3-a", sku1Override: "example:data3-b", sku2Override: null,
+      taxClassKey: "example:data3-a", expectedRefusal: "catalog_publication_price_class_map_mismatch",
+    });
+
+    // (2c) Multi-SKU heterogeneous tax classes in same tax_exclusive plan (SKU-1='B', SKU-2='A') refuse fail-closed with class_map_mismatch!
+    await runPriceV2Scenario({
+      seq: 455, productTaxClass: "example:data3-a", sku1Override: "example:data3-b", sku2Override: null,
+      priceSku2: true, taxClassKey: "example:data3-a", expectedRefusal: "catalog_publication_price_class_map_mismatch",
+    });
+    await runPriceV2Scenario({
+      seq: 456, productTaxClass: "example:data3-a", sku1Override: "example:data3-b", sku2Override: null,
+      priceSku2: true, taxClassKey: "example:data3-b", expectedRefusal: "catalog_publication_price_class_map_mismatch",
+    });
+
+    // (2d) Product with active product.taxClass = 'A', priced SKU-1 overrides 'B' which is retired -> refuses tax_class_unavailable across assess, issuance, and reader!
+    await runPriceV2Scenario({
+      seq: 457, productTaxClass: "example:data3-a", sku1Override: "example:data3-b", sku2Override: null,
+      taxClassKey: "example:data3-b", expectedRefusal: "catalog_publication_tax_class_unavailable",
+      mutateBeforeCheck: async db => {
+        await db.query("UPDATE public.catalog_tax_classes SET status='retired' WHERE key='example:data3-b'");
+      },
+    });
+  } finally {
+    await pool.query("UPDATE public.catalog_tax_classes SET status='active' WHERE key IN ('example:data3-a','example:data3-b')");
+    await pool.query("UPDATE public.price_lists SET status='draft' WHERE id=$1", [netListId]);
+    await pool.query("UPDATE public.price_lists SET status='active' WHERE id=ANY($1::uuid[])", [priorLists.map(row => row.id)]);
+    await publisher.end();
+  }
+}, 90_000);
