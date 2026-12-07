@@ -501,6 +501,33 @@ export const fieldLabels = {
 
 Show a state anchor with visible text, on the element that shows the state.
 
+## Run one flow per starter surface
+
+When a starter application exposes `@starter/shared/checkout-browser` and
+`@starter/shared/checkout-flow` (available from starter 1.8.0), its managed
+pages and scaffolded checkout, payment status and recovery blocks share one
+browser flow rather than sending checkout operations directly:
+
+1. Wire `createBrowserCheckoutFlow({ ...options, transport: act })` in one
+   client module (`bindings.ts` in the scaffold) and call
+   `captureCompletionEntry()` at bootstrap before rendering so completion tokens
+   and account-handoff fragments move into memory/tab storage and leave the URL.
+2. Create one flow per mounted checkout or payment-status surface, call
+   `begin()` after first render, render `getSnapshot()` on every `subscribe`
+   notification, and call `dispose()` on unmount.
+3. Update reviewed details with `updateReview`, call
+   `markReviewPresented(review.revision)` while the amount and disclosure are on
+   screen, pass consent via `setConsent(review.revision, checked)`, and submit
+   through `placeOrder()` (which refreshes expired or invalidated quotes in
+   `refresh_required` instead of creating an order).
+4. For card surfaces, pass `recordReturn` to `attachPaymentElement` and display
+   the card's frozen `amount` and `tax` rather than a current quote. For
+   redirect rails, expose a valid `https:`/`http:` `destination` on
+   `continue_payment`, or offer sandbox settlement controls when admitted by
+   the host.
+5. Reject any recovery, order, or payment reply outside the inspected order
+   lineage with `starter_recovery_unavailable`, keeping nothing from that reply.
+
 ## Tab scope and storage denial
 
 Keep the continuation record in per-tab storage such as `sessionStorage`. A
