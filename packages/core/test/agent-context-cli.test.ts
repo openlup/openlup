@@ -1,6 +1,6 @@
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -180,6 +180,34 @@ describe("installed agent context", () => {
     writeFileSync(join(docs, "SUBSCRIPTION_ENGINE.md"), "# Subscription engine\n\n## The retry ladder terminates\nA failed cycle uses the dunning retry ladder and remains active.\n");
     const hit = searchContext(root, "retry ladder dunning").hits.find((item) => item.reason === "installed docs/SUBSCRIPTION_ENGINE.md");
     expect(hit).toMatchObject({ title: "The retry ladder terminates", start: 3, end: 5 });
+  });
+
+  it("diversifies current guide results and keeps explicit release history searchable", () => {
+    const root = fixture();
+    const guide = join(root, "node_modules/@openlup/core/docs/guide");
+    mkdirSync(join(guide, "upgrade"), { recursive: true });
+    writeFileSync(join(guide, "producer.md"), "# Commit a producer transaction\nAtomic commits.\n## Retry a producer transaction\nUse the same key.\n");
+    writeFileSync(join(guide, "worker.md"), "# Worker and producer boundaries\nThe producer transaction commits before worker I/O.\n");
+    writeFileSync(join(guide, "upgrade/v1-2-0.md"), "# Producer transaction in 1.2.0\nHistorical producer transaction.\n");
+    const general = searchContext(root, "producer transaction", false, false, { limit: 2 });
+    expect(general.hits.map(hit => basename(hit.file))).toEqual(["producer.md", "worker.md"]);
+    const oneWord = searchContext(root, "transaction", false, false, { limit: 2 }).hits;
+    expect(oneWord.map(hit => basename(hit.file))).toContain("worker.md");
+    expect(searchContext(root, "producer transaction 1.2.0").hits[0]?.file).toBe(join(guide, "upgrade/v1-2-0.md"));
+  });
+
+  it("finds a known opted-in path before the bounded source walk could reach it", () => {
+    const root = fixture();
+    const core = join(root, "node_modules/@openlup/core");
+    mkdirSync(join(core, "src/z"), { recursive: true });
+    writeFileSync(join(core, "src/a.ts"), "export const example = 1;\n");
+    const file = join(core, "src/z/later.ts");
+    writeFileSync(file, "export const later = 1;\n");
+    const query = "@openlup/core/src/z/later.ts";
+    expect(searchContext(root, query).hits.some(hit => hit.file === file)).toBe(false);
+    const result = searchContext(root, query, false, true, { scanLimits: { packageSource: 1 } });
+    expect(result.hits[0]).toMatchObject({ file, reason: "exact installed source path" });
+    expect(result.scans.find(scan => scan.scope === "package-source")).toMatchObject({ scannedFiles: 1, limitReached: true });
   });
 
   it("returns disjoint Markdown sections from an installed README", () => {
@@ -596,6 +624,8 @@ describe("installed agent context", () => {
     writeFileSync(join(platform, "dist/data/sql.d.ts"), "export interface SqlExecutor { query(sql: string): Promise<unknown>; }\n");
 
     const renewal = searchContext(root, "createPostgresRenewalStore");
+    expect(renewal.scans.map(scan => scan.packageName)).toEqual(["@openlup/core"]);
+    expect(searchContext(root, "use createPostgresRenewalStore").scans.some(scan => scan.scope === "declarations")).toBe(true);
     expect(renewal.hits[0]).toMatchObject({
       title: "@openlup/platform/subscriptions (createPostgresRenewalStore)",
       file: join(platform, "package.json"),

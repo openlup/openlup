@@ -21,7 +21,7 @@ listing before running a proof.
 Keep one purchase in your own UI when the buyer reloads the page, a response
 is lost on the way back, or the buyer presses "Place order" twice. The browser
 resumes the same purchase instead of creating a duplicate order. This page
-binds the purchase-continuation controller of `@openlup/platform/storefront`
+binds the [purchase-continuation controller](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/src/storefront/purchaseContinuation.ts) of `@openlup/platform/storefront`
 in any browser UI. Recovering abandoned checkouts on the server, with
 reminders and payment links, is a separate page:
 [Recover abandoned checkouts and payments](checkout-recovery.md).
@@ -70,6 +70,11 @@ Each is a branded type: a plain `string` or `number`, or one identity in place
 of another, does not type-check. `toContinuationId`, `toCommandKey` and
 `toAttemptNumber` brand a value your code already accepted; they never
 validate or throw. The first stored attempt is `0`.
+
+See [ambiguous submit replay](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/src/storefront/ambiguousSubmit.ts)
+and the [continuation controller](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/src/storefront/purchaseContinuation.ts).
+For server effects, see [handler replay](../../concepts/idempotency.md#handler-effects-across-retries)
+and the [outbox producer transaction](outbox.md#postgresql-installation-and-transactions).
 
 ## What the package owns and what you declare
 
