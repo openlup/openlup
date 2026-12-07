@@ -97,3 +97,10 @@ export {
   readAccountSupportOperatorSlideMaxDaysPolicy,
 } from "./operatorSlideMaxDaysPolicy.js";
 export type { AccountSupportOperatorSlideMaxDaysPolicy } from "./operatorSlideMaxDaysPolicy.js";
+export { runHelpdeskPortConformance } from "./helpdeskConformance.js";
+export type {
+  HelpdeskScenarioHarness,
+  HelpdeskPortTestSubject,
+  HelpdeskConformanceLedgerEntry,
+  HelpdeskConformanceEvidence,
+} from "./helpdeskConformance.js";

@@ -136,24 +136,63 @@ const EXPORT_LIST = /^(\s*export (?:type )?)\{([^{}]*)\}((?: from "[^"]*")?;)$/u
 /** The comments that open a line and close on it, with the whitespace before and after them. */
 const LEADING_COMMENTS = /^\s*(?:\/\*.*?\*\/\s*)+/u;
 
+/** Single-level `z.ZodEnum<{ ... }>` blocks and parenthesised string-literal unions whose member order reflects TS `Type.id` interning. */
+const ZOD_ENUM_OPEN = /\bz\.ZodEnum<\{$/u;
+const ZOD_ENUM_CLOSE = /^\s*\}>/u;
+const ZOD_ENUM_MEMBER = /^\s*(?:[A-Za-z_$][A-Za-z0-9_$]*|"[^"\n]+"):\s*"[^"\n]+";$/u;
+const QUOTED_STRING_UNION = /\(("[^"\n]+"(?:\s*\|\s*"[^"\n]+")+)\)/gu;
+
+function normalizeQuotedStringUnions(line: string): string {
+  return line.replace(QUOTED_STRING_UNION, (_match, body: string) => {
+    const members = body.split(/\s*\|\s*/u).sort();
+    return `(${members.join(" | ")})`;
+  });
+}
+
+function canonicalizeZodEnumBlocks(lines: readonly string[]): string[] {
+  const result: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    result.push(line);
+    if (!ZOD_ENUM_OPEN.test(line)) continue;
+    const members: string[] = [];
+    let j = i + 1;
+    while (j < lines.length && ZOD_ENUM_MEMBER.test(lines[j]!)) {
+      members.push(lines[j]!);
+      j += 1;
+    }
+    if (members.length > 1 && j < lines.length && ZOD_ENUM_CLOSE.test(lines[j]!)) {
+      members.sort();
+      result.push(...members);
+      i = j - 1;
+    }
+  }
+  return result;
+}
+
 /**
  * An API snapshot's declaration lines: everything from its first `## <declaration file>` section, without the
  * generated header. A comment that opens a line is removed, never the code after it: a line inside an unclosed
  * comment reads as if the comment opened at its start, the code after the comment's close is kept with its leading
  * whitespace trimmed, and a line left empty is dropped. A comment after code stays as written. A one-line export list
- * becomes one line per specifier, as written, so adding a name or a comment is an addition.
+ * becomes one line per specifier, as written, so adding a name or a comment is an addition. Single-level
+ * `z.ZodEnum<{ ... }>` member lists and parenthesised string-literal unions are canonically sorted so TS `Type.id`
+ * key-order permutations do not look like breaking removals while any removed or renamed member still fails.
  */
 function declarationLines(text: string | undefined): string[] {
   const lines = text?.split("\n") ?? [];
   const start = lines.findIndex((line) => line.startsWith("## "));
   let comment = false;
-  return (start < 0 ? [] : lines.slice(start)).flatMap((line) => {
+  const raw = (start < 0 ? [] : lines.slice(start)).flatMap((line) => {
     const code = (comment ? `/*${line}` : line).replace(LEADING_COMMENTS, "");
     comment = code.trimStart().startsWith("/*");
     if (comment || (code === "" && line !== "")) return [];
     const list = EXPORT_LIST.exec(code);
-    return list ? list[2]!.split(",").map((specifier) => specifier.trim()).filter(Boolean).map((specifier) => `${list[1]}{ ${specifier} }${list[3]}`) : [code];
+    return list
+      ? list[2]!.split(",").map((specifier) => specifier.trim()).filter(Boolean).map((specifier) => `${list[1]}{ ${specifier} }${list[3]}`)
+      : [normalizeQuotedStringUnions(code)];
   });
+  return canonicalizeZodEnumBlocks(raw);
 }
 
 /** Whether `after` keeps every line of `before`, in order, so the change only added lines. */
