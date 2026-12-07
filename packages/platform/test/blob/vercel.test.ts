@@ -82,13 +82,36 @@ describe("vercel blob storage", () => {
     });
   });
 
-  it("listDetailed surfaces uploadedAt for the TTL cron", async () => {
+  it("listDetailed surfaces uploadedAt for the TTL cron when hasMore is absent", async () => {
     const entry = { pathname: "objects/y.png", url: "https://example.test/y.png", uploadedAt: new Date(0) };
-    const list = vi.fn().mockResolvedValueOnce({ blobs: [entry], hasMore: true, cursor: "next" })
-      .mockRejectedValue(new Error("second page timed out"));
+    const list = vi.fn().mockResolvedValueOnce({ blobs: [entry] });
     const blob = createVercelBlobStorage({ sdk: { ...vercelBlob, list }, env: {}, token: TOKEN });
     await expect(blob.listDetailed("objects/")).resolves.toEqual({ blobs: [entry] });
-    expect(list.mock.calls).toEqual([[{ prefix: "objects/" }]]);
+    expect(list).toHaveBeenCalledExactlyOnceWith({ prefix: "objects/" });
+  });
+
+  it.each([2, 3])("listDetailed preserves provider order across %i pages", async (pageCount) => {
+    const prefix = "objects/";
+    const entries = ["z.png", "a.png", "m.png"].slice(0, pageCount).map((name, index) => ({
+      pathname: prefix + name,
+      url: "https://example.test/" + name,
+      uploadedAt: new Date(index),
+    }));
+    const list = vi.fn();
+    for (const [index, entry] of entries.entries()) {
+      list.mockResolvedValueOnce({
+        blobs: [{ ...entry, size: 12 }],
+        hasMore: index < pageCount - 1,
+        cursor: `page-${index + 2}`,
+      });
+    }
+
+    const blob = createVercelBlobStorage({ sdk: { ...vercelBlob, list }, env: {} });
+    await expect(blob.listDetailed(prefix)).resolves.toEqual({ blobs: entries });
+    expect(list.mock.calls).toEqual([
+      [{ prefix }],
+      ...entries.slice(1).map((_, index) => [{ prefix, cursor: `page-${index + 2}` }]),
+    ]);
   });
 
   it.each([{ status: 403 }, new Error("timeout"), { status: 429 }, new Error("not found")])(
@@ -101,13 +124,30 @@ describe("vercel blob storage", () => {
     },
   );
 
-  it.each([undefined, "same"])("list refuses invalid cursor %s", async (cursor) => {
-    const page = { blobs: [], hasMore: true, cursor };
-    const list = vi.fn().mockResolvedValueOnce(page).mockResolvedValueOnce(page)
-      .mockRejectedValue(new Error("unexpected third page"));
-    const sdk = { ...vercelBlob, list };
-    const blob = createVercelBlobStorage({ sdk, env: {}, token: TOKEN });
-    await expect(blob.list()).rejects.toThrow("blob_list_pagination_invalid");
+  describe.each(["list", "listDetailed"] as const)("%s pagination refusals", (method) => {
+    it.each([
+      { hasMore: true },
+      { hasMore: true, cursor: "" },
+      { hasMore: true, cursor: 17 },
+      { hasMore: "true", cursor: "next" },
+      { hasMore: 0, cursor: "next" },
+      { hasMore: undefined, cursor: "next" },
+    ])("refuses malformed continuation %j", async (continuation) => {
+      const list = vi.fn().mockResolvedValueOnce({ blobs: [], ...continuation });
+      const blob = createVercelBlobStorage({ sdk: { ...vercelBlob, list }, env: {} });
+      await expect(blob[method]()).rejects.toThrow("blob_list_pagination_invalid");
+      expect(list).toHaveBeenCalledExactlyOnceWith({});
+    });
+
+    it("refuses a cursor already seen on an earlier page", async () => {
+      const list = vi.fn()
+        .mockResolvedValueOnce({ blobs: [], hasMore: true, cursor: "first" })
+        .mockResolvedValueOnce({ blobs: [], hasMore: true, cursor: "second" })
+        .mockResolvedValueOnce({ blobs: [], hasMore: true, cursor: "first" });
+      const blob = createVercelBlobStorage({ sdk: { ...vercelBlob, list }, env: {} });
+      await expect(blob[method]()).rejects.toThrow("blob_list_pagination_invalid");
+      expect(list.mock.calls).toEqual([[{}], [{ cursor: "first" }], [{ cursor: "second" }]]);
+    });
   });
 
   it("rejects unsafe blob keys across upload, exists, delete, and urlFor while allowing nested keys", async () => {
