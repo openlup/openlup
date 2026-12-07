@@ -375,6 +375,21 @@ test('a terminal order ends the order branch before any payment read, with a spa
   assert.equal(tab.has(checkoutRecordKey(config.id)), false, 'the matching paid read settles the record');
 });
 
+test('a signed-in customer read of a fulfillment_pending or fulfilled order settles as paid without a payment read', async t => {
+  for (const status of ['fulfillment_pending', 'fulfilled'] as const) {
+    await t.test(status, async t => {
+      const { flow, ops, tab } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest },
+        tab: new Map([[checkoutRecordKey(config.id), JSON.stringify({ v: 1, id: uuid(901), ordered: true, orderRef: latest })]]),
+        replies: { 'checkout.read': [{ ok: true, value: { orderRef: latest, status } }] } });
+      flow.begin();
+      await settle();
+      assert.deepEqual(ops(), ['checkout.read']);
+      assert.equal(flow.getSnapshot().payment.kind, 'paid');
+      assert.equal(tab.has(checkoutRecordKey(config.id)), false, `the matching ${status} read settles the record`);
+    });
+  }
+});
+
 for (const [label, credential, replies, readValid = false] of [
   ['a foreign order read', { orderRef: latest, token: 'token-1' }, {
     'checkout.recovery': [{ ok: false, code: 'starter_recovery_unavailable' }],
@@ -555,6 +570,32 @@ test('a provider continuation keeps a replacement payable and refuses an address
     const payment = flow.getSnapshot().payment;
     assert.deepEqual(payment.kind === 'awaiting_payment' && [payment.view, payment.destination], ['redirect', destination], JSON.stringify(payment));
   });
+  // A replacement whose provider action has a method still accepts only the named attempt and leaves another attempt waiting.
+  for (const [page, sandbox] of pages) {
+    await t.test(`a replacement with a method whose reply names the same attempt, ${page}`, async t => {
+      const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+        'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement })],
+        'checkout.payment': [{ ok: true, value: { ...inspection(destination), methodKey: 'card' } }],
+      } });
+      flow.begin();
+      await settle();
+      const payment = flow.getSnapshot().payment;
+      assert.deepEqual(payment.kind === 'awaiting_payment' && [payment.view, payment.destination], ['redirect', destination], JSON.stringify(payment));
+    });
+    for (const methodKey of ['card', 'primary'] as const) {
+      await t.test(`a replacement with methodKey ${methodKey} whose reply names another attempt, ${page}`, async t => {
+        const { flow } = harness(t, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+          'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement })],
+          'checkout.payment': [{ ok: true, value: { ...inspection(destination), methodKey, attemptRef: native(8) } }],
+        } });
+        flow.begin();
+        await settle();
+        const payment = flow.getSnapshot().payment;
+        assert.deepEqual(payment.kind === 'attempt' && [payment.view, payment.attempt.attemptRef], ['recreated', attempt], JSON.stringify(payment));
+        assert.ok(!('destination' in payment), JSON.stringify(payment));
+      });
+    }
+  }
   // A reply that names another attempt, or another order, than the recovery names is never the buyer's continuation: the
   // named attempt stays waiting with no link, and a reply of another order is refused like any read of another order.
   for (const [page, sandbox] of pages) {

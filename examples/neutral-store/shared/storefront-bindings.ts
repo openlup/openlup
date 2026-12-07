@@ -623,7 +623,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     completed(value: unknown): boolean {
       const record = stored();
       if (!record?.orderRef || !isRecord(value) || (value.orderRef !== record.orderRef && value.originalOrderRef !== record.orderRef)) return false;
-      if (![value.status, value.terminalStatus].some(status => status === 'paid' || status === 'cancelled')) return false;
+      if (![value.status, value.terminalStatus].some(status => paidStatuses.includes(status) || status === 'cancelled')) return false;
       try { options.storage.removeItem(name); return true; } catch { return false; }
     },
   };

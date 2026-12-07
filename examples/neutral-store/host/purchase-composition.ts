@@ -51,6 +51,7 @@ const present = (order: { id: string; status: string; total_amount_minor: number
   total: { amountMinor: Number(order.total_amount_minor), currency: order.currency_code } });
 
 const checkoutLane = 'starter-checkout';
+const paidStatuses: readonly unknown[] = ['paid', 'fulfillment_pending', 'fulfilled'];
 /** Creation tails run after the key lock is released. An incomplete order younger than
  * this may still be creating, so abandon waits for it to stall. A code constant. */
 export const checkoutIncompleteAbandonMs = 60_000;
@@ -293,7 +294,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     // A changed payload under a continuable key is metered, never applied, and named by the order's state.
     const changed = async (order: { status: string }) => !await admitRepeat(heldSession, context, heldKey)
       ? refused('starter_attempt_limited') : refused(order.status === 'pending_payment' ? 'starter_checkout_changed'
-        : order.status === 'paid' ? 'starter_checkout_paid' : 'starter_checkout_not_payable');
+        : paidStatuses.includes(order.status) ? 'starter_checkout_paid' : 'starter_checkout_not_payable');
     if (priorOrder && !priorOrder.owned) {
       if (continuable(context.commandKey)) return await changed(priorOrder);
       return refused(attemptBindings?.conflicts(context.commandKey, email, context.actor.requesterKey)
@@ -636,7 +637,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       throw error;
     }
     const initial = await isInitialCheckoutOrder(session, order.id);
-    if (initial && order.status === 'paid') return action === 'resume' ? { ...success(present(order)), replayed: true } : refused('starter_checkout_paid');
+    if (initial && paidStatuses.includes(order.status)) return action === 'resume' ? { ...success(present(order)), replayed: true } : refused('starter_checkout_paid');
     const payable = initial && order.status === 'pending_payment';
     if (action === 'resume') {
       if (!payable) return refused('starter_checkout_not_payable');
@@ -686,7 +687,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     }
     if (cancelled) return success({ abandoned: true, orderRef: order.id });
     const { rows: [current] } = await session.query<{ status: string }>('SELECT status FROM public.commerce_orders WHERE id=$1', [order.id]);
-    return refused(current?.status === 'paid' ? 'starter_checkout_paid'
+    return refused(paidStatuses.includes(current?.status) ? 'starter_checkout_paid'
       : current?.status === 'pending_payment' ? 'starter_checkout_not_abandonable' : 'starter_checkout_not_payable');
   }
   actions['checkout.read'] = async (payload, context) => {
@@ -704,7 +705,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (inspected.tokenState === 'revoked') return refused('starter_recovery_unavailable');
     if (inspected.tokenState === 'expired') return refused('starter_recovery_expired');
     if (inspected.status === 'cancelled') return success({ status: 'cancelled', orderRef: inspected.orderId });
-    if (inspected.tokenState === 'order_not_recoverable' && inspected.status === 'paid') return success({ status: 'paid', orderRef: inspected.orderId });
+    if (inspected.tokenState === 'order_not_recoverable' && paidStatuses.includes(inspected.status)) return success({ status: 'paid', orderRef: inspected.orderId });
     if (inspected.status === 'expired' && inspected.tokenState !== 'revoked') return success({ status: 'expired', orderRef: inspected.orderId });
     if (inspected.tokenState !== 'active' || inspected.status !== 'pending_payment') return refused('starter_recovery_unavailable');
     const order = await authorizedOrder(payload, context);
@@ -717,7 +718,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         if (rechecked.tokenState === 'revoked') return refused('starter_recovery_unavailable');
         if (rechecked.tokenState === 'expired') return refused('starter_recovery_expired');
         if (rechecked.status === 'cancelled') return success({ status: 'cancelled', orderRef: rechecked.orderId });
-        if (rechecked.tokenState === 'order_not_recoverable' && rechecked.status === 'paid') return success({ status: 'paid', orderRef: rechecked.orderId });
+        if (rechecked.tokenState === 'order_not_recoverable' && paidStatuses.includes(rechecked.status)) return success({ status: 'paid', orderRef: rechecked.orderId });
         if (rechecked.status === 'expired') return success({ status: 'expired', orderRef: rechecked.orderId });
       }
       return refused('starter_recovery_unavailable');

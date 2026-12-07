@@ -120,10 +120,12 @@ test('a limited resume returns the order without a token', async () => {
 });
 
 test('paid and closed orders resume without a token', async () => {
-  const paid = order({ status: 'paid' });
-  const host = continuation(paid);
-  assert.deepEqual(await host.call('resume'), { ok: true, value: presented(paid), replayed: true });
-  assert.ok(!host.log.includes('issue'));
+  for (const status of ['paid', 'fulfillment_pending', 'fulfilled']) {
+    const paid = order({ status });
+    const host = continuation(paid);
+    assert.deepEqual(await host.call('resume'), { ok: true, value: presented(paid), replayed: true });
+    assert.ok(!host.log.includes('issue'));
+  }
   for (const status of ['cancelled', 'expired']) {
     const closed = continuation(order({ status }));
     assert.deepEqual(await closed.call('resume'), { ok: false, code: 'starter_checkout_not_payable' });
@@ -286,6 +288,7 @@ test('an incomplete order can be abandoned to start over', async () => {
 
 test('a dispatched attempt makes the order not abandonable', async () => {
   for (const [current, code] of [['pending_payment', 'starter_checkout_not_abandonable'], ['paid', 'starter_checkout_paid'],
+    ['fulfillment_pending', 'starter_checkout_paid'], ['fulfilled', 'starter_checkout_paid'],
     ['cancelled', 'starter_checkout_not_payable']] as const) {
     for (const cancel of [{ cancelled: false },
       Object.assign(new Error('commerce_checkout_compensation_renewal_order_unsupported'), { code: '22023' }),
@@ -305,6 +308,7 @@ test('a concurrent aggregate change is transient and asks for a repeat', async (
 
 test('the safety predicate refuses before the compensation port', async () => {
   for (const [status, code] of [['pending_payment', 'starter_checkout_not_abandonable'], ['paid', 'starter_checkout_paid'],
+    ['fulfillment_pending', 'starter_checkout_paid'], ['fulfilled', 'starter_checkout_paid'],
     ['cancelled', 'starter_checkout_not_payable']] as const) {
     // A capture that lands before the predicate makes it false; the re-read names the order's state.
     const host = continuation(order(), { safe: false, current: { status } });
@@ -317,12 +321,68 @@ test('abandon answers without a cancel for no, paid, closed or limited orders', 
   const none = continuation(undefined);
   assert.deepEqual(await none.call('abandon'), { ok: true, value: { abandoned: false } });
   assert.ok(!none.log.includes('meter'));
-  assert.deepEqual(await continuation(order({ status: 'paid' })).call('abandon'), { ok: false, code: 'starter_checkout_paid' });
+  for (const status of ['paid', 'fulfillment_pending', 'fulfilled']) {
+    assert.deepEqual(await continuation(order({ status })).call('abandon'), { ok: false, code: 'starter_checkout_paid' });
+  }
   assert.deepEqual(await continuation(order({ status: 'cancelled' })).call('abandon'),
     { ok: true, value: { abandoned: false, orderRef: orderId, status: 'cancelled' } });
   const limited = continuation(order(), { admitted: false });
   assert.deepEqual(await limited.call('abandon'), { ok: false, code: 'starter_attempt_limited' });
   assert.ok(!limited.log.includes('integrity') && !limited.log.includes('cancel'));
+});
+
+test('checkout.read with a recovery token treats fulfillment_pending and fulfilled orders as paid', async () => {
+  const recoveryToken = 'rcv_' + 'a'.repeat(43);
+  for (const status of ['fulfillment_pending', 'fulfilled'] as const) {
+    // Direct inspect path when the order has already moved past paid.
+    const directDb = {
+      async query(sql: string) {
+        if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
+        throw new Error(`unexpected statement: ${sql}`);
+      },
+    } as unknown as Pool;
+    const directRecovery = {
+      tokens: {
+        async inspect() {
+          return { tokenState: 'order_not_recoverable', status, orderId, clientId: signedIn.customerRef! };
+        },
+      },
+    };
+    const directActions = composePurchaseCapabilities(directDb, {} as never, async () => ({ allowed: true }), directRecovery as never,
+      { predecessors: unavailable });
+    assert.deepEqual(
+      await directActions['checkout.read']!({ token: recoveryToken }, { config, actor: guest, commandKey }),
+      { ok: true, value: { status: 'paid', orderRef: orderId } },
+    );
+
+    // Concurrent transition between initial inspect() (pending_payment) and authorizedOrder() (no pending row).
+    let inspectCalls = 0;
+    const raceDb = {
+      async query(sql: string) {
+        if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
+        if (sql.includes('FROM public.commerce_orders')) return { rows: [] };
+        throw new Error(`unexpected statement: ${sql}`);
+      },
+    } as unknown as Pool;
+    const raceRecovery = {
+      tokens: {
+        async inspect() {
+          inspectCalls += 1;
+          return inspectCalls === 1
+            ? { tokenState: 'active', status: 'pending_payment', orderId, clientId: signedIn.customerRef! }
+            : { tokenState: 'order_not_recoverable', status, orderId, clientId: signedIn.customerRef! };
+        },
+        async validate() { return null; },
+      },
+    };
+    const raceActions = composePurchaseCapabilities(raceDb, {} as never, async () => ({ allowed: true }), raceRecovery as never,
+      { predecessors: unavailable });
+    assert.deepEqual(
+      await raceActions['checkout.read']!({ token: recoveryToken, orderRef: orderId }, { config, actor: guest, commandKey }),
+      { ok: true, value: { status: 'paid', orderRef: orderId } },
+    );
+    assert.equal(inspectCalls, 2);
+  }
 });
 
 test('an incomplete order younger than the stall bound is in progress for abandon', async () => {
