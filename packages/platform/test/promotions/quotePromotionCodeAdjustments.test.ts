@@ -311,11 +311,13 @@ describe("checkout promotion-code adjustments", () => {
     expect(result.codeRejections).toEqual([]);
   });
 
-  it("handles a sub-floor cart with v2 product and shipping codes cleanly", async () => {
+  it("handles a legacy-discounted sub-floor cart with v2 product and shipping codes cleanly", async () => {
+    const legacy = [legacyDiscount(2_950)];
     const result = await applyPromotionCodesV2(baseInput({
-      referenceProductMinor: 50,
-      subtotalGrossMinor: 50,
+      referenceProductMinor: 3_000,
+      subtotalGrossMinor: 3_000,
       shippingGrossMinor: 1_200,
+      discounts: legacy,
       promoCodes: ["SAVE80", "FREESHIP"],
       port: resolver(
         productCandidate({ code: "SAVE80", valueBps: 8_000 }),
@@ -328,6 +330,7 @@ describe("checkout promotion-code adjustments", () => {
     }));
 
     expect(result.discounts).toEqual([
+      legacy[0],
       expect.objectContaining({
         code: "FREESHIP",
         appliesTo: "shipping",
@@ -336,6 +339,24 @@ describe("checkout promotion-code adjustments", () => {
       }),
     ]);
     expect(result.codeRejections).toEqual([{ code: "SAVE80", reason: "better_price_exists" }]);
+  });
+
+  it("still rejects a raw sub-floor cart with RangeError when subtotalGrossMinor is below the product floor", async () => {
+    await expect(applyPromotionCodesV2(baseInput({
+      referenceProductMinor: 50,
+      subtotalGrossMinor: 50,
+      shippingGrossMinor: 1_200,
+      discounts: [],
+      promoCodes: ["SAVE80", "FREESHIP"],
+      port: resolver(
+        productCandidate({ code: "SAVE80", valueBps: 8_000 }),
+        {
+          ...shippingCandidate(),
+          codeId: "55555555-5555-4555-8555-555555555555",
+          code: "FREESHIP",
+        },
+      ),
+    }))).rejects.toThrow(RangeError);
   });
 });
 

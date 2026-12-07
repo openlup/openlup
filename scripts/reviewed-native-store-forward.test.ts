@@ -4123,8 +4123,23 @@ describe("self-expiring post-1.4.0 native-store removal allowlist and keepsAppro
     expect(() => assertNativeStoreClassTransition(before, pruned)).not.toThrow();
     expect(changedForwardApprovals(beforeRaw, encode(pruned))).toEqual([]);
 
-    // Removing any other slot/forward is still refused.
-    const nonAllowlisted = "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql";
+    // Removing any other slot/forward is still refused. Pick an unchained sealed slot so
+    // readReviewedForwardRegistry reaches assertNativeStoreClassTransition rather than
+    // failing earlier on a downstream chained replacement before-hash mismatch.
+    const chainedByLater = new Set<string>();
+    const latestOwnerBySig = new Map<string, string>();
+    for (const pin of pruned.nativeStoreForwards!) {
+      for (const fn of pin.functions) {
+        if (fn.beforeSha256 && latestOwnerBySig.has(fn.signature)) {
+          chainedByLater.add(latestOwnerBySig.get(fn.signature)!);
+        }
+        latestOwnerBySig.set(fn.signature, pin.path);
+      }
+    }
+    const nonAllowlisted = pruned.nativeStoreForwardClass!.slots
+      .map(slot => slot.path)
+      .find(path => !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(path) && !chainedByLater.has(path))!;
+    expect(nonAllowlisted).toBeTruthy();
     const badRemoval = structuredClone(pruned);
     badRemoval.nativeStoreForwardClass!.slots = badRemoval.nativeStoreForwardClass!.slots.filter(slot => slot.path !== nonAllowlisted);
     badRemoval.nativeStoreForwards = badRemoval.nativeStoreForwards!.filter(pin => pin.path !== nonAllowlisted);

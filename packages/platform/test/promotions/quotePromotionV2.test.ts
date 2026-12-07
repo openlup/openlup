@@ -252,8 +252,8 @@ describe("quote promotion v2 adapter", () => {
     })]);
   });
 
-  it("quotes a sub-floor cart cleanly with zero promotions without throwing RangeError", async () => {
-    const result = await evaluateAutomaticPromotionV2({
+  it("rejects a raw sub-floor cart with RangeError to preserve the 1.x minimum-payable floor refusal", async () => {
+    await expect(evaluateAutomaticPromotionV2({
       promoDataPort: port([]),
       clientId: null,
       mode: "one_time",
@@ -261,48 +261,12 @@ describe("quote promotion v2 adapter", () => {
       referenceProductMinor: 50,
       currentProductMinor: 50,
       shippingMinor: 1_500,
-      atTime: "2026-07-14T12:00:00.000Z",
-    });
-
-    expect(result).toEqual({ discounts: [], codeRejections: [] });
+      atTime: "2035-07-14T12:00:00.000Z",
+    })).rejects.toThrow(RangeError);
   });
 
-  it("applies zero product adjustment on a sub-floor cart while still evaluating automatic v2 shipping promos", async () => {
-    const v2Product = row("sub-floor-product-v2", {
-      promotion_engine_version: "promotion-engine.v2",
-      benefit_lane: "product",
-      benefit_kind: "target_percentage",
-      benefit_value_bps: 5_000,
-    });
-    const v2Shipping = row("sub-floor-shipping-v2", {
-      discount_type: "free_shipping",
-      promotion_engine_version: "promotion-engine.v2",
-      benefit_lane: "shipping",
-      benefit_kind: "free_shipping",
-    });
-
-    const result = await evaluateAutomaticPromotionV2({
-      promoDataPort: port([v2Product, v2Shipping]),
-      clientId: null,
-      mode: "one_time",
-      regionCode: "ZZ",
-      referenceProductMinor: 50,
-      currentProductMinor: 50,
-      shippingMinor: 1_500,
-      atTime: "2026-07-14T12:00:00.000Z",
-    });
-
-    expect(result.discounts).toEqual([expect.objectContaining({
-      promotionId: "sub-floor-shipping-v2",
-      appliesTo: "shipping",
-      amountOffMinor: 1_500,
-      reasonCode: "promotion_v2:free_shipping",
-    })]);
-    expect(result.codeRejections).toEqual([]);
-  });
-
-  it("quotes a zero-reference cart cleanly without throwing RangeError", async () => {
-    const result = await evaluateAutomaticPromotionV2({
+  it("rejects a zero-reference cart with RangeError", async () => {
+    await expect(evaluateAutomaticPromotionV2({
       promoDataPort: port([]),
       clientId: null,
       mode: "one_time",
@@ -310,10 +274,8 @@ describe("quote promotion v2 adapter", () => {
       referenceProductMinor: 0,
       currentProductMinor: 0,
       shippingMinor: 0,
-      atTime: "2026-07-14T12:00:00.000Z",
-    });
-
-    expect(result).toEqual({ discounts: [], codeRejections: [] });
+      atTime: "2035-07-14T12:00:00.000Z",
+    })).rejects.toThrow(RangeError);
   });
 });
 

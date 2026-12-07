@@ -62,6 +62,7 @@ export function createQuotePromotionCodeAdjustments({ minimumProductPayableMinor
     const result = evaluateQuoteAdjustmentsV2(
       adjustmentContext(input, provisionalLegacyDiscounts),
       resolution.candidates,
+      { rawProductMinor: input.subtotalGrossMinor, rawShippingMinor: input.shippingGrossMinor },
     );
     const byAdjustmentIdentity = new Map(
       resolution.candidates.map((candidate) => [
@@ -92,6 +93,7 @@ export function createQuotePromotionCodeAdjustments({ minimumProductPayableMinor
       const replacement = evaluateQuoteAdjustmentsV2(
         adjustmentContext(input, withoutMatchingLegacy),
         [candidate],
+        { rawProductMinor: input.subtotalGrossMinor, rawShippingMinor: input.shippingGrossMinor },
       ).adjustments[0];
       const legacyAmount = matchingLegacy.reduce((sum, discount) => sum + discount.amountOffMinor, 0);
       if (!replacement || replacement.amountOffMinor < legacyAmount) return [];

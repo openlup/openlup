@@ -1,13 +1,12 @@
 import { filterAcquisitionPromotions, selectAcquisitionTerms, assertAcquisitionTermsCapability, ACQUISITION_TERMS_CAPABILITY } from "../pricing/index.js";
 import type { QuoteAcquisitionBinding } from "./quoteAcquisitionBinding.js";
 import type { QuoteDiscountResult } from "./quotePromoDiscounts.js";
-import { promoEligibilityFailure } from "@openlup/core/promo";
+import { evaluatePromotionAdjustmentsV2, promoEligibilityFailure } from "@openlup/core/promo";
 import type {
   PromoEvaluationCart,
   PromotionAdjustmentCandidate,
   PromotionRow,
 } from "@openlup/core/promo";
-import { evaluateQuoteAdjustmentsV2 } from "./evaluateQuoteAdjustmentsV2.js";
 import type { CommerceCodeRejection, CommerceQuoteDiscount } from "../pricing/index.js";
 import type { CreateQuoteRequest } from "../pricing/index.js";
 import type { CommercePromoDataPort } from "./promoDataPort.js";
@@ -85,7 +84,7 @@ export function createQuotePromotionV2({ promotionCustomerSemantic, minimumProdu
       });
     const candidates = eligibleRows.map(toCandidate);
 
-    const result = evaluateQuoteAdjustmentsV2({
+    const result = evaluatePromotionAdjustmentsV2({
       purchaseScope: input.mode === "subscription" ? "subscription_initial" : "one_time",
       referenceProductMinor: input.referenceProductMinor,
       currentProductMinor: input.currentProductMinor,
