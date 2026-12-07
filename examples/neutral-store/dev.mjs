@@ -55,7 +55,7 @@ const unit = readClientUnit(root);
 const development = unit?.development;
 const preliminary = parseHostArguments(hostArgs, true);
 const useSinglePort = singlePortRequested || Boolean(preliminary.publicOrigins?.length)
-  || preliminary.fixtureFrameAncestor !== undefined || !development;
+  || preliminary.fixtureFrameAncestor !== undefined;
 if (!useSinglePort && development) hostArgs.push('--dev-origin', development.origin);
 const options = parseHostArguments(hostArgs, true);
 if (!useSinglePort && development && !options.port) throw clientRefusal('starter_dev_origin_invalid',

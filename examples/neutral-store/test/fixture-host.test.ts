@@ -1461,8 +1461,9 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
   try {
     const line = await cliChild.line(/^Neutral store local candidate:\s+http:\/\/127\.0\.0\.1:\d+$/u);
     const cliOrigin = line.replace(/^Neutral store local candidate:\s+/u, '').trim();
-    const [cliSpa, cliVite, cliMissing] = await Promise.all([
+    const [cliSpa, cliIndex, cliVite, cliMissing] = await Promise.all([
       fetch(`${cliOrigin}/products/d3-2.5mg`),
+      fetch(`${cliOrigin}/index.html`),
       fetch(`${cliOrigin}/@vite/client`),
       fetch(`${cliOrigin}/assets/missing.js`),
     ]);
@@ -1470,6 +1471,8 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
     assert.equal(cliSpa.status, 200);
     assert.match(cliSpaHtml, /\/@vite\/client/u);
     assert.doesNotMatch(cliSpaHtml, /data-openlup-fixture-banner/u);
+    assert.equal(cliIndex.status, 200);
+    assert.match(await cliIndex.text(), /\/@vite\/client/u);
     assert.equal(cliVite.status, 200);
     await cliVite.body?.cancel();
     assert.equal(cliMissing.status, 404);

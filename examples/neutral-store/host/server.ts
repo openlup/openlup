@@ -415,7 +415,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       });
     });
     if (!unhandled || response.writableEnded) return;
-    if (isStaticAssetRequest(path, path)) {
+    if (isStaticAssetRequest(path, path) && path !== '/index.html') {
       sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
       return;
     }
