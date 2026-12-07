@@ -32550,10 +32550,6 @@
       "class": "public-output"
     },
     {
-      "path": "tests/postgres/subscriptionPublicRenewalRestart.test.ts",
-      "class": "public-output"
-    },
-    {
       "path": "tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts",
       "class": "public-output"
     },

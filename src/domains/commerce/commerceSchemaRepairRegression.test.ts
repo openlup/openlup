@@ -1,9 +1,11 @@
-import { expect, expectTypeOf, it } from "vitest";
+import { expect, expectTypeOf, it, vi } from "vitest";
 import * as contracts from "./contracts.js";
 import * as intent from "./configuratorIntentContracts.js";
 import * as checkout from "./checkoutContracts.js";
 import * as persistence from "./configuratorIntentPersistenceContracts.js";
 import * as resume from "./checkoutResumeContracts.js";
+import { admitCheckoutRequest } from "../../../server/domains/commerce/commerceCheckoutHandlerAdmission.js";
+import type { VercelResponse as HttpResponse } from "../../../server/_lib/types/vercel.js";
 
 const hostCountry = checkout.invoiceBuyerSnapshotAddressSchema.shape.country.value;
 const baseIntent = {
@@ -86,4 +88,71 @@ it("keeps approved offer-field bounds alongside simultaneous cadence refinements
       }
     }
   }
+});
+
+it.each([{}, { minimumUnits: 1 }, { minimumUnits: 1, offerVersion: "offer-a.v2" }])("rejects a one-unit checkout with unbound offer fields as BASE did: %j", async (offerFields) => {
+  const oneUnitIntent = {
+    ...baseIntent,
+    ...offerFields,
+    selectedVariants: [{ ...baseIntent.selectedVariants[0], qty: 1 }],
+  };
+  expect(intent.configuratorIntentSchema.safeParse(oneUnitIntent).success).toBe("minimumUnits" in offerFields);
+  const status = vi.fn();
+  const json = vi.fn();
+  const res = { setHeader: vi.fn(), status, json } as unknown as HttpResponse;
+  status.mockReturnValue(res);
+  const checkRateLimit = vi.fn(async () => ({ allowed: true }));
+  const result = await admitCheckoutRequest({
+    req: { method: "POST", headers: {}, body: { intent: oneUnitIntent } },
+    res,
+    deps: { checkRateLimit, rateLimitMessage: () => "limited" },
+    record: async (_stage, operation) => operation(),
+  });
+  expect(result).toEqual({ kind: "responded", outcome: "rejected" });
+  expect(status).toHaveBeenCalledWith(400);
+  expect(json).toHaveBeenCalledWith({
+    ok: false,
+    error: {
+      code: "BAD_REQUEST",
+      message: "Invalid checkout request",
+      details: { formErrors: [], fieldErrors: { intent: ["selected variants require at least 14 total units"] } },
+    },
+  });
+  expect(checkRateLimit).not.toHaveBeenCalled();
+});
+
+it.each([{ minimumUnits: 1 }, { offerVersion: "example.v1" }])("refuses even a full basket's offer ask without a server binding: %j", async (ask) => {
+  const status = vi.fn();
+  const json = vi.fn();
+  const res = { setHeader: vi.fn(), status, json } as unknown as HttpResponse;
+  status.mockReturnValue(res);
+  const checkRateLimit = vi.fn(async () => ({ allowed: true }));
+  const result = await admitCheckoutRequest({
+    req: { method: "POST", headers: {}, body: { intent: { ...baseIntent, ...ask } } },
+    res,
+    deps: { checkRateLimit, rateLimitMessage: () => "limited" },
+    record: async (_stage, operation) => operation(),
+  });
+  expect(result).toEqual({ kind: "responded", outcome: "rejected" });
+  expect(status).toHaveBeenCalledWith(400);
+  expect(json).toHaveBeenCalledWith({
+    ok: false,
+    error: {
+      code: "BAD_REQUEST",
+      message: "Invalid checkout request",
+      details: { formErrors: [], fieldErrors: { intent: ["offer_version_unsupported"] } },
+    },
+  });
+  expect(checkRateLimit).not.toHaveBeenCalled();
+});
+
+it("preserves the existing pricing option and quote-port types at the reference binding", () => {
+  type Existing = import("@openlup/platform/pricing").CreateQuoteOptions;
+  type Options = import("./ports.js").CreateQuoteOptions;
+  type Port = import("./ports.js").CommerceQuotePort;
+  expectTypeOf<Options>().toEqualTypeOf<Existing & { offerVersion?: string }>();
+  expectTypeOf<Options["clientId"]>().toEqualTypeOf<string | null | undefined>();
+  expectTypeOf<NonNullable<Options["pricingPolicy"]>>().toEqualTypeOf<import("@openlup/platform/pricing/contracts").PricingPolicySnapshot>();
+  expectTypeOf<Parameters<Port["createQuote"]>[0]>().toEqualTypeOf<contracts.CreateQuoteRequest>();
+  expectTypeOf<Awaited<ReturnType<Port["createQuote"]>>>().toEqualTypeOf<contracts.CreateQuoteResponse>();
 });
