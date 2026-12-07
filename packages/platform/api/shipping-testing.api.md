@@ -58,6 +58,77 @@ export interface ShippingRateConformanceEvidence {
 }
 export declare function runShippingRateAdapterConformance(subjects: readonly ShippingRateAdapterTestSubject[], options?: ShippingRateConformanceOptions): Promise<ShippingRateConformanceEvidence>;
 ```
+## dist/shipping/testing/addressValidationConformance.d.ts
+
+```ts
+import type { AddressValidationCapabilities, AddressValidationInput, AddressValidationPort } from "../contracts/addressValidation.js";
+export interface AddressValidationScenarioHarness {
+    readonly adapter: AddressValidationPort;
+    readonly input: AddressValidationInput;
+    readIoCount(): number;
+}
+export interface AddressValidationPortTestSubject {
+    readonly id: string;
+    readonly deliverable: () => AddressValidationScenarioHarness;
+    readonly internationalDeliverable?: () => AddressValidationScenarioHarness;
+    readonly undeliverable: () => AddressValidationScenarioHarness;
+    readonly unsupportedCountryInput?: () => AddressValidationInput;
+    readonly sensitiveValues?: readonly string[];
+}
+export interface AddressValidationLedgerEntry {
+    readonly scenario: string;
+    readonly role: "happy" | "zero-io-refusal" | "undeliverable";
+    readonly ioDelta: number;
+}
+export interface AddressValidationConformanceEvidence {
+    readonly subjectId: string;
+    readonly providerKind: string;
+    readonly capabilities: AddressValidationCapabilities;
+    readonly ledger: readonly AddressValidationLedgerEntry[];
+}
+/**
+ * Verifies an `AddressValidationPort` implementation against the canonical address-validation
+ * contract: capability declaration, deliverable US/international address normalization
+ * (preserving `subdivision` and `postalCode`), zero-I/O refusal on blank `line1` or invalid
+ * ISO-2 `countryCode`, undeliverable classification, and `unsupported_country` refusal when
+ * restricted.
+ */
+export declare function runAddressValidationPortConformance(subject: AddressValidationPortTestSubject): Promise<AddressValidationConformanceEvidence>;
+```
+## dist/shipping/testing/carrierTrackingConformance.d.ts
+
+```ts
+import type { CarrierTrackingCapabilities, CarrierTrackingLookupRequest, CarrierTrackingPort, CarrierTrackingRegisterRequest } from "../contracts/carrierTracking.js";
+export interface CarrierTrackingScenarioHarness<TRequest> {
+    readonly adapter: CarrierTrackingPort;
+    readonly request: TRequest;
+    readIoCount(): number;
+}
+export interface CarrierTrackingPortTestSubject {
+    readonly id: string;
+    readonly validLookup: () => CarrierTrackingScenarioHarness<CarrierTrackingLookupRequest>;
+    readonly notFoundLookup: () => CarrierTrackingScenarioHarness<CarrierTrackingLookupRequest>;
+    readonly registerTracking?: () => CarrierTrackingScenarioHarness<CarrierTrackingRegisterRequest>;
+    readonly sensitiveValues?: readonly string[];
+}
+export interface CarrierTrackingLedgerEntry {
+    readonly scenario: string;
+    readonly role: "happy" | "zero-io-refusal" | "not-found" | "idempotency";
+    readonly ioDelta: number;
+}
+export interface CarrierTrackingConformanceEvidence {
+    readonly subjectId: string;
+    readonly providerKind: string;
+    readonly capabilities: CarrierTrackingCapabilities;
+    readonly ledger: readonly CarrierTrackingLedgerEntry[];
+}
+/**
+ * Verifies a `CarrierTrackingPort` implementation against the canonical tracking contract:
+ * capability declaration, valid tracking lookup with monotonic checkpoints, zero-I/O refusal
+ * on blank tracking numbers, `not_found` handling, and optional `registerTracking` idempotency.
+ */
+export declare function runCarrierTrackingPortConformance(subject: CarrierTrackingPortTestSubject): Promise<CarrierTrackingConformanceEvidence>;
+```
 ## dist/shipping/testing/index.d.ts
 
 ```ts
@@ -66,6 +137,10 @@ export { runShippingRateAdapterConformance } from "./adapterConformance.js";
 export type { ShippingRateAdapterTestSubject, ShippingRateConformanceEvidence, ShippingRateConformanceOptions, ShippingRateFullCertificationScenarios, ShippingRateLedgerEntry, ShippingRateQualification, ShippingRateScenarioHarness, ShippingRateTransportFaultScenario, } from "./adapterConformance.js";
 export { createScriptedShippingRateFake, ScriptedShippingRateTransportError, } from "./scriptedFake.js";
 export type { ScriptedShippingRateFake, ScriptedShippingRateOutcome, } from "./scriptedFake.js";
+export { runCarrierTrackingPortConformance } from "./carrierTrackingConformance.js";
+export type { CarrierTrackingScenarioHarness, CarrierTrackingPortTestSubject, CarrierTrackingLedgerEntry, CarrierTrackingConformanceEvidence, } from "./carrierTrackingConformance.js";
+export { runAddressValidationPortConformance } from "./addressValidationConformance.js";
+export type { AddressValidationScenarioHarness, AddressValidationPortTestSubject, AddressValidationLedgerEntry, AddressValidationConformanceEvidence, } from "./addressValidationConformance.js";
 ```
 ## dist/shipping/testing/scriptedFake.d.ts
 

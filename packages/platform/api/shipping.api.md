@@ -462,6 +462,55 @@ export interface CustomerAddressDeleteRequest {
     addressId: string;
 }
 ```
+## dist/shipping/contracts/addressValidation.d.ts
+
+```ts
+export interface AddressValidationInput {
+    readonly line1: string;
+    readonly line2?: string;
+    readonly city?: string;
+    readonly subdivision?: string;
+    readonly postalCode?: string;
+    readonly countryCode: string;
+    readonly recipientName?: string;
+    readonly signal?: AbortSignal;
+}
+export interface ValidatedPostalAddress {
+    readonly line1: string;
+    readonly line2?: string;
+    readonly city: string;
+    readonly subdivision?: string;
+    readonly postalCode: string;
+    readonly postalCodeExtension?: string;
+    readonly countryCode: string;
+    readonly residential?: boolean | null;
+}
+export type AddressDeliverability = "deliverable" | "deliverable_missing_secondary" | "deliverable_incorrect_secondary" | "undeliverable" | "unverified";
+export type AddressValidationFailureReason = "invalid_input" | "unsupported_country" | "rate_limited" | "provider_rejected" | "configuration_error";
+export type AddressValidationResult = {
+    readonly ok: true;
+    readonly deliverability: AddressDeliverability;
+    readonly normalized: ValidatedPostalAddress;
+    readonly dpvCodes?: readonly string[];
+    readonly warnings?: readonly string[];
+} | {
+    readonly ok: false;
+    readonly reason: AddressValidationFailureReason;
+    readonly retryable: boolean;
+    readonly message: string;
+};
+export interface AddressValidationCapabilities {
+    readonly supportedCountries: readonly string[] | "global";
+    readonly cassCertified?: boolean;
+    readonly ncoaSupported?: boolean;
+    readonly residentialClassification?: boolean;
+}
+export interface AddressValidationPort {
+    readonly providerKind: string;
+    readonly capabilities: AddressValidationCapabilities;
+    validateAddress(input: AddressValidationInput): Promise<AddressValidationResult>;
+}
+```
 ## dist/shipping/contracts/carrierRate.d.ts
 
 ```ts
@@ -541,6 +590,66 @@ export interface CarrierRateCapabilities {
 export interface CarrierRateQuotePort {
     readonly capabilities: CarrierRateCapabilities;
     quoteRates(request: CarrierRateQuoteRequest): Promise<CarrierRateQuoteResult>;
+}
+```
+## dist/shipping/contracts/carrierTracking.d.ts
+
+```ts
+export type CarrierTrackingStatus = "pre_transit" | "in_transit" | "out_for_delivery" | "delivered" | "available_for_pickup" | "delivery_attempted" | "exception" | "return_to_sender" | "expired" | "unknown";
+export interface CarrierTrackingCheckpoint {
+    readonly occurredAtIso: string;
+    readonly status: CarrierTrackingStatus;
+    readonly message: string;
+    readonly city?: string;
+    readonly subdivision?: string;
+    readonly postalCode?: string;
+    readonly countryCode?: string;
+    readonly rawStatusCode?: string;
+}
+export interface CarrierTrackingSnapshot {
+    readonly trackingNumber: string;
+    readonly carrierCode: string;
+    readonly status: CarrierTrackingStatus;
+    readonly deliveredAtIso?: string;
+    readonly estimatedDeliveryAtIso?: string;
+    readonly checkpoints: readonly CarrierTrackingCheckpoint[];
+    readonly providerTrackingId?: string;
+}
+export interface CarrierTrackingRegisterRequest {
+    readonly trackingNumber: string;
+    readonly carrierCode?: string;
+    readonly orderRef?: string;
+    readonly destinationCountryCode?: string;
+    readonly destinationPostalCode?: string;
+    readonly idempotencyKey?: string;
+    readonly signal?: AbortSignal;
+}
+export interface CarrierTrackingLookupRequest {
+    readonly trackingNumber: string;
+    readonly carrierCode?: string;
+    readonly providerTrackingId?: string;
+    readonly signal?: AbortSignal;
+}
+export type CarrierTrackingFailureReason = "not_found" | "invalid_tracking_number" | "rate_limited" | "provider_rejected" | "configuration_error";
+export type CarrierTrackingResult = {
+    readonly ok: true;
+    readonly snapshot: CarrierTrackingSnapshot;
+} | {
+    readonly ok: false;
+    readonly reason: CarrierTrackingFailureReason;
+    readonly retryable: boolean;
+    readonly message: string;
+};
+export interface CarrierTrackingCapabilities {
+    readonly registerTracking: boolean;
+    readonly lookupTracking: boolean;
+    readonly webhookNormalization: boolean;
+}
+export interface CarrierTrackingPort {
+    readonly providerKind: string;
+    readonly capabilities: CarrierTrackingCapabilities;
+    lookupTracking(request: CarrierTrackingLookupRequest): Promise<CarrierTrackingResult>;
+    registerTracking?(request: CarrierTrackingRegisterRequest): Promise<CarrierTrackingResult>;
 }
 ```
 ## dist/shipping/contracts/delivery.d.ts
@@ -1048,6 +1157,8 @@ export type { CarrierRateQuoteContractVersion, CarrierRateAddress, CarrierRatePa
 export { CARRIER_RATE_QUOTE_CONTRACT_VERSION, CARRIER_RATE_REFUSAL_REASONS, carrierRateCapabilitiesSchema, carrierRateOptionSchema, carrierRateQuoteResultSchema, projectCarrierRateStaticCapabilities, validateCarrierRateRequestAgainstCapabilities, sortCarrierRateOptions, selectCheapestCarrierRate, } from "./carrierRate.js";
 export { DEFAULT_SHIPPING_PAYMENT_METHOD_PREFERENCES, validateShippingPaymentMethodPreferences, installShippingPaymentMethodPreferencesPolicy, readShippingPaymentMethodPreferencesOverride, readShippingPaymentMethodPreferencesPolicy, } from "./paymentMethodPreferencesPolicy.js";
 export type { ShippingPaymentMethodPreferencesPolicy } from "./paymentMethodPreferencesPolicy.js";
+export type { CarrierTrackingStatus, CarrierTrackingCheckpoint, CarrierTrackingSnapshot, CarrierTrackingRegisterRequest, CarrierTrackingLookupRequest, CarrierTrackingFailureReason, CarrierTrackingResult, CarrierTrackingCapabilities, CarrierTrackingPort, } from "./contracts/carrierTracking.js";
+export type { AddressValidationInput, ValidatedPostalAddress, AddressDeliverability, AddressValidationFailureReason, AddressValidationResult, AddressValidationCapabilities, AddressValidationPort, } from "./contracts/addressValidation.js";
 ```
 ## dist/shipping/paymentMethodPreferencesPolicy.d.ts
 

@@ -30,3 +30,23 @@ export type {
   CarrierRateCapabilities,
   CarrierRateQuotePort,
 } from "./carrierRate.js";
+export type {
+  CarrierTrackingStatus,
+  CarrierTrackingCheckpoint,
+  CarrierTrackingSnapshot,
+  CarrierTrackingRegisterRequest,
+  CarrierTrackingLookupRequest,
+  CarrierTrackingFailureReason,
+  CarrierTrackingResult,
+  CarrierTrackingCapabilities,
+  CarrierTrackingPort,
+} from "./carrierTracking.js";
+export type {
+  AddressValidationInput,
+  ValidatedPostalAddress,
+  AddressDeliverability,
+  AddressValidationFailureReason,
+  AddressValidationResult,
+  AddressValidationCapabilities,
+  AddressValidationPort,
+} from "./addressValidation.js";
