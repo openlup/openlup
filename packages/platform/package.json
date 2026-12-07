@@ -442,6 +442,11 @@
       "import": "./dist/marketing/server/postgres/index.js",
       "default": "./dist/marketing/server/postgres/index.js"
     },
+    "./marketing/testing": {
+      "types": "./dist/marketing/testing/index.d.ts",
+      "import": "./dist/marketing/testing/index.js",
+      "default": "./dist/marketing/testing/index.js"
+    },
     "./portability": {
       "types": "./dist/portability/index.d.ts",
       "import": "./dist/portability/index.js",

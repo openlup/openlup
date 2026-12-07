@@ -98,6 +98,7 @@ export const NON_ADAPTER_ENTRIES = [
   "observability/contracts",
   "observability/testing",
   "channels/testing",
+  "marketing/testing",
   "identity/contracts",
   "inventory",
   "inventory/contracts",

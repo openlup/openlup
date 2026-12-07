@@ -781,7 +781,8 @@
         "test/marketing/routePolicy.test.ts",
         "test/marketing/purchaseFacts.test.ts",
         "test/marketing/consentEvidence.test.ts",
-        "test/marketing/partnerAcquisition.test.ts"
+        "test/marketing/partnerAcquisition.test.ts",
+        "test/marketing/conversionEventPort.test.ts"
       ],
       "entrypoint": "dist/marketing/index.d.ts",
       "snapshot": "api/marketing.api.md"
@@ -800,7 +801,8 @@
         "test/marketing/routePolicy.test.ts",
         "test/marketing/purchaseFacts.test.ts",
         "test/marketing/consentEvidence.test.ts",
-        "test/marketing/partnerAcquisition.test.ts"
+        "test/marketing/partnerAcquisition.test.ts",
+        "test/marketing/conversionEventPort.test.ts"
       ],
       "entrypoint": "dist/marketing/contracts/index.d.ts",
       "snapshot": "api/marketing-contracts.api.md"
@@ -819,7 +821,8 @@
         "test/marketing/server/research/surveyResponseSubmitHandler.test.ts",
         "test/marketing/server/research/adminSurveyResponsesHandler.test.ts",
         "test/marketing/server/research/managedSurveyResponseSubmit.test.ts",
-        "test/marketing/analyticsContext.test.ts"
+        "test/marketing/analyticsContext.test.ts",
+        "test/marketing/conversionEventPort.test.ts"
       ],
       "entrypoint": "dist/marketing/server/index.d.ts",
       "snapshot": "api/marketing-server.api.md"
@@ -836,6 +839,16 @@
       ],
       "entrypoint": "dist/marketing/server/postgres/index.d.ts",
       "snapshot": "api/marketing-server-postgres.api.md"
+    },
+    "./marketing/testing": {
+      "role": "capability",
+      "maturity": "testing",
+      "compatibilityPolicy": "testing",
+      "packageSmokeEvidence": [
+        "test/marketing/conversionEventPort.test.ts"
+      ],
+      "entrypoint": "dist/marketing/testing/index.d.ts",
+      "snapshot": "api/marketing-testing.api.md"
     },
     "./portability": {
       "role": "rail",
