@@ -564,4 +564,66 @@ describe("application scaffold upgrade", () => {
     expect(escapedRun.status).toBe(74);
     expect(escapedRun.stdout).not.toContain("escaped");
   });
+
+  it("preserves a predecessor managed file handed off into candidate ownership.json#owned without conflicts", async () => {
+    const root = await scratch();
+    const prevOwnership = JSON.stringify({
+      schemaVersion: 1,
+      owned: [],
+      generated: [],
+      managed: ["ownership.json", "lifecycle.mjs", "package.json"],
+    });
+    const nextOwnership = JSON.stringify({
+      schemaVersion: 1,
+      owned: ["package.json"],
+      generated: [],
+      managed: ["ownership.json", "lifecycle.mjs"],
+    });
+    const prevPkg = '{"name":"starter","version":"1.0.0"}\n';
+    const customizedPkg = '{"name":"starter","version":"1.0.0","dependencies":{"lucide-react":"^0.400.0"}}\r\n';
+    await put(root, "ownership.json", prevOwnership);
+    await put(root, "lifecycle.mjs", "export {};\n");
+    await put(root, "package.json", customizedPkg);
+    const input: AppUpgradeInput = {
+      root,
+      schemaVersion: 1,
+      from: {
+        version: "1.9.0",
+        schema: { min: 1, max: 2 },
+        files: { "ownership.json": prevOwnership, "lifecycle.mjs": "export {};\n", "package.json": prevPkg },
+      },
+      to: {
+        version: "1.10.0",
+        schema: { min: 1, max: 2 },
+        files: { "ownership.json": nextOwnership, "lifecycle.mjs": "export {};\n" },
+      },
+    };
+    const plan = await planAppUpgrade(input);
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.files).toContainEqual({ path: "package.json", action: "preserved" });
+    await applyAppUpgrade(input);
+    expect(await fs.readFile(join(root, "package.json"), "utf8")).toBe(customizedPkg);
+    expect(await fs.readFile(join(root, "ownership.json"), "utf8")).toBe(nextOwnership);
+    // CRLF line-ending repair on an upstream-changed managed file never overwrites a handed-off owned file.
+    const nextLifecycle = "export const v = 2;\n";
+    const repairInput: AppUpgradeInput = {
+      ...input,
+      to: { ...input.to, files: { ...input.to.files, "lifecycle.mjs": nextLifecycle } },
+      restore: { lineEndings: true },
+    };
+    await put(root, "ownership.json", prevOwnership);
+    await put(root, "package.json", prevPkg.replace(/\n$/u, "\r\n"));
+    await put(root, "lifecycle.mjs", "export {};\r\n");
+    const repairPlan = await planAppUpgrade(repairInput);
+    expect(repairPlan.conflicts).toEqual([]);
+    await applyAppUpgrade(repairInput);
+    expect(await fs.readFile(join(root, "package.json"), "utf8")).toBe(prevPkg.replace(/\n$/u, "\r\n"));
+    expect(await fs.readFile(join(root, "lifecycle.mjs"), "utf8")).toBe("export {};\n");
+    // Deleting the handed-off file or re-running after completion stays clean, while keeping it in to.files conflicts.
+    await fs.rm(join(root, "package.json"));
+    expect((await planAppUpgrade(input)).conflicts).toEqual([]);
+    expect((await planAppUpgrade({ ...input, from: input.to })).conflicts).toEqual([]);
+    const overlap = await planAppUpgrade({ ...input, to: { ...input.to, files: { ...input.to.files, "package.json": prevPkg } } });
+    expect(overlap.conflicts).toContainEqual(expect.objectContaining({ path: "package.json" }));
+  });
 });

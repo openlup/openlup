@@ -671,10 +671,12 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./storefront` | `PendingActionStorageBinding` | experimental | no |
 | `./storefront` | `PendingResumeDecision` | experimental | no |
 | `./storefront` | `PurchaseContinuation` | experimental | no |
+| `./storefront` | `PurchaseContinuationBindings` | experimental | no |
 | `./storefront` | `PurchaseContinuationSnapshot` | experimental | no |
 | `./storefront` | `StatusReading` | experimental | no |
 | `./storefront` | `StatusTransportBinding` | experimental | no |
 | `./storefront` | `StorefrontAnchor` | experimental | no |
+| `./storefront` | `StorefrontValueName` | experimental | no |
 | `./storefront` | `SubmitOutcomeClass` | experimental | no |
 | `./storefront` | `SubmitOutcomeClassifier` | experimental | no |
 | `./storefront` | `applyPendingResume` | experimental | no |
@@ -682,6 +684,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./storefront` | `checkPendingResume` | experimental | no |
 | `./storefront` | `createPurchaseContinuation` | experimental | no |
 | `./storefront` | `decidePendingResume` | experimental | no |
+| `./storefront` | `isLateCreatePending` | experimental | no |
 | `./storefront` | `storefrontAnchor` | experimental | no |
 | `./storefront/testing` | `PageHandle` | experimental | no |
 | `./storefront/testing` | `StorefrontAdapter` | experimental | no |

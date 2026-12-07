@@ -807,10 +807,15 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
     for (const source of loadSources("./registry/index.js", "ts")) {
       expect(await moduleMessages(config, source, browser)).toContainEqual(expect.stringContaining('packages/platform module "storefront"'));
     }
-    const registry = "packages/platform/src/storefront/registry/usesAnchor.ts";
-    const typeImport = 'import type { storefrontAnchor } from "../index.js"; export type State = keyof typeof storefrontAnchor.state;';
-    expect(await moduleMessages(config, typeImport, registry)).toEqual([]);
-    for (const source of loadSources("../index.js", "ts").filter(source => !typeOnlyForm.test(source))) {
+    const registry = "packages/platform/src/storefront/registry/usesContracts.ts";
+    const anchorTypeImport = 'import type { storefrontAnchor } from "../index.js"; export type State = keyof typeof storefrontAnchor.state;';
+    const lifecycleTypeImport = 'import type { StorefrontCapability } from "../../lifecycle/index.js"; export type Level = StorefrontCapability["level"];';
+    expect(await moduleMessages(config, anchorTypeImport, registry)).toEqual([]);
+    expect(await moduleMessages(config, lifecycleTypeImport, registry)).toEqual([]);
+    for (const source of [
+      ...loadSources("../index.js", "ts"),
+      ...loadSources("../../lifecycle/index.js", "ts"),
+    ].filter(source => !typeOnlyForm.test(source))) {
       expect(await moduleMessages(config, source, registry)).toContainEqual(expect.stringContaining('packages/platform module "storefront/registry"'));
     }
   });

@@ -451,7 +451,7 @@ In each group every value equals its name, and a name is never renamed.
 | `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `submit_payment`, `reload_payment_form` |
 | `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_form_unavailable`, `payment_form_loading`, `payment_form_ready`, `payment_form_failed` |
 | `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `address_region`, `terms_accepted` |
-| `data-openlup-value` | No named members | A value of your own that a test addresses |
+| `data-openlup-value` | Displayed values (`storefrontAnchor.value`) | `payable_total`, `recurring_total`, `delivery_amount`, `tax_amount`, `first_order_total`, `cadence`, `terms_revision` |
 
 Give each name its visible text in one place. A name added to a group later
 fails this example until you label it, so the table above cannot fall behind
@@ -843,9 +843,7 @@ undone between calls.
 Run `./lifecycle verify` to see which purchase-continuation obligations your
 current build has proven. The starter uses the profiles in
 `owned/storefront-proof.json` or the shipped profile when the file is absent.
-Readiness requires browser verdicts at 320px and 1280px for each profile. Add
-both widths to the proof file for PostgreSQL and rerun both tiers after editing
-it. Verification uses the newest verdict for each slot and checks it against
+Fixture readiness requires browser verdicts at 320px and 1280px for each profile, while PostgreSQL readiness (`postgres_sandbox`) requires 1280px (`widths: [1280]`). Add extra widths to the proof file and rerun the corresponding tier if you widen coverage. Verification uses the newest verdict for each slot and checks it against
 the current build and the starter proof judge. Each rejected verdict appears
 as `failed` with a refusal for its own slot. To earn credit, the verdict
 must use a compatible observer and record the scenario's required control.

@@ -35,10 +35,14 @@ export {
   storefrontProofFileJsonSchema,
   type StorefrontProofFile,
 } from "./storefrontProofFile.js";
+export type {
+  Finding,
+  StorefrontCapability,
+  StorefrontFlowDescriptor,
+} from "./storefrontContracts.js";
 export {
   storefrontCapabilities,
-  type StorefrontCapability,
 } from "./storefrontCapabilities.js";
 export { storefrontSellStatus, type StorefrontSellStatus, type StorefrontVerificationReport } from "./storefrontVerification.js";
 export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
-export { evaluateStorefrontFlow, type StorefrontFlowDescriptor, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+export { evaluateStorefrontFlow, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
