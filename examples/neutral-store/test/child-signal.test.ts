@@ -84,14 +84,15 @@ test('the guard fires inside the test timeout, names the wait and last output, a
   // From here mocked time drives the guard; the child's start-up time never reaches the assertion.
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const ready = hung.line(banner);
-  ready.catch(() => {});
+  let settled = false; ready.then(() => { settled = true; }, () => { settled = true; });
   // Pass the guard deadline; one turn lets the guard send SIGTERM and start its grace period, which the launcher outlasts.
   t.mock.timers.tick(created + childTestTimeoutMs - 2 * graceMs + 1_000 - Date.now());
   await turn();
+  assert.equal(settled, false, 'the guard rejected before its SIGKILL escalation');
   // Expiring that grace period sends SIGKILL.
   t.mock.timers.tick(graceMs);
   const exited = () => hung.child.exitCode !== null || hung.child.signalCode !== null;
-  while (!exited() || !gone(pid)) await turn();
+  while (!exited() || !gone(pid)) { assert.equal(settled, false, 'the guard rejected before the tree was gone'); await turn(); }
   // Expire the wait after SIGKILL too: without an init process an unreaped zombie keeps the group visible.
   t.mock.timers.tick(graceMs);
   await assert.rejects(ready, error => {
