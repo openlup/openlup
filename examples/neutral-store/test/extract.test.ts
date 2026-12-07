@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, lstat, readlink, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { delimiter, resolve, dirname, posix, relative } from 'node:path';
-import { registerHooks } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { once } from 'node:events';
@@ -857,38 +856,6 @@ function runWithScaffoldFault(target: string, hook: string) {
     'lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
 }
 
-test('scaffold payments send only token payment fields and replay only an uncertain submission', async t => {
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    const prefix = '@starter/shared/';
-    return next(specifier.startsWith(prefix)
-      ? pathToFileURL(resolve(root, 'shared', `${specifier.slice(prefix.length)}.ts`)).href : specifier, context);
-  } });
-  try {
-    const { createPaymentSubmission } = await import(new URL('../templates/owned-client/unit/src/bindings.ts', import.meta.url).href);
-    const send = createPaymentSubmission();
-    const requests: { path: string; body: unknown; key: string | null }[] = [];
-    t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
-      requests.push({ path, body: JSON.parse(String(init.body)), key: new Headers(init.headers).get('idempotency-key') });
-      if (requests.length === 2 || requests.length === 4) throw new Error('Connection interrupted');
-      return Response.json({ ok: true, value: {} });
-    });
-    const token = 'payment-token';
-    assert.equal((await send(token, null, 'awaiting_payment')).ok, true);
-    assert.equal((await send(token, null, 'awaiting_payment')).ok, false);
-    assert.equal((await send(token, null, 'awaiting_payment')).ok, true);
-    assert.equal((await send(token, 'declined-attempt', 'declined')).ok, false);
-    assert.equal((await send(token, 'declined-attempt', 'awaiting_payment')).ok, true);
-    for (const { path, body, key } of requests) {
-      assert.equal(path, '/api/actions/checkout.tokenPay');
-      assert.deepEqual(body, { token, executionRail: 'sandbox', methodKey: 'primary' });
-      assert.ok(key);
-    }
-    const [first, uncertain, replay, declined, fresh] = requests.map(({ key }) => key);
-    assert.equal(uncertain, replay);
-    assert.equal(new Set([first, uncertain, declined, fresh]).size, 4);
-  } finally { hooks.deregister(); }
-});
-
 test('typechecks the extracted starter with an owned market and operation and starts after upgrade', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket(async (target, children: ChildScope) => {
   const owned = {
     'owned/operation-types.ts': `export type { StoreOperation } from '../host/store-operations.ts';
@@ -932,15 +899,22 @@ export async function witness() {
 
   const to = starterUpgradeSnapshot(target, '1.0.1');
   const managed = 'shared/api.ts';
+  const schemas = ['shared/intake-operation-schemas.ts', 'shared/operator-catalogue-operation-schemas.ts',
+    'shared/operator-operation-schemas.ts'];
   const previous = to.files[managed] + '\n// Previous managed file.\n';
   const from = { ...to, version: '1.0.0', files: { ...to.files, [managed]: previous } };
+  for (const path of schemas) {
+    assert.ok(to.files[path], path);
+    delete from.files[path];
+    await unlink(resolve(target, path));
+  }
   const upgrade = { root: await realpath(target), from, to, schemaVersion: 0 };
   for (const path of Object.keys(owned)) assert.equal(Object.hasOwn(to.files, path), false);
   await writeFile(resolve(target, managed), previous + '// Local edit.\n');
   assert.deepEqual((await planAppUpgrade(upgrade)).conflicts.map(conflict => conflict.path), [managed]);
   await writeFile(resolve(target, managed), previous);
   assert.deepEqual((await planAppUpgrade(upgrade)).conflicts, []);
-  assert.deepEqual((await applyAppUpgrade(upgrade)).applied, [managed]);
+  assert.deepEqual((await applyAppUpgrade(upgrade)).applied.sort(), [managed, ...schemas].sort());
   for (const [path, bytes] of Object.entries(owned)) assert.deepEqual(await readFile(resolve(target, path)), Buffer.from(bytes));
 
   execFileSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8', stdio: 'pipe' });
@@ -1012,11 +986,16 @@ declare module '../shared/operation-types.ts' {
 }
 `);
   await writeFile(source, `import { act } from '@starter/shared/transport';
+import type { OperationInput } from '@starter/shared/operation-types';
 const answer = await act('store.proposal', { answer: 'yes' }, 'example-command-key');
 if (answer.ok) answer.value.proposal.toUpperCase();
 // @ts-expect-error The registered input must not fall through to the generic overload.
 await act('store.proposal', { answer: 42 }, 'example-command-key');
 await act('store.unregistered', { answer: 42 }, 'example-command-key');
+export async function checkout(input: OperationInput<'checkout.create'>) {
+  const result = await act('checkout.create', input, 'example-command-key');
+  if (result.ok) return result.value.orderRef.toUpperCase();
+}
 `);
   check();
   const compiler = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
@@ -1070,8 +1049,8 @@ test('an extracted client unit owns its dependencies, build and served paths', {
     assert.equal(sha256(await readFile(resolve(target, 'package.json'))), ordinaryPackageHash);
     const from = starterUpgradeSnapshot(target, '1.0.0');
     await cp(resolve(root, 'test/fixtures/client-unit'), unit, { recursive: true });
-    const source = 'src/main.tsx';
-    for (const path of [source, 'vite.config.mjs']) {
+    const sources = (await readdir(resolve(unit, 'src'))).filter(name => name.endsWith('.txt')).map(name => `src/${name.slice(0, -4)}`);
+    for (const path of [...sources, 'vite.config.mjs']) {
       const fixture = resolve(unit, path + '.txt');
       await writeFile(resolve(unit, path), await readFile(fixture));
       await rm(fixture);

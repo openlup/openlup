@@ -23,8 +23,10 @@ export type PublicationLifecycleState = z.infer<typeof state>;
 export type PublicationLifecycleOperation = z.infer<typeof lifecycleOperation>;
 type LegacyOperation = CatalogDraftPayloadV3["publication"]["operations"][number];
 export type PublicationOperation = LegacyOperation | PublicationLifecycleOperation;
-export type PublicationIntent = Omit<CatalogDraftPayloadV3, "schemaVersion" | "publication"> & {
+export type PublicationIntent = Omit<CatalogDraftPayloadV3, "schemaVersion" | "publication" | "product" | "skus"> & {
   schemaVersion: 3 | 4;
+  product: CatalogDraftPayloadV3["product"] & { taxClass?: string | null };
+  skus: (CatalogDraftPayloadV3["skus"][number] & { taxClassOverride?: string | null })[];
   publication: Omit<CatalogDraftPayloadV3["publication"], "operations"> & { operations: PublicationOperation[] };
 };
 /** @experimental */
@@ -42,9 +44,10 @@ export function lifecycleWithdrawalOnly(payload: PublicationIntent): boolean {
     && !payload.skus.some(sku => sku.priceOperations?.length);
 }
 
+const taxClassKey = z.string().min(1).max(120).refine(value => !value.includes("\u0000") && !/[\uD800-\uDFFF]/u.test(value));
 const v4Wire = z.object({ schemaVersion: z.literal(4),
-  product: catalogDraftProductV2Schema.extend({ sharedContent: z.unknown() }).strict(),
-  skus: z.array(catalogDraftSkuV2Schema).max(10_000),
+  product: catalogDraftProductV2Schema.extend({ sharedContent: z.unknown(), taxClass: taxClassKey.nullable().optional() }).strict(),
+  skus: z.array(catalogDraftSkuV2Schema.extend({ taxClassOverride: taxClassKey.nullable().optional() }).strict()).max(10_000),
   publication: z.object({ kind: z.enum(["release", "compensation"]), operations: z.array(z.unknown()), evidence: z.unknown() }).strict(),
 }).strict();
 const summary = catalogDraftSummarySchema.extend({ payload: z.unknown() }).strict();
@@ -71,9 +74,12 @@ export function publicationIntent(input: unknown, onInvalid?: (path: string, uns
   const wire = v4Wire.safeParse(input);
   if (!wire.success) return invalid(wire.error.issues[0]!);
   const { publication, skus } = wire.data;
+  const { taxClass: _productTaxClass, ...baseProduct } = wire.data.product;
+  const baseSkus = skus.map(({ taxClassOverride: _taxClassOverride, ...sku }) => sku);
   const lifecycle = publication.operations.map(operation => lifecycleOperation.safeParse(operation));
   const commonIndexes = lifecycle.flatMap((op, index) => op.success ? [] : [index]);
-  const common = (stored ? catalogDraftPayloadV3Schema : catalogPublicationDraftPayloadSchema).safeParse({ ...wire.data, schemaVersion: 3,
+  const common = (stored ? catalogDraftPayloadV3Schema : catalogPublicationDraftPayloadSchema).safeParse({
+    schemaVersion: 3, product: baseProduct, skus: baseSkus,
     publication: { ...publication, operations: publication.operations.filter((_operation, index) => !lifecycle[index]!.success) },
   });
   if (!common.success) {
@@ -98,7 +104,13 @@ export function publicationIntent(input: unknown, onInvalid?: (path: string, uns
       && (other.sellableStandalone || other.sellableInSubscription)));
   if (missingEligibility >= 0) return onInvalid?.(`publication.operations.${missingEligibility}`, false) ?? null;
   try { canonicalCatalogDraftJson(input); } catch { return null; }
-  return { ...common.data, schemaVersion: 4, skus, publication: { ...common.data.publication, operations } };
+  return {
+    ...common.data,
+    schemaVersion: 4,
+    product: { ...common.data.product, ...(wire.data.product.taxClass !== undefined ? { taxClass: wire.data.product.taxClass } : {}) },
+    skus,
+    publication: { ...common.data.publication, operations },
+  };
 }
 
 /** Read only the revision identity. The interpreter owns payload admission. */

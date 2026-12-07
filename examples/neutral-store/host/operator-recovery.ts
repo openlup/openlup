@@ -5,7 +5,8 @@ import { createOperatorRecovery, createPostgresOperatorAuthority } from '@openlu
 import type { ApplicationBindings } from './bindings.ts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
 import { createNoticeArtifacts, type NoticeArtifactV1 } from './notice-artifact.ts';
-import { isUuid, sameUuid } from './recurring-fence.ts';
+import { sameUuid } from './recurring-fence.ts';
+import { recoveryInput } from '../shared/operator-operation-schemas.ts';
 import { routes } from '../shared/routes.ts';
 import { demoRecoveryConfiguration } from '../shared/recovery-config.ts';
 import { isRecoveryToken } from './authenticated-recovery.ts';
@@ -18,11 +19,10 @@ export function composeOperatorRecovery(pool: Pool, privateCapture?: PrivateCapt
     'operator.recovery': async (payload, context) => {
       const actor = context.actor.operatorRef;
       if (!actor || !context.actor.requestOrigin) return refused();
-      if (Object.keys(payload).some(key => !['locale', 'customerRef', 'caseRef'].includes(key))
-        || !isUuid(payload.customerRef) || !isUuid(payload.caseRef)
-        || !isConfiguredLocale(payload.locale, context.config.market)) return refused();
-      const language = payload.locale;
-      const customerId = payload.customerRef.toLowerCase(), caseId = payload.caseRef.toLowerCase();
+      const parsed = recoveryInput.safeParse(payload);
+      if (!parsed.success || !isConfiguredLocale(parsed.data.locale, context.config.market)) return refused();
+      const language = parsed.data.locale;
+      const customerId = parsed.data.customerRef.toLowerCase(), caseId = parsed.data.caseRef.toLowerCase();
       const commandKey = 'starter-operator-recovery:' + createHash('sha256')
         .update(JSON.stringify([actor.toLowerCase(), context.commandKey])).digest('hex');
       // The native private URL carries the opaque command correlation, never a
@@ -81,7 +81,7 @@ export function composeOperatorRecovery(pool: Pool, privateCapture?: PrivateCapt
             AND token.revoked_at IS NULL AND token.expires_at>now() AND cases.status='open'
             AND obligation.state='waiting' AND orders.status='pending_payment'`,
         [createHash('sha256').update(raw).digest('hex'), customerId, caseId])).rows[0];
-        if (!row || !sameUuid(row.client_id, payload.customerRef)) return refused();
+        if (!row || !sameUuid(row.client_id, customerId)) return refused();
         const key = `subscription-notice:dunning:${notice.id}`;
         const capture = createNoticeArtifacts(privateCapture ?? createPrivateCapture());
         const priorArtifact = await capture.read(key);

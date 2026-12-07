@@ -4,7 +4,7 @@ import { createOrderReviewHandlers, createPostgresOrderReviewLifecyclePort,
   createOrderReviewAdminHandlers, createPostgresOrderReviewAdminReadPort } from '@openlup/platform/commerce/server';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 import { createPostgresAcquisitionCasePort, createPostgresPartnerAcquisitionPort } from '@openlup/platform/marketing/server/postgres';
-import type { PartnersB2BInquirySubmitRequest } from '@openlup/platform/marketing/contracts';
+import * as schemas from '../shared/intake-operation-schemas.ts';
 import { composeOperatorCapabilities } from './operator-composition.ts';
 import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 
@@ -19,52 +19,52 @@ export function composeExistingCapabilities(input: Parameters<typeof composeOper
   const actions: ApplicationBindings['actions'] = { ...operatorCapabilities.actions };
 
   actions['acquisition.submit'] = async (payload, context) => {
-    if (Object.keys(payload).some(key => !['email', 'consent', 'addressChoiceId', 'locale'].includes(key))
-      || typeof payload.email !== 'string' || payload.email.length > 254
-      || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email.trim())
-      || payload.consent !== true || !isConfiguredLocale(payload.locale, context.config.market)) return refused('starter_input_invalid');
-    const choice = acquisitionAddresses.find(item => item.id === payload.addressChoiceId);
+    const parsed = schemas.acquisitionInput.safeParse(payload);
+    if (!parsed.success || !isConfiguredLocale(parsed.data.locale, context.config.market)) return refused('starter_input_invalid');
+    const { email, addressChoiceId, locale } = parsed.data;
+    const choice = acquisitionAddresses.find(item => item.id === addressChoiceId);
     if (!choice) return refused('starter_input_invalid');
     if (!context.actor.requesterKey) return refused('starter_requester_unavailable');
     const result = await acquisition.submit({
       scope: 'public_tester_application', sourceKind: 'tester_application',
       idempotencyKey: context.commandKey, requesterKey: context.actor.requesterKey,
       acceptedAt: new Date().toISOString(), sourcePath: '/tester-application',
-      request: { contact: { email: payload.email }, addressReference: choice.addressReference,
+      request: { contact: { email }, addressReference: choice.addressReference,
         consent: { accepted: true, consentVersion: context.config.legal.revision,
-          policyVersion: context.config.legal.revision, locale: payload.locale } },
+          policyVersion: context.config.legal.revision, locale } },
     });
     return result.ok ? { ok: true, value: { caseRef: result.value.caseRef },
       ...(result.replayed ? { replayed: true } : {}) } : refused(`acquisition_case_${result.error.kind}`);
   };
 
   actions['review.read'] = async payload => {
-    if (typeof payload.grant !== 'string' || !payload.grant) return refused('access_grant_unavailable');
-    const result = await reviews.read(payload.grant);
+    const input = schemas.reviewReadInput.safeParse(payload);
+    if (!input.success) return refused('access_grant_unavailable');
+    const result = await reviews.read(input.data.grant);
     return result.ok ? { ok: true, value: result.value } : refused(`order_review_${result.error.kind}`);
   };
   actions['review.submit'] = async payload => {
-    if (typeof payload.grant !== 'string' || !payload.grant) return refused('access_grant_unavailable');
-    if (typeof payload.rating !== 'number' || !Number.isInteger(payload.rating)
-      || payload.rating < 1 || payload.rating > 5
-      || (payload.comment !== undefined && typeof payload.comment !== 'string')) return refused('starter_input_invalid');
-    const comment = typeof payload.comment === 'string' ? payload.comment.trim() : '';
-    const command = { grant: payload.grant, rating: payload.rating,
+    if (!schemas.reviewReadInput.safeParse(payload).success) return refused('access_grant_unavailable');
+    const parsed = schemas.reviewSubmitInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    const { grant, rating, comment: submitted } = parsed.data;
+    const comment = submitted?.trim() ?? '';
+    const command = { grant, rating,
       ...(comment ? { comment } : {}),
-      fingerprint: createHash('sha256').update(`${payload.rating}\n${comment}`).digest('hex') };
+      fingerprint: createHash('sha256').update(`${rating}\n${comment}`).digest('hex') };
     const result = await reviews.submit(command);
     return result.ok ? { ok: true, value: result.value, ...(result.replayed ? { replayed: true } : {}) }
       : refused(`order_review_${result.error.kind}`);
   };
   actions['partners.submit'] = async (payload, context) => {
-    const request = partnerRequest(payload);
-    if (!request) return refused('starter_input_invalid');
+    const parsed = schemas.partnerInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
     if (!context.actor.requesterKey) return refused('starter_requester_unavailable');
     const result = await partners.submit({
       idempotencyKey: context.commandKey,
       requesterKey: context.actor.requesterKey,
       policyVersion: context.config.legal.revision, sourcePath: '/partners/b2b-inquiries',
-      acceptedAt: new Date().toISOString(), request,
+      acceptedAt: new Date().toISOString(), request: { ...parsed.data, phone: parsed.data.phone ?? null, notes: parsed.data.notes ?? null },
     });
     return result.ok ? { ok: true, value: { caseRef: result.value.caseRef },
       ...(result.replayed ? { replayed: true } : {}) } : refused(`partner_acquisition_${result.error.kind}`);
@@ -76,11 +76,11 @@ export function composeExistingCapabilities(input: Parameters<typeof composeOper
   };
   actions['operator.partnerTransition'] = async (payload, context) => {
     if (!context.actor.operatorRef) return refused('operator_required');
-    if (typeof payload.id !== 'string' || typeof payload.expectedVersion !== 'number'
-      || !Number.isSafeInteger(payload.expectedVersion) || !isPartnerStatus(payload.status)) return refused('starter_input_invalid');
+    const parsed = schemas.partnerTransitionInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
     const result = await partners.transition({ actorRef: context.actor.operatorRef,
       idempotencyKey: context.commandKey,
-      request: { id: payload.id, expectedVersion: payload.expectedVersion, status: payload.status } });
+      request: parsed.data });
     return result.ok ? { ok: true, value: result.value } : refused(`partner_acquisition_${result.error.kind}`);
   };
   actions['operator.reviews'] = async (_payload, context) => {
@@ -90,32 +90,16 @@ export function composeExistingCapabilities(input: Parameters<typeof composeOper
   };
   actions['operator.reviewModerate'] = async (payload, context) => {
     if (!context.actor.operatorRef) return refused('operator_required');
-    const result = await admin.moderate(context.actor.operatorRef, {
-      reviewRef: payload.reviewRef, action: payload.action, idempotencyKey: context.commandKey,
-    });
+    const parsed = schemas.reviewModerationInput.safeParse(payload);
+    // The admin handler selects the native authority refusal before the shape refusal.
+    const result = await admin.moderate(context.actor.operatorRef,
+      { ...parsed.data, idempotencyKey: context.commandKey });
     return result.ok ? { ok: true, value: result.value, ...(result.replayed ? { replayed: true } : {}) }
       : refused(`order_review_${result.error.kind}`);
   };
   // Research still requires host-authorized case ownership; ingest has no complete native composition.
   // No browser-supplied reference is trusted.
   return { actions, close: async () => { await Promise.all([partners.close(), acquisition.close(), operatorCapabilities.close()]); } };
-}
-
-function partnerRequest(payload: Record<string, unknown>): PartnersB2BInquirySubmitRequest | null {
-  if (typeof payload.company !== 'string' || typeof payload.country !== 'string'
-    || typeof payload.firstName !== 'string' || typeof payload.lastName !== 'string'
-    || typeof payload.email !== 'string'
-    || (payload.phone !== undefined && payload.phone !== null && typeof payload.phone !== 'string')
-    || (payload.notes !== undefined && payload.notes !== null && typeof payload.notes !== 'string')) return null;
-  return { company: payload.company, country: payload.country,
-    firstName: payload.firstName, lastName: payload.lastName, email: payload.email,
-    phone: typeof payload.phone === 'string' ? payload.phone : null,
-    notes: typeof payload.notes === 'string' ? payload.notes : null };
-}
-
-type PartnerStatus = Parameters<ReturnType<typeof createPostgresPartnerAcquisitionPort>['transition']>[0]['request']['status'];
-function isPartnerStatus(value: unknown): value is PartnerStatus {
-  return typeof value === 'string' && ['contacted', 'qualified', 'disqualified', 'closed_won', 'closed_lost'].includes(value);
 }
 
 function refused(code: string): Awaited<ReturnType<ActionBinding>> {

@@ -1539,9 +1539,9 @@
     },
     {
       "id": "provider-recipes",
-      "when": "Self-contained, repo-splittable Provider Recipes, manifests, CSP deltas, and conformance/mount proofs",
+      "when": "Provider recipe pointer README redirecting contributors and agents to openlup/recipes",
       "paths": [
-        "recipes/**"
+        "recipes/README.md"
       ],
       "doc": "docs/platform/ARCHITECTURE_AND_EXTENSIONS.md",
       "anchor": "#provider-recipe-contract"

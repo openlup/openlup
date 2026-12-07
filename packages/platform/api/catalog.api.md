@@ -5032,6 +5032,7 @@ export interface CatalogPublishedProduct extends RulesProduct {
     schemaVersion?: typeof GOVERNED_PUBLICATION_VERSION;
     lifecycleState?: PublicationLifecycleState;
     definitionDigest?: string;
+    taxClass?: string | null;
 }
 /** @internal */
 export interface CatalogPublishedSku extends RulesSku {
@@ -5039,6 +5040,7 @@ export interface CatalogPublishedSku extends RulesSku {
     schemaVersion?: typeof GOVERNED_PUBLICATION_VERSION;
     lifecycleState?: PublicationLifecycleState;
     optionDigest?: string;
+    taxClassOverride?: string | null;
 }
 /** @experimental */
 export interface CatalogSkuRevisionRef {
@@ -5097,12 +5099,14 @@ export interface CatalogPublishedProductV3 extends CatalogPublishedProduct {
     schemaVersion: typeof GOVERNED_PUBLICATION_VERSION;
     lifecycleState: PublicationLifecycleState;
     definitionDigest: string;
+    taxClass?: string | null;
 }
 /** @experimental */
 export interface CatalogPublishedSkuV3 extends CatalogPublishedSku {
     schemaVersion: typeof GOVERNED_PUBLICATION_VERSION;
     lifecycleState: PublicationLifecycleState;
     optionDigest: string;
+    taxClassOverride?: string | null;
 }
 /** @experimental */
 export interface CatalogPublicationManifestV3 {
@@ -5917,8 +5921,14 @@ export type PublicationLifecycleState = z.infer<typeof state>;
 export type PublicationLifecycleOperation = z.infer<typeof lifecycleOperation>;
 type LegacyOperation = CatalogDraftPayloadV3["publication"]["operations"][number];
 export type PublicationOperation = LegacyOperation | PublicationLifecycleOperation;
-export type PublicationIntent = Omit<CatalogDraftPayloadV3, "schemaVersion" | "publication"> & {
+export type PublicationIntent = Omit<CatalogDraftPayloadV3, "schemaVersion" | "publication" | "product" | "skus"> & {
     schemaVersion: 3 | 4;
+    product: CatalogDraftPayloadV3["product"] & {
+        taxClass?: string | null;
+    };
+    skus: (CatalogDraftPayloadV3["skus"][number] & {
+        taxClassOverride?: string | null;
+    })[];
     publication: Omit<CatalogDraftPayloadV3["publication"], "operations"> & {
         operations: PublicationOperation[];
     };

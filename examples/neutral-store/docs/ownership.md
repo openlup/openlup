@@ -25,6 +25,8 @@ a managed path that overlaps it. An owned client keeps working across upgrades
 while it uses the modules and operations listed in
 `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
 Changes to a listed type or the shared transport appear in the upgrade notes.
+The scaffolded blocks run on the starter checkout flow; [Use the checkout flow](checkout-flow.md)
+explains how to move an owned view onto it.
 
 The extractor materializes both templates; its `sourceOnly` exclusions keep
 them out of the application's copied source inventory. `./lifecycle ownership`
@@ -105,7 +107,9 @@ completion entry capture and the account handoff, and visible-response redaction
 `client/purchase.ts` delegates to it. `shared/storefront-bindings.ts` owns the
 checkout continuation record that keeps one checkout key per purchase.
 `shared/checkout-flow.ts` is the one checkout and payment-status flow: the
-managed checkout and completion pages render its snapshot. None is an account authority. No demo customer seed or mandatory purchase sign-in exists.
+managed checkout and completion pages and the scaffolded owned client render its snapshot.
+`shared/checkout-browser.ts` is its browser adapter for both; `client/checkout-wiring.ts` and the owned
+client's bindings module pass it the bound action transport and nothing else. None is an account authority. No demo customer seed or mandatory purchase sign-in exists.
 
 `playwright.database.config.ts` is the managed real-database UI recipe. Its
 ignored `.context/database-ui-hosts.json` contains one non-secret loopback UI

@@ -22,7 +22,7 @@ import type { CatalogHeadRef } from "./contracts/lifecycle.js";
 import { matchesPublicationHead, publicationHeadSchema, type ExpectedPublicationHead, type CatalogPublicationEvidence,
   type CatalogPublicationDocument, type CatalogCandidatePublicationDeps } from "./publicationEvidence.js";
 import { publicationIntent, lifecycleEvidenceSchema, lifecycleWithdrawalOnly,
-  type PublicationDraftRecord, type PublicationOperation } from "./publicationIntent.js";
+  type PublicationDraftRecord, type PublicationIntent, type PublicationOperation } from "./publicationIntent.js";
 import {
   assertCatalogAction, assertMaterializedSkuSource, catalogPublicationClaim, checkedDocument,
   equal, matchesAuthoredDocument, need, normalizeIdentifierValue, prefixSku,
@@ -165,8 +165,9 @@ export async function admitPublication(runtime: PublicationEvaluationRuntime) {
     }
   }
   position.subject = definition.key;
-  const { publication: _publication, ...base } = payload;
-  const validationPayload: CatalogDraftPayloadV2 = { ...base, schemaVersion: 2 };
+  const { publication: _publication, product: { taxClass: _taxClass, ...validationProduct }, skus: rawValidationSkus, ...base } = payload;
+  const validationSkus = rawValidationSkus.map(({ taxClassOverride: _taxClassOverride, ...sku }) => sku);
+  const validationPayload: CatalogDraftPayloadV2 = { ...base, product: validationProduct, skus: validationSkus, schemaVersion: 2 };
   position.path = "product.sharedContent";
   const validation = await validateDraftV2Issues(validationPayload, { resolve: () => ({ ...definition,
     validateContent: !withdrawalOnly && rules ? rules.validateContent : () => [] }) }, attributeReferences);
@@ -215,7 +216,7 @@ export interface BoundPublicationContext {
   creations: Map<number, CatalogPublishedSku>;
   existingCombinations: Set<string> | undefined;
   unavailableRegistrations: Set<number>;
-  incoming: Map<string | undefined, CatalogDraftPayloadV3["skus"][number]>;
+  incoming: Map<string | undefined, PublicationIntent["skus"][number]>;
   gtins: Set<string>;
   authoredDocument: NonNullable<CatalogDraftPayloadV3["product"]["documentRevision"]>;
   beforeReference: CatalogPublishedProduct["document"] | undefined;

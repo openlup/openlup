@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "platformVersion": "1.7.0",
+  "recipes": [
+    {
+      "id": "payments/fixture-pay",
+      "domain": "payments",
+      "providerKind": "fixture_pay",
+      "displayName": "Fixture Pay (Synthetic Test Recipe)",
+      "summary": "Minimal synthetic payment recipe fixture used by offline @openlup/platform recipe CLI tests.",
+      "status": "exemplar",
+      "regions": [
+        "global",
+        "US",
+        "EU"
+      ],
+      "capabilityTags": [
+        "dropin",
+        "cards",
+        "recurring-unattended",
+        "webhooks"
+      ],
+      "openlupPlatformRange": "^1.6.0",
+      "testedAgainstPlatformVersion": "1.7.0",
+      "manifestPath": "payments/fixture-pay/recipe.json",
+      "fileDigests": {
+        "LIVE_QUALIFICATION.md": "sha256:422d25b270132402d36c6ccb4121c6352a17fb87f242673751fa9c83f3d7ecdc",
+        "browser/csp.json": "sha256:3382ef345325e610a7bd62d4b96ffe61d76fb68dd8ea4111816301bedff78f6e",
+        "browser/index.ts": "sha256:63506e3ac4257aae947974974075ad6ca2d002cf0cc92e1d3388b14b40e3e0e5",
+        "recipe.json": "sha256:7d516126375c5a9b42c0f8ffa2e34a5423580dc618d362fd56e86bdbae8500ca",
+        "server/adapter.ts": "sha256:facd189ffc7cd3b85329baa465102d7513110073c24615b49d90738c2d189b42",
+        "server/client-contract.ts": "sha256:adfaf2908795641527c5f716d76ae8a0e2a720ae33219588bf327d7cf4d36067",
+        "server/index.ts": "sha256:b59b325ad2ca747ba418db6e6b23f117277016ff1314d2ff65d59c7eb30cb0b8",
+        "tests/conformance.test.ts": "sha256:04db467ce0557d86ffccb9e9f3a14455457b63512a295761f861072921e5a993",
+        "tests/mount-proof.test.ts": "sha256:c0e8ba93da05c8fe844115b41620378fa6a1074e9117a69c757a46be472937bc"
+      }
+    },
+    {
+      "id": "shipping/fixture-ship",
+      "domain": "shipping",
+      "providerKind": "fixture_ship",
+      "displayName": "Fixture Ship (Synthetic Test Recipe)",
+      "summary": "Minimal synthetic shipping rate recipe fixture used by offline @openlup/platform recipe CLI tests.",
+      "status": "exemplar",
+      "regions": [
+        "US",
+        "EU"
+      ],
+      "capabilityTags": [
+        "live-rates",
+        "courier"
+      ],
+      "openlupPlatformRange": "^1.6.0",
+      "testedAgainstPlatformVersion": "1.7.0",
+      "manifestPath": "shipping/fixture-ship/recipe.json",
+      "fileDigests": {
+        "LIVE_QUALIFICATION.md": "sha256:f79c73fa7f27fbd1e6e940d72d14709146fd776fbcf8c11eb47958dd9a3d2110",
+        "recipe.json": "sha256:9f6b2bc3ecaed117c94659b063e873a969c9c22b89b29d6b4f888d13e3063ecc",
+        "server/adapter.ts": "sha256:60934550efa1d632f11ae7c235d98f37a2446182407d3f85d8333367d55c406b",
+        "server/client-contract.ts": "sha256:ae7357d99f64fd4a37708a75b465fe1fa5208155c6ecfd7ade3a1109304ccd6e",
+        "server/index.ts": "sha256:78391d9ead2370a658250c50481aee2666c362a8f0f37228d0483377946ac1c5",
+        "tests/conformance.test.ts": "sha256:2c2aa80f08386a9b622228526bbd785cb660bc0c729b8df122dcfc2d991ed03a",
+        "tests/mount-proof.test.ts": "sha256:9cbb57746c334abcce6b3dff731c9faa7821c38f47f60763efe6de6f5c86fef6"
+      }
+    }
+  ]
+}

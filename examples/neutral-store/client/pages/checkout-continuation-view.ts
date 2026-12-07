@@ -1,18 +1,18 @@
 import type { PageContext } from '../context.ts';
 import { checkoutContinuationCopy, checkoutStateCopy } from '../../shared/limits.ts';
 import { el, button } from '../dom.ts';
-import { act, createBrowserIdentifier } from '../api.ts';
-import { documentCredentials, type CheckoutContinuationText } from '../purchase.ts';
+import type { CheckoutContinuationText } from '../purchase.ts';
 import { isOfferQuoteView } from '../live-quote.ts';
 import { routes } from '../../shared/routes.ts';
-import { embeddedCheckoutBrowserMarkers } from '../../owned/quote-copy.ts';
+import { createCheckoutFlow } from '../checkout-wiring.ts';
 import {
   attachPaymentElement, storefrontAnchor, type PaymentElementBinding, type PaymentElementHandle, type PaymentElementView,
 } from '@openlup/platform/storefront';
-import {
-  createCheckoutFlow, type CardView, type CheckoutFlow, type CheckoutFlowOptions, type OrderAmount, type PaymentAction,
-  type StateAnchor,
+import type {
+  CardView, CheckoutFlow, CheckoutFlowOptions, OrderAmount, PaymentAction, StateAnchor,
 } from '../../shared/checkout-flow.ts';
+
+export { isEmbeddedCheckoutBrowser } from '../../shared/checkout-browser.ts';
 
 // The decisions moved to the shared flow; the managed pages and their tests keep these names.
 export {
@@ -54,10 +54,6 @@ export function stateLine(context: PageContext) {
       }
     },
   };
-}
-
-export function isEmbeddedCheckoutBrowser(userAgent = navigator.userAgent): boolean {
-  return embeddedCheckoutBrowserMarkers.some(marker => userAgent.includes(marker));
 }
 
 /** The buyer-link control of the flow's descriptor. */
@@ -119,21 +115,14 @@ export function continuationPanel(text: (key: CheckoutContinuationText) => strin
   };
 }
 
-/** The managed pages' flow: the shared `act`, tab storage, the document's credentials and the browser's clock. */
+/** The managed pages' flow over the shared browser adapter: the document's credentials, tab storage and the browser's clock. */
 export function pageFlow(context: PageContext, entry: CheckoutFlowOptions['entry'], readConsent?: () => boolean): CheckoutFlow {
-  const fixtureReview = entry.kind === 'checkout' && context.config.purchase.taxBasis === 'tax_exclusive'
-    && Boolean(document.querySelector('[data-openlup-fixture-banner]'));
   return createCheckoutFlow({
     config: context.config, locale: context.locale, money: context.money,
     cancelPath: `${routes.account[context.locale]}#subscriptions`, entry,
-    transport: act, credentials: documentCredentials, tabStorage: () => sessionStorage, nextId: createBrowserIdentifier,
-    timers: { setTimeout: (callback, ms) => window.setTimeout(callback, ms), clearTimeout: handle => { window.clearTimeout(handle as number); }, now: () => Date.now() },
-    events: { document, window },
-    embeddedBrowser: isEmbeddedCheckoutBrowser(),
     // The managed pages show the sandbox outcome controls; the host admits or refuses each one.
     sandboxPayments: true,
     isQuote: isOfferQuoteView,
-    revalidateOneTime: fixtureReview,
     ...(readConsent ? { readConsent } : {}),
   });
 }

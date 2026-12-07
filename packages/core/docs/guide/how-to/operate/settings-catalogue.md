@@ -457,7 +457,7 @@ Quote a basket with mixed tax rates.
 Search terms include quote amounts, price calculation.
 
 - Owner **pricing** · kind **cap** · runtime **read-only**
-- The strict quote contract rejects mixed tax rates in one quote.
+- The default strict quote schema refuses mixed tax rates; opt in via allowMixedVatRates: true, resolveLineTaxProfile, and mixedVatOrderDiscounts (or publishedTaxClasses for inclusive v2 quotes).
 
 Show offline: `show pricing.mixedTaxRates --json`.
 

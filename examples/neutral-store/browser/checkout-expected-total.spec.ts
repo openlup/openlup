@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { env } from 'node:process';
 import { expect, test, type Page, type Response } from '@playwright/test';
+import { storefrontAnchor } from '@openlup/platform/storefront';
 import pg from 'pg';
+import { readClientUnit } from '../client-unit.mjs';
 import { dispatchAction, pendingBindings } from '../host/bindings.ts';
 import { copy } from '../owned/copy.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
@@ -28,20 +31,51 @@ function isCheckoutReview(response: Response) {
   return response.url().endsWith('/api/actions/offer.validate') && response.request().postDataJSON().firstName;
 }
 
-async function checkout(page: Page, quantity: number, mode: 'one_time' | 'subscription' = 'one_time') {
+// The same money witnesses run through the scaffolded owned checkout when the native scaffold invocation selects them.
+const ownedUnderTest = () => env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && Boolean(readClientUnit());
+const clients = [['managed', ''], ['owned', 'owned client: ']] as const;
+type Client = typeof clients[number][0];
+const skipUnless = (client: Client) => test.skip(ownedUnderTest() !== (client === 'owned'),
+  client === 'owned' ? 'Requires the scaffolded client.' : 'The scaffolded client serves checkout.');
+
+/** The checkout controls by label on the managed page, and by storefront anchor on the owned page. */
+function controls(page: Page, client: Client) {
+  const { action, attribute, field } = storefrontAnchor;
+  const anchored = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
+  const submit = client === 'owned' ? page.locator(`[${attribute.action}="${action.place_order}"]`)
+    : page.getByRole('button', { name: labels.placeOrder, exact: true });
+  return client === 'owned'
+    ? { consent: anchored(field.terms_accepted), submit, city: anchored(field.city), email: anchored(field.email), form: page.locator('form').filter({ has: submit }) }
+    : { consent: page.getByLabel(labels.termsAccept), submit, city: page.getByLabel(labels.city, { exact: true }),
+      email: page.getByLabel(labels.email, { exact: true }), form: page.locator('form').filter({ has: submit }) };
+}
+
+async function checkout(page: Page, quantity: number, mode: 'one_time' | 'subscription' = 'one_time', client: Client = 'managed', country?: string) {
   await page.goto(routes.builder[locale]);
   await page.getByRole('spinbutton').first().fill(String(quantity));
   await page.getByLabel(labels.purchaseMode, { exact: true }).selectOption(mode);
   await page.getByRole('button', { name: labels.addBox, exact: true }).click();
   const checked = page.waitForResponse(isCheckoutReview);
   await page.getByRole('button', { name: labels.checkout, exact: true }).click();
+  if (client === 'owned') {
+    // The owned form starts empty: the buyer's details, as the managed page's sample buyer.
+    const { field } = storefrontAnchor;
+    const us = country === 'US';
+    for (const [name, value] of [
+      [field.email, 'customer@example.test'], [field.first_name, 'Example'], [field.last_name, 'Buyer'], [field.phone, '+48500100200'],
+      [field.address_line1, '12 Main Street'], [field.city, 'Example City'], ...(us ? [[field.address_region, 'NY']] : []),
+      [field.postal_code, us ? '10001' : '00-001'],
+    ] as const) await page.locator(`[${storefrontAnchor.attribute.field}="${name}"]`).fill(value);
+    await page.locator(`[${storefrontAnchor.attribute.field}="${field.postal_code}"]`).blur();
+  }
   const review = await (await checked).json();
   expect(review.ok).toBe(true);
   return review.value as OfferQuote & { expectedTotal?: Money };
 }
 
-function renderedTotal(page: Page, { amountMinor, currency }: Money) {
+function renderedTotal(page: Page, { amountMinor, currency }: Money, client: Client = 'managed') {
   const money = new Intl.NumberFormat(locale, { style: 'currency', currency }).format(amountMinor / 100);
+  if (client === 'owned') return expect(page.locator('[data-review-total]')).toHaveText('Total' + money);
   return expect(page.locator('.summary dl > div').filter({ has: page.getByText(labels.total, { exact: true }) }))
     .toHaveText(labels.total + money);
 }
@@ -172,8 +206,11 @@ for (const finish of ['replay', 'terminal start-over'] as const) test(`one-time 
   }
 });
 
-for (const outcome of ['changed total', 'same total', 'stale refusal', 'uncertain retry', 'failed refresh'] as const) {
-  test(`one-time checkout reconfirms after ${outcome}`, async ({ page, baseURL }, info) => {
+for (const [client, prefix] of clients) for (const outcome of ['changed total', 'same total', 'stale refusal', 'uncertain retry', 'failed refresh'] as const) {
+  // The owned checkout repeats the review-to-create reprice; the other outcomes are the managed page's.
+  if (client === 'owned' && outcome !== 'changed total') continue;
+  test(`${prefix}one-time checkout reconfirms after ${outcome}`, async ({ page, baseURL }, info) => {
+    skipUnless(client);
     const fixtures: { id: string; baseURL: string; ownerUrl: string }[] =
       JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
     const fixture = fixtures.find(row => row.id === info.project.name && row.baseURL === baseURL);
@@ -202,12 +239,9 @@ for (const outcome of ['changed total', 'same total', 'stale refusal', 'uncertai
     const release = deferred<void>();
     try {
       const before = await effects();
-      const original = (await checkout(page, config.offer.minUnits)).expectedTotal!;
-      await renderedTotal(page, original);
-      const consent = page.getByLabel(labels.termsAccept);
-      const submit = page.getByRole('button', { name: labels.placeOrder, exact: true });
-      const form = page.locator('form').filter({ has: submit });
-      const city = page.getByLabel(labels.city, { exact: true });
+      const original = (await checkout(page, config.offer.minUnits, 'one_time', client, config.market.country)).expectedTotal!;
+      await renderedTotal(page, original, client);
+      const { consent, submit, form, city } = controls(page, client);
       const originalCity = await city.inputValue();
       const response = deferred<unknown>();
       const sent: { body: string; key: string }[] = [];
@@ -272,7 +306,7 @@ for (const outcome of ['changed total', 'same total', 'stale refusal', 'uncertai
           await city.blur();
           const reviewed = await (await edited).json();
           expect(reviewed.ok).toBe(true);
-          await renderedTotal(page, reviewed.value.expectedTotal);
+          await renderedTotal(page, reviewed.value.expectedTotal, client);
         }
         await consent.check();
       }
@@ -285,7 +319,9 @@ for (const outcome of ['changed total', 'same total', 'stale refusal', 'uncertai
       const automatic = await refresh;
       let refreshed = await automatic.json();
       await expect(consent).not.toBeChecked();
-      await expect(submit).toBeEnabled();
+      // The managed page validates the form on submit; the owned page waits for fresh assent.
+      if (client === 'owned') await expect(submit).toBeDisabled();
+      else await expect(submit).toBeEnabled();
       if (outcome === 'failed refresh') {
         expect(refreshed).toEqual({ ok: false, code: 'base_price_not_found' });
         await expect(page.getByText(quoteCopy[locale].unavailable)).toBeVisible();
@@ -306,7 +342,7 @@ for (const outcome of ['changed total', 'same total', 'stale refusal', 'uncertai
       const current: Money = refreshed.value.expectedTotal;
       if (outcome === 'same total') expect(current).toEqual(original);
       else expect(current.amountMinor).not.toBe(original.amountMinor);
-      await renderedTotal(page, current);
+      await renderedTotal(page, current, client);
       await form.dispatchEvent('submit');
       expect(sent).toHaveLength(refusedAttempt);
       expect(await effects()).toEqual(before);
@@ -317,7 +353,7 @@ for (const outcome of ['changed total', 'same total', 'stale refusal', 'uncertai
       expect(await (await created).json()).toMatchObject({ ok: true, value: { total: current } });
       expect(sent).toHaveLength(refusedAttempt + 1);
       const fresh = sent.at(-1)!;
-      // The managed page keeps one key per purchase; a refusal that wrote nothing does not end it.
+      // The checkout keeps one key per purchase; a refusal that wrote nothing does not end it.
       expect(fresh.key).toBe(sent[0]!.key);
       expect(JSON.parse(fresh.body).expectedTotal).toEqual(current);
       if (outcome === 'same total') expect(fresh.body).toBe(sent[0]!.body);
@@ -330,7 +366,8 @@ for (const outcome of ['changed total', 'same total', 'stale refusal', 'uncertai
   });
 }
 
-test('subscription checkout refuses a total that moved after review and needs fresh assent before one order', async ({ page, baseURL }, info) => {
+for (const [client, prefix] of clients) test(`${prefix}subscription checkout refuses a total that moved after review and needs fresh assent before one order`, async ({ page, baseURL }, info) => {
+  skipUnless(client);
   const fixtures: { id: string; baseURL: string; ownerUrl: string }[] =
     JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
   const fixture = fixtures.find(row => row.id === info.project.name && row.baseURL === baseURL);
@@ -378,8 +415,8 @@ test('subscription checkout refuses a total that moved after review and needs fr
     expect(priorOrder.ok).toBe(true);
     expect((await call('payment.simulate', { orderRef: priorOrder.value.orderRef, token: priorOrder.value.token, outcome: 'captured' })).ok).toBe(true);
 
-    await checkout(page, config.offer.minUnits, 'subscription');
-    const field = page.getByLabel(labels.email, { exact: true });
+    await checkout(page, config.offer.minUnits, 'subscription', client, config.market.country);
+    const { consent, submit, form, email: field } = controls(page, client);
     const classic = page.waitForResponse(row => isCheckoutReview(row) && row.request().postDataJSON().email === email);
     await field.fill(email);
     await field.blur();
@@ -388,11 +425,8 @@ test('subscription checkout refuses a total that moved after review and needs fr
     expect(review.value.acquisitionTerms).toBeUndefined();
     expect(review.value.quoteAcceptance).toBeNull();
     const original: Money = review.value.expectedTotal;
-    await renderedTotal(page, original);
+    await renderedTotal(page, original, client);
 
-    const consent = page.getByLabel(labels.termsAccept);
-    const submit = page.getByRole('button', { name: labels.placeOrder, exact: true });
-    const form = page.locator('form').filter({ has: submit });
     const before = await effects();
     const sent: { body: string; key: string }[] = [];
     const refused = deferred<{ status: number; body: unknown }>();
@@ -420,7 +454,7 @@ test('subscription checkout refuses a total that moved after review and needs fr
     expect(refreshed.ok).toBe(true);
     const current: Money = refreshed.value.expectedTotal;
     expect(current.amountMinor).not.toBe(original.amountMinor);
-    await renderedTotal(page, current);
+    await renderedTotal(page, current, client);
     await expect(consent).not.toBeChecked();
     // A subscription submit waits for assent; even a programmatic submit sends nothing.
     await expect(submit).toBeDisabled();

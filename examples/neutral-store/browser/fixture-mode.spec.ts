@@ -125,6 +125,28 @@ test('fixture HTTP account and catalogue contracts preserve session and binding 
   expect(await (await post('storefront.catalogue', {})).json()).toEqual({ ok: false, code: 'host_binding_required' });
 });
 
+test('fixture HTTP intake retains unavailable bindings and operator admission', async ({ request }) => {
+  const post = async (operation: string, data: Record<string, unknown> = {}) => {
+    const response = await request.post(origin + '/api/actions/' + operation, {
+      headers: { origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, data,
+    });
+    return response.json();
+  };
+  expect((await request.get(origin + '/api/fixtures/state/browse.default', { maxRedirects: 0 })).status()).toBe(303);
+  const status = await post('application.status');
+  expect(status.value.bindings).toHaveLength(79);
+  for (const [operation, input] of [['partners.submit', {
+    company: 'Fictional Studio', country: 'ZZ', firstName: 'Alex', lastName: 'Example', email: 'partner@example.test',
+  }], ['acquisition.submit', { email: 'tester@example.test', consent: true,
+    addressChoiceId: 'demo-location', locale: config.market.defaultLocale }],
+  ['review.read', { grant: `review-grant:${randomUUID()}` }], ['unsubscribe.apply', { token: null }]] as const) {
+    expect(status.value.bindings).toContainEqual({ operation, declared: true, bound: false, checked: false });
+    expect(await post(operation, input)).toEqual({ ok: false, code: 'host_binding_required' });
+  }
+  expect(await post('operator.partners', { operatorRef: randomUUID() })).toEqual({ ok: false, code: 'operator_required' });
+  expect(await post('tracking.read', { shipmentRef: randomUUID() })).toEqual({ ok: false, code: 'starter_tracking_access_unavailable' });
+});
+
 for (const mode of ['one_time', 'subscription'] as const) {
   test(`fixture HTTP quote contract ${mode}`, async ({ request }) => {
     const declaration = await readFixtureProof();
@@ -313,6 +335,33 @@ test('fixture price change requires a second review before creating an order', a
   const accepted = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.create'));
   await submit.click();
   expect(await (await accepted).json()).toMatchObject({ ok: true });
+});
+
+// The managed pages always show sandbox controls, but the host's answer decides the rail: an order the host does not
+// admit to the sandbox rail continues at the provider's address, with no sandbox payment.
+test('a resumed provider action on a provider-only host links its address and sends no sandbox payment', async ({ page }) => {
+  await page.route('**/api/actions/checkout.read', async route => {
+    const response = await route.fetch();
+    const answer = await response.json();
+    if (answer.ok) delete answer.value.sandboxPayment;
+    await route.fulfill({ response, json: answer });
+  });
+  const tokenPays: unknown[] = [];
+  page.on('request', request => { if (request.url().endsWith('/api/actions/checkout.tokenPay')) tokenPays.push(request.postDataJSON()); });
+  const inspection = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.payment'));
+  await page.goto(`${origin}/api/fixtures/state/checkout.handoff_resumed`);
+  const answer = await (await inspection).json();
+  expect(answer).toMatchObject({ ok: true, value: { orderRef: expect.any(String), attemptRef: expect.any(String),
+    action: { kind: 'redirect', url: expect.stringMatching(/^https:\/\//u) } } });
+  const destination: string = answer.value.action.url;
+  const { action, attribute } = storefrontAnchor;
+  const continuation = page.locator(`[${attribute.action}="${action.continue_payment}"]`);
+  await expect(continuation).toHaveCount(1);
+  await expect(continuation).toHaveAttribute('href', destination);
+  await page.route(destination, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Provider</title>' }));
+  await continuation.click();
+  await expect(page).toHaveURL(destination);
+  expect(tokenPays).toEqual([]);
 });
 
 test('a failed element load remounts without sending a payment command', async ({ page }) => {

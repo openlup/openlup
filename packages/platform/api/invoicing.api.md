@@ -1640,7 +1640,7 @@ export { withAutoDispatchAccountingInvoiceTrigger } from "./fulfillmentTrigger.j
 export { runInvoiceCorrectionJob } from "./correction.js";
 export { createInvoiceReversalHandlers } from "./reversal.js";
 /** @consumer Reference native accounting adapter/runtime and installed-consumer conformance. */
-export { createPostgresInvoiceStore, runNativeInvoiceIssueJob } from "./postgresInvoiceStore.js";
+export { createPostgresInvoiceStore, projectPostgresTaxInclusiveInvoicePositions, runNativeInvoiceIssueJob, type PostgresTaxInclusiveInvoicePosition, type PostgresTaxInclusiveInvoicePositionInputLine, type PostgresTaxInclusiveInvoiceProjection, type PostgresTaxInclusiveInvoiceProjectionInput, } from "./postgresInvoiceStore.js";
 /** @consumer Native migration conformance and installed-consumer asset verification. */
 export { INVOICING_MIGRATIONS } from "./migrations.js";
 export { collectInvoiceDuties } from "./dutyCollector.js";
@@ -1797,7 +1797,40 @@ export {};
 ## dist/invoicing/postgresInvoiceStore.d.ts
 
 ```ts
-import type { InvoiceStorePort, InvoiceHostPorts, InvoiceProviderPort } from "./contracts/index.js";
+import type { InvoiceLine, InvoiceStorePort, InvoiceHostPorts, InvoiceProviderPort } from "./contracts/index.js";
+/** Input merchandise line for tax-inclusive native invoice position projection. */
+export interface PostgresTaxInclusiveInvoicePositionInputLine {
+    readonly description: string;
+    readonly quantity: number;
+    readonly catalogUnitGrossMinor: number;
+    readonly catalogTotalGrossMinor: number;
+    readonly vatRateBps: number;
+    readonly effectiveTotalGrossMinor?: number;
+    readonly discountAllocatedMinor?: number;
+}
+/** Input totals and lines for `projectPostgresTaxInclusiveInvoicePositions`. */
+export interface PostgresTaxInclusiveInvoiceProjectionInput {
+    readonly lines: readonly PostgresTaxInclusiveInvoicePositionInputLine[];
+    readonly orderDiscountMinor: number;
+    readonly shippingGrossMinor: number;
+    readonly shippingDiscountMinor: number;
+    readonly totalGrossMinor: number;
+    readonly deliveryDescription?: string;
+}
+/** Projected canonical invoice position satisfying both `InvoiceLine` and `mapCanonicalIssueLines`. */
+export interface PostgresTaxInclusiveInvoicePosition extends InvoiceLine {
+    readonly name: string;
+    readonly vatRate: string;
+    readonly vatRateBps: number;
+}
+/** Projected tax-inclusive invoice positions and totals with zero minor-unit drift. */
+export interface PostgresTaxInclusiveInvoiceProjection {
+    readonly positions: readonly PostgresTaxInclusiveInvoicePosition[];
+    readonly totalNetMinor: number;
+    readonly totalTaxMinor: number;
+    readonly totalGrossMinor: number;
+    readonly chargedTotalGrossMinor: number;
+}
 type InvoiceClaim = Parameters<InvoiceStorePort["preflight"]>[0]["claim"];
 type NativeStore = InvoiceStorePort & {
     /** Read-only discovery before a host can install facts. Replays may repeat targets. */
@@ -1831,7 +1864,13 @@ type Executor = {
  */
 export declare function createPostgresInvoiceStore(db: Executor, options?: Partial<DeliveryProjection> & {
     readonly seller?: InvoiceHostPorts["seller"];
+    readonly localDocumentTaxMode?: "none" | "captured_inclusive_vat";
 }): NativeStore;
+/**
+ * Project paid tax-inclusive order lines and adjustments into canonical EU/VAT invoice positions
+ * matching `mapCanonicalIssueLines` and `validFacts` at zero minor-unit drift.
+ */
+export declare function projectPostgresTaxInclusiveInvoicePositions(input: PostgresTaxInclusiveInvoiceProjectionInput): PostgresTaxInclusiveInvoiceProjection;
 type MoneyEvidence = Awaited<ReturnType<InvoiceHostPorts["money"]["read"]>>;
 /** Native issue/readback binding that awaits each supplied store call separately
  * from subsequent host/provider work; supplied stores own their transaction

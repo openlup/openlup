@@ -1730,6 +1730,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/native-intake-contract.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/native-intake.proof.ts",
       "class": "public-output"
     },
@@ -1807,6 +1811,10 @@
     },
     {
       "path": "examples/neutral-store/client/cart.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/checkout-wiring.ts",
       "class": "public-output"
     },
     {
@@ -1932,6 +1940,10 @@
     {
       "path": "examples/neutral-store/dev.mjs",
       "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/docs/checkout-flow.md",
+      "class": "platform-documentation"
     },
     {
       "path": "examples/neutral-store/docs/customization.md",
@@ -2446,6 +2458,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/checkout-browser.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/checkout-credentials.ts",
       "class": "public-output"
     },
@@ -2470,6 +2486,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/intake-operation-schemas.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/limits.ts",
       "class": "public-output"
     },
@@ -2491,6 +2511,14 @@
     },
     {
       "path": "examples/neutral-store/shared/operation-types.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/operator-catalogue-operation-schemas.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/operator-operation-schemas.ts",
       "class": "public-output"
     },
     {
@@ -2666,6 +2694,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/checkout-flow-boundary.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/checkout-flow.test.ts",
       "class": "public-output"
     },
@@ -2734,7 +2766,23 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/checkout-wiring.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/fixture-checkout.tsx.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/frame-submit.tsx.txt",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/fixtures/client-unit/src/main.tsx.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/resume-purchase.tsx.txt",
       "class": "public-output"
     },
     {
@@ -11710,6 +11758,74 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/index.json",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/payments/fixture-pay/LIVE_QUALIFICATION.md",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/payments/fixture-pay/browser/csp.json",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/payments/fixture-pay/browser/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/payments/fixture-pay/recipe.json",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/payments/fixture-pay/server/adapter.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/payments/fixture-pay/server/client-contract.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/payments/fixture-pay/server/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/payments/fixture-pay/tests/conformance.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/payments/fixture-pay/tests/mount-proof.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/shipping/fixture-ship/LIVE_QUALIFICATION.md",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/shipping/fixture-ship/recipe.json",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/shipping/fixture-ship/server/adapter.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/shipping/fixture-ship/server/client-contract.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/shipping/fixture-ship/server/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/shipping/fixture-ship/tests/conformance.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/fixtures/recipe-catalog/shipping/fixture-ship/tests/mount-proof.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/lifecycle/postgresInstallQualification.test.ts",
       "class": "public-output"
     },
@@ -13002,563 +13118,7 @@
       "class": "public-output"
     },
     {
-      "path": "recipes/AGENTS.template.md",
-      "class": "public-output"
-    },
-    {
       "path": "recipes/README.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/quickbooks-online/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/quickbooks-online/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/quickbooks-online/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/quickbooks-online/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/quickbooks-online/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/quickbooks-online/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/quickbooks-online/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/quickbooks-online/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/xero/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/xero/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/xero/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/xero/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/xero/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/xero/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/xero/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/accounting/xero/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/channels/shopify/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/channels/shopify/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/channels/shopify/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/channels/shopify/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/channels/shopify/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/channels/shopify/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/channels/shopify/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/channels/shopify/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/communications/postmark/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/communications/postmark/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/communications/postmark/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/communications/postmark/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/communications/postmark/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/communications/postmark/server/webhook.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/communications/postmark/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/communications/postmark/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/communications/postmark/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/server/lwa.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/server/sigv4.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/server/webhook.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/amazon-mcf/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/shipbob/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/shipbob/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/shipbob/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/shipbob/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/shipbob/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/shipbob/server/webhook.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/shipbob/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/shipbob/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/fulfillment/shipbob/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/index.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/axiom/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/axiom/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/axiom/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/axiom/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/axiom/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/axiom/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/axiom/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/axiom/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/otel-otlp/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/otel-otlp/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/otel-otlp/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/otel-otlp/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/otel-otlp/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/otel-otlp/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/otel-otlp/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/observability/otel-otlp/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/browser/csp.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/browser/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/server/webhook.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/adyen/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/mollie/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/mollie/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/mollie/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/mollie/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/mollie/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/mollie/server/webhook.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/mollie/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/mollie/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/mollie/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/paypal/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/paypal/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/paypal/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/paypal/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/paypal/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/paypal/server/webhook.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/paypal/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/paypal/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/payments/paypal/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/schema/csp.schema.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/schema/recipe.schema.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/scripts/generate-index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/scripts/tests/generate-index.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/easypost/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/easypost/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/easypost/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/easypost/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/easypost/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/easypost/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/easypost/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/easypost/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/shipengine/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/shipengine/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/shipengine/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/shipengine/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/shipengine/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/shipengine/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/shipengine/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/shipengine/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/usps/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/usps/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/usps/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/usps/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/usps/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/usps/server/oauth.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/usps/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/usps/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/shipping/usps/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/tax/avalara/LIVE_QUALIFICATION.md",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/tax/avalara/recipe.json",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/tax/avalara/server/adapter.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/tax/avalara/server/client-contract.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/tax/avalara/server/digests.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/tax/avalara/server/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/tax/avalara/tests/conformance.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/tax/avalara/tests/fixtures.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/tax/avalara/tests/mount-proof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "recipes/tsconfig.json",
       "class": "public-output"
     },
     {

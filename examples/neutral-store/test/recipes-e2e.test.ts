@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { registerHooks } from 'node:module';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   ACQUISITION_TERMS_CAPABILITY,
   createDbBackedCommerceQuotePort,
@@ -22,9 +21,16 @@ import {
 } from '@openlup/platform/promotions';
 import {
   CARRIER_RATE_QUOTE_CONTRACT_VERSION,
+  sortCarrierRateOptions,
+  validateCarrierRateRequestAgainstCapabilities,
+  type CarrierRateCapabilities,
   type CarrierRateQuotePort,
 } from '@openlup/platform/shipping';
-import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import type {
+  PaymentAdapter,
+  PaymentAdapterCapabilities,
+  TransientSecret,
+} from '@openlup/platform/payments/contracts';
 import { configurations } from '../owned/store.config.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { createQuoteShipping } from '../owned/quote-shipping.ts';
@@ -35,63 +41,237 @@ import { pendingBindings } from '../host/bindings.ts';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
 import type { StoreConfig } from '../shared/config.ts';
 
-const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
-const recipesRoot = resolve(repoRoot, 'recipes');
-const recipesRootUrl = pathToFileURL(recipesRoot).href;
-
-// Provider recipes author NodeNext-style relative `.js` imports targeting sibling `.ts` sources.
-registerHooks({
-  resolve(specifier, context, next) {
-    if (
-      context.parentURL?.startsWith(recipesRootUrl)
-      && specifier.startsWith('.')
-      && specifier.endsWith('.js')
-    ) {
-      return next(`${specifier.slice(0, -3)}.ts`, context);
-    }
-    return next(specifier, context);
+const FIXTURE_PAYMENT_CSP_MANIFEST = {
+  schemaVersion: 1,
+  providerKind: 'fixture_pay',
+  notes: 'Offline fixture CSP manifest proving two-channel CSP delivery.',
+  environments: {
+    test: {
+      'script-src': ['https://checkout-test.fixture-pay.example.test'],
+      'style-src': ['https://checkout-test.fixture-pay.example.test'],
+      'frame-src': ['https://checkout-test.fixture-pay.example.test'],
+      'connect-src': [
+        'https://checkout-test.fixture-pay.example.test',
+        'https://analytics-test.fixture-pay.example.test',
+      ],
+      'img-src': ['https://checkout-test.fixture-pay.example.test'],
+    },
+    live: {
+      'script-src': ['https://checkout-live.fixture-pay.example.test'],
+      'style-src': ['https://checkout-live.fixture-pay.example.test'],
+      'frame-src': ['https://checkout-live.fixture-pay.example.test'],
+      'connect-src': ['https://checkout-live.fixture-pay.example.test'],
+      'img-src': ['https://checkout-live.fixture-pay.example.test'],
+    },
   },
-});
+} as const;
 
-interface EasyPostRecipeModule {
-  createEasyPostHttpClient(config: {
-    apiKey: string;
-    fetchImpl: (input: string, init?: RequestInit) => Promise<Response>;
-  }): unknown;
-  createEasyPostCarrierRateAdapter(config: {
-    client: unknown;
-    supportedCurrencies?: readonly string[];
-  }): CarrierRateQuotePort;
+function createFixtureShippingAdapter(config: {
+  readonly apiKey: string;
+  readonly fetchImpl: (input: string, init?: RequestInit) => Promise<Response>;
+  readonly supportedCurrencies: readonly string[];
+}): CarrierRateQuotePort {
+  const capabilities: CarrierRateCapabilities = Object.freeze({
+    contractVersion: CARRIER_RATE_QUOTE_CONTRACT_VERSION,
+    providerKind: 'fixture_ship',
+    multiParcel: false,
+    dimensionsRequired: false,
+    supportedOriginCountries: Object.freeze(['US']),
+    supportedDestinationCountries: Object.freeze(['US']),
+    supportedCurrencies: Object.freeze(config.supportedCurrencies.map(c => c.toUpperCase())),
+    deliveryKinds: Object.freeze(['courier'] as const),
+    requiresCredentials: true,
+  });
+
+  return {
+    capabilities,
+    async quoteRates(request) {
+      const refusal = validateCarrierRateRequestAgainstCapabilities(request, capabilities);
+      if (refusal) return refusal;
+      const auth = `Basic ${Buffer.from(`${config.apiKey}:`, 'utf8').toString('base64')}`;
+      const response = await config.fetchImpl('https://api.fixture-ship.example.test/v2/shipments', {
+        method: 'POST',
+        headers: { authorization: auth, 'content-type': 'application/json' },
+        body: JSON.stringify({ requestKey: request.requestKey }),
+      });
+      const payload = await response.json() as {
+        readonly rates: readonly {
+          readonly id: string;
+          readonly carrier: string;
+          readonly service: string;
+          readonly amountMinor: number;
+          readonly currency: string;
+          readonly deliveryDays: number;
+        }[];
+      };
+      if (payload.rates.length === 0) {
+        return { kind: 'no_rates', providerKind: 'fixture_ship', diagnosticCode: 'fixture_no_rates' };
+      }
+      const rates = sortCarrierRateOptions(
+        payload.rates.map(rate => ({
+          carrierCode: rate.carrier.toLowerCase(),
+          serviceCode: rate.id,
+          serviceName: `${rate.carrier} ${rate.service}`,
+          deliveryKind: 'courier' as const,
+          amountMinor: rate.amountMinor,
+          currency: rate.currency,
+          transitEstimate: {
+            kind: 'exact_days' as const,
+            minDays: rate.deliveryDays,
+            maxDays: rate.deliveryDays,
+            guaranteed: false,
+          },
+        })),
+      );
+      return { kind: 'quoted', providerKind: 'fixture_ship', currency: request.currency, rates };
+    },
+  };
 }
 
-interface AdyenRecipeModule {
-  createAdyenHttpClient(config: {
-    mode: 'test' | 'live';
-    apiKey: string;
-    fetchImpl: (input: string, init?: RequestInit) => Promise<Response>;
-  }): unknown;
-  createAdyenPaymentAdapter(config: {
-    client: unknown;
-    merchantAccount: string;
-    returnUrl: string;
-    hmacKeysHex: readonly string[];
-    mode: 'test' | 'live';
-    supportedCurrencies: readonly string[];
-    captureMode: 'immediate' | 'delayed';
-  }): PaymentAdapter;
-  computeAdyenNotificationHmac(
-    fields: {
-      pspReference: string;
-      originalReference: string;
-      merchantAccountCode: string;
-      merchantReference: string;
-      value: string;
-      currency: string;
-      eventCode: string;
-      success: string;
+function computeCanonicalNotificationHmac(
+  fields: {
+    readonly pspReference: string;
+    readonly originalReference: string;
+    readonly merchantAccountCode: string;
+    readonly merchantReference: string;
+    readonly value: string;
+    readonly currency: string;
+    readonly eventCode: string;
+    readonly success: string;
+  },
+  hmacKeyHex: string,
+): string {
+  const canonical = [
+    fields.pspReference,
+    fields.originalReference,
+    fields.merchantAccountCode,
+    fields.merchantReference,
+    fields.value,
+    fields.currency,
+    fields.eventCode,
+    fields.success,
+  ].join(':');
+  return createHmac('sha256', Buffer.from(hmacKeyHex, 'hex')).update(canonical, 'utf8').digest('base64');
+}
+
+function createFixturePaymentAdapter(config: {
+  readonly apiKey: string;
+  readonly fetchImpl: (input: string, init?: RequestInit) => Promise<Response>;
+  readonly merchantAccount: string;
+  readonly hmacKeysHex: readonly string[];
+  readonly supportedCurrencies: readonly string[];
+}): PaymentAdapter {
+  const supportedCurrencies = config.supportedCurrencies.map(c => c.toUpperCase());
+  const capabilities: PaymentAdapterCapabilities = {
+    providerKind: 'fixture_pay',
+    captureFlows: [{ kind: 'dropin_session', handoff: 'client-confirmed', methodFamilies: ['card'] }],
+    requiresStoredMandateEvidence: false,
+    unattendedChargeFlow: 'off_session_payment',
+    payerContext: { requiresPayerBlock: false, customerRefFallsBackToContactEmail: false },
+    methodHealth: { requiresCustomerRef: true, requiredMethodKind: null, requiresPayerContact: false },
+    terminalOutcomeReporting: { kind: 'status_field', silenceBecomesSuspectAfterMinutes: 360 },
+    mandateUpsertIsSubscriptionScoped: false,
+    assessMandate: () => ({ chargeable: true }),
+    supportedCurrencies,
+    unattended: 'supported',
+    readback: 'unsupported',
+    close: 'unsupported',
+    exactAbsence: 'unsupported',
+    refundObservation: 'unsupported',
+    refundCreate: 'unsupported',
+    authorizationCaptureSplit: 'unsupported',
+  };
+
+  return {
+    capabilities,
+    attemptPort: {
+      validateInput(input) {
+        if (!supportedCurrencies.includes(input.money.currency.toUpperCase())) {
+          throw new Error(`Unsupported currency: ${input.money.currency}`);
+        }
+      },
+      async execute(input) {
+        const response = await config.fetchImpl('https://checkout-test.fixture-pay.example.test/v1/sessions', {
+          method: 'POST',
+          headers: { 'x-api-key': config.apiKey, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            merchantAccount: config.merchantAccount,
+            amount: { value: input.money.amountMinor, currency: input.money.currency },
+            reference: input.intentRef,
+          }),
+        });
+        const session = await response.json() as { readonly id: string; readonly sessionData: string };
+        return {
+          outcome: { kind: 'attempt', status: 'requires_action' },
+          handoff: { kind: 'client-confirmed', payload: session.sessionData as TransientSecret },
+          dispatch: { kind: 'dispatched', providerPaymentRef: session.id },
+          diagnostics: { sessionId: session.id },
+        };
+      },
     },
-    hmacKeyHex: string,
-  ): string;
+    readbackPort: {
+      async readPayment(input) {
+        return { kind: 'unsupported', identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose };
+      },
+    },
+    verifyPort: {
+      async verifyAndNormalize(input) {
+        const parsed = JSON.parse(new TextDecoder().decode(input.rawBody)) as {
+          readonly notificationItems?: readonly {
+            readonly NotificationRequestItem?: {
+              readonly additionalData?: Readonly<Record<string, string>>;
+              readonly amount?: { readonly value: number; readonly currency: string };
+              readonly eventCode?: string;
+              readonly eventDate?: string;
+              readonly merchantAccountCode?: string;
+              readonly merchantReference?: string;
+              readonly pspReference?: string;
+              readonly success?: string;
+            };
+          }[];
+        };
+        const item = parsed.notificationItems?.[0]?.NotificationRequestItem;
+        if (!item?.additionalData?.hmacSignature || !item.amount || !item.pspReference || !item.merchantAccountCode || !item.merchantReference || !item.eventCode || !item.success) {
+          return { kind: 'refusal', reason: 'malformed' };
+        }
+        const actualSig = Buffer.from(item.additionalData.hmacSignature, 'utf8');
+        const matches = config.hmacKeysHex.some(keyHex => {
+          const expected = Buffer.from(
+            computeCanonicalNotificationHmac(
+              {
+                pspReference: item.pspReference!,
+                originalReference: '',
+                merchantAccountCode: item.merchantAccountCode!,
+                merchantReference: item.merchantReference!,
+                value: String(item.amount!.value),
+                currency: item.amount!.currency,
+                eventCode: item.eventCode!,
+                success: item.success!,
+              },
+              keyHex,
+            ),
+            'utf8',
+          );
+          return actualSig.length === expected.length && timingSafeEqual(actualSig, expected);
+        });
+        if (!matches) {
+          return { kind: 'refusal', reason: 'signature' };
+        }
+        return {
+          kind: 'money',
+          provider: 'fixture_pay',
+          providerEventId: `${item.pspReference}:${item.eventCode}`,
+          providerPaymentRef: item.pspReference,
+          intentRef: item.additionalData['metadata.intentRef'] ?? item.merchantReference,
+          attemptRef: item.additionalData['metadata.attemptRef'] ?? null,
+          outcome: item.success === 'true' ? 'succeeded' : 'failed',
+          money: { amountMinor: item.amount.value, currency: item.amount.currency },
+          fingerprint: createHash('sha256').update(`fixture_pay:${item.pspReference}:${item.eventCode}`).digest('hex'),
+          providerOccurredAt: item.eventDate ?? null,
+        };
+      },
+    },
+  };
 }
 
 function buildQuoteDeps(config: StoreConfig): Omit<QuoteShippingPromotionsDeps<AcquisitionQuoteRequest>, 'commerceSettingsPort'> {
@@ -126,31 +306,28 @@ function buildQuoteDeps(config: StoreConfig): Omit<QuoteShippingPromotionsDeps<A
   return { ...automatic, ...codes, promoDataPort };
 }
 
-test('two-channel CSP: Adyen recipe CSP flows through owned/payment-rail.ts while owned/host-policy.json stays closed to script-src and frame-src', async () => {
-  const adyenCspRaw: unknown = JSON.parse(
-    await readFile(resolve(recipesRoot, 'payments/adyen/browser/csp.json'), 'utf8'),
-  );
-  const adyenTestCsp = recipeCspToPaymentElementCsp(adyenCspRaw, 'test');
-  assert.deepEqual(adyenTestCsp, {
-    scriptSrc: ['https://checkoutshopper-test.adyen.com'],
-    styleSrc: ['https://checkoutshopper-test.adyen.com'],
-    frameSrc: ['https://checkoutshopper-test.adyen.com'],
+test('two-channel CSP: fixture payment recipe CSP flows through owned/payment-rail.ts while owned/host-policy.json stays closed to script-src and frame-src', async () => {
+  const fixtureTestCsp = recipeCspToPaymentElementCsp(FIXTURE_PAYMENT_CSP_MANIFEST, 'test');
+  assert.deepEqual(fixtureTestCsp, {
+    scriptSrc: ['https://checkout-test.fixture-pay.example.test'],
+    styleSrc: ['https://checkout-test.fixture-pay.example.test'],
+    frameSrc: ['https://checkout-test.fixture-pay.example.test'],
     connectSrc: [
-      'https://checkoutshopper-test.adyen.com',
-      'https://checkoutanalytics-test.adyen.com',
+      'https://checkout-test.fixture-pay.example.test',
+      'https://analytics-test.fixture-pay.example.test',
     ],
-    imgSrc: ['https://checkoutshopper-test.adyen.com'],
+    imgSrc: ['https://checkout-test.fixture-pay.example.test'],
   });
 
-  const expectedHeader = buildContentSecurityPolicy(adyenTestCsp);
-  assert.match(expectedHeader, /script-src 'self' https:\/\/checkoutshopper-test\.adyen\.com/u);
-  assert.match(expectedHeader, /style-src 'self' 'unsafe-inline' https:\/\/checkoutshopper-test\.adyen\.com/u);
-  assert.match(expectedHeader, /frame-src https:\/\/checkoutshopper-test\.adyen\.com/u);
+  const expectedHeader = buildContentSecurityPolicy(fixtureTestCsp);
+  assert.match(expectedHeader, /script-src 'self' https:\/\/checkout-test\.fixture-pay\.example\.test/u);
+  assert.match(expectedHeader, /style-src 'self' 'unsafe-inline' https:\/\/checkout-test\.fixture-pay\.example\.test/u);
+  assert.match(expectedHeader, /frame-src https:\/\/checkout-test\.fixture-pay\.example\.test/u);
   assert.match(
     expectedHeader,
-    /connect-src 'self' https:\/\/checkoutshopper-test\.adyen\.com https:\/\/checkoutanalytics-test\.adyen\.com/u,
+    /connect-src 'self' https:\/\/checkout-test\.fixture-pay\.example\.test https:\/\/analytics-test\.fixture-pay\.example\.test/u,
   );
-  assert.match(expectedHeader, /img-src 'self' https:\/\/checkoutshopper-test\.adyen\.com/u);
+  assert.match(expectedHeader, /img-src 'self' https:\/\/checkout-test\.fixture-pay\.example\.test/u);
   assert.match(expectedHeader, /frame-ancestors 'none'; base-uri 'none'; form-action 'self'$/u);
 
   const config = Object.values(configurations)[0]!;
@@ -158,8 +335,8 @@ test('two-channel CSP: Adyen recipe CSP flows through owned/payment-rail.ts whil
     {
       ...pendingBindings(),
       paymentElement: {
-        modulePath: '/assets/adyen-dropin.js',
-        csp: adyenTestCsp,
+        modulePath: '/assets/fixture-pay-dropin.js',
+        csp: fixtureTestCsp,
       },
     },
     config,
@@ -185,7 +362,7 @@ test('two-channel CSP: Adyen recipe CSP flows through owned/payment-rail.ts whil
     for (const forbidden of ['script-src', 'frame-src']) {
       await writeFile(
         join(tempRoot, 'owned/host-policy.json'),
-        JSON.stringify({ [forbidden]: ['https://checkoutshopper-test.adyen.com'] }),
+        JSON.stringify({ [forbidden]: ['https://checkout-test.fixture-pay.example.test'] }),
       );
       await assert.rejects(
         () => readHostPolicy(tempRoot),
@@ -198,38 +375,29 @@ test('two-channel CSP: Adyen recipe CSP flows through owned/payment-rail.ts whil
   }
 });
 
-test('offline E2E: mounted EasyPost shipping recipe and Adyen payment recipe execute end-to-end through neutral-store owned seams', async () => {
-  const easypostModule = await import(
-    pathToFileURL(resolve(recipesRoot, 'shipping/easypost/server/index.ts')).href
-  ) as EasyPostRecipeModule;
-  const adyenModule = await import(
-    pathToFileURL(resolve(recipesRoot, 'payments/adyen/server/index.ts')).href
-  ) as AdyenRecipeModule;
-
-  // 1. Mount recipes/shipping/easypost with injected offline fetchImpl (zero live network).
-  const easypostCalls: Array<{ url: string; auth: string | null }> = [];
-  const easypostAdapter = easypostModule.createEasyPostCarrierRateAdapter({
-    client: easypostModule.createEasyPostHttpClient({
-      apiKey: 'ep-offline-e2e-canary',
-      fetchImpl: async (url, init) => {
-        const headers = new Headers(init?.headers);
-        easypostCalls.push({ url, auth: headers.get('authorization') });
-        return new Response(
-          JSON.stringify({
-            id: 'shp_e2e_001',
-            rates: [
-              { id: 'rate_ups', carrier: 'UPS', service: 'Ground', rate: '11.40', currency: 'USD', delivery_days: 4 },
-              { id: 'rate_usps', carrier: 'USPS', service: 'Priority', rate: '7.95', currency: 'USD', est_delivery_days: 3 },
-            ],
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        );
-      },
-    }),
+test('offline E2E: mounted fixture shipping and payment adapters execute end-to-end through neutral-store owned seams', async () => {
+  // 1. Mount fixture shipping adapter with injected offline fetchImpl (zero live network).
+  const shippingCalls: Array<{ url: string; auth: string | null }> = [];
+  const shippingAdapter = createFixtureShippingAdapter({
+    apiKey: 'ship-offline-e2e-canary',
+    fetchImpl: async (url, init) => {
+      const headers = new Headers(init?.headers);
+      shippingCalls.push({ url, auth: headers.get('authorization') });
+      return new Response(
+        JSON.stringify({
+          id: 'shp_e2e_001',
+          rates: [
+            { id: 'rate_ground', carrier: 'CarrierA', service: 'Ground', amountMinor: 1140, currency: 'USD', deliveryDays: 4 },
+            { id: 'rate_priority', carrier: 'CarrierB', service: 'Priority', amountMinor: 795, currency: 'USD', deliveryDays: 3 },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
     supportedCurrencies: ['USD'],
   });
 
-  // Wire EasyPost through the starter's existing owned/quote-shipping.ts seam.
+  // Wire shipping adapter through the starter's existing owned/quote-shipping.ts seam.
   const baseConfig = Object.values(configurations)[0]!;
   const usConfig: StoreConfig = {
     ...baseConfig,
@@ -242,7 +410,7 @@ test('offline E2E: mounted EasyPost shipping recipe and Adyen payment recipe exe
     usConfig,
     deps,
     async (input: QuoteShippingPromotionInput<AcquisitionQuoteRequest>) => {
-      const quoted = await easypostAdapter.quoteRates({
+      const quoted = await shippingAdapter.quoteRates({
         contractVersion: CARRIER_RATE_QUOTE_CONTRACT_VERSION,
         requestKey: 'e2e-quote-req-001',
         origin: { countryCode: 'US', postalCode: '94107', stateOrProvince: 'CA', city: 'San Francisco' },
@@ -315,49 +483,43 @@ test('offline E2E: mounted EasyPost shipping recipe and Adyen payment recipe exe
     { pricingPolicy },
   );
 
-  assert.equal(easypostCalls.length, 1);
-  assert.equal(easypostCalls[0]!.url, 'https://api.easypost.com/v2/shipments');
-  assert.match(easypostCalls[0]!.auth ?? '', /^Basic /u);
+  assert.equal(shippingCalls.length, 1);
+  assert.equal(shippingCalls[0]!.url, 'https://api.fixture-ship.example.test/v2/shipments');
+  assert.match(shippingCalls[0]!.auth ?? '', /^Basic /u);
   assert.equal(snapshot.quote.shippingGross?.amountMinor, 795);
   assert.equal(snapshot.quote.totalGross.amountMinor, 3295);
   assert.equal(snapshot.quote.context.shippingTerms?.flatMinor, 795);
 
-  // 2. Mount recipes/payments/adyen through owned/payment-rail.ts with injected offline fetchImpl.
+  // 2. Mount fixture payment adapter through owned/payment-rail.ts with injected offline fetchImpl.
   const hmacKeyHex = '00112233'.repeat(8);
   const merchantAccount = 'OpenLupE2EMerchantTEST';
-  const adyenCalls: Array<{ url: string; amountValue: number; amountCurrency: string }> = [];
-  const adyenAdapter = adyenModule.createAdyenPaymentAdapter({
-    client: adyenModule.createAdyenHttpClient({
-      mode: 'test',
-      apiKey: 'adyen-offline-e2e-canary',
-      fetchImpl: async (url, init) => {
-        const parsed = JSON.parse(String(init?.body ?? '{}')) as {
-          amount: { value: number; currency: string };
-          reference: string;
-        };
-        adyenCalls.push({ url, amountValue: parsed.amount.value, amountCurrency: parsed.amount.currency });
-        return new Response(
-          JSON.stringify({
-            id: 'CS_E2E_SESSION_001',
-            sessionData: 'e2e-session-data-marker',
-            amount: parsed.amount,
-            reference: parsed.reference,
-            expiresAt: '2030-06-15T13:00:00.000Z',
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        );
-      },
-    }),
+  const paymentCalls: Array<{ url: string; amountValue: number; amountCurrency: string }> = [];
+  const paymentAdapter = createFixturePaymentAdapter({
+    apiKey: 'pay-offline-e2e-canary',
+    fetchImpl: async (url, init) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+        amount: { value: number; currency: string };
+        reference: string;
+      };
+      paymentCalls.push({ url, amountValue: parsed.amount.value, amountCurrency: parsed.amount.currency });
+      return new Response(
+        JSON.stringify({
+          id: 'CS_E2E_SESSION_001',
+          sessionData: 'e2e-session-data-marker',
+          amount: parsed.amount,
+          reference: parsed.reference,
+          expiresAt: '2030-06-15T13:00:00.000Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
     merchantAccount,
-    returnUrl: 'https://store.example.test/checkout/return',
     hmacKeysHex: [hmacKeyHex],
-    mode: 'test',
     supportedCurrencies: ['USD'],
-    captureMode: 'immediate',
   });
 
   const composedRail = createOwnedPaymentRail({
-    adapters: [adyenAdapter],
+    adapters: [paymentAdapter],
     executor: {
       async query() {
         return { rows: [] };
@@ -370,13 +532,13 @@ test('offline E2E: mounted EasyPost shipping recipe and Adyen payment recipe exe
   });
 
   assert.equal(composedRail.mode, 'provider');
-  assert.equal(composedRail.registry?.get('adyen'), adyenAdapter);
-  assert.equal(composedRail.rails.get('adyen')?.provider, 'adyen');
+  assert.equal(composedRail.registry?.get('fixture_pay'), paymentAdapter);
+  assert.equal(composedRail.rails.get('fixture_pay')?.provider, 'fixture_pay');
 
-  // Execute the payment attempt for the exact EasyPost-quoted total (3295 USD minor).
+  // Execute the payment attempt for the exact shipping-quoted total (3295 USD minor).
   const intentRef = 'intent-e2e-001';
   const attemptRef = 'attempt-e2e-001';
-  const execution = await adyenAdapter.attemptPort.execute({
+  const execution = await paymentAdapter.attemptPort.execute({
     attemptRef,
     intentRef,
     fingerprint: 'fp-e2e-001',
@@ -388,17 +550,17 @@ test('offline E2E: mounted EasyPost shipping recipe and Adyen payment recipe exe
     methodSelection: { family: 'card' },
   });
 
-  assert.equal(adyenCalls.length, 1);
-  assert.equal(adyenCalls[0]!.url, 'https://checkout-test.adyen.com/v71/sessions');
-  assert.equal(adyenCalls[0]!.amountValue, 3295);
-  assert.equal(adyenCalls[0]!.amountCurrency, 'USD');
+  assert.equal(paymentCalls.length, 1);
+  assert.equal(paymentCalls[0]!.url, 'https://checkout-test.fixture-pay.example.test/v1/sessions');
+  assert.equal(paymentCalls[0]!.amountValue, 3295);
+  assert.equal(paymentCalls[0]!.amountCurrency, 'USD');
   assert.equal(execution.outcome.kind, 'attempt');
   assert.equal(execution.outcome.status, 'requires_action');
   assert.equal(execution.dispatch.kind, 'dispatched');
 
-  // Verify signed Adyen AUTHORISATION webhook settles the exact EasyPost-quoted total.
+  // Verify signed canonical HMAC-SHA256 webhook settles the exact shipping-quoted total.
   const pspReference = '8836000000009999';
-  const hmacSignature = adyenModule.computeAdyenNotificationHmac(
+  const hmacSignature = computeCanonicalNotificationHmac(
     {
       pspReference,
       originalReference: '',
@@ -432,7 +594,7 @@ test('offline E2E: mounted EasyPost shipping recipe and Adyen payment recipe exe
     }],
   });
 
-  const verified = await adyenAdapter.verifyPort.verifyAndNormalize({
+  const verified = await paymentAdapter.verifyPort.verifyAndNormalize({
     rawBody: new TextEncoder().encode(webhookPayload),
     headers: { 'content-type': 'application/json' },
     receivedAt: atTime,
@@ -443,7 +605,7 @@ test('offline E2E: mounted EasyPost shipping recipe and Adyen payment recipe exe
   assert.equal(verified.intentRef, intentRef);
   assert.equal(verified.attemptRef, attemptRef);
 
-  const tampered = await adyenAdapter.verifyPort.verifyAndNormalize({
+  const tampered = await paymentAdapter.verifyPort.verifyAndNormalize({
     rawBody: new TextEncoder().encode(webhookPayload.replace(hmacSignature, 'invalidBase64Signature==')),
     headers: { 'content-type': 'application/json' },
     receivedAt: atTime,

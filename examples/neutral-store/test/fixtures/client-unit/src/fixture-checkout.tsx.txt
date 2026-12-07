@@ -1,0 +1,51 @@
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { storefrontAnchor } from '@openlup/platform/storefront';
+import type { ReviewBuyer } from '@starter/shared/checkout-flow';
+import type { StoreConfig } from '@starter/shared/config';
+import type { Cart } from '@starter/shared/offer';
+import { createCheckoutFlow } from './checkout-wiring';
+
+// The fixture proof visits this separate surface to test the owned submit. The starter flow reviews the quote,
+// records assent and places the order; this view supplies the buyer's input and renders the result.
+export function FixtureCheckout({ config }: { config: StoreConfig }) {
+  const [controls] = useState(() => new URLSearchParams(location.search));
+  const [started, setStarted] = useState(false);
+  if (!started) return <button data-openlup-action={storefrontAnchor.action.proceed_to_checkout} onClick={() => {
+    if (controls.has('leave-owned')) history.replaceState(null, '', '/checkout');
+    setStarted(true);
+  }}>Proceed to checkout</button>;
+  return <FixtureForm config={config} brokenSubmit={controls.has('broken-submit')} />;
+}
+
+function FixtureForm({ config, brokenSubmit }: { config: StoreConfig; brokenSubmit: boolean }) {
+  const locale = config.market.defaultLocale;
+  const cart: Cart = { schemaVersion: 1, configuration: config.id, cadenceDays: null, mode: 'one_time',
+    lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] };
+  const consent = useRef<HTMLInputElement>(null);
+  const email = useRef<HTMLInputElement>(null);
+  const [flow] = useState(() => createCheckoutFlow({ config, locale, money: minor => String(minor),
+    cancelPath: '/account#subscriptions', entry: { kind: 'checkout', mode: 'one_time' }, sandboxPayments: false,
+    readConsent: () => consent.current?.checked === true }));
+  useEffect(() => { flow.begin(); return () => flow.dispose(); }, [flow]);
+  const snapshot = useSyncExternalStore(flow.subscribe, flow.getSnapshot, flow.getSnapshot);
+  const { review } = snapshot;
+  const buyer = (): ReviewBuyer => ({ email: email.current?.value ?? '', firstName: 'Example', lastName: 'Buyer', phone: '555123456',
+    line1: '12 Main Street', city: 'Example City', postalCode: config.market.country === 'US' ? '10001' : '00-001',
+    ...(config.market.country === 'US' || config.purchase.taxBasis === 'tax_exclusive' ? { subdivisionCode: 'NY' } : {}) });
+  useLayoutEffect(() => { if (consent.current) consent.current.checked = false; }, [review.clears]);
+  useLayoutEffect(() => { if (review.kind === 'ready') flow.markReviewPresented(review.revision); }, [flow, review.kind, review.render, review.revision]);
+  return <form onSubmit={event => {
+    event.preventDefault();
+    if (brokenSubmit || snapshot.checkout?.submitDisabled) return;
+    void flow.updateReview({ cart, buyer: buyer() }, { refresh: false });
+    void flow.placeOrder();
+  }}>
+    {review.quote && <p>Total: {review.quote.totalMinor} {review.quote.currency} (minor units)</p>}
+    <label>Email <input ref={email} name="email" type="email" required data-openlup-field={storefrontAnchor.field.email}
+      onBlur={event => { if (event.currentTarget.validity.valid) void flow.updateReview({ cart, buyer: buyer() }); }} /></label>
+    <label><input ref={consent} name="terms" type="checkbox" data-openlup-field={storefrontAnchor.field.terms_accepted}
+      onChange={event => flow.setConsent(flow.getSnapshot().review.revision, event.currentTarget.checked)} /> Accept terms</label>
+    <button data-openlup-action={storefrontAnchor.action.place_order}>Place order</button>
+    <output>{snapshot.status}</output>
+  </form>;
+}

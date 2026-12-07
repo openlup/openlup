@@ -1,9 +1,27 @@
 import type { ActionInput, ActionResult } from './api.ts';
-import type { Cart, OfferQuote } from './offer.ts';
+import { isRecord, type Cart, type OfferQuote } from './offer.ts';
 import { checkoutPaymentTerms, checkoutQuoteReview } from './operation-types.ts';
 import { buildRoscaDisclosure, type RoscaDisclosure } from './rosca-disclosure.ts';
 
 type QuoteView = OfferQuote & Record<string, unknown>;
+
+/** Failed evidence never becomes a displayed zero or free delivery. */
+export function isOfferQuoteView(input: unknown): input is OfferQuote & Record<string,unknown> {
+  if (!isRecord(input) || !Array.isArray(input.lines) || !input.lines.length
+    || !['one_time','subscription'].includes(String(input.mode)) || typeof input.currency !== 'string'
+    || !['subtotalMinor','discountMinor','modeDiscountMinor','shippingMinor','totalMinor'].every(key =>
+      typeof input[key] === 'number' && Number.isSafeInteger(input[key]) && (input[key] as number) >= 0)) return false;
+  if (!input.lines.every(line => isRecord(line) && typeof line.sku === 'string'
+    && ['quantity','baseUnitMinor','unitMinor','lineMinor'].every(key => typeof line[key] === 'number' && Number.isSafeInteger(line[key]) && (line[key] as number) >= 0)
+    && (line.quantity as number) > 0 && line.lineMinor === (line.quantity as number) * (line.unitMinor as number))) return false;
+  if (input.productPayableMinor !== undefined && (typeof input.productPayableMinor !== 'number'
+    || !Number.isSafeInteger(input.productPayableMinor) || input.productPayableMinor < 0)) return false;
+  if (input.taxMinor !== undefined && (typeof input.taxMinor !== 'number' || !Number.isSafeInteger(input.taxMinor) || input.taxMinor < 0)) return false;
+  if (input.taxIncluded !== undefined && typeof input.taxIncluded !== 'boolean') return false;
+  const exclusiveTax = input.taxIncluded === false ? (input.taxMinor as number | undefined ?? 0) : 0;
+  return input.lines.reduce((sum,line) => sum + line.lineMinor,0) === input.subtotalMinor
+    && (input.subtotalMinor as number) - (input.discountMinor as number) + (input.shippingMinor as number) + exclusiveTax === input.totalMinor;
+}
 
 function observe(quote: QuoteView, binding: string) {
   const review = checkoutQuoteReview(quote);

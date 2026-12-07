@@ -4,6 +4,9 @@ import type { StoreOperationName } from './api.ts';
 import { isRecord, matchesExpectedTotal } from './offer.ts';
 import { configuredLocales } from './locales.ts';
 import * as accountSchemas from './account-operation-schemas.ts';
+import * as intakeSchemas from './intake-operation-schemas.ts';
+import * as operatorSchemas from './operator-operation-schemas.ts';
+import * as catalogueSchemas from './operator-catalogue-operation-schemas.ts';
 
 const text = z.string();
 const id = text.min(1);
@@ -305,13 +308,13 @@ const recoveryStartWire = z.discriminatedUnion('recoverable', [
 type Admission = 'public' | 'customer' | 'operator';
 
 const checked = <Input extends z.ZodType, Result extends z.ZodType, Wire extends z.ZodType = Result>(
-  admission: Admission, schemas: { input: Input; result: Result; request?: z.ZodType | null; wire?: Wire; select?: (input: Record<string, unknown>) => z.ZodType },
+  admission: Admission, schemas: { input: Input; result: Result; request?: z.ZodType | null; wire?: Wire; select?: (input: Record<string, unknown>, context?: catalogueSchemas.ReceiptContext) => z.ZodType },
 ) => ({ admission, ...schemas, request: schemas.request === undefined ? schemas.input : schemas.request, wire: (schemas.wire ?? schemas.result) as Wire });
 
-// Account and catalogue producers validate input after their existing authority
-// and policy gates. The dispatcher checks the serialized success for each.
+// Producers with authority, replay, or policy precedence parse at their
+// existing decision point. All entries use the same serialized success check.
 const checkedAtBinding = <Input extends z.ZodType, Result extends z.ZodType, Wire extends z.ZodType = Result>(
-  admission: Admission, schemas: { input: Input; result: Result; wire?: Wire; select?: (input: Record<string, unknown>) => z.ZodType },
+  admission: Admission, schemas: { input: Input; result: Result; wire?: Wire; select?: (input: Record<string, unknown>, context?: catalogueSchemas.ReceiptContext) => z.ZodType },
 ) => checked(admission, { ...schemas, request: null });
 
 const paymentPreferences = z.object({ preferences: z.array(accountSchemas.paymentPreference), preference: z.never().optional() });
@@ -340,10 +343,6 @@ const accountWire = account.extend({
 });
 const accountRead = accountWire.extend({ saveOffer: z.never().optional() });
 const accountReadWithOffer = accountWire.extend({ saveOffer: saveOffer.nullable() });
-
-// Temporary until the remaining managed routes have wire checks.
-const unchecked = (admission: Admission) =>
-  ({ admission, wire: undefined, request: undefined, select: undefined });
 
 /** Ordered operation declarations own admission and the starter's wire schemas. */
 const declarations = [
@@ -376,9 +375,9 @@ const declarations = [
   ['account.profile', checkedAtBinding('customer', { input: accountSchemas.profileInput, result: accountSchemas.profileResult })],
   ['account.invoiceCorrection', checkedAtBinding('customer', { input: accountSchemas.invoiceCorrectionInput, result: accountSchemas.invoiceCorrectionResult })],
   ['checkout.recoveryStart', checked('customer', { input: z.union([z.strictObject({ orderRef: uuid, locale: text.optional() }), z.strictObject({ subscriptionRef: uuid, locale: text.optional() })]), result: recoveryStartWire })],
-  ['operator.paymentLink', unchecked('operator')],
-  ['operator.replacement', unchecked('operator')],
-  ['operator.cancelFulfillment', unchecked('operator')],
+  ['operator.paymentLink', checkedAtBinding('operator', { input: operatorSchemas.paymentLinkInput, result: operatorSchemas.paymentLinkResult, select: operatorSchemas.paymentLinkWire })],
+  ['operator.replacement', checkedAtBinding('operator', { input: operatorSchemas.replacementInput, result: operatorSchemas.replacementResult, select: operatorSchemas.replacementWire })],
+  ['operator.cancelFulfillment', checkedAtBinding('operator', { input: operatorSchemas.cancelFulfillmentInput, result: operatorSchemas.fulfillmentMutation, select: operatorSchemas.cancelFulfillmentWire })],
   ['account.read', checkedAtBinding('customer', {
     input: z.strictObject({ saveOfferFor: z.union([uuid, z.templateLiteral([id, '-subscription'])]).optional() }),
     result: account,
@@ -400,40 +399,40 @@ const declarations = [
   ['auth.callback', checked('public', { input: z.strictObject({ token: challengeToken, state: text.optional(), locale: text.optional() }), result: z.object({ expiresAt: date }) })],
   ['auth.signOut', checked('public', { input: z.strictObject({ locale: text.optional() }), result: z.object({ signedOut: z.literal(true) }) })],
   ['auth.operator', checked('public', { input: authOperatorInput, result: authOperatorResult, select: input => Object.hasOwn(input, 'token') ? verified : accepted })],
-  ['operator.orders', unchecked('operator')],
-  ['operator.order', unchecked('operator')],
-  ['operator.hold', unchecked('operator')],
-  ['operator.release', unchecked('operator')],
-  ['operator.cancelUnpaid', unchecked('operator')],
-  ['operator.externalRefund', unchecked('operator')],
-  ['operator.customerSearch', unchecked('operator')],
-  ['operator.customer', unchecked('operator')],
-  ['operator.recovery', unchecked('operator')],
-  ['operator.shipments', unchecked('operator')],
-  ['operator.shipment', unchecked('operator')],
-  ['operator.label', unchecked('operator')],
-  ['operator.handoff', unchecked('operator')],
-  ['operator.delivery', unchecked('operator')],
-  ['operator.invoice', unchecked('operator')],
-  ['operator.returnApprove', unchecked('operator')],
-  ['operator.returnReject', unchecked('operator')],
-  ['operator.bundles', unchecked('operator')],
-  ['operator.bundle', unchecked('operator')],
-  ['operator.bundleCommand', unchecked('operator')],
-  ['operator.catalogDrafts', unchecked('operator')],
-  ['operator.catalogPublication', unchecked('operator')],
-  ['operator.reviews', unchecked('operator')],
-  ['operator.reviewModerate', unchecked('operator')],
-  ['operator.partners', unchecked('operator')],
-  ['operator.partnerTransition', unchecked('operator')],
-  ['review.read', unchecked('public')],
-  ['review.submit', unchecked('public')],
-  ['unsubscribe.apply', unchecked('public')],
-  ['tracking.read', unchecked('public')],
-  ['acquisition.submit', unchecked('public')],
-  ['research.submit', unchecked('public')],
-  ['partners.submit', unchecked('public')],
-  ['ingest.submit', unchecked('operator')],
+  ['operator.orders', checked('operator', { input: record, result: operatorSchemas.ordersResult })],
+  ['operator.order', checkedAtBinding('operator', { input: operatorSchemas.operatorOrderInput, result: operatorSchemas.orderResult })],
+  ['operator.hold', checkedAtBinding('operator', { input: operatorSchemas.holdInput, result: operatorSchemas.holdResult, select: operatorSchemas.holdWire })],
+  ['operator.release', checkedAtBinding('operator', { input: operatorSchemas.releaseInput, result: operatorSchemas.holdResult, select: operatorSchemas.releaseWire })],
+  ['operator.cancelUnpaid', checkedAtBinding('operator', { input: operatorSchemas.orderTransitionInput, result: operatorSchemas.orderTransitionResult, select: input => operatorSchemas.orderTransitionWire(input, 'cancelled') })],
+  ['operator.externalRefund', checkedAtBinding('operator', { input: operatorSchemas.orderTransitionInput, result: operatorSchemas.orderTransitionResult, select: input => operatorSchemas.orderTransitionWire(input, 'refunded') })],
+  ['operator.customerSearch', checkedAtBinding('operator', { input: operatorSchemas.customerSearchInput, result: operatorSchemas.customerSearchResult })],
+  ['operator.customer', checkedAtBinding('operator', { input: operatorSchemas.customerInput, result: operatorSchemas.customerResult })],
+  ['operator.recovery', checkedAtBinding('operator', { input: operatorSchemas.recoveryInput, result: operatorSchemas.recoveryResult })],
+  ['operator.shipments', checkedAtBinding('operator', { input: operatorSchemas.shipmentsInput, result: operatorSchemas.shipmentsResult })],
+  ['operator.shipment', checkedAtBinding('operator', { input: operatorSchemas.shipmentInput, result: operatorSchemas.shipmentResult })],
+  ['operator.label', checkedAtBinding('operator', { input: operatorSchemas.labelInput, result: operatorSchemas.fulfillmentMutation, select: input => operatorSchemas.shipmentMutationWire(input, 'label') })],
+  ['operator.handoff', checkedAtBinding('operator', { input: operatorSchemas.handoffInput, result: operatorSchemas.fulfillmentMutation, select: input => operatorSchemas.shipmentMutationWire(input, 'handoff') })],
+  ['operator.delivery', checkedAtBinding('operator', { input: operatorSchemas.deliveryInput, result: operatorSchemas.fulfillmentMutation, select: input => operatorSchemas.shipmentMutationWire(input, 'tracking') })],
+  ['operator.invoice', checkedAtBinding('operator', { input: operatorSchemas.invoiceInput, result: operatorSchemas.invoiceResult })],
+  ['operator.returnApprove', checkedAtBinding('operator', { input: operatorSchemas.returnApproveInput, result: operatorSchemas.returnResult, select: input => operatorSchemas.returnDecisionWire(input, 'approved') })],
+  ['operator.returnReject', checkedAtBinding('operator', { input: operatorSchemas.returnRejectInput, result: operatorSchemas.returnResult, select: input => operatorSchemas.returnDecisionWire(input, 'rejected') })],
+  ['operator.bundles', checkedAtBinding('operator', { input: catalogueSchemas.bundlesInput, result: catalogueSchemas.bundlesResult })],
+  ['operator.bundle', checkedAtBinding('operator', { input: catalogueSchemas.bundleInput, result: catalogueSchemas.bundleResult })],
+  ['operator.bundleCommand', checkedAtBinding('operator', { input: catalogueSchemas.bundleCommandInput, result: catalogueSchemas.bundleCommandResult, select: catalogueSchemas.bundleCommandWire })],
+  ['operator.catalogDrafts', checkedAtBinding('operator', { input: catalogueSchemas.draftInput, result: catalogueSchemas.draftResult, select: catalogueSchemas.draftWire })],
+  ['operator.catalogPublication', checkedAtBinding('operator', { input: catalogueSchemas.publicationInput, result: catalogueSchemas.publicationResult, select: catalogueSchemas.publicationWire })],
+  ['operator.reviews', checked('operator', { input: record, result: intakeSchemas.reviewsResult })],
+  ['operator.reviewModerate', checkedAtBinding('operator', { input: intakeSchemas.reviewModerationInput, result: intakeSchemas.reviewResult, select: intakeSchemas.reviewModerationWire })],
+  ['operator.partners', checked('operator', { input: record, result: intakeSchemas.partnersResult })],
+  ['operator.partnerTransition', checkedAtBinding('operator', { input: intakeSchemas.partnerTransitionInput, result: intakeSchemas.partnerTransitionResult, select: intakeSchemas.partnerTransitionWire })],
+  ['review.read', checkedAtBinding('public', { input: intakeSchemas.reviewReadInput, result: intakeSchemas.reviewReadResult })],
+  ['review.submit', checkedAtBinding('public', { input: intakeSchemas.reviewSubmitInput, result: intakeSchemas.reviewResult })],
+  ['unsubscribe.apply', checked('public', { input: z.object({ token: text }), result: z.json() })],
+  ['tracking.read', checked('public', { input: record, result: z.never() })],
+  ['acquisition.submit', checkedAtBinding('public', { input: intakeSchemas.acquisitionInput, result: intakeSchemas.acquisitionReceipt })],
+  ['research.submit', checked('public', { input: record, result: z.never() })],
+  ['partners.submit', checkedAtBinding('public', { input: intakeSchemas.partnerInput, result: intakeSchemas.partnerReceipt })],
+  ['ingest.submit', checked('operator', { input: record, result: z.never() })],
   ['application.status', checked('public', { input: record, result: statusWire })],
   ['offer.validate', checked('public', { input: offerInput, request: offerRequest, result: offerQuote, wire: offerWire })],
   ['storefront.catalogue', checkedAtBinding('public', { input: accountSchemas.storefrontCatalogueInput, result: accountSchemas.storefrontCatalogueResult })],
@@ -449,10 +448,10 @@ export const managedOperations = Object.fromEntries(declarations) as Registry;
 
 type ClientSchemas = { input: z.ZodType; result: z.ZodType };
 type ClientRegistry = {
-  [Key in keyof Registry as Registry[Key] extends ClientSchemas ? Key : never]: Pick<Extract<Registry[Key], ClientSchemas>, keyof ClientSchemas>;
+  [Key in keyof Registry]: Pick<Registry[Key], keyof ClientSchemas>;
 };
-export const operationTypes = Object.fromEntries(declarations.flatMap(([name, entry]) =>
-  'input' in entry ? [[name, { input: entry.input, result: entry.result }]] : [])) as ClientRegistry;
+export const operationTypes = Object.fromEntries(declarations.map(([name, { input, result }]) =>
+  [name, { input, result }])) as ClientRegistry;
 
 /** Augment from owned/operation-types.ts with input and result types for each store operation. */
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type -- The shipped store declares its own entries by module augmentation.
@@ -499,5 +498,5 @@ export function checkoutPaymentTerms(reviewed: { total: { amountMinor: number; c
 }
 
 export function isOperationValue<K extends TypedOperation>(operation: K, value: unknown): value is OperationValue<K> {
-  return operationTypes[operation].result.safeParse(value, { jitless: true }).success;
+  return managedOperations[operation].result.safeParse(value, { jitless: true }).success;
 }

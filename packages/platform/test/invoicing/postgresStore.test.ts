@@ -1,6 +1,6 @@
 import type { PaymentReadbackIdentityMismatch } from "@openlup/platform/payments/contracts";
 import { expect, it, vi } from "vitest";
-import { createPostgresInvoiceStore, INVOICING_MIGRATIONS, runNativeInvoiceIssueJob } from "../../src/invoicing/index.js";
+import { createPostgresInvoiceStore, INVOICING_MIGRATIONS, mapCanonicalIssueLines, projectPostgresTaxInclusiveInvoicePositions, runNativeInvoiceIssueJob } from "../../src/invoicing/index.js";
 import type { InvoiceFacts, InvoiceProviderPort, InvoiceStorePort } from "../../src/invoicing/contracts/index.js";
 
 const selectedSeller = { name: "Seller", address: { line1: "Example", postalCode: "00000", city: "Example" }, taxIdentifier: { scheme: "host", value: "synthetic" }, bankAccount: null, routingRef: null };
@@ -717,4 +717,91 @@ it("batches claimDeliveries document lookups in O(1) queries while preserving cl
   expect(Array.isArray(small.claims)).toBe(true);
   expect((small.claims as readonly { token: string }[]).map(c => c.token)).toEqual(["token-1", "token-2", "token-3"]);
   expect((large.claims as readonly unknown[]).length).toBe(15);
+});
+
+it("keeps default requestLocalDocument unchanged and projects captured tax-inclusive mixed-VAT orders when opted in", async () => {
+  // Default "none" executes LOCAL_DOCUMENT_SQL unchanged
+  const defaultQuery = vi.fn(async () => ({ rows: [{ response: { document: { id: "doc-0", status: "issue_requested" }, replayed: false } }] }))
+    .mockResolvedValueOnce({ rows: [{ response: { document: { id: "doc-0", status: "issue_requested" }, replayed: false } }] })
+    .mockResolvedValueOnce({ rows: [{ document_ref: "order:0:base" }] });
+  expect(await createPostgresInvoiceStore({ query: defaultQuery }, { localDocumentTaxMode: "none" })
+    .requestLocalDocument({ requestKey: "local-default-key", orderId: "order-0", providerRef: "local-0" }))
+    .toEqual({ kind: "requested", documentId: "doc-0", invoiceRef: "order:0:base", replayed: false, status: "issue_requested" });
+  expect(String(defaultQuery.mock.calls[0]?.[0])).toContain("'taxRateBps', 0");
+
+  // Refuses missing/exclusive snapshots in captured_inclusive_vat mode
+  for (const row of [
+    { paid: true, total_amount_minor: 1100, tax_minor: 100, quote: { taxIncluded: true, lines: [{ tax: { vatRateBps: 800 } }] }, order_discount_minor: 0, shipping_gross_minor: 0, shipping_discount_minor: 0, items: [{ lineOrdinal: 1, sourceLineOrdinal: null, quantity: 1, unitAmountMinor: 1000, lineAmountMinor: 1000 }] },
+    { paid: true, total_amount_minor: 1000, tax_minor: 0, quote: { taxIncluded: false, lines: [{ tax: { vatRateBps: 0 } }] }, order_discount_minor: 0, shipping_gross_minor: 0, shipping_discount_minor: 0, items: [{ lineOrdinal: 1, sourceLineOrdinal: null, quantity: 1, unitAmountMinor: 1000, lineAmountMinor: 1000 }] },
+    { paid: true, total_amount_minor: 1000, tax_minor: 0, quote: null, order_discount_minor: 0, shipping_gross_minor: 0, shipping_discount_minor: 0, items: [{ lineOrdinal: 1, sourceLineOrdinal: null, quantity: 1, unitAmountMinor: 1000, lineAmountMinor: 1000 }] },
+  ]) {
+    const refuseQuery = vi.fn(async () => ({ rows: [row] }));
+    expect(await createPostgresInvoiceStore({ query: refuseQuery }, { localDocumentTaxMode: "captured_inclusive_vat" })
+      .requestLocalDocument({ requestKey: "local-inclusive-refuse", orderId: "order-r", providerRef: "local-vat" }))
+      .toMatchObject({ kind: "unsupported", code: "host_binding_required", effectMayHaveSucceeded: false });
+  }
+
+  // Coalesces promoted split rows + allocates shipping pro-rata across 8% and 23% rates
+  const inclusiveQuery = vi.fn(async (sql: string): Promise<{ rows: Record<string, unknown>[] }> => {
+    if (sql.includes("FROM public.commerce_orders o")) {
+      return {
+        rows: [{
+          paid: true,
+          total_amount_minor: 1700,
+          tax_minor: 0,
+          order_discount_minor: 100,
+          shipping_gross_minor: 300,
+          shipping_discount_minor: 50,
+          quote: {
+            taxIncluded: true,
+            lines: [
+              { title: "Feed 8%", sku: "SKU-8", tax: { vatRateBps: 800 } },
+              { title: "Bowl 23%", sku: "SKU-23", tax: { vatRateBps: 2300 } },
+            ],
+          },
+          items: [
+            { lineOrdinal: 1, sourceLineOrdinal: 1, quantity: 2, unitAmountMinor: 250, lineAmountMinor: 500, catalogUnitAmountMinor: 267, catalogLineAmountMinor: 534, discountAllocatedMinor: 34, skuTitle: "Feed", skuCode: "SKU-8" },
+            { lineOrdinal: 2, sourceLineOrdinal: 1, quantity: 1, unitAmountMinor: 249, lineAmountMinor: 249, catalogUnitAmountMinor: 267, catalogLineAmountMinor: 267, discountAllocatedMinor: 18, skuTitle: "Feed", skuCode: "SKU-8" },
+            { lineOrdinal: 3, sourceLineOrdinal: 2, quantity: 1, unitAmountMinor: 701, lineAmountMinor: 701, catalogUnitAmountMinor: 749, catalogLineAmountMinor: 749, discountAllocatedMinor: 48, skuTitle: "Bowl", skuCode: "SKU-23" },
+          ],
+        }],
+      };
+    }
+    if (sql.includes("accounting_document_request_from_paid_order")) {
+      return { rows: [{ response: { document: { id: "doc-vat-1", status: "issue_requested" }, replayed: false } }] };
+    }
+    return { rows: [{ document_ref: "order:order-vat:base" }] };
+  });
+
+  const store = createPostgresInvoiceStore({ query: inclusiveQuery }, { localDocumentTaxMode: "captured_inclusive_vat" });
+  expect(await store.requestLocalDocument({ requestKey: "local-inclusive-1", orderId: "order-vat", providerRef: "local-vat" }))
+    .toEqual({ kind: "requested", documentId: "doc-vat-1", invoiceRef: "order:order-vat:base", replayed: false, status: "issue_requested" });
+
+  const rpcArgs = inclusiveQuery.mock.calls[1]?.[1] as unknown[];
+  const writtenPositions = JSON.parse(String(rpcArgs[2])) as Array<{
+    description: string;
+    quantity: number;
+    unitGrossMinor: number;
+    totalGrossMinor: number;
+    taxRateBps: number;
+    metadata: Record<string, unknown>;
+  }>;
+  expect(writtenPositions).toHaveLength(4);
+  expect(writtenPositions.map(p => [p.description, p.quantity, p.totalGrossMinor, p.taxRateBps])).toEqual([
+    ["Feed 8%", 3, 749, 800],
+    ["Bowl 23%", 1, 701, 2300],
+    ["delivery", 1, 129, 800],
+    ["delivery", 1, 121, 2300],
+  ]);
+  const rpcMeta = JSON.parse(String(rpcArgs[4])) as { totalNetMinor: number; totalTaxMinor: number };
+  const canonicalPayload = writtenPositions.map(p => ({ ...p, ...p.metadata }));
+  expect(mapCanonicalIssueLines(canonicalPayload, 1700, rpcMeta.totalNetMinor, "Fallback")).toHaveLength(4);
+
+  expect(() => projectPostgresTaxInclusiveInvoicePositions({
+    lines: [], orderDiscountMinor: 0, shippingGrossMinor: 0, shippingDiscountMinor: 0, totalGrossMinor: 0,
+  })).toThrow("invoicing_inclusive_projection_lines_required");
+  expect(() => projectPostgresTaxInclusiveInvoicePositions({
+    lines: [{ description: "Item", quantity: 1, catalogUnitGrossMinor: 100, catalogTotalGrossMinor: 100, vatRateBps: 800 }],
+    orderDiscountMinor: 0, shippingGrossMinor: 10, shippingDiscountMinor: 20, totalGrossMinor: 90,
+  })).toThrow("invoicing_inclusive_projection_shipping_discount_invalid");
 });

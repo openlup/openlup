@@ -1,0 +1,7 @@
+import { act } from '@starter/shared/transport';
+import { createBrowserCheckoutFlow, type BrowserCheckoutFlowOptions } from '@starter/shared/checkout-browser';
+
+// The composition root passes the bound action transport to the starter flow and nothing else.
+export function createCheckoutFlow(options: Omit<BrowserCheckoutFlowOptions, 'transport'>) {
+  return createBrowserCheckoutFlow({ ...options, transport: act });
+}

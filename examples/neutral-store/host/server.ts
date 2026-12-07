@@ -10,11 +10,11 @@ import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
 import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
-import { managedOperations } from '../shared/operation-types.ts';
-import type { ActionResult, ManagedOperation } from '../shared/api.ts';
+import type { ActionResult } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, pendingBindings, prepareActionSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
+  prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreOperations, storeMountPath } from './store-operations.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
@@ -274,15 +274,23 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
         docs: actionAdmissionDocs }); return;
     }
+    const ownedInput = mode.dataMode === 'fixture' && isStoreOperation(operation) ? storeOperations.parseSchemaInput(operation, input) : undefined;
+    if (ownedInput && !ownedInput.ok) {
+      sendJson(response, ownedInput.status, ownedInput);
+      return;
+    }
     const fixture = mode.dataMode === 'fixture' ? mode.fixture.selection(request, origin) : undefined;
     const activeBindings = fixture?.bindings ?? bindings;
     let actionCookie: string | undefined;
-    const sendActionSuccess = (name: ManagedOperation, result: Extract<ActionResult, { ok: true }>) => {
+    const ownedResult = isStoreOperation(operation) ? storeOperations.resultSchema(operation) : undefined;
+    const sendActionSuccess = (result: Extract<ActionResult, { ok: true }>, actor?: ActionContext['actor']) => {
       if (response.writableEnded) return;
       const quoteCanScope = fixture?.hasCheckoutSession ?? Boolean(activeBindings.actions['offer.validate']);
-      const prepared = prepareActionSuccess(name, result, input, quoteCanScope);
+      const prepared = isStoreOperation(operation)
+        ? prepareWireSuccess(operation, result, () => ownedResult!)
+        : prepareActionSuccess(operation, result, input, quoteCanScope, actor && { commandKey, actor });
       if (!prepared.ok) {
-        sendJson(response, 503, prepared);
+        sendJson(response, 503, prepared.refusal);
         return;
       }
       if (actionCookie !== undefined) response.setHeader('Set-Cookie', actionCookie);
@@ -294,7 +302,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         sendJson(response, invalid.status ?? 400, invalid);
         return;
       }
-      sendActionSuccess(operation, { ok: true, value: {
+      sendActionSuccess({ ok: true, value: {
         artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: mode.dataMode,
         clients: clientBuilds.map(({ name, digest }) => ({ name, digest })),
         bindings: [
@@ -307,26 +315,48 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     const actor = await activeBindings.authenticate(request);
     const scope = request.headers[checkoutScopeHeader];
-    const checkedOperation = !isStoreOperation(operation) && managedOperations[operation].wire !== undefined;
+    const checkedOperation = !isStoreOperation(operation) || ownedResult !== undefined;
     const context: ActionContext = { actor, commandKey, receivedAt, config: activeConfig,
       ...(operation === 'checkout.create' && typeof scope === 'string' ? { checkoutScope: scope } : {}),
       ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
-      setCookie: cookie => {
-        if (checkedOperation) actionCookie = cookie;
-        else response.setHeader('Set-Cookie', cookie);
-      },
+      setCookie: cookie => { actionCookie = cookie; },
       accept: async () => {
-        if (checkedOperation) sendActionSuccess(operation, { ok: true, value: { accepted: true } });
-        else if (!response.writableEnded) sendJson(response, 200, { ok: true, value: { accepted: true } });
+        const accepted = { ok: true, value: { accepted: true } } as const;
+        if (checkedOperation) sendActionSuccess(accepted);
+        else if (!response.writableEnded) {
+          if (actionCookie !== undefined) response.setHeader('Set-Cookie', actionCookie);
+          sendJson(response, 200, accepted);
+        }
       } };
     const peer = isStoreOperation(operation) && mode.dataMode !== 'database' && !actor.requesterKey ? requesterKeyFor(request) : undefined;
     if (peer) context.actor = { ...actor, requesterKey: peer };
     const result = isStoreOperation(operation)
-      ? await storeOperations.dispatch(operation, input, context, activeBindings, fixture?.state)
+      ? await storeOperations.dispatch(operation, input, context, activeBindings, fixture?.state, ownedInput)
       : await dispatchAction(activeBindings, operation, input, context);
     if (!response.writableEnded) {
-      if (checkedOperation && result.ok) sendActionSuccess(operation, result);
-      else sendJson(response, result.ok ? 200 : result.status ?? 409, result);
+      if (!checkedOperation) {
+        try {
+          const status = result.ok ? 200 : result.status ?? 409;
+          const bytes = JSON.stringify(result);
+          if (actionCookie !== undefined && !isHostFailure(result)) {
+            response.setHeader('Set-Cookie', actionCookie);
+          }
+          sendJsonBytes(response, status, bytes);
+        } catch {
+          sendJson(response, 503, malformedEnvelopeResponse(operation));
+        }
+        return;
+      }
+      const envelope = inspectActionEnvelope(result);
+      if (envelope.kind === 'success') {
+        sendActionSuccess(envelope.result, context.actor);
+      } else if (envelope.kind === 'refusal') {
+        const prepared = prepareWireRefusal(operation, envelope.result);
+        if (prepared.ok) sendJsonBytes(response, prepared.status, prepared.bytes);
+        else sendJson(response, 503, prepared);
+      } else {
+        sendJson(response, 503, malformedEnvelopeResponse(operation));
+      }
     }
     return;
   }
