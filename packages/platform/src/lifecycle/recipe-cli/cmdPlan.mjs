@@ -33,7 +33,10 @@ export async function runPlanSubcommand({ values, positionals, isJson, cwd, fetc
     values["skip-tests"] !== undefined ||
     values["skip-typecheck"] !== undefined ||
     values["allow-scaffold"] !== undefined ||
-    values["allow-unverified"] !== undefined
+    values["allow-unverified"] !== undefined ||
+    values["adapters-dir"] !== undefined ||
+    values["seam-root"] !== undefined ||
+    values["strict-stage4"] !== undefined
   ) {
     refuse(
       64,

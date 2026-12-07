@@ -6,10 +6,14 @@ openlup recipe add <id> [--dest <dir>] [--catalog <dir> | --registry official|<h
 openlup recipe scaffold --domain <domain> --provider <slug> [--dest <dir>] [--force] [--verify] [--skip-typecheck] [--json]
 openlup recipe verify <path> [--skip-tests] [--skip-typecheck] [--allow-scaffold] [--json]
 openlup recipe plan <id1> [<id2> ...] [--env test|live] [--include-platform] [--catalog <dir> | --registry official|<https-url> [--ref <sha|tag>]] [--json]
+openlup recipe doctor [--adapters-dir <dir>] [--seam-root <dir>] [--strict-stage4] [--json]
+openlup recipe mcp [--catalog <dir> | --registry official|<https-url> [--ref <sha|tag>]] [--adapters-dir <dir>] [--seam-root <dir>]
 
 Recipes are code-owned, zero-SDK adapters copied or scaffolded into your application (default: owned/adapters/<domain>/<provider>).
 Remote --registry access is explicit opt-in over HTTPS with redirect refusal and SHA-256 fileDigests verification before writing any byte to disk.
 Offline verify checks manifest parity, recipe-contract static isolation, isolated TypeScript typecheck, installed @openlup/platform range, scaffold-only detection, and Stages 1-3 Vitest suites.
+Doctor checks installed recipes for application seam wiring, adapter-component CSP wiring, tree integrity, and Stage 4 live qualification status.
+MCP serves a read-only stdio JSON-RPC 2.0 interface (offline by default unless --registry is explicitly passed) exposing list_openlup_providers, inspect_openlup_recipe, and plan_openlup_recipes.
 Passing Stages 1-3 offline never claims Stage 4 live account readiness; complete LIVE_QUALIFICATION.md before enabling live traffic.
 Exit codes: 0 satisfied/completed, 1 unsatisfied/conflict, 64 invalid invocation/JSON, 74 unavailable operation. JSON uses formatVersion=1.`;
 

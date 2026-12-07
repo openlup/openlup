@@ -45,7 +45,10 @@ export async function runListSubcommand({ values, positionals, cwd, fetchImpl, e
     values["skip-typecheck"] !== undefined ||
     values["allow-scaffold"] !== undefined ||
     values["allow-unverified"] !== undefined ||
-    values.env !== undefined
+    values.env !== undefined ||
+    values["adapters-dir"] !== undefined ||
+    values["seam-root"] !== undefined ||
+    values["strict-stage4"] !== undefined
   ) {
     refuse(
       64,
@@ -157,7 +160,10 @@ export async function runShowSubcommand({ values, positionals, isJson, cwd, fetc
     values["skip-typecheck"] !== undefined ||
     values["allow-scaffold"] !== undefined ||
     values["allow-unverified"] !== undefined ||
-    values.env !== undefined
+    values.env !== undefined ||
+    values["adapters-dir"] !== undefined ||
+    values["seam-root"] !== undefined ||
+    values["strict-stage4"] !== undefined
   ) {
     refuse(
       64,

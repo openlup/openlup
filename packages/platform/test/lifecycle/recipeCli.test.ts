@@ -1256,4 +1256,364 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
   }, 30_000);
+
+  it("audits installed recipes with `openlup recipe doctor` (wiring, CSP, tree integrity, --strict-stage4, adjacent provenance)", async () => {
+    const appDir = await makeTempDir("openlup-recipe-doctor-");
+
+    // 1. Missing adapters directory exits 74; bad flags exit 64.
+    const missingWs = await runCli(["recipe", "doctor", "--json"], { cwd: appDir });
+    expect(missingWs.exitCode).toBe(74);
+    expect((JSON.parse(missingWs.stdout) as { findings: readonly { code: string }[] }).findings[0]?.code).toBe(
+      "OPENLUP_E_RECIPE_WORKSPACE_MISSING",
+    );
+
+    const badFlag = await runCli(["recipe", "doctor", "--domain", "payments", "--json"], { cwd: appDir });
+    expect(badFlag.exitCode).toBe(64);
+    expect((JSON.parse(badFlag.stdout) as { findings: readonly { code: string }[] }).findings[0]?.code).toBe(
+      "OPENLUP_E_CLI_INPUT",
+    );
+
+    // 2. Install canonical payments/fixture-pay (adapter-component) + adjacent custom-dest shipping/fixture-ship.
+    const addPay = await runCli(["recipe", "add", "payments/fixture-pay", "--catalog", CATALOG_DIR, "--json"], {
+      cwd: appDir,
+    });
+    expect(addPay.exitCode).toBe(0);
+
+    const addCustomShip = await runCli(
+      ["recipe", "add", "shipping/fixture-ship", "--catalog", CATALOG_DIR, "--dest", "owned/custom-ship", "--json"],
+      { cwd: appDir },
+    );
+    expect(addCustomShip.exitCode).toBe(0);
+
+    // 3. Commented-out import must NOT fool sourceLexer wiring check!
+    await fs.writeFile(
+      join(appDir, "owned/payment-rail.ts"),
+      `// import { createFixturePayAdapter } from "./adapters/payments/fixture-pay/server/index.js";\n/* recipeCspToPaymentElementCsp */\nexport const stub = true;\n`,
+      "utf8",
+    );
+
+    const unwired = await runCli(["recipe", "doctor", "--json"], { cwd: appDir });
+    expect(unwired.exitCode).toBe(1);
+    const unwiredBody = JSON.parse(unwired.stdout) as {
+      formatVersion: number;
+      command: string;
+      state: string;
+      installedCount: number;
+      wiredCount: number;
+      recipes: readonly {
+        recipeId: string;
+        provenanceKind: string;
+        wired: boolean;
+        cspRequired: boolean;
+        cspWired: boolean | null;
+        treeIntegrity: string;
+        liveQualificationStatus: string;
+      }[];
+      warnings: readonly { code: string; recipeId: string }[];
+      findings: readonly { code: string }[];
+    };
+    expect(unwiredBody.formatVersion).toBe(1);
+    expect(unwiredBody.command).toBe("recipe doctor");
+    expect(unwiredBody.state).toBe("unsatisfied");
+    expect(unwiredBody.installedCount).toBe(2);
+    expect(unwiredBody.wiredCount).toBe(0);
+
+    const payUnwired = unwiredBody.recipes.find((r) => r.recipeId === "payments/fixture-pay");
+    const shipUnwired = unwiredBody.recipes.find((r) => r.recipeId === "shipping/fixture-ship");
+    expect(payUnwired?.provenanceKind).toBe("canonical");
+    expect(payUnwired?.wired).toBe(false);
+    expect(payUnwired?.cspRequired).toBe(true);
+    expect(payUnwired?.cspWired).toBe(false);
+    expect(payUnwired?.treeIntegrity).toBe("pristine");
+    expect(shipUnwired?.provenanceKind).toBe("adjacent");
+    expect(shipUnwired?.wired).toBe(false);
+    expect(shipUnwired?.cspRequired).toBe(false);
+    expect(shipUnwired?.cspWired).toBeNull();
+    expect(shipUnwired?.treeIntegrity).toBe("pristine");
+
+    const unwiredCodes = unwiredBody.findings.map((f) => f.code);
+    expect(unwiredCodes).toContain("OPENLUP_E_RECIPE_UNWIRED");
+    expect(unwiredCodes).toContain("OPENLUP_E_RECIPE_CSP_UNWIRED");
+
+    // 4. Wire both recipes in seams, but WITHOUT CSP coverage for payments/fixture-pay.
+    await fs.writeFile(
+      join(appDir, "owned/payment-rail.ts"),
+      `import { createFixturePayAdapter } from "./adapters/payments/fixture-pay/server/index.js";\nexport const rail = createFixturePayAdapter;\n`,
+      "utf8",
+    );
+    await fs.writeFile(
+      join(appDir, "owned/quote-shipping.ts"),
+      `import { createFixtureShipAdapter } from "./custom-ship/server/index.js";\nexport const ship = createFixtureShipAdapter;\n`,
+      "utf8",
+    );
+
+    const missingCsp = await runCli(["recipe", "doctor", "--json"], { cwd: appDir });
+    expect(missingCsp.exitCode).toBe(1);
+    const missingCspBody = JSON.parse(missingCsp.stdout) as {
+      wiredCount: number;
+      findings: readonly { code: string }[];
+      recipes: readonly { recipeId: string; wired: boolean; matchedSeamFiles: readonly string[]; cspWired: boolean | null }[];
+    };
+    expect(missingCspBody.wiredCount).toBe(2);
+    expect(missingCspBody.recipes.find((r) => r.recipeId === "payments/fixture-pay")?.matchedSeamFiles).toEqual([
+      "owned/payment-rail.ts",
+    ]);
+    expect(missingCspBody.recipes.find((r) => r.recipeId === "shipping/fixture-ship")?.matchedSeamFiles).toEqual([
+      "owned/quote-shipping.ts",
+    ]);
+    expect(missingCspBody.findings.map((f) => f.code)).toEqual(["OPENLUP_E_RECIPE_CSP_UNWIRED"]);
+
+    // 5. Add CSP wiring in an owned seam -> healthy-with-warnings at exit 0 (offline-protocol-only warning).
+    await fs.writeFile(
+      join(appDir, "owned/csp.ts"),
+      `import { recipeCspToPaymentElementCsp } from "@openlup/platform/recipe-guardrails";\nexport const mergeCsp = recipeCspToPaymentElementCsp;\n`,
+      "utf8",
+    );
+
+    const healthyWarn = await runCli(["recipe", "doctor", "--json"], { cwd: appDir });
+    expect(healthyWarn.exitCode).toBe(0);
+    const healthyWarnBody = JSON.parse(healthyWarn.stdout) as {
+      state: string;
+      pristineCount: number;
+      locallyModifiedCount: number;
+      warnings: readonly { code: string; recipeId: string }[];
+      recipes: readonly { recipeId: string; cspWired: boolean | null; cspMatchedFiles: readonly string[] }[];
+    };
+    expect(healthyWarnBody.state).toBe("healthy-with-warnings");
+    expect(healthyWarnBody.pristineCount).toBe(2);
+    expect(healthyWarnBody.locallyModifiedCount).toBe(0);
+    expect(healthyWarnBody.warnings.map((w) => w.code)).toEqual([
+      "OPENLUP_W_RECIPE_STAGE4_OFFLINE_ONLY",
+      "OPENLUP_W_RECIPE_STAGE4_OFFLINE_ONLY",
+    ]);
+    expect(healthyWarnBody.recipes.find((r) => r.recipeId === "payments/fixture-pay")?.cspMatchedFiles).toEqual([
+      "owned/csp.ts",
+    ]);
+
+    // 6. --strict-stage4 refuses offline-protocol-only at exit 1.
+    const strictFail = await runCli(["recipe", "doctor", "--strict-stage4", "--json"], { cwd: appDir });
+    expect(strictFail.exitCode).toBe(1);
+    const strictFailBody = JSON.parse(strictFail.stdout) as { findings: readonly { code: string }[] };
+    expect(strictFailBody.findings.every((f) => f.code === "OPENLUP_E_RECIPE_STAGE4_UNQUALIFIED")).toBe(true);
+    expect(strictFailBody.findings).toHaveLength(2);
+
+    // 7. Locally modify both recipes to liveQualification.status = "dated-sandbox-receipt" -> locally-modified + live-qualified + strict-stage4 exit 0.
+    for (const relManifest of ["owned/adapters/payments/fixture-pay/recipe.json", "owned/custom-ship/recipe.json"]) {
+      const absManifest = join(appDir, relManifest);
+      const doc = JSON.parse(await fs.readFile(absManifest, "utf8")) as {
+        liveQualification: { status: string; checklist: string };
+      };
+      doc.liveQualification.status = "dated-sandbox-receipt";
+      await fs.writeFile(absManifest, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
+    }
+
+    const strictPass = await runCli(["recipe", "doctor", "--strict-stage4", "--json"], { cwd: appDir });
+    expect(strictPass.exitCode).toBe(0);
+    const strictPassBody = JSON.parse(strictPass.stdout) as {
+      state: string;
+      pristineCount: number;
+      locallyModifiedCount: number;
+      liveQualifiedCount: number;
+      warnings: readonly unknown[];
+      recipes: readonly { treeIntegrity: string; liveQualificationStatus: string }[];
+    };
+    expect(strictPassBody.state).toBe("healthy");
+    expect(strictPassBody.pristineCount).toBe(0);
+    expect(strictPassBody.locallyModifiedCount).toBe(2);
+    expect(strictPassBody.liveQualifiedCount).toBe(2);
+    expect(strictPassBody.warnings).toHaveLength(0);
+    expect(strictPassBody.recipes.every((r) => r.treeIntegrity === "locally-modified")).toBe(true);
+
+    // 8. Human-readable output smoke check.
+    const humanDoctor = await runCli(["recipe", "doctor"], { cwd: appDir });
+    expect(humanDoctor.exitCode).toBe(0);
+    expect(humanDoctor.stdout).toContain("recipe doctor: healthy");
+    expect(humanDoctor.stdout).toContain("payments/fixture-pay");
+    expect(humanDoctor.stdout).toContain("shipping/fixture-ship");
+
+    // 9. Malformed provenance ledger exits 74.
+    await fs.writeFile(join(appDir, "owned/adapters/.openlup-provenance.json"), "{ not-json", "utf8");
+    const badProv = await runCli(["recipe", "doctor", "--json"], { cwd: appDir });
+    expect(badProv.exitCode).toBe(74);
+    expect((JSON.parse(badProv.stdout) as { findings: readonly { code: string }[] }).findings[0]?.code).toBe(
+      "OPENLUP_E_RECIPE_PROVENANCE_INVALID",
+    );
+  });
+
+  it("serves read-only JSON-RPC 2.0 MCP tools in `openlup recipe mcp` with strict validation and zero stdout pollution", async () => {
+    const appDir = await makeTempDir("openlup-recipe-mcp-");
+
+    // 1. Startup flag validation refuses invalid options cleanly with exit 64.
+    let refusedCode: number | null = null;
+    await runRecipeCommand(["mcp", "--json", "--catalog", CATALOG_DIR], {
+      cwd: appDir,
+      setJson: () => undefined,
+      renderFinding: (f: { code: string; observed: string }) => `${f.code}: ${f.observed}`,
+      emit: () => undefined,
+      refuse: (exitCode: number) => {
+        refusedCode = exitCode;
+      },
+    });
+    expect(refusedCode).toBe(64);
+
+    // 2. Full MCP session over injectable stdin/stdout streams.
+    const messages = [
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "vitest-mcp-client", version: "1.0.0" },
+        },
+      }),
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "list_openlup_providers", arguments: { domain: "payments", includePlatform: true } },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "inspect_openlup_recipe", arguments: { id: "payments/fixture-pay" } },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: {
+          name: "plan_openlup_recipes",
+          arguments: { ids: ["payments/fixture-pay", "shipping/fixture-ship"], env: "live" },
+        },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "unknown_tool", arguments: {} },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: { name: "inspect_openlup_recipe", arguments: {} },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "plan_openlup_recipes", arguments: { ids: [] } },
+      }),
+      JSON.stringify({ jsonrpc: "2.0", id: 10, method: "resources/list" }),
+      "{ malformed-json",
+    ];
+
+    async function* mockStdin() {
+      yield Buffer.from(`${messages.join("\n")}\n`, "utf8");
+    }
+
+    const outLines: string[] = [];
+    await runRecipeCommand(["mcp", "--catalog", CATALOG_DIR], {
+      cwd: appDir,
+      stdin: mockStdin(),
+      stdout: (line: string) => {
+        outLines.push(line);
+      },
+      setJson: () => undefined,
+      renderFinding: (f: { code: string; observed: string }) => `${f.code}: ${f.observed}`,
+      emit: () => undefined,
+      refuse: () => {
+        throw new Error("Unexpected refuse during valid MCP session");
+      },
+    });
+
+    // 11 responses (notifications/initialized produces no response).
+    expect(outLines).toHaveLength(11);
+    const responses = outLines.map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    // id 1: initialize
+    const initRes = responses[0] as { id: number; result: { protocolVersion: string; serverInfo: { name: string } } };
+    expect(initRes.id).toBe(1);
+    expect(initRes.result.protocolVersion).toBe("2025-06-18");
+    expect(initRes.result.serverInfo.name).toBe("openlup-recipes");
+
+    // id 2: ping
+    expect(responses[1]).toEqual({ jsonrpc: "2.0", id: 2, result: {} });
+
+    // id 3: tools/list
+    const listToolsRes = responses[2] as {
+      id: number;
+      result: { tools: readonly { name: string; annotations: { readOnlyHint: boolean } }[] };
+    };
+    expect(listToolsRes.id).toBe(3);
+    expect(listToolsRes.result.tools.map((t) => t.name)).toEqual([
+      "list_openlup_providers",
+      "inspect_openlup_recipe",
+      "plan_openlup_recipes",
+    ]);
+    expect(listToolsRes.result.tools.every((t) => t.annotations.readOnlyHint === true)).toBe(true);
+
+    // id 4: list_openlup_providers
+    const listCall = responses[3] as {
+      id: number;
+      result: { isError: boolean; structuredContent: { recipes: readonly { id: string; tier: number }[] } };
+    };
+    expect(listCall.id).toBe(4);
+    expect(listCall.result.isError).toBe(false);
+    expect(listCall.result.structuredContent.recipes.some((r) => r.id === "payments/fixture-pay" && r.tier === 3)).toBe(
+      true,
+    );
+    expect(listCall.result.structuredContent.recipes.some((r) => r.tier === 2)).toBe(true);
+
+    // id 5: inspect_openlup_recipe
+    const inspectCall = responses[4] as {
+      id: number;
+      result: { isError: boolean; structuredContent: { manifest: { id: string; providerKind: string } } };
+    };
+    expect(inspectCall.id).toBe(5);
+    expect(inspectCall.result.isError).toBe(false);
+    expect(inspectCall.result.structuredContent.manifest.id).toBe("payments/fixture-pay");
+    expect(inspectCall.result.structuredContent.manifest.providerKind).toBe("fixture_pay");
+
+    // id 6: plan_openlup_recipes
+    const planCall = responses[5] as {
+      id: number;
+      result: {
+        isError: boolean;
+        structuredContent: {
+          env: string;
+          conflicts: readonly unknown[];
+          egressOrigins: readonly string[];
+          webhookRoutes: readonly { suggestedPath: string }[];
+        };
+      };
+    };
+    expect(planCall.id).toBe(6);
+    expect(planCall.result.isError).toBe(false);
+    expect(planCall.result.structuredContent.env).toBe("live");
+    expect(planCall.result.structuredContent.conflicts).toHaveLength(0);
+    expect(planCall.result.structuredContent.egressOrigins).toContain("https://api-live.fixture-pay.example.test");
+    expect(planCall.result.structuredContent.webhookRoutes.map((w) => w.suggestedPath)).toContain(
+      "/api/bff/payment/webhooks/fixture-pay",
+    );
+
+    // id 7, 8, 9: invalid tool / missing required arg / empty ids -> -32602
+    expect((responses[6] as { error: { code: number } }).error.code).toBe(-32602);
+    expect((responses[7] as { error: { code: number; message: string } }).error.code).toBe(-32602);
+    expect((responses[7] as { error: { message: string } }).error.message).toContain("id is required");
+    expect((responses[8] as { error: { code: number } }).error.code).toBe(-32602);
+
+    // id 10: unknown method -> -32601
+    expect((responses[9] as { error: { code: number } }).error.code).toBe(-32601);
+
+    // malformed JSON -> -32700
+    expect((responses[10] as { id: null; error: { code: number } }).id).toBeNull();
+    expect((responses[10] as { error: { code: number } }).error.code).toBe(-32700);
+  });
 });

@@ -8026,7 +8026,15 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/recipe-cli/cmdDoctor.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/recipe-cli/cmdListShow.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/cmdMcp.mjs",
       "class": "public-output"
     },
     {

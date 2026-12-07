@@ -39,7 +39,10 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, fetch
     values["include-platform"] !== undefined ||
     values["skip-tests"] !== undefined ||
     values["allow-scaffold"] !== undefined ||
-    values.env !== undefined
+    values.env !== undefined ||
+    values["adapters-dir"] !== undefined ||
+    values["seam-root"] !== undefined ||
+    values["strict-stage4"] !== undefined
   ) {
     refuse(
       64,
