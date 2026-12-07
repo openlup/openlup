@@ -1,8 +1,20 @@
-import { types } from "node:util";
 import { z } from "zod";
 
+function isRuntimeProxy(value: object | ((...args: never[]) => unknown)): boolean {
+  const runtime = globalThis as {
+    readonly process?: { readonly getBuiltinModule?: (specifier: string) => unknown };
+  };
+  const utilModule =
+    typeof runtime.process?.getBuiltinModule === "function"
+      ? (runtime.process.getBuiltinModule("node:util") as {
+          readonly types?: { readonly isProxy?: (candidate: unknown) => boolean };
+        } | undefined)
+      : undefined;
+  return typeof utilModule?.types?.isProxy === "function" && utilModule.types.isProxy(value);
+}
+
 function rejectProxyValue(value: unknown, onReject: () => never): void {
-  if (((typeof value === "object" && value !== null) || typeof value === "function") && types.isProxy(value)) {
+  if (((typeof value === "object" && value !== null) || typeof value === "function") && isRuntimeProxy(value)) {
     onReject();
   }
 }
