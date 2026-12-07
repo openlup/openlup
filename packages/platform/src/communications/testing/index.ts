@@ -19,3 +19,22 @@ export type {
   ScriptedCommunicationsFake,
   ScriptedCommunicationsOutcome,
 } from "../scriptedCommunicationsFake.js";
+export {
+  runConsentPushPortConformance,
+  runEcommerceEventsPortConformance,
+  runSmsTransportConformance,
+} from "../smsAndMarketingConformance.js";
+export type {
+  ConsentPushConformanceAdapter,
+  ConsentPushConformanceEvidence,
+  ConsentPushConformanceFixture,
+  ConsentPushConformanceSubject,
+  EcommerceEventsConformanceAdapter,
+  EcommerceEventsConformanceEvidence,
+  EcommerceEventsConformanceFixture,
+  EcommerceEventsConformanceSubject,
+  SmsTransportConformanceAdapter,
+  SmsTransportConformanceEvidence,
+  SmsTransportConformanceFixture,
+  SmsTransportConformanceSubject,
+} from "../smsAndMarketingConformance.js";
