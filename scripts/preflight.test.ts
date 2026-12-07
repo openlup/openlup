@@ -630,7 +630,7 @@ describe("area preflight", () => {
 
     const triggered = await runArea({ nameStatus: "A\0db/platform/migrations/20400101000000_example.sql\0M\0src/example.ts\0" });
     expect(triggered.exit).toBe(0);
-    const eslintCachePrefix = process.env.CI === "true" ? "" : "--cache --cache-strategy content ";
+    const eslintCachePrefix = processEnvironment.CI === "true" ? "" : "--cache --cache-strategy content ";
     expect(triggered.calls).toContain(`npx --no -- eslint ${eslintCachePrefix}-- src/example.ts`);
     expect(triggered.calls).toContain(
       `${process.execPath} scripts/test-hosted.mjs scripts/catalog-document-boundary.test.ts scripts/packages/eslint-import-map.test.ts scripts/qualified-migration-admission.test.ts scripts/reviewed-batch-forward.test.ts scripts/reviewed-native-store-forward.test.ts`,
@@ -788,7 +788,7 @@ describe("preflight report", () => {
 
     const pass = await runEslint(0);
     expect(pass.exit).toBe(0);
-    const eslintCachePrefix = process.env.CI === "true" ? "" : "--cache --cache-strategy content ";
+    const eslintCachePrefix = processEnvironment.CI === "true" ? "" : "--cache --cache-strategy content ";
     const eslintCall = pass.calls.indexOf(`npx --no -- eslint ${eslintCachePrefix}-- scripts/a.ts src/b.tsx scripts/untracked.mjs`);
     expect(eslintCall).toBeGreaterThan(-1);
     expect(eslintCall).toBeLessThan(pass.calls.indexOf("npm run prelint"));
