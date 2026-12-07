@@ -64,7 +64,7 @@ const SETTINGS = `
 
 const EXTENSIONS = `
   SELECT e.extname AS name, e.extversion AS version, n.nspname AS schema, r.rolname AS owner,
-    e.extconfig IS NOT NULL AS config, e.oid AS oid
+    e.extconfig IS NOT NULL AS config, e.oid AS oid, pg_catalog.obj_description(e.oid,'pg_extension') AS comment
   FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace
     JOIN pg_catalog.pg_roles r ON r.oid=e.extowner`;
 
@@ -97,10 +97,18 @@ function objectInventory(schemas) {
         'am',(SELECT amname FROM pg_catalog.pg_am WHERE oid=c.relam),
         'partition',pg_catalog.pg_get_expr(c.relpartbound,c.oid),
         'partitionKey',pg_catalog.pg_get_partkeydef(c.oid),
+        'parent',(SELECT jsonb_build_array(parent.nspname,parent.relname) FROM pg_catalog.pg_inherits i
+          JOIN relations parent ON parent.oid=i.inhparent WHERE i.inhrelid=c.oid LIMIT 1),
         'definition',CASE WHEN c.relkind IN ('v','m') THEN pg_catalog.pg_get_viewdef(c.oid)
           WHEN c.relkind IN ('i','I') THEN pg_catalog.pg_get_indexdef(c.oid) END,
-        'sequence',(SELECT to_jsonb(s)-'seqrelid'-'seqtypid' || jsonb_build_object('type',pg_catalog.format_type(s.seqtypid,NULL))
-          FROM pg_catalog.pg_sequence s WHERE s.seqrelid=c.oid),
+        'sequence',(SELECT jsonb_build_object('type',pg_catalog.format_type(s.seqtypid,NULL),
+          'start',s.seqstart::text,'increment',s.seqincrement::text,'min',s.seqmin::text,'max',s.seqmax::text,
+          'cache',s.seqcache::text,'cycle',s.seqcycle) FROM pg_catalog.pg_sequence s WHERE s.seqrelid=c.oid),
+        'ownedBy',(SELECT jsonb_build_array(parent.nspname,parent.relname,a.attname) FROM pg_catalog.pg_depend x
+          JOIN relations parent ON parent.oid=x.refobjid JOIN pg_catalog.pg_attribute a ON a.attrelid=parent.oid
+            AND a.attnum=x.refobjsubid
+          WHERE c.relkind='S' AND x.classid='pg_catalog.pg_class'::regclass AND x.objid=c.oid
+            AND x.refclassid='pg_catalog.pg_class'::regclass AND x.deptype IN ('a','i')),
         'identity',(SELECT jsonb_agg(jsonb_build_array(pg_catalog.pg_describe_object(x.refclassid,x.refobjid,x.refobjsubid),x.deptype)
           ORDER BY x.deptype, pg_catalog.pg_describe_object(x.refclassid,x.refobjid,x.refobjsubid))
           FROM pg_catalog.pg_depend x WHERE c.relkind='S' AND x.classid='pg_catalog.pg_class'::regclass
@@ -119,7 +127,9 @@ function objectInventory(schemas) {
     UNION ALL
     SELECT 'pg_catalog.pg_proc'::regclass,p.oid,0,'routine',p.nspname,p.proname,pg_catalog.oidvectortypes(p.proargtypes),p.proowner,p.proacl,'f',
       jsonb_build_object('kind',p.prokind,'sql',CASE WHEN p.prokind<>'a' THEN pg_catalog.pg_get_functiondef(p.oid) END,
-        'language',l.lanname,'settings',p.proconfig,'body',p.prosrc)
+        'language',l.lanname,'settings',p.proconfig,'body',p.prosrc,'parsed',p.prosqlbody IS NOT NULL,
+        'identityArguments',pg_catalog.pg_get_function_identity_arguments(p.oid),
+        'arguments',pg_catalog.pg_get_function_arguments(p.oid))
       FROM routines p JOIN pg_catalog.pg_language l ON l.oid=p.prolang
     UNION ALL
     SELECT 'pg_catalog.pg_type'::regclass,t.oid,0,'type',t.nspname,t.typname,'',t.typowner,t.typacl,'T',
@@ -156,6 +166,10 @@ function objectInventory(schemas) {
     o.acl IS NOT NULL AS explicit,
     CASE WHEN o.acltype IS NOT NULL THEN (SELECT coalesce(jsonb_agg(jsonb_build_object('grantor',g.rolname,'grantee',e.rolname,
         'privilege',a.privilege_type,'grantOption',a.is_grantable)), '[]')
+      FROM pg_catalog.aclexplode(coalesce(init.initprivs,pg_catalog.acldefault(o.acltype,o.owner))) a
+      JOIN pg_catalog.pg_roles g ON g.oid=a.grantor LEFT JOIN pg_catalog.pg_roles e ON e.oid=a.grantee) END AS "initialAcl",
+    CASE WHEN o.acltype IS NOT NULL THEN (SELECT coalesce(jsonb_agg(jsonb_build_object('grantor',g.rolname,'grantee',e.rolname,
+        'privilege',a.privilege_type,'grantOption',a.is_grantable)), '[]')
       FROM pg_catalog.aclexplode(coalesce(o.acl,pg_catalog.acldefault(o.acltype,o.owner))) a
       JOIN pg_catalog.pg_roles g ON g.oid=a.grantor LEFT JOIN pg_catalog.pg_roles e ON e.oid=a.grantee) END AS acl,
     CASE WHEN o.kind='policy' THEN (SELECT jsonb_agg(pgr.rolname) FROM pg_catalog.pg_policy p
@@ -164,11 +178,18 @@ function objectInventory(schemas) {
     (SELECT e.extname FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid=d.refobjid
       WHERE d.classid=o.classid AND d.objid=o.oid AND o.subid=0
         AND d.refclassid='pg_catalog.pg_extension'::regclass AND d.deptype='e') AS extension
-  FROM objects o LEFT JOIN pg_catalog.pg_roles r ON r.oid=o.owner`;
+  FROM objects o LEFT JOIN pg_catalog.pg_roles r ON r.oid=o.owner
+  LEFT JOIN pg_catalog.pg_init_privs init ON init.classoid=o.classid AND init.objoid=o.oid AND init.objsubid=o.subid
+  WHERE NOT (o.kind='type' AND o.acl IS NULL AND pg_catalog.obj_description(o.oid,'pg_type') IS NULL
+    AND EXISTS (SELECT FROM types base WHERE base.typarray=o.oid AND base.typowner=o.owner))`;
 }
 
 function defaultAcl(schemas) {
   return `SELECT n.nspname AS schema,r.rolname AS owner,d.defaclobjtype AS kind,
+    coalesce((SELECT jsonb_agg(jsonb_build_object('grantor',r.rolname,'grantee',e.rolname,
+      'privilege',a.privilege_type,'grantOption',a.is_grantable))
+      FROM pg_catalog.aclexplode(pg_catalog.acldefault(CASE WHEN d.defaclobjtype='S' THEN 's'::"char" ELSE d.defaclobjtype END,r.oid)) a
+      LEFT JOIN pg_catalog.pg_roles e ON e.oid=a.grantee WHERE d.defaclnamespace=0),'[]') AS "initialAcl",
     coalesce((SELECT jsonb_agg(jsonb_build_object('grantor',g.rolname,'grantee',e.rolname,'privilege',a.privilege_type,'grantOption',a.is_grantable))
       FROM pg_catalog.aclexplode(d.defaclacl) a JOIN pg_catalog.pg_roles g ON g.oid=a.grantor
       LEFT JOIN pg_catalog.pg_roles e ON e.oid=a.grantee),'[]') AS acl
@@ -217,6 +238,7 @@ export async function collectCatalogue(session, schemas) {
   const defaults = await session.rows(rowJson(defaultAcl(schemas)), "catalogue", "default ACLs");
   checkSettings(settings);
   inspectComment(database.comment, "database comment");
+  extensions.forEach((entry, index) => inspectComment(entry.comment, "extension comment " + (index + 1)));
   roles.forEach((role, index) => inspectComment(role.comment, "role comment " + (index + 1)));
   objects.forEach((entry, index) => inspectComment(entry.comment, "object comment " + (index + 1)));
   database.acl = sortRows(database.acl);
@@ -232,7 +254,9 @@ export async function inspectSelection(session, schemas, extensions) {
     SELECT FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class p ON p.oid=i.inhparent
       JOIN pg_catalog.pg_class c ON c.oid=i.inhrelid JOIN pg_catalog.pg_namespace pn ON pn.oid=p.relnamespace
       JOIN pg_catalog.pg_namespace cn ON cn.oid=c.relnamespace
-      WHERE (pn.nspname=ANY(${list(schemas)}))<>(cn.nspname=ANY(${list(schemas)}))
+      WHERE (pn.nspname=ANY(${list(schemas)}) OR cn.nspname=ANY(${list(schemas)}))
+        AND (NOT (pn.nspname=ANY(${list(schemas)}) AND cn.nspname=ANY(${list(schemas)}))
+          OR NOT c.relispartition OR i.inhdetachpending)
     ))::text;`);
   if (crossing) throw new RestoreFailure("selection", "inheritance");
   const dependency = await session.value(`${selector(schemas)},
@@ -269,8 +293,8 @@ export function evidence(catalogue) {
   const authority = {
     database: { owner: database.owner, comment: database.comment, explicit: database.explicit, acl: database.acl },
     roles: sortRows(roles), memberships: sortRows(memberships), settings: sortRows(settings),
-    objects: sortRows(objects.map(({ key, owner, explicit, acl, subjects }) => ({ key, owner, explicit, acl, subjects }))),
-    defaults: sortRows(defaults),
+    objects: sortRows(objects.map(({ key, owner, explicit, acl, subjects, extension }) => ({ key, owner, explicit, acl, subjects, extension }))),
+    defaults: sortRows(defaults.map(({ initialAcl: _initialAcl, ...entry }) => entry)),
   };
   const definitionSha256 = hash({
     objects: sortRows(objects.map(({ key, definition, comment, extension }) => ({ key, definition, comment, extension }))),
@@ -326,7 +350,7 @@ export async function readData(session, objects, { asOwner = false, admin } = {}
   return { tables: sortRows(tables), sequences: sortRows(sequences) };
 }
 
-const PRIVILEGES = new Map([
+export const PRIVILEGES = new Map([
   ["database", ["CONNECT", "CREATE", "TEMPORARY"]],
   ["schema", ["CREATE", "USAGE"]],
   ["table", ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"]],
@@ -373,10 +397,10 @@ export async function effectivePrivileges(session, objects, orderedRoles) {
         return `(${oid}::oid,${subid}::smallint,${index})`;
       }).join(",") + ")";
     const column = family === "column" ? "o.subid," : "";
-    await session.command(`WITH ${roles}, ${selected}, privileges AS (
+    await session.command(`WITH ${roles}, principals AS (SELECT * FROM roles UNION ALL SELECT 0::oid,0), ${selected}, privileges AS (
       SELECT * FROM pg_catalog.unnest(${list(variants)}) WITH ORDINALITY p(name,ord)
     ) SELECT pg_catalog.has_${family}_privilege(r.oid,o.oid,${column}p.name)::integer::text
-      FROM roles r CROSS JOIN objects o CROSS JOIN privileges p
+      FROM principals r CROSS JOIN objects o CROSS JOIN privileges p
       ORDER BY r.ordinality,o.ordinal,p.ord;`, "parity", capture, "effective " + family);
   }
   return digest.digest("hex");

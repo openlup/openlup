@@ -33,7 +33,6 @@ const REMEDIES = {
   lineage: "Use the original bound inputs and records, or capture a new baseline.",
   source_connection: "Supply the required SOURCE_PG fields and one credential transport.",
   target_connection: "Supply the required TARGET_PG fields and one credential transport.",
-  identity: "Arrange existing read authority for pg_control_system and use a separate PostgreSQL 17 instance.",
   separation: "Use a target on a separate PostgreSQL instance.",
   publication: "Keep the capture directory private and use a fresh directory for a replacement record.",
 };
@@ -170,7 +169,7 @@ const deltaShape = (value) => exactFields(value, ["version", "memberships", "dat
   && uniqueEntries(value.databaseAcl, databaseAclEdit, (row) => [row.database, row.grantor, row.grantee, row.privilege]);
 
 const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
-const identity = (value) => exactFields(value, ["systemIdentifier", "databaseOid", "databaseName"])
+export const isRestoreIdentity = (value) => exactFields(value, ["systemIdentifier", "databaseOid", "databaseName"])
   && typeof value.systemIdentifier === "string" && /^[0-9]+$/u.test(value.systemIdentifier)
   && Number.isInteger(value.databaseOid) && value.databaseOid > 0 && value.databaseOid < 2 ** 32
   && identifier(value.databaseName);
@@ -178,13 +177,13 @@ const versionOne = (value, fields) => exactFields(value, ["version", ...fields])
 
 const RECORD_SHAPES = [
   (value) => versionOne(value, ["source", "plan", "definitionSha256", "databaseProperties", "authority", "globals"])
-    && identity(value.source) && object(value.plan) && digest(value.definitionSha256) && object(value.databaseProperties)
+    && isRestoreIdentity(value.source) && object(value.plan) && digest(value.definitionSha256) && object(value.databaseProperties)
     && object(value.authority) && Array.isArray(value.globals) && value.globals.every((entry) => typeof entry === "string"),
   (value) => versionOne(value, ["captureId", "f0Sha256", "deltaSha256", "stability"])
     && typeof value.captureId === "string" && /^[a-f0-9-]{36}$/u.test(value.captureId)
     && digest(value.f0Sha256) && digest(value.deltaSha256) && object(value.stability),
   (value) => versionOne(value, ["f5Sha256", "target", "expected"])
-    && digest(value.f5Sha256) && identity(value.target) && object(value.expected),
+    && digest(value.f5Sha256) && isRestoreIdentity(value.target) && object(value.expected),
 ];
 
 function captureRecordCount({ captureDir, phase, deltaPath }) {
@@ -288,37 +287,6 @@ export const IDENTITY_SQL = `SELECT pg_catalog.json_build_object(
   'pgMajor', pg_catalog.current_setting('server_version_num')::integer / 10000,
   'readOnly', pg_catalog.current_setting('transaction_read_only') = 'on'
 ) FROM pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database();`;
-
-export function readRestoreIdentity(run, environment, endpoint) {
-  const env = restoreConnectionEnvironment(environment, endpoint);
-  const invalid = (status = "unavailable") => {
-    throw new RestoreInputError("identity", `${endpoint}, ${status}`);
-  };
-  let result;
-  try {
-    result = run("psql", ["-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1"], {
-      input: IDENTITY_SQL,
-      env,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024,
-    });
-  } catch {
-    invalid();
-  }
-  if (result?.error || result?.status !== 0) {
-    invalid(Number.isSafeInteger(result?.status) ? `exit ${result.status}` : "unavailable");
-  }
-  let observation;
-  try {
-    observation = JSON.parse(result.stdout);
-  } catch {
-    invalid();
-  }
-  if (!object(observation)) invalid();
-  const { pgMajor, readOnly, ...observedIdentity } = observation;
-  if (pgMajor !== 17 || readOnly !== true || !identity(observedIdentity)) invalid();
-  return observedIdentity;
-}
 
 export function assertDistinctRestoreClusters(source, target) {
   if (source.systemIdentifier === target.systemIdentifier) {

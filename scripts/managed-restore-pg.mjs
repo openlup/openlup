@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { pipeline } from "node:stream/promises";
-import { archiveEnvironment, IDENTITY_SQL, restoreConnectionEnvironment } from "./managed-restore-input.mjs";
+import { archiveEnvironment, IDENTITY_SQL, isRestoreIdentity, restoreConnectionEnvironment } from "./managed-restore-input.mjs";
 
 const REMEDIES = {
   client: "Use the pinned PostgreSQL 17 tools and check the connection configuration.",
@@ -174,8 +174,7 @@ class RestoreSession {
 
   async identity(readOnly) {
     const { pgMajor, readOnly: observedReadOnly, ...identity } = await this.value(IDENTITY_SQL, "identity");
-    if (pgMajor !== 17 || (readOnly && !observedReadOnly) || !/^\d+$/u.test(identity.systemIdentifier)
-      || !Number.isInteger(identity.databaseOid) || identity.databaseOid <= 0 || typeof identity.databaseName !== "string") {
+    if (pgMajor !== 17 || observedReadOnly !== readOnly || !isRestoreIdentity(identity)) {
       throw new RestoreFailure("identity", this.endpoint);
     }
     return identity;

@@ -60,17 +60,17 @@ export function selectSchemas(schemas, requested, profile, extensions) {
 
 export function inspectProfile(catalogue, profile) {
   const excludedExtensions = new Map(profile.excludedExtensions.map((entry) => [entry.name, entry.schemas]));
-  for (const [ordinal, { name, schema, owner, config }] of catalogue.extensions.entries()) {
+  for (const [ordinal, { name, schema, owner, config, version }] of catalogue.extensions.entries()) {
     const excluded = excludedExtensions.get(name);
     if (excluded?.includes(schema)) continue;
     if (config || !(
       name === "plpgsql" && schema === "pg_catalog" ||
-      name === "pg_trgm" && ["public", "extensions"].includes(schema) && owner === profile.databaseOwner
+      name === "pg_trgm" && profile.pgTrgmVersions.includes(version) && ["public", "extensions"].includes(schema) && owner === profile.databaseOwner
     )) throw new RestoreFailure("profile", "extension " + (ordinal + 1));
   }
   for (const [ordinal, entry] of catalogue.eventTriggers.entries()) {
     const fingerprint = triggerSignature(entry);
-    if (!profile.eventTriggers.some(({ definitionSha256 }) => definitionSha256 === fingerprint)) {
+    if (!profile.eventTriggers.some((pin) => pin.definitionSha256 === fingerprint && pin.routineSha256 === sha256Bytes(entry.routineDefinition))) {
       throw new RestoreFailure("profile", "event trigger " + (ordinal + 1));
     }
   }
@@ -79,16 +79,15 @@ export function inspectProfile(catalogue, profile) {
   }
 }
 
-export function projectRoles(roles, options, profile, document, { admin, bootstrap }) {
+export function projectRoles(roles, profile, document, { admin, bootstrap }) {
   const profileRoles = new Map(profile.roles.map(({ name, action }) => [name, action]));
   const explicit = new Map(document.roles.map((row) => [row.source, row]));
-  const extra = new Set(options.adopterRoles);
   const mapping = new Map([["pg_database_owner", "pg_database_owner"]]);
   const values = new Set(mapping.values());
   for (const [ordinal, role] of roles.entries()) {
     const { name } = role;
     const entry = explicit.get(name);
-    const disposition = entry?.action ?? profileRoles.get(name) ?? (extra.has(name) ? "preserve" : null);
+    const disposition = entry?.action ?? profileRoles.get(name);
     explicit.delete(name);
     if (!disposition) throw new RestoreFailure("profile", "role " + (ordinal + 1));
     if (name === profile.bootstrapRole) {
@@ -119,12 +118,14 @@ export function projectRoles(roles, options, profile, document, { admin, bootstr
     if (!target) throw new RestoreFailure("profile", reference);
     return target;
   };
-  return { mapping, role, roleNames: new Set(mapping.keys()), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor") };
+  return { mapping, role, bootstrap, roleNames: new Set(mapping.keys()), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor") };
 }
 
 export function projectAuthority(authority, projector, profile) {
   const { role, mapping, grantor } = projector;
-  const mapAcl = (acl) => acl && sortRows(acl.map((entry) => ({ ...entry, grantor: role(entry.grantor, "ACL grantor"), grantee: role(entry.grantee, "ACL grantee") })));
+  const mapAcl = (acl, principal = role) => acl && sortRows(acl.map((entry) => ({
+    ...entry, grantor: principal(entry.grantor, "ACL grantor"), grantee: principal(entry.grantee, "ACL grantee"),
+  })));
   const memberships = [];
   for (const edge of authority.memberships) {
     if (![edge.role, edge.member, edge.grantor].every((principal) => mapping.has(principal))) {
@@ -142,8 +143,15 @@ export function projectAuthority(authority, projector, profile) {
     memberships: sortRows(memberships),
     settings: sortRows(authority.settings.filter((entry) => entry.role === null || mapping.get(entry.role))
       .map((entry) => ({ ...entry, role: role(entry.role) }))),
-    objects: sortRows(authority.objects.map((entry) => ({ ...entry, owner: role(entry.owner, "retained object owner"), acl: mapAcl(entry.acl),
-      subjects: entry.subjects && sortRows(entry.subjects.map((principal) => role(principal, "policy subject"))) }))),
+    objects: sortRows(authority.objects.map((entry) => {
+      if (entry.extension === "pg_trgm" && (entry.owner !== profile.bootstrapRole || entry.explicit)) {
+        throw new RestoreFailure("profile", "trusted extension member authority");
+      }
+      const owner = entry.extension === "pg_trgm"
+        ? (name, ref) => name === profile.bootstrapRole ? projector.bootstrap : role(name, ref) : role;
+      return { ...entry, owner: owner(entry.owner, "retained object owner"), acl: mapAcl(entry.acl, owner),
+        subjects: entry.subjects && sortRows(entry.subjects.map((principal) => role(principal, "policy subject"))) };
+    })),
     defaults: sortRows(authority.defaults.map((entry) => ({ ...entry, owner: role(entry.owner, "default ACL owner"), acl: mapAcl(entry.acl) }))),
   };
 }
@@ -273,54 +281,35 @@ export async function inspectGlobals(postgres, authority, mapping) {
   return { globals, orderedMemberships: grammar.memberships };
 }
 
-export function inspectRoutineBodies(objects, projector, profile) {
+export function inspectRoutineBodies(objects, projector, profile, namespaces = []) {
   const excludedSchemas = new Set([...profile.excludedSchemas, ...profile.excludedExtensions.flatMap(({ schemas }) => schemas)]);
-  const resolvedSchemas = new Set(["pg_catalog", "pg_temp", ...objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1])]);
+  const retained = new Set(["pg_catalog", ...objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1])]);
+  for (const name of namespaces) if (!retained.has(name)) excludedSchemas.add(name);
   for (const [ordinal, { key, definition, extension }] of objects.entries()) {
     if (key[0] !== "routine" || extension === "pg_trgm") continue;
     const reference = "routine " + (ordinal + 1);
-    if (!["sql", "plpgsql"].includes(definition.language) || definition.kind === "a") {
-      throw new RestoreFailure("dependency", reference);
-    }
-    const inspect = (sql, depth) => {
-      if (depth > 8) throw new RestoreFailure("dependency", reference);
-      const statements = sqlTokens(sql, reference, { complete: false, check: "dependency" });
-      for (const tokens of statements) {
-        for (const [index, token] of tokens.entries()) {
-          if (token.kind === "dollar-string") {
-            // Nested strings have no execution authority unless passed to an
-            // executable body or along a dynamic execution path.
-            if (["DO", "AS"].includes(word(tokens[index - 1]))) inspect(token.value, depth + 1);
-            continue;
-          }
-          const name = identifier(token);
-          if (excludedSchemas.has(name) && tokens[index + 1]?.value === ".") {
-            throw new RestoreFailure("dependency", reference);
-          }
-          if (["DO", "EXECUTE", "CALL", "PREPARE"].includes(word(token))) {
-            throw new RestoreFailure("dependency", reference);
-          }
-          const projected = projector.mapping.get(name);
-          if (projected !== undefined && projected !== name && ["ROLE", "AUTHORIZATION"].includes(word(tokens[index - 1]))) {
-            throw new RestoreFailure("dependency", reference);
-          }
-          if (token.kind === "string" && projector.mapping.has(token.value)
-            && projector.mapping.get(token.value) !== token.value
-            && tokens.slice(index + 1, index + 4).some((next) => word(next) === "REGROLE")) {
-            throw new RestoreFailure("dependency", reference);
-          }
-        }
-      }
-    };
-    for (const setting of definition.settings ?? []) {
-      if (!setting.startsWith("search_path=")) throw new RestoreFailure("dependency", reference);
-      const path = setting.slice("search_path=".length).split(",").map((name) => name.trim());
-      if (!(path.length === 1 && (path[0] === "" || path[0] === '\"\"'))
-        && path.some((name, index) => !resolvedSchemas.has(name) || name === "pg_temp" && index !== path.length - 1)) {
-        throw new RestoreFailure("dependency", reference);
+    const refuse = () => { throw new RestoreFailure("dependency", reference); };
+    if (!["sql", "plpgsql"].includes(definition.language) || definition.kind === "a") refuse();
+    const settings = definition.settings ?? [];
+    const searchPath = settings[0]?.startsWith("search_path=") ? settings[0].slice("search_path=".length) : null;
+    if (settings.length > 1 || settings.length && searchPath === null) refuse();
+    const pinnedPath = searchPath !== null && (searchPath === "" || searchPath === '""'
+      || searchPath.split(",").every((name) => retained.has(name.trim()) && /^[a-z_][a-z0-9_]*$/u.test(name.trim())));
+    if (!pinnedPath && (searchPath !== null || !definition.parsed) && !profile.routineExceptions.some((entry) =>
+      equal(key, entry.key) && searchPath === entry.searchPath && sha256Bytes(definition.sql) === entry.definitionSha256)) refuse();
+
+    const statements = sqlTokens(definition.body || definition.sql, reference, { complete: false, check: "dependency" });
+    for (const tokens of statements) {
+      for (const [index, token] of tokens.entries()) {
+        const name = identifier(token);
+        if (excludedSchemas.has(name) && tokens[index + 1]?.value === "."
+          || ["DO", "EXECUTE", "CALL", "PREPARE"].includes(word(token)) || name === "set_config"
+          || word(token) === "CREATE" && !(definition.parsed && index === 0)
+          || ["role", "authorization", "search_path"].includes(name) && ["SET", "RESET"].includes(word(tokens[index - 1]))) refuse();
+        if (["string", "escape-string", "dollar-string"].includes(token.kind)
+          && projector.mapping.has(token.value) && projector.mapping.get(token.value) !== token.value) refuse();
       }
     }
-    inspect(definition.body || definition.sql, 0);
   }
 }
 

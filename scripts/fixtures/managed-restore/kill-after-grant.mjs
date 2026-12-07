@@ -1,14 +1,15 @@
 import { once } from "node:events";
 import { main } from "../../public-ci-managed-services.mjs";
-import { cloudStandIn } from "./lane.mjs";
+import { assertTemporaryCreate, cloudStandIn } from "./lane.mjs";
 
 export async function interruptedRestore({ argv, cloud, syntheticProfile }) {
   try {
     await main(argv, {
       fencedRestore: {
         ...(cloud ? { ...cloudStandIn(), profilePath: syntheticProfile } : {}),
-        async checkpoint(name, { session, edge, plan }) {
-          if (name !== "scratch-readback" || edge.role !== plan.writer) return;
+        async checkpoint(name, { session, activeCreates }) {
+          if (name !== "schema-create-readback") return;
+          await assertTemporaryCreate(session, activeCreates);
           const backend = await session.value("SELECT pg_catalog.to_json(pg_catalog.pg_backend_pid())::text;");
           process.send({ backend, psql: session.process.pid });
           await once(process, "message");

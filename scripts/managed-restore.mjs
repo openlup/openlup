@@ -23,8 +23,8 @@ export const HOSTED_PROFILE = "config/managed-restore/hosted-supabase-v1.json";
 const profileShape = (value) => value?.version === 1 && value.pgMajor === 17
   && typeof value.databaseOwner === "string" && typeof value.bootstrapRole === "string"
   && [value.roles, value.providerGrantors, value.providerMemberships, value.excludedExtensions, value.excludedSchemas,
-    value.eventTriggers, value.optionalSchemas, value.bypassTranslations].every(Array.isArray)
-  && value.eventTriggers.every((entry) => triggerSignature(entry) === entry.definitionSha256);
+    value.eventTriggers, value.optionalSchemas, value.bypassTranslations, value.pgTrgmVersions, value.routineExceptions].every(Array.isArray)
+  && value.eventTriggers.every((entry) => triggerSignature(entry) === entry.definitionSha256 && /^[a-f0-9]{64}$/u.test(entry.routineSha256));
 
 function readProfile(path) {
   return readDocument(path, profileShape, "document", "source profile");
@@ -39,17 +39,19 @@ async function sourceSelection(session, options, profile) {
   const extensions = await session.rows("SELECT pg_catalog.to_json(extname)::text FROM pg_catalog.pg_extension;");
   const trgmSchema = extensions.includes("pg_trgm") ? await session.value(`SELECT pg_catalog.to_json(n.nspname)::text
     FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pg_trgm';`) : null;
-  return selectSchemas(namespaces, options.schemas, profile, trgmSchema ? [{ name: "pg_trgm", schema: trgmSchema }] : []);
+  return {
+    namespaces, schemas: selectSchemas(namespaces, options.schemas, profile, trgmSchema ? [{ name: "pg_trgm", schema: trgmSchema }] : []),
+  };
 }
 
 async function captureSource(session, options, profile) {
   const identity = await session.identity(true);
-  const schemas = await sourceSelection(session, options, profile);
+  const { schemas, namespaces } = await sourceSelection(session, options, profile);
   const catalogue = await collectCatalogue(session, schemas);
   inspectProfile(catalogue, profile);
   await inspectSelection(session, schemas, profile.excludedExtensions.map(({ name }) => name));
   const { authority, definitionSha256 } = evidence(catalogue);
-  return { identity, schemas, catalogue, authority, definitionSha256 };
+  return { identity, schemas, namespaces, catalogue, authority, definitionSha256 };
 }
 
 function planInputs(options, source, profile, roleMap) {
@@ -138,7 +140,7 @@ async function admitTransport(postgres, sourceSession, source, profile, projecto
   await postgres.spool("pg_restore", ["--exit-on-error", "--no-publications", "--no-subscriptions", "-L", selected, "-f", "-", archive], null, spool);
   await hook?.("archive-rendered", { spool });
   const grammar = () => archiveGrammar({
-    objects: source.catalogue.objects, extensions, projectRole: (name) => projector.mapping.get(name),
+    objects: source.catalogue.objects, defaults: source.catalogue.defaults, extensions, projectRole: (name) => projector.mapping.get(name),
     data, targetProfile: target.plan.targetProfile,
     stripGrantor: (from, to, context) => {
       if (!profile.providerGrantors.includes(from)) return false;
@@ -159,14 +161,14 @@ async function admitTransport(postgres, sourceSession, source, profile, projecto
 
 const semanticDefinitions = (objects) => sortRows(objects.map(({ key, definition, comment, extension }) => ({ key, definition, comment, extension })));
 
-function sourceProjection(source, options, profile, inputs, signature, f0) {
+function sourceProjection(source, profile, inputs, signature, f0) {
   const before = f0?.authority ?? source.authority;
   // Classify the live F5 inventory as well. F0 cannot authorize an unknown
   // principal merely because the fence later removes or excludes its edge.
-  const actual = projectRoles(source.authority.roles, options, profile, inputs.roleMap.value, {
+  const actual = projectRoles(source.authority.roles, profile, inputs.roleMap.value, {
     admin: signature.name, bootstrap: signature.bootstrap,
   });
-  inspectRoutineBodies(source.catalogue.objects, actual, profile);
+  inspectRoutineBodies(source.catalogue.objects, actual, profile, source.namespaces);
   const expected = projectAuthority(before, actual, profile);
   return { actual, expected };
 }
@@ -215,7 +217,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     if (options.phase === "pre-fence") {
       const explicitOwner = inputs.roleMap.value.roles.find(({ source }) => source === profile.value.databaseOwner);
       const signature = { name: explicitOwner?.target ?? profile.value.databaseOwner, bootstrap: "restore_bootstrap" };
-      const { actual } = sourceProjection(source, options, profile.value, inputs, signature);
+      const { actual } = sourceProjection(source, profile.value, inputs, signature);
       const roles = source.authority.roles.map(({ name }) => name).filter((name) => actual.mapping.get(name)).sort();
       const effective = { roles, digest: await effectivePrivileges(sourceSession, source.catalogue.objects, roles) };
       await checkpoint?.("f0-snapshot", { session: sourceSession });
@@ -255,7 +257,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     assertDistinctRestoreClusters(source.identity, targetIdentity);
     const verifying = options.phase === "verify";
     const target = await inspectTarget(targetSession, context, { empty: !verifying });
-    const { actual, expected } = sourceProjection(source, options, profile.value, inputs, target.signature, f0);
+    const { actual, expected } = sourceProjection(source, profile.value, inputs, target.signature, f0);
     if (f5) checkF5(await collectStability(sourceSession, source), f5.stability);
     else await readData(sourceSession, source.catalogue.objects);
 
@@ -299,8 +301,12 @@ export async function runFencedRestore(argv, overrides = {}) {
     await targetSession.close(true);
     targetSession = null;
     if (options.phase === "preflight") {
-      log("restore/preflight complete (" + source.schemas.length + " schemas, " + expected.roles.length
-        + " retained roles, " + (actual.mapping.size - expected.roles.length - 1) + " excluded roles)");
+      log("restore/preflight " + JSON.stringify({
+        schemas: source.schemas,
+        roles: sortRows([...actual.mapping].map(([source, target]) => ({
+          source, target, disposition: target === null ? "exclude" : source === target ? "preserve" : "map",
+        }))),
+      }));
       return;
     }
 
@@ -317,7 +323,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     assertDistinctRestoreClusters(source.identity, transactionIdentity);
     if (!equal(transactionIdentity, targetIdentity)) throw new RestoreFailure("identity", "target transaction");
     const freshTarget = await inspectTarget(targetSession, context);
-    if (!equal(freshTarget.signature, target.signature) || !equal(evidence(freshTarget.catalogue), evidence(target.catalogue))) {
+    if (!equal(freshTarget.signature, target.signature) || !equal(freshTarget.settings, target.settings) || !equal(evidence(freshTarget.catalogue), evidence(target.catalogue))) {
       throw new RestoreFailure("target", "admission changed");
     }
     crossedWrites = true;

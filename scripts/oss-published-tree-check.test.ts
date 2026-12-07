@@ -1523,8 +1523,15 @@ describe("the materialized public catalogue", () => {
       "scripts/managed-restore.mjs",
     ];
     const { publicPaths } = parsePublicPublicationCatalog(catalogue);
+    const materialized = new Set([
+      ...materializedOutputPaths(ROOT, "config/managed-restore"),
+      ...materializedOutputPaths(ROOT, "scripts/fixtures/managed-restore"),
+      ...readdirSync(join(ROOT, "scripts"), { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.startsWith("managed-restore"))
+        .map((entry) => "scripts/" + entry.name),
+    ]);
     for (const path of pathsUsedByFencedRestore) {
-      expect(paths).toContain(path);
+      expect(materialized.has(path), path).toBe(true);
       expect(publicPaths).toContainEqual({ path, class: "public-output" });
     }
   }, 30_000);

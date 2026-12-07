@@ -2,9 +2,6 @@
 -- the destination. PG17 records the expected bootstrap-issued ADMIN rows.
 CREATE SCHEMA extensions;
 CREATE FUNCTION extensions.pgrst_ddl_watch() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN NULL; END $$;
-CREATE FUNCTION extensions.grant_pg_cron_access() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN NULL; END $$;
-CREATE EVENT TRIGGER pgrst_ddl_watch ON ddl_command_end EXECUTE FUNCTION extensions.pgrst_ddl_watch();
-CREATE EVENT TRIGGER issue_pg_cron_access ON ddl_command_end WHEN TAG IN ('CREATE EXTENSION') EXECUTE FUNCTION extensions.grant_pg_cron_access();
 
 SET SESSION AUTHORIZATION postgres;
 CREATE ROLE before_owner NOLOGIN;
@@ -20,6 +17,14 @@ ALTER ROLE fixture_metadata SET statement_timeout TO '5s';
 GRANT fixture_reader TO fixture_loader WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
 GRANT before_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
 CREATE SCHEMA private AUTHORIZATION before_owner;
+CREATE EXTENSION pg_trgm VERSION '1.6';
+GRANT before_owner TO fixture_loader WITH ADMIN FALSE, INHERIT FALSE, SET FALSE GRANTED BY postgres;
+GRANT fixture_loader TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+GRANT CREATE ON SCHEMA public TO fixture_loader;
+CREATE TABLE public.loader_owned (id int);
+ALTER TABLE public.loader_owned OWNER TO fixture_loader;
+REVOKE CREATE ON SCHEMA public FROM fixture_loader;
+REVOKE fixture_loader FROM postgres GRANTED BY postgres;
 GRANT supabase_auth_admin TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
 CREATE SCHEMA auth AUTHORIZATION supabase_auth_admin;
 REVOKE supabase_auth_admin FROM postgres GRANTED BY postgres;
@@ -27,7 +32,10 @@ ALTER DATABASE fixture_source SET statement_timeout TO '15s';
 CREATE SEQUENCE public.called START 3;
 SELECT nextval('public.called');
 CREATE SEQUENCE public.uncalled START 8;
-CREATE TABLE public.fixture_access (id int, value text);
+CREATE TABLE public.fixture_access (id int DEFAULT 1, value text);
+CREATE FUNCTION public.fixture_fn(integer) RETURNS integer LANGUAGE sql SET search_path TO pg_catalog AS $$ SELECT $1 $$;
+CREATE FUNCTION public.atomic_fn(i integer) RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT i; END;
+CREATE TABLE public.generated_ids (id bigint GENERATED ALWAYS AS IDENTITY, serial_id serial);
 INSERT INTO public.fixture_access VALUES (1, 'original fixture');
 ALTER TABLE public.fixture_access ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.fixture_access FORCE ROW LEVEL SECURITY;
@@ -38,6 +46,7 @@ GRANT USAGE ON SEQUENCE public.called, public.uncalled TO fixture_reader;
 
 SET ROLE before_owner;
 CREATE TABLE private.partitioned (id int, value text) PARTITION BY RANGE (id);
+CREATE TABLE private.alternate (id int, value text) PARTITION BY RANGE (id);
 CREATE TABLE private.leaf PARTITION OF private.partitioned FOR VALUES FROM (0) TO (10);
 INSERT INTO private.partitioned VALUES (1, 'before_owner');
 ALTER TABLE private.leaf ENABLE ROW LEVEL SECURITY;
@@ -51,6 +60,7 @@ CREATE MATERIALIZED VIEW private.populated AS SELECT count(*) AS count FROM priv
 GRANT USAGE ON SCHEMA private TO fixture_reader;
 GRANT SELECT (value) ON private."before_owner" TO fixture_reader WITH GRANT OPTION;
 GRANT SELECT ON private."before_owner" TO fixture_loader;
+GRANT SELECT ON private.empty TO fixture_reader;
 ALTER DEFAULT PRIVILEGES IN SCHEMA private GRANT SELECT ON TABLES TO fixture_reader;
 GRANT USAGE ON SCHEMA private TO postgres;
 GRANT SELECT ON ALL TABLES IN SCHEMA private TO postgres;

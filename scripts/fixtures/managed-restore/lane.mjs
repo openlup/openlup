@@ -1,19 +1,20 @@
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, copyFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { fileURLToPath } from "node:url";
-import { main } from "../../public-ci-managed-services.mjs";
+import { createResourceTracker, main } from "../../public-ci-managed-services.mjs";
 
 const fixtureDir = fileURLToPath(new URL(".", import.meta.url));
 const runner = resolve(fixtureDir, "../../public-ci-managed-services.mjs");
 const fixture = (name) => readFileSync(join(fixtureDir, name), "utf8");
 const profileFixture = JSON.parse(fixture("profile.json"));
 const profilePath = resolve(fixtureDir, "../../../config/managed-restore/hosted-supabase-v1.json");
-const fixtureRoles = profileFixture.additionalRoles.map(({ name }) => name).join(",");
+const roleMapPath = join(fixtureDir, "role-map.json");
+const fixtureRoles = JSON.parse(fixture("role-map.json")).roles.map(({ source }) => source).join(",");
 const fault = (name) => {
   const [body, undo] = fixture(name + ".sql").split("\n-- undo\n");
   return { changes: body.split("\n-- next\n"), undo };
@@ -30,6 +31,8 @@ const UNDO_FENCE = `GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN
   REVOKE CONNECT ON DATABASE fixture_source FROM fixture_fence_only;
   GRANT CONNECT ON DATABASE fixture_source TO PUBLIC;
   RESET ROLE;`;
+const reparent = (from, to) => `ALTER TABLE private.${from} DETACH PARTITION private.leaf;
+  ALTER TABLE private.${to} ATTACH PARTITION private.leaf FOR VALUES FROM (0) TO (10);`;
 const DATA_STABILITY = `SELECT pg_catalog.md5(jsonb_build_object(
   'rows',(SELECT jsonb_agg(to_jsonb(x) ORDER BY id,value) FROM public.fixture_access x),
   'sequence',(SELECT jsonb_build_array(last_value,is_called) FROM public.called),
@@ -53,8 +56,36 @@ function requireFixture(ok, reference) {
 }
 
 export function cloudStandIn() {
+  const readbacks = new WeakMap();
   return {
-    beforeTargetAdmission: (session) => session.command("SET SESSION AUTHORIZATION postgres;", "target"),
+    async beforeTargetAdmission(session) {
+      await session.command("SET SESSION AUTHORIZATION postgres;", "target");
+      const command = session.command.bind(session);
+      session.command = async (input, check, ...args) => {
+        if (typeof input === "string" || check !== "stream") return command(input, check, ...args);
+        let pending = [];
+        const observed = [];
+        const read = () => session.value(fixture("cloudsql-grantor.sql"));
+        const grant = { actor: "after_owner", grants: [["after_owner", "SELECT", false]] };
+        const empty = { actor: "after_owner", grants: [] };
+        for await (const frame of input) {
+          const text = frame.toString("utf8");
+          if (!text.includes("-- fixture observed ACL")) {
+            pending.push(frame);
+            continue;
+          }
+          await command(Buffer.concat(pending).toString("utf8"), check);
+          pending = [];
+          requireFixture(text.includes("restore ACL grantor readback"), "translated archive ACL proof");
+          observed.push(await read());
+          await command(text, check);
+          observed.push(await read());
+        }
+        await command(Buffer.concat(pending).toString("utf8"), check);
+        requireFixture(JSON.stringify(observed) === JSON.stringify([grant, empty, empty, grant]), "actual archive ACL grant and revoke tuples");
+        readbacks.set(session, observed.length);
+      };
+    },
     oid10: async (session, rendered, operation) => {
       const pattern = { create: /^CREATE ROLE /u, grant: /^GRANT [^;]+ TO /u, revoke: /^REVOKE [^;]+ FROM /u }[operation];
       requireFixture(pattern?.test(rendered) && !rendered.includes("GRANTED BY") && /^[^;]+;$/u.test(rendered), "exact OID-10 operation");
@@ -67,8 +98,10 @@ export function cloudStandIn() {
         requireFixture(end >= 0, "pinned dump wrapper");
         const clauseWitness = [
           "SET SESSION AUTHORIZATION before_owner;",
-          "GRANT SELECT ON TABLE private.empty TO fixture_reader GRANTED BY before_owner;",
+          "-- fixture observed ACL revoke",
           "REVOKE SELECT ON TABLE private.empty FROM fixture_reader GRANTED BY before_owner;",
+          "-- fixture observed ACL grant",
+          "GRANT SELECT ON TABLE private.empty TO fixture_reader GRANTED BY before_owner;",
           "RESET SESSION AUTHORIZATION;",
         ].join("\n");
         writeFileSync(spool, sql.slice(0, end) + "\n" + clauseWitness + sql.slice(end));
@@ -86,12 +119,24 @@ export function cloudStandIn() {
         if (name === "after-role-metadata") requireFixture(row.comment === "Neutral fixture metadata" && row.setting, "role metadata replay");
       }
       if (name === "archive-applied") {
-        const [grant, revoked] = await session.rows(fixture("cloudsql-grantor.sql"));
-        requireFixture(grant.acting === "after_owner" && grant.grantors?.length === 1 && grant.grantors[0] === "after_owner" && revoked === true,
-          "restricted object ACL grantor");
+        requireFixture(readbacks.get(session) === 4, "archive ACL readbacks");
+      }
+      if (name === "schema-create-readback") {
+        requireFixture(await session.value(`SELECT pg_catalog.to_json(NOT EXISTS (
+          SELECT FROM pg_catalog.pg_auth_members WHERE roleid='after_owner'::regrole AND member='fixture_loader'::regrole
+        ))::text;`), "dependent grant waits for baseline ADMIN authority");
       }
     },
   };
+}
+
+export async function assertTemporaryCreate(session, activeCreates) {
+  requireFixture(activeCreates.some(({ schema, role }) => schema === "public" && role === "fixture_loader"), "planned temporary CREATE");
+  const actual = await session.value(`SELECT pg_catalog.to_json(EXISTS (
+    SELECT FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) a
+    WHERE n.nspname='public' AND a.grantee='fixture_loader'::regrole AND a.privilege_type='CREATE'
+  ))::text;`);
+  requireFixture(actual, "live temporary CREATE grant tuple");
 }
 
 async function killAfterGrant({ environment, argv, cloud, onTarget, syntheticProfile }) {
@@ -159,17 +204,16 @@ function sql(container, user, database, input, check) {
 
 function endpoint(prefix, host, user, database) {
   return Object.fromEntries(Object.entries({ PGHOST: host, PGPORT: "5432", PGUSER: user, PGDATABASE: database,
-    PGSSLMODE: "disable", PGPASSWORD: prefix + ' sentinel!$(&)\'' }).map(([name, value]) => [prefix + "_" + name, value]));
+    PGSSLMODE: "disable" }).map(([name, value]) => [prefix + "_" + name, value]));
 }
 
-function authEnvironment(container, database) {
-  const serviceSentinel = encodeURIComponent('fixture Auth !$(\'&' + randomBytes(8).toString("hex"));
+function authEnvironment(container, database, password, jwt) {
   return {
     PATH: processEnvironment.PATH,
     ...Object.fromEntries(["HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"].filter((key) => processEnvironment[key] !== undefined)
       .map((key) => [key, processEnvironment[key]])),
-    GOTRUE_DB_DATABASE_URL: "postgresql://supabase_auth_admin:" + serviceSentinel + "@" + container + ":5432/" + database + "?search_path=auth&sslmode=disable",
-    GOTRUE_JWT_SECRET: randomBytes(32).toString("hex"),
+    GOTRUE_DB_DATABASE_URL: "postgresql://supabase_auth_admin:" + encodeURIComponent(password) + "@" + container + ":5432/" + database + "?search_path=auth&sslmode=disable",
+    GOTRUE_JWT_SECRET: jwt,
   };
 }
 
@@ -186,7 +230,8 @@ async function authHealthy(tools, auth, attempts = 75) {
   throw new Error("restore/auth (health). Keep the fixture target sealed.");
 }
 
-export async function runFencedFixture({ postgresImage, authImage, targetProfile = "stock", labels = [], log = console.log, extended = true }) {
+export async function runFencedFixture({ postgresImage, authImage, targetProfile = "stock", labels = [], log = console.log, extended = true,
+  tracker = createResourceTracker() }) {
   const dir = mkdtempSync(join(tmpdir(), "openlup-fenced-"));
   const token = randomBytes(6).toString("hex");
   const source = "openlup-restore-source-" + token;
@@ -195,34 +240,59 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
   const network = "openlup-restore-network-" + token;
   const cloud = targetProfile === "cloudsql";
   const targetBootstrap = cloud ? "cloudsqladmin" : "fixture_bootstrap";
+  const sourcePassword = "source-" + randomBytes(16).toString("hex") + "!$(&)'";
+  const targetPassword = "target-" + randomBytes(16).toString("hex") + "!$(&)'";
+  const authPassword = "auth-" + randomBytes(16).toString("hex") + "!$(&)'";
+  const jwt = randomBytes(32).toString("hex");
+  const passwordSql = (role, password) => "ALTER ROLE " + role + " PASSWORD '" + password.replaceAll("'", "''") + "';\n";
+  const authEnv = (container, database) => authEnvironment(container, database, authPassword, jwt);
+  const sentinels = [sourcePassword, targetPassword, authPassword, encodeURIComponent(authPassword), jwt];
+  const cleanOutput = (output, ref) => requireFixture(sentinels.every((sentinel) => !output.includes(sentinel)), ref);
   const cleanup = [];
+  const track = (kind, name) => {
+    if (kind === "network") tracker.trackNetwork(name);
+    else tracker.trackContainer(name);
+    cleanup.unshift(kind === "network" ? ["network", "rm", name] : ["rm", "-f", "-v", name]);
+  };
   try {
     docker(["network", "create", "--internal", ...labels, network]);
-    cleanup.push(["network", "rm", network]);
-    const pg = (container, user, database) => {
+    track("network", network);
+    const pg = (container, user, database, password) => {
       docker(["run", "--pull=never", "-d", "--name", container, "--network", network, ...labels,
-        "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
-        "-e", "POSTGRES_USER=" + user, "-e", "POSTGRES_DB=" + database, postgresImage]);
-      cleanup.unshift(["rm", "-f", "-v", container]);
+        "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_HOST_AUTH_METHOD=scram-sha-256",
+        "-e", "POSTGRES_USER=" + user, "-e", "POSTGRES_DB=" + database, postgresImage],
+      { environment: { ...processEnvironment, POSTGRES_PASSWORD: password } });
+      track("container", container);
     };
-    pg(source, "supabase_admin", "fixture_source");
+    pg(source, "supabase_admin", "fixture_source", sourcePassword);
     docker(["run", "--pull=never", "-d", "--name", tools, "--network", network, ...labels,
       "--mount", "type=bind,source=" + dir + ",destination=" + dir, postgresImage, "sleep", "infinity"]);
-    cleanup.unshift(["rm", "-f", "-v", tools]);
+    track("container", tools);
     await ready(source);
     const prepare = "CREATE ROLE postgres LOGIN CREATEROLE CREATEDB;\n";
-    sql(source, "supabase_admin", "fixture_source", prepare + "ALTER DATABASE fixture_source OWNER TO postgres;\n" + fixture("fenced.sql"), "source setup");
+    sql(source, "supabase_admin", "fixture_source", prepare + "ALTER DATABASE fixture_source OWNER TO postgres;\n"
+      + fixture("fenced.sql") + passwordSql("postgres", sourcePassword) + passwordSql("supabase_auth_admin", authPassword), "source setup");
     const authLogin = cloud ? "CREATE ROLE supabase_auth_admin LOGIN;" : "SET SESSION AUTHORIZATION postgres; CREATE ROLE supabase_auth_admin LOGIN;";
     const newTarget = async () => {
-      pg(target, targetBootstrap, "fixture_target");
+      pg(target, targetBootstrap, "fixture_target", targetPassword);
       await ready(target);
-      sql(target, targetBootstrap, "fixture_target", prepare + "ALTER DATABASE fixture_target OWNER TO postgres;\n" + authLogin
+      sql(target, targetBootstrap, "fixture_target", prepare + "ALTER DATABASE fixture_target OWNER TO postgres;\n"
+        + passwordSql("postgres", targetPassword) + authLogin
         + "\nCREATE ROLE service_role NOLOGIN; RESET SESSION AUTHORIZATION; ALTER ROLE service_role BYPASSRLS;", "target setup");
     };
     await newTarget();
-    if (authImage) docker(["run", "--pull=never", "--rm", ...labels, "--network", network, ...AUTH_ARGS, authImage, "auth", "migrate"], {
-      environment: authEnvironment(source, "fixture_source"), check: "restore/auth source migration",
-    });
+    if (authImage) {
+      const migrate = source + "-auth";
+      track("container", migrate);
+      docker(["run", "--pull=never", "--rm", "--name", migrate, ...labels, "--network", network, ...AUTH_ARGS, authImage, "auth", "migrate"], {
+        environment: authEnv(source, "fixture_source"), check: "restore/auth source migration",
+      });
+      sql(source, "supabase_admin", "fixture_source", `
+        ALTER FUNCTION auth.uid() SET search_path TO pg_catalog;
+        ALTER FUNCTION auth.role() SET search_path TO pg_catalog;
+        ALTER FUNCTION auth.email() SET search_path TO pg_catalog;
+        ALTER FUNCTION auth.jwt() SET search_path TO pg_catalog;`, "pin Auth routine paths");
+    }
 
     const bin = join(dir, "bin");
     const captures = join(dir, "capture");
@@ -236,16 +306,24 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
     }
     writeFileSync(join(bin, "package.json"), '{"type":"module"}\n', { mode: 0o600 });
     const passfile = join(dir, "caller-passfile");
-    writeFileSync(passfile, "", { mode: 0o600 });
+    writeFileSync(passfile, target + ":5432:fixture_target:" + (cloud ? targetBootstrap : "postgres") + ":" + targetPassword + "\n", { mode: 0o600 });
     const environment = {
       PATH: bin + ":" + processEnvironment.PATH,
       ...endpoint("SOURCE", source, "supabase_admin", "fixture_source"),
       ...endpoint("TARGET", target, cloud ? targetBootstrap : "postgres", "fixture_target"),
+      SOURCE_PGPASSWORD: sourcePassword,
       TARGET_PGPASSFILE: passfile,
+      PGPASSWORD: "unexpected-inherited-password",
+      GOTRUE_JWT_SECRET: jwt,
     };
-    delete environment.TARGET_PGPASSWORD;
+    for (const [host, user, database] of [[source, "supabase_admin", "fixture_source"],
+      [target, cloud ? targetBootstrap : "postgres", "fixture_target"]]) {
+      const probe = spawnSync("docker", ["exec", tools, "psql", "-X", "-w", "-h", host, "-U", user, "-d", database,
+        "-c", "SELECT 1"], { stdio: "ignore" });
+      requireFixture(probe.status === 2, "TCP client requires fixture credential");
+    }
     const args = ["--restore", "--source-profile", "hosted-supabase-v1", "--capture-dir", captures,
-      "--role-map", join(fixtureDir, "role-map.json"), "--adopter-roles", fixtureRoles, "--provider-profile", targetProfile];
+      "--role-map", roleMapPath, "--adopter-roles", fixtureRoles, "--provider-profile", targetProfile];
     const delta = ["--temporary-source-grants", join(fixtureDir, "delta.json")];
     const syntheticProfile = join(dir, "cloud-profile.json");
     if (cloud) {
@@ -254,12 +332,20 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       writeFileSync(syntheticProfile, JSON.stringify(document), { mode: 0o600 });
     }
     const targetOptions = cloud ? { ...cloudStandIn(), profilePath: syntheticProfile } : {};
-    const invoke = async (tail, expect, override = {}, cli = args) => {
-      if (expect || cloud || Object.keys(override).length) {
+    const invoke = async (tail, expect, override = {}, cli = args, realCli = false) => {
+      if (!realCli && (expect || cloud || Object.keys(override).length)) {
         try {
-          await main([...cli, ...tail], { fencedRestore: { environment, log: () => {}, ...targetOptions, ...override } });
+          await main([...cli, ...tail], { fencedRestore: { environment, log: () => {}, ...targetOptions, ...override,
+            async checkpoint(name, context) {
+              await targetOptions.checkpoint?.(name, context);
+              await override.checkpoint?.(name, context);
+            },
+          } });
         } catch (error) {
-          if (expect && error instanceof Error && error.message.includes(expect)) return;
+          if (expect && error instanceof Error && error.message.includes(expect)) {
+            cleanOutput(error.message, "fixed refusal confidentiality");
+            return;
+          }
           throw error;
         }
         if (!expect) return;
@@ -267,12 +353,10 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       }
       const sourceBefore = onSource(FINGERPRINT);
       const result = spawnSync(process.execPath, [runner, ...cli, ...tail], { env: environment, encoding: "utf8" });
-      requireFixture(![result.stderr, result.stdout].some((line) => line?.includes(environment.SOURCE_PGPASSWORD)), "redacted scoped connection value");
-      if (result.status !== 0) {
-        const match = /restore\/(?:[a-z_]+\/)*[a-z_]+ \([a-z0-9 ,/_.-]+\)\./iu.exec(result.stderr ?? "");
-        const category = /\b(?:TypeError|SyntaxError|ReferenceError|ERR_[A-Z_]+|Warning)\b/u.exec(result.stderr ?? "")?.[0];
-        throw new Error("fenced fixture phase failed (exit " + (result.status ?? "unavailable") + ") " + (match?.[0] ?? category ?? "no fixed diagnostic"));
-      }
+      const output = result.stdout + result.stderr;
+      cleanOutput(output, "CLI output confidentiality");
+      requireFixture(!result.error && (expect ? result.status === 1 && output.includes(expect) : result.status === 0),
+        "CLI phase " + tail[0] + " (exit " + result.status + ") " + output.trim());
       requireFixture(onSource(FINGERPRINT) === sourceBefore, "unchanged source after normal CLI phase");
     };
     const onSource = (input, check) => sql(source, "supabase_admin", "fixture_source", input, check);
@@ -284,13 +368,24 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       await newTarget();
       untouched = onTarget(FINGERPRINT, "fresh target catalogue fingerprint");
     };
-    const unchangedPhase = async (tail, expect, override, cli) => {
+    const unchangedPhase = async (tail, expect, override = {}, cli) => {
       const previous = onSource(FINGERPRINT);
-      await invoke(tail, expect, override, cli);
+      let writable = false;
+      await invoke(tail, expect, {
+        ...override,
+        spawn(command, commandArgs, options) {
+          writable ||= options.env.PGOPTIONS?.includes("default_transaction_read_only=off") ?? false;
+          return (override.spawn ?? spawn)(command, commandArgs, options);
+        },
+      }, cli);
+      requireFixture(!writable, "admission refusal precedes writable target session");
       requireFixture(onSource(FINGERPRINT) === previous, "unchanged source catalogue");
       assertTargetUntouched();
     };
+    const sourceBeforePreflight = onSource(FINGERPRINT);
     await invoke(["--preflight-only"]);
+    requireFixture(onSource(FINGERPRINT) === sourceBeforePreflight, "preflight source catalogue unchanged");
+    assertTargetUntouched();
     if (extended && !cloud) {
       await unchangedPhase(["--preflight-only", "--schema", JSON.parse(fixture("missing-schema.json")).schema], "restore/selection (requested schema)");
       for (const [file, refusal] of [
@@ -302,6 +397,35 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         await unchangedPhase(["--preflight-only"], refusal);
         onSource(undo, file + " undo");
         await unchangedPhase(["--preflight-only"]);
+      }
+      const emptyMap = join(dir, "empty-map.json");
+      writeFileSync(emptyMap, '{"version":1,"roles":[]}', { mode: 0o600 });
+      await unchangedPhase(["--preflight-only"], "restore/profile (role ",
+        {}, args.map((value) => value === roleMapPath ? emptyMap : value));
+
+      const eventProfile = join(dir, "event-profile.json");
+      const eventPin = JSON.parse(readFileSync(profilePath, "utf8"));
+      eventPin.eventTriggers.find(({ name }) => name === "pgrst_ddl_watch").routineSha256 =
+        "8589cb8a76be3d7c89dea7f075c9d39e41457899113a8f40b17394d9d170821d";
+      writeFileSync(eventProfile, JSON.stringify(eventPin), { mode: 0o600 });
+      onSource("CREATE EVENT TRIGGER pgrst_ddl_watch ON ddl_command_end EXECUTE FUNCTION extensions.pgrst_ddl_watch();");
+      const eventCapture = mkdtempSync(join(dir, "event-capture-"));
+      await invoke(["--pre-fence-capture"], undefined, { profilePath: eventProfile }, args.map((value) => value === captures ? eventCapture : value));
+      onSource(`CREATE OR REPLACE FUNCTION extensions.pgrst_ddl_watch() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; END $$;`);
+      await unchangedPhase(["--pre-fence-capture"], "restore/profile (event trigger", { profilePath: eventProfile });
+      requireFixture(!existsSync(join(captures, "f0.json")), "body-only event trigger drift refused at first capture");
+      onSource("DROP EVENT TRIGGER pgrst_ddl_watch;");
+
+      for (const [seed, undo, refusal] of [
+        ["CREATE TABLE public.child () INHERITS (public.fixture_access);", "DROP TABLE public.child;", "restore/selection (inheritance)"],
+        ["CREATE FUNCTION public.ambient_fn() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN hidden_fn(); END $$;",
+          "DROP FUNCTION public.ambient_fn();", "restore/dependency (routine"],
+        ["ALTER ROLE postgres BYPASSRLS; ALTER ROLE postgres SET row_security=off;",
+          "ALTER ROLE postgres NOBYPASSRLS; ALTER ROLE postgres RESET row_security;", "restore/target (BYPASSRLS"],
+      ]) {
+        onSource(seed);
+        await unchangedPhase(["--preflight-only"], refusal);
+        onSource(undo);
       }
       const excluded = fault("excluded-default");
       const profile = JSON.parse(readFileSync(profilePath, "utf8"));
@@ -320,8 +444,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       });
       requireFixture(!existsSync(join(captures, "f0.json")), "withheld F0 after globals drift");
       onSource(globals.undo, "globals drift undo");
-      onSource("ALTER ROLE fixture_metadata SET fixture.secret TO 'catalogue discard sentinel';", "setting confidentiality overlay");
-      await invoke(["--pre-fence-capture"], "restore/catalogue (setting");
+      onSource("ALTER ROLE fixture_metadata SET fixture.secret TO '" + targetPassword.replaceAll("'", "''") + "';", "setting confidentiality overlay");
+      await invoke(["--pre-fence-capture"], "restore/catalogue (setting", {}, args, true);
       requireFixture(!existsSync(join(captures, "f0.json")), "withheld F0 for opaque setting");
       onSource("ALTER ROLE fixture_metadata RESET fixture.secret;", "undo opaque setting");
     }
@@ -336,7 +460,7 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
     await invoke(["--capture-fence-baseline", ...delta]);
     if (extended && !cloud) {
       onSource(fixture("same-cluster.sql"), "same cluster database setup");
-      const sameConnection = { ...environment, ...endpoint("TARGET", source, "postgres", "fixture_same_cluster") };
+      const sameConnection = { ...environment, ...endpoint("TARGET", source, "postgres", "fixture_same_cluster"), TARGET_PGPASSWORD: sourcePassword };
       delete sameConnection.TARGET_PGPASSFILE;
       const secondary = () => sql(source, "supabase_admin", "fixture_same_cluster", FINGERPRINT);
       const sameBefore = secondary();
@@ -354,9 +478,21 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
             ? spawn("/usr/bin/false", [], options) : spawn(command, commandArgs, options);
         },
       });
-      await unchangedPhase(delta, "restore/stream (statement", {
-        checkpoint(name, { spool }) { if (name === "archive-rendered") appendFileSync(spool, "\\echo unsupported\n"); },
-      });
+      for (const statement of [
+        "\\echo unsupported",
+        "ALTER TABLE ONLY public.fixture_access ALTER COLUMN id SET DEFAULT 1, DISABLE ROW LEVEL SECURITY;",
+        "COMMENT ON FUNCTION public.fixture_fn(text) IS 'wrong overload';",
+        "GRANT EXECUTE ON FUNCTION public.fixture_fn(text) TO fixture_reader;",
+        "SET SESSION AUTHORIZATION fixture_reader; GRANT SELECT ON public.fixture_access TO fixture_loader; RESET SESSION AUTHORIZATION;",
+      ]) {
+        await unchangedPhase(delta, "restore/stream (statement", {
+          checkpoint(name, { spool }) {
+            if (name !== "archive-rendered") return;
+            const sql = readFileSync(spool, "utf8");
+            writeFileSync(spool, sql.replace(/^(\\unrestrict )/mu, statement + "\n$1"));
+          },
+        });
+      }
       await unchangedPhase(delta, "restore/profile (archive inventory)", {
         checkpoint(name, { toc }) {
           if (name === "archive-toc") appendFileSync(toc, "99991; 0 0 EVENT TRIGGER - filtered_trigger unknown_archive_role\n");
@@ -402,6 +538,11 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
           await replaceBaseline();
           if (stage === "before-commit") await discardTarget();
         }
+        await attempt(delta, "restore/stability (definitions)", {
+          checkpoint(name) { if (name === "before-commit") onSource(reparent("partitioned", "alternate")); },
+        });
+        onSource(reparent("alternate", "partitioned"));
+        await discardTarget();
         for (const [file, refusal] of PARITY_FAULTS) {
           for (const change of fault(file).changes) {
             await attempt(delta, refusal, { checkpoint: (name, { session }) => name === "before-parity" ? session.command(change, "parity") : undefined });
@@ -416,7 +557,6 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
           await attempt(delta, refusal, {
             async checkpoint(name, context) {
               if (name !== "archive-rendered") return;
-              await targetOptions.checkpoint(name, context);
               const sql = readFileSync(context.spool, "utf8");
               const start = sql.lastIndexOf("SET SESSION AUTHORIZATION before_owner;");
               requireFixture(start >= 0, "explicit provider clause fixture");
@@ -443,7 +583,13 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
           await discardTarget();
         }
       }
-      await attempt(delta, "restore/envelope", { checkpoint: (name, { session }) => name === "scratch-readback" ? session.command("SELECT 1 / 0;", "envelope") : undefined });
+      await attempt(delta, "restore/envelope", {
+        async checkpoint(name, { session, activeCreates }) {
+          if (name !== "schema-create-readback") return;
+          await assertTemporaryCreate(session, activeCreates);
+          await session.command("SELECT 1 / 0;", "envelope");
+        },
+      });
       await discardTarget();
       await killAfterGrant({ environment, argv: [...applyArgs, ...delta], cloud, onTarget, syntheticProfile });
       assertTargetUntouched();
@@ -451,21 +597,27 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       await discardTarget();
     }
     await invoke(delta, undefined, {}, applyArgs);
+    if (cloud) {
+      requireFixture(onTarget(`SELECT count(*) FROM pg_catalog.pg_auth_members
+        WHERE roleid='after_owner'::regrole AND member='fixture_loader'::regrole AND grantor='postgres'::regrole
+          AND NOT admin_option AND NOT inherit_option AND NOT set_option;`) === "1", "dependent grant restored after baseline ADMIN");
+    }
     let activeAuth;
     if (authImage) {
+      onTarget(passwordSql("supabase_auth_admin", authPassword), "prepare restored Auth login");
       const auth = "openlup-restore-auth-" + token;
       docker(["run", "--pull=never", "-d", "--name", auth, ...labels, "--network", network, ...AUTH_ARGS, authImage], {
-        environment: authEnvironment(target, "fixture_target"), check: "restore/auth launch",
+        environment: authEnv(target, "fixture_target"), check: "restore/auth launch",
       });
-      cleanup.unshift(["rm", "-f", "-v", auth]);
+      track("container", auth);
       await authHealthy(tools, auth);
       activeAuth = auth;
       if (extended && !cloud) {
         const failed = auth + "-failed";
         docker(["run", "--pull=never", "-d", "--name", failed, ...labels, "--network", network, ...AUTH_ARGS, authImage], {
-          environment: authEnvironment(target, "fixture_missing"), check: "restore/auth fault launch",
+          environment: authEnv(target, "fixture_missing"), check: "restore/auth fault launch",
         });
-        cleanup.unshift(["rm", "-f", "-v", failed]);
+        track("container", failed);
         let refused = false;
         try { await authHealthy(tools, failed, 5); } catch (error) { refused = error.message.startsWith("restore/auth (health)"); }
         requireFixture(refused, "Auth health refusal");
@@ -473,6 +625,9 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
     }
     await invoke(["--verify-only", ...delta], undefined, {}, applyArgs);
     if (extended && !cloud) {
+      onSource(reparent("partitioned", "alternate"));
+      await invoke(["--verify-only", ...delta], "restore/definition (F0 fingerprint)", {}, applyArgs, true);
+      onSource(reparent("alternate", "partitioned"));
       const replacement = mkdtempSync(join(dir, "stale-success-"));
       copyFileSync(join(activeCapture, "f0.json"), join(replacement, "f0.json"));
       const replacementArgs = applyArgs.map((value) => value === activeCapture ? replacement : value);
@@ -492,8 +647,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         await invoke(["--verify-only", ...delta], "restore/parity (Auth ledger)", {}, applyArgs);
         onTarget("DELETE FROM auth.schema_migrations WHERE version='20990101000001';", "undo ledger fault");
       }
-      onTarget("INSERT INTO public.fixture_access VALUES (2,'post-Auth row drift');", "post-Auth data fault");
-      await invoke(["--verify-only", ...delta], "restore/parity (relation data)", {}, applyArgs);
+      onTarget("INSERT INTO public.fixture_access VALUES (2,'" + sourcePassword.replaceAll("'", "''") + "');", "post-Auth data fault");
+      await invoke(["--verify-only", ...delta], "restore/parity (relation data)", {}, applyArgs, true);
       onTarget("DELETE FROM public.fixture_access WHERE id=2;", "undo row drift");
       await invoke(["--verify-only", ...delta], undefined, {}, applyArgs);
       const runtime = sql(target, "fixture_loader", "fixture_target", "SET ROLE fixture_reader; SELECT nextval('public.called'),nextval('public.uncalled'); INSERT INTO public.fixture_access VALUES (1,'runtime witness');", "runtime SET-only writes");
@@ -535,17 +690,41 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
     if (extended && cloud) {
       if (activeAuth) docker(["rm", "-f", "-v", activeAuth]);
       await discardTarget();
-      onSource(UNDO_FENCE + `
-        REVOKE fixture_metadata FROM postgres GRANTED BY supabase_admin;
-        ALTER ROLE fixture_metadata RESET statement_timeout;`, "metadata edge refusal setup");
-      const noMetadata = mkdtempSync(join(dir, "metadata-refusal-"));
-      const metadataArgs = args.map((value) => value === captures ? noMetadata : value);
-      await invoke(["--pre-fence-capture"], undefined, {}, metadataArgs);
-      await unchangedPhase(["--preflight-only"], "role metadata authority", {}, metadataArgs);
-      onSource(fixture("fence.sql"), "metadata edge fence delta");
-      await invoke(["--capture-fence-baseline", ...delta], undefined, {}, metadataArgs);
-      await unchangedPhase(delta, "role metadata authority", {}, metadataArgs);
-      requireFixture(!existsSync(join(noMetadata, "restored.json")), "withheld success for missing metadata authority");
+      const cases = [
+        ["role setting authority",
+          "ALTER ROLE postgres SET log_statement = 'none';",
+          "ALTER ROLE postgres RESET log_statement;"],
+        ["membership grant authority", `
+          SET SESSION AUTHORIZATION postgres;
+          GRANT before_owner TO fixture_metadata WITH ADMIN TRUE, INHERIT FALSE, SET FALSE GRANTED BY postgres;
+          RESET SESSION AUTHORIZATION;
+          SET SESSION AUTHORIZATION fixture_metadata;
+          GRANT before_owner TO fixture_fence_only WITH INHERIT FALSE, SET FALSE GRANTED BY fixture_metadata;
+          RESET SESSION AUTHORIZATION;`,
+          "REVOKE before_owner FROM fixture_metadata GRANTED BY postgres CASCADE;"],
+        ["role metadata authority",
+          "REVOKE fixture_metadata FROM postgres GRANTED BY supabase_admin; ALTER ROLE fixture_metadata RESET statement_timeout;",
+          ""],
+      ];
+      for (const [refusal, overlay, undo] of cases) {
+        onSource(UNDO_FENCE + overlay, refusal + " setup");
+        const rejectedCapture = mkdtempSync(join(dir, "cloud-refusal-"));
+        const rejectedArgs = args.map((value) => value === captures ? rejectedCapture : value);
+        await invoke(["--pre-fence-capture"], undefined, {}, rejectedArgs);
+        await unchangedPhase(["--preflight-only"], refusal, {}, rejectedArgs);
+        onSource(fixture("fence.sql"));
+        await invoke(["--capture-fence-baseline", ...delta], undefined, {}, rejectedArgs);
+        await unchangedPhase(delta, refusal, {}, rejectedArgs);
+        requireFixture(!existsSync(join(rejectedCapture, "restored.json")), "withheld success for " + refusal);
+        if (undo) onSource(undo);
+      }
+    }
+    for (const entry of readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
+      for (const name of readdirSync(join(dir, entry.name))) {
+        if (["f0.json", "f5.json", "restored.json", "selected.sql", "source.toc", "restore.list", "acl.sql", "acl.list"].includes(name)) {
+          cleanOutput(readFileSync(join(dir, entry.name, name), "utf8"), "capture and retained spool confidentiality");
+        }
+      }
     }
     log("Fenced managed restore " + targetProfile + " fixture passed");
   } finally {

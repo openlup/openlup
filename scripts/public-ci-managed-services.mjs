@@ -946,13 +946,13 @@ export function assertNoVolumeMounts(container, label, { suppliedMode = false, s
   }
 }
 
-function createResourceTracker({ suppliedMode = false, runSubprocess = run } = {}) {
-  const containers = [];
-  const networks = [];
+export function createResourceTracker({ suppliedMode = false, runSubprocess = run } = {}) {
+  const containers = new Set();
+  const networks = new Set();
   let cleanedUp = false;
   return {
-    trackContainer: (name) => containers.push(name),
-    trackNetwork: (name) => networks.push(name),
+    trackContainer: (name) => containers.add(name),
+    trackNetwork: (name) => networks.add(name),
     cleanup() {
       if (cleanedUp) return [];
       cleanedUp = true;
@@ -2194,6 +2194,25 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
   });
 }
 
+export function attachManagedServiceCleanup(tracker, suppliedMode = false, secrets = []) {
+  const onSignal = (signal) => {
+    const errors = tracker.cleanup();
+    if (errors.length) {
+      const summary = suppliedMode ? errors.join(NL) : redactSensitiveText(errors.join(NL), secrets);
+      console.error(`Owned resource cleanup failed on ${signal}:${NL}${summary}`);
+    }
+    detach();
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  const detach = () => {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  return detach;
+}
+
 export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
   if (argv.some((arg) => arg === "--restore" || arg.startsWith("--restore="))) {
     const { runFencedRestore } = await import("./managed-restore.mjs");
@@ -2208,18 +2227,7 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
   const suppliedMode = Boolean(parsedDb);
   const tracker = createResourceTracker({ suppliedMode, runSubprocess: deps.runSubprocess });
 
-  const onSignal = (signal) => {
-    const errors = tracker.cleanup();
-    if (errors.length) {
-      const summary = suppliedMode ? errors.join(NL) : redactSensitiveText(errors.join(NL), secrets);
-      console.error(`Owned resource cleanup failed on ${signal}:${NL}${summary}`);
-    }
-    process.removeListener("SIGINT", onSignal);
-    process.removeListener("SIGTERM", onSignal);
-    process.exit(signal === "SIGINT" ? 130 : 143);
-  };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  const detachSignals = attachManagedServiceCleanup(tracker, suppliedMode, secrets);
 
   try {
     const baseCtx = {
@@ -2269,8 +2277,7 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
     if (error instanceof SuppliedFixedDiagnosticError) throw error;
     throw new Error(redactSensitiveText(error instanceof Error ? error.message : "managed-services lane failed", secrets));
   } finally {
-    process.removeListener("SIGINT", onSignal);
-    process.removeListener("SIGTERM", onSignal);
+    detachSignals();
     const cleanupErrors = tracker.cleanup();
     if (cleanupErrors.length) {
       const summary = suppliedMode ? cleanupErrors.join(NL) : redactSensitiveText(cleanupErrors.join(NL), secrets);

@@ -3,7 +3,7 @@ import {
   buildTemporarySchemaCreateGrantSql, buildDatabaseAclSyncSql, DEFAULT_GUARDED_WRITER_ROLE,
   EMPTY_DATABASE_CHECK_SQL, quoteIdent,
 } from "./public-ci-managed-services.mjs";
-import { canonical, equal, evidence, collectCatalogue, effectivePrivileges, literal, readData, sortRows } from "./managed-restore-catalog.mjs";
+import { canonical, equal, evidence, collectCatalogue, effectivePrivileges, inspectSelection, literal, readData, sortRows } from "./managed-restore-catalog.mjs";
 import { membershipKey, renderSetting, roleGrantSql, roleRevokeSql, createRoleSql } from "./managed-restore-authority.mjs";
 import { RestoreFailure } from "./managed-restore-pg.mjs";
 
@@ -68,11 +68,16 @@ export async function inspectTarget(session, context, { empty = true } = {}) {
   if (!empty) {
     const installed = catalogue.extensions.find(({ name }) => name === "pg_trgm");
     if (catalogue.extensions.length !== (trgm ? 2 : 1)
-      || (trgm && (!installed || trgm.schema !== installed.schema || trgm.version !== installed.version))) {
+      || (trgm && (!installed || trgm.schema !== installed.schema || trgm.version !== installed.version || trgm.comment !== installed.comment || installed.owner !== signature.name))) {
       throw new RestoreFailure("parity", "extension inventory");
     }
+    await inspectSelection(session, context.schemas, []);
   }
-  return { signature, catalogue, trgm };
+  const settings = context.targetProfile === "cloudsql" && empty ? await session.rows(
+    `SELECT pg_catalog.to_json(name)::text FROM pg_catalog.pg_settings
+      WHERE context='user' OR (context='superuser' AND pg_catalog.has_parameter_privilege(current_user,name,'SET'))
+      ORDER BY name;`, "target") : [];
+  return { signature, catalogue, trgm, settings };
 }
 
 function dbAclChanges(expected, current) {
@@ -85,26 +90,24 @@ function dbAclChanges(expected, current) {
 }
 
 function reproduceBypass(expected, existing, sourceProfile, projector, definitions) {
-  const allowed = new Set(sourceProfile.bypassTranslations.map((name) => projector.mapping.get(name)));
-  const tablePolicies = new Map();
-  const tableOwners = new Map(expected.objects.map(({ key, owner }) => [JSON.stringify(key), owner]));
-  const subjects = new Map(expected.objects.filter(({ key: [kind] }) => kind === "policy").map(({ key, subjects }) => [JSON.stringify(key), subjects]));
-  for (const { key, definition } of definitions.filter(({ key: [kind] }) => kind === "policy")) {
-    const relation = JSON.stringify(key.slice(1, 3));
-    const policies = tablePolicies.get(relation) ?? [];
-    policies.push({ definition, subjects: subjects.get(JSON.stringify(key)) });
-    tablePolicies.set(relation, policies);
-  }
+  const rls = definitions.filter(({ key: [kind], definition }) => ["r", "p"].includes(kind) && definition.rls);
+  const owners = new Map(expected.objects.map(({ key, owner }) => [canonical(key), owner]));
+  const subjects = new Map(expected.objects.map(({ key, subjects }) => [canonical(key), subjects]));
   const roles = expected.roles.map((role) => {
     if (!role.bypass || existing.get(role.name)?.bypass) return role;
-    if (!allowed.has(role.name)) throw new RestoreFailure("target", "BYPASSRLS attributes");
-    for (const { key, definition } of definitions.filter(({ definition }) => definition?.rls)) {
-      if (!definition.force && tableOwners.get(JSON.stringify(key)) === role.name) continue;
-      const covering = tablePolicies.get(JSON.stringify(key.slice(1, 3))) ?? [];
-      if (covering.some((policy) => !policy.definition.permissive)
-        || !covering.some((policy) => policy.definition.command === "*" && policy.definition.using === "true"
-          && (policy.definition.check === "true" || policy.definition.check === null)
-          && policy.subjects.some((subject) => subject === null || subject === role.name))) {
+    const source = sourceProfile.bypassTranslations.find((name) => projector.mapping.get(name) === role.name);
+    if (!source || definitions.some(({ definition }) => definition?.force)
+      || expected.settings.some(({ name, value }) => name === "row_security" && value === "off")
+      || expected.memberships.some((edge) => edge.role === role.name && edge.inherit)) {
+      throw new RestoreFailure("target", "BYPASSRLS attributes");
+    }
+    for (const { key } of rls) {
+      if (owners.get(canonical(key)) === role.name) continue;
+      const policies = definitions.filter(({ key: [kind, schema, table] }) => kind === "policy" && schema === key[1] && table === key[2]);
+      if (!["public", "auth"].includes(key[1]) || policies.some(({ definition }) => !definition.permissive)
+        || !policies.some(({ key: policy, definition }) => policy[3] === "openlup_bypass_" + source
+          && equal(subjects.get(canonical(policy)), [role.name])
+          && equal(definition, { command: "*", permissive: true, using: "true", check: "true" }))) {
         throw new RestoreFailure("target", "BYPASSRLS behavior");
       }
     }
@@ -187,6 +190,9 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   if (deferred.some((edge) => catalogue.memberships.some((old) => equal(old, edge)))) throw new RestoreFailure("envelope", "occupied scratch membership");
 
   const settings = expected.settings;
+  if (cloud && settings.some(({ name }) => !target.settings.includes(name.toLowerCase()))) {
+    throw new RestoreFailure("envelope", "role setting authority");
+  }
   const retainedRoles = new Set(expected.roles.map(({ name }) => name));
   const retainedSettings = new Set(settings.map(settingIdentity));
   if (catalogue.settings.some((entry) => (entry.database || retainedRoles.has(entry.role)) && !retainedSettings.has(settingIdentity(entry)))) {
@@ -205,24 +211,50 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
     throw new RestoreFailure("target", "public schema owner");
   }
   const temporary = new Map();
-  for (const { key: [kind, schema], owner } of expected.objects) {
-    if (!owner || !["r", "p", "v", "m", "S", "routine", "type"].includes(kind) || owner === schemaOwners.get(schema) || owner === "pg_database_owner") continue;
+  for (const { key: [kind, schema], owner, extension } of expected.objects) {
+    if (extension || !owner || !["r", "p", "v", "m", "S", "routine", "type"].includes(kind) || owner === schemaOwners.get(schema) || owner === "pg_database_owner") continue;
     const row = schemas.find(({ name }) => name === schema);
     if (!row?.explicit) throw new RestoreFailure("target", "temporary CREATE with default schema ACL");
     temporary.set(JSON.stringify([schema, owner]), { schema, role: owner, schemaOwner: schemaOwners.get(schema) });
   }
   dbAclChanges(expected.database, catalogue.database);
   if (!expected.database.explicit && catalogue.database.explicit) throw new RestoreFailure("target", "database ACL state");
-  const laterMetadata = new Set(deferred.map(({ role }) => role));
   const bySourceKey = new Map(persistent.map((edge) => [membershipKey(edge), edge]));
   const replay = ordered.map(({ role, member, grantor }) =>
     bySourceKey.get(membershipKey({ role: projector.role(role), member: projector.role(member), grantor: projector.grantor(grantor) })));
-  const unique = new Set(replay.map(membershipKey));
-  if (unique.size !== persistent.length || replay.length !== persistent.length) throw new RestoreFailure("authority", "membership replay order");
+  if (replay.some((edge) => !edge) || new Set(replay.map(membershipKey)).size !== persistent.length || replay.length !== persistent.length) {
+    throw new RestoreFailure("authority", "membership replay order");
+  }
+  // Scratch SET/INHERIT does not authorize role grants. A user grantor
+  // needs a surviving direct ADMIN edge before replaying its own grant.
+  const scheduled = catalogue.memberships.concat(persistent.filter((edge) => !cloud && edge.grantor === bootstrap
+    && creation.some(({ name }) => name === edge.role) && edge.member === admin && isAdminOnly(edge)));
+  const remaining = replay.filter((edge) => !scheduled.some((row) => equal(row, edge)));
+  const hasAuthority = (edge) => edge.grantor === bootstrap || scheduled.some((row) =>
+    row.role === edge.role && row.member === edge.grantor && row.admin);
+  const canSetGrantor = (edge) => edge.grantor === admin || edge.grantor === bootstrap
+    || scheduled.some((row) => row.role === edge.grantor && row.member === admin && row.set);
+  const schedule = (early) => {
+    const ordered = [];
+    const ready = (edge) => hasAuthority(edge) && (early ? !deferred.includes(edge) : canSetGrantor(edge));
+    for (let index = remaining.findIndex(ready); index >= 0; index = remaining.findIndex(ready)) {
+      const [edge] = remaining.splice(index, 1);
+      if (early && edge.grantor !== admin && edge.grantor !== bootstrap && !tempEdges.some(({ role }) => role === edge.grantor)) {
+        throw new RestoreFailure("envelope", "membership grantor scope");
+      }
+      scheduled.push(edge);
+      ordered.push(edge);
+    }
+    return ordered;
+  };
+  const earlyReplay = schedule(true);
+  const lateReplay = schedule(false);
+  if (remaining.length) throw new RestoreFailure("envelope", "membership grant authority");
+  const laterMetadata = new Set(deferred.map(({ role }) => role));
   return {
     admin, bootstrap, cloud, expected, targetDb: catalogue.database.name, creation, oldForeignEdges, writer, tempEdges, deferred,
     schemas, temporary: [...temporary.values()], dbBefore: catalogue.database, targetRoles: catalogue.roles,
-    baseSettings: catalogue.settings, laterMetadata, replay, initial: catalogue, trgm: target.trgm, sourceProfile,
+    baseSettings: catalogue.settings, laterMetadata, earlyReplay, lateReplay, initial: catalogue, trgm: target.trgm, sourceProfile,
   };
 }
 
@@ -303,6 +335,9 @@ async function schemaSetup(session, plan) {
     const sql = plan.admin === "postgres" ? buildTemporarySchemaCreateGrantSql(entry)
       : asSchemaOwner(entry, "GRANT CREATE ON SCHEMA " + quoteIdent(entry.schema) + " TO " + quoteIdent(entry.role) + ";", plan.admin);
     await session.command(sql, "envelope");
+    const granted = await session.value(`SELECT pg_catalog.to_json(pg_catalog.has_schema_privilege(
+      ${literal(entry.role)},${literal(entry.schema)},'CREATE'))::text;`, "envelope");
+    if (!granted) throw new RestoreFailure("envelope", "temporary CREATE readback");
     active.push(entry);
   }
   return active;
@@ -359,16 +394,17 @@ export async function applyTarget(session, plan, stream, options) {
     present.push(...expected);
   }
   await setupTemporary(session, plan, options, present);
-  await replayRoleEdges(session, plan, options, plan.replay.filter((edge) => !plan.deferred.includes(edge)), present);
+  await replayRoleEdges(session, plan, options, plan.earlyReplay, present);
   await options.checkpoint?.("before-role-metadata", { session, plan });
   await roleMetadata(session, plan, false);
   await options.checkpoint?.("after-role-metadata", { session, plan });
   await databaseAuthority(session, plan);
   const activeCreates = await schemaSetup(session, plan);
+  await options.checkpoint?.("schema-create-readback", { session, plan, activeCreates });
   await session.command(stream, "stream");
   await options.checkpoint?.("archive-applied", { session, plan });
   await closeTemporary(session, plan, options, activeCreates);
-  await replayRoleEdges(session, plan, options, plan.deferred, present);
+  await replayRoleEdges(session, plan, options, plan.lateReplay, present);
   await roleMetadata(session, plan, true);
 }
 

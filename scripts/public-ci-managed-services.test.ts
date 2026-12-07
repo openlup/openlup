@@ -1,10 +1,12 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { archiveEnvironment, assertDistinctRestoreClusters, parseRestoreArgs, readRestoreIdentity, readRestoreInputs, restoreConnectionEnvironment, sha256Bytes } from "./managed-restore-input.mjs";
+import { archiveEnvironment, assertDistinctRestoreClusters, parseRestoreArgs, readRestoreInputs, restoreConnectionEnvironment, sha256Bytes } from "./managed-restore-input.mjs";
+import { RestorePostgres } from "./managed-restore-pg.mjs";
+import { effectivePrivileges } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, frameArchive } from "./managed-restore-stream.mjs";
 import { proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
 import {
@@ -223,35 +225,55 @@ describe("public-ci-managed-services fenced restore input contracts", () => {
     }
   });
 
-  it("refuses an unreadable system identifier or a shared cluster with distinct database identities (A1-09)", () => {
+  it("exercises identity admission through the production psql child seam (A1-09)", async () => {
     const env = {
       SOURCE_PGHOST: "127.0.0.1", SOURCE_PGPORT: "5432", SOURCE_PGUSER: "source_reader", SOURCE_PGDATABASE: source.databaseName,
       SOURCE_PGSSLMODE: "disable", SOURCE_PGPASSWORD: "transport-sentinel",
     };
-    const readSource = readRestoreIdentity((command: string, args: string[], options: { input: string; env: Record<string, string> }) => {
-      expect(command).toBe("psql");
-      expect(args).toEqual(["-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1"]);
-      expect(options.input).toContain("FROM pg_catalog.pg_control_system()");
-      expect(options.input).toContain("d.oid::bigint");
-      expect(options.env.PGOPTIONS).toContain("default_transaction_read_only=on");
-      return { status: 0, stdout: JSON.stringify({ ...source, readOnly: true, pgMajor: 17 }) };
-    }, env, "source");
+    const read = async (readOnly: boolean, fail = false) => {
+      const postgres = new RestorePostgres(env, (command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        expect(command).toBe("psql");
+        expect(args).toEqual(["-X", "-w", "-qAt", "-P", "pager=off", "-v", "ON_ERROR_STOP=1"]);
+        expect(options.env.PGOPTIONS).toContain("default_transaction_read_only=on");
+        return spawn(process.execPath, ["-e", `
+          let received = "";
+          process.stdin.on("data", (chunk) => {
+            received += chunk;
+            if (!received.includes("FROM pg_catalog.pg_control_system()") || !received.includes("d.oid::bigint")) return;
+            const marker = received.match(/restore_[a-f0-9]{48}/u)?.[0];
+            if (!marker) return;
+            if (${fail}) {
+              console.error("transport-sentinel");
+              process.exit(3);
+            }
+            console.log(${JSON.stringify(JSON.stringify({ ...source, readOnly, pgMajor: 17 }))});
+            console.log(marker);
+          });
+        `], options);
+      });
+      const session = postgres.session("source");
+      try { return await session.identity(true); } finally { await session.close(); }
+    };
+    const readSource = await read(true);
     expect(readSource).toEqual(source);
     expect(() => assertDistinctRestoreClusters(readSource, { ...source, databaseOid: 16385, databaseName: "same_cluster_target" })).toThrow("restore/input/separation");
     expect(() => assertDistinctRestoreClusters(readSource, { ...source, systemIdentifier: "18446744073709551614" })).not.toThrow();
-    expect(() => readRestoreIdentity(() => ({ status: 3, stderr: "transport-sentinel" }), env, "source")).toThrow(
-      /^restore\/input\/identity \(source, exit 3\)\. Arrange existing read authority for pg_control_system and use a separate PostgreSQL 17 instance\.$/u,
+    await expect(read(true, true)).rejects.toThrow(
+      /^restore\/identity \(source, exit 3\)\. Arrange existing read authority for pg_control_system and use a separate PostgreSQL 17 instance\.$/u,
     );
-    expect(() => readRestoreIdentity(() => ({ status: 0, stdout: JSON.stringify({ ...source, readOnly: false, pgMajor: 17 }) }), env, "source")).toThrow("restore/input/identity");
+    await expect(read(false)).rejects.toThrow("restore/identity (source)");
   });
 });
 
 describe("public-ci-managed-services fenced archive admission", () => {
   const objects = [
     { key: ["schema", "private", "private", ""] },
-    { key: ["r", "private", "before_owner", ""] },
-    { key: ["column", "private", "before_owner", "value"] },
-    { key: ["policy", "private", "before_owner", "fixture_read"] },
+    { key: ["r", "private", "before_owner", ""], owner: "before_owner", definition: { partitionKey: null, persistence: "p" }, comment: "GRANTED BY before_owner",
+      acl: [{ grantor: "before_owner", grantee: "reader", privilege: "SELECT", grantOption: false }] },
+    { key: ["column", "private", "before_owner", "value"],
+      definition: { type: "text", collation: null, default: "'before_owner'", notNull: false } },
+    { key: ["policy", "private", "before_owner", "fixture_read"], subjects: ["before_owner"],
+      definition: { command: "*", permissive: true, using: "true", check: null } },
     { key: ["S", "private", "fixture_seq", ""] },
   ];
   const role = (name: string) => new Map([["before_owner", "after_owner"], ["reader", "reader"]]).get(name);
@@ -343,6 +365,54 @@ describe("public-ci-managed-services fenced archive admission", () => {
     expect(roleGrantSql(edge, true)).toBe('GRANT "writer" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE;');
     expect(roleRevokeSql(edge, true)).toBe('REVOKE "writer" FROM "postgres";');
     expect(roleGrantSql(edge, false)).toContain('GRANTED BY "cloudsqladmin"');
+  });
+
+  it.each([
+    { selector: "implicit", flags: [] }, { selector: "explicit", flags: ["--provider-profile", "stock"] },
+  ])("pins the $selector stock restore envelope (A2-03)", ({ flags }) => {
+    expect(parseCliArgs(flags).providerProfile).toBe("stock");
+    expect(applyProviderProfileToMigrations([], "stock", new Proxy({}, {
+      get() { throw new Error("stock must not consult the Cloud SQL digest"); },
+    }))).toEqual({ migrations: [], adaptation: null });
+    const envelopeRoles = ["order", 'role"x'];
+    const tempCreates = [{ schema: 'other"schema', schemaOwner: "order", role: 'role"x', keepAfterRestore: false }];
+    expect([
+      buildEnvelopeRoleGrantsSql(envelopeRoles),
+      buildTemporarySchemaCreateGrantSql(tempCreates[0]),
+      buildRestoreEnvelopeRevokesSql({ tempCreates, envelopeRoles, restoreSucceeded: true }),
+    ].join(NL)).toBe([
+      'GRANT "order" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY "postgres";',
+      'GRANT "role""x" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY "postgres";',
+      'SET ROLE "order"; GRANT CREATE ON SCHEMA "other""schema" TO "role""x"; RESET ROLE;',
+      'SET ROLE "order"; REVOKE CREATE ON SCHEMA "other""schema" FROM "role""x"; RESET ROLE;',
+      'REVOKE "order" FROM "postgres" GRANTED BY "postgres";',
+      'REVOKE "role""x" FROM "postgres" GRANTED BY "postgres";',
+    ].join(NL));
+  });
+
+  it("includes PUBLIC in the ordered effective ACL checks without treating it as a membership role (B-4)", async () => {
+    const queries = new Map<string, string>();
+    const session = {
+      async value() { return 1; },
+      async command(sql: string, _check: string, capture: (line: string) => void, reference: string) {
+        queries.set(reference, sql);
+        capture("0");
+      },
+    };
+    const objects = [
+      { key: ["schema", "public", "public", ""], oid: 2200, subid: 0 },
+      { key: ["r", "public", "fixture", ""], oid: 16384, subid: 0 },
+      { key: ["column", "public", "fixture", "value"], oid: 16384, subid: 1 },
+      { key: ["S", "public", "sequence", ""], oid: 16385, subid: 0 },
+      { key: ["routine", "public", "routine", "integer"], oid: 16386, subid: 0 },
+      { key: ["type", "public", "type", ""], oid: 16387, subid: 0 },
+    ];
+    await effectivePrivileges(session, objects, ["fixture_role"]);
+    for (const family of ["database", "schema", "table", "column", "sequence", "function", "type"]) {
+      expect(queries.get("effective " + family)).toContain("UNION ALL SELECT 0::oid,0");
+      expect(queries.get("effective " + family)).toContain("FROM principals r");
+    }
+    expect(queries.get("effective role paths")).not.toContain("SELECT 0::oid");
   });
 
   it("checks exact trigger tag variants and both directions of the declared fence delta (A1-03, A1-07)", () => {

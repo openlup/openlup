@@ -559,6 +559,35 @@ database names. Review comments and settings for secrets before capture.
 The source needs complete read visibility, including FORCE RLS leaves.
 Refresh stale materialized views before the quiet interval.
 
+The hosted profile classifies the listed provider roles and requires an explicit
+role-map entry for every other role except the database owner. Listing a role
+in `--adopter-roles` alone does not classify it. The provider membership
+allowlist is empty. Any membership with an excluded granted role or member
+refuses. The six provider event triggers are checked at capture against exact
+signatures and backing routine definitions. The routine pins use PostgreSQL 17 definitions from
+[Supabase Postgres 17.6.1.166](https://github.com/supabase/postgres/blob/af61232a627931d1da9d392993780cecb6a472de/migrations/schema-17.sql).
+The supported extension set is stock `plpgsql` and optional `pg_trgm` 1.6
+with its installation-owned members and default ACLs. Preflight admits a
+closed set of PostgreSQL 17 dump statements and refuses unsupported DDL,
+including domains and ordinary inheritance.
+Run preflight before fencing to confirm your source matches these pins.
+
+Use routines with a function-local `SET search_path` limited to retained
+schemas or SQL-standard bodies with catalogue-tracked dependencies.
+Declarative partitions must have both endpoints in the selection. Their
+parent and bounds must match at each verification gate.
+A target role that loses source `BYPASSRLS` requires the exact pinned bypass
+policy wherever it depends on RLS access. A selected FORCE RLS table or a
+retained `row_security=off` setting rules out that translation.
+
+On stock PostgreSQL, each role the restore creates needs a matching F0
+bootstrap-issued edge granting that role to the target administrator with
+`ADMIN TRUE, INHERIT FALSE, SET FALSE`. If a role needs temporary schema
+`CREATE`, the source schema needs an explicit ACL. The Cloud SQL profile
+checks whether its restricted administrator can set each retained GUC and
+whether each F0 grantor has a direct ADMIN edge and an executable role scope
+when its grant is replayed.
+
 Keep these JSON files outside the private capture directory. A null delta
 side denotes absence. A null grantee is `PUBLIC`. Use empty arrays for no edits.
 
@@ -589,16 +618,24 @@ DELTA=(--temporary-source-grants ./temporary-source-grants.json)
 "${RESTORE[@]}" --capture-fence-baseline "${DELTA[@]}"
 "${RESTORE[@]}" --preflight-only "${DELTA[@]}"
 "${RESTORE[@]}" "${DELTA[@]}"
-# Start pinned Auth with its own login and wait for health.
+# Prepare the restored Auth login credential while the target remains sealed.
+# Start pinned Auth with that login and wait for health.
 "${RESTORE[@]}" --verify-only "${DELTA[@]}"
 ```
 
-Preflight reads both endpoints and takes the delta only with F5. The two
-capture commands read only the source and write `f0.json` and `f5.json`.
-Apply reads the source and writes the target after archive admission.
-Allow space beside the capture directory for the archive and SQL spool.
-Apply publishes `restored.json` after COMMIT. Verify reads both endpoints
-with rollback-only target inspection. Verify before login or traffic.
+Preflight reads both endpoints and reports the effective schemas and each
+role's preserve, map or exclude disposition. Supply the delta to preflight
+only with F5. The two capture commands read only the source and write
+`f0.json` and `f5.json`. Apply writes the target after archive admission
+and publishes `restored.json` after COMMIT. Allow space beside the capture
+directory for the archive and SQL spool.
+
+After apply, use your target credential management process to set the
+password for the restored Auth login. The capture and restore do not carry
+role passwords. Give pinned Auth its own target login and JWT credentials.
+Keep the target sealed while Auth starts and completes its health check.
+Verify reads both endpoints with rollback-only target inspection. Run it
+before login, refresh or routing traffic.
 
 For F5 drift, reestablish quiescence and copy the byte-identical F0 to a new
 private directory. Recapture F5 with the original options and delta. If F0

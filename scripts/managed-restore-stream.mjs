@@ -2,14 +2,17 @@ import { createReadStream } from "node:fs";
 import { tokenizeSecurityDefinerStatements } from "./migrations/security-definer.ts";
 import { extractAclRoles, extractAclTocLines, quoteIdent } from "./public-ci-managed-services.mjs";
 import { RestoreFailure } from "./managed-restore-pg.mjs";
-import { literal, qualified } from "./managed-restore-catalog.mjs";
+import { equal, literal, PRIVILEGES, qualified } from "./managed-restore-catalog.mjs";
 
 const MAX_STATEMENT = 8 * 1024 * 1024;
 export const identifier = (token) => token?.kind === "word" ? token.value.toLowerCase() : token?.kind === "quoted" ? token.value : null;
 export const word = (token) => token?.kind === "word" ? token.value.toUpperCase() : null;
 const symbol = (token, value) => token?.kind === "symbol" && token.value === value;
 const isString = (token) => token?.kind === "string" || token?.kind === "escape-string";
-const isRoleSubject = (token) => word(token) === "PUBLIC" || identifier(token) !== null;
+const cleanTokens = (tokens) => tokens.map(({ kind, value }) =>
+  [kind, kind === "word" ? value.toLowerCase() : value]);
+const matchesSql = (tokens, sql, ref) => typeof sql === "string"
+  && equal(cleanTokens(tokens), cleanTokens(sqlTokens(sql, ref, { complete: false }).flat()));
 
 export function sqlTokens(text, reference, { complete = true, check = "stream" } = {}) {
   try {
@@ -81,6 +84,14 @@ function kindAt(tokens, index) {
   return [word(tokens[index]), index + 1];
 }
 
+const DEFAULT_FAMILIES = new Map([
+  ["TABLES", ["r", "table"]], ["SEQUENCES", ["S", "sequence"]], ["FUNCTIONS", ["f", "function"]],
+  ["ROUTINES", ["f", "function"]], ["TYPES", ["T", "type"]], ["SCHEMAS", ["n", "schema"]],
+]);
+const ACL_KINDS = new Map([
+  ["TABLE", "table"], ["SEQUENCE", "sequence"], ["SCHEMA", "schema"], ["TYPE", "type"],
+  ["FUNCTION", "function"], ["PROCEDURE", "function"],
+]);
 const ACL_PROOF_FAMILIES = new Map([
   ["TABLE", ["pg_class", "relacl", "relowner", "r", "regclass", ["SELECT", "INSERT", "UPDATE", "DELETE", "REFERENCES", "TRIGGER", "TRUNCATE", "MAINTAIN"]]],
   ["SEQUENCE", ["pg_class", "relacl", "relowner", "s", "regclass", ["SELECT", "UPDATE", "USAGE"]]],
@@ -113,19 +124,17 @@ function verifiedImplicitAcl({ statement, kind, operand, privilege, grantee, gra
 
 // Archive SQL is checked once before writes and again when it is consumed.
 // Mutation permissions and role rewrites come from the same inventory both times.
-export function archiveGrammar({ objects, extensions, projectRole, targetProfile, stripGrantor, data, aclOnly = false }) {
-  const byKind = new Map();
-  for (const { key: [kind, schema, name, signature] } of objects) {
-    const key = JSON.stringify([kind, schema, name]);
-    const entries = byKind.get(key) ?? [];
-    entries.push(signature);
-    byKind.set(key, entries);
+export function archiveGrammar({ objects, defaults = [], extensions, projectRole, targetProfile, stripGrantor, data }) {
+  const inventory = new Map();
+  for (const entry of objects) {
+    const key = JSON.stringify(entry.key.slice(0, 3));
+    const entries = inventory.get(key) ?? [];
+    entries.push(entry);
+    inventory.set(key, entries);
   }
-  const has = (kind, schema, name) => byKind.has(JSON.stringify([kind, schema, name]));
-  const objectFound = (kinds, operand) => operand && kinds.some((kind) => {
-    const schema = kind === "schema" ? operand.name : operand.schema;
-    return schema !== null && has(kind, schema, operand.name);
-  });
+  const lookup = (kind, schema, name) => inventory.get(JSON.stringify([kind, schema, name])) ?? [];
+  const find = (kinds, operand) => operand ? kinds.flatMap((kind) =>
+    lookup(kind, kind === "schema" ? operand.name : operand.schema, operand.name)).find(Boolean) : undefined;
   let grantContext = null;
   let seenDefinition = false;
   return {
@@ -149,24 +158,39 @@ export function archiveGrammar({ objects, extensions, projectRole, targetProfile
         if (target !== source) edits.push([token.start, token.end, quoteIdent(target)]);
         return target;
       };
-      const object = (kinds, index) => {
+      const object = (kinds, index, mode) => {
         const operand = nameAt(tokens, index);
-        if (!objectFound(kinds, operand)) refuse();
-        return operand;
+        let entry = find(kinds, operand);
+        if (!entry || kinds.includes("schema") && operand.schema !== null) refuse();
+        if (kinds.includes("routine")) {
+          const close = closeParen(tokens, operand.end);
+          if (close < 0) refuse();
+          const args = tokens.slice(operand.end + 1, close);
+          entry = lookup("routine", operand.schema, operand.name).find(({ key, definition }) =>
+            (mode.kind === "PROCEDURE" ? definition.kind === "p" : ["f", "w"].includes(definition.kind))
+            && (mode.create ? [definition.arguments] : [key[3], definition.identityArguments])
+              .some((signature) => matchesSql(args, signature, reference)));
+          if (!entry) refuse();
+          operand.end = close + 1;
+        }
+        return { ...operand, entry };
       };
+      const part = (kind, operand, name) => lookup(kind, operand.schema, operand.name).find(({ key }) => key[3] === name);
       const roleList = (start, end) => {
-        if (start >= end) refuse();
+        if (start >= end || (end - start) % 2 !== 1) refuse();
+        const subjects = [];
         for (let index = start; index < end; index += 2) {
-          if (!isRoleSubject(tokens[index]) || index > start && !symbol(tokens[index - 1], ",")) refuse();
+          if (index > start && !symbol(tokens[index - 1], ",")) refuse();
+          subjects.push(word(tokens[index]) === "PUBLIC" ? null : identifier(tokens[index]));
           role(index, true);
         }
-        if ((end - start) % 2 !== 1) refuse();
+        return subjects;
       };
       const namedPart = (kind, partIndex, relationIndex) => {
-        const part = identifier(tokens[partIndex]);
         const operand = object(KINDS.get("TABLE"), relationIndex);
-        if (!byKind.get(JSON.stringify([kind, operand.schema, operand.name]))?.includes(part)) refuse();
-        return operand;
+        const row = part(kind, operand, identifier(tokens[partIndex]));
+        if (!row) refuse();
+        return { ...operand, part: row };
       };
       if (PROLOGUE.has(exact)) {
         if (grantContext || (seenDefinition && !exact.startsWith("SET default_"))) refuse();
@@ -180,13 +204,13 @@ export function archiveGrammar({ objects, extensions, projectRole, targetProfile
       if (initial === "SET") {
         const index = word(tokens[1]) === "SESSION" && word(tokens[2]) === "AUTHORIZATION" ? 3 : word(tokens[1]) === "ROLE" ? 2 : -1;
         if (index < 0 || tokens.length !== index + 2 || grantContext !== null) refuse();
-        grantContext = { role: role(index), used: false };
+        grantContext = { source: identifier(tokens[index]), role: role(index), used: false };
         return { sql: text.slice(0, tokens[0].start) + "SET ROLE " + quoteIdent(grantContext.role) + ";" };
       }
       seenDefinition = true;
       const defaultGrant = initial === "ALTER" && word(tokens[1]) === "DEFAULT" && word(tokens[2]) === "PRIVILEGES";
       const acl = defaultGrant || initial === "GRANT" || initial === "REVOKE";
-      if (grantContext && !acl || aclOnly && !acl) refuse();
+      if (grantContext && !acl) refuse();
       let copy = false;
       let implicitAcl = null;
       if (acl) {
@@ -196,43 +220,97 @@ export function archiveGrammar({ objects, extensions, projectRole, targetProfile
         const to = seekTopLevel(tokens, on + 1, [word(tokens[op]) === "GRANT" ? "TO" : "FROM"]);
         if (on <= op || to <= on) refuse();
         let aclKind;
-        let aclOperand;
+        let operand;
+        let entry;
+        let family;
         if (defaultGrant) {
           let index = 3;
-          if (word(tokens[index]) === "FOR" && ["ROLE", "USER"].includes(word(tokens[index + 1]))) { role(index + 2); index += 3; }
-          if (word(tokens[index]) === "IN" && word(tokens[index + 1]) === "SCHEMA") { object(["schema"], index + 2); index += 3; }
-          if (index !== op || to !== on + 2 || !["TABLES", "SEQUENCES", "FUNCTIONS", "ROUTINES", "TYPES", "SCHEMAS"].includes(word(tokens[on + 1]))) refuse();
+          let owner = grantContext?.source;
+          if (word(tokens[index]) === "FOR" && ["ROLE", "USER"].includes(word(tokens[index + 1]))) {
+            owner = identifier(tokens[index + 2]);
+            role(index + 2);
+            index += 3;
+          }
+          let schema = null;
+          if (word(tokens[index]) === "IN" && word(tokens[index + 1]) === "SCHEMA") {
+            const scope = object(["schema"], index + 2);
+            schema = scope.name;
+            index = scope.end;
+          }
+          const [kind, group] = DEFAULT_FAMILIES.get(word(tokens[on + 1])) ?? [];
+          family = group;
+          entry = defaults.find((row) => row.kind === kind && row.schema === schema && row.owner === owner);
+          if (!entry || index !== op || to !== on + 2) refuse();
         } else {
           const [kind, index] = kindAt(tokens, on + 1);
-          const explicit = KINDS.get(kind);
-          const operand = object(explicit ?? KINDS.get("TABLE"), explicit ? index : on + 1);
-          aclKind = explicit ? kind : "TABLE";
-          aclOperand = operand;
-          if (!explicit || !explicit.includes("routine")) {
-            if (operand.end !== to) refuse();
-          } else if (!symbol(tokens[operand.end], "(") || !symbol(tokens[to - 1], ")")) refuse();
+          aclKind = ACL_KINDS.has(kind) ? kind : "TABLE";
+          family = ACL_KINDS.get(aclKind);
+          operand = object(KINDS.get(aclKind), aclKind === kind ? index : on + 1, { kind: aclKind });
+          entry = operand.entry;
+          if (operand.end !== to) refuse();
         }
-        const tail = seekTopLevel(tokens, to + 1, ["WITH", "GRANTED", "CASCADE", "RESTRICT"]);
-        roleList(to + 1, tail < 0 ? tokens.length - 1 : tail);
-        const by = seekTopLevel(tokens, to + 1, ["GRANTED"]);
-        if (by >= 0) {
-          if (word(tokens[by + 1]) !== "BY" || !identifier(tokens[by + 2])) refuse();
-          const sourceGrantor = identifier(tokens[by + 2]);
-          const targetGrantor = role(by + 2);
-          if (targetProfile === "cloudsql" && stripGrantor(sourceGrantor, targetGrantor, grantContext?.role)) {
-            const optionOnly = word(tokens[op]) === "REVOKE" && word(tokens[op + 1]) === "GRANT";
-            const privilegeIndex = optionOnly ? op + 4 : op + 1;
-            const grantOption = word(tokens[tail]) === "WITH";
-            if (defaultGrant || on !== privilegeIndex + 1 || by + 3 !== tokens.length - 1
-              || (grantOption ? by !== to + 5 || word(tokens[tail + 1]) !== "GRANT" || word(tokens[tail + 2]) !== "OPTION" : by !== to + 2)
-              || optionOnly && (word(tokens[op + 2]) !== "OPTION" || word(tokens[op + 3]) !== "FOR")) refuse();
-            implicitAcl = { kind: aclKind, operand: aclOperand, privilege: word(tokens[privilegeIndex]),
-              grantee: word(tokens[to + 1]) === "PUBLIC" ? null : projectRole(identifier(tokens[to + 1])),
-              grantor: targetGrantor, grant: word(tokens[op]) === "GRANT", grantOption, optionOnly };
-            const prev = edits.at(-1);
-            if (prev?.[0] === tokens[by + 2].start) edits.pop();
-            edits.push([tokens[by].start, tokens[by + 2].end, ""]);
+        const grant = word(tokens[op]) === "GRANT";
+        const optionOnly = !grant && word(tokens[op + 1]) === "GRANT";
+        if (optionOnly && tokens.slice(op + 1, op + 4).map(word).join(" ") !== "GRANT OPTION FOR") refuse();
+        const tail = seekTopLevel(tokens, to + 1, ["WITH", "GRANTED"]);
+        const grantees = roleList(to + 1, tail < 0 ? tokens.length - 1 : tail);
+        let end = tail < 0 ? tokens.length - 1 : tail;
+        const grantOption = grant && tokens.slice(end, end + 3).map(word).join(" ") === "WITH GRANT OPTION";
+        if (grantOption) end += 3;
+        const by = end;
+        const explicit = word(tokens[by]) === "GRANTED" && word(tokens[by + 1]) === "BY";
+        const sourceGrantor = explicit ? identifier(tokens[by + 2]) : grantContext?.source ?? entry.owner;
+        if (explicit) end += 3;
+        if (end !== tokens.length - 1 || !sourceGrantor) refuse();
+        const targetGrantor = explicit ? role(by + 2) : null;
+        const strip = explicit && targetProfile === "cloudsql" && stripGrantor(sourceGrantor, targetGrantor, grantContext?.role);
+        if (grantContext && grantContext.source !== sourceGrantor) refuse();
+        let privilegeCount = 0;
+        for (let index = op + (optionOnly ? 4 : 1); index < on;) {
+          const privilege = word(tokens[index++]);
+          let rows = [entry];
+          let privileges = PRIVILEGES.get(family);
+          if (symbol(tokens[index], "(")) {
+            if (family !== "table" || defaultGrant) refuse();
+            const close = closeParen(tokens, index);
+            if (close < 0 || close >= on || (close - index) % 2 !== 0) refuse();
+            rows = [];
+            for (let field = index + 1; field < close; field += 2) {
+              if (field > index + 1 && !symbol(tokens[field - 1], ",")) refuse();
+              const column = part("column", operand, identifier(tokens[field]));
+              if (!column || rows.includes(column)) refuse();
+              rows.push(column);
+            }
+            index = close + 1;
+            privileges = PRIVILEGES.get("column");
           }
+          if (privilege !== "ALL" && !privileges.includes(privilege)) refuse();
+          privilegeCount += 1;
+          for (const row of rows) {
+            for (const grantee of grantees) {
+              const matches = (acl, name, option) => acl.some((item) => item.grantor === sourceGrantor
+                && item.grantee === grantee && (!name || item.privilege === name)
+                && (option === undefined || item.grantOption === option));
+              const final = row.acl ?? [];
+              const initial = row.initialAcl ?? [];
+              const admissible = grant ? (privilege === "ALL" ? privileges : [privilege]).every((name) =>
+                matches(final, name, grantOption) || matches(initial, name, grantOption))
+                : matches([...initial, ...final], privilege === "ALL" ? null : privilege, optionOnly ? true : undefined);
+              if (!admissible) refuse();
+            }
+          }
+          if (strip) {
+            if (defaultGrant || rows[0] !== entry || grantees.length !== 1 || privilegeCount !== 1 || index !== on) refuse();
+            implicitAcl = { kind: aclKind, operand, privilege, grantee: grantees[0] === null ? null : projectRole(grantees[0]),
+              grantor: targetGrantor, grant, grantOption, optionOnly };
+          }
+          if (index < on && (!symbol(tokens[index++], ",") || index === on)) refuse();
+        }
+        if (!privilegeCount) refuse();
+        if (strip) {
+          const prev = edits.at(-1);
+          if (prev?.[0] === tokens[by + 2].start) edits.pop();
+          edits.push([tokens[by].start, tokens[by + 2].end, ""]);
         }
         if (grantContext) grantContext.used = true;
       } else if (initial === "COPY") {
@@ -241,7 +319,7 @@ export function archiveGrammar({ objects, extensions, projectRole, targetProfile
         let index = operand.end;
         if (!symbol(tokens[index++], "(")) refuse();
         const seen = new Set();
-        const available = byKind.get(JSON.stringify(["column", operand.schema, operand.name])) ?? [];
+        const available = lookup("column", operand.schema, operand.name).map(({ key }) => key[3]);
         while (!symbol(tokens[index], ")")) {
           const column = identifier(tokens[index++]);
           if (!available.includes(column) || seen.has(column)) refuse();
@@ -254,12 +332,13 @@ export function archiveGrammar({ objects, extensions, projectRole, targetProfile
       } else if (initial === "SELECT") {
         if (!data || !/^SELECT pg_catalog\.setval\('(?:[^']|'')+', -?\d+, (?:true|false)\);$/u.test(exact)) refuse();
         const [sequence, ...extra] = sqlTokens(tokens[5].value, reference, { complete: false });
-        if (extra.length || sequence?.length !== 3 || !objectFound(["S"], nameAt(sequence, 0))) refuse();
+        if (extra.length || sequence?.length !== 3 || !find(["S"], nameAt(sequence, 0))) refuse();
       } else if (initial === "CREATE" || initial === "ALTER") {
         let index = 1;
-        if (initial === "CREATE" && ["UNIQUE", "UNLOGGED"].includes(word(tokens[index]))) index += 1;
+        const modifier = initial === "CREATE" && ["UNIQUE", "UNLOGGED"].includes(word(tokens[index])) ? word(tokens[index++]) : null;
         const [kind, afterKind] = kindAt(tokens, index);
         index = afterKind;
+        if (modifier && (modifier === "UNIQUE" ? kind !== "INDEX" : kind !== "TABLE")) refuse();
         if (word(tokens[index]) === "ONLY" && initial === "ALTER" && kind === "TABLE") index += 1;
         if (kind === "EXTENSION") {
           if (initial !== "CREATE" || word(tokens[index]) !== "IF" || word(tokens[index + 1]) !== "NOT" || word(tokens[index + 2]) !== "EXISTS") refuse();
@@ -270,56 +349,89 @@ export function archiveGrammar({ objects, extensions, projectRole, targetProfile
         }
         if (PART_KINDS.has(kind?.toLowerCase())) {
           if (initial !== "CREATE") refuse();
-          const on = seekTopLevel(tokens, index + 1, ["ON", "TO"]);
+          const on = seekTopLevel(tokens, index + 1, [kind === "RULE" ? "TO" : "ON"]);
           if (on < 0) refuse();
-          namedPart(kind.toLowerCase(), index, on + 1);
+          const operand = namedPart(kind.toLowerCase(), index, on + 1);
           if (kind === "POLICY") {
-            const to = seekTopLevel(tokens, on + 1, ["TO"]);
-            if (to >= 0) {
-              const end = seekTopLevel(tokens, to + 1, ["USING", "WITH"]);
-              roleList(to + 1, end < 0 ? tokens.length - 1 : end);
-            }
-          }
+            if (on !== index + 1) refuse();
+            const to = seekTopLevel(tokens, operand.end, ["TO"]);
+            const end = seekTopLevel(tokens, operand.end, ["USING", "WITH"]);
+            const roles = to < 0 ? [null] : roleList(to + 1, end < 0 ? tokens.length - 1 : end);
+            const { command, permissive, using, check } = operand.part.definition;
+            const mode = permissive ? "" : " AS RESTRICTIVE";
+            const policyCommand = { r: "SELECT", a: "INSERT", w: "UPDATE", d: "DELETE", "*": "" }[command];
+            const action = policyCommand ? " FOR " + policyCommand : "";
+            if (!equal([...roles].sort(), [...operand.part.subjects].sort())
+              || !matchesSql(tokens.slice(operand.end, to < 0 ? end < 0 ? -1 : end : to), mode + action, reference)
+              || !matchesSql(tokens.slice(end < 0 ? -1 : end, -1), (using === null ? "" : "USING (" + using + ") ")
+                + (check === null ? "" : "WITH CHECK (" + check + ")"), reference)) refuse();
+          } else if (!matchesSql(tokens.slice(0, -1), operand.part.definition.sql.replace(/;\s*$/u, ""), reference)) refuse();
         } else if (kind === "INDEX" && initial === "CREATE") {
           const name = identifier(tokens[index]);
           const on = seekTopLevel(tokens, index + 1, ["ON"]);
           if (on < 0 || on !== index + 1) refuse();
           const operand = object(KINDS.get("TABLE"), word(tokens[on + 1]) === "ONLY" ? on + 2 : on + 1);
-          if (!KINDS.get("INDEX").some((k) => has(k, operand.schema, name))) refuse();
+          const entry = find(KINDS.get("INDEX"), { schema: operand.schema, name });
+          if (!entry || !matchesSql(tokens.slice(0, -1), entry.definition.definition, reference)) refuse();
         } else {
-          const kinds = KINDS.get(kind);
-          if (!kinds) refuse();
-          const operand = object(kinds, index);
-          const owner = seekTopLevel(tokens, operand.end, ["OWNER"]);
-          if (owner >= 0 && initial === "ALTER") {
-            if (word(tokens[owner + 1]) !== "TO" || tokens.length !== owner + 4) refuse();
-            role(owner + 2);
+          const kinds = kind === "TABLE" && initial === "CREATE" ? ["r", "p"] : KINDS.get(kind);
+          if (!kinds || kind === "DOMAIN") refuse();
+          const operand = object(kinds, index, { kind, create: initial === "CREATE" });
+          if (operand.entry.extension) refuse();
+          const owner = initial === "ALTER" && word(tokens[operand.end]) === "OWNER";
+          if (owner) {
+            if (word(tokens[operand.end + 1]) !== "TO" || tokens.length !== operand.end + 4
+              || identifier(tokens[operand.end + 2]) !== operand.entry.owner) refuse();
+            role(operand.end + 2);
           }
           if (kind === "SCHEMA") {
-            if (initial === "CREATE" && tokens.length !== operand.end + 1 || initial === "ALTER" && owner !== operand.end) refuse();
+            if (initial === "CREATE" ? tokens.length !== operand.end + 1 : !owner) refuse();
             return { sql: text.slice(0, tokens[0].start) };
           }
           if (initial === "CREATE") {
-            if (kind === "TABLE" && !symbol(tokens[operand.end], "(")) refuse();
-            if (kind === "MATERIALIZED VIEW" && tokens.slice(-4, -1).map(word).join(" ") !== "WITH NO DATA") refuse();
+            const tail = tokens.slice(operand.end, -1);
+            const { definition } = operand.entry;
+            if (kind === "TABLE" && ((modifier === "UNLOGGED") !== (definition.persistence === "u")
+              || !admittedTable(tail, operand, part, reference))) refuse();
+            if (kind === "VIEW" || kind === "MATERIALIZED VIEW") {
+              const view = "AS " + definition.definition.trimEnd().replace(/;$/u, "")
+                + (kind === "MATERIALIZED VIEW" ? " WITH NO DATA" : "");
+              if (!matchesSql(tail, view, reference)) refuse();
+            }
+            if (kind === "SEQUENCE" && !matchesSql(tail,
+              (definition.sequence.type === "bigint" ? "" : "AS " + definition.sequence.type + " ")
+              + sequenceOptions(definition.sequence), reference)) refuse();
+            if (kind === "TYPE" && (definition.kind !== "e"
+              || !matchesSql(tail, "AS ENUM (" + definition.labels.map(literal).join(", ") + ")", reference))) refuse();
+            if (kinds.includes("routine") && !matchesSql(tokens.slice(0, -1),
+              operand.entry.definition.sql.replace(/^CREATE OR REPLACE /u, "CREATE ").replace(/;\s*$/u, ""), reference)) refuse();
           }
-          if (initial === "ALTER" && owner < 0 && !admittedAlter(kind, tokens, operand, byKind, objectFound)) refuse();
+          if (initial === "ALTER" && !owner && !admittedAlter(kind, tokens, operand, part, find, reference)) refuse();
         }
       } else if (initial === "COMMENT") {
         if (word(tokens[1]) !== "ON") refuse();
         const [kind, index] = kindAt(tokens, 2);
         const is = seekTopLevel(tokens, index, ["IS"]);
         if (is < 0 || tokens.length !== is + 3 || (!isString(tokens[is + 1]) && word(tokens[is + 1]) !== "NULL")) refuse();
+        let entry;
         if (kind === "EXTENSION") {
-          if (!extensions.has(identifier(tokens[index])) || is !== index + 1) refuse();
+          entry = extensions.get(identifier(tokens[index]));
+          if (!entry || is !== index + 1) refuse();
         } else if (kind === "COLUMN") {
           const operand = object(KINDS.get("TABLE"), index);
-          if (!symbol(tokens[operand.end], ".") || is !== operand.end + 2
-            || !byKind.get(JSON.stringify(["column", operand.schema, operand.name]))?.includes(identifier(tokens[operand.end + 1]))) refuse();
+          if (!symbol(tokens[operand.end], ".") || is !== operand.end + 2) refuse();
+          entry = part("column", operand, identifier(tokens[operand.end + 1]));
         } else if (PART_KINDS.has(kind?.toLowerCase())) {
           if (word(tokens[index + 1]) !== "ON") refuse();
-          namedPart(kind.toLowerCase(), index, index + 2);
-        } else object(KINDS.get(kind) ?? [], index);
+          const operand = namedPart(kind.toLowerCase(), index, index + 2);
+          if (operand.end !== is) refuse();
+          entry = operand.part;
+        } else {
+          const operand = object(KINDS.get(kind) ?? [], index, { kind });
+          if (operand.end !== is) refuse();
+          entry = operand.entry;
+        }
+        if (!entry || entry.comment !== (isString(tokens[is + 1]) ? tokens[is + 1].value : null)) refuse();
       } else if (initial === "REFRESH" && word(tokens[1]) === "MATERIALIZED" && word(tokens[2]) === "VIEW") {
         if (!data || tokens.length !== object(["m"], 3).end + 1) refuse();
       } else refuse();
@@ -335,42 +447,115 @@ export function archiveGrammar({ objects, extensions, projectRole, targetProfile
   };
 }
 
-function admittedAlter(kind, tokens, operand, byKind, objectFound) {
-  const { end: index, schema, name } = operand;
+function closeParen(tokens, start) {
+  if (!symbol(tokens[start], "(")) return -1;
+  let depth = 1;
+  for (let index = start + 1; index < tokens.length; index += 1) {
+    if (symbol(tokens[index], "(")) depth += 1;
+    if (symbol(tokens[index], ")") && --depth === 0) return index;
+  }
+  return -1;
+}
+
+function admittedTable(tail, operand, part, reference) {
+  const close = closeParen(tail, 0);
+  if (close < 0) return false;
+  const { partitionKey } = operand.entry.definition;
+  if (!matchesSql(tail.slice(close + 1), partitionKey ? "PARTITION BY " + partitionKey : "", reference)) return false;
+  let start = 1;
+  let depth = 0;
+  const seen = new Set();
+  for (let index = start; index <= close; index += 1) {
+    if (depth === 0 && (index === close || symbol(tail[index], ","))) {
+      const field = tail.slice(start, index);
+      start = index + 1;
+      const isConstraint = word(field[0]) === "CONSTRAINT";
+      const name = identifier(field[isConstraint ? 1 : 0]);
+      const row = part(isConstraint ? "constraint" : "column", operand, name);
+      if (!row || seen.has(row)) return false;
+      seen.add(row);
+      const column = row.definition;
+      if (isConstraint) {
+        if (!matchesSql(field.slice(2), column.sql, reference)) return false;
+        continue;
+      }
+      const type = column.type + (column.collation && column.collation !== '"default"' ? " COLLATE " + column.collation : "");
+      const generated = column.generated === "s" ? " GENERATED ALWAYS AS (" + column.default + ") STORED" : null;
+      const defaultValue = column.default !== null && " DEFAULT " + column.default;
+      const defaults = generated ? [generated] : defaultValue ? ["", defaultValue] : [""];
+      const nullability = column.notNull ? ["", " NOT NULL"] : [""];
+      if (!defaults.some((value) => nullability.some((notNull) => matchesSql(field.slice(1), type + value + notNull, reference)))) return false;
+    } else if (symbol(tail[index], "(") || symbol(tail[index], "[")) depth += 1;
+    else if (symbol(tail[index], ")") || symbol(tail[index], "]")) depth -= 1;
+  }
+  return true;
+}
+
+function sequenceOptions({ type, start, increment, min, max, cache, cycle }) {
+  const limits = { smallint: "32768", integer: "2147483648", bigint: "9223372036854775808" };
+  const ascending = BigInt(increment) > 0n;
+  const defaultMin = ascending ? "1" : "-" + limits[type];
+  const defaultMax = ascending ? String(BigInt(limits[type]) - 1n) : "-1";
+  return `START WITH ${start} INCREMENT BY ${increment} ${min === defaultMin ? "NO MINVALUE" : "MINVALUE " + min}
+    ${max === defaultMax ? "NO MAXVALUE" : "MAXVALUE " + max} CACHE ${cache}${cycle ? " CYCLE" : ""}`;
+}
+
+function admittedAlter(kind, tokens, operand, part, find, reference) {
+  const { end: index, schema, name, entry } = operand;
   const next = word(tokens[index]);
   const following = word(tokens[index + 1]);
-  const part = nameAt(tokens, index + 2);
+  const child = nameAt(tokens, index + 2);
   const exactTail = (words) => tokens.slice(index, -1).map(word).join(" ") === words;
   if (kind === "SEQUENCE") {
-    if (next !== "OWNED" || following !== "BY" || !objectFound(["r", "p"], part)) return false;
-    return symbol(tokens[part.end], ".") && part.end + 3 === tokens.length
-      && byKind.get(JSON.stringify(["column", part.schema, part.name]))?.includes(identifier(tokens[part.end + 1]));
+    return next === "OWNED" && following === "BY" && child?.schema && symbol(tokens[child.end], ".")
+      && child.end + 3 === tokens.length
+      && equal(entry.definition.ownedBy, [child.schema, child.name, identifier(tokens[child.end + 1])]);
   }
-  if (kind === "INDEX") return next === "ATTACH" && following === "PARTITION" && objectFound(["i", "I"], part)
-    && tokens.length === part.end + 1;
+  if (next === "ATTACH" && following === "PARTITION" && ["TABLE", "INDEX"].includes(kind)) {
+    const row = find(KINDS.get(kind), child);
+    if (!row || !equal(row.definition.parent, [schema, name])) return false;
+    return kind === "INDEX" ? tokens.length === child.end + 1
+      : matchesSql(tokens.slice(child.end, -1), row.definition.partition, reference);
+  }
   if (kind !== "TABLE") return false;
   if (next === "ADD" && following === "CONSTRAINT") {
-    return byKind.get(JSON.stringify(["constraint", schema, name]))?.includes(identifier(tokens[index + 2]));
+    const constraint = part("constraint", operand, identifier(tokens[index + 2]));
+    return constraint && matchesSql(tokens.slice(index + 3, -1), constraint.definition.sql, reference);
   }
   if (next === "ALTER" && following === "COLUMN") {
-    if (!byKind.get(JSON.stringify(["column", schema, name]))?.includes(identifier(tokens[index + 2]))) return false;
-    const operation = word(tokens[index + 3]);
-    const action = word(tokens[index + 4]);
-    return operation === "SET" && ["DEFAULT", "STATISTICS", "STORAGE", "COMPRESSION"].includes(action)
-      || operation === "ADD" && action === "GENERATED";
+    const columnName = identifier(tokens[index + 2]);
+    const column = part("column", operand, columnName)?.definition;
+    if (!column) return false;
+    const tail = tokens.slice(index + 3, -1);
+    const [operation, action] = tail.map(word);
+    if (operation === "SET" && action === "DEFAULT") return matchesSql(tail.slice(2), column.default, reference);
+    if (operation === "ADD" && action === "GENERATED") {
+      const mode = column.identity === "a" ? "ALWAYS" : column.identity === "d" ? "BY DEFAULT" : null;
+      const sequenceStart = mode === "ALWAYS" ? 7 : 8;
+      if (!mode || tail.slice(0, sequenceStart).map(word).join(" ") !== "ADD GENERATED " + mode + " AS IDENTITY  SEQUENCE"
+        || !symbol(tail[sequenceStart - 2], "(") || word(tail[sequenceStart]) !== "NAME") return false;
+      const sequence = nameAt(tail, sequenceStart + 1);
+      const row = find(["S"], sequence);
+      if (!row || !equal(row.definition.ownedBy, [schema, name, columnName]) || !symbol(tail.at(-1), ")")) return false;
+      return matchesSql(tail.slice(sequence.end, -1), sequenceOptions(row.definition.sequence), reference);
+    }
+    const setting = { STATISTICS: column.statistics, STORAGE: { p: "PLAIN", e: "EXTERNAL", m: "MAIN", x: "EXTENDED" }[column.storage],
+      COMPRESSION: { p: "pglz", l: "lz4" }[column.compression] }[action];
+    return operation === "SET" && setting != null && matchesSql(tail.slice(2), String(setting), reference);
   }
-  if (next === "ATTACH" && following === "PARTITION") return objectFound(["r", "p"], part);
-  if (next === "REPLICA" && following === "IDENTITY") return ["DEFAULT", "FULL", "NOTHING", "USING"].includes(word(tokens[index + 2]));
-  if (["ENABLE", "DISABLE", "FORCE"].some((action) => exactTail(action + " ROW LEVEL SECURITY"))
-    || exactTail("NO FORCE ROW LEVEL SECURITY")) return true;
+  if (next === "REPLICA" && following === "IDENTITY") {
+    return exactTail("REPLICA IDENTITY " + { d: "DEFAULT", f: "FULL", n: "NOTHING" }[entry.definition.replicaIdentity]);
+  }
+  if (exactTail("ENABLE ROW LEVEL SECURITY")) return entry.definition.rls;
+  if (exactTail("FORCE ROW LEVEL SECURITY")) return entry.definition.force;
   if (["ENABLE", "DISABLE"].includes(next)) {
     const action = ["REPLICA", "ALWAYS"].includes(following) ? index + 2 : index + 1;
     const member = word(tokens[action])?.toLowerCase();
+    const enabled = next === "DISABLE" ? "D" : { REPLICA: "R", ALWAYS: "A" }[following] ?? "O";
     return ["trigger", "rule"].includes(member) && tokens.length === action + 3
-      && byKind.get(JSON.stringify([member, schema, name]))?.includes(identifier(tokens[action + 1]));
+      && part(member, operand, identifier(tokens[action + 1]))?.definition.enabled === enabled;
   }
-  return next === "CLUSTER" && following === "ON" && tokens.length === index + 4
-    && objectFound(["i", "I"], { schema, name: identifier(tokens[index + 2]) });
+  return false;
 }
 
 function advanceSql(line, state, onStatement, refuse) {
@@ -402,7 +587,8 @@ function advanceSql(line, state, onStatement, refuse) {
       state.dollar = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.exec(line.slice(index))?.[0] ?? null;
       index += state.dollar?.length ?? 1;
       state.hasSql = true;
-    } else if (character === ";") {
+    } else if (character === ";" && (!state.atomic || line === "END;\n")) {
+      state.atomic = false;
       const frame = onStatement(line.slice(start, index + 1));
       state.hasSql = false;
       start = ++index;
@@ -478,6 +664,7 @@ export async function* frameArchive(source, grammar, observe = () => {}) {
       }
       continue;
     }
+    if (state.hasSql && !state.quote && !state.dollar && !state.block && /^ +BEGIN ATOMIC\n$/u.test(line)) state.atomic = true;
     const frames = [];
     const remainder = advanceSql(line, state, (fragment) => {
       if (closed) refuse();
@@ -494,7 +681,7 @@ export async function* frameArchive(source, grammar, observe = () => {}) {
     if (!copy) sql += remainder;
     if (Buffer.byteLength(sql) > MAX_STATEMENT || closed && state.hasSql) refuse();
   }
-  if (length || copy || state.hasSql || state.block || state.quote || state.dollar || wrapper && !closed) refuse();
+  if (length || copy || state.hasSql || state.atomic || state.block || state.quote || state.dollar || wrapper && !closed) refuse();
   grammar.finish(refuse);
   if (sql.trim()) yield Buffer.from(sql);
 }

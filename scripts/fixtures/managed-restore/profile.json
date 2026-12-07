@@ -1,11 +1,4 @@
 {
   "excludedTestExtension": {"name":"hstore","schemas":["extensions"]},
-  "additionalProviderAclGrantor": "before_owner",
-  "additionalRoles": [
-    {"name":"fixture_reader","action":"preserve"},
-    {"name":"fixture_loader","action":"preserve"},
-    {"name":"fixture_fence_only","action":"preserve"},
-    {"name":"openlup_channel_purchase_writer","action":"preserve"},
-    {"name":"fixture_metadata","action":"preserve"}
-  ]
+  "additionalProviderAclGrantor": "before_owner"
 }
