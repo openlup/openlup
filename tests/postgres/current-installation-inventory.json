@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 259,
-        "exactTailCount": 149,
-        "objectInventorySha256": "9305bda129400f49dd9c224967e3978a7f978908eb16fa844352cd39eb826e1e",
+        "count": 260,
+        "exactTailCount": 150,
+        "objectInventorySha256": "e5fa4b5e166d0f0214c37e9457182b580860c75e59a90d3ff45686ed3b774b59",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
+            "sha256": "3f9f84ebcd3fabd2c617316d6575353b4e6f0aac1449f2a16105ba637b97b1e5"
+          },
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
             "sha256": "6f3890b98684a33d1611e892b2c657cc8631c01112b44922f0963c184fd26fb1"
@@ -1045,10 +1049,14 @@
         ]
       },
       "bootstrap": {
-        "count": 265,
-        "exactTailCount": 150,
-        "objectInventorySha256": "2288cb5dd73b68b59764ec715347a0c74de2fb1adb7d748f3be7d3b9d0081b7c",
+        "count": 266,
+        "exactTailCount": 151,
+        "objectInventorySha256": "f1b4b31372e66ca78129aa5bb370096a25bad8b4420dabf3d5b477367fda9803",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
+            "sha256": "3f9f84ebcd3fabd2c617316d6575353b4e6f0aac1449f2a16105ba637b97b1e5"
+          },
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
             "sha256": "6f3890b98684a33d1611e892b2c657cc8631c01112b44922f0963c184fd26fb1"
@@ -2112,10 +2120,14 @@
         ]
       },
       "separate": {
-        "count": 265,
-        "exactTailCount": 150,
-        "objectInventorySha256": "43be77effaf776e3276057427f64b0db71a3a9b93525e104922f6baa29d01443",
+        "count": 266,
+        "exactTailCount": 151,
+        "objectInventorySha256": "d939f2d3d142222647b98bf3e164ae89be455a8b2bebad20e9c8e6b8d4fb6d0e",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
+            "sha256": "3f9f84ebcd3fabd2c617316d6575353b4e6f0aac1449f2a16105ba637b97b1e5"
+          },
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
             "sha256": "6f3890b98684a33d1611e892b2c657cc8631c01112b44922f0963c184fd26fb1"
@@ -3179,10 +3191,14 @@
         ]
       },
       "admin-managed": {
-        "count": 263,
-        "exactTailCount": 149,
-        "objectInventorySha256": "102227b254b01eaca522a2e19d717dba1c847ff3e361cda0439565d331c6d16d",
+        "count": 264,
+        "exactTailCount": 150,
+        "objectInventorySha256": "abc825599a4b2389849cb3f0013bf9357fe8a1602e34660ba2c4455305364763",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
+            "sha256": "3f9f84ebcd3fabd2c617316d6575353b4e6f0aac1449f2a16105ba637b97b1e5"
+          },
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
             "sha256": "6f3890b98684a33d1611e892b2c657cc8631c01112b44922f0963c184fd26fb1"
@@ -4238,10 +4254,14 @@
         ]
       },
       "admin-operator": {
-        "count": 263,
-        "exactTailCount": 149,
-        "objectInventorySha256": "1672dea71ea186422a94eeb1116eea8bbf7f280012c31501e3ad03602ac46924",
+        "count": 264,
+        "exactTailCount": 150,
+        "objectInventorySha256": "a0ccdfeba127a6adffb21e21206b70c152233245fd052995d3fcd74538bedc99",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
+            "sha256": "3f9f84ebcd3fabd2c617316d6575353b4e6f0aac1449f2a16105ba637b97b1e5"
+          },
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
             "sha256": "6f3890b98684a33d1611e892b2c657cc8631c01112b44922f0963c184fd26fb1"

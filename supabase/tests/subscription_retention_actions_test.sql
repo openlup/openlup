@@ -72,7 +72,7 @@ SELECT throws_ok($$ SELECT pg_temp.action('retention-set-mismatch', 'set_pause_r
 SELECT throws_ok($$ SELECT pg_temp.action('retention-extend-mismatch', 'set_pause_resume_date', '{"mode":"extend"}', '2030-01-31Z', '2') $$,
   'P0001', 'customer_self_service_invalid_pause_resume_requires_dated', 'extend requires a dated pause');
 SELECT throws_ok($$ SELECT pg_temp.action('retention-future', 'set_pause_resume_date', '{"mode":"extend"}', '2030-01-30Z') $$,
-  'P0001', 'customer_self_service_invalid_pause_resume_window', 'future window is refused');
+  'P0001', 'customer_self_service_invalid_pause_request_clock', 'future window is refused');
 
 SELECT is(pg_temp.action('retention-set-date', 'set_pause_resume_date', '{"mode":"set","pausePreset":"1_month"}', '2030-01-31Z', '2')->>'status',
   'applied', 'legacy indefinite pause is dated in place');
@@ -284,6 +284,72 @@ SELECT is((
     'b8a20000-0000-4000-8000-000000000001', ARRAY['b8a30000-0000-4000-8000-000000000005'::uuid], '2030-10-08Z'
   )
 ), '2030-10-29T00:00:00+00:00', 'account preview includes elapsed time from the live tied indefinite window');
+RESET ROLE;
+
+-- Isolate the refusal witness from the chronological control.
+INSERT INTO public.subscriptions (id, client_id, cadence_days, currency, status, next_cycle_at, payment_method_kind, payment_method_ref)
+SELECT id, 'b8a20000-0000-4000-8000-000000000001', 28, 'USD', 'active', '2030-10-08Z', 'card', 'test-payment'
+FROM (VALUES ('b8a30000-0000-4000-8000-000000000006'::uuid), ('b8a30000-0000-4000-8000-000000000007')) fixtures(id);
+INSERT INTO public.subscription_lines (subscription_id, variant_id, qty, sort_order, is_addon, template_version)
+SELECT id, 'b8a50000-0000-4000-8000-000000000001', 1, 0, false, 1 FROM public.subscriptions
+WHERE id IN ('b8a30000-0000-4000-8000-000000000006', 'b8a30000-0000-4000-8000-000000000007');
+
+SET LOCAL ROLE service_role;
+SELECT is(pg_temp.action('retention-clock-first', 'pause', '{"pausePreset":"2_weeks"}', '2030-09-10 12:00Z', '6')->>'status',
+  'applied', 'the timed pause applies');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-clock-stale-cancel', 'cancel', '{}', '2030-09-10 11:57Z', '6') $$,
+  'P0001', 'customer_self_service_invalid_pause_request_clock', 'cancel before the open pause refuses');
+RESET ROLE;
+SELECT is((SELECT status FROM public.subscriptions WHERE id = 'b8a30000-0000-4000-8000-000000000006'),
+  'paused', 'stale cancel keeps the subscription paused');
+SELECT ok(EXISTS (SELECT 1 FROM public.subscription_pause_windows WHERE idempotency_key = 'retention-clock-first' AND resumed_at IS NULL),
+  'stale cancel keeps the timed pause open');
+SELECT is((SELECT count(*) FROM public.subscription_events WHERE idempotency_key = 'retention-clock-stale-cancel'),
+  0::bigint, 'stale cancel leaves no event');
+UPDATE public.subscription_pause_windows SET resumed_at = starts_at WHERE idempotency_key = 'retention-clock-first';
+
+SET LOCAL ROLE service_role;
+SELECT is(pg_temp.action('retention-clock-control-pause', 'pause', '{"pausePreset":"2_weeks"}', '2030-09-10 12:00Z', '7')->>'status',
+  'applied', 'the chronological control starts a timed pause');
+SELECT is(pg_temp.action('retention-clock-new-edit', 'set_pause_resume_date', '{"mode":"extend"}', '2030-09-10 12:05Z', '7')->>'status',
+  'applied', 'the newer extension applies');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-clock-old-edit', 'set_pause_resume_date', '{"mode":"extend"}', '2030-09-10 12:04Z', '7') $$,
+  'P0001', 'customer_self_service_invalid_pause_request_clock', 'an edit newer than the opening but older than the last edit refuses');
+RESET ROLE;
+SELECT is(pg_temp.action('retention-clock-new-edit', 'set_pause_resume_date', '{"mode":"extend"}', '2030-09-10 12:04Z', '7')->>'eventId',
+  (SELECT id::text FROM public.subscription_events WHERE idempotency_key = 'retention-clock-new-edit'),
+  'the earlier clock still replays the original extension event');
+SELECT is((SELECT ends_at FROM public.subscription_pause_windows WHERE idempotency_key = 'retention-clock-control-pause'),
+  '2030-10-08 12:00Z'::timestamptz, 'the refused edit and replay preserve the once-extended end');
+SELECT is((SELECT count(*) FROM public.subscription_events WHERE idempotency_key = 'retention-clock-old-edit'),
+  0::bigint, 'the refused edit leaves no receipt');
+
+SET LOCAL ROLE service_role;
+SELECT is(pg_temp.action('retention-clock-cancel', 'cancel', '{}', '2030-09-10 12:06Z', '7')->>'status',
+  'applied', 'chronological cancel applies');
+-- Roll back an unexpected successful reactivation so the control can still run on the base.
+SELECT throws_ok($test$
+  DO $$ BEGIN
+    PERFORM pg_temp.action('retention-clock-stale-reactivate', 'reactivate', '{"confirmedChargeTiming":true}', '2030-09-10 12:05:30Z', '7');
+    RAISE EXCEPTION 'unexpected_reactivation';
+  END $$;
+$test$, 'P0001', 'customer_self_service_invalid_pause_request_clock', 'the cancel event defeats a clock newer than every window and date edit');
+SELECT is(pg_temp.action('retention-clock-reactivate', 'reactivate', '{"confirmedChargeTiming":true}', '2030-09-10 12:07Z', '7')->>'status',
+  'applied', 'chronological reactivation applies');
+SELECT is(pg_temp.action('retention-clock-indefinite', 'pause', '{}', '2030-09-10 12:08Z', '7')->>'status',
+  'applied', 'chronological indefinite pause applies');
+SELECT is(public.subscription_auto_resume_due(100, '2030-10-08 12:00Z')->>'resumed', '0',
+  'the older timed pause cannot resume over the indefinite pause');
+RESET ROLE;
+SELECT ok(EXISTS (
+  SELECT 1 FROM public.subscription_pause_windows w JOIN public.subscriptions s ON s.id = w.subscription_id
+  WHERE w.idempotency_key = 'retention-clock-indefinite' AND w.resumed_at IS NULL AND s.status = 'paused'
+), 'the subscription remains paused with its indefinite window open');
+SET LOCAL ROLE service_role;
+SELECT throws_ok($$ SELECT pg_temp.action('retention-clock-infinity', 'resume', '{}', 'infinity', '7') $$,
+  'P0001', 'customer_self_service_invalid_pause_request_clock', 'infinite resume refuses');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-clock-null', 'cancel', '{}', NULL, '7') $$,
+  'P0001', 'customer_self_service_invalid_pause_request_clock', 'null cancel refuses');
 RESET ROLE;
 
 SELECT * FROM finish();

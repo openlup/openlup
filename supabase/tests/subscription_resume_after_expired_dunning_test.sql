@@ -45,7 +45,7 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION pg_temp.fixture_failed_attempt(uuid,uuid,integer) TO service_role;
 
-SELECT plan(34);
+SELECT plan(36);
 
 -- ---- Surface -------------------------------------------------------------
 SELECT has_function(
@@ -264,6 +264,21 @@ SELECT ok(
   public.subscription_method_chargeable_unattended(
     'ed200000-0000-4000-8000-000000000001', '2026-07-01T10:00:00Z'::timestamptz),
   'a method expiring soon is still chargeable unattended');
+
+INSERT INTO public.subscription_pause_windows (subscription_id, pause_preset, starts_at, idempotency_key)
+VALUES ('ed200000-0000-4000-8000-000000000001', 'indefinite', '2026-07-01T10:00:00Z', 'expired-resume-pause');
+SELECT throws_ok($test$
+  DO $$ BEGIN
+    PERFORM public.customer_self_service_apply_subscription_action(
+      'ed000000-0000-4000-8000-000000000001', 'expired-resume-stale-request',
+      'ed200000-0000-4000-8000-000000000001', 'resume',
+      '{"confirmedChargeTiming":true}', '2026-07-01T09:59:00Z');
+    RAISE EXCEPTION 'unexpected_expired_dunning_resume';
+  END $$;
+$test$, 'P0001', 'customer_self_service_invalid_pause_request_clock',
+  'expired-dunning account resume checks the pause clock before terminalization');
+SELECT is((SELECT status FROM public.subscription_dunning_cases WHERE id = (SELECT case_id FROM _ed_case)),
+  'expired', 'stale resume leaves the dunning case intact');
 
 -- ---- The rail --------------------------------------------------------------
 SELECT lives_ok(

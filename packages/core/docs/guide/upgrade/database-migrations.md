@@ -91,6 +91,15 @@ edits enter `subscription_retention_outcomes`. The two existing analytics
 views read the expanded source with unchanged predicates and the same reader
 permissions.
 
+Apply `supabase/migrations/20261207140003_subscription_pause_request_clock.sql`
+to refuse fresh pause lifecycle requests whose effective time and transaction
+creation time sort before a recorded pause window or pause lifecycle event.
+Supply a finite request timestamp, including when a trusted operator sends a
+pause or resume. Run fresh writes in a `READ COMMITTED` transaction so a
+request waiting on the subscription lock can see the previous writer's
+committed history. This also applies to the native command and lifecycle SQL.
+An idempotent retry still returns the original event.
+
 ## Upgrade native pause and retention
 
 Apply `db/platform/migrations/20261202180002_subscription_retention.sql` through
@@ -101,6 +110,14 @@ indefinite pause or extend a dated pause by 14 days from its end or the request
 instant, whichever is later. The same actor and command key replay the stored
 receipt after auto-resume. A corrected date edit can reuse the key from an
 invalid request because the command stores a receipt only after an edit applies.
+The native request clock forward applies the same ordering check to command
+and direct lifecycle writes, including after a recorded dunning exhaustion.
+Closed windows and previous date edits also contribute to the ordering floor.
+Exact timestamp ties still apply. The native command port and pause offer
+acceptor report stale requests as `subscription_command_stale_request_clock`.
+Timed auto-resume still uses its job clock, and dunning events still use the
+observed payment timestamps.
+
 The native save-offer acceptor retains its three presets.
 When a pause save offer is configured for `2_months`, the starter warns whether
 it uses an allowed fallback or the pause offer is unavailable.

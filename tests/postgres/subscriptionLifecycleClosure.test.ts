@@ -387,6 +387,19 @@ describe.each(lifecycleProfiles)("subscription lifecycle closure on %s", profile
       [f.subscription, target])).rows).toEqual([{ exact: true }]);
   }, 30_000);
 
+  it("returns the request clock refusal on pause offer acceptance and retry", async () => {
+    const f = await lifecycleSubject(env.owner), service = acceptor(env.runtime, { defaultOffer: "pause" });
+    const offer = await presented(service, f, "pause");
+    // A closed window contributes to the clock floor while the subscription can still be offered a pause.
+    await env.owner.query(`INSERT INTO public.subscription_pause_windows
+      (subscription_id,pause_preset,starts_at,resumed_at,idempotency_key)
+      VALUES($1,'indefinite',$2,$2,$3)`, [f.subscription, later(1), randomUUID()]);
+    const input = acceptPresentation(f, offer);
+    expect(await service.accept(input)).toEqual(refused("subscription_command_stale_request_clock"));
+    expect(await service.accept({ ...input, now: later(2) })).toEqual(refused("subscription_command_stale_request_clock"));
+    expect(await offerEvents(env.owner, f.subscription)).toEqual([]);
+  });
+
   it("cx1r_accept_once_and_recover: admission filters individual presets and fences fresh dispatch", async () => {
     const f = await lifecycleSubject(env.owner);
     let allowMonth = true;

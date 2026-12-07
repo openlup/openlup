@@ -22,7 +22,7 @@
 -- not restate.
 
 BEGIN;
-SELECT plan(71);
+SELECT plan(73);
 
 INSERT INTO public.admin_users(id,email,role,is_machine_actor) VALUES ('05a00000-0000-4000-8000-000000000001','r4-operator_subscription_actions@example.invalid','admin',false);
 
@@ -232,12 +232,24 @@ SELECT is(
   'the subscription really is paused'
 );
 
+SELECT is(public.customer_support_apply_subscription_action_v1(
+  '05a00000-0000-4000-8000-000000000001',
+  '05200000-0000-4000-8000-000000000001', 'resume', '{}', 1,
+  'operator-clock-stale-resume', '2026-08-17T11:59:59Z'
+)->>'refusalCode', 'invalid_pause_request_clock', 'operator resume cannot precede the pause');
+
+SELECT is(public.customer_support_apply_subscription_action_v1(
+  '05a00000-0000-4000-8000-000000000001',
+  '05200000-0000-4000-8000-000000000001', 'resume', '{}', 1,
+  'operator-clock-null-resume', NULL
+)->>'refusalCode', 'invalid_pause_request_clock', 'operator pause lifecycle requires a supplied clock');
+
 CREATE TEMP TABLE _pause_replay AS
 SELECT public.customer_support_apply_subscription_action_v1(
   '05a00000-0000-4000-8000-000000000001'::uuid,
   '05200000-0000-4000-8000-000000000001'::uuid,
   'pause', '{"pausePreset":"2_weeks"}'::jsonb, 1,
-  'operator-pause-key-1', '2026-08-17T12:00:00Z'::timestamptz
+  'operator-pause-key-1', '2026-08-17T11:59:59Z'::timestamptz
 ) AS response;
 
 SELECT is(

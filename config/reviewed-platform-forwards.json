@@ -10718,6 +10718,35 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "subscription-pause-request-clock",
+        "path": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_apply_lifecycle_action(uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
+            "beforeSha256": "e12c57fdd9b7ef3184a2918c42739b68f71ed291b40675a6bef08e1e7157d36e",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_command_apply(uuid,uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
+            "beforeSha256": "f90e0a746bd49974c27db45682b80c14f3b344676ea847d06855e10fec1fbf03",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.customer_support_apply_subscription_action_v1(uuid,uuid,text,jsonb,integer,text,timestamptz)",
+            "beforeSha256": "c4f71ec7bcecd1d489aa5e5e15a08d9aa2daae2d28970541b666ebbc1c1ca149",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.subscription_assert_pause_request_clock(uuid,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -15936,6 +15965,32 @@
           "signature": "public.subscription_refuse_renewal_preflight(uuid,uuid,text,timestamptz)",
           "beforeSha256": "dc921e1a9df6344251e693c0e1e2a09d552653f2321057cd01639371a1f752ba",
           "afterSha256": "7eab39d463f6cf095d3b86255e669e0d95ea29765ae22a24a422b73372bb9493"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
+      "sha256": "3f9f84ebcd3fabd2c617316d6575353b4e6f0aac1449f2a16105ba637b97b1e5",
+      "functions": [
+        {
+          "signature": "public.subscription_apply_lifecycle_action(uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
+          "beforeSha256": "e12c57fdd9b7ef3184a2918c42739b68f71ed291b40675a6bef08e1e7157d36e",
+          "afterSha256": "4551d83bf55ee819da02119576ab756ea55a020b919e124ec113650f2e5737fa"
+        },
+        {
+          "signature": "public.subscription_command_apply(uuid,uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
+          "beforeSha256": "f90e0a746bd49974c27db45682b80c14f3b344676ea847d06855e10fec1fbf03",
+          "afterSha256": "afcf452431faab4271e2014ab64303b18232756398849ee2f909acdff27e52cd"
+        },
+        {
+          "signature": "public.customer_support_apply_subscription_action_v1(uuid,uuid,text,jsonb,integer,text,timestamptz)",
+          "beforeSha256": "c4f71ec7bcecd1d489aa5e5e15a08d9aa2daae2d28970541b666ebbc1c1ca149",
+          "afterSha256": "5bb49e5655bcfbab798164ac988c4e111978f7c92302e458f93a548824cb2f40"
+        },
+        {
+          "signature": "public.subscription_assert_pause_request_clock(uuid,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "8c0a9f590042a7a225ed8545276eee4c21c13e178220403fa66f617da35072c0"
         }
       ]
     }

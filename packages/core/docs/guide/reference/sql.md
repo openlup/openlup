@@ -284,6 +284,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261207120000_purchase_order_commit_reservations.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/20261207120000_purchase_order_commit_reservations.sql) |
 | [`20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql) |
 | [`20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql) |
+| [`20261207140002_subscription_pause_request_clock.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/20261207140002_subscription_pause_request_clock.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |
