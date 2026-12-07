@@ -48,6 +48,7 @@ export const NON_BAILOUT_SCRIPTS = [
   'scripts/agent-ci-queued-diagnose.ts',
   'scripts/agent-context/evaluate.mjs',
   'scripts/agent-context/matrix-exit.mjs',
+  'scripts/harness/',
 ];
 export const PACKAGE_DOC_MD = /^packages\/core\/docs\/.+\.md$/u;
 export const PACKAGES_NON_DOC = 'packages/@non-doc';

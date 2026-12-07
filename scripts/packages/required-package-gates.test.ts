@@ -263,7 +263,7 @@ syncBuiltinESMExports();
     expect(buildCount()).toBe(2);
   }, 30_000);
 
-  it("restores shared prerequisites once in topological order after cold packing and signals OPENLUP_DIST_READY to ci:required", () => {
+  it("builds shared prerequisites once in topological order during cold packing and signals OPENLUP_DIST_READY to ci:required", () => {
     const input = fixture({
       names: ["alpha", "beta", "gamma"],
       peerDependencies: {
@@ -277,12 +277,8 @@ syncBuiltinESMExports();
     }
     const result = invoke(input);
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    // Cold pack builds: [alpha], [alpha, beta], [alpha, gamma] (5 builds, 3 for alpha).
-    // Single topological restoration before api:check: [alpha, beta, gamma] (3 builds, 1 for alpha).
+    // Single topological cold wipe+build across all selected packages: [alpha, beta, gamma] (3 builds, 1 per package).
     expect(builds(input.root).map(({ name }) => name)).toEqual([
-      "alpha",
-      "alpha", "beta",
-      "alpha", "gamma",
       "alpha", "beta", "gamma",
     ]);
     for (const name of ["alpha", "beta", "gamma"]) {

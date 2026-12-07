@@ -1,13 +1,26 @@
 /** The common premerge route; package manifests own their semantic proof, not a second registry. */
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
+import { env as processEnvironment } from "node:process";
 import { pathToFileURL } from "node:url";
 import { resolveNpmCli } from "../local-toolchain.mjs";
 import { parsePackagesConfig } from "./package-manifest-policy.ts";
 import { preparePackages } from "./package-build.ts";
 import { SYSTEM_GIT } from "./system-git.ts";
 import { isolatedConsumerEnv, readCurrentPackManifest } from "./pack-manifest-input.ts";
+
+function resolvePackageGateVitestWorkers(raw = processEnvironment.VITEST_MAX_WORKERS): string {
+  const trimmed = raw?.trim() ?? "";
+  if (/^[1-9]\d*$/u.test(trimmed)) return trimmed;
+  const percent = /^(100|[1-9]\d?)(?:\.\d+)?%$/u.exec(trimmed);
+  if (percent) {
+    const cores = Math.max(1, availableParallelism());
+    return String(Math.max(1, Math.min(cores, Math.round((Number(percent[1]) / 100) * cores))));
+  }
+  return "2";
+}
 
 const NPM_CLI = resolveNpmCli();
 
@@ -66,10 +79,11 @@ export function runRequiredPackageGates(
     readCurrentPackManifest(root, input, commit);
     console.log(`Cold package set ${Math.round(performance.now() - started)} ms (${packages.length} publishable packages)`);
   }
-  // Cold preparation clears every workspace per target (and a fresh runner starts without dist/).
-  // Restore built declarations once in topological dependency order without touching the
-  // retained tarballs so shared prerequisites are not rebuilt per package.
-  preparePackages(root, packages, catalog.packages, false);
+  // A fresh prepacked runner starts without dist/; restore built declarations once
+  // in topological dependency order. Local --cold just completed that topological build.
+  if (options.prepacked) {
+    preparePackages(root, packages, catalog.packages, false);
+  }
   // Reject every package's cheap API drift before any package's expensive proof.
   for (const { name, directory: workspace } of packages) {
     const phase = performance.now();
@@ -87,7 +101,13 @@ export function runRequiredPackageGates(
       for (let entry = queue.shift(); entry; entry = queue.shift()) {
         const { name, directory: workspace } = entry;
         const phase = performance.now();
-        const env = { ...isolatedConsumerEnv(), OPENLUP_PACK_MANIFEST: input, OPENLUP_PACK_COMMIT: commit, OPENLUP_DIST_READY: "1" };
+        const env = {
+          ...isolatedConsumerEnv(),
+          OPENLUP_PACK_MANIFEST: input,
+          OPENLUP_PACK_COMMIT: commit,
+          OPENLUP_DIST_READY: "1",
+          VITEST_MAX_WORKERS: resolvePackageGateVitestWorkers(),
+        };
         try {
           const { stdout, stderr } = await runAsync(["--workspace", `./${workspace}`, "run", "ci:required"], root, env);
           if (stdout) process.stdout.write(stdout);
