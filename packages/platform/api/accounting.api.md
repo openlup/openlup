@@ -128,9 +128,9 @@ export declare const accountingExportResultSchema: z.ZodDiscriminatedUnion<[z.Zo
     kind: z.ZodLiteral<"refused">;
     providerKind: z.ZodString;
     reason: z.ZodEnum<{
+        provider_rejected: "provider_rejected";
         unsupported_currency: "unsupported_currency";
         authentication_failed: "authentication_failed";
-        provider_rejected: "provider_rejected";
         unbalanced_entry: "unbalanced_entry";
         invalid_record: "invalid_record";
         unsupported_entry_kind: "unsupported_entry_kind";

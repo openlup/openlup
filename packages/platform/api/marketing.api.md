@@ -837,9 +837,9 @@ export declare const conversionEventResultSchema: z.ZodDiscriminatedUnion<[z.Zod
     eventId: z.ZodString;
     providerKind: z.ZodString;
     reason: z.ZodEnum<{
-        authentication_failed: "authentication_failed";
         rate_limited: "rate_limited";
         provider_unavailable: "provider_unavailable";
+        authentication_failed: "authentication_failed";
         timeout: "timeout";
         invalid_payload: "invalid_payload";
         unsupported_event: "unsupported_event";
@@ -870,9 +870,9 @@ export declare const conversionEventBatchResultSchema: z.ZodObject<{
         eventId: z.ZodString;
         providerKind: z.ZodString;
         reason: z.ZodEnum<{
-            authentication_failed: "authentication_failed";
             rate_limited: "rate_limited";
             provider_unavailable: "provider_unavailable";
+            authentication_failed: "authentication_failed";
             timeout: "timeout";
             invalid_payload: "invalid_payload";
             unsupported_event: "unsupported_event";

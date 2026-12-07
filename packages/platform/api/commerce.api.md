@@ -677,8 +677,8 @@ export declare const cartStatusSchema: z.ZodEnum<{
     draft: "draft";
 }>;
 export declare const checkoutStatusSchema: z.ZodEnum<{
-    not_configured: "not_configured";
     created: "created";
+    not_configured: "not_configured";
     expired: "expired";
 }>;
 export declare const orderDraftStatusSchema: z.ZodEnum<{
@@ -3722,8 +3722,8 @@ export declare const omsDeliveryContactProjectionSchema: z.ZodObject<{
         unknown: "unknown";
         failed: "failed";
         cancelled: "cancelled";
-        draft: "draft";
         created: "created";
+        draft: "draft";
         not_started: "not_started";
         not_materialized: "not_materialized";
         submitting: "submitting";
@@ -4412,8 +4412,8 @@ export declare const omsOrderDetailSchema: z.ZodObject<{
             unknown: "unknown";
             failed: "failed";
             cancelled: "cancelled";
-            draft: "draft";
             created: "created";
+            draft: "draft";
             not_started: "not_started";
             not_materialized: "not_materialized";
             submitting: "submitting";
@@ -5355,8 +5355,8 @@ export declare const adminCommerceOrderDetailResponseSchema: z.ZodObject<{
                 unknown: "unknown";
                 failed: "failed";
                 cancelled: "cancelled";
-                draft: "draft";
                 created: "created";
+                draft: "draft";
                 not_started: "not_started";
                 not_materialized: "not_materialized";
                 submitting: "submitting";
@@ -7054,15 +7054,15 @@ export declare const orderFeedbackTokenCheckRequestSchema: z.ZodObject<{
 export type OrderFeedbackTokenCheckRequest = z.infer<typeof orderFeedbackTokenCheckRequestSchema>;
 export declare const orderFeedbackTokenCheckStatusSchema: z.ZodEnum<{
     ready: "ready";
-    already_submitted: "already_submitted";
     not_found: "not_found";
+    already_submitted: "already_submitted";
 }>;
 export type OrderFeedbackTokenCheckStatus = z.infer<typeof orderFeedbackTokenCheckStatusSchema>;
 export declare const orderFeedbackTokenCheckResponseSchema: z.ZodObject<{
     status: z.ZodEnum<{
         ready: "ready";
-        already_submitted: "already_submitted";
         not_found: "not_found";
+        already_submitted: "already_submitted";
     }>;
 }, z.core.$strict>;
 export type OrderFeedbackTokenCheckResponse = z.infer<typeof orderFeedbackTokenCheckResponseSchema>;
@@ -7073,15 +7073,15 @@ export declare const orderFeedbackSubmitRequestSchema: z.ZodObject<{
 }, z.core.$strict>;
 export type OrderFeedbackSubmitRequest = z.infer<typeof orderFeedbackSubmitRequestSchema>;
 export declare const orderFeedbackSubmitStatusSchema: z.ZodEnum<{
-    already_submitted: "already_submitted";
     not_found: "not_found";
+    already_submitted: "already_submitted";
     submitted: "submitted";
 }>;
 export type OrderFeedbackSubmitStatus = z.infer<typeof orderFeedbackSubmitStatusSchema>;
 export declare const orderFeedbackSubmitResponseSchema: z.ZodObject<{
     status: z.ZodEnum<{
-        already_submitted: "already_submitted";
         not_found: "not_found";
+        already_submitted: "already_submitted";
         submitted: "submitted";
     }>;
 }, z.core.$strict>;
@@ -8246,8 +8246,8 @@ export declare function createCommerceSchemas<Line extends z.ZodType, Currency e
             id: z.ZodString;
             cartId: z.ZodString;
             status: z.ZodEnum<{
-                not_configured: "not_configured";
                 created: "created";
+                not_configured: "not_configured";
                 expired: "expired";
             }>;
             redirectUrl: z.ZodNullable<z.ZodString>;

@@ -4694,6 +4694,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/account-support/contracts/helpdesk.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/account-support/contracts/index.ts",
       "class": "public-output"
     },
@@ -4739,6 +4743,10 @@
     },
     {
       "path": "packages/platform/src/account-support/customerAccountReadDiagnostics.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/account-support/helpdeskConformance.ts",
       "class": "public-output"
     },
     {
@@ -10227,6 +10235,10 @@
     },
     {
       "path": "packages/platform/test/account-support/customer360.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/account-support/helpdeskConformance.test.ts",
       "class": "public-output"
     },
     {

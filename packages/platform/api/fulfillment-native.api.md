@@ -178,8 +178,8 @@ export declare const nativeFulfillmentCommerceResponseSchemas: {
                 unknown: "unknown";
                 failed: "failed";
                 cancelled: "cancelled";
-                draft: "draft";
                 created: "created";
+                draft: "draft";
                 not_started: "not_started";
                 not_materialized: "not_materialized";
                 submitting: "submitting";
@@ -345,8 +345,8 @@ export declare const nativeFulfillmentCommerceResponseSchemas: {
                     unknown: "unknown";
                     failed: "failed";
                     cancelled: "cancelled";
-                    draft: "draft";
                     created: "created";
+                    draft: "draft";
                     not_started: "not_started";
                     not_materialized: "not_materialized";
                     submitting: "submitting";
@@ -516,8 +516,8 @@ export declare const nativeFulfillmentCommerceResponseSchemas: {
                     unknown: "unknown";
                     failed: "failed";
                     cancelled: "cancelled";
-                    draft: "draft";
                     created: "created";
+                    draft: "draft";
                     not_started: "not_started";
                     not_materialized: "not_materialized";
                     submitting: "submitting";
@@ -692,8 +692,8 @@ export declare const nativeDeliveryContactProjectionSchema: z.ZodObject<{
         unknown: "unknown";
         failed: "failed";
         cancelled: "cancelled";
-        draft: "draft";
         created: "created";
+        draft: "draft";
         not_started: "not_started";
         not_materialized: "not_materialized";
         submitting: "submitting";
