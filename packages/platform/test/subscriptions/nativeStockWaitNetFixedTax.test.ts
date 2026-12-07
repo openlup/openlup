@@ -1,0 +1,309 @@
+import { describe, expect, it, vi } from "vitest";
+import { createNativeSubscriptionBinding } from "../../src/subscriptions/nativeSubscriptionBinding.js";
+import type { NativeRenewalCodec, SubscriptionQueryExecutor } from "../../src/subscriptions/postgresRenewalStore.js";
+import type { RenewalFrozenSnapshot, RenewalReadback } from "../../src/subscriptions/contracts/renewal.js";
+import { effectsFixture } from "./renewalEffectsFixture.js";
+
+function netFixedCandidateFixture(options: {
+  now: string;
+  taxCalculationExpiresAt?: string;
+  operationState: RenewalReadback["state"];
+  terminalReason?: string | null;
+  claimAcquired?: boolean;
+}) {
+  const f = effectsFixture();
+  const scheduledAt = "2026-10-20T12:00:00.000Z";
+  const snapshot: RenewalFrozenSnapshot = {
+    ...f.snapshot,
+    scheduledAt,
+    scheduledInstant: Date.parse(scheduledAt),
+    pricingSnapshot: {
+      ...f.snapshot.pricingSnapshot,
+      pricingMode: "net_fixed",
+      taxAmountMinor: 80,
+      taxCalculationRef: "taxcalc_stock_wait_1",
+      taxEvidenceDigest: "a".repeat(64),
+      ...(options.taxCalculationExpiresAt !== undefined
+        ? { taxCalculationExpiresAt: options.taxCalculationExpiresAt }
+        : {}),
+    },
+  };
+  const operation: RenewalReadback = {
+    ...f.op,
+    scheduledAt,
+    scheduledInstant: Date.parse(scheduledAt),
+    state: options.operationState,
+    terminalOutcome: options.operationState === "refused" ? "refused" : null,
+    terminalReason: options.terminalReason ?? null,
+    cycleSnapshot: snapshot,
+    acquired: options.claimAcquired ?? true,
+  };
+  const wire = { wire: "net-fixed-stock-wait", scheduledAt };
+  const bindingRef = {
+    caseId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    cycleId: null,
+    orderId: null,
+    paymentId: null,
+    engineIdempotencyKey: operation.identityKey,
+  };
+  const calls: Array<{ sql: string; values: unknown[] | undefined }> = [];
+  const query = vi.fn<SubscriptionQueryExecutor["query"]>(async (sql, values) => {
+    calls.push({ sql, values });
+    if (sql.includes("FROM public.subscription_retry_obligations")) return { rows: [] };
+    if (sql.includes("subscription_stock_wait_candidates")) {
+      return {
+        rows: [{
+          response: [{
+            operationId: operation.operationId,
+            operationFingerprint: snapshot.frozenFingerprint,
+            snapshot: wire,
+            binding: bindingRef,
+          }],
+        }],
+      };
+    }
+    if (sql.includes("FROM public.subscription_stock_wait_cases c JOIN")) {
+      return {
+        rows: [{
+          case_id: bindingRef.caseId,
+          projection: {
+            id: bindingRef.caseId,
+            subscription_id: snapshot.subscriptionId,
+            client_id: snapshot.clientId,
+            state: options.operationState === "reserved" ? "stock_secured" : "waiting",
+            fingerprint: snapshot.frozenFingerprint,
+            opened_at: scheduledAt,
+            deficits: [],
+          },
+          cycle_snapshot: wire,
+          identity_key: operation.identityKey,
+          bound_cycle_id: null,
+          bound_order_id: null,
+          payment_id: null,
+        }],
+      };
+    }
+    if (sql.includes("subscription_read_renewal")) {
+      return { rows: [{ response: operation }] };
+    }
+    if (sql.includes("subscription_claim_due_renewal")) {
+      return {
+        rows: [{
+          response: {
+            ...operation,
+            claimToken: "claimed-token-2",
+            claimGeneration: 2,
+            acquired: options.claimAcquired ?? true,
+            reason: (options.claimAcquired ?? true) ? "lease_taken_over" : "lease_active",
+          },
+        }],
+      };
+    }
+    if (sql.includes("subscription_refuse_renewal_preflight")) {
+      return {
+        rows: [{
+          response: {
+            ...operation,
+            state: "refused",
+            terminalOutcome: "refused",
+            terminalReason: String(values?.[2] ?? "tax_deferral_cap_exceeded"),
+            replayed: false,
+            acquired: false,
+          },
+        }],
+      };
+    }
+    if (sql.includes("subscription_stock_wait_admit")) {
+      return {
+        rows: [{
+          response: {
+            ...operation,
+            state: "reserved",
+            terminalOutcome: null,
+            terminalReason: null,
+            acquired: true,
+            replayed: false,
+            waiting: false,
+            caseId: bindingRef.caseId,
+            reservationId: "res-acquired",
+          },
+        }],
+      };
+    }
+    if (sql.includes("subscription_delivery_alignment_get_mode")) {
+      return { rows: [{ existing_cycle: false, mode: "off", captured_case: false }] };
+    }
+    if (sql.includes("subscription_delivery_alignment_admit_renewal")) {
+      return { rows: [{ response: { allowed: true, state: "off", reason: "off" } }] };
+    }
+    if (sql.includes("SELECT t.delivery_admission")) {
+      return { rows: [{ delivery_admission: "allowed", delivery_block_reason: null }] };
+    }
+    if (sql.includes("SELECT t.authorization_ref")) {
+      return {
+        rows: [{
+          authorization_ref: snapshot.authorizationRef,
+          unattended_charge_authorized_at: snapshot.unattendedChargeAuthorizedAt,
+          method_authorized: true,
+        }],
+      };
+    }
+    if (sql.includes("FROM public.subscription_renewal_operations") && sql.includes("WHERE id=$1::uuid")) {
+      return { rows: [{ identity_key: operation.identityKey }] };
+    }
+    if (sql.includes("subscription_stock_wait_normal_due")) {
+      return { rows: [{ response: [] }] };
+    }
+    return { rows: [] };
+  });
+
+  const codec: NativeRenewalCodec = {
+    due: () => ({ ...f.due, scheduledAt, scheduledInstant: Date.parse(scheduledAt) }),
+    freeze: () => snapshot,
+    encode: () => wire,
+    decode: () => snapshot,
+    readback: row => row as unknown as RenewalReadback,
+    identity: () => operation.identityKey,
+    fingerprint: () => snapshot.frozenFingerprint,
+  };
+  const unused = async (): Promise<never> => { throw new Error("unexpected_retry_call"); };
+  const binding = createNativeSubscriptionBinding({
+    enabled: true,
+    population: "net-fixed-stock-wait",
+    executor: { query },
+    withTransaction: async work => work({ query }),
+    withRunLease: async (_population, work) => work(),
+    codec,
+    settlement: () => f.deps.settlement,
+    inventory: f.deps.inventory,
+    paymentRails: f.deps.paymentRails,
+    policy: f.deps.policy,
+    retry: {
+      readFrozenMandate: unused,
+      retryInput: () => { throw new Error("unexpected_retry_input"); },
+      payments: { execute: unused, readOutcome: unused },
+      recoveredTemplate: "recovered",
+    },
+    failureTemplate: "failed",
+    recoveryPath: "/recover",
+    workerId: "stock-wait-worker",
+    now: () => options.now,
+    catalogue: { version: "test", migration: "test" },
+    readiness: async () => ({
+      state: "ready",
+      candidate: { artifact: "test", configuration: "test", environment: "disposable", database: "test", schema: "complete" },
+      loadedPackages: [],
+      issues: [],
+    }),
+  });
+  return { binding, calls, operation, snapshot, f };
+}
+
+describe("SUB-3: native stock-wait recovery for net_fixed renewals with expired frozen tax quotes", () => {
+  it.each(["refused", "reserved"] as const)(
+    "defers before stock.admit within 72h when frozen tax quote expired (operation state=%s)",
+    async operationState => {
+      const fx = netFixedCandidateFixture({
+        now: "2026-10-20T14:00:00.000Z",
+        taxCalculationExpiresAt: "2026-10-20T13:00:00.000Z",
+        operationState,
+        terminalReason: operationState === "refused" ? "inventory_unavailable" : null,
+      });
+
+      const outcome = await fx.binding.services.run();
+      expect(outcome).toMatchObject({
+        renewals: [{
+          subscriptionId: fx.snapshot.subscriptionId,
+          operationId: fx.operation.operationId,
+          identityKey: fx.operation.identityKey,
+          status: "deferred",
+          reason: "tax_calculation_expired",
+          replayed: false,
+        }],
+      });
+      expect(fx.calls.some(c => c.sql.includes("subscription_stock_wait_admit"))).toBe(false);
+      expect(fx.calls.some(c => c.sql.includes("subscription_claim_due_renewal"))).toBe(false);
+      expect(fx.calls.some(c => c.sql.includes("subscription_refuse_renewal_preflight"))).toBe(false);
+      expect(fx.calls.some(c => c.sql.includes("subscription_delivery_alignment_admit_renewal"))).toBe(false);
+    },
+  );
+
+  it("refuses past 72h cap directly for inventory_unavailable stock-wait operations without calling stock.admit", async () => {
+    const now = "2026-10-23T12:00:01.000Z";
+    const fx = netFixedCandidateFixture({
+      now,
+      taxCalculationExpiresAt: "2026-10-20T13:00:00.000Z",
+      operationState: "refused",
+      terminalReason: "inventory_unavailable",
+    });
+
+    const outcome = await fx.binding.services.run();
+    expect(outcome).toMatchObject({
+      renewals: [{
+        subscriptionId: fx.snapshot.subscriptionId,
+        operationId: fx.operation.operationId,
+        status: "refused",
+        reason: "tax_deferral_cap_exceeded",
+      }],
+    });
+    expect(fx.calls.some(c => c.sql.includes("subscription_stock_wait_admit"))).toBe(false);
+    expect(fx.calls.some(c => c.sql.includes("subscription_claim_due_renewal"))).toBe(false);
+    const refuseCall = fx.calls.find(c => c.sql.includes("subscription_refuse_renewal_preflight"));
+    expect(refuseCall?.values).toEqual([fx.operation.operationId, fx.operation.claimToken, "tax_deferral_cap_exceeded", now]);
+  });
+
+  it("takes over lease via claimDue and refuses past 72h cap for reserved stock_secured operations without calling stock.admit", async () => {
+    const now = "2026-10-23T12:00:01.000Z";
+    const fx = netFixedCandidateFixture({
+      now,
+      taxCalculationExpiresAt: "2026-10-20T13:00:00.000Z",
+      operationState: "reserved",
+      terminalReason: null,
+    });
+
+    const outcome = await fx.binding.services.run();
+    expect(outcome).toMatchObject({
+      renewals: [{
+        subscriptionId: fx.snapshot.subscriptionId,
+        operationId: fx.operation.operationId,
+        status: "refused",
+        reason: "tax_deferral_cap_exceeded",
+      }],
+    });
+    expect(fx.calls.some(c => c.sql.includes("subscription_stock_wait_admit"))).toBe(false);
+    expect(fx.calls.some(c => c.sql.includes("subscription_claim_due_renewal"))).toBe(true);
+    const refuseCall = fx.calls.find(c => c.sql.includes("subscription_refuse_renewal_preflight"));
+    expect(refuseCall?.values).toEqual([fx.operation.operationId, "claimed-token-2", "tax_deferral_cap_exceeded", now]);
+  });
+
+  it("still calls stock.admit normally when net_fixed frozen tax quote is not yet expired", async () => {
+    const fx = netFixedCandidateFixture({
+      now: "2026-10-20T12:30:00.000Z",
+      taxCalculationExpiresAt: "2026-10-20T13:00:00.000Z",
+      operationState: "refused",
+      terminalReason: "inventory_unavailable",
+    });
+
+    const outcome = await fx.binding.services.run();
+    expect(outcome).toMatchObject({
+      renewals: [{ status: "succeeded" }],
+    });
+    expect(fx.calls.some(c => c.sql.includes("subscription_stock_wait_admit"))).toBe(true);
+  });
+
+  it("returns terminal_replay without stock.admit or preflight refusal when operation already terminated for a non-stock reason", async () => {
+    const fx = netFixedCandidateFixture({
+      now: "2026-10-23T12:00:01.000Z",
+      taxCalculationExpiresAt: "2026-10-20T13:00:00.000Z",
+      operationState: "refused",
+      terminalReason: "tax_deferral_cap_exceeded",
+    });
+
+    const outcome = await fx.binding.services.run();
+    expect(outcome).toMatchObject({
+      renewals: [{ status: "terminal_replay", reason: "tax_deferral_cap_exceeded" }],
+    });
+    expect(fx.calls.some(c => c.sql.includes("subscription_stock_wait_admit"))).toBe(false);
+    expect(fx.calls.some(c => c.sql.includes("subscription_refuse_renewal_preflight"))).toBe(false);
+  });
+});
