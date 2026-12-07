@@ -164,7 +164,7 @@ async function resolveSafeRecipeDir(candidateAbs, cwdReal) {
   if (!isContained(cwdReal, normalized)) {
     throw new Error(`UNSAFE_PATH:${normalized}`);
   }
-  await assertNoSymlinkAncestors(cwdReal, normalized);
+  await assertNoSymlinkAncestors(normalized);
   const st = await statOrNull(normalized);
   if (st?.isSymbolicLink()) {
     throw new Error(`SYMLINK_REFUSED:${normalized}`);
