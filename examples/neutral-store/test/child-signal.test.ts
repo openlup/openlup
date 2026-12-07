@@ -16,7 +16,7 @@ function gone(pid: number) {
   if (process.platform === 'linux') {
     try { return /^[ZX]/u.test(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1] ?? ''); } catch { return true; }
   }
-  return /^(?:$|[ZE])/u.test(spawnSync('/bin/ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim());
+  return /^(?:$|Z)|E/u.test(spawnSync('/bin/ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim());
 }
 const grandchildPid = (stdout: string) => Number(/^grandchild (\d+)$/mu.exec(stdout)?.[1]);
 const turn = () => new Promise(resolve => { setImmediate(resolve); });
