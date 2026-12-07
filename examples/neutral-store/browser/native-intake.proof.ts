@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copy } from '../owned/copy.ts';
 import { routes } from '../shared/routes.ts';
+import { expectNativeBindings } from './native-intake-contract.ts';
+import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 
 /** Explicit real-database recipe; select this file with testMatch in a local proof config. */
 export interface IntakeProofOptions { composeProject: string; operatorEmail: string; customerEmail: string }
@@ -62,22 +64,16 @@ test('native public intake, operator authority, quotas and restart persistence',
     return requested;
   };
 
-  const status = (await action('application.status')).body.value.bindings;
-  expect(status).toHaveLength(52);
-  for (const operation of ['partners.submit', 'operator.partners', 'operator.partnerTransition',
-    'review.read', 'review.submit', 'operator.reviews', 'operator.reviewModerate',
-    'acquisition.submit']) {
-    expect(status.find((item: { operation: string }) => item.operation === operation)?.bound).toBe(true);
-  }
-  for (const operation of ['research.submit', 'ingest.submit']) {
-    expect(status.find((item: { operation: string }) => item.operation === operation)?.bound).toBe(false);
-  }
+  expectNativeBindings((await action('application.status')).body.value.bindings);
   expect((await action(['inquiry', 'submit'].join('.'))).status).toBe(404);
   for (const operation of ['operator.partners', 'operator.partnerTransition', 'operator.reviews', 'operator.reviewModerate']) {
     expect((await action(operation, { operatorRef: randomUUID() })).body.code).toBe('operator_required');
   }
   expect((await action('partners.submit', { email: 'invalid' })).body.code).toBe('starter_input_invalid');
   expect((await action('acquisition.submit', { consent: true })).body.code).toBe('starter_input_invalid');
+  const intake = { consent: true, email: `tester-${randomUUID()}@example.test`,
+    addressChoiceId: acquisitionAddresses[0]!.id, locale: market.defaultLocale };
+  expect((await action('acquisition.submit', intake)).body).toMatchObject({ ok: true, value: { caseRef: expect.any(String) } });
   expect((await action('research.submit', { caseReference: 'unowned-case' })).body.code).toBe('host_binding_required');
 
   // No fabricated review/grant rows: these references must reach the real native refusal boundary.
@@ -149,6 +145,7 @@ test('native public intake, operator authority, quotas and restart persistence',
     catch { return 0; }
   }).toBe(200);
   expect((await action('operator.partners')).body.code).toBe('operator_required');
+  expectNativeBindings((await action('application.status')).body.value.bindings);
   // Native operator challenges are limited to one per minute; keep the actual limit.
   const delay = Math.max(0, signedInAt + 61000 - Date.now());
   await new Promise(resolve => setTimeout(resolve, delay));

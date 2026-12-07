@@ -69,6 +69,7 @@ import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
+import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
 
 const nobody = (): VerifiedActor => ({ customerRef: null, operatorRef: null });
 const refused = (code: string) => ({ ok: false as const, code });
@@ -670,9 +671,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   };
   actions['operator.orders'] = async () => success(await oms.listOrders({ view: 'control_plane_v1', page: 1, pageSize: 30 }));
   actions['operator.order'] = async payload => {
-    const orderId = payload.orderRef ?? payload.orderId;
-    if (!uuid(orderId)) return refused('starter_input_invalid');
-    const value = await oms.getOrderDetail({ view: 'control_plane_v1', orderId });
+    const parsed = operatorOrderInput.safeParse(payload);
+    if (!parsed.success) return refused('starter_input_invalid');
+    const value = await oms.getOrderDetail({ view: 'control_plane_v1', orderId: parsed.data });
     return value ? success(value) : refused('starter_order_not_found');
   };
   const ownedPaymentSummary = activePaymentRail

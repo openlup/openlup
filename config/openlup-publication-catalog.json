@@ -1730,6 +1730,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/native-intake-contract.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/native-intake.proof.ts",
       "class": "public-output"
     },
@@ -2482,6 +2486,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/intake-operation-schemas.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/limits.ts",
       "class": "public-output"
     },
@@ -2503,6 +2511,14 @@
     },
     {
       "path": "examples/neutral-store/shared/operation-types.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/operator-catalogue-operation-schemas.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/operator-operation-schemas.ts",
       "class": "public-output"
     },
     {

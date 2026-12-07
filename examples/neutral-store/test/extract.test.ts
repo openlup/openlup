@@ -886,15 +886,22 @@ export async function witness() {
 
   const to = starterUpgradeSnapshot(target, '1.0.1');
   const managed = 'shared/api.ts';
+  const schemas = ['shared/intake-operation-schemas.ts', 'shared/operator-catalogue-operation-schemas.ts',
+    'shared/operator-operation-schemas.ts'];
   const previous = to.files[managed] + '\n// Previous managed file.\n';
   const from = { ...to, version: '1.0.0', files: { ...to.files, [managed]: previous } };
+  for (const path of schemas) {
+    assert.ok(to.files[path], path);
+    delete from.files[path];
+    await unlink(resolve(target, path));
+  }
   const upgrade = { root: await realpath(target), from, to, schemaVersion: 0 };
   for (const path of Object.keys(owned)) assert.equal(Object.hasOwn(to.files, path), false);
   await writeFile(resolve(target, managed), previous + '// Local edit.\n');
   assert.deepEqual((await planAppUpgrade(upgrade)).conflicts.map(conflict => conflict.path), [managed]);
   await writeFile(resolve(target, managed), previous);
   assert.deepEqual((await planAppUpgrade(upgrade)).conflicts, []);
-  assert.deepEqual((await applyAppUpgrade(upgrade)).applied, [managed]);
+  assert.deepEqual((await applyAppUpgrade(upgrade)).applied.sort(), [managed, ...schemas].sort());
   for (const [path, bytes] of Object.entries(owned)) assert.deepEqual(await readFile(resolve(target, path)), Buffer.from(bytes));
 
   execFileSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8', stdio: 'pipe' });
@@ -981,11 +988,16 @@ declare module '../shared/operation-types.ts' {
 }
 `);
   await writeFile(source, `import { act } from '@starter/shared/transport';
+import type { OperationInput } from '@starter/shared/operation-types';
 const answer = await act('store.proposal', { answer: 'yes' }, 'example-command-key');
 if (answer.ok) answer.value.proposal.toUpperCase();
 // @ts-expect-error The registered input must not fall through to the generic overload.
 await act('store.proposal', { answer: 42 }, 'example-command-key');
 await act('store.unregistered', { answer: 42 }, 'example-command-key');
+export async function checkout(input: OperationInput<'checkout.create'>) {
+  const result = await act('checkout.create', input, 'example-command-key');
+  if (result.ok) return result.value.orderRef.toUpperCase();
+}
 `);
   check();
   const compiler = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');

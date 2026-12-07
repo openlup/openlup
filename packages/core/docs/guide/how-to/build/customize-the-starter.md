@@ -959,6 +959,7 @@ Both optional fields belong to your owned configuration.
 | `starter_same_origin_required` | Ambiguous Origin, or a write without the exact Origin, `X-Starter-Request: 1` and JSON content type |
 | `starter_command_identity_required` | Supply an `Idempotency-Key` of 16–100 ASCII letters, digits or hyphens. Reuse it for the same intent. |
 | `starter_input_invalid` | Send a JSON object with the fields and formats the action accepts. |
+| `starter_response_invalid` | Correct the binding's serialized success. Keep the command key and reread the affected state before repeating an action that can write. |
 | `starter_operation_unknown` | Choose an action from the installed starter's operation list. |
 | `starter_fixture_subscription_product_required` | Use a configuration with a product that permits subscription purchases to preview the signed-in fixture account. |
 
@@ -973,6 +974,10 @@ write. A duplicate or comma-separated Origin also refuses on reads.
 For complete layouts, new workflows, navigation or application-specific routes,
 follow [Own the client](own-the-client.md). The store owns accessibility,
 testing, and compatibility for the client and any localized routes it adds.
+
+The schema-backed store operation mount is available from the next starter
+release after 1.7.0. Retained 1.7.0 hosts use the legacy `parseInput` mount.
+See the [examples for both mount forms](own-the-client.md#choose-the-mount-form-for-your-starter).
 
 <a id="propose-an-order-bump"></a>
 

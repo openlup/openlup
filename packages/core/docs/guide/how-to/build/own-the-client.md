@@ -299,6 +299,56 @@ can be `null` for a SKU without a reported quantity. Public quote operations
 share a limit of 10 requests per requester per minute. Each action request
 can call `context.quote` once.
 
+### Choose the mount form for your starter
+
+The schema-backed mount is available from the next starter release after 1.7.0.
+Retained 1.7.0 hosts use the legacy `StoreOperation` mount with `parseInput`.
+For example, add this public action to your owned host mount on 1.7.0.
+
+```ts nocheck
+// This module lives in an extracted starter and imports its host type.
+import type { StoreOperation } from '../host/store-operations.ts';
+
+const echo: StoreOperation<{ message: string }, { message: string }> = {
+  name: 'store.echo',
+  admission: 'public',
+  parseInput(input) {
+    return typeof input.message === 'string' ? { message: input.message } : undefined;
+  },
+  handler(input) {
+    return { ok: true, value: input };
+  },
+};
+
+export const storeOperations = [echo];
+```
+
+In the next starter release after 1.7.0, the same action can use synchronous
+Zod input and result schemas. Use `z.input<typeof input>` and
+`z.input<typeof result>` for the `StoreOperationTypes` entry. The input schema
+describes a JSON object and the live handler receives `z.output<typeof input>`.
+The host validates the serialized result in both live and fixture modes.
+
+```ts nocheck
+// This module lives in an extracted starter and imports its host type.
+import { z } from 'zod';
+import type { SchemaStoreOperation } from '../host/store-operations.ts';
+
+const input = z.object({ message: z.string() });
+const result = z.object({ message: z.string() });
+const echo: SchemaStoreOperation<typeof input, typeof result> = {
+  name: 'store.echo',
+  admission: 'public',
+  input,
+  result,
+  handler(input) {
+    return { ok: true, value: input };
+  },
+};
+
+export const storeOperations = [echo];
+```
+
 For fixture preview, provide an answer in `fixtures` keyed by fixture state ID.
 The fixture host checks admission and input, then returns that state's answer.
 `application.status` lists the bound operation and its mount location. Upgrades

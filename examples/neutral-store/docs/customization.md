@@ -63,12 +63,19 @@ directly under `owned/`. Leave
 
 Export `storeOperations` from `owned/host-mount.ts`. Each entry names a
 `store.*` action, declares `public`, `customer` or `operator` admission,
-and supplies `parseInput` and `handler`. Return `undefined` from the parser
-to refuse an invalid request. The handler receives its parsed input, verified
+and supplies a `handler` and one input definition. Retained 1.7.0 hosts use
+the legacy `StoreOperation` mount with `parseInput`, which returns `undefined`
+to refuse invalid input. The schema-backed mount is available from the next
+starter release after 1.7.0. A `SchemaStoreOperation` supplies synchronous Zod
+`input` and `result` schemas. The host checks both live and fixture inputs
+before dispatch and checks each serialized success against the result schema.
+Its result checks preserve the serialized value, including any extra fields.
+
+The handler receives its parsed input, verified
 actor references and the configuration, command key, catalogue, availability
 and quote capabilities. Availability is a quantity for a catalogue SKU or
 `null` when the host has no published quantity for it. Keep runtime imports
-in the mount to owned files and installed `@openlup/*` packages.
+in the mount to owned files and installed `@openlup/*` packages. Schema-backed mounts may also import `zod`.
 
 Set `quotes: true` to re-quote a revised cart through the managed offer path.
 The host allows one quote call per action request. Public quote operations
@@ -81,16 +88,16 @@ retrying the same intent. A proposal that adds an item must offer the revised
 cart and quote for review. Clear prior consent when the buyer accepts the
 proposal, and require fresh consent before create.
 
-Find the managed quote, checkout, payment, sign-in, account, subscription,
-return and catalogue contracts in `shared/operation-types.ts`. A 503
+Find the managed action contracts in `shared/operation-types.ts`. A 503
 `starter_response_invalid` leaves the command outcome uncertain. Keep its
 original command key and reread the affected state before deciding whether
 to repeat the operation.
 
 Put the input and result types in `owned/operation-types.ts` as a
 `StoreOperationTypes` augmentation. See “Propose an order bump” in
-`node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`. The example
-shows both owned files. Startup refuses names outside `store.*` and collisions.
+`node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
+“Choose the mount form for your starter” shows working definitions for both
+forms. Startup refuses names outside `store.*` and collisions.
 Read `application.status` to see each mounted operation and its source file.
 
 Add a `fixtures` map to an operation to provide a scripted action result by
