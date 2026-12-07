@@ -39,6 +39,7 @@ const applicationFileLimit = 2500;
 export const DEFAULT_HIT_LIMIT = 8;
 export const MAX_HIT_LIMIT = 50;
 const apiReportHeading = /^`?packages\/[^/]+\/api\/[^/]+\.api\.md`?$/u;
+const versionQueryPattern = /\bv?\d+\.\d+/u;
 
 export function resolveHitLimit(limit: number | undefined): number {
   if (limit === undefined) return DEFAULT_HIT_LIMIT;
@@ -119,12 +120,14 @@ function markdownSections(item: InstalledPackage, fileName: string): Section[] {
 }
 
 function rankSections(sections: Section[], query: string, terms: string[], task: string, exact: boolean): Hit[] {
-  const history = /\bv?\d+\.\d+|changelog|release notes/u.test(query);
+  const versionQuery = versionQueryPattern.test(query);
+  const history = versionQuery || /changelog|release notes/u.test(query);
+  const literal = exact || versionQuery;
   const queryWords = new Set(words(task).filter(word => !ignoredWords.has(word)));
   const matcher = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...queryWords].join("|")})(?![\\p{L}\\p{N}])`, "gu");
   const documentFrequency = new Map<string, number>();
   let totalLength = 0;
-  const candidates = exact ? [] : sections.map(section => {
+  const candidates = literal ? [] : sections.map(section => {
     const headings = new Set(words(`${section.title} ${basename(section.fileName, ".md")}`));
     const length = section.body.length;
     const matches = new Map<string, number>();
@@ -139,7 +142,7 @@ function rankSections(sections: Section[], query: string, terms: string[], task:
   for (const [index, section] of sections.entries()) {
     const { file, fileName, title, start, end, body, packageName } = section;
     let score = 0;
-    if (exact) score = relevance(title, body, query, terms);
+    if (literal) score = relevance(title, body, query, terms);
     else {
       const { matches, length } = candidates[index]!;
       if (!matches.size) continue;
@@ -441,7 +444,7 @@ export function searchContext(
       if (apiDiffFiles.has(hit.file)) return false;
       apiDiffFiles.add(hit.file);
     }
-    if (!exactLookup && !query.includes(".api.md") && hit.reason.startsWith("installed docs/guide/") && !/\bv?\d+\.\d+/u.test(query)) {
+    if (!exactLookup && !query.includes(".api.md") && hit.reason.startsWith("installed docs/guide/") && !versionQueryPattern.test(query)) {
       const guideKey = apiReportHeading.test(hit.title.trim()) ? `${hit.file}:api` : hit.file;
       if (guideFilesSeen.has(guideKey)) { overflow.push(hit); return false; }
       guideFilesSeen.add(guideKey);

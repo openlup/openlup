@@ -196,6 +196,23 @@ describe("installed agent context", () => {
     expect(searchContext(root, "producer transaction 1.2.0").hits[0]?.file).toBe(join(guide, "upgrade/v1-2-0.md"));
   });
 
+  it("finds the requested release among competing versions", () => {
+    const root = fixture();
+    const core = join(root, "node_modules/@openlup/core");
+    const upgrade = join(core, "docs/guide/upgrade");
+    const releaseGuide = join(upgrade, "v1-8-0.md");
+    const changelog = join(core, "CHANGELOG.md");
+    mkdirSync(upgrade, { recursive: true });
+    writeFileSync(join(upgrade, "v1-7-0.md"), "# Upgrading to 1.7.0\nUpgrade to 1.7.0 together.\n");
+    writeFileSync(releaseGuide, "# Upgrading to 1.8.0\nUpgrade to 1.8.0 together.\n");
+    writeFileSync(changelog, "# Changelog\n\n## [1.7.0]\nEarlier release.\n\n## [1.8.0]\nRequested release.\n");
+
+    expect(searchContext(root, "1.8.0").hits[0]?.file).toBe(releaseGuide);
+    const mixed = searchContext(root, "upgrade to 1.8.0").hits;
+    expect(mixed[0]?.file).toBe(releaseGuide);
+    expect(mixed.find(hit => hit.file === changelog)?.title).toBe("[1.8.0]");
+  });
+
   it("finds a known opted-in path before the bounded source walk could reach it", () => {
     const root = fixture();
     const core = join(root, "node_modules/@openlup/core");
