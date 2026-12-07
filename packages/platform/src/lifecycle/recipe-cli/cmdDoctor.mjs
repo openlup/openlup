@@ -1,7 +1,7 @@
 // Subcommand handler for `openlup recipe doctor` — installed recipe wiring, CSP, tree integrity & Stage 4 audit.
 import { promises as fs } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { PROVENANCE_FILENAME, SHA256_HEX_PATTERN, SOURCE_CODE_EXT } from "./constants.mjs";
+import { PROVENANCE_FILENAME, RECIPE_ID_PATTERN, SHA256_HEX_PATTERN, SOURCE_CODE_EXT } from "./constants.mjs";
 import {
   asciiCompare,
   assertNoSymlinkAncestors,
@@ -146,7 +146,7 @@ function parseProvenanceEntry(raw, provenancePathAbs, kind) {
     return null;
   }
   const recipeId = typeof raw.recipeId === "string" && raw.recipeId.trim() ? raw.recipeId.trim() : null;
-  if (!recipeId) return null;
+  if (!recipeId || !RECIPE_ID_PATTERN.test(recipeId)) return null;
   return {
     recipeId,
     providerKind: typeof raw.providerKind === "string" ? raw.providerKind : null,
@@ -157,6 +157,26 @@ function parseProvenanceEntry(raw, provenancePathAbs, kind) {
     provenancePathAbs,
     provenanceKind: kind,
   };
+}
+
+async function resolveSafeRecipeDir(candidateAbs, cwdReal) {
+  const normalized = resolve(candidateAbs);
+  if (!isContained(cwdReal, normalized)) {
+    throw new Error(`UNSAFE_PATH:${normalized}`);
+  }
+  await assertNoSymlinkAncestors(cwdReal, normalized);
+  const st = await statOrNull(normalized);
+  if (st?.isSymbolicLink()) {
+    throw new Error(`SYMLINK_REFUSED:${normalized}`);
+  }
+  if (st?.isDirectory()) {
+    const realDir = await fs.realpath(normalized);
+    if (!isContained(cwdReal, realDir)) {
+      throw new Error(`UNSAFE_PATH:${normalized}`);
+    }
+    return realDir;
+  }
+  return normalized;
 }
 
 export async function runDoctorSubcommand({ values, positionals, isJson, cwd, emit, refuse, renderFinding }) {
@@ -300,8 +320,23 @@ export async function runDoctorSubcommand({ values, positionals, isJson, cwd, em
       return;
     }
 
+    const cwdReal = await fs.realpath(cwd);
     for (const [key, value] of Object.entries(ledger.recipes).sort((a, b) => asciiCompare(a[0], b[0]))) {
-      const entry = parseProvenanceEntry({ recipeId: key, ...value }, canonicalProvPath, "canonical");
+      if (
+        !value ||
+        typeof value !== "object" ||
+        Array.isArray(value) ||
+        (value.recipeId !== undefined && value.recipeId !== key)
+      ) {
+        refuse(
+          74,
+          "OPENLUP_E_RECIPE_PROVENANCE_INVALID",
+          `Invalid provenance record for "${key}" in ${displayPath(cwd, canonicalProvPath)}.`,
+          "Repair .openlup-provenance.json.",
+        );
+        return;
+      }
+      const entry = parseProvenanceEntry({ ...value, recipeId: key }, canonicalProvPath, "canonical");
       if (!entry) {
         refuse(
           74,
@@ -312,13 +347,32 @@ export async function runDoctorSubcommand({ values, positionals, isJson, cwd, em
         return;
       }
       const canonicalCandidate = join(adaptersDirAbs, ...entry.recipeId.split("/"));
-      const canonicalCandidateStat = await statOrNull(canonicalCandidate);
-      const recipeDirAbs =
-        canonicalCandidateStat && canonicalCandidateStat.isDirectory() && !canonicalCandidateStat.isSymbolicLink()
-          ? await fs.realpath(canonicalCandidate)
-          : entry.dest
-            ? resolve(cwd, entry.dest)
-            : canonicalCandidate;
+      let recipeDirAbs;
+      try {
+        const canonicalSafe = await resolveSafeRecipeDir(canonicalCandidate, cwdReal);
+        const canonicalStat = await statOrNull(canonicalSafe);
+        if (canonicalStat?.isDirectory()) {
+          recipeDirAbs = canonicalSafe;
+        } else if (entry.dest) {
+          recipeDirAbs = await resolveSafeRecipeDir(resolve(cwdReal, entry.dest), cwdReal);
+        } else {
+          recipeDirAbs = canonicalSafe;
+        }
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          (error.message.startsWith("SYMLINK_REFUSED:") || error.message.startsWith("UNSAFE_PATH:"))
+        ) {
+          refuse(
+            74,
+            "OPENLUP_E_RECIPE_UNSAFE_PATH",
+            `Refused unsafe or symlinked recipe path for "${entry.recipeId}": ${error.message}`,
+            "Ensure all provenance recipe paths stay inside the workspace with no symlinks.",
+          );
+          return;
+        }
+        throw error;
+      }
       seenRecipeDirs.add(recipeDirAbs);
       discovered.push({ ...entry, recipeDirAbs });
     }
@@ -380,14 +434,34 @@ export async function runDoctorSubcommand({ values, positionals, isJson, cwd, em
       );
       return;
     }
+    const cwdRealAdj = await fs.realpath(cwd);
     const siblingDir = provFileAbs.slice(0, -PROVENANCE_SUFFIX.length);
-    const siblingStat = await statOrNull(siblingDir);
-    const recipeDirAbs =
-      siblingStat && siblingStat.isDirectory() && !siblingStat.isSymbolicLink()
-        ? await fs.realpath(siblingDir)
-        : entry.dest
-          ? resolve(cwd, entry.dest)
-          : siblingDir;
+    let recipeDirAbs;
+    try {
+      const siblingSafe = await resolveSafeRecipeDir(siblingDir, cwdRealAdj);
+      const siblingStat = await statOrNull(siblingSafe);
+      if (siblingStat?.isDirectory()) {
+        recipeDirAbs = siblingSafe;
+      } else if (entry.dest) {
+        recipeDirAbs = await resolveSafeRecipeDir(resolve(cwdRealAdj, entry.dest), cwdRealAdj);
+      } else {
+        recipeDirAbs = siblingSafe;
+      }
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.startsWith("SYMLINK_REFUSED:") || error.message.startsWith("UNSAFE_PATH:"))
+      ) {
+        refuse(
+          74,
+          "OPENLUP_E_RECIPE_UNSAFE_PATH",
+          `Refused unsafe or symlinked recipe path for "${entry.recipeId}": ${error.message}`,
+          "Ensure all provenance recipe paths stay inside the workspace with no symlinks.",
+        );
+        return;
+      }
+      throw error;
+    }
     if (seenRecipeDirs.has(recipeDirAbs)) continue;
     seenRecipeDirs.add(recipeDirAbs);
     discovered.push({ ...entry, recipeDirAbs });
@@ -566,7 +640,16 @@ export async function runDoctorSubcommand({ values, positionals, isJson, cwd, em
       ) {
         treeIntegrity = "pristine";
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("SYMLINK_REFUSED:")) {
+        refuse(
+          74,
+          "OPENLUP_E_RECIPE_UNSAFE_PATH",
+          `Refused symlink inside installed recipe "${item.recipeId}": ${error.message.slice("SYMLINK_REFUSED:".length)}`,
+          "Remove symlinks inside the installed recipe directory and retry.",
+        );
+        return;
+      }
       treeIntegrity = "locally-modified";
     }
 
