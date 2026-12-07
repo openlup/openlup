@@ -529,7 +529,8 @@ const numericCompare = (a, b) => { const x = stripZeros(a), y = stripZeros(b); r
 const versionOrder = (a, b) => numericCompare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 const pinLabel = (pin) => `${pin?.tag ?? "<unknown>"}@${pin?.digest ?? "<unknown>"}`;
 const isVersionList = (list) => Array.isArray(list) && list.length > 0 && list.every((v) => typeof v === "string" && DECIMAL_ID.test(v)) && new Set(list).size === list.length;
-export const AUTH_LEDGER_SQL = `BEGIN READ ONLY;${NL}SELECT json_build_object('rows', coalesce((SELECT json_agg(json_build_object('version', s.version::text, 'digest', pg_catalog.md5(ROW(s.*)::text)) ORDER BY s.version::text COLLATE "C") FROM auth.schema_migrations s), '[]'::json), 'authSessions', (SELECT count(*) FROM pg_catalog.pg_stat_activity a WHERE a.usename = 'supabase_auth_admin' AND a.pid <> pg_catalog.pg_backend_pid()))::text;${NL}COMMIT;${NL}`;
+// otherSessions counts every other client session on this database (the writer fence probe); connection binds the read to one endpoint.
+export const AUTH_LEDGER_SQL = `BEGIN READ ONLY;${NL}SELECT json_build_object('rows', coalesce((SELECT json_agg(json_build_object('version', s.version::text, 'digest', pg_catalog.md5(ROW(s.*)::text)) ORDER BY s.version::text COLLATE "C") FROM auth.schema_migrations s), '[]'::json), 'otherSessions', (SELECT count(*) FROM pg_catalog.pg_stat_activity a WHERE a.datname = pg_catalog.current_database() AND a.backend_type = 'client backend' AND a.pid <> pg_catalog.pg_backend_pid()), 'connection', json_build_object('database', pg_catalog.current_database(), 'user', current_user, 'serverAddr', pg_catalog.inet_server_addr()::text, 'serverPort', pg_catalog.inet_server_port()))::text;${NL}COMMIT;${NL}`;
 export function validateAuthInventory(pin) {
   if (!isVersionList(pin?.migrationVersions)) throw new Error(`restore_auth_inventory_invalid: Auth ${pinLabel(pin)} has no valid, nonempty, unique migrationVersions inventory`);
   return pin.migrationVersions;
@@ -538,10 +539,15 @@ export function parseAuthLedger(stdout) {
   let parsed = null;
   try { parsed = JSON.parse(String(stdout ?? "").trim()); } catch { parsed = null; }
   const rows = parsed?.rows;
-  if (!Array.isArray(rows) || !Number.isInteger(parsed.authSessions) || rows.some((r) => typeof r?.digest !== "string" || !MD5_HEX.test(r.digest)) || !isVersionList(rows.map((r) => r?.version))) {
+  const c = parsed?.connection;
+  const connectionOk = c && typeof c === "object" && typeof c.database === "string" && typeof c.user === "string" && (c.serverAddr === null || typeof c.serverAddr === "string") && (c.serverPort === null || Number.isInteger(c.serverPort));
+  if (!Array.isArray(rows) || !Number.isInteger(parsed.otherSessions) || !connectionOk || rows.some((r) => typeof r?.digest !== "string" || !MD5_HEX.test(r.digest)) || !isVersionList(rows.map((r) => r?.version))) {
     throw new Error("restore_auth_ledger_unavailable: the auth.schema_migrations ledger is missing, empty, unreadable or malformed");
   }
-  return { versions: rows.map((r) => r.version), digests: Object.fromEntries(rows.map((r) => [r.version, r.digest])), authSessions: parsed.authSessions };
+  return { versions: rows.map((r) => r.version), digests: Object.fromEntries(rows.map((r) => [r.version, r.digest])), otherSessions: parsed.otherSessions, connection: { database: c.database, user: c.user, serverAddr: c.serverAddr, serverPort: c.serverPort } };
+}
+export function assertSourceFenced(ledger) {
+  if (ledger.otherSessions !== 0) throw new Error("restore_auth_source_changed: other sessions are connected to the source database; establish the writer fence and capture again");
 }
 export function assertAuthLedgerCompatibility({ pin, sourceVersions }) {
   const inventory = validateAuthInventory(pin);
@@ -1826,9 +1832,13 @@ function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, sr
   }
   // Managed Auth entry (authPin set): admit the fenced source ledger before capture and require it unchanged after capture.
   const readSourceLedger = () => parseAuthLedger(srcBoot(AUTH_LEDGER_SQL, { tuplesOnly: true }));
-  const assertFenced = (ledger) => { if (ledger.authSessions !== 0) throw new Error("restore_auth_source_changed: Auth sessions are connected to the source; fence Auth and its migrator and capture again"); };
   let authLedger = null, authCompat = null;
-  if (authPin) { authLedger = readSourceLedger(); authCompat = assertAuthLedgerCompatibility({ pin: authPin, sourceVersions: authLedger.versions }); assertFenced(authLedger); }
+  if (authPin) {
+    authLedger = readSourceLedger(); assertSourceFenced(authLedger);
+    authCompat = assertAuthLedgerCompatibility({ pin: authPin, sourceVersions: authLedger.versions });
+    // Pending Auth migrations need a reviewed disposable rehearsal (operator procedure); the runner refuses them before any target work.
+    if (authCompat.pending.length) throw new Error(`restore_auth_pending_unrehearsed: Auth ${authPin.tag}@${authPin.digest} would apply pending migrations ${authCompat.pending.join(", ")}; rehearse them on a disposable restore first`);
+  }
   const srcDbAcl = queryDatabaseAcl(srcBoot), srcExtensions = queryExtensions(srcBoot);
   const srcPgTrgm = srcExtensions.find((e) => e.extname === "pg_trgm") ?? null;
   const extensionsSchemaMeta = pgTrgmSchema === "extensions" ? JSON.parse(srcBoot("SELECT json_build_object('oid', n.oid::text, 'owner', r.rolname)::text FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles r ON r.oid = n.nspowner WHERE n.nspname = 'extensions';", { tuplesOnly: true }).trim()) : null;
@@ -1847,10 +1857,10 @@ function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, sr
   if (authPin) {
     const recheck = readSourceLedger(), diffs = diffAuthLedger(authLedger, recheck);
     if (diffs.length) throw new Error(`restore_auth_source_changed: the source ledger changed during capture (${diffs.join(", ")}); capture again under one continuous fence`);
-    assertFenced(recheck);
+    if (JSON.stringify(recheck.connection) !== JSON.stringify(authLedger.connection)) throw new Error("restore_auth_source_changed: the source connection changed during capture; capture again through one fixed configuration");
+    assertSourceFenced(recheck);
   }
-  dispatch("target-preparation");
-  if (prepareTarget) prepareTarget();
+  if (prepareTarget) { dispatch("target-host-preparation"); prepareTarget(); }
   const stem = `/tmp/${label.replace(/[^a-z0-9]/giu, "_")}`;
   let createdTargetDb = false, evidence = null;
   try {
@@ -2024,10 +2034,10 @@ async function runRestoreLeg(ctx) {
 
   // The managed Auth restore entry gates target host preparation behind the fenced source-ledger checks.
   const baseArgs = { srcContainer, dstContainer, srcDb, dstDb, srcBootstrapPassword: srcBootPw, dstBootstrapPassword: dstBootPw, dstAdminPassword: dstAdminPw, dstAuthenticatorPassword: dstAuthcPw, dstAuthAdminPassword: dstAuthAdmPw, blocks, migrations, allowedRoles: managedRoles, adopterRoles: cliOpts.adopterRoles, authPin };
-  const sqlOnly = { authPin: null };
+  baseArgs.prepareTarget = () => dstBootRoot(`${blocks["host-provided"]}\nALTER ROLE postgres PASSWORD ${quoteLit(dstAdminPw)};`);
+  const sqlOnly = { authPin: null, prepareTarget: null };
   const mainSteps = [];
-  const mainEvidence = restoreAndVerifyDatabase({ ...baseArgs, label: "restore:main", dispatches: mainSteps, prepareTarget: () => dstBootRoot(`${blocks["host-provided"]}\nALTER ROLE postgres PASSWORD ${quoteLit(dstAdminPw)};`) });
-  assert(mainEvidence.authCompat.pending.length === 0, `[restore] expected an empty pending Auth migration set, got: ${mainEvidence.authCompat.pending.join(", ")}`);
+  const mainEvidence = restoreAndVerifyDatabase({ ...baseArgs, label: "restore:main", dispatches: mainSteps });
   console.log(`[restore] Main dump-diff restore & parity passed; source Auth ledger head ${mainEvidence.authCompat.head} admitted for ${authPin.tag} (${elapsed()})`);
 
   // A4: qualify the pinned Auth digest on the restored target before any login probe or application traffic.
@@ -2087,10 +2097,6 @@ async function runRestoreLeg(ctx) {
       throw error;
     }
   };
-  const { authC: dstAuthC, authUrl: dstAuthUrl } = await qualifyAuthStartup({ dbName: dstDb, evidence: mainEvidence, steps: mainSteps, tag: "restore:main" });
-  for (const stepName of ["archive-replay", "auth-startup"]) assert(mainSteps.includes(stepName), `[restore] expected ${stepName} dispatch, got: ${mainSteps.join(",")}`);
-  console.log(`[restore] Auth ${authPin.tag} started on the restored target with unchanged ledger, schema, data, sequence and privilege evidence (${elapsed()})`);
-
   // Step 7: Runtime witnesses on restored target.
   assert(dstAdmin("SELECT count(*) FROM public.notification_recipients;", { tuplesOnly: true }).trim() === "2", "[restore] notification_recipients count mismatch");
   const dstEval = evalAdminEmailPolicy(dstDbClient, { adminUser: "postgres", adminPassword: dstAdminPw, recipientId: srcRecipientId });
@@ -2099,17 +2105,28 @@ async function runRestoreLeg(ctx) {
   assert(dstDbClient.execExpectFail({ user: "postgres", password: dstAdminPw, input: "BEGIN; CREATE POLICY w_restr ON public.notification_recipients AS RESTRICTIVE FOR ALL TO service_role USING (false); SELECT openlup_admin.apply_bypass_policies(false); ROLLBACK;\n" }).output.includes("restrictive policy"), "[restore] restrictive check failed");
   assert(dstDbClient.execExpectFail({ user: "postgres", password: dstAdminPw, input: "BEGIN; CREATE ROLE w_hop_mid NOLOGIN; CREATE ROLE w_hop_leaf NOLOGIN; GRANT service_role TO w_hop_mid WITH INHERIT TRUE; GRANT w_hop_mid TO w_hop_leaf WITH INHERIT TRUE; SELECT openlup_admin.apply_bypass_policies(false); ROLLBACK;\n" }).output.includes("w_hop_leaf"), "[restore] two-hop check failed");
 
+  // One continuation for the positive and fault cases: qualify Auth startup, then the password and refresh grants.
+  const postJson = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const startAuthAndLogin = async (opts) => {
+    const qualified = await qualifyAuthStartup(opts);
+    opts.steps.push("password-grant");
+    const pwGrant = await readJsonOk(await postJson(`${qualified.authUrl}/token?grant_type=password`, { email: "pre-dump-owner@example.test", password: userPassword }), "pre-dump password grant");
+    assertAuthGrantResponse(pwGrant, preDumpOwner.id, `[${opts.tag}] pre-dump password grant`);
+    opts.steps.push("refresh-grant");
+    const rfGrant = await readJsonOk(await postJson(`${qualified.authUrl}/token?grant_type=refresh_token`, { refresh_token: pwGrant.refresh_token }), "pre-dump refresh grant");
+    assertAuthGrantResponse(rfGrant, preDumpOwner.id, `[${opts.tag}] pre-dump refresh grant`);
+    return { ...qualified, rfGrant };
+  };
+  const { authC: dstAuthC, rfGrant } = await startAuthAndLogin({ dbName: dstDb, evidence: mainEvidence, steps: mainSteps, tag: "restore:main" });
+  for (const stepName of ["target-host-preparation", "archive-replay", "auth-startup", "password-grant", "refresh-grant"]) assert(mainSteps.includes(stepName), `[restore] expected ${stepName} dispatch, got: ${mainSteps.join(",")}`);
+  console.log(`[restore] Auth ${authPin.tag} started on the restored target with unchanged ledger, schema, data, sequence and privilege evidence (${elapsed()})`);
+
   const dstRestC = `openlup-managed-services-dst-rest-${runToken}`;
   tracker.trackContainer(dstRestC);
   must("docker", ["run", "-d", "--name", dstRestC, "--pull=never", ...labels, "--network", network, "-p", "127.0.0.1:0:3000", "-e", `PGRST_DB_URI=postgres://authenticator:${dstAuthcPw}@dstdb:5432/${dstDb}?sslmode=disable`, "-e", "PGRST_DB_SCHEMAS=public", "-e", "PGRST_DB_ANON_ROLE=anon", "-e", `PGRST_JWT_SECRET=${jwtSecret}`, "-e", "PGRST_DB_CHANNEL=pgrst", postgrestImage]);
   assertNoVolumeMounts(dstRestC, "restore dst postgrest");
   const dstRestUrl = `http://127.0.0.1:${publishedPort(dstRestC, 3000)}`;
   await waitForHttp(`${dstRestUrl}/`);
-  mainSteps.push("login-witness");
-  const pwGrant = await readJsonOk(await fetch(`${dstAuthUrl}/token?grant_type=password`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "pre-dump-owner@example.test", password: userPassword }) }), "pre-dump password grant");
-  assertAuthGrantResponse(pwGrant, preDumpOwner.id, "[restore] pre-dump password grant");
-  const rfGrant = await readJsonOk(await fetch(`${dstAuthUrl}/token?grant_type=refresh_token`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: pwGrant.refresh_token }) }), "pre-dump refresh grant");
-  assertAuthGrantResponse(rfGrant, preDumpOwner.id, "[restore] pre-dump refresh grant");
   const anonSettings = await readJsonOk(await fetch(`${dstRestUrl}/settings?select=key`, { headers: { Authorization: `Bearer ${anonJwt}` } }), "restored anon settings");
   assert(anonSettings.some((r) => r.key === "tester_cap") && !anonSettings.some((r) => r.key === "internal_witness_only"), "[restore] anon settings RLS mismatch");
   assert([401, 403].includes((await fetch(`${dstRestUrl}/clients?select=id`, { headers: { Authorization: `Bearer ${anonJwt}` } })).status), "[restore] anon clients must be 401/403");
@@ -2185,7 +2202,8 @@ async function runRestoreLeg(ctx) {
   // A4 Auth ledger witnesses: pre-write membership and continuity refusals on snapshotted pre-created targets,
   // then post-Auth refusals on disposable restores (Auth stopped, target discarded, no login probe).
   const srcAuthAdmin = (sql) => srcDbClient.exec({ user: "supabase_auth_admin", password: srcAuthAdmPw, input: `${sql}${NL}` });
-  const authPreWriteSteps = [...preWriteSteps, "target-preparation", "auth-startup"];
+  const authPreWriteSteps = [...preWriteSteps, "target-host-preparation", "auth-startup", "password-grant", "refresh-grant"];
+  expectPreWriteRefusal("w_auth_pending", matchingCreate("w_auth_pending"), { authPin: { ...authPin, migrationVersions: [...authPin.migrationVersions, "99999999999990"] } }, ["restore_auth_pending_unrehearsed", "99999999999990"], "auth:pending-unrehearsed", authPreWriteSteps);
   const plantedUnknown = "99999999999999";
   srcAuthAdmin(`INSERT INTO auth.schema_migrations (version) VALUES (${quoteLit(plantedUnknown)});`);
   try { expectPreWriteRefusal("w_auth_unknown", matchingCreate("w_auth_unknown"), {}, ["restore_auth_unknown_migration", plantedUnknown, authPin.digest], "auth:unknown-migration", authPreWriteSteps); }
@@ -2199,9 +2217,9 @@ async function runRestoreLeg(ctx) {
     const steps = [];
     const evidence = restoreAndVerifyDatabase({ ...baseArgs, ...opts, dstDb: dbName, label: tag, dispatches: steps });
     let err = null;
-    try { await qualifyAuthStartup({ dbName, evidence, steps, tag, ...qualifyOpts }); steps.push("login-witness"); } catch (error) { err = error instanceof Error ? error : new Error(String(error)); }
+    try { await startAuthAndLogin({ dbName, evidence, steps, tag, ...qualifyOpts }); } catch (error) { err = error instanceof Error ? error : new Error(String(error)); }
     for (const f of frags) assert(err?.message.includes(f), `[${tag}] expected "${f}", got: ${err?.message}`);
-    assert(steps.includes("auth-startup") && !steps.includes("login-witness"), `[${tag}] unexpected dispatches: ${steps.join(",")}`);
+    assert(steps.includes("target-host-preparation") && steps.includes("auth-startup") && !steps.includes("password-grant") && !steps.includes("refresh-grant"), `[${tag}] unexpected dispatches: ${steps.join(",")}`);
     assert(run("docker", ["inspect", authStartupContainer(tag)]).status !== 0, `[${tag}] Auth container still present after refusal`);
     assertAbsent(dbName, tag);
   };
@@ -2497,52 +2515,76 @@ export function parseOperatorCheckArgs(argv) {
     if (opts.allowPending && !opts.targetService) throw new Error("cli_invalid: --allow-pending applies only to a target auth-ledger check");
   } else {
     if (!opts.sourceService) throw new Error("cli_invalid: --source-service is required");
-    if ((opts.collationVersionDelta !== undefined || opts.admitted) && !opts.targetService) throw new Error("cli_invalid: --collation-version-delta and --admitted need --target-service");
+    if (opts.admitted && !opts.targetService) throw new Error("cli_invalid: --admitted needs --target-service");
     if (opts.allowPending) throw new Error("cli_invalid: --allow-pending applies only to --check=auth-ledger");
   }
   return { check: opts.check, sourceService: opts.sourceService ?? null, targetService: opts.targetService ?? null, collationVersionDelta: opts.collationVersionDelta ?? null, admitted: opts.admitted ?? null, allowPending: Boolean(opts.allowPending) };
 }
-export function readOperatorService(service, sql, failure, runSubprocess = run) {
-  const result = runSubprocess("psql", ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", `service=${service}`], { input: sql });
+const OPERATOR_PASSWORD_OVERRIDES = ["PGPASSWORD", "PGSERVICEFILE"];
+// Credentials come only from a regular PGPASSFILE with mode 0600; inherited password and service-file overrides are cleared for the child.
+export function operatorClientEnv(env = processEnvironment, statFile = lstatSync) {
+  let stat = null;
+  try { stat = env.PGPASSFILE ? statFile(env.PGPASSFILE) : null; } catch { stat = null; }
+  if (!stat?.isFile() || (stat.mode & 0o777) !== 0o600) throw new Error("restore_passfile_invalid: PGPASSFILE must name a regular file with mode 0600");
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !OPERATOR_PASSWORD_OVERRIDES.includes(key)));
+}
+export function readOperatorService(service, sql, failure, { runSubprocess = run, env }) {
+  const result = runSubprocess("psql", ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", `service=${service}`], { input: sql, env });
   if (!result || result.error || result.status !== 0) throw new Error(`${failure} (${Number.isInteger(result?.status) ? `exit ${result.status}` : "exit unknown"})`);
   return result.stdout;
 }
-function checkDatabaseProperties(opts, { runSubprocess, readFile }) {
+const readEvidenceFile = (path, readFile, failure) => { try { return JSON.parse(readFile(path, "utf8")); } catch { throw new Error(`${failure}: admitted evidence file unreadable`); } };
+function checkDatabaseProperties(opts, { readFile, client }) {
   parseCollationVersionDelta(opts.collationVersionDelta);
-  const admitted = opts.admitted ? parseDatabaseObservation(readFile(opts.admitted, "utf8"), "admitted") : null;
+  const admitted = opts.admitted ? readEvidenceFile(opts.admitted, readFile, "restore_db_observation_invalid") : null;
   if (admitted && (admitted.check !== "database-properties" || !admitted.target || admitted.collationVersionDelta !== opts.collationVersionDelta)) {
     throw new Error("restore_db_collation_observation_changed: admitted evidence does not match this check or declaration");
   }
-  const observeSide = (service, side) => parseDatabaseObservation(readOperatorService(service, DB_PROPERTIES_SQL, `restore_db_observation_invalid: ${side} observation read failed`, runSubprocess), side);
+  const observeSide = (service, side) => parseDatabaseObservation(readOperatorService(service, DB_PROPERTIES_SQL, `restore_db_observation_invalid: ${side} observation read failed`, client), side);
   const source = observeSide(opts.sourceService, "source"), target = opts.targetService ? observeSide(opts.targetService, "target") : null;
   if (admitted) { assertDatabaseObservationUnchanged(admitted.source, source, "source"); assertDatabaseObservationUnchanged(admitted.target, target, "target"); }
   assertDatabaseObservation(source, "source");
-  if (target) assertMatchingDatabaseProperties(source, target, { collationVersionDelta: opts.collationVersionDelta });
+  if (opts.targetService) assertMatchingDatabaseProperties(source, target, { collationVersionDelta: opts.collationVersionDelta });
+  else {
+    const delta = parseCollationVersionDelta(opts.collationVersionDelta);
+    if (delta && source.datcollversion !== delta.source) throw new Error(`restore_db_collation_delta_mismatch: declared source ${delta.source} vs observed source=${fmtDbValue(source.datcollversion)}`);
+  }
   return { check: "database-properties", source, target, collationVersionDelta: opts.collationVersionDelta, verdict: "admitted" };
 }
-function checkAuthLedger(opts, { runSubprocess, readFile, readPin }) {
-  const pin = readPin("managed-services-auth");
-  validateAuthInventory(pin);
-  const side = opts.sourceService ? "source" : "target";
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function checkAuthLedger(opts, { readFile, readPin, client }) {
+  const pin = readPin("managed-services-auth"), inventory = [...validateAuthInventory(pin)];
+  const side = opts.sourceService ? "source" : "target", service = opts.sourceService ?? opts.targetService;
   let admitted = null;
   if (opts.admitted) {
-    try { admitted = JSON.parse(readFile(opts.admitted, "utf8")); } catch { admitted = null; }
-    if (admitted?.check !== "auth-ledger" || admitted.pin?.digest !== pin.digest || !Array.isArray(admitted.pending)) throw new Error("restore_auth_source_changed: the admitted evidence is unreadable or names another Auth pin; take a fresh fenced read");
-    admitted.ledger = parseAuthLedger(JSON.stringify({ rows: Object.entries(admitted.ledger?.digests ?? {}).map(([version, digest]) => ({ version, digest })), authSessions: 0 }));
+    // Saved evidence binds the exact pin inventory, the source service and its connection; head and pending are recomputed, never trusted.
+    const saved = readEvidenceFile(opts.admitted, readFile, "restore_auth_source_changed");
+    const changed = () => new Error("restore_auth_source_changed: the admitted evidence is inconsistent or names another Auth pin, inventory or source; take a fresh fenced read");
+    let ledger = null, compat = null;
+    try {
+      ledger = parseAuthLedger(JSON.stringify({ rows: Object.entries(saved?.ledger?.digests ?? {}).map(([version, digest]) => ({ version, digest })), otherSessions: 0, connection: saved?.connection }));
+      compat = assertAuthLedgerCompatibility({ pin, sourceVersions: ledger.versions });
+    } catch { throw changed(); }
+    if (saved.check !== "auth-ledger" || !sameJson(saved.pin, { tag: pin.tag, digest: pin.digest, inventory }) || !sameJson(saved.ledger.versions, ledger.versions) || saved.head !== compat.head || !sameJson(saved.pending, compat.pending) || !OPERATOR_SERVICE_NAME.test(saved.sourceService ?? "")) throw changed();
+    if (side === "source" && saved.sourceService !== service) throw changed();
+    admitted = { ledger, compat, sourceService: saved.sourceService };
   }
-  const ledger = parseAuthLedger(readOperatorService(opts.sourceService ?? opts.targetService, AUTH_LEDGER_SQL, `restore_auth_ledger_unavailable: ${side} ledger read failed`, runSubprocess));
-  if (side === "source" && ledger.authSessions !== 0) throw new Error("restore_auth_source_changed: Auth sessions are connected to the source; fence Auth and its migrator and capture again");
+  const ledger = parseAuthLedger(readOperatorService(service, AUTH_LEDGER_SQL, `restore_auth_ledger_unavailable: ${side} ledger read failed`, client));
+  if (side === "source") assertSourceFenced(ledger);
+  const pinOut = { tag: pin.tag, digest: pin.digest, inventory }, ledgerOut = { versions: ledger.versions, digests: ledger.digests };
   if (admitted) {
-    const diffs = diffAuthLedger(admitted.ledger, ledger, opts.allowPending ? admitted.pending : []);
+    if (side === "source" && !sameJson(admitted.ledger.connection, ledger.connection)) throw new Error("restore_auth_source_changed: the source connection differs from the admitted read; capture again through one fixed service");
+    const diffs = diffAuthLedger(admitted.ledger, ledger, opts.allowPending ? admitted.compat.pending : []);
     if (diffs.length) throw new Error(side === "source" ? `restore_auth_source_changed: the source ledger changed since the admitted read (${diffs.join(", ")}); capture again under one continuous fence` : `restore_auth_target_ledger_mismatch: ${diffs.join(", ")}`);
-    return { ...admitted, ledger: { versions: ledger.versions, digests: ledger.digests }, verdict: opts.allowPending ? "admitted-after-auth-start" : "unchanged" };
+    return { check: "auth-ledger", pin: pinOut, sourceService: admitted.sourceService, connection: admitted.ledger.connection, head: admitted.compat.head, pending: admitted.compat.pending, ledger: ledgerOut, verdict: opts.allowPending ? "admitted-after-auth-start" : "unchanged" };
   }
   const { head, pending } = assertAuthLedgerCompatibility({ pin, sourceVersions: ledger.versions });
-  return { check: "auth-ledger", pin: { tag: pin.tag, digest: pin.digest }, head, pending, ledger: { versions: ledger.versions, digests: ledger.digests }, verdict: "admitted" };
+  return { check: "auth-ledger", pin: pinOut, sourceService: service, connection: ledger.connection, head, pending, ledger: ledgerOut, verdict: "admitted" };
 }
-export function runOperatorCheck(argv, { runSubprocess = run, readFile = readFileSync, readPin = readCiImage, writeOut = (text) => process.stdout.write(text) } = {}) {
+export function runOperatorCheck(argv, { runSubprocess = run, readFile = readFileSync, readPin = readCiImage, env = processEnvironment, statFile = lstatSync, writeOut = (text) => process.stdout.write(text) } = {}) {
   const opts = parseOperatorCheckArgs(argv);
-  const evidence = opts.check === "auth-ledger" ? checkAuthLedger(opts, { runSubprocess, readFile, readPin }) : checkDatabaseProperties(opts, { runSubprocess, readFile });
+  const client = { runSubprocess, env: operatorClientEnv(env, statFile) };
+  const evidence = opts.check === "auth-ledger" ? checkAuthLedger(opts, { readFile, readPin, client }) : checkDatabaseProperties(opts, { readFile, client });
   writeOut(`${JSON.stringify(evidence, null, 2)}${NL}`);
   return evidence;
 }

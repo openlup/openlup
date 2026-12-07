@@ -301,9 +301,10 @@ ledger to equal the pin's `migrationVersions` inventory. The managed-dump
 restore leg covers single-pass `pg_restore`, dump-diff parity on schema, globals,
 `pg_database` and data digests against a closed allowlist, adopter-role coverage, and planted-fault and
 refusal witnesses. It admits the fenced source Auth ledger against that inventory
-before capture and rechecks it after capture. It then starts the pinned Auth
-image on the restored target only after ledger, schema, data, Auth sequence and
-privilege evidence stay unchanged across startup.
+before capture, refuses pending Auth migrations, and rechecks the ledger after
+capture before preparing the target. It then starts the pinned Auth image on the
+sealed restored target and requires unchanged ledger, schema, data, Auth
+sequence and privilege evidence across startup before the login probes.
 Locally it also accepts `--database-url <url>` to run the replay
 leg against a supplied empty non-superuser database on a fresh disposable instance
 (refusing any user object, any existing managed cluster role, or unexpected
