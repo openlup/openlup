@@ -88,6 +88,11 @@ export async function inspectTarget(session, context, { empty = true } = {}) {
 export async function compareDeclaredTarget(session, source, target, projector, { addresses, parity = false } = {}) {
   if (!source.declared) return;
   const { declared, catalogue, signature } = target;
+  // Preinstalled ACLs naming pg_database_owner reach the same principal only
+  // when both databases have the same projected owner.
+  if (projector.role(source.catalogue.database.owner, "database owner") !== catalogue.database.owner) {
+    extensionFailure("target", "declaration", "database owner");
+  }
   if (addresses && !equal(addresses, declared.addresses)) extensionFailure("target", "declaration", "address drift");
   if (source.declared.keys.size !== declared.keys.size) extensionFailure("target", "declaration", "object projection");
   for (const [index, entry] of source.declared.entries.entries()) {
@@ -112,9 +117,8 @@ export async function compareDeclaredTarget(session, source, target, projector, 
     if (row.initialPrivilegeType !== current.initialPrivilegeType || !equal(projectAcl(row.initialAcl, role), current.initialAcl)) {
       extensionFailure("target", ref, "initial privileges");
     }
-    if ((parity || row.comment === null || role(row.owner) !== signature.name) && row.comment !== current.comment) {
-      extensionFailure("target", ref, "comment");
-    }
+    // The archive omits member comments, so preinstalled members must already match.
+    if (row.comment !== current.comment) extensionFailure("target", ref, "comment");
   }
   for (const { name, ref } of source.declared.entries.filter(({ kind }) => kind === "root")) {
     const root = source.catalogue.extensions.find((entry) => entry.name === name);

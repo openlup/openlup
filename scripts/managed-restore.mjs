@@ -377,6 +377,8 @@ export async function runFencedRestore(argv, overrides = {}) {
     assertDistinctRestoreClusters(source.identity, writeIdentity);
     if (!equal(writeIdentity, targetIdentity)) throw new RestoreFailure("identity", "target write session");
     await targetSession.command("SELECT pg_catalog.pg_advisory_lock(715638217576202017);", "target");
+    // The source can change while this attempt waits for the lock.
+    await checkFresh(postgres, options, profile.value, declarations, source, f5.stability);
     const recheck = async () => {
       const observed = await inspectTarget(targetSession, context);
       await compareDeclaredTarget(targetSession, source, observed, actual, { addresses: target.declared?.addresses });

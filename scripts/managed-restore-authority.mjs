@@ -293,13 +293,43 @@ export async function inspectGlobals(postgres, authority, mapping) {
 
 const SEARCH_PATH_MUTATION = /\b(?:SET\s+(?:(?:LOCAL|SESSION)\s+)?"?search_path"?\b|RESET\s+(?:"?search_path"?\b|ALL\b)|DISCARD\s+ALL\b|set_config\s*\(\s*'search_path')/iu;
 
+// The complete native inventory of stock pgcrypto 1.3 on PostgreSQL 17, by
+// signature and C symbol. Every other native routine refuses below.
+const PGCRYPTO_NATIVE_ROUTINES = new Map([
+  ["digest(text, text)", "pg_digest"], ["digest(bytea, text)", "pg_digest"],
+  ["hmac(text, text, text)", "pg_hmac"], ["hmac(bytea, bytea, text)", "pg_hmac"],
+  ["crypt(text, text)", "pg_crypt"], ["gen_salt(text)", "pg_gen_salt"], ["gen_salt(text, integer)", "pg_gen_salt_rounds"],
+  ["encrypt(bytea, bytea, text)", "pg_encrypt"], ["decrypt(bytea, bytea, text)", "pg_decrypt"],
+  ["encrypt_iv(bytea, bytea, bytea, text)", "pg_encrypt_iv"], ["decrypt_iv(bytea, bytea, bytea, text)", "pg_decrypt_iv"],
+  ["gen_random_bytes(integer)", "pg_random_bytes"], ["gen_random_uuid()", "pg_random_uuid"],
+  ["pgp_sym_encrypt(text, text)", "pgp_sym_encrypt_text"], ["pgp_sym_encrypt(text, text, text)", "pgp_sym_encrypt_text"],
+  ["pgp_sym_encrypt_bytea(bytea, text)", "pgp_sym_encrypt_bytea"], ["pgp_sym_encrypt_bytea(bytea, text, text)", "pgp_sym_encrypt_bytea"],
+  ["pgp_sym_decrypt(bytea, text)", "pgp_sym_decrypt_text"], ["pgp_sym_decrypt(bytea, text, text)", "pgp_sym_decrypt_text"],
+  ["pgp_sym_decrypt_bytea(bytea, text)", "pgp_sym_decrypt_bytea"], ["pgp_sym_decrypt_bytea(bytea, text, text)", "pgp_sym_decrypt_bytea"],
+  ["pgp_pub_encrypt(text, bytea)", "pgp_pub_encrypt_text"], ["pgp_pub_encrypt(text, bytea, text)", "pgp_pub_encrypt_text"],
+  ["pgp_pub_encrypt_bytea(bytea, bytea)", "pgp_pub_encrypt_bytea"], ["pgp_pub_encrypt_bytea(bytea, bytea, text)", "pgp_pub_encrypt_bytea"],
+  ["pgp_pub_decrypt(bytea, bytea)", "pgp_pub_decrypt_text"], ["pgp_pub_decrypt(bytea, bytea, text)", "pgp_pub_decrypt_text"],
+  ["pgp_pub_decrypt(bytea, bytea, text, text)", "pgp_pub_decrypt_text"],
+  ["pgp_pub_decrypt_bytea(bytea, bytea)", "pgp_pub_decrypt_bytea"], ["pgp_pub_decrypt_bytea(bytea, bytea, text)", "pgp_pub_decrypt_bytea"],
+  ["pgp_pub_decrypt_bytea(bytea, bytea, text, text)", "pgp_pub_decrypt_bytea"],
+  ["pgp_key_id(bytea)", "pgp_key_id_w"], ["armor(bytea)", "pg_armor"], ["armor(bytea, text[], text[])", "pg_armor"],
+  ["dearmor(text)", "pg_dearmor"], ["pgp_armor_headers(text)", "pgp_armor_headers"],
+]);
+
+const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys) => {
+  const symbol = extension === "pgcrypto" && PGCRYPTO_NATIVE_ROUTINES.get(key[2] + "(" + key[3] + ")");
+  return Boolean(symbol) && preinstalledKeys.has(JSON.stringify(key)) && definition.language === "c" && definition.kind === "f"
+    && definition.settings === null && definition.body === symbol
+    && definition.sql.endsWith("\nAS '$libdir/pgcrypto', $function$" + symbol + "$function$\n");
+};
+
 export function inspectRoutineBodies(objects, projector, profile, namespaces = [], preinstalledKeys = new Set()) {
   const excludedSchemas = new Set([...profile.excludedSchemas, ...profile.excludedExtensions.flatMap(({ schemas }) => schemas)]);
   const retained = new Set(["pg_catalog", ...objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1])]);
   for (const name of namespaces) if (!retained.has(name)) excludedSchemas.add(name);
-  for (const [ordinal, { key, definition, extension }] of objects.entries()) {
-    if (key[0] !== "routine" || extension === "pg_trgm") continue;
-    if (preinstalledKeys.has(JSON.stringify(key)) && definition.language === "c" && definition.kind === "f" && definition.settings === null) continue;
+  for (const [ordinal, object] of objects.entries()) {
+    const { key, definition, extension } = object;
+    if (key[0] !== "routine" || extension === "pg_trgm" || stockNativeRoutine(object, preinstalledKeys)) continue;
     const reference = "routine " + (ordinal + 1);
     const refuse = () => { throw new RestoreFailure("dependency", reference); };
     const mappedLiteral = (token) => ["string", "escape-string", "dollar-string"].includes(token.kind)
