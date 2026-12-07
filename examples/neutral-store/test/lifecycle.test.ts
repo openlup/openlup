@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { env as processEnv } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { catalogueUpgradeFixture } from './catalogue-upgrade-fixture.ts';
+import { runChildSync } from './child-signal.ts';
 import { prepareRuntimeHandoff } from '../host/runtime-database.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
 
@@ -295,7 +296,7 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
       }],
     ] as const) {
       writeFileSync(owner, original + '\n' + edit + '\n');
-      const invoke = (...args: string[]) => spawnSync(process.execPath, args, { cwd: app, env, encoding: 'utf8', timeout: 10_000 });
+      const invoke = (...args: string[]) => runChildSync(process.execPath, args, { cwd: app, env });
       const configured = ['--configuration', config.id];
       const runtime = ['--database-url', 'postgresql://starter_runtime@database/neutral_store'];
       const { code, path, subject, observed, cause, fix } = finding;
@@ -1424,9 +1425,7 @@ test('the starter host source does not read process environment variables', () =
 
 test('the starter host checks the static root and reads a private database URL file', () => {
   const { app } = proofApplication('proof-host-');
-  const start = (...args: string[]) => spawnSync(process.execPath, ['host/server.ts', ...args], {
-    cwd: app, env: {}, encoding: 'utf8', timeout: 20_000,
-  });
+  const start = (...args: string[]) => runChildSync(process.execPath, ['host/server.ts', ...args], { cwd: app, env: {} });
   try {
     mkdirSync(join(app, 'client-build'));
     mkdirSync(join(app, 'client-build/index.html'));
@@ -1669,7 +1668,7 @@ function originApplication() {
   const env = { ...processEnv, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
   const record = join(app, '.starter-origin.json');
   const plant = (value: unknown) => writeFileSync(record, typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n');
-  const invoke = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'origin', ...args], { cwd: app, env, encoding: 'utf8', timeout: 30_000 });
+  const invoke = (...args: string[]) => runChildSync(process.execPath, ['lifecycle.mjs', 'origin', ...args], { cwd: app, env });
   return { app, record, plant, invoke, io: () => readFileSync(join(app, 'io'), 'utf8') };
 }
 const originOutput = (starterVersion: string | null, mode: string, sourceRevision: string | null) =>
@@ -1797,7 +1796,7 @@ test('origin O9 (harm): a valid record with extra fields prints only the output 
 
 test('origin O4 and O9 on real layouts: the source checkout has no record, and a store reads the record extraction wrote', () => {
   const env = { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
-  const origin = (cwd: string) => spawnSync('./lifecycle', ['origin'], { cwd, env, encoding: 'utf8', timeout: 30_000 });
+  const origin = (cwd: string) => runChildSync('./lifecycle', ['origin'], { cwd, env });
   const expected = (record: Record<string, unknown>) => originOutput(record.setVersion as string | null,
     (record.schemaVersion === 2 ? record.mode : record.kind) as string, record.sourceRevision as string | null);
   if (existsSync(join(root, '.starter-origin.json'))) {

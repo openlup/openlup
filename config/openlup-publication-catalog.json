@@ -2678,6 +2678,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/child-signal.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/e4-invoice.test.ts",
       "class": "public-output"
     },

@@ -7,7 +7,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { setTimeout } from 'node:timers/promises';
 import { z, type ZodType } from 'zod';
 import { runSettingsCommand } from '@openlup/platform/operations/server';
 import { createSettingsBindings } from '../owned/settings-host.ts';
@@ -21,10 +20,24 @@ import { readCurrentPackManifest } from '../../../scripts/packages/pack-manifest
 import { resolveNpmCli } from '../../../scripts/local-toolchain.mjs';
 // eslint-disable-next-line no-restricted-imports -- the source-only extraction witness checks the candidate upgrade engine before it is packed
 import { applyAppUpgrade, planAppUpgrade } from '../../../packages/platform/src/lifecycle/appUpgrade.ts';
+import { runChild, watchChild, type WatchedChild } from './child-signal.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Source-release tests keep scratch inside this application.
 const scratch = resolve(root, '.context', 'extract-');
+const hostAddress = /http:\/\/127\.0\.0\.1:\d+/u;
+
+/** Run an extracted application's default test discovery with an empty environment and report its failing tests. */
+function passExtractedSuite(target: string): string {
+  const tests = spawnSync(process.execPath, ['--experimental-strip-types', '--test'], {
+    cwd: target, encoding: 'utf8', stdio: 'pipe', env: {}, maxBuffer: 64 * 1024 * 1024,
+  });
+  assert.ifError(tests.error);
+  const failureReport = tests.stdout.indexOf('✖ failing tests:');
+  assert.equal(tests.status, 0, tests.stdout.slice(Math.max(0, failureReport)) + tests.stderr);
+  assert.match(tests.stdout, /fail 0/);
+  return tests.stdout;
+}
 
 function assertNoOptionalOwnedImports(file: string, text: string): void {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
@@ -399,10 +412,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
     assert.ok(ownership.sourceOnly.includes('test/editor-mail.test.ts'));
     assert.ok((await readFile(resolve(target,'host/editor-mail.ts'),'utf8')).includes('export function composeSizedPaidEmailNote'));
     // The materialized application's default test discovery must not need archive tooling.
-    const tests = execFileSync(process.execPath, ['--experimental-strip-types', '--test'], {
-      cwd: target, encoding: 'utf8', stdio: 'pipe', env: {},
-    });
-    assert.match(tests, /fail 0/);
+    const tests = passExtractedSuite(target);
     assert.match(tests, /a supplied database is marked, installed and served .*The packed starter suite runs the PostgreSQL witness\./u);
     for (const [args, code] of [
       [['--unknown', 'value'], 'starter_argument_unknown'],
@@ -931,22 +941,16 @@ export async function witness() {
   for (const [path, bytes] of Object.entries(owned)) assert.deepEqual(await readFile(resolve(target, path)), Buffer.from(bytes));
 
   execFileSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8', stdio: 'pipe' });
-  const child = spawn(process.execPath, ['host/server.ts', '--port', '0', '--listen', '127.0.0.1'], { cwd: target });
-  const closed = once(child, 'close');
-  let diagnostic = '';
-  child.stderr.on('data', chunk => { diagnostic += String(chunk); });
+  const child = watchChild(process.execPath, ['host/server.ts', '--port', '0', '--listen', '127.0.0.1'], { cwd: target });
   try {
-    const origin = await Promise.race([
-      once(child.stdout, 'data').then(([chunk]) => String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/u)?.[0]),
-      closed.then(() => assert.fail(diagnostic || 'Host exited before accepting requests.')),
-    ]);
+    const origin = hostAddress.exec(await child.line(hostAddress))?.[0];
     assert.ok(origin);
     const response = await fetch(origin + '/api/actions/store.proposal', { method: 'POST',
       headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': 'store-upgrade-witness' },
       body: JSON.stringify({ answer: 'yes' }) });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { ok: true, value: { proposal: 'yes' } });
-  } finally { child.kill(); await closed; }
+  } finally { await child.stop(); }
 }));
 
 test('npm start reports mount repair guidance before opening a listener', () => withExtractedMarket(async target => {
@@ -963,7 +967,7 @@ test('npm start reports mount repair guidance before opening a listener', () => 
       /Cause: .*admission.*\nFix: .*admission.*public.*customer.*operator/u],
   ] as const) {
     await writeFile(mountPath, `export const storeOperations = ${source};`);
-    const run = spawnSync(process.execPath, start, { cwd: target, env: testEnv, encoding: 'utf8', timeout: 10_000 });
+    const run = await runChild(process.execPath, start, { cwd: target, env: testEnv });
     assert.equal(run.status, 1, run.stderr + run.stdout);
     assert.doesNotMatch(run.stdout, /http:\/\/127\.0\.0\.1:/u);
     assert.ok(run.stderr.includes(code), run.stderr);
@@ -972,18 +976,12 @@ test('npm start reports mount repair guidance before opening a listener', () => 
     if (subject) assert.ok(run.stderr.includes(JSON.stringify(subject)), run.stderr);
   }
   await writeFile(mountPath, `export const storeOperations = [${definition}];`);
-  const host = spawn(process.execPath, start, { cwd: target, env: testEnv, detached: true, signal: AbortSignal.timeout(10_000) });
-  const closed = once(host, 'close');
+  const host = watchChild(process.execPath, start, { cwd: target, env: testEnv, detached: true });
   try {
-    let output = '';
-    for await (const chunk of host.stdout) {
-      output += String(chunk);
-      if (/http:\/\/127\.0\.0\.1:\d+/u.test(output)) break;
-    }
-    assert.match(output, /http:\/\/127\.0\.0\.1:\d+/u);
+    assert.match(await host.line(hostAddress), hostAddress);
   } finally {
-    if (host.exitCode === null && host.pid) process.kill(-host.pid);
-    await closed;
+    if (host.child.exitCode === null && host.child.pid) process.kill(-host.child.pid);
+    await host.exit();
   }
 }));
 
@@ -1060,11 +1058,11 @@ test('an extracted client unit owns its dependencies, build and served paths', {
   const testEnvironment = { ...env };
   delete testEnvironment.NODE_TEST_CONTEXT;
   const npm = (...args: string[]) => spawnSync('npm', args, { cwd: target, encoding: 'utf8', env: testEnvironment });
-  const start = (...args: string[]) => spawnSync(process.execPath, ['host/server.ts', ...args], { cwd: target, encoding: 'utf8', timeout: 10_000 });
+  const start = (...args: string[]) => runChild(process.execPath, ['host/server.ts', ...args], { cwd: target });
   const diagnostic = (code: string) => new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+`, 'u');
   const success = (result: ReturnType<typeof npm>) => assert.equal(result.status, 0, result.stderr + result.stdout);
   const unit = resolve(target, 'owned/client');
-  let host: ReturnType<typeof spawn> | undefined;
+  let host: WatchedChild | undefined;
   try {
     execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
     assert.equal(sha256(await readFile(resolve(target, 'package.json'))), ordinaryPackageHash);
@@ -1116,28 +1114,24 @@ test('an extracted client unit owns its dependencies, build and served paths', {
 
     const policy = resolve(target, 'owned/host-policy.json');
     await writeFile(policy, '{"script-src":["https://assets.example.test"]}');
-    assert.match(start('--port', '0').stderr, diagnostic('starter_host_policy_invalid'));
+    assert.match((await start('--port', '0')).stderr, diagnostic('starter_host_policy_invalid'));
     await writeFile(policy, '{"font-src":["https://fonts.example.test"],"img-src":["https://images.example.test"]}');
     client.paths = ['/assets'];
     await declare();
-    assert.match(start('--port', '0').stderr, diagnostic('starter_client_path_collision'));
+    assert.match((await start('--port', '0')).stderr, diagnostic('starter_client_path_collision'));
     client.paths = ['/configure'];
     await declare();
 
     const index = resolve(unit, 'dist/index.html');
     const html = await readFile(index, 'utf8');
     await writeFile(index, '<html><body><script>window.marker = true</script></body></html>');
-    assert.match(start('--port', '0').stderr, diagnostic('starter_client_inline_script'));
+    assert.match((await start('--port', '0')).stderr, diagnostic('starter_client_inline_script'));
     await writeFile(index, html);
     await writeFile(resolve(unit, 'dist/icon.avif'), 'image witness');
     await writeFile(resolve(unit, 'dist/text.woff2'), 'font witness');
 
-    host = spawn(process.execPath, ['host/server.ts', '--port', '0', '--dev-origin', 'http://localhost:4321'],
-      { cwd: target, stdio: ['ignore', 'pipe', 'pipe'] });
-    const [ready] = await Promise.race([
-      once(host.stdout!, 'data'), once(host, 'exit').then(() => assert.fail('Host exited before serving the client unit')),
-    ]);
-    const origin = /http:\/\/127\.0\.0\.1:\d+/u.exec(String(ready))?.[0];
+    host = watchChild(process.execPath, ['host/server.ts', '--port', '0', '--dev-origin', 'http://localhost:4321'], { cwd: target });
+    const origin = hostAddress.exec(await host.line(hostAddress))?.[0];
     assert.ok(origin);
     const managed = await fetch(origin + '/checkout');
     const owned = await fetch(origin + '/configure/step');
@@ -1153,20 +1147,13 @@ test('an extracted client unit owns its dependencies, build and served paths', {
     assert.match(owned.headers.get('content-security-policy') ?? '', /font-src 'self' https:\/\/fonts.example.test/u);
     assert.match(owned.headers.get('content-security-policy') ?? '', /img-src 'self' https:\/\/images.example.test/u);
   } finally {
-    if (host && host.exitCode === null && host.signalCode === null) {
-      const exited = once(host, 'exit');
-      host.kill();
-      await exited;
-    }
+    await host?.stop();
     await rm(target, { recursive: true, force: true });
   }
 });
 
 test('a Polish-only owned market passes the extracted starter tests', () => withExtractedMarket(target => {
-  const tests = execFileSync(process.execPath, ['--experimental-strip-types', '--test'], {
-    cwd: target, encoding: 'utf8', stdio: 'pipe', env: {},
-  });
-  assert.match(tests, /fail 0/);
+  passExtractedSuite(target);
 }));
 
 test('extraction and upgrade reserve the owned client directory', async () => {
@@ -1542,8 +1529,7 @@ test('a third owned-only registry supplies the host default and shared offer rul
   const { mkdir } = await import('node:fs/promises');
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);
-  let child: ReturnType<typeof spawn> | undefined;
-  let exited: Promise<unknown> | undefined;
+  let host: WatchedChild | undefined;
   try {
     execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
     const inventory = JSON.parse(await readFile(resolve(target, 'ownership.json'), 'utf8'));
@@ -1577,13 +1563,7 @@ export function selectConfiguration(id: string = defaultConfigurationId): StoreC
     const proofPath = resolve(target, 'owned/storefront-proof.json');
     const proof = JSON.parse(await readFile(proofPath, 'utf8'));
     await writeFile(proofPath, JSON.stringify({ ...proof, configurations: [config.id] }, null, 2) + '\n');
-    const tests = spawnSync(process.execPath, ['--experimental-strip-types', '--test'], {
-      cwd: target, encoding: 'utf8', stdio: 'pipe', env: {},
-    });
-    assert.ifError(tests.error);
-    const failureReport = tests.stdout.indexOf('✖ failing tests:');
-    assert.equal(tests.status, 0, tests.stdout.slice(Math.max(0, failureReport)) + tests.stderr);
-    assert.match(tests.stdout, /fail 0/);
+    passExtractedSuite(target);
     const probe = createServer();
     probe.listen(0, '127.0.0.1');
     await once(probe, 'listening');
@@ -1591,19 +1571,11 @@ export function selectConfiguration(id: string = defaultConfigurationId): StoreC
     assert.ok(address && typeof address !== 'string');
     const port = address.port;
     await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-    child = spawn(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port), '--listen', '127.0.0.1'], {
-      cwd: target, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    exited = once(child, 'exit');
-    let diagnostic = '';
-    child.stderr?.on('data', data => { diagnostic += String(data); });
+    host = watchChild(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port), '--listen', '127.0.0.1'], { cwd: target });
     const origin = `http://127.0.0.1:${port}`;
-    let response: Response | undefined;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      try { response = await fetch(origin + '/api/config'); break; }
-      catch { if (child.exitCode !== null) break; await setTimeout(25); }
-    }
-    assert.ok(response?.ok, diagnostic || 'third configuration host did not start');
+    await host.line(new RegExp(`^Neutral store local candidate: ${origin}$`, 'u'));
+    const response = await fetch(origin + '/api/config');
+    assert.ok(response.ok, `third configuration host answered ${response.status}`);
     const body = await response.json() as { config: typeof config };
     assert.equal(body.config.id, config.id);
     assert.equal(body.config.brand.name, 'Harbor Objects');
@@ -1639,7 +1611,7 @@ export function selectConfiguration(id: string = defaultConfigurationId): StoreC
     }
     for (const [path, bytes] of managed) assert.deepEqual(await readFile(resolve(target, path)), bytes, path);
   } finally {
-    if (child && child.exitCode === null) { child.kill('SIGTERM'); await exited; }
+    await host?.stop();
     await rm(target, { recursive: true, force: true });
   }
 });

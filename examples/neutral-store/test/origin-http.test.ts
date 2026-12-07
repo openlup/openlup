@@ -2,11 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer, connect } from 'node:net';
-import { setTimeout } from 'node:timers/promises';
 import { configurations } from '../owned/store.config.ts';
+import { runChild, watchChild } from './child-signal.ts';
 
 const root = new URL('../', import.meta.url).pathname;
 async function fixture(origin?: unknown, insecure?: boolean) {
@@ -32,20 +31,11 @@ async function start(directory: string, ...args: string[]) {
   assert.ok(address && typeof address !== 'string');
   const port = address.port;
   await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-  const child = spawn(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port), ...args],
-    { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'] });
-  const exited = once(child, 'exit');
-  let diagnostic = '';
-  child.stderr.on('data', value => { diagnostic += String(value); });
-  const ready = new Promise<void>((resolve, reject) => {
-    child.stdout.once('data', () => resolve());
-    child.once('exit', () => reject(new Error(diagnostic || 'host exited before ready')));
-  });
-  const timeout = new AbortController();
-  try { await Promise.race([ready, setTimeout(20_000, undefined, { signal: timeout.signal }).then(() => { throw new Error('host readiness timeout'); })]); }
-  catch (error) { child.kill(); await exited; throw error; }
-  finally { timeout.abort(); }
-  return { port, close: async () => { child.kill('SIGTERM'); await exited; } };
+  const host = watchChild(process.execPath, ['--experimental-strip-types', 'host/server.ts', '--port', String(port), ...args],
+    { cwd: directory });
+  try { await host.line(/^Neutral store local candidate: /u); }
+  catch (error) { await host.stop(); throw error; }
+  return { port, close: async () => { await host.stop(); } };
 }
 function http(port: number, method: string, path: string, headers: string[]) {
   return new Promise<{ status: number; body: unknown }>((resolve, reject) => {
@@ -119,8 +109,9 @@ test('host and lifecycle both refuse invalid origin before listening or Docker',
     await mkdir(bin);
     await writeFile(resolve(bin, 'docker'), '#!/bin/sh\nprintf invoked > "$0.called"\nexit 91\n', { mode: 0o755 });
     for (const args of [['--experimental-strip-types', 'host/server.ts'], ['lifecycle.mjs', 'up']]) {
-      assert.throws(() => execFileSync(process.execPath, args, { cwd: directory, stdio: 'pipe', timeout: 20_000, env: { PATH: bin } }),
-        error => String((error as { stderr?: Buffer }).stderr).includes('starter_public_origin_tls_required'));
+      const refused = await runChild(process.execPath, args, { cwd: directory, env: { PATH: bin } });
+      assert.notEqual(refused.status, 0, refused.stderr);
+      assert.match(refused.stderr, /starter_public_origin_tls_required/u);
     }
     await assert.rejects(access(resolve(bin, 'docker.called')));
   } finally { await rm(directory, { recursive: true, force: true }); }
