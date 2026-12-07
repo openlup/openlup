@@ -9450,7 +9450,15 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/shipping/contracts/addressValidation.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/shipping/contracts/carrierRate.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/shipping/contracts/carrierTracking.ts",
       "class": "public-output"
     },
     {
@@ -9547,6 +9555,14 @@
     },
     {
       "path": "packages/platform/src/shipping/testing/adapterConformance.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/shipping/testing/addressValidationConformance.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/shipping/testing/carrierTrackingConformance.ts",
       "class": "public-output"
     },
     {
@@ -12731,6 +12747,10 @@
     },
     {
       "path": "packages/platform/test/shipping/thresholdPresentation.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/shipping/trackingAndAddressPorts.test.ts",
       "class": "public-output"
     },
     {
