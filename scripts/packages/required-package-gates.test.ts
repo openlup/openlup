@@ -263,7 +263,7 @@ syncBuiltinESMExports();
     expect(buildCount()).toBe(2);
   }, 30_000);
 
-  it("restores shared prerequisites once in topological order after cold packing and signals OPENLUP_DIST_READY to ci:required", () => {
+  it("builds shared prerequisites once in topological order during cold packing and signals OPENLUP_DIST_READY to ci:required", () => {
     const input = fixture({
       names: ["alpha", "beta", "gamma"],
       peerDependencies: {

@@ -2,7 +2,12 @@ import { env as processEnvironment } from "node:process";
 import { defineConfig } from "vitest/config";
 import { defaultClientConditions, defaultServerConditions } from "vite";
 
-const configuredWorkers = processEnvironment.VITEST_MAX_WORKERS ? Number.parseInt(processEnvironment.VITEST_MAX_WORKERS, 10) : undefined;
+const rawWorkers = processEnvironment.VITEST_MAX_WORKERS?.trim();
+const configuredWorkers = rawWorkers && /^[1-9]\d*$/u.test(rawWorkers)
+  ? Number(rawWorkers)
+  : rawWorkers && /^(?:100|[1-9]\d?)(?:\.\d+)?%$/u.test(rawWorkers)
+    ? rawWorkers
+    : undefined;
 
 export default defineConfig({
   resolve: {
@@ -17,7 +22,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["smoke/**/*.test.ts", "test/**/*.test.ts"],
-    maxWorkers: Number.isInteger(configuredWorkers) && configuredWorkers! > 0 ? configuredWorkers : undefined,
+    maxWorkers: configuredWorkers,
     // Allow 60 s under parallel install-packages CPU contention on 4-vCPU runners
     // so V8 coverage runs do not starve exhaustive unit tests at 30 s.
     testTimeout: 60_000,

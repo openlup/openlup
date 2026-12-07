@@ -1,6 +1,7 @@
 /** The common premerge route; package manifests own their semantic proof, not a second registry. */
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { pathToFileURL } from "node:url";
@@ -9,6 +10,17 @@ import { parsePackagesConfig } from "./package-manifest-policy.ts";
 import { preparePackages } from "./package-build.ts";
 import { SYSTEM_GIT } from "./system-git.ts";
 import { isolatedConsumerEnv, readCurrentPackManifest } from "./pack-manifest-input.ts";
+
+function resolvePackageGateVitestWorkers(raw = processEnvironment.VITEST_MAX_WORKERS): string {
+  const trimmed = raw?.trim() ?? "";
+  if (/^[1-9]\d*$/u.test(trimmed)) return trimmed;
+  const percent = /^(100|[1-9]\d?)(?:\.\d+)?%$/u.exec(trimmed);
+  if (percent) {
+    const cores = Math.max(1, availableParallelism());
+    return String(Math.max(1, Math.min(cores, Math.round((Number(percent[1]) / 100) * cores))));
+  }
+  return "2";
+}
 
 const NPM_CLI = resolveNpmCli();
 
@@ -94,7 +106,7 @@ export function runRequiredPackageGates(
           OPENLUP_PACK_MANIFEST: input,
           OPENLUP_PACK_COMMIT: commit,
           OPENLUP_DIST_READY: "1",
-          VITEST_MAX_WORKERS: processEnvironment.VITEST_MAX_WORKERS ?? "2",
+          VITEST_MAX_WORKERS: resolvePackageGateVitestWorkers(),
         };
         try {
           const { stdout, stderr } = await runAsync(["--workspace", `./${workspace}`, "run", "ci:required"], root, env);

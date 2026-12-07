@@ -19,8 +19,9 @@
  * names one publishable package, requires its manifest version to be that
  * version, and packs only that package. `--release-set <version>` names the
  * whole set: every publishable package, each at that set version. Nothing here
- * publishes. `--cold` also removes untracked dist outputs before each attempt;
- * preflight and publisher use it so no package depends on another pack's residue.
+ * publishes. `--cold` removes untracked dist outputs before building (once
+ * upfront in topological order for multi-package sets, or before the target
+ * attempt for a single package) so packs never inherit stale dist residue.
  */
 import { isChangelogFragmentArea, validateChangelogFragment } from "./changelog-fragments.ts";
 import { documentationGit } from "../documentation-routing.ts";
@@ -380,9 +381,14 @@ export function runPackagesCheck(root: string, args: readonly string[]): number 
       // instead of wiping and recompiling shared upstream packages before each pack.
       const batchCold = options.cold && selected.length > 1;
       if (batchCold) {
-        preparePackages(root, selected, config.packages, true);
+        for (const entry of selected) {
+          if (capture(root, "git", ["status", "--porcelain", "--untracked-files=no", "--", entry.directory]).trim()) {
+            findings.push({ subject: entry.name, rule: "dirty-tree", detail: `commit or discard the changes under ${entry.directory} first; a pack is checked against the commit` });
+          }
+        }
+        if (findings.length === 0) preparePackages(root, selected, config.packages, true);
       }
-      for (const entry of selected) {
+      for (const entry of findings.length === 0 ? selected : []) {
         const releaseNotes = options.releaseSet !== undefined ? processEnvironment.RELEASE_NOTES ?? "" : undefined;
         const result = packAndCheck(root, entry, config.packages, options.cold && !batchCold, readTracked, findings, keepDir, options.releaseSet, releaseNotes, batchCold);
         if (!result) continue;
