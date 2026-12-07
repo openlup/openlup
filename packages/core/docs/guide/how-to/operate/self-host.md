@@ -126,6 +126,10 @@ request; only that exact repeat (same names and folder flags, in order) ends
 the folder with the first page. Any other repeat or overlap is refused with
 `blob_list_pagination_invalid`.
 
+The Vercel adapter's `listDetailed(prefix)` also collects all pages and
+rejects invalid continuation. It returns entries with `pathname`, `url` and
+`uploadedAt` in provider order.
+
 To use the composer's `supabase` binding, inject `createSupabaseClient`; it
 uses data-gateway settings, the service-role key and disabled session
 persistence/refresh. A blank `SUPABASE_URL` falls back to `VITE_SUPABASE_URL`.

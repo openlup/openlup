@@ -304,6 +304,7 @@ export interface VercelBlobEntry {
  * equivalent metadata); consumers needing it depend on this adapter shape explicitly.
  */
 export interface VercelBlobStorage extends BlobStoragePort {
+    /** Lists all pages in provider order and rejects invalid continuation with `blob_list_pagination_invalid`. */
     listDetailed(prefix?: string): Promise<{
         blobs: VercelBlobEntry[];
     }>;

@@ -56,6 +56,7 @@ export interface VercelBlobEntry {
  * equivalent metadata); consumers needing it depend on this adapter shape explicitly.
  */
 export interface VercelBlobStorage extends BlobStoragePort {
+  /** Lists all pages in provider order and rejects invalid continuation with `blob_list_pagination_invalid`. */
   listDetailed(prefix?: string): Promise<{ blobs: VercelBlobEntry[] }>;
 }
 
@@ -65,6 +66,27 @@ export function parseVercelStoreId(token: string | undefined): string {
   const m = token.match(/^vercel_blob_rw_([a-zA-Z0-9]+)_/);
   if (!m) throw new Error("invalid BLOB_READ_WRITE_TOKEN format");
   return m[1]!.toLowerCase();
+}
+
+async function collectListedBlobs<T>(
+  sdk: VercelBlobSdk,
+  prefix: string | undefined,
+  project: (entry: VercelBlobEntry) => T,
+): Promise<T[]> {
+  const input: { prefix?: string; cursor?: string } = prefix ? { prefix } : {};
+  const entries: T[] = [];
+  const seen = new Set<string>();
+  for (;;) {
+    const page = await sdk.list({ ...input });
+    for (const entry of page.blobs) entries.push(project(entry));
+    if (!("hasMore" in page) || !page.hasMore) return entries;
+    const cursor = "cursor" in page ? page.cursor : undefined;
+    if (page.hasMore !== true || typeof cursor !== "string" || cursor.length === 0 || seen.has(cursor)) {
+      throw new Error("blob_list_pagination_invalid");
+    }
+    seen.add(cursor);
+    input.cursor = cursor;
+  }
 }
 
 export function createVercelBlobStorage(
@@ -115,25 +137,15 @@ export function createVercelBlobStorage(
     },
 
     async list(prefix) {
-      const input: { prefix?: string; cursor?: string } = prefix ? { prefix } : {};
-      const keys: string[] = [];
-      const seen = new Set<string>();
-      for (;;) {
-        const page = await options.sdk.list({ ...input });
-        for (const { pathname } of page.blobs) keys.push(pathname);
-        if (!("hasMore" in page) || !page.hasMore) return { keys: keys.sort() };
-        const cursor = "cursor" in page ? page.cursor : undefined;
-        if (page.hasMore !== true || typeof cursor !== "string" || cursor.length === 0 || seen.has(cursor)) {
-          throw new Error("blob_list_pagination_invalid");
-        }
-        seen.add(cursor);
-        input.cursor = cursor;
-      }
+      const keys = await collectListedBlobs(options.sdk, prefix, ({ pathname }) => pathname);
+      return { keys: keys.sort() };
     },
 
     async listDetailed(prefix) {
-      const result = await options.sdk.list(prefix ? { prefix } : {});
-      return { blobs: result.blobs.map(({ pathname, url, uploadedAt }) => ({ pathname, url, uploadedAt })) };
+      const blobs = await collectListedBlobs(options.sdk, prefix, ({ pathname, url, uploadedAt }) => ({
+        pathname, url, uploadedAt,
+      }));
+      return { blobs };
     },
   };
 }
