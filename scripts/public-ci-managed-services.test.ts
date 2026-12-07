@@ -52,6 +52,7 @@ import {
   buildTemporarySchemaCreatePlanSql, captureDataDigests, diffNormalizedStatements, extractAclRoles, extractAclTocLines,
   extractDbSettingsAndAclsFromDump, extractRoleSafetyBlock, filterGlobalsStatements, filterRestoreToc, normalizeGlobalsDump, normalizeSchemaDump,
   quoteIdent, removeSchemaEntriesByDumpId, splitSqlStatements,
+  DB_PROPERTIES_SQL, assertDatabaseObservation, assertDatabaseObservationUnchanged, parseCollationVersionDelta, parseOperatorCheckArgs, runOperatorCheck,
 } from "./public-ci-managed-services.mjs";
 
 const NL = String.fromCharCode(10);
@@ -2240,7 +2241,8 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(runnerSource).not.toMatch(/\bpgIdent\b/u);
     const restoreGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## Restore a managed dump"), guideMarkdown.indexOf("## Parity checklist"));
     const cloudSqlGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## First target: Cloud SQL and Cloud Storage"));
-    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin)", 'if [[ -n "$PG_TRGM_SCHEMA" ]]; then SELECTION+=(--extension=pg_trgm); fi', 'pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$SOURCE_URL" > source.globals.sql', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$TARGET_ADMIN_URL"', "extra_float_digits = 3", "COMMENT ON DATABASE", "COMMENT ON ROLE", "Before revoking the Step 3 envelope, capture target", "NO FORCE ROW LEVEL SECURITY", "FROM ONLY", "### Supported inputs and limits", "pg_shdepend", "row_to_json", "openlup_admin.bypass_role"]) expect(restoreGuideSection).toContain(s);
+    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin)", 'if [[ -n "$PG_TRGM_SCHEMA" ]]; then SELECTION+=(--extension=pg_trgm); fi', 'pg_dump -w --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "service=$SOURCE_SERVICE" > source.dump', 'pg_dump -w --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "service=$SOURCE_SERVICE" > source.schema.sql', 'pg_dumpall -w --globals-only --no-role-passwords --encoding=UTF8 -d "service=$SOURCE_SERVICE" > source.globals.sql', 'pg_dump -w --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "service=$TARGET_SERVICE"', 'pg_dumpall -w --globals-only --no-role-passwords --encoding=UTF8 -d "service=$TARGET_SERVICE"', "extra_float_digits = 3", "COMMENT ON DATABASE", "COMMENT ON ROLE", "Before revoking the Step 3 envelope, capture target", "NO FORCE ROW LEVEL SECURITY", "FROM ONLY", "### Supported inputs and limits", "pg_shdepend", "row_to_json", "openlup_admin.bypass_role"]) expect(restoreGuideSection).toContain(s);
+    expect(restoreGuideSection).not.toMatch(/SOURCE_URL|TARGET_ADMIN_URL/u);
     expect(restoreGuideSection).not.toContain("SELECTION_FLAGS"); expect(restoreGuideSection).not.toMatch(/(?<!")\$SELECTION\b/u);
     expect(restoreGuideSection).not.toContain("SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin --extension=pg_trgm)");
     expect(restoreGuideSection).not.toContain("grant `BYPASSRLS`");
@@ -2282,14 +2284,14 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     const preflightFn = runnerSource.slice(runnerSource.indexOf("function preflightSourceDatabase"), runnerSource.indexOf("export function captureDataDigests"));
     expect(preflightFn).not.toContain("c.relowner = r.oid"); expect(preflightFn).not.toContain("p.proowner = r.oid"); expect(preflightFn).not.toContain("n.nspowner = r.oid");
 
-    const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: null, datcollversion: "153.120" };
+    const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: null, datcollversion: "153.120", actualcollversion: "153.120" };
     expect(() => assertMatchingDatabaseProperties(props, { ...props })).not.toThrow();
     expect(() => assertMatchingDatabaseProperties({ ...props, daticurules: "" }, { ...props, daticurules: "" })).not.toThrow();
-    expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "" })).toThrow(/daticurules: source=<null> vs target=/u);
+    expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "" })).toThrow(/restore_db_property_mismatch: daticurules: source=<null> vs target=$/u);
     expect(() => assertMatchingDatabaseProperties({ ...props, daticurules: "" }, props)).toThrow(/daticurules: source= vs target=<null>/u);
     expect(() => assertMatchingDatabaseProperties({ ...props, datlocale: null }, { ...props, datlocale: "" })).toThrow(/datlocale: source=<null> vs target=/u);
-    expect(() => assertMatchingDatabaseProperties({ ...props, datcollversion: null }, { ...props, datcollversion: "" })).toThrow(/datcollversion: source=<null> vs target=/u);
-    expect(() => assertMatchingDatabaseProperties(props, { ...props, datcollversion: "153.121" })).toThrow(/datcollversion/u);
+    expect(() => assertMatchingDatabaseProperties({ ...props, datcollversion: null, actualcollversion: null }, { ...props, datcollversion: "", actualcollversion: "" })).toThrow(/restore_db_property_mismatch: datcollversion: source=<null> vs target=$/u);
+    expect(() => assertMatchingDatabaseProperties(props, { ...props, datcollversion: "153.121", actualcollversion: "153.121" })).toThrow(/restore_db_property_mismatch: datcollversion: source=153\.120 vs target=153\.121/u);
     expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "&a < b" })).toThrow(/daticurules/u);
     expect(buildCreateDatabaseSql("z3", { ...props, datlocale: "", daticurules: "", datcollate: "", datctype: "" }, "postgres")).toBe(`CREATE DATABASE "z3" WITH OWNER "postgres" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE '' ICU_RULES '' LC_COLLATE '' LC_CTYPE '';`);
     expect(() => assertMatchingExtensions([{ extname: "pg_trgm", extversion: "1.5", schema: "public" }, { extname: "plpgsql", extversion: "1.0", schema: "pg_catalog" }], [{ extname: "pg_trgm", extversion: "1.5", schema: "public" }, { extname: "plpgsql", extversion: "1.0", schema: "pg_catalog" }], "ok")).not.toThrow();
@@ -2338,6 +2340,95 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
 
     const safety = extractRoleSafetyBlock(readManagedMigrationChain());
     expect(safety).toContain(DEFAULT_GUARDED_WRITER_ROLE); expect(safety).toContain("channel_purchase_writer_role_unsafe");
-    for (const frag of ["substitutes that role name in place of `openlup_channel_purchase_writer`", "already carries the `auth-host-grants` privileges", "query the source catalogues once (returning exact identifiers and `pg_namespace.oid` as JSON)", "remove only that schema's `SCHEMA` entry from `restore.list` by its dump ID", "pg_restore --exit-on-error --no-publications --no-subscriptions -L restore.list -f - source.dump", 'psql -v ON_ERROR_STOP=1 -X "$TARGET_ADMIN_URL"', "discard applies only after the first target write"]) expect(guideMarkdown).toContain(frag);
+    for (const frag of ["substitutes that role name in place of `openlup_channel_purchase_writer`", "already carries the `auth-host-grants` privileges", "query the source catalogues once (returning exact identifiers and `pg_namespace.oid` as JSON)", "remove only that schema's `SCHEMA` entry from `restore.list` by its dump ID", "pg_restore --exit-on-error --no-publications --no-subscriptions -L restore.list -f - source.dump", 'psql -v ON_ERROR_STOP=1 -X -w "service=$TARGET_SERVICE"', "discard applies only after the first target write"]) expect(guideMarkdown).toContain(frag);
+  });
+
+  it("admits only the declared collation version pair and refuses every other database property drift (A7.1/A7.2)", () => {
+    const src = { encoding: "UTF8", datlocprovider: "i", datlocale: "en-US", datcollate: "en_US.utf8", datctype: "en_US.utf8", daticurules: null, datcollversion: "153.120", actualcollversion: "153.120" };
+    const dst = { ...src, datcollversion: "153.121", actualcollversion: "153.121" };
+    const check = (a: object, b: object, delta: string | null = null) => () => assertMatchingDatabaseProperties(a, b, { collationVersionDelta: delta });
+    expect(check(src, dst, "153.120:153.121")).not.toThrow();
+    expect(check(src, dst)).toThrow(/^restore_db_property_mismatch: datcollversion: source=153\.120 vs target=153\.121$/u);
+    expect(check(src, dst, "153.121:153.120")).toThrow(/^restore_db_collation_delta_mismatch: declared 153\.121:153\.120 vs observed source=153\.120 target=153\.121$/u);
+    expect(check(src, dst, "153.119:153.121")).toThrow(/restore_db_collation_delta_mismatch/u);
+    expect(check(src, dst, "153.120:153.122")).toThrow(/restore_db_collation_delta_mismatch/u);
+    expect(check(src, { ...src }, "153.120:153.121")).toThrow(/restore_db_collation_delta_mismatch/u);
+    for (const bad of ["", ":", "153.120", "153.120:", ":153.121", "153.120:153.120", "153.120:153.121:153.122", "153.120 :153.121", "153.*:153.121", "153.120:153..121", "153.120-153.121:1", "153.120:>=153.121", "153.120:[153.121]"]) {
+      expect(() => parseCollationVersionDelta(bad)).toThrow(/^restore_db_collation_delta_invalid:/u);
+      expect(check(src, dst, bad)).toThrow(/^restore_db_collation_delta_invalid:/u);
+    }
+    expect(parseCollationVersionDelta(null)).toBeNull();
+    expect(parseCollationVersionDelta("153.120:153.121")).toEqual({ source: "153.120", target: "153.121" });
+    expect(check(src, { ...src })).not.toThrow();
+    const libcC = { encoding: "LATIN1", datlocprovider: "c", datlocale: null, datcollate: "C", datctype: "C", daticurules: null, datcollversion: null, actualcollversion: null };
+    expect(check(libcC, { ...libcC })).not.toThrow();
+    expect(check(libcC, { ...libcC }, "1:2")).toThrow(/restore_db_collation_delta_mismatch: declared 1:2 vs observed source=<null> target=<null>/u);
+    const plants: Array<[string, unknown]> = [["encoding", "LATIN1"], ["datlocprovider", "c"], ["datlocale", "en-GB"], ["datcollate", "C"], ["datctype", "C"], ["daticurules", "&a < b"]];
+    for (const [field, value] of plants) expect(check(src, { ...dst, [field]: value }, "153.120:153.121")).toThrow(new RegExp(`^restore_db_property_mismatch: ${field}: `, "u"));
+    expect(check({ ...src, daticurules: "" }, dst, "153.120:153.121")).toThrow(/^restore_db_property_mismatch: daticurules: source= vs target=<null>$/u);
+    for (const side of ["source", "target"] as const) {
+      const pick = (o: Record<string, unknown>) => (side === "source" ? [o, dst] : [src, o]) as [object, object];
+      const base = side === "source" ? src : dst;
+      const { actualcollversion: _omitActual, ...missingActual } = base;
+      const { daticurules: _omitRules, ...missingRules } = base;
+      expect(check(...pick(missingActual), "153.120:153.121")).toThrow(new RegExp(`^restore_db_observation_invalid: ${side} actualcollversion missing or unreadable$`, "u"));
+      expect(check(...pick(missingRules), "153.120:153.121")).toThrow(new RegExp(`^restore_db_observation_invalid: ${side} daticurules missing or unreadable$`, "u"));
+      expect(check(...pick({ ...base, actualcollversion: 153.12 }), "153.120:153.121")).toThrow(/restore_db_observation_invalid/u);
+      expect(check(...pick({ ...base, actualcollversion: "999.1" }), "153.120:153.121")).toThrow(new RegExp(`^restore_db_collation_version_mismatch: ${side} datcollversion=${base.datcollversion.replace(".", "\\.")} actual=999\\.1$`, "u"));
+      expect(check(...pick({ ...base, actualcollversion: null }), "153.120:153.121")).toThrow(new RegExp(`^restore_db_collation_version_mismatch: ${side} `, "u"));
+    }
+    expect(() => assertDatabaseObservation(null, "source")).toThrow(/^restore_db_observation_invalid: source observation missing or unreadable$/u);
+    expect(() => assertDatabaseObservationUnchanged(src, { ...src }, "source")).not.toThrow();
+    expect(() => assertDatabaseObservationUnchanged(src, { ...src, datcollversion: "900.7", actualcollversion: "900.7" }, "target")).toThrow(/^restore_db_collation_observation_changed: target datcollversion, actualcollversion$/u);
+    expect(() => assertDatabaseObservationUnchanged(src, null, "source")).toThrow(/restore_db_collation_observation_changed: source encoding/u);
+    expect(DB_PROPERTIES_SQL).toContain("pg_catalog.pg_database_collation_actual_version(d.oid) AS actualcollversion");
+    expect(DB_PROPERTIES_SQL).not.toMatch(/COALESCE/iu);
+    const restoreFn = runnerSource.slice(runnerSource.indexOf("function restoreAndVerifyDatabase"), runnerSource.indexOf("async function runRestoreLeg"));
+    expect(restoreFn.indexOf('observe(srcBoot, "source", "initial")')).toBeLessThan(restoreFn.indexOf("preflightSourceDatabase("));
+    expect(restoreFn.indexOf('observe(srcBoot, "source", "initial")')).toBeLessThan(restoreFn.indexOf("REFRESH MATERIALIZED VIEW"));
+    expect(restoreFn.indexOf("assertMatchingDatabaseProperties(srcProps, dstProps")).toBeLessThan(restoreFn.indexOf("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public"));
+    expect(restoreFn.indexOf("assertMatchingDatabaseProperties(srcProps, dstProps")).toBeLessThan(restoreFn.indexOf("applyManagedRolesFromGlobals("));
+    expect(restoreFn.indexOf("assertDatabaseObservationUnchanged(srcProps, srcFinal")).toBeGreaterThan(restoreFn.indexOf("assertMatchingDataDigests("));
+    expect(runnerSource).not.toMatch(/REFRESH COLLATION VERSION/u);
+    for (const frag of ["restore_db_collation_version_mismatch", "restore_db_collation_delta_mismatch", "restore_db_collation_observation_changed", "COLLATION_VERSION_DELTA", "### Rehearse a collation version change", "--check=database-properties", "--admitted=db-observations.json", "PGPASSFILE", "mode `0600`"]) expect(guideMarkdown).toContain(frag);
+  });
+
+  it("reads operator database observations through a password-free service selector with fixed diagnostics (A7.5)", () => {
+    const canaryPassword = "A7_CANARY_PASSWORD_91f3", canaryUrl = `postgresql://postgres:${canaryPassword}@db.canary.test:5432/source`;
+    const calls: Array<{ command: string; args: string[]; input?: string }> = [];
+    const outputs: string[] = [];
+    const failing = (command: string, args: string[], options: { input?: string } = {}) => {
+      calls.push({ command, args, input: options.input });
+      return { status: 2, stdout: `password=${canaryPassword} ${canaryUrl}`, stderr: `psql: error: ${canaryUrl} password=${canaryPassword}` };
+    };
+    let message = "";
+    try { runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { runSubprocess: failing, writeOut: (t: string) => outputs.push(t) }); } catch (error) { message = error instanceof Error ? error.message : String(error); }
+    expect(message).toBe("restore_db_observation_invalid: source observation read failed (exit 2)");
+    expect(calls).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: DB_PROPERTIES_SQL }]);
+    expect(outputs).toEqual([]);
+    for (const text of [message, ...outputs, ...calls.flatMap((c) => c.args)]) { expect(text).not.toContain(canaryPassword); expect(text).not.toContain("postgresql://"); }
+    message = "";
+    try { runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { runSubprocess: () => ({ status: null, signal: "SIGKILL", stdout: canaryUrl, stderr: canaryUrl }), writeOut: (t: string) => outputs.push(t) }); } catch (error) { message = error instanceof Error ? error.message : String(error); }
+    expect(message).toBe("restore_db_observation_invalid: source observation read failed (exit unknown)");
+
+    const row = { encoding: "UTF8", datlocprovider: "i", datlocale: "en-US", datcollate: "en_US.utf8", datctype: "en_US.utf8", daticurules: null, datcollversion: "153.120", actualcollversion: "153.120" };
+    const rows: Record<string, object> = { "service=restore_source": row, "service=restore_target": { ...row, datcollversion: "153.121", actualcollversion: "153.121" } };
+    const serving = (_command: string, args: string[]) => ({ status: 0, stdout: `${JSON.stringify(rows[args[args.length - 1]])}\n`, stderr: "" });
+    const twoSided = ["--check=database-properties", "--source-service=restore_source", "--target-service", "restore_target"];
+    const evidence = runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121"], { runSubprocess: serving, writeOut: (t: string) => outputs.push(t) });
+    expect(evidence).toMatchObject({ check: "database-properties", collationVersionDelta: "153.120:153.121", verdict: "admitted" });
+    expect(JSON.parse(outputs[outputs.length - 1])).toEqual(evidence);
+    expect(() => runOperatorCheck(twoSided, { runSubprocess: serving, writeOut: () => {} })).toThrow(/restore_db_property_mismatch: datcollversion/u);
+    expect(() => runOperatorCheck([...twoSided, "--collation-version-delta="], { runSubprocess: serving, writeOut: () => {} })).toThrow(/^restore_db_collation_delta_invalid:/u);
+    const admitted = JSON.stringify(evidence);
+    expect(runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121", "--admitted=db.json"], { runSubprocess: serving, readFile: () => admitted, writeOut: () => {} }).verdict).toBe("admitted");
+    const changedRows: Record<string, object> = { ...rows, "service=restore_target": { ...row, datcollversion: "153.122", actualcollversion: "153.122" } };
+    expect(() => runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121", "--admitted=db.json"], { runSubprocess: (_c: string, args: string[]) => ({ status: 0, stdout: JSON.stringify(changedRows[args[args.length - 1]]), stderr: "" }), readFile: () => admitted, writeOut: () => {} })).toThrow(/^restore_db_collation_observation_changed: target datcollversion, actualcollversion$/u);
+    expect(() => runOperatorCheck([...twoSided, "--admitted=db.json"], { runSubprocess: serving, readFile: () => admitted, writeOut: () => {} })).toThrow(/restore_db_collation_observation_changed: admitted evidence/u);
+    expect(() => parseOperatorCheckArgs(["--check=database-properties", "--source-service=postgresql://u:p@h/db"])).toThrow("cli_invalid: invalid libpq service name");
+    expect(() => parseOperatorCheckArgs(["--check=database-properties"])).toThrow("cli_invalid: --source-service is required");
+    expect(() => parseOperatorCheckArgs(["--check=database-properties", "--source-service=s", "--collation-version-delta=1:2"])).toThrow("cli_invalid: --collation-version-delta and --admitted need --target-service");
+    expect(() => parseOperatorCheckArgs(["--check=other", "--source-service=s"])).toThrow("cli_invalid: unsupported --check value");
+    expect(() => parseOperatorCheckArgs(["--check=database-properties", "--source-service=s", "--database-url=x"])).toThrow("cli_invalid: unknown operator check option");
   });
 });
