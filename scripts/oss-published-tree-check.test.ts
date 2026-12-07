@@ -748,7 +748,7 @@ describe("complete public CI", () => {
         }
       }
     }
-  });
+  }, 30_000);
   it("transfers only public verified packs with pinned official artifact actions", () => {
     const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), browser = workflowJob("install-browser"), matrix = workflowJob("lookup-matrix");
     const fixture = workflowJob("install-fixture");
@@ -1489,6 +1489,44 @@ describe("the materialized public catalogue", () => {
     const catalogue = readFileSync(join(ROOT, PUBLICATION_CATALOG_PATH), "utf8");
     const paths = liveSourceInventory(ROOT).map(({ path }) => path);
     expect(() => assertMaterializedPublicationCatalog(ROOT, catalogue, paths)).not.toThrow();
+    const pathsUsedByFencedRestore = [
+      "config/managed-restore/hosted-supabase-v1.json",
+      "scripts/fixtures/managed-restore/bypass-drift.sql",
+      "scripts/fixtures/managed-restore/clients.mjs",
+      "scripts/fixtures/managed-restore/cloudsql-grantor.sql",
+      "scripts/fixtures/managed-restore/definition-after-snapshot.sql",
+      "scripts/fixtures/managed-restore/delta.json",
+      "scripts/fixtures/managed-restore/dynamic-sql.sql",
+      "scripts/fixtures/managed-restore/excluded-default.sql",
+      "scripts/fixtures/managed-restore/fence.sql",
+      "scripts/fixtures/managed-restore/fenced.sql",
+      "scripts/fixtures/managed-restore/globals-drift.sql",
+      "scripts/fixtures/managed-restore/kill-after-grant.mjs",
+      "scripts/fixtures/managed-restore/lane.mjs",
+      "scripts/fixtures/managed-restore/lost-column-grant.sql",
+      "scripts/fixtures/managed-restore/lost-edge.sql",
+      "scripts/fixtures/managed-restore/missing-schema.json",
+      "scripts/fixtures/managed-restore/profile.json",
+      "scripts/fixtures/managed-restore/provider-owner.sql",
+      "scripts/fixtures/managed-restore/reset-sequence.sql",
+      "scripts/fixtures/managed-restore/role-map.json",
+      "scripts/fixtures/managed-restore/same-cluster.sql",
+      "scripts/fixtures/managed-restore/unknown-trigger.sql",
+      "scripts/fixtures/managed-restore/unlisted-role.sql",
+      "scripts/fixtures/managed-restore/write-after-f5.sql",
+      "scripts/managed-restore-authority.mjs",
+      "scripts/managed-restore-catalog.mjs",
+      "scripts/managed-restore-input.mjs",
+      "scripts/managed-restore-pg.mjs",
+      "scripts/managed-restore-stream.mjs",
+      "scripts/managed-restore-target.mjs",
+      "scripts/managed-restore.mjs",
+    ];
+    const { publicPaths } = parsePublicPublicationCatalog(catalogue);
+    for (const path of pathsUsedByFencedRestore) {
+      expect(paths).toContain(path);
+      expect(publicPaths).toContainEqual({ path, class: "public-output" });
+    }
   }, 30_000);
 
   it("refuses a duplicate JSON key in a publication catalogue entry", () => {

@@ -286,7 +286,8 @@ The non-required raw `managed-services` job runs `node scripts/public-ci-managed
 with GHCR login and no package cache when `scope-gate` sets `run_managed_services=true`
 (changes to `supabase/migrations/`,
 `packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md`,
-`scripts/public-ci-managed-services.mjs`, or `config/ci-images.json`). It extracts
+`scripts/public-ci-managed-services.mjs`, its fenced-restore helpers or fixtures,
+`config/managed-restore/`, or `config/ci-images.json`). It extracts
 the exact fenced SQL blocks from that reader guide, replays the committed
 managed chain without PostgreSQL superuser on the digest-pinned stock PostgreSQL
 17 image (`install-proof-postgres`), verifies the `openlup_admin.apply_bypass_policies`
@@ -310,6 +311,13 @@ Cloud SQL installer-envelope adaptation to
 modifying committed migration bytes. It needs Docker,
 requires no npm install or Supabase CLI, removes its disposable containers,
 volumes, and network on exit, and does not feed any required check aggregate.
+
+The job sets `OPENLUP_TEST_FENCED_RESTORE=1` to exercise the checkout-only
+fenced restore against disposable PostgreSQL 17 pairs. The stock and restricted
+Cloud SQL stand-in use the pinned Auth image and confirm database parity after
+health. The added live fixture is opt-in on a local checkout. Run the targeted
+unit and wiring tests without Docker using
+`node scripts/run-vitest.mjs run scripts/public-ci-managed-services.test.ts scripts/ci-test-scope.test.ts scripts/oss-published-tree-check.test.ts`.
 
 See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for selection,
 sharding, discovery and test-author guidance.

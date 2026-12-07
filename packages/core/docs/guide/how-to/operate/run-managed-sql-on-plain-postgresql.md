@@ -544,6 +544,69 @@ This recipe supports PostgreSQL 17-to-17 restores of OpenLup managed schemas plu
 - **Extensions, triggers, and selection boundaries:** refuses extensions outside `{plpgsql, pg_trgm}`, `pg_trgm` outside `public`/`extensions` or not owned by `postgres`, any source `pg_trgm` `VERSION` unavailable on target, any event trigger, any `pg_inherits` edge crossing the selected-schema boundary, and logical replication publications/subscriptions (`--no-publications --no-subscriptions`).
 - **Large tables and external cluster state:** tables near ~33M rows require chunked per-key-range hashing instead of single-query `string_agg`; cluster objects outside the selected schemas and listed roles (other databases, tablespaces, passwords) are out of scope.
 
+### Fenced restore from a checkout
+
+From the repository root, use the pinned PostgreSQL 17 clients on `PATH`.
+Use an empty, sealed target on a separate disposable instance. Both logins
+need read access to `pg_control_system()` to prove distinct system identifiers.
+Match the creation properties, extensions and administrator flags above.
+
+Set `SOURCE_PGHOST`, `SOURCE_PGPORT`, `SOURCE_PGUSER`, `SOURCE_PGDATABASE`
+and `SOURCE_PGSSLMODE`, plus the corresponding `TARGET_PG*` variables.
+Each endpoint takes one of `PGPASSFILE` or `PGPASSWORD` with its prefix.
+Use `PGSSLROOTCERT` with `verify-ca` or `verify-full`. Use literal host and
+database names. Review comments and settings for secrets before capture.
+The source needs complete read visibility, including FORCE RLS leaves.
+Refresh stale materialized views before the quiet interval.
+
+Keep these JSON files outside the private capture directory. A null delta
+side denotes absence. A null grantee is `PUBLIC`. Use empty arrays for no edits.
+
+```json
+{"version":1,"roles":[{"source":"before_owner","action":"map","target":"after_owner"}]}
+```
+
+```json
+{"version":1,"memberships":[{"role":"reader","member":"loader","grantor":"installer",
+  "before":{"admin":true,"inherit":false,"set":false},"after":{"admin":true,"inherit":true,"set":false}}],
+ "databaseAcl":[{"database":"source_db","grantor":"owner","grantee":null,"privilege":"CONNECT",
+  "before":{"grantOption":false},"after":null}]}
+```
+
+Keep the same literal `--schema` entries, `--adopter-roles` and profile throughout.
+Choose `--provider-profile cloudsql` for the Cloud SQL envelope.
+
+```bash
+mkdir -m 700 ./restore-capture
+RESTORE=(node scripts/public-ci-managed-services.mjs --restore
+  --source-profile hosted-supabase-v1 --provider-profile stock
+  --capture-dir ./restore-capture --role-map ./role-map.json)
+DELTA=(--temporary-source-grants ./temporary-source-grants.json)
+
+"${RESTORE[@]}" --preflight-only
+"${RESTORE[@]}" --pre-fence-capture
+# Quiesce writers and complete the final fence probes.
+"${RESTORE[@]}" --capture-fence-baseline "${DELTA[@]}"
+"${RESTORE[@]}" --preflight-only "${DELTA[@]}"
+"${RESTORE[@]}" "${DELTA[@]}"
+# Start pinned Auth with its own login and wait for health.
+"${RESTORE[@]}" --verify-only "${DELTA[@]}"
+```
+
+Preflight reads both endpoints and takes the delta only with F5. The two
+capture commands read only the source and write `f0.json` and `f5.json`.
+Apply reads the source and writes the target after archive admission.
+Allow space beside the capture directory for the archive and SQL spool.
+Apply publishes `restored.json` after COMMIT. Verify reads both endpoints
+with rollback-only target inspection. Verify before login or traffic.
+
+For F5 drift, reestablish quiescence and copy the byte-identical F0 to a new
+private directory. Recapture F5 with the original options and delta. If F0
+no longer applies, undo the fence and start again. The operator owns undo.
+Reuse the empty target after a pre-write refusal. Discard failed or uncertain
+write attempts. Keep failed post-Auth targets sealed for diagnosis.
+Remove abandoned private spools after their clients exit.
+
 ## Parity checklist
 
 Before routing production traffic to standalone PostgreSQL, PostgREST, and

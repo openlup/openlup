@@ -1079,6 +1079,13 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_reference_build: true,
     });
     expect(workflowScopeFromPaths(['config/ci-images.json'])).toEqual(ALL_WORKFLOW_SCOPES_TRUE);
+    expect(workflowScopeFromPaths(['config/managed-restore/hosted-supabase-v1.json'])).toEqual({
+      ...allFalse, run_managed_services: true, run_reference_build: true,
+    });
+    expect(workflowScopeFromPaths(['scripts/fixtures/managed-restore/fenced.sql'])).toEqual(ALL_WORKFLOW_SCOPES_TRUE);
+    for (const path of ['scripts/managed-restore.mjs', 'scripts/managed-restore-target.mjs', 'scripts/fixtures/managed-restore/lane.mjs']) {
+      expect(workflowScopeFromPaths([path]).run_managed_services, path).toBe(true);
+    }
 
     for (const path of ['src/pages/Home.tsx', 'api/bff/example.ts', 'public/favicon.ico', 'config/site-routes.json']) {
       expect(workflowScopeFromPaths([path]), path).toEqual({ ...allFalse, run_reference_build: true });
@@ -1178,6 +1185,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       'src/.env',
       'tests/setup/vitest.setup.ts',
       'scripts/public-ci-pgtap.mjs',
+      'scripts/managed-restore-input.mjs',
       'scripts/public-ci-managed-services.mjs',
       'scripts/starter-browser-ci.mjs',
       'scripts/packages/required-package-gates.ts',

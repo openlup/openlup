@@ -1,8 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { archiveEnvironment, assertDistinctRestoreClusters, parseRestoreArgs, readRestoreIdentity, readRestoreInputs, restoreConnectionEnvironment, sha256Bytes } from "./managed-restore-input.mjs";
+import { archiveGrammar, frameArchive } from "./managed-restore-stream.mjs";
+import { proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
@@ -51,6 +55,313 @@ const FENCE = "```";
 const runnerSource = readFileSync("scripts/public-ci-managed-services.mjs", "utf8");
 const guideMarkdown = readFileSync(GUIDE_PAGE_RELATIVE_PATH, "utf8");
 const ciChecksMarkdown = readFileSync("docs/platform/contributing/ci-checks.md", "utf8");
+
+describe("public-ci-managed-services fenced restore input contracts", () => {
+  const delta = { version: 1, memberships: [], databaseAcl: [] };
+  const roleMap = { version: 1, roles: [] };
+
+  function withCapture(run: (fixture: { dir: string; args: string[]; deltaArgs: string[]; write: (name: string, value: string) => string }) => void) {
+    const root = mkdtempSync(join(tmpdir(), "managed-restore-inputs-"));
+    const dir = mkdtempSync(join(root, "capture-"));
+    const mapPath = join(root, "map.json");
+    const deltaPath = join(root, "delta.json");
+    const write = (name: string, value: string) => {
+      writeFileSync(join(dir, name), value, { mode: 0o600 });
+      return sha256Bytes(value);
+    };
+    writeFileSync(mapPath, JSON.stringify(roleMap));
+    writeFileSync(deltaPath, JSON.stringify(delta));
+    try {
+      run({ dir, args: ["--restore", "--source-profile", "hosted-supabase-v1", "--capture-dir", dir, "--role-map", mapPath],
+        deltaArgs: ["--temporary-source-grants", deltaPath], write });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  }
+
+  const source = { systemIdentifier: "18446744073709551615", databaseOid: 16384, databaseName: "fixture_source" };
+  const f0 = { version: 1, source, plan: {}, definitionSha256: "a".repeat(64), databaseProperties: {}, authority: {}, globals: [] };
+  const f5 = (f0Sha256: string) => ({ version: 1, captureId: "5cd0df9e-2508-4cb0-b4c1-8d511782254d", f0Sha256, deltaSha256: sha256Bytes(JSON.stringify(delta)), stability: {} });
+
+  it("checks the A1-10 phase matrix before any connection fields are needed", () => {
+    withCapture(({ args, deltaArgs, write }) => {
+      const read = (...more: string[]) => readRestoreInputs(parseRestoreArgs([...args, ...more]));
+      expect(read("--preflight-only").roleMap.value).toEqual(roleMap);
+      expect(read("--pre-fence-capture").f0).toBeUndefined();
+      expect(() => read()).toThrow("restore/input/arguments");
+      expect(() => read("--pre-fence-capture", ...deltaArgs)).toThrow("restore/input/arguments");
+      expect(() => read("--preflight-only", ...deltaArgs)).toThrow("restore/input/arguments");
+      expect(() => read("--capture-fence-baseline", ...deltaArgs)).toThrow("restore/input/directory");
+
+      const f0Hash = write("f0.json", JSON.stringify(f0));
+      expect(read("--preflight-only").f0?.value.source).toEqual(source);
+      expect(read("--capture-fence-baseline", ...deltaArgs).delta?.value).toEqual(delta);
+      expect(() => read("--pre-fence-capture")).toThrow("restore/input/directory");
+      expect(() => read(...deltaArgs)).toThrow("restore/input/directory");
+
+      const f5Hash = write("f5.json", JSON.stringify(f5(f0Hash)));
+      expect(read("--preflight-only", ...deltaArgs).f5?.sha256).toBe(f5Hash);
+      expect(read(...deltaArgs).f5?.sha256).toBe(f5Hash);
+      expect(() => read("--preflight-only")).toThrow("restore/input/arguments");
+      expect(() => read("--verify-only", ...deltaArgs)).toThrow("restore/input/directory");
+
+      write("restored.json", JSON.stringify({ version: 1, f5Sha256: f5Hash, target: { ...source, databaseName: "fixture_target" }, expected: {} }));
+      expect(read("--verify-only", ...deltaArgs).restored?.value.f5Sha256).toBe(f5Hash);
+      expect(() => read(...deltaArgs)).toThrow("restore/input/directory");
+      expect(() => read("--preflight-only", ...deltaArgs)).toThrow("restore/input/directory");
+    });
+  });
+
+  it("refuses mixed, repeated and inline arguments and interprets schema names literally", () => {
+    withCapture(({ args }) => {
+      const read = (...more: string[]) => parseRestoreArgs([...args, "--preflight-only", ...more]);
+      expect(read('--schema=More*"Data', "--schema=More Data", "--provider-profile=cloudsql")).toMatchObject({
+        schemas: ["More Data", 'More*"Data'], targetProfile: "cloudsql",
+      });
+      for (const extra of [
+        ["--database-url", "placeholder"], ["--restore"], ["--verify-only"], ["--preflight-only"],
+        ["--provider-profile=unknown"], ["--provider-profile=stock", "--provider-profile=stock"],
+        ["--schema=public", "--schema", "public"], ["--adopter-roles=worker,worker"],
+        ['--temporary-source-grants={"version":1}'], ["--temporary-source-grants", "-"],
+      ]) expect(() => read(...extra)).toThrow("restore/input/arguments");
+      expect(() => parseRestoreArgs([...args.slice(0, -1), '{"version":1,"roles":[]}', "--preflight-only"])).toThrow("restore/input/arguments");
+    });
+  });
+
+  it("refuses invalid versions, duplicate keys and entries, unknown fields, and non-file documents", () => {
+    withCapture(({ args, deltaArgs, write }) => {
+      const opts = parseRestoreArgs([...args, "--preflight-only"]);
+      for (const document of [
+        '{"version":2,"roles":[]}', '{"version":1,"roles":[],"unknown":true}',
+        '{"version":1,"roles":[],"r\\u006fles":[]}',
+        '{"version":1,"roles":[{"source":"reader","action":"preserve","target":"other"}]}',
+        '{"version":1,"roles":[{"source":"reader","action":"preserve"},{"source":"reader","action":"exclude"}]}',
+      ]) {
+        writeFileSync(opts.roleMapPath, document);
+        expect(() => readRestoreInputs(opts)).toThrow("restore/input/document (role-map)");
+      }
+      writeFileSync(opts.roleMapPath, Buffer.from([0xc3, 0x28]));
+      expect(() => readRestoreInputs(opts)).toThrow("restore/input/document (role-map)");
+      const positiveMap = { version: 1, roles: [{ source: "before_owner", action: "map", target: "after_owner" }] };
+      writeFileSync(opts.roleMapPath, JSON.stringify(positiveMap));
+      expect(readRestoreInputs(opts).roleMap.value).toEqual(positiveMap);
+      expect(() => readRestoreInputs({ ...opts, roleMapPath: opts.captureDir })).toThrow("restore/input/document (role-map)");
+
+      write("f0.json", JSON.stringify(f0));
+      const baseline = parseRestoreArgs([...args, "--capture-fence-baseline", ...deltaArgs]);
+      const edge = { role: "reader", member: "loader", grantor: "installer", before: null, after: { admin: false, inherit: true, set: false } };
+      const acl = { database: "fixture_source", grantor: "owner", grantee: null, privilege: "CONNECT", before: { grantOption: false }, after: null };
+      for (const document of [
+        { ...delta, memberships: [edge, edge] }, { ...delta, databaseAcl: [acl, acl] },
+        { ...delta, databaseAcl: [{ ...acl, privilege: "CREATE" }] },
+        { ...delta, memberships: [{ ...edge, before: edge.after }] },
+        { ...delta, memberships: [{ ...edge, after: { ...edge.after, admin: null } }] },
+      ]) {
+        writeFileSync(baseline.deltaPath, JSON.stringify(document));
+        expect(() => readRestoreInputs(baseline)).toThrow("restore/input/document (temporary-source-grants)");
+      }
+      const positiveDelta = { ...delta, memberships: [edge], databaseAcl: [acl] };
+      writeFileSync(baseline.deltaPath, JSON.stringify(positiveDelta));
+      expect(readRestoreInputs(baseline).delta?.value).toEqual(positiveDelta);
+    });
+  });
+
+  it("binds private records to exact file bytes and refuses prior success after F5 replacement (A1-10)", () => {
+    withCapture(({ args, deltaArgs, dir, write }) => {
+      const f0Bytes = `${JSON.stringify(f0)}\n`;
+      const f0Hash = write("f0.json", f0Bytes);
+      const f5Hash = write("f5.json", JSON.stringify(f5(f0Hash)));
+      const success = JSON.stringify({ version: 1, f5Sha256: f5Hash, target: { ...source, databaseName: "fixture_target" }, expected: {} });
+      write("restored.json", success);
+      const verify = parseRestoreArgs([...args, "--verify-only", ...deltaArgs]);
+      expect(readRestoreInputs(verify).f0?.sha256).toBe(f0Hash);
+      write("f0.json", f0Bytes.trim());
+      expect(() => readRestoreInputs(verify)).toThrow("restore/input/lineage (f5.json)");
+      write("f0.json", f0Bytes);
+
+      const replacement = mkdtempSync(join(dir, "replacement-"));
+      writeFileSync(join(replacement, "f0.json"), f0Bytes, { mode: 0o600 });
+      writeFileSync(join(replacement, "f5.json"), JSON.stringify({ ...f5(f0Hash), captureId: "d7f0e0fb-4a98-4b54-837d-29f8eb92c339" }), { mode: 0o600 });
+      const apply = parseRestoreArgs([...args, ...deltaArgs]);
+      expect(readRestoreInputs({ ...apply, captureDir: replacement }).f0?.sha256).toBe(f0Hash);
+      expect(readFileSync(join(replacement, "f0.json")).equals(readFileSync(join(dir, "f0.json")))).toBe(true);
+      writeFileSync(join(replacement, "restored.json"), success, { mode: 0o600 });
+      expect(() => readRestoreInputs({ ...verify, captureDir: replacement })).toThrow("restore/input/lineage (restored.json)");
+      chmodSync(join(replacement, "f0.json"), 0o644);
+      expect(() => readRestoreInputs({ ...verify, captureDir: replacement })).toThrow("restore/input/lineage (f0.json)");
+    });
+  });
+
+  it("scopes the A1-02 libpq and offline environments without inheriting options", () => {
+    const sourceSecret = 'source !;$(sentinel)"';
+    const passfile = "/caller/private/test passfile";
+    const env = {
+      PATH: "/bin", PGPASSWORD: "inherited-sentinel", PGOPTIONS: "-c default_transaction_read_only=off", PGSERVICE: "other",
+      SOURCE_PGHOST: "127.0.0.1", SOURCE_PGPORT: "5432", SOURCE_PGUSER: "source_reader", SOURCE_PGDATABASE: "fixture_source",
+      SOURCE_PGSSLMODE: "disable", SOURCE_PGPASSWORD: sourceSecret, SOURCE_PGOPTIONS: "-c row_security=on",
+      TARGET_PGHOST: "::1", TARGET_PGPORT: "5433", TARGET_PGUSER: "target_admin", TARGET_PGDATABASE: "fixture_target",
+      TARGET_PGSSLMODE: "verify-full", TARGET_PGSSLROOTCERT: "/caller/private/root-cert", TARGET_PGPASSFILE: passfile,
+      GOTRUE_DB_DATABASE_URL: "auth-transport-sentinel", GOTRUE_JWT_SECRET: "jwt-sentinel",
+    };
+    const sourceEnv = restoreConnectionEnvironment(env, "source", { readOnly: false });
+    const targetEnv = restoreConnectionEnvironment(env, "target");
+    const offline = archiveEnvironment(env);
+    expect(sourceEnv.PGPASSWORD === sourceSecret).toBe(true);
+    expect(targetEnv.PGPASSFILE === passfile).toBe(true);
+    expect(sourceEnv.PGOPTIONS).toBe("-c default_transaction_read_only=on -c row_security=off");
+    expect(targetEnv.PGOPTIONS).toBe(sourceEnv.PGOPTIONS);
+    expect(restoreConnectionEnvironment(env, "target", { readOnly: false }).PGOPTIONS).toContain("default_transaction_read_only=off");
+    expect(sourceEnv).not.toHaveProperty("PGPASSFILE");
+    expect(targetEnv).not.toHaveProperty("PGPASSWORD");
+    expect(sourceEnv).not.toHaveProperty("PGSERVICE");
+    expect(Object.values(sourceEnv).includes(env.GOTRUE_DB_DATABASE_URL)).toBe(false);
+    expect(Object.values(targetEnv).includes(env.GOTRUE_JWT_SECRET)).toBe(false);
+    expect(offline).toEqual({ PATH: "/bin", LC_ALL: "C" });
+    expect(() => restoreConnectionEnvironment({ ...env, SOURCE_PGPASSFILE: passfile }, "source")).toThrow("restore/input/source_connection (SOURCE_PGPASSWORD/PGPASSFILE)");
+    for (const database of ["postgresql://sentinel@example.test/db", "host=sentinel dbname=db"]) {
+      expect(() => restoreConnectionEnvironment({ ...env, SOURCE_PGDATABASE: database }, "source")).toThrow("restore/input/source_connection (SOURCE_PGDATABASE)");
+    }
+  });
+
+  it("refuses an unreadable system identifier or a shared cluster with distinct database identities (A1-09)", () => {
+    const env = {
+      SOURCE_PGHOST: "127.0.0.1", SOURCE_PGPORT: "5432", SOURCE_PGUSER: "source_reader", SOURCE_PGDATABASE: source.databaseName,
+      SOURCE_PGSSLMODE: "disable", SOURCE_PGPASSWORD: "transport-sentinel",
+    };
+    const readSource = readRestoreIdentity((command: string, args: string[], options: { input: string; env: Record<string, string> }) => {
+      expect(command).toBe("psql");
+      expect(args).toEqual(["-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1"]);
+      expect(options.input).toContain("FROM pg_catalog.pg_control_system()");
+      expect(options.input).toContain("d.oid::bigint");
+      expect(options.env.PGOPTIONS).toContain("default_transaction_read_only=on");
+      return { status: 0, stdout: JSON.stringify({ ...source, readOnly: true, pgMajor: 17 }) };
+    }, env, "source");
+    expect(readSource).toEqual(source);
+    expect(() => assertDistinctRestoreClusters(readSource, { ...source, databaseOid: 16385, databaseName: "same_cluster_target" })).toThrow("restore/input/separation");
+    expect(() => assertDistinctRestoreClusters(readSource, { ...source, systemIdentifier: "18446744073709551614" })).not.toThrow();
+    expect(() => readRestoreIdentity(() => ({ status: 3, stderr: "transport-sentinel" }), env, "source")).toThrow(
+      /^restore\/input\/identity \(source, exit 3\)\. Arrange existing read authority for pg_control_system and use a separate PostgreSQL 17 instance\.$/u,
+    );
+    expect(() => readRestoreIdentity(() => ({ status: 0, stdout: JSON.stringify({ ...source, readOnly: false, pgMajor: 17 }) }), env, "source")).toThrow("restore/input/identity");
+  });
+});
+
+describe("public-ci-managed-services fenced archive admission", () => {
+  const objects = [
+    { key: ["schema", "private", "private", ""] },
+    { key: ["r", "private", "before_owner", ""] },
+    { key: ["column", "private", "before_owner", "value"] },
+    { key: ["policy", "private", "before_owner", "fixture_read"] },
+    { key: ["S", "private", "fixture_seq", ""] },
+  ];
+  const role = (name: string) => new Map([["before_owner", "after_owner"], ["reader", "reader"]]).get(name);
+  const grammar = (targetProfile = "stock") => archiveGrammar({
+    objects,
+    extensions: new Map(),
+    projectRole: role,
+    targetProfile,
+    stripGrantor: (from: string, to: string, context: string) => from === "before_owner" && to === context,
+    data: true,
+  });
+  const sql = [
+    "-- unrelated before_owner marker",
+    "\\restrict fixtureToken",
+    "SET client_encoding = 'UTF8';",
+    'CREATE TABLE private."before_owner" (value text DEFAULT \'before_owner\');',
+    'ALTER TABLE private."before_owner" OWNER TO before_owner;',
+    'CREATE POLICY fixture_read ON private."before_owner" TO before_owner USING (true);',
+    'COPY private."before_owner" (value) FROM stdin;',
+    "before_owner",
+    "\\echo this belongs to COPY",
+    "\\.",
+    "SELECT pg_catalog.setval('private.fixture_seq', 6, false);",
+    "\\unrestrict fixtureToken",
+    "",
+  ].join(NL);
+  const consume = async (input: string, dialect = "stock") => {
+    async function* split() {
+      const bytes = Buffer.from(input);
+      for (let offset = 0; offset < bytes.length; offset += 3) yield bytes.subarray(offset, offset + 3);
+    }
+    const output = [];
+    for await (const chunk of frameArchive(split(), grammar(dialect))) output.push(chunk);
+    return Buffer.concat(output).toString("utf8");
+  };
+
+  it("keeps COPY bytes and unrelated role-name text while mapping parsed operands (A1-01, A1-11)", async () => {
+    const output = await consume(sql);
+    expect(output).toContain('-- unrelated before_owner marker');
+    expect(output).toContain('CREATE TABLE private."before_owner" (value text DEFAULT \'before_owner\');');
+    expect(output).toContain('ALTER TABLE private."before_owner" OWNER TO "after_owner";');
+    expect(output).toContain('CREATE POLICY fixture_read ON private."before_owner" TO "after_owner" USING (true);');
+    const copy = 'COPY private."before_owner" (value) FROM stdin;\nbefore_owner\n\\echo this belongs to COPY\n\\.\n';
+    expect(output).toContain(copy);
+    expect(output).not.toContain("fixtureToken");
+  });
+
+  it("refuses an unsupported-stream-command after COPY and incomplete frames (A1-11)", async () => {
+    for (const candidate of [
+      sql.replace("SELECT pg_catalog.setval", "\\echo unsupported\nSELECT pg_catalog.setval"),
+      sql.replace("\\unrestrict fixtureToken", "\\unrestrict wrongToken"),
+      sql.replace("\\.\n", ""), sql.replace("COPY private", "COPY unknown"),
+      sql.replace("FROM stdin;", "FROM PROGRAM 'sentinel';"), sql.slice(0, -4),
+      sql.replace("SELECT pg_catalog.setval", "COMMIT;\nSELECT pg_catalog.setval"),
+      sql.replace("USING (true)", "USING (:fixture_variable)"),
+    ]) await expect(consume(candidate)).rejects.toThrow(/^restore\/stream \(statement \d+\)/u);
+  });
+
+  it("streams a COPY row larger than the previous subprocess buffer limit (A1-02)", async () => {
+    const block = Buffer.alloc(64 * 1024, "x");
+    const count = 2049;
+    async function* input() {
+      yield Buffer.from('COPY private."before_owner" (value) FROM stdin;\n');
+      for (let position = 0; position < count; position += 1) yield block;
+      yield Buffer.from("\n\\.\n");
+    }
+    let bytes = 0;
+    for await (const frame of frameArchive(input(), grammar())) {
+      expect(frame.length).toBeLessThanOrEqual(block.length);
+      bytes += frame.length;
+    }
+    expect(bytes).toBeGreaterThan(128 * 1024 * 1024);
+  });
+
+  it("strips a provider GRANTED BY clause only in the approved execution context (A2-02)", async () => {
+    const text = "SET SESSION AUTHORIZATION before_owner;\n"
+      + 'GRANT SELECT ON TABLE private."before_owner" TO reader GRANTED BY before_owner;\n'
+      + 'REVOKE SELECT ON TABLE private."before_owner" FROM reader GRANTED BY before_owner;\n'
+      + "RESET SESSION AUTHORIZATION;\n"
+      + '-- untouched GRANTED BY before_owner\nCOMMENT ON TABLE private."before_owner" IS \'GRANTED BY before_owner\';\n';
+    const cloud = await consume(text, "cloudsql");
+    const stock = await consume(text);
+    expect(cloud).toContain('SET ROLE "after_owner";');
+    expect(cloud).not.toContain('GRANTED BY "after_owner"');
+    expect(stock).toContain('GRANTED BY "after_owner"');
+    expect(cloud).toContain("-- untouched GRANTED BY before_owner");
+    expect(cloud).toContain("'GRANTED BY before_owner'");
+    const edge = { role: "writer", member: "postgres", grantor: "cloudsqladmin", admin: false, inherit: true, set: true };
+    expect(roleGrantSql(edge, true)).toBe('GRANT "writer" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE;');
+    expect(roleRevokeSql(edge, true)).toBe('REVOKE "writer" FROM "postgres";');
+    expect(roleGrantSql(edge, false)).toContain('GRANTED BY "cloudsqladmin"');
+  });
+
+  it("checks exact trigger tag variants and both directions of the declared fence delta (A1-03, A1-07)", () => {
+    const profile = JSON.parse(readFileSync("config/managed-restore/hosted-supabase-v1.json", "utf8"));
+    for (const trigger of profile.eventTriggers) expect(triggerSignature(trigger)).toBe(trigger.definitionSha256);
+    const noTags = profile.eventTriggers.find(({ tags }: { tags: string[] | null }) => tags === null);
+    expect(triggerSignature({ ...noTags, tags: [] })).not.toBe(noTags.definitionSha256);
+    const db = { owner: "postgres", comment: null, explicit: false, acl: [{ grantor: "postgres", grantee: null, privilege: "CONNECT", grantOption: false }] };
+    const key = { role: "reader", member: "loader", grantor: "postgres" };
+    const before = { admin: true, inherit: false, set: false };
+    const after = { ...before, inherit: true };
+    const declared = { memberships: [{ ...key, before, after }], databaseAcl: [{ ...db.acl[0], database: "src", before: { grantOption: false }, after: null }] };
+    const baseline = { database: db, memberships: [{ ...key, ...before }] };
+    const fenced = { database: { ...db, explicit: true, acl: [] }, memberships: [{ ...key, ...after }] };
+    expect(() => proveFenceDelta(baseline, fenced, declared, "src")).not.toThrow();
+    expect(() => proveFenceDelta(baseline, fenced, { ...declared, memberships: [] }, "src")).toThrow("restore/authority (membership delta)");
+    expect(() => proveFenceDelta(baseline, baseline, declared, "src")).toThrow("restore/authority (membership delta)");
+  });
+});
 
 describe("public-ci-managed-services SQL block extraction and contracts", () => {
   it("extracts every named SQL block from the reader guide byte-for-byte", () => {

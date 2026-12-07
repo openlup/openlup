@@ -2195,6 +2195,10 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
 }
 
 export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
+  if (argv.some((arg) => arg === "--restore" || arg.startsWith("--restore="))) {
+    const { runFencedRestore } = await import("./managed-restore.mjs");
+    return runFencedRestore(argv, depsOverrides.fencedRestore);
+  }
   const { databaseUrl, adopterRoles, providerProfile } = parseCliArgs(argv);
   const parsedDb = databaseUrl ? parseDatabaseUrl(databaseUrl) : null;
   const secrets = parsedDb ? parsedDb.secrets : [];
@@ -2255,6 +2259,11 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
       };
       await runReplayLeg(ctx);
       await runRestoreLeg(ctx);
+      if (processEnvironment.OPENLUP_TEST_FENCED_RESTORE === "1") {
+        const { runFencedFixture } = await import("./fixtures/managed-restore/lane.mjs");
+        await runFencedFixture(ctx);
+        await runFencedFixture({ ...ctx, targetProfile: "cloudsql" });
+      }
     }
   } catch (error) {
     if (error instanceof SuppliedFixedDiagnosticError) throw error;

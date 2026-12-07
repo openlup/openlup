@@ -754,6 +754,10 @@
       "class": "public-output"
     },
     {
+      "path": "config/managed-restore/hosted-supabase-v1.json",
+      "class": "public-output"
+    },
+    {
       "path": "config/omnipack-status-dictionary.json",
       "class": "public-output"
     },
@@ -13706,6 +13710,98 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/bypass-drift.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/clients.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/cloudsql-grantor.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/definition-after-snapshot.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/delta.json",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/dynamic-sql.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/excluded-default.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/fence.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/fenced.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/globals-drift.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/kill-after-grant.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/lane.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/lost-column-grant.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/lost-edge.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/missing-schema.json",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/profile.json",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/provider-owner.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/reset-sequence.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/role-map.json",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/same-cluster.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/unknown-trigger.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/unlisted-role.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/write-after-f5.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/preflight-integration-fixture.ts",
       "class": "public-output"
     },
@@ -14027,6 +14123,34 @@
     },
     {
       "path": "scripts/local-toolchain.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/managed-restore-authority.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/managed-restore-catalog.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/managed-restore-input.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/managed-restore-pg.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/managed-restore-stream.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/managed-restore-target.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/managed-restore.mjs",
       "class": "public-output"
     },
     {
