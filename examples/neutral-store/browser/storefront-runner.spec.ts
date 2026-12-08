@@ -1379,8 +1379,11 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       json: { ok: true, value: { orderRef: 'f'.repeat(64), attemptRef: null, state: null, paymentBlocked: false,
         canTokenPay: true, continuationAvailable: true, methodKey: null, canInlineRetry: false } },
     }));
+    const mismatchRead = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.read')));
     await page.goto(`${baseURL}${routes.checkout[locale]}/status`);
+    await mismatchRead;
     await expect(page.locator('main h1')).toHaveText('Payment status');
+    await expect(page.locator('section.payment-status code')).toHaveText('starter_recovery_unavailable');
     await expect(page.locator('[data-order-total]')).toHaveCount(0);
     await expect(page.locator('[data-card-payment-total]')).toHaveCount(0);
     await expect(page.locator(`[${storefrontAnchor.attribute.action}="${storefrontAnchor.action.continue_payment}"]`)).toHaveCount(0);
