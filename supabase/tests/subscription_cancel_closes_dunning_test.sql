@@ -28,7 +28,7 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION pg_temp.fixture_failed_attempt(uuid,uuid,integer) TO service_role;
 
-SELECT plan(24);
+SELECT plan(28);
 
 INSERT INTO auth.users (id)
 VALUES ('ca000000-0000-4000-8000-000000000001');
@@ -182,6 +182,35 @@ UPDATE public.commerce_payment_attempts payment_attempt
   FROM public.commerce_payment_intents payment_intent
  WHERE payment_intent.id = (SELECT intent_id FROM _cancel_dunning_intent)
    AND payment_attempt.id = payment_intent.active_attempt_id;
+
+INSERT INTO public.subscription_pause_windows (subscription_id,pause_preset,starts_at,resumed_at,idempotency_key)
+VALUES ('ca200000-0000-4000-8000-000000000001','indefinite','2026-07-21T08:59:00Z','2026-07-21T08:59:00Z',
+  'cancel-dunning-pause-history');
+
+CREATE TEMP VIEW _cancel_dunning_rows AS
+SELECT jsonb_build_object(
+  'subscription', (SELECT to_jsonb(s) FROM public.subscriptions s WHERE s.id='ca200000-0000-4000-8000-000000000001'),
+  'windows', (SELECT jsonb_agg(to_jsonb(w) ORDER BY w.id) FROM public.subscription_pause_windows w WHERE w.subscription_id='ca200000-0000-4000-8000-000000000001'),
+  'events', (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.subscription_events e WHERE e.subscription_id='ca200000-0000-4000-8000-000000000001'),
+  'cycles', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM public.subscription_cycles c WHERE c.subscription_id='ca200000-0000-4000-8000-000000000001'),
+  'orders', (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.commerce_orders o WHERE o.subscription_id='ca200000-0000-4000-8000-000000000001'),
+  'intents', (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM public.commerce_payment_intents i WHERE i.subscription_id='ca200000-0000-4000-8000-000000000001'),
+  'reservations', (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM public.inventory_reservations r WHERE r.subscription_cycle_id='ca300000-0000-4000-8000-000000000001'),
+  'case', (SELECT to_jsonb(c) FROM public.subscription_dunning_cases c WHERE c.id=(SELECT id FROM _cancel_dunning_case)),
+  'tokens', (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.subscription_payment_recovery_tokens t WHERE t.case_id=(SELECT id FROM _cancel_dunning_case)),
+  'notifications', (SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id) FROM public.subscription_dunning_notifications n WHERE n.case_id=(SELECT id FROM _cancel_dunning_case))
+) AS snapshot;
+CREATE TEMP TABLE _cancel_dunning_before AS SELECT * FROM _cancel_dunning_rows;
+SELECT throws_ok($test$
+  DO $$ BEGIN
+    PERFORM public.customer_self_service_apply_subscription_action(
+      'ca000000-0000-4000-8000-000000000001', 'cancel-dunning-stale-cancel',
+      'ca200000-0000-4000-8000-000000000001', 'cancel', '{}', '2026-07-21T08:58:00Z');
+    RAISE EXCEPTION 'unexpected_cancel';
+  END $$;
+$test$, 'P0001', 'customer_self_service_invalid_pause_request_clock', 'stale cancel refuses before dunning cleanup');
+SELECT is((SELECT snapshot FROM _cancel_dunning_rows), (SELECT snapshot FROM _cancel_dunning_before),
+  'stale cancel preserves the subscription, payment, renewal and recovery rows');
 
 SELECT lives_ok(
   $q$
@@ -385,5 +414,28 @@ SELECT is(
   'reactivation keeps the old failed cycle terminal'
 );
 
+-- Exercise the historical expired-case cleanup with a cancelled subscription.
+UPDATE public.subscriptions SET status='cancelled' WHERE id='ca200000-0000-4000-8000-000000000001';
+UPDATE public.subscription_cycles SET status='payment_failed' WHERE id='ca300000-0000-4000-8000-000000000001';
+UPDATE public.subscription_dunning_cases SET status='expired',expired_at='2026-07-21T08:59:00Z',next_retry_at=NULL
+WHERE id=(SELECT id FROM _cancel_dunning_case);
+UPDATE public.subscription_payment_recovery_tokens SET revoked_at=NULL
+WHERE case_id=(SELECT id FROM _cancel_dunning_case) AND used_at IS NULL;
+UPDATE public.subscription_dunning_notifications n
+SET status=before_cancel.status,recovery_url_path=before_cancel.recovery_url_path,provider_error=before_cancel.provider_error
+FROM _cancel_dunning_before saved,
+  jsonb_to_recordset(saved.snapshot->'notifications') AS before_cancel(id uuid,status text,recovery_url_path text,provider_error text)
+WHERE n.id=before_cancel.id;
+UPDATE _cancel_dunning_before SET snapshot=(SELECT snapshot FROM _cancel_dunning_rows);
+SELECT throws_ok($test$
+  DO $$ BEGIN
+    PERFORM public.customer_self_service_apply_subscription_action(
+      'ca000000-0000-4000-8000-000000000001', 'cancel-dunning-stale-reactivate',
+      'ca200000-0000-4000-8000-000000000001', 'reactivate', '{"confirmedChargeTiming":true}', '2026-07-21T08:58:00Z');
+    RAISE EXCEPTION 'unexpected_reactivation';
+  END $$;
+$test$, 'P0001', 'customer_self_service_invalid_pause_request_clock', 'stale reactivation refuses before expired dunning cleanup');
+SELECT is((SELECT snapshot FROM _cancel_dunning_rows), (SELECT snapshot FROM _cancel_dunning_before),
+  'stale reactivation preserves the subscription, payment, renewal and recovery rows');
 SELECT * FROM finish();
 ROLLBACK;

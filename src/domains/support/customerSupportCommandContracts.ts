@@ -166,7 +166,7 @@ export const operatorSubscriptionAppliedBySchema = z.enum(["operator_reschedule_
 export const operatorSubscriptionRefusalCodeSchema = z.enum([
   "subscription_not_found", "subject_not_found", "subject_account_unlinked", "version_conflict",
   "slide_target_invalid", "slide_not_available", "slide_out_of_window",
-  "payment_blocked", "invalid_transition", "charge_timing_not_confirmed",
+  "payment_blocked", "invalid_pause_request_clock", "invalid_transition", "charge_timing_not_confirmed",
   "payment_method_not_chargeable", "invalid_address",
 ]);
 

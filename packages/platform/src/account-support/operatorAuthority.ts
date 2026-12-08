@@ -25,7 +25,7 @@ const PHONE_REFUSALS = new Set<OperatorPhoneCorrectionRefusalCode>(["subject_not
 // a code missing here becomes an invalid response, i.e. a 503 hiding a stated reason.
 // Equality is now pinned by customerSupportRefusalParity.test.ts rather than by these
 // two sentences, which is what the last drift proved was necessary.
-export const SUBSCRIPTION_REFUSALS = new Set<OperatorSubscriptionRefusalCode>(["subscription_not_found", "subject_not_found", "subject_account_unlinked", "version_conflict", "slide_target_invalid", "slide_not_available", "slide_out_of_window", "payment_blocked", "invalid_transition", "charge_timing_not_confirmed", "payment_method_not_chargeable", "invalid_address"]);
+export const SUBSCRIPTION_REFUSALS = new Set<OperatorSubscriptionRefusalCode>(["subscription_not_found", "subject_not_found", "subject_account_unlinked", "version_conflict", "slide_target_invalid", "slide_not_available", "slide_out_of_window", "payment_blocked", "invalid_pause_request_clock", "invalid_transition", "charge_timing_not_confirmed", "payment_method_not_chargeable", "invalid_address"]);
 const APPLIED_BY = new Set<OperatorSubscriptionAppliedBy>(["operator_reschedule_band", "customer_self_service_delegate"]);
 
 function object(value: unknown, failure: string): Row {

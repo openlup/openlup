@@ -199,6 +199,15 @@ SELECT is(
   'refused resume rolls back token consumption'
 );
 
+-- The existing token rail can resume even if manual pause history was imported
+-- with a future effective date. Keep the fixture windows closed.
+INSERT INTO public.subscription_pause_windows (subscription_id, pause_preset, starts_at, resumed_at, idempotency_key)
+VALUES
+  ('f1100000-0000-4000-8000-000000000001', 'indefinite',
+   now() + interval '1 day', now() + interval '1 day', 'recovery-clock-future-pause'),
+  ('f1100000-0000-4000-8000-000000000001', 'indefinite',
+   now() - interval '1 day', now() - interval '1 day', 'recovery-clock-historical-pause');
+
 -- Make the payment method valid at now(), then attempt a forged far-future p_requested_at.
 UPDATE public.commerce_payment_method_refs
    SET expires_at = now() + interval '30 days'
@@ -215,7 +224,7 @@ RESET ROLE;
 SELECT is(
   (SELECT r #>> '{subscriptionPaymentRecovery,nextAction}' FROM _resume_ok),
   'resume_subscription',
-  'valid resume_subscription token succeeds with server clock'
+  'valid resume_subscription token succeeds with server clock despite future pause history'
 );
 SELECT is(
   (SELECT next_cycle_at FROM public.subscriptions WHERE id = 'f1100000-0000-4000-8000-000000000001'),

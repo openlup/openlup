@@ -22,7 +22,7 @@
 -- not restate.
 
 BEGIN;
-SELECT plan(71);
+SELECT plan(73);
 
 INSERT INTO public.admin_users(id,email,role,is_machine_actor) VALUES ('05a00000-0000-4000-8000-000000000001','r4-operator_subscription_actions@example.invalid','admin',false);
 
@@ -232,12 +232,18 @@ SELECT is(
   'the subscription really is paused'
 );
 
+SELECT is(public.customer_support_apply_subscription_action_v1(
+  '05a00000-0000-4000-8000-000000000001',
+  '05200000-0000-4000-8000-000000000001', 'resume', '{}', 1,
+  'operator-clock-stale-resume', '2026-08-17T11:59:59Z'
+)->>'refusalCode', 'invalid_pause_request_clock', 'operator resume cannot precede the pause');
+
 CREATE TEMP TABLE _pause_replay AS
 SELECT public.customer_support_apply_subscription_action_v1(
   '05a00000-0000-4000-8000-000000000001'::uuid,
   '05200000-0000-4000-8000-000000000001'::uuid,
   'pause', '{"pausePreset":"2_weeks"}'::jsonb, 1,
-  'operator-pause-key-1', '2026-08-17T12:00:00Z'::timestamptz
+  'operator-pause-key-1', '2026-08-17T11:59:59Z'::timestamptz
 ) AS response;
 
 SELECT is(
@@ -992,6 +998,21 @@ SELECT is(
   'as service_role, an unknown principal is still refused - the pass is not a privilege artefact'
 );
 
+RESET ROLE;
+
+INSERT INTO public.subscriptions (id, client_id, cadence_days, currency, status, next_cycle_at, payment_method_kind, payment_method_ref)
+SELECT '05200000-0000-4000-8000-000000000009', client_id, cadence_days, currency, 'active',
+  now() + interval '30 days', payment_method_kind, payment_method_ref
+FROM public.subscriptions WHERE id = '05200000-0000-4000-8000-000000000001';
+INSERT INTO public.subscription_lines (subscription_id, variant_id, qty, sort_order, is_addon, template_version)
+VALUES ('05200000-0000-4000-8000-000000000009', '05500000-0000-4000-8000-000000000001', 1, 0, false, 1);
+
+SET LOCAL ROLE service_role;
+SELECT is(public.customer_support_apply_subscription_action_v1(
+  '05a00000-0000-4000-8000-000000000001',
+  '05200000-0000-4000-8000-000000000009', 'pause', '{"pausePreset":"indefinite"}', 1,
+  'operator-clock-null-pause', NULL
+)->>'outcome', 'applied', 'an explicit null operator clock defaults to transaction time');
 RESET ROLE;
 
 SELECT * FROM finish();

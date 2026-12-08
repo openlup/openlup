@@ -46,6 +46,7 @@ const refusalCodes = new Set<SubscriptionCommandRefusal["reason"]>([
   "subscription_command_idempotency_conflict",
   "subscription_command_invalid_composition_constraint",
   "subscription_command_invalid_input",
+  "subscription_command_stale_request_clock",
   "subscription_command_pause_date_forbidden",
   "subscription_command_invalid_pause_resume_mode",
   "subscription_command_invalid_pause_resume_preset",

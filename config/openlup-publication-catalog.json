@@ -29846,6 +29846,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261207140003_subscription_pause_request_clock.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
