@@ -20,14 +20,14 @@ boundaries, typed ports and executable contract checks.
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.8.0.
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.9.0.
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath classifications.
 The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
-The prepared 1.9.0 set adds vendor-neutral `ExternalFraudPort` and
+The 1.9.0 set adds vendor-neutral `ExternalFraudPort` and
 `DisputeAutomationPort` (with conformance runners on `@openlup/platform/risk*`),
 `ReturnsPort` (with `runReturnsPortConformance` on `@openlup/platform/fulfillment*`),
 and `HelpdeskPort` (with `runHelpdeskPortConformance` on
@@ -234,10 +234,11 @@ operational pilot gate, and OpenLup makes no legal or tax compliance claim. The
 [storefront capability list](packages/core/docs/guide/reference/storefront-capabilities.md)
 states what a selling store may need and whether this version supports it.
 
-U.S. market readiness is the current priority. The settings configurator,
-provider recipes, storefront rails and hostability (hosted runs and provider
-portability) follow; the [roadmap](ROADMAP.md) carries status and order, which
-are plans rather than release commitments.
+U.S. market readiness is the current priority. Provider recipes and storefront
+rails are in active development alongside it; the settings configurator and
+hostability (hosted runs and provider portability) follow. The
+[roadmap](ROADMAP.md) carries status and order, which are plans rather than
+release commitments.
 
 Read [current limits](packages/core/docs/guide/reference/limits.md) and [versioning and stability](packages/core/docs/guide/reference/stability.md).
 

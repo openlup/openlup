@@ -967,8 +967,6 @@ All methods other than GET and HEAD receive write admission, including paths
 outside the action API. Missing, null or mismatched Origin cannot authorize a
 write. A duplicate or comma-separated Origin also refuses on reads.
 
-<a id="own-the-client"></a>
-
 ## Change a page or add a route
 
 For complete layouts, new workflows, navigation or application-specific routes,
@@ -978,8 +976,6 @@ testing, and compatibility for the client and any localized routes it adds.
 The schema-backed store operation mount is available from the next starter
 release after 1.7.0. Retained 1.7.0 hosts use the legacy `parseInput` mount.
 See the [examples for both mount forms](own-the-client.md#choose-the-mount-form-for-your-starter).
-
-<a id="propose-an-order-bump"></a>
 
 For a store-owned action that proposes a revised cart and quote, see
 [Propose an order bump](own-the-client.md#propose-an-order-bump).

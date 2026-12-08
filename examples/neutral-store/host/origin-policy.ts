@@ -9,7 +9,7 @@ export interface OriginPolicy {
 }
 
 const frameHostname = /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:]+\])$/u;
-export const actionAdmissionDocs = 'https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/how-to/build/customize-the-starter.md#own-the-client';
+export const actionAdmissionDocs = 'https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/how-to/build/own-the-client.md';
 type Admission = { ok: true; origin: string } | { ok: false; code: string; fix: string; docs: string };
 const sameOriginRequired = { ok: false, code: 'starter_same_origin_required',
   fix: 'Open the configured store origin in your browser and send the action with shared/transport.ts act().',
