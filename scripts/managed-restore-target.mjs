@@ -172,27 +172,27 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   for (const role of creation) {
     if (role.createRole || role.createDb) throw new RestoreFailure("target", "new role attributes");
     if (!cloud && !persistent.some((entry) => entry.role === role.name && entry.member === admin && entry.grantor === bootstrap && isAdminOnly(entry))) {
-      throw new RestoreFailure("envelope", "stock creator membership");
+      throw new RestoreFailure("plan", "stock creator membership");
     }
   }
   if (!cloud && persistent.some((edge) => edge.grantor === bootstrap
     && !catalogue.memberships.some((existing) => equal(existing, edge))
     && !creation.some(({ name }) => name === edge.role && edge.member === admin && isAdminOnly(edge)))) {
-    throw new RestoreFailure("envelope", "stock bootstrap grantor");
+    throw new RestoreFailure("plan", "stock bootstrap grantor");
   }
   const { writer, tempEdges } = inspectionEdges(expected, target.signature, projector, cloud);
   if (writer && persistent.some((edge) => (edge.role === writer || edge.member === writer)
     && !(edge.role === writer && edge.member === admin && edge.grantor === bootstrap && isAdminOnly(edge)))) {
-    throw new RestoreFailure("envelope", "guarded writer baseline");
+    throw new RestoreFailure("plan", "guarded writer baseline");
   }
   const deferred = persistent.filter((edge) => tempEdges.some((temp) => membershipKey(temp) === membershipKey(edge)));
-  if (deferred.some((edge) => !cloud || !isAdminOnly(edge))) throw new RestoreFailure("envelope", "membership collision");
-  if (deferred.some((edge) => catalogue.memberships.some((old) => equal(old, edge)))) throw new RestoreFailure("envelope", "occupied scratch membership");
+  if (deferred.some((edge) => !cloud || !isAdminOnly(edge))) throw new RestoreFailure("plan", "membership collision");
+  if (deferred.some((edge) => catalogue.memberships.some((old) => equal(old, edge)))) throw new RestoreFailure("plan", "occupied scratch membership");
 
   const settings = expected.settings;
   if (cloud) {
     const settable = new Set(target.settings.map((name) => name.toLowerCase()));
-    if (settings.some(({ name }) => !settable.has(name.toLowerCase()))) throw new RestoreFailure("envelope", "role setting authority");
+    if (settings.some(({ name }) => !settable.has(name.toLowerCase()))) throw new RestoreFailure("plan", "role setting authority");
   }
   const retainedRoles = new Set(expected.roles.map(({ name }) => name));
   const retainedSettings = new Set(settings.map(settingIdentity));
@@ -203,7 +203,7 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
     ...settings.filter(({ role }) => role !== null).map(({ role }) => role)]);
   const canWriteMetadata = (name) => persistent.some((edge) => edge.role === name && edge.member === admin && edge.grantor === bootstrap && isAdminOnly(edge));
   for (const name of metadataRoles) {
-    if (name !== admin && !canWriteMetadata(name)) throw new RestoreFailure("envelope", "role metadata authority");
+    if (name !== admin && !canWriteMetadata(name)) throw new RestoreFailure("plan", "role metadata authority");
   }
 
   const schemas = expected.objects.filter(({ key: [kind] }) => kind === "schema").map(({ key: [, name], ...row }) => ({ name, ...row }));
@@ -241,7 +241,7 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
     for (let index = remaining.findIndex(ready); index >= 0; index = remaining.findIndex(ready)) {
       const [edge] = remaining.splice(index, 1);
       if (early && edge.grantor !== admin && edge.grantor !== bootstrap && !tempEdges.some(({ role }) => role === edge.grantor)) {
-        throw new RestoreFailure("envelope", "membership grantor scope");
+        throw new RestoreFailure("plan", "membership grantor scope");
       }
       scheduled.push(edge);
       ordered.push(edge);
@@ -250,7 +250,7 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   };
   const earlyReplay = schedule(true);
   const lateReplay = schedule(false);
-  if (remaining.length) throw new RestoreFailure("envelope", "membership grant authority");
+  if (remaining.length) throw new RestoreFailure("plan", "membership grant authority");
   const laterMetadata = new Set(deferred.map(({ role }) => role));
   return {
     admin, bootstrap, cloud, expected, targetDb: catalogue.database.name, creation, oldForeignEdges, writer, tempEdges, deferred,

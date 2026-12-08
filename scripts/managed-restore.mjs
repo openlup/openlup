@@ -214,10 +214,10 @@ export async function runFencedRestore(argv, overrides = {}) {
     const f5 = inputs.f5?.value;
     if (f0) assertF0(source, f0, plan);
 
+    const explicitOwner = inputs.roleMap.value.roles.find(({ source }) => source === profile.value.databaseOwner);
+    const captureSignature = { name: explicitOwner?.target ?? profile.value.databaseOwner, bootstrap: "restore_bootstrap" };
     if (options.phase === "pre-fence") {
-      const explicitOwner = inputs.roleMap.value.roles.find(({ source }) => source === profile.value.databaseOwner);
-      const signature = { name: explicitOwner?.target ?? profile.value.databaseOwner, bootstrap: "restore_bootstrap" };
-      const { actual } = sourceProjection(source, profile.value, inputs, signature);
+      const { actual } = sourceProjection(source, profile.value, inputs, captureSignature);
       const roles = source.authority.roles.map(({ name }) => name).filter((name) => actual.mapping.get(name)).sort();
       const effective = { roles, digest: await effectivePrivileges(sourceSession, source.catalogue.objects, roles) };
       await checkpoint?.("f0-snapshot", { session: sourceSession });
@@ -231,8 +231,12 @@ export async function runFencedRestore(argv, overrides = {}) {
       log("restore/pre-fence complete");
       return;
     }
-    if (inputs.delta) proveFenceDelta(f0.authority, source.authority, inputs.delta.value, source.identity.databaseName);
-    else if (f0) {
+    if (inputs.delta) {
+      const classifier = projectRoles(source.authority.roles, profile.value, inputs.roleMap.value, {
+        admin: captureSignature.name, bootstrap: captureSignature.bootstrap,
+      });
+      proveFenceDelta(f0.authority, source.authority, inputs.delta.value, source.identity.databaseName, classifier, profile.value);
+    } else if (f0) {
       const { effective: _effective, ...before } = f0.authority;
       if (!equal(before, source.authority)) throw new RestoreFailure("authority", "F0 inventory");
     }

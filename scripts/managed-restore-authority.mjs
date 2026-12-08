@@ -24,7 +24,9 @@ function checkEdits(before, after, edits, key, options, reference) {
   }
 }
 
-export function proveFenceDelta(before, after, delta, databaseName) {
+// A declared fence change is still a membership: F5 edges pass the same
+// classification as F0, so an excluded endpoint refuses.
+export function proveFenceDelta(before, after, delta, databaseName, projector, profile) {
   const { memberships: aMembers, database: aDb, effective: _aEffective, ...aRest } = before;
   const { memberships: bMembers, database: bDb, effective: _bEffective, ...bRest } = after;
   if (!equal(aRest, bRest) || aDb.owner !== bDb.owner || aDb.comment !== bDb.comment) {
@@ -38,6 +40,7 @@ export function proveFenceDelta(before, after, delta, databaseName) {
   if (aDb.explicit !== bDb.explicit && (aDb.explicit || !bDb.explicit || delta.databaseAcl.length === 0)) {
     throw new RestoreFailure("authority", "database ACL state");
   }
+  projectMemberships(after.memberships, projector, profile);
 }
 
 export function triggerSignature({ name, owner, event, enabled, tags, routine, extension }) {
@@ -121,13 +124,9 @@ export function projectRoles(roles, profile, document, { admin, bootstrap }) {
   return { mapping, role, bootstrap, roleNames: new Set(mapping.keys()), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor") };
 }
 
-export function projectAuthority(authority, projector, profile) {
-  const { role, mapping, grantor } = projector;
-  const mapAcl = (acl, principal = role) => acl && sortRows(acl.map((entry) => ({
-    ...entry, grantor: principal(entry.grantor, "ACL grantor"), grantee: principal(entry.grantee, "ACL grantee"),
-  })));
+function projectMemberships(edges, { role, mapping, grantor }, profile) {
   const memberships = [];
-  for (const edge of authority.memberships) {
+  for (const edge of edges) {
     if (![edge.role, edge.member, edge.grantor].every((principal) => mapping.has(principal))) {
       throw new RestoreFailure("profile", "membership authority");
     }
@@ -137,6 +136,15 @@ export function projectAuthority(authority, projector, profile) {
     }
     memberships.push({ ...edge, role: role(edge.role), member: role(edge.member), grantor: grantor(edge.grantor) });
   }
+  return memberships;
+}
+
+export function projectAuthority(authority, projector, profile) {
+  const { role, mapping } = projector;
+  const mapAcl = (acl, principal = role) => acl && sortRows(acl.map((entry) => ({
+    ...entry, grantor: principal(entry.grantor, "ACL grantor"), grantee: principal(entry.grantee, "ACL grantee"),
+  })));
+  const memberships = projectMemberships(authority.memberships, projector, profile);
   return {
     database: { ...authority.database, owner: role(authority.database.owner, "database owner"), acl: mapAcl(authority.database.acl) },
     roles: sortRows(authority.roles.filter(({ name }) => mapping.get(name)).map((entry) => ({ ...entry, name: role(entry.name) }))),

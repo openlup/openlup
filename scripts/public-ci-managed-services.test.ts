@@ -9,8 +9,8 @@ import { archiveEnvironment, assertDistinctRestoreClusters, parseRestoreArgs, re
 import { RestorePostgres } from "./managed-restore-pg.mjs";
 import { effectivePrivileges } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, frameArchive } from "./managed-restore-stream.mjs";
-import { proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
-import { applyTarget } from "./managed-restore-target.mjs";
+import { projectRoles, proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
+import { applyTarget, targetPlan } from "./managed-restore-target.mjs";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
@@ -287,7 +287,7 @@ describe("public-ci-managed-services fenced archive admission", () => {
       acl: [{ grantor: "before_owner", grantee: "reader", privilege: "SELECT", grantOption: false }] },
     { key: ["column", "private", "before_owner", "value"],
       definition: { type: "text", collation: null, default: "'before_owner'", notNull: false } },
-    { key: ["column", "private", "before_owner", "threshold"], definition: { default: "(1 >= 2)" } },
+    { key: ["column", "private", "before_owner", "threshold"], definition: { type: "boolean", collation: null, default: "(1 >= 2)", notNull: true } },
     { key: ["column", "private", "before_owner", "escaped"], definition: { default: String.raw`E'\\\\141'::text` } },
     { key: ["policy", "private", "before_owner", "fixture_read"], subjects: ["before_owner"],
       definition: { command: "*", permissive: true, using: "true", check: null } },
@@ -356,6 +356,17 @@ describe("public-ci-managed-services fenced archive admission", () => {
     const statement = (expression: string) => 'ALTER TABLE ONLY private."before_owner" ALTER COLUMN ' + column + " SET DEFAULT " + expression + ";";
     await expect(consume(statement(exact) + NL)).resolves.toBe(statement(exact));
     for (const expression of variants) await expect(consume(statement(expression) + NL)).rejects.toThrow(/^restore\/stream \(statement 1\)/u);
+  });
+
+  it("admits only the catalogue bytes for an inline CREATE TABLE default", async () => {
+    const statement = (column: string) => 'CREATE TABLE private."before_owner" (' + column + ");";
+    for (const exact of ["threshold boolean DEFAULT (1 >= 2)", "threshold boolean DEFAULT (1 >= 2) NOT NULL", "threshold boolean NOT NULL"]) {
+      await expect(consume(statement(exact) + NL)).resolves.toBe(statement(exact));
+    }
+    for (const column of ["threshold boolean DEFAULT (1>=2)", "threshold boolean DEFAULT (1 > = 2)", "threshold boolean DEFAULT (1 >= 2)  NOT NULL",
+      "threshold boolean DEFAULT (1 >= 2) /* comment */", "threshold boolean DEFAULT /* comment */ (1 >= 2)"]) {
+      await expect(consume(statement(column) + NL)).rejects.toThrow(/^restore\/stream \(statement 1\)/u);
+    }
   });
 
   it("streams a COPY row larger than the previous subprocess buffer limit (A1-02)", async () => {
@@ -476,9 +487,33 @@ describe("public-ci-managed-services fenced archive admission", () => {
     const declared = { memberships: [{ ...key, before, after }], databaseAcl: [{ ...db.acl[0], database: "src", before: { grantOption: false }, after: null }] };
     const baseline = { database: db, memberships: [{ ...key, ...before }] };
     const fenced = { database: { ...db, explicit: true, acl: [] }, memberships: [{ ...key, ...after }] };
-    expect(() => proveFenceDelta(baseline, fenced, declared, "src")).not.toThrow();
-    expect(() => proveFenceDelta(baseline, fenced, { ...declared, memberships: [] }, "src")).toThrow("restore/authority (membership delta)");
-    expect(() => proveFenceDelta(baseline, baseline, declared, "src")).toThrow("restore/authority (membership delta)");
+    const roles = [{ name: "supabase_admin", bootstrap: true, super: true }, ...["postgres", "reader", "loader", "dashboard_user", "authenticated"].map((name) => ({ name }))];
+    const projector = projectRoles(roles, profile, { roles: ["reader", "loader"].map((source) => ({ source, action: "preserve" })) },
+      { admin: "postgres", bootstrap: "restore_bootstrap" });
+    const prove = (after: typeof fenced, delta: typeof declared) => () => proveFenceDelta(baseline, after, delta, "src", projector, profile);
+    expect(prove(fenced, declared)).not.toThrow();
+    expect(prove(fenced, { ...declared, memberships: [] })).toThrow("restore/authority (membership delta)");
+    expect(prove(baseline, declared)).toThrow("restore/authority (membership delta)");
+    // An exactly declared addition still refuses when an endpoint is excluded by the profile.
+    const excluded = { role: "authenticated", member: "dashboard_user", grantor: "supabase_admin" };
+    const none = { admin: false, inherit: false, set: false };
+    const addition = { ...declared, memberships: [...declared.memberships, { ...excluded, before: null, after: none }] };
+    expect(prove({ ...fenced, memberships: [...fenced.memberships, { ...excluded, ...none }] }, addition)).toThrow("restore/profile (excluded membership)");
+  });
+
+  it("names a pre-write Cloud SQL plan refusal as leaving the target untouched", () => {
+    const database = { owner: "postgres", comment: null, explicit: false, acl: [] };
+    const target = {
+      signature: { name: "postgres", bootstrap: "cloudsqladmin" }, settings: [],
+      catalogue: { roles: [], memberships: [], settings: [], objects: [], database },
+    };
+    const projected = {
+      roles: [], memberships: [], objects: [], defaults: [], database,
+      settings: [{ role: "postgres", database: null, name: "log_statement", value: "none" }],
+    };
+    const projector = { mapping: new Map(), role: (name: string) => name, grantor: (name: string) => name };
+    const plan = () => targetPlan(target, projected, [], { bypassTranslations: [] }, projector, { targetProfile: "cloudsql" }, []);
+    expect(plan).toThrow("restore/plan (role setting authority). Resolve the target role or schema authority. No target write occurred; reuse the empty target.");
   });
 });
 

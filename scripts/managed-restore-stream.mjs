@@ -392,7 +392,7 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
             const tail = tokens.slice(operand.end, -1);
             const { definition } = operand.entry;
             if (kind === "TABLE" && ((modifier === "UNLOGGED") !== (definition.persistence === "u")
-              || !admittedTable(tail, operand, part, reference))) refuse();
+              || !admittedTable(text, tokens.at(-1).start, tail, operand, part, reference))) refuse();
             if (kind === "VIEW" || kind === "MATERIALIZED VIEW") {
               const view = "AS " + definition.definition.trimEnd().replace(/;$/u, "")
                 + (kind === "MATERIALIZED VIEW" ? " WITH NO DATA" : "");
@@ -457,17 +457,24 @@ function closeParen(tokens, start) {
   return -1;
 }
 
-function admittedTable(tail, operand, part, reference) {
+// Expression operands (defaults, generated columns, constraints, partition keys) must equal the catalogue
+// rendering byte for byte; only whitespace at the edges of the statement frame is stripped.
+const trimFrame = (sql) => sql.replace(/^[ \t\r\n\f]+|[ \t\r\n\f]+$/gu, "");
+
+function admittedTable(text, statementEnd, tail, operand, part, reference) {
   const close = closeParen(tail, 0);
   if (close < 0) return false;
   const { partitionKey } = operand.entry.definition;
-  if (!matchesSql(tail.slice(close + 1), partitionKey ? "PARTITION BY " + partitionKey : "", reference)) return false;
+  if (partitionKey ? close + 1 === tail.length
+    || trimFrame(text.slice(tail[close].end, statementEnd)) !== "PARTITION BY " + partitionKey
+    : close + 1 !== tail.length) return false;
   let start = 1;
   let depth = 0;
   const seen = new Set();
   for (let index = start; index <= close; index += 1) {
     if (depth === 0 && (index === close || symbol(tail[index], ","))) {
       const field = tail.slice(start, index);
+      const fieldEnd = tail[index].start;
       start = index + 1;
       const isConstraint = word(field[0]) === "CONSTRAINT";
       const name = identifier(field[isConstraint ? 1 : 0]);
@@ -476,15 +483,21 @@ function admittedTable(tail, operand, part, reference) {
       seen.add(row);
       const column = row.definition;
       if (isConstraint) {
-        if (!matchesSql(field.slice(2), column.sql, reference)) return false;
+        if (field.length < 3 || trimFrame(text.slice(field[1].end, fieldEnd)) !== column.sql) return false;
         continue;
       }
       const type = column.type + (column.collation && column.collation !== '"default"' ? " COLLATE " + column.collation : "");
-      const generated = column.generated === "s" ? " GENERATED ALWAYS AS (" + column.default + ") STORED" : null;
-      const defaultValue = column.default !== null && " DEFAULT " + column.default;
-      const defaults = generated ? [generated] : defaultValue ? ["", defaultValue] : [""];
       const nullability = column.notNull ? ["", " NOT NULL"] : [""];
-      if (!defaults.some((value) => nullability.some((notNull) => matchesSql(field.slice(1), type + value + notNull, reference)))) return false;
+      const at = field.findIndex((token, position) => position > 0 && ["DEFAULT", "GENERATED"].includes(word(token)));
+      if (at < 0) {
+        if (column.generated === "s" || !nullability.some((notNull) => matchesSql(field.slice(1), type + notNull, reference))) return false;
+        continue;
+      }
+      if (column.default === null || !matchesSql(field.slice(1, at), type, reference)) return false;
+      const expression = column.generated === "s" ? "GENERATED ALWAYS AS (" + column.default + ") STORED"
+        : "DEFAULT " + column.default;
+      const operandText = word(field[at]) + " " + trimFrame(text.slice(field[at].end, fieldEnd));
+      if (!nullability.some((notNull) => operandText === expression + notNull)) return false;
     } else if (symbol(tail[index], "(") || symbol(tail[index], "[")) depth += 1;
     else if (symbol(tail[index], ")") || symbol(tail[index], "]")) depth -= 1;
   }
@@ -508,9 +521,7 @@ function admittedAlter(kind, text, tokens, operand, part, find) {
   const following = word(tokens[index + 1]);
   const child = nameAt(tokens, index + 2);
   const exactTail = (words) => tokens.slice(index, -1).map(word).join(" ") === words;
-  // Strip only whitespace between the statement frame and the operand.
-  const rawOperand = (start, end = tokens.at(-1)) => text.slice(tokens[start - 1].end, end.start)
-    .replace(/^[ \t\r\n\f]+|[ \t\r\n\f]+$/gu, "");
+  const rawOperand = (start, end = tokens.at(-1)) => trimFrame(text.slice(tokens[start - 1].end, end.start));
   if (kind === "SEQUENCE") {
     return next === "OWNED" && following === "BY" && child?.schema && symbol(tokens[child.end], ".")
       && child.end + 3 === tokens.length
