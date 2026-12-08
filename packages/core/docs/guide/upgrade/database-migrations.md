@@ -91,7 +91,35 @@ edits enter `subscription_retention_outcomes`. The two existing analytics
 views read the expanded source with unchanged predicates and the same reader
 permissions.
 
-Apply `supabase/migrations/20261207140003_subscription_pause_request_clock.sql`
+## Upgrade native pause and retention
+
+Apply `db/platform/migrations/20261202180002_subscription_retention.sql` through
+its packaged Platform projection before deploying the matching commands and
+notice worker. Native customer pauses accept `2_months` for 61 days alongside
+configured week and calendar-month terms. A customer can date the current
+indefinite pause or extend a dated pause by 14 days from its end or the request
+instant, whichever is later. The same actor and command key replay the stored
+receipt after auto-resume. A corrected date edit can reuse the key from an
+invalid request because the command stores a receipt only after an edit applies.
+The native save-offer acceptor retains its three presets.
+When a pause save offer is configured for `2_months`, the starter warns whether
+it uses an allowed fallback or the pause offer is unavailable.
+
+Auto-resume shifts the anchor once for the current window and retains the native
+payment and delivery requirements. Native reminder keys include the scheduled
+end as fractional epoch text. Matching typed legacy evidence covers that end.
+Matching untyped legacy event or ledger evidence covers an unedited window.
+A malformed legacy end counts as a failure for its window and other windows
+continue through dispatch. Prior reminder rows stay in place. Attributed skips,
+slides, resizes and date edits enter the existing outcomes view under its
+existing reader permissions.
+
+## Upgrade the pause request clock after 1.9.0
+
+For the first package set after 1.9.0, apply the forward for your installation.
+
+In the managed chain, apply
+`supabase/migrations/20261207140003_subscription_pause_request_clock.sql`
 to refuse fresh pause lifecycle requests whose effective time and transaction
 creation time sort before a recorded pause window or pause lifecycle event.
 Only history with finite effective and creation timestamps contributes to the
@@ -112,19 +140,11 @@ direct cancel fails its timestamp's `NOT NULL` constraint. Operator SQL defaults
 `NULL` to transaction time and reports the delegated clock refusal as
 `invalid_pause_request_clock`.
 
-## Upgrade native pause and retention
-
-Apply `db/platform/migrations/20261202180002_subscription_retention.sql` through
-its packaged Platform projection before deploying the matching commands and
-notice worker. Native customer pauses accept `2_months` for 61 days alongside
-configured week and calendar-month terms. A customer can date the current
-indefinite pause or extend a dated pause by 14 days from its end or the request
-instant, whichever is later. The same actor and command key replay the stored
-receipt after auto-resume. A corrected date edit can reuse the key from an
-invalid request because the command stores a receipt only after an edit applies.
-The native request clock forward applies the same ordering check to command
-and direct lifecycle writes, including after a recorded dunning exhaustion.
-Closed windows and previous date edits also contribute to the ordering floor.
+Apply `db/platform/migrations/20261207140002_subscription_pause_request_clock.sql`
+through its packaged Platform projection. It adds the same ordering check to
+command and direct lifecycle writes, including after a recorded dunning
+exhaustion. Closed windows and previous date edits also contribute to the
+ordering floor.
 Exact timestamp ties still apply. The native command port and pause offer
 acceptor report stale requests as `subscription_command_stale_request_clock`.
 Native command SQL rejects a `NULL` or infinite clock as
@@ -132,19 +152,6 @@ Native command SQL rejects a `NULL` or infinite clock as
 transaction time and maps a stale command to `invalid_pause_request_clock`.
 Timed auto-resume still uses its job clock, and dunning events still use the
 observed payment timestamps.
-
-The native save-offer acceptor retains its three presets.
-When a pause save offer is configured for `2_months`, the starter warns whether
-it uses an allowed fallback or the pause offer is unavailable.
-
-Auto-resume shifts the anchor once for the current window and retains the native
-payment and delivery requirements. Native reminder keys include the scheduled
-end as fractional epoch text. Matching typed legacy evidence covers that end.
-Matching untyped legacy event or ledger evidence covers an unedited window.
-A malformed legacy end counts as a failure for its window and other windows
-continue through dispatch. Prior reminder rows stay in place. Attributed skips,
-slides, resizes and date edits enter the existing outcomes view under its
-existing reader permissions.
 
 ## Select the complete catalogue
 
