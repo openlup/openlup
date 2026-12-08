@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
-import { runMcp } from "../src/agent-context-mcp";
+import { runMcp, runRepoMcp } from "../src/agent-context-mcp";
 import { formatContextResult, searchContext } from "../src/agent-context-cli";
 
 const roots: string[] = [];
@@ -565,4 +565,37 @@ describe("MCP installed file reader", () => {
     writeFileSync(join(root, path), "x".repeat(200_001));
     await toolError(root, read(path, { startLine: 1, endLine: 1 }), /exceeds 200000 bytes/);
   });
+});
+
+it("binds repository MCP once and serializes async searches with the repo-only tool", async () => {
+  const root = temporaryRoot();
+  const name = "search_openlup_repository";
+  const messages = [
+    initialize(),
+    request("tools/list", {}, 2),
+    call("search_openlup_context", { task: "installed" }, 3),
+    read(),
+    call(name, { task: "other root", root: "/elsewhere" }, 4),
+    call(name, { task: "first", limit: 3, includeWorkingFiles: true, hybrid: true }, 5),
+    call(name, { task: "second" }, 6),
+  ];
+  let stdout = "";
+  const output = new Writable({ write(chunk, _encoding, callback) { stdout += chunk.toString(); callback(); } });
+  const calls: string[] = [];
+  await runRepoMcp(root, Readable.from(messages.map(message => `${JSON.stringify(message)}\n`)), output, async (task, options) => {
+    await new Promise(resolve => setImmediate(resolve));
+    calls.push(task);
+    return { root, options, hits: [{ path: "unfamiliar/source", startLine: 1, endLine: 2 }] };
+  });
+  const [init, list, installed, file, override, first, second] = stdout.trim().split("\n").map(line => JSON.parse(line));
+  expect(init.result.instructions).toContain(root);
+  expect(list.result.tools.map((tool: { name: string }) => tool.name)).toEqual([name]);
+  expect(installed.error.code).toBe(-32602);
+  expect(file.error.code).toBe(-32602);
+  expect(override.error.code).toBe(-32602);
+  expect(calls).toEqual(["first", "second"]);
+  expect(first).toMatchObject({ id: 5, result: { structuredContent: {
+    root, options: { limit: 3, includeWorkingFiles: true, hybrid: true }, hits: [{ path: "unfamiliar/source", startLine: 1, endLine: 2 }],
+  } } });
+  expect(second).toMatchObject({ id: 6, result: { structuredContent: { options: { limit: 8, includeWorkingFiles: false } } } });
 });

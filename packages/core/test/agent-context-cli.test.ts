@@ -1,8 +1,9 @@
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { env as processEnvironment } from "node:process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectExportedSymbols, declaredSymbolMaturity, formatContextResult, jsdocTags, parseSearchArgs, readOptionValue, searchContext } from "../src/agent-context-cli";
@@ -1277,5 +1278,115 @@ describe("openlup-context CLI search & option ergonomics", () => {
       expect(res.status, res.stderr).toBe(0);
       expect(res.stdout).toContain(expectedUsage);
     }
+  });
+});
+
+describe("checkout-only repository launcher", () => {
+  const binPath = "packages/core/src/openlup-context.js";
+  const helperPath = "scripts/agent-context/repo-cli.mjs";
+  const enginePath = "scripts/agent-context/repo-search.mjs";
+  const corpusPath = "scripts/agent-context/repo-corpus.mjs";
+
+  function git(cwd: string, ...args: string[]): void {
+    const run = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+  }
+
+  function checkout(): string {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "openlup-context-checkout-")));
+    roots.push(root);
+    for (const path of [binPath, helperPath]) mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module", name: "openlup", workspaces: ["packages/core"] }));
+    cpSync(cliSource, join(root, binPath));
+    for (const path of [helperPath, corpusPath]) {
+      cpSync(fileURLToPath(new URL(`../../../${path}`, import.meta.url)), join(root, path));
+    }
+    writeFileSync(join(root, enginePath), [
+      "export function searchRepository(root, task, options) { return { root, task, options, engine: import.meta.url }; }",
+      "export function repositoryStatus(root, options) { return { root, options }; }",
+    ].join("\n"));
+    git(root, "init", "--quiet");
+    git(root, "add", ".");
+    git(root, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=OpenLup Test", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "fixture");
+    return root;
+  }
+
+  function launch(cwd: string, bin: string, ...args: string[]) {
+    return spawnSync(process.execPath, [bin, "repo", ...args], { cwd, encoding: "utf8" });
+  }
+
+  it("finds Git with configured absolute directories and reports missing Git", () => {
+    const root = checkout();
+    const bin = join(root, binPath);
+    const args = [bin, "repo", "status", "--json"];
+    const configured = processEnvironment.PATH?.split(delimiter).filter(directory => isAbsolute(directory)) ?? [];
+    const prefix = [join(root, "uninstalled tools"), "tools", ""];
+    const run = (path: string) => spawnSync(process.execPath, args, {
+      cwd: root, encoding: "utf8", env: { ...processEnvironment, PATH: path },
+    });
+    const available = run([...prefix, ...configured].join(delimiter));
+    expect(available.status, available.stderr).toBe(0);
+    expect(JSON.parse(available.stdout)).toMatchObject({ root });
+
+    const missing = run(prefix.join(delimiter));
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("Add the absolute directory containing Git to PATH");
+  });
+
+  it("uses the original helper via a bin symlink and treats a linked worktree as data", () => {
+    const root = checkout();
+    const linked = `${root}-linked`;
+    roots.push(linked);
+    git(root, "worktree", "add", "--quiet", "--detach", linked);
+    writeFileSync(join(linked, helperPath), "throw new Error('target module ran');");
+    writeFileSync(join(linked, enginePath), "throw new Error('target engine ran');");
+    const bin = join(root, "launcher");
+    symlinkSync(join(root, binPath), bin);
+    const run = launch(join(linked, "scripts"), bin, "search", "--working-files", "--limit=3", "--json", "--", "-literal");
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout)).toMatchObject({
+      root: linked, task: "-literal", options: { limit: 3, includeWorkingFiles: true },
+      engine: pathToFileURL(join(root, enginePath)).href,
+    });
+    const status = launch(root, bin, "status", "--root", join(linked, "scripts"), "--directory", "scripts", "--reason", "tracked", "--json");
+    expect(status.status, status.stderr).toBe(0);
+    expect(JSON.parse(status.stdout)).toEqual({ root: linked, options: { directory: "scripts", reason: "tracked" } });
+  });
+
+  it("refuses an installed launcher, an unrelated Git target, a bare repo, and a symlinked helper", () => {
+    const root = checkout();
+    const other = checkout();
+    const installed = install(root, "core");
+    mkdirSync(join(installed, "src"));
+    const bin = join(root, binPath);
+    const installedBin = join(installed, "src/openlup-context.js");
+    cpSync(bin, installedBin);
+    const bare = join(root, "bare.git");
+    mkdirSync(bare);
+    git(bare, "init", "--quiet", "--bare");
+    for (const [launcher, args, expected] of [
+      [installedBin, ["search", "fixture"], /requires the OpenLup source checkout/],
+      [bin, ["search", "fixture", "--root", other], /Git common directory/],
+      [bin, ["search", "fixture", "--root", bare], /non-bare worktree/],
+    ] as const) {
+      const run = launch(root, launcher, ...args);
+      expect(run.status).toBe(1);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).toMatch(expected);
+    }
+    const helper = join(root, helperPath);
+    rmSync(helper);
+    symlinkSync(join(other, helperPath), helper);
+    const refused = launch(root, bin, "search", "fixture");
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toMatch(/requires the OpenLup source checkout/u);
+  });
+
+  it("explains how to build Core if repo MCP dist is missing", () => {
+    const root = checkout();
+    const run = launch(root, join(root, binPath), "mcp");
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("npm run build -w @openlup/core");
   });
 });

@@ -108,6 +108,16 @@
       "anchor": "#reader-guide-contract"
     },
     {
+      "id": "repository-context",
+      "when": "Checkout repository context search, corpus coverage and freshness",
+      "paths": [
+        "scripts/agent-context/repo-*.mjs",
+        "scripts/agent-context/repo-*.test.ts"
+      ],
+      "doc": "docs/platform/DEVELOPMENT_AND_RELEASE.md",
+      "anchor": "#repository-context-search"
+    },
+    {
       "id": "browser",
       "when": "Browser components, routes, clients and application composition",
       "paths": [

@@ -767,6 +767,38 @@ This reads installed metadata only, requires no public `package.json` export, an
 
 Over MCP stdio (`openlup-context mcp`), `search_openlup_context` returns structured results (`includeApplicationCode` and `includePackageCode` opt into the same bounded scans as the CLI flags), and `read_openlup_file` accepts only ordinary selected installed `node_modules/@openlup/<name>/` files up to 200,000 bytes, including the exact prefix returned by search, including a hoisted or sibling installation. Symlinked package roots are supported; file realpaths must stay inside the resolved package root. Read refuses other traversal and never fetches release-tag source URLs. These checks guard against wrong paths and links present when the file is read; they do not defend against a process that rewrites `node_modules` during the read, which can already change the code the application runs. Read repository-only sources and application source hits with your client's own file tool. Search tasks are limited to 1,000 characters, and each incoming message line to 1 MiB. Oversized messages receive one error and are discarded through the next newline; the server continues serving. End stdin to stop the process.
 
+## Repository context search
+
+Run the bundled executable from its OpenLup source checkout.
+
+Git is selected from absolute directories in `PATH`, in order. Relative and
+empty entries are skipped. When `PATH` is unset on Unix, the lookup checks
+`/usr/bin` and `/bin`. If lookup cannot find Git, add the absolute directory
+containing the executable to `PATH`.
+
+```sh
+node packages/core/src/openlup-context.js repo search "late delivery extends next cycle" --json
+node packages/core/src/openlup-context.js repo search nextRetryAttemptAt
+node packages/core/src/openlup-context.js repo status --directory db/platform --json
+```
+
+Search returns the selected root, revision, effective mode and relative file-and-line spans. Literal paths and recognizable identifiers use exact matching. Prose uses BM25 and prioritizes active source, tests and guidance over generated copies and historical material. An exact repository occurrence supplies evidence to open in your workspace. Verify exports in the applicable installed package when working on an adoption task.
+
+Build Core with `npm run build -w @openlup/core`, then use `node packages/core/src/openlup-context.js repo mcp` to launch a checkout-bound stdio server with `search_openlup_repository`. An explicit `--root <dir>` can select a linked worktree of the tool checkout. Open citations with the workspace reader and recheck them before editing.
+
+Contributor lookup uses the selected checkout's Git inventory and current working bytes. A newly staged module is searchable without registering a directory or extension. Ordinary UTF-8 text gets bounded spans, including the tail of each eligible file. Markdown headings start new spans. Binary files, symlinks, submodules, Git LFS pointers, oversized files and excluded credential paths have inventory entries without indexed text. Empty files have no text spans. A working-tree deletion removes the old text from results. By default lookup includes tracked paths; the working-files option includes nonignored untracked text for local lexical lookup. The entire requested inventory is refused if Git reports a filename with invalid UTF-8 bytes. Rename the path to valid UTF-8 or remove it from the selected inventory before retrying.
+
+Start with lexical search for descriptive queries. If the results lack evidence, try the experimental hybrid mode with a prepared local cache. Literal paths and recognizable identifiers still use exact matching.
+
+```sh
+node packages/core/src/openlup-context.js repo prepare
+node packages/core/src/openlup-context.js repo search "replacement shipment still in transit" --hybrid --json
+```
+
+Preparation verifies the pinned MIT-licensed Potion tokenizer and weights and builds a disposable cache in the selected worktree's Git metadata. Supply `--assets-dir <dir>` with the verified `tokenizer.json` and `model.safetensors` for offline preparation. [Pinned Potion model](https://huggingface.co/minishlab/potion-base-8M/tree/bf8b056651a2c21b8d2565580b8569da283cab23). An explicit hybrid search uses current lexical spans while a prepared index catches up. The MCP session can refresh changed spans in memory on hybrid requests. Search and MCP never fetch a model. Missing or invalid assets leave lexical search available. Use `repo status --json` to see separate lexical and vector coverage, pending spans and fallback reasons. Set `hybrid` to `true` for the experimental MCP arm.
+
+Published Tree CI runs `node scripts/agent-context/repo-inventory-check.mjs` in the required `self-check` job. It compares coverage with an independent Git path listing, refuses invalid UTF-8 filenames and verifies that excluded paths and bytes supply no text spans. It checks each eligible span against its cited working file and verifies that spans stay within 36 lines and cover the file through its last line. The job runs for ready public pull requests even when their only changed source is in a new directory. It needs Git and Node.
+
 ## Outbox disposable PostgreSQL consumer proof
 
 From an OpenLup task checkout, the packed proof accepts an explicit disposable loopback PostgreSQL database and a verified cold-set manifest:

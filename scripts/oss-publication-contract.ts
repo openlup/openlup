@@ -60,6 +60,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "scripts/agent-review-queue.mjs", "scripts/agent-review-queue.test.ts",
   "scripts/agent-review-gate.test.ts",
   "scripts/agent-context/evaluate.mjs",
+  "scripts/agent-context/repo-inventory-check.mjs",
   "scripts/ast-grep/check-filewide-ignore.mjs",
   "scripts/ci-image-mirror.mjs",
   "scripts/generate-owned-client-template.mjs",
