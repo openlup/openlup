@@ -426,7 +426,7 @@ describe("createQuoteSession characterization (6 lifecycle states & 7 quote inva
     expect(fetchCount).toBe(beforeExpiredFetch + 1);
   });
 
-  it("B.10: getSnapshot() transitions stale quote after validUntil without emitting during render and preserves referential stability", async () => {
+  it("quote expiry snapshot transitions stale quote after validUntil without emitting during render and preserves referential stability", async () => {
     let now = Date.parse("2030-01-01T00:00:00.000Z");
     const listener = vi.fn();
     const session = createQuoteSession<Req>({
@@ -452,7 +452,7 @@ describe("createQuoteSession characterization (6 lifecycle states & 7 quote inva
     expect(listener.mock.calls.length).toBe(emitsBeforeExpiry);
   });
 
-  it("B.10: refuses submission for subscription quotes missing cadenceDays, recurringTotal, or disclosures", async () => {
+  it("incomplete subscription quotes missing cadenceDays, recurringTotal, or disclosures cannot capture consent or submit", async () => {
     const now = Date.parse("2030-01-01T00:00:00.000Z");
     const cases = [
       buildQuote({ cadenceDays: null }),
@@ -468,6 +468,7 @@ describe("createQuoteSession characterization (6 lifecycle states & 7 quote inva
       await session.refresh({ sku: "A", qty: 1 });
       const snap = session.setConsent(true);
       expect(snap.status).toBe("current");
+      expect(snap.consentAccepted).toBe(false);
       expect(snap.acceptable).toBe(false);
       expect(snap.canSubmit).toBe(false);
       expect(session.getSubmitTerms()).toBeNull();

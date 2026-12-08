@@ -104,7 +104,7 @@ function termsFingerprint(quote: QuoteView): string {
 function isExpired(quote: QuoteView, nowMs: number): boolean {
   if (quote.validUntil === null) return false;
   const deadline = parseIsoInstantMs(quote.validUntil);
-  return deadline === null || deadline <= nowMs;
+  return !Number.isFinite(nowMs) || deadline === null || deadline <= nowMs;
 }
 
 /**
@@ -332,7 +332,12 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
         canSubmit: false,
       });
     }
-    if (!snapshot.quote || snapshot.status !== "current" || snapshot.quote.notAcceptableReason !== null) {
+    if (
+      !snapshot.quote
+      || snapshot.status !== "current"
+      || snapshot.quote.notAcceptableReason !== null
+      || !hasCompleteSubscriptionTerms(snapshot.quote)
+    ) {
       return snapshot;
     }
     const flags = evaluateSubmit(snapshot.quote, true, snapshot.status);

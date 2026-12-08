@@ -319,9 +319,10 @@ export interface AgePostgresSubjectResult {
     readonly updatedDunningCases: number;
 }
 /**
- * Shift one buyer subject's subscription, cycle, pause, dunning, and order timestamps backward
- * inside a single transaction on a disposable test PostgreSQL database, eliminating the need
- * for a production application clock port.
+ * Shift one buyer subject's subscription, cycle, occurrence, dunning, and mutable order timestamps
+ * backward inside a single transaction on a disposable test PostgreSQL database, without altering
+ * immutable governed order creation instants or pause-window vs event-ledger ordering pairs.
+ * The `executor` must connect as the disposable test database's schema owner or migration login.
  *
  * @experimental
  */

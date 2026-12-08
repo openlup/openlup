@@ -121,6 +121,10 @@ const refuseAction = (reason: string, repairRouteApplies = false, visible = true
   visible, enabled: false, reason, repairRouteApplies,
 });
 
+function ownEntry<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 /**
  * Evaluate visibility, enabled state, open refusal reason, and repair-route applicability
  * for a single self-service subscription action against host policy and optional actor authority.
@@ -137,18 +141,26 @@ export function evaluateSubscriptionActionAvailability(
   },
 ): SubscriptionActionAvailability {
   const { policy } = options;
+  let nowMs: number | null = null;
+  if (options.now !== undefined) {
+    nowMs = parseIsoInstantMs(options.now);
+    if (nowMs === null) {
+      throw new TypeError(`storefront_subscription_availability_invalid: invalid ISO instant for options.now (${options.now}).`);
+    }
+  }
+
   const visible = action === "order_now"
     ? facts.status === "active"
     : policy.visibleWhenInactive === undefined || facts.status === "active" || policy.visibleWhenInactive.includes(action);
 
-  const required = policy.requiredAuthority?.[action];
+  const required = ownEntry(policy.requiredAuthority, action);
   if (required?.length) {
     const held = new Set(options.actorAuthority ?? []);
     if (!required.some((role) => held.has(role))) return refuseAction("authority_insufficient", false, visible);
   }
   if (!visible) return refuseAction("not_active", false, false);
 
-  if (!(policy.actionsByStatus[facts.status] ?? []).includes(action)) {
+  if (!(ownEntry(policy.actionsByStatus, facts.status) ?? []).includes(action)) {
     return refuseAction(facts.status === "active" ? "action_disabled" : "not_active");
   }
   if (facts.paymentState === "payment_blocked" && !policy.whilePaymentBlocked.includes(action)) {
@@ -162,14 +174,16 @@ export function evaluateSubscriptionActionAvailability(
   }
 
   if ((policy.editWindowActions ?? DEFAULT_EDIT_WINDOW_ACTIONS).includes(action)) {
-    if (!facts.canEditUpcomingCycle || facts.editBlockedReason !== null) {
+    if (!facts.paymentMethodChargeable) {
+      return refuseAction("missing_payment_method", true);
+    }
+    if (!facts.canEditUpcomingCycle || facts.editBlockedReason !== null || facts.nextCycleAt === null) {
       const reason = facts.editBlockedReason ?? "edit_window_closed";
       return refuseAction(reason, reason === "payment_blocked" || reason === "missing_payment_method");
     }
-    if (facts.editCutoffAt !== null && options.now !== undefined) {
-      const nowMs = parseIsoInstantMs(options.now);
+    if (facts.editCutoffAt !== null && nowMs !== null) {
       const cutoffMs = parseIsoInstantMs(facts.editCutoffAt);
-      if (nowMs !== null && cutoffMs !== null && nowMs >= cutoffMs) return refuseAction("edit_window_closed");
+      if (cutoffMs === null || nowMs >= cutoffMs) return refuseAction("edit_window_closed");
     }
   }
   return { visible: true, enabled: true, reason: null, repairRouteApplies: false };

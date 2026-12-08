@@ -31370,6 +31370,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/ageSubjectRecords.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/benchmarks/managedQueries.ts",
       "class": "public-output"
     },

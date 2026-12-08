@@ -49,14 +49,6 @@ const AGE_OCCURRENCES_SQL = `UPDATE public.subscription_cycle_occurrences
       cancellation_effective_at = CASE WHEN cancellation_effective_at IS NOT NULL THEN cancellation_effective_at - make_interval(secs => $2) ELSE NULL END
   WHERE client_id = $1::uuid`;
 
-const AGE_PAUSE_WINDOWS_SQL = `UPDATE public.subscription_pause_windows
-  SET starts_at = starts_at - make_interval(secs => $2),
-      ends_at = CASE WHEN ends_at IS NOT NULL THEN ends_at - make_interval(secs => $2) ELSE NULL END,
-      resumed_at = CASE WHEN resumed_at IS NOT NULL THEN resumed_at - make_interval(secs => $2) ELSE NULL END,
-      created_at = created_at - make_interval(secs => $2),
-      updated_at = updated_at - make_interval(secs => $2)
-  WHERE subscription_id IN (SELECT id FROM public.subscriptions WHERE client_id = $1::uuid)`;
-
 const AGE_DUNNING_SQL = `UPDATE public.subscription_dunning_cases
   SET opened_at = opened_at - make_interval(secs => $2),
       next_retry_at = CASE WHEN next_retry_at IS NOT NULL THEN next_retry_at - make_interval(secs => $2) ELSE NULL END,
@@ -67,15 +59,15 @@ const AGE_DUNNING_SQL = `UPDATE public.subscription_dunning_cases
   RETURNING id`;
 
 const AGE_ORDERS_SQL = `UPDATE public.commerce_orders
-  SET created_at = created_at - make_interval(secs => $2),
-      updated_at = updated_at - make_interval(secs => $2)
+  SET updated_at = updated_at - make_interval(secs => $2)
   WHERE client_id = $1::uuid
   RETURNING id`;
 
 /**
- * Shift one buyer subject's subscription, cycle, pause, dunning, and order timestamps backward
- * inside a single transaction on a disposable test PostgreSQL database, eliminating the need
- * for a production application clock port.
+ * Shift one buyer subject's subscription, cycle, occurrence, dunning, and mutable order timestamps
+ * backward inside a single transaction on a disposable test PostgreSQL database, without altering
+ * immutable governed order creation instants or pause-window vs event-ledger ordering pairs.
+ * The `executor` must connect as the disposable test database's schema owner or migration login.
  *
  * @experimental
  */
@@ -99,6 +91,7 @@ export async function agePostgresSubjectRecords(
 
   await executor.query("BEGIN");
   try {
+    await executor.query("SET LOCAL row_security = off");
     const clientRes = await executor.query(FIND_CLIENT_SQL, [email]);
     const clientId = clientRes.rows[0]?.id;
     if (typeof clientId !== "string" || clientId.length === 0) {
@@ -108,7 +101,6 @@ export async function agePostgresSubjectRecords(
     const subs = await executor.query(AGE_SUBSCRIPTIONS_SQL, [clientId, options.shiftSeconds]);
     await executor.query(AGE_CYCLES_SQL, [clientId, options.shiftSeconds]);
     await executor.query(AGE_OCCURRENCES_SQL, [clientId, options.shiftSeconds]);
-    await executor.query(AGE_PAUSE_WINDOWS_SQL, [clientId, options.shiftSeconds]);
     const dunning = await executor.query(AGE_DUNNING_SQL, [clientId, options.shiftSeconds]);
     const orders = await executor.query(AGE_ORDERS_SQL, [clientId, options.shiftSeconds]);
 

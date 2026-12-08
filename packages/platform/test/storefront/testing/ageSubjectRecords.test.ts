@@ -54,10 +54,15 @@ describe("agePostgresSubjectRecords", () => {
       updatedDunningCases: 1,
     });
     expect(exec.calls[0]?.text).toBe("BEGIN");
+    expect(exec.calls[1]?.text).toBe("SET LOCAL row_security = off");
     expect(exec.calls[exec.calls.length - 1]?.text).toBe("COMMIT");
     const updates = exec.calls.filter((c) => c.text.startsWith("UPDATE "));
-    expect(updates).toHaveLength(6);
+    expect(updates).toHaveLength(5);
     for (const u of updates) expect(u.values).toEqual(["00000000-0000-0000-0000-000000000123", 86_400]);
+    expect(updates.some((u) => u.text.includes("subscription_pause_windows"))).toBe(false);
+    const orderUpdate = updates.find((u) => u.text.includes("commerce_orders"));
+    expect(orderUpdate?.text).not.toContain("created_at");
+    expect(orderUpdate?.text).toContain("updated_at");
   });
 
   it("rolls back cleanly when subject client does not exist", async () => {

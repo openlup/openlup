@@ -112,4 +112,42 @@ describe("evaluateSubscriptionActionAvailability", () => {
       visible: true, enabled: true, reason: null, repairRouteApplies: false,
     });
   });
+
+  it("ignores prototype properties on policy records, validates now, and fails closed on invalid cutoffs or unchargeable edit actions", () => {
+    const facts = makeFacts();
+    expect(evaluateSubscriptionActionAvailability(facts, "constructor", { policy: REFERENCE_POLICY })).toEqual({
+      visible: true, enabled: false, reason: "action_disabled", repairRouteApplies: false,
+    });
+    expect(evaluateSubscriptionActionAvailability(makeFacts({ status: "toString" }), "skip", { policy: REFERENCE_POLICY })).toEqual({
+      visible: true, enabled: false, reason: "not_active", repairRouteApplies: false,
+    });
+    expect(() => evaluateSubscriptionActionAvailability(facts, "skip", {
+      policy: STARTER_POLICY,
+      now: "not-a-timestamp",
+    })).toThrow(/storefront_subscription_availability_invalid/u);
+
+    expect(evaluateSubscriptionActionAvailability(
+      { ...makeFacts(), editCutoffAt: "corrupt-cutoff" },
+      "skip",
+      { policy: STARTER_POLICY, now: "2030-01-29T00:00:00.000Z" },
+    )).toEqual({
+      visible: true, enabled: false, reason: "edit_window_closed", repairRouteApplies: false,
+    });
+
+    expect(evaluateSubscriptionActionAvailability(
+      makeFacts({ paymentMethodChargeable: false }),
+      "skip",
+      { policy: STARTER_POLICY },
+    )).toEqual({
+      visible: true, enabled: false, reason: "missing_payment_method", repairRouteApplies: true,
+    });
+
+    expect(evaluateSubscriptionActionAvailability(
+      makeFacts({ nextCycleAt: null }),
+      "skip",
+      { policy: STARTER_POLICY },
+    )).toEqual({
+      visible: true, enabled: false, reason: "edit_window_closed", repairRouteApplies: false,
+    });
+  });
 });
