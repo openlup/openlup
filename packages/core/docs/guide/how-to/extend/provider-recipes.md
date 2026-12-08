@@ -6,7 +6,7 @@ Install a code-owned, zero-SDK provider adapter into `owned/adapters/<domain>/<p
 
 1. **Tier 1 (`@openlup/platform`):** Neutral domain ports, `@openlup/platform/adapter-kit`, `@openlup/platform/recipe-guardrails` (`RECIPE_SCHEMA_V1`, `CSP_SCHEMA_V1`), `@openlup/platform/*/testing` conformance runners, and `openlup recipe` CLI + MCP server.
 2. **Tier 2 (Built-in platform adapters):** Opt-in reference adapters shipped inside `@openlup/platform`. Include them in discovery and planning with `--include-platform`.
-3. **Tier 3 (Public zero-SDK catalog):** Code-owned recipes in `openlup/recipes` on GitHub (see [recipes/README.md](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/recipes/README.md)). The catalog's `index.json` lists every recipe with its domain, status and supported platform range; `openlup recipe list --registry official` reads the same index. Every recipe is verified offline only, and no provider is qualified live by a recipe.
+3. **Tier 3 (Public zero-SDK catalog):** Code-owned recipes in `openlup/recipes` on GitHub (see [recipes/README.md](https://github.com/openlup/openlup/blob/openlup-core-v1.10.0/recipes/README.md)). The catalog's `index.json` lists every recipe with its domain, status and supported platform range; `openlup recipe list --registry official` reads the same index. Every recipe is verified offline only, and no provider is qualified live by a recipe.
 
 Recipes copy plain TypeScript into `owned/adapters/<domain>/<provider>`, import only declared `@openlup/*` exports, Node built-ins (server only), and relative files, inject credentials and `fetchImpl` explicitly, and verify Stages 1–3 offline.
 

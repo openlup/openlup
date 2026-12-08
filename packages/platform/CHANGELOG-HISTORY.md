@@ -4,6 +4,137 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.7.0]
+
+- Publishable on the npm `latest` dist-tag as `1.7.0`, from tag
+  `openlup-platform-v1.7.0`.
+
+### Browser-safe subscription retention
+
+The experimental `@openlup/platform/subscriptions/retention` entry exposes the
+cancellation-offer policy, managed pause and offer vocabularies, pause duration
+descriptors, and strict validation for managed account retention RPC rows.
+
+### Optional recipient subdivision on fulfillment dispatch contracts
+
+`FulfillmentDispatchRequest.recipient` and the fulfillment conformance request
+schema now accept an optional `subdivision?: string | null` field for state,
+province, or region codes required by US and regional 3PL adapters. Native
+delivery and parcel contact helpers pass `subdivision` through when provided
+and omit it when unset so existing payloads remain unchanged.
+
+Migration: No action required. Existing dispatch requests, SQL rows, and
+adapters without `subdivision` continue to work identically.
+
+### Order-total discounts on mixed-VAT quotes and order drafts
+
+Mixed-VAT tax-inclusive quotes, order draft persistence, and order history
+reads now accept order-level (`order_total`) promotion discounts alongside paid
+or discounted shipping, allocating discounts proportionally by largest
+remainder and coalescing split VAT order-item rows with zero minor-unit drift.
+Line-scoped (`appliesTo: "line"`) discounts remain refused on mixed-VAT carts.
+
+`createDbBackedCommerceQuotePort` allocates mixed-VAT `order_total` discounts
+only when the host passes `mixedVatOrderDiscounts: "allocate"`. The default,
+`"refuse"`, keeps the 1.6.0 refusal `mixed_vat_order_discount_unsupported`.
+
+Migration: apply `20261206140001_promoted_mixed_vat_order_draft.sql`, or the
+managed `20261206140000_managed_promoted_mixed_vat_orders.sql`, before passing
+`mixedVatOrderDiscounts: "allocate"`. A host with its own order-draft writer
+keeps the default until that writer stores the same allocation.
+
+### Inclusive multi-VAT class rates on composed quotes
+
+`DbBackedCommerceQuotePortV2Deps` accepts an optional `publishedTaxClasses`
+resolver on tax-inclusive installations and pins optional ascending
+`fiscal.classRates` into `pin.composition.fiscal`, `evidence.classRates`, and
+the `fiscal-profile` `policyRevision` digest via `tax_calculation_check_domain_v1`
+and `tax_calculation_terminal_v1`. Single-rate fiscal pins that omit `classRates`
+keep byte-identical hashes and payloads.
+
+Migration: Existing callers of `createDbBackedCommerceQuotePortV2` and single-rate
+`readFiscal` bindings continue working without changes. To enable per-SKU VAT
+classes on inclusive composed quotes, provide `publishedTaxClasses` on
+`DbBackedCommerceQuotePortV2Deps`, return `classRates` entries from `readFiscal`
+sorted by `taxClass` in strictly ascending UTF-8 byte order, one entry per class,
+and apply the additive platform SQL migration
+`20261206150000_tax_calculation_inclusive_class_rates.sql`.
+
+### Provider recipe CLI remote registry, Store Wiring Plan, and isolated verification
+
+`openlup recipe` now validates manifests through the single-source
+`@openlup/platform/recipe-guardrails` validator, supports explicit opt-in
+remote HTTPS registries (`--registry official|<https-url>`, `--ref <sha|tag>`,
+`--allow-unverified`) with redirect refusal, SHA-256 `fileDigests` verification
+before disk writes, and `compatibility-matrix.json` version gating, merges
+built-in Tier 2 platform providers with Tier 3 recipes via
+`--include-platform` and `--capability <tag>`, adds `openlup recipe plan` to
+produce merged Store Wiring Plans with conflict detection, upgrades `scaffold`
+to `@openlup/platform/adapter-kit` with dynamic platform versioning and
+`scaffold-only` verification semantics (`--allow-scaffold`), and runs an
+isolated TypeScript typecheck (`--skip-typecheck`) plus bounded Vitest stderr
+capture during `openlup recipe verify`.
+
+Migration: Every recipe verification (`openlup recipe verify`,
+`openlup recipe add --verify` and `openlup recipe scaffold --verify`) now runs an
+isolated TypeScript typecheck and exits `74` (`OPENLUP_E_RECIPE_TSC_MISSING`) when
+TypeScript is not installed locally; install TypeScript in the application or
+pass `--skip-typecheck`. Standalone `openlup recipe verify` also exits `1`
+(`OPENLUP_E_RECIPE_SCAFFOLD_UNIMPLEMENTED`) on unimplemented scaffold skeletons
+unless `--allow-scaffold` is passed; a successful `openlup recipe scaffold --verify`
+exits `0` with `state: "scaffold-only"`.
+
+### Provider recipe guardrails subpath and forward-tolerant manifest v1.1
+
+`@openlup/platform/recipe-guardrails` (`experimental`) now exports the
+single-source `RECIPE_SCHEMA_V1` (forward-tolerant `x-*` extensions, slug
+`domain`, optional `wiring`, `credentials`, `capabilityTags`, and
+`providerApiVersion`), hardened `CSP_SCHEMA_V1`, `validateRecipeManifest()`,
+`validateRecipeCspManifest()`, `RECIPE_AST_GREP_RULES`,
+`createRecipeEslintConfig()`, and `discoverTier2PlatformProviders()`.
+
+Migration: Existing v1 recipe manifests remain valid with `"schemaVersion": 1`.
+Recipe tests can import `validateRecipeManifest` and `validateRecipeCspManifest`
+directly from `@openlup/platform/recipe-guardrails` instead of reading
+`../../schema/*.json` from disk.
+
+### Storefront proof requirements
+
+The storefront scenarios reference lists the installed proof requirements and
+their reasons by flow and tier. The package uses the same declarations for
+verification, runner lookup, fixture states and selling capability claims.
+
+Migration: Keep the same imports from `@openlup/platform/lifecycle` and
+`@openlup/platform/storefront/testing`. The API reports now follow the
+declarations into an internal module. Existing imports, proof files and
+fixture addresses continue to work.
+
+### Storefront proof fault diagnostics
+
+Runner findings use fixed diagnostics for browser and harness faults. A page
+settle timeout reports the unfinished request count and time bound. The direct
+page handle retains its detailed diagnostic.
+
+Migration: Existing scenario inputs and saved format-1 verdicts work as before.
+Use finding codes and step coordinates when checking the runner's findings.
+
+### Storefront testing selectors and request matchers
+
+The test-support `@openlup/platform/storefront/testing` subpath supports
+separate state and action selectors and named request matchers. Additional
+matches appear in format-1 verdict steps and clean-run stimulus counts.
+
+Migration: Move custom state selectors from `actions` to `states`, keeping
+action selectors in `actions`. Move `commands.keyHeader` beside `commands`
+in adapter and runner options, keeping `create` and `read` in `commands`.
+Harnesses using markup anchors and the default header keep their proof
+declarations. Saved format-1 verdicts need no migration.
+
+### Subscription inventory forecast input read order
+
+`buildSubscriptionInventoryForecast` restores the input read order from 1.5.1.
+The response metadata getters run before the subscription count getters.
+
 ## [1.6.0]
 
 - Publishable on the npm `latest` dist-tag as `1.6.0`, from tag
