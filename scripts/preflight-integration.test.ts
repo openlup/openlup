@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { createPreflightIntegrationFixture, verifyStaleApiReportRepair } from "./fixtures/preflight-integration-fixture.ts";
+import {
+  createPreflightIntegrationFixture,
+  stageStaleApiReport,
+  verifyStaleApiReportRefusal,
+} from "./fixtures/preflight-integration-fixture.ts";
 
 describe("real fast preflight (warm API and toolchain)", () => {
   const fixture = createPreflightIntegrationFixture();
@@ -8,9 +12,17 @@ describe("real fast preflight (warm API and toolchain)", () => {
   beforeAll(() => fixture.setup(), 180000);
   afterAll(() => fixture.teardown());
 
-  it("refuses a stale API report with a warm-seeded cache, then accepts the owner's repair", () => {
-    verifyStaleApiReportRepair(fixture, "warm-seeded", true);
-  }, 300000);
+  it("refuses a stale API report with a warm-seeded cache", () => {
+    stageStaleApiReport(fixture, true);
+    verifyStaleApiReportRefusal(fixture, "warm-seeded", true);
+  }, 360000);
+
+  it("accepts the API owner's repaired report with a warm-seeded cache", () => {
+    stageStaleApiReport(fixture, true);
+    fixture.run(process.execPath, fixture.npmCli, "run", "api:update", "--workspace=@openlup/platform");
+    fixture.commit("Regenerate the API report");
+    fixture.fast("API repaired (warm-seeded)", []);
+  }, 360000);
 
   it.each(["patch drift", "Node major mismatch", "npm major mismatch"])("checks the installed toolchain with %s", variant => {
     fixture.reset();

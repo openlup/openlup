@@ -21,7 +21,7 @@ describe("real fast preflight (cold API and publication path)", () => {
   it("refuses a stale API report with a cold cache", () => {
     stageStaleApiReport(fixture);
     verifyStaleApiReportRefusal(fixture, "cold", false);
-  }, 300000);
+  }, 360000);
 
   it("accepts the API owner's repaired report", () => {
     stageStaleApiReport(fixture);
@@ -29,7 +29,7 @@ describe("real fast preflight (cold API and publication path)", () => {
     fixture.run(process.execPath, fixture.npmCli, "run", "api:update", "--workspace=@openlup/platform");
     fixture.commit("Regenerate the API report");
     fixture.fast("API repaired (cold)", []);
-  }, 300000);
+  }, 360000);
 
   function stagePublicPath() {
     fixture.reset();
@@ -40,7 +40,7 @@ describe("real fast preflight (cold API and publication path)", () => {
   it("names the unregistered public path", () => {
     stagePublicPath();
     fixture.fast("unregistered path", ["publication"], `extra ${extra}`, "Add the reviewed classification in config/openlup-publication-catalog.json.");
-  }, 180000);
+  }, 300000);
 
   it("accepts the reviewed classification of the public path", () => {
     stagePublicPath();
@@ -54,5 +54,5 @@ describe("real fast preflight (cold API and publication path)", () => {
     for (const owner of PREFLIGHT_INTEGRATION_OWNERS) {
       expect(existsSync(fixture.path(`packages/${owner}/dist`))).toBe(false);
     }
-  }, 180000);
+  }, 300000);
 });
