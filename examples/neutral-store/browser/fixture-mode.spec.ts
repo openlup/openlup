@@ -95,7 +95,7 @@ test('owned client uses shared transport on a supplied build', async ({ page }) 
         return { status: response.status, answer: await response.json() };
       });
       expect(raw).toMatchObject({ status: 403, answer: { ok: false, code: 'starter_same_origin_required',
-        fix: expect.stringContaining('shared/transport.ts'), docs: expect.stringContaining('#own-the-client') } });
+        fix: expect.stringContaining('shared/transport.ts'), docs: expect.stringContaining('/own-the-client.md') } });
     } finally {
       lines.close();
       child.kill();

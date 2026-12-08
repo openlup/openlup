@@ -101,7 +101,7 @@ and zero-I/O refusals. The package supplies no dedicated carrier-rate
 conformance runner. The current source starter exposes this composition in
 `owned/quote-shipping.ts`; follow [compose shipping quotes](../build/customize-the-starter.md#compose-shipping-quotes).
 The released 0.43.0 starter retains its original managed composition and
-[source-copy ownership process](../build/customize-the-starter.md#own-the-client).
+[source-copy ownership process](../build/customize-the-starter.md#change-a-page-or-add-a-route).
 
 ### Card and wallet payment template
 

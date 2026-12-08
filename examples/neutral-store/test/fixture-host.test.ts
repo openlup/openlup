@@ -213,7 +213,7 @@ test('HTTP admission refusals explain the remedy before action dispatch', requir
     const answer = await response.json();
     assert.equal(answer.code, code);
     assert.match(answer.fix, repair);
-    assert.match(answer.docs, /#own-the-client$/u);
+    assert.match(answer.docs, /\/own-the-client\.md$/u);
     if (code === 'starter_same_origin_required') sameOriginRefusal = answer;
   }
   assert.ok(sameOriginRefusal);

@@ -967,11 +967,10 @@ All methods other than GET and HEAD receive write admission, including paths
 outside the action API. Missing, null or mismatched Origin cannot authorize a
 write. A duplicate or comma-separated Origin also refuses on reads.
 
-## Own the client
+## Change a page or add a route
 
-To change a page or add a route, including complete layouts, new workflows,
-navigation or application-specific routes, follow
-[Own the client](own-the-client.md). The store owns accessibility,
+For complete layouts, new workflows, navigation or application-specific routes,
+follow [Own the client](own-the-client.md). The store owns accessibility,
 testing, and compatibility for the client and any localized routes it adds.
 
 The schema-backed store operation mount is available from the next starter
