@@ -1,4 +1,5 @@
 import { appendQuoteTax } from '../quote-acceptance.ts';
+import { isQuoteRefusalCode, quoteCopy, quoteRefusalCopy } from '../../owned/quote-copy.ts';
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
 import type { Cart, OfferIssue, OfferResult } from '../../shared/offer.ts';
@@ -378,7 +379,11 @@ export function cartPage(context: PageContext): HTMLElement {
     }
     const rawQuote = rawQuotes.get(cartKey(cart));
     if (presentation.transportError) {
-      result.replaceChildren(refusal(context, 'starter_transport_unavailable', context.t('applicationUnavailable')));
+      result.replaceChildren(el('p', {}, snapshot.errorCode && isQuoteRefusalCode(snapshot.errorCode)
+        ? quoteRefusalCopy[context.locale][snapshot.errorCode]
+        : quoteCopy[context.locale].unavailable));
+    } else if (snapshot.status === 'loading' || snapshot.status === 'refreshing') {
+      result.replaceChildren(el('p', {}, quoteCopy[context.locale].loading));
     } else if (presentation.showTotals && snapshot.quote) {
       result.replaceChildren(rawQuote ? fixtureQuoteSummary(context, rawQuote) : renderQuoteView(snapshot.quote));
     } else {
