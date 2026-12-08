@@ -147,6 +147,7 @@ No symbol of this package differs from its subpath's maturity or is deprecated.
 | `./adapter-kit` | rail | experimental |
 | `./bff` | rail | stable |
 | `./blob` | rail | stable |
+| `./blob/gcs` | rail | experimental |
 | `./catalog` | capability | stable |
 | `./catalog/contracts` | capability | stable |
 | `./catalog/testing` | capability | testing |

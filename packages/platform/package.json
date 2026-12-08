@@ -162,6 +162,11 @@
       "import": "./dist/blob/index.js",
       "default": "./dist/blob/index.js"
     },
+    "./blob/gcs": {
+      "types": "./dist/blob/gcs/index.d.ts",
+      "import": "./dist/blob/gcs/index.js",
+      "default": "./dist/blob/gcs/index.js"
+    },
     "./data": {
       "types": "./dist/data/index.d.ts",
       "import": "./dist/data/index.js",

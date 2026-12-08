@@ -48,6 +48,7 @@ or external-write authority. The application's own instructions govern.
 | `./recipe-guardrails` | rail | experimental |
 | `./bff` | rail | stable |
 | `./blob` | rail | stable |
+| `./blob/gcs` | rail | experimental |
 | `./catalog` | capability | stable |
 | `./catalog/contracts` | capability | stable |
 | `./channels` | capability | stable |
