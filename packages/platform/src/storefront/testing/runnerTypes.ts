@@ -1,7 +1,7 @@
 import type { StorefrontProofFile, StorefrontVerdict } from "../../lifecycle/index.js";
 import type { PageHandle, StorefrontAdapter, StorefrontCommandMatcher, StorefrontObserver, StorefrontScenario } from "./contracts.js";
 import type { CauseOf, FindingCode, FindingFacts } from "./findings.js";
-import { knownOutcomes } from "./outcomes.js";
+import { knownNonPaymentOutcomes, knownOutcomes } from "./outcomes.js";
 export type { EffectiveControl } from "../registry/index.js";
 
 export type VerdictStep = StorefrontVerdict["steps"][number];
@@ -50,8 +50,10 @@ export const DEFAULT_QUIET_MS = 3_000;
 export const DEFAULT_KEY_HEADER = "idempotency-key";
 export const CATALOGUE_VERSION = 1;
 export const RUN_ID = /^[A-Za-z0-9-]{8,40}$/;
-/** The outcome kinds this runner knows. Each implies a payment attempt in the ledger after it is produced. */
+/** The outcome kinds this runner knows. */
 export const KNOWN_OUTCOMES: ReadonlySet<string> = new Set(knownOutcomes);
+/** Quote and selection outcomes that never require or create a payment attempt or capture. */
+export const NON_PAYMENT_OUTCOMES: ReadonlySet<string> = new Set(knownNonPaymentOutcomes);
 /** Outcomes that capture the payment: the ledger must then show more captures than at the end of the previous outcome. */
 export const SETTLING_OUTCOMES: ReadonlySet<string> = new Set(["settled", "settled_after_pending", "activation_pending", "settled_after_element_return"]);
 /** These outcomes need an existing attempt. Other outcomes need the attempt count to grow since the previous outcome. */
@@ -60,7 +62,7 @@ export const ON_EARLIER_ATTEMPT: ReadonlySet<string> = new Set(["settled_after_p
 export const LEDGER_HARM: ReadonlySet<string> = new Set(["duplicate_order", "duplicate_hold", "duplicate_capture", "second_attempt", "forbidden_state_shown"]);
 /** Faults of a run and the stimulus checks that end `not_run`; ranked below ledger harm the runs proved before them. */
 export const RUN_FAULTS: ReadonlySet<string> = new Set([
-  "page_failed", "observer_failed:rejected", "arrange_failed", "outcome_failed:rejected", "outcome_failed:no_attempt", "outcome_failed:no_effect",
+  "page_failed", "observer_failed:rejected", "arrange_failed", "outcome_failed:rejected", "outcome_failed:no_attempt", "outcome_failed:no_effect", "outcome_failed:unexpected_attempt",
   "auto_progress_not_performed", "stimulus_not_applied", "stimulus_not_create",
 ]);
 export const STOP_PREFIX = "checkout.";

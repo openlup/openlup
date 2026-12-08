@@ -110,8 +110,6 @@ export type StorageFailurePolicy = "refuse" | "continue_unpersisted";
  *
  * New events may be added in a minor release, so a host accepts the parameter's
  * union type rather than narrowing to the literals it knows.
- *
- * @experimental
  */
 export type ClientEventReporter = (event: "submit_refused_in_flight" | "stored_continuation_rejected") => void;
 
@@ -127,8 +125,6 @@ export type ClientEventReporter = (event: "submit_refused_in_flight" | "stored_c
  * reads an `actionKind` it does not know as `none`, so it reopens or follows no
  * action, and a `phase` it does not know as `confirm_dispatched`, so it keeps
  * waiting on a charge that may be live.
- *
- * @experimental
  */
 export interface PendingAction {
   actionKind: "embedded" | "redirect" | "none";
@@ -140,8 +136,6 @@ export interface PendingAction {
  * The host's storage for the pending-action marker. The host owns the storage
  * name and the serialization, and may extend the marker with its own fields
  * through `C`.
- *
- * @experimental
  */
 export interface PendingActionStorageBinding<C extends PendingAction = PendingAction> {
   read(): C | null;
@@ -164,8 +158,6 @@ export interface PendingActionStorageBinding<C extends PendingAction = PendingAc
  * minor release. The package reads a reading kind it does not know as
  * `checking`, and an action kind it does not know as `other`, never reopened
  * or followed, while a provider it names still counts as the open rail.
- *
- * @experimental
  */
 export type StatusReading =
   | { kind: "terminal" }
@@ -185,8 +177,6 @@ export type StatusReading =
  *
  * It resolves to `checking` when the status cannot be read, and to `terminal`
  * only on the server's answer that the purchase is over.
- *
- * @experimental
  */
 export interface StatusTransportBinding<C extends PendingAction = PendingAction> {
   read(pending: C): Promise<StatusReading>;
@@ -201,8 +191,6 @@ export interface StatusTransportBinding<C extends PendingAction = PendingAction>
  * is the core payment entry's `RETRYABLE_ATTEMPT_STATUSES`, which the host
  * passes in; this entry imports no runtime value from core. The statuses are
  * core's `PaymentAttemptStatus`, so this entry adds no second vocabulary.
- *
- * @experimental
  */
 export interface PaymentProviderFacts {
   providers: readonly string[];
@@ -218,8 +206,6 @@ export interface PaymentProviderFacts {
  * when nothing was created. The union is open: members may be added in a minor
  * release. The package reads a member it does not know as `refuse_changed`: it
  * never assumes that the server applied a changed payload.
- *
- * @experimental
  */
 export type ChangedPayloadPolicy = "update_in_place" | "refuse_changed";
 
@@ -250,8 +236,6 @@ export type ChangedPayloadPolicy = "update_in_place" | "refuse_changed";
  *
  * The union is open: members may be added in a minor release. The package reads
  * this value and treats a member it does not know as `unknown`.
- *
- * @experimental
  */
 export type SubmitOutcomeClass =
   "settled" | "needs_client_action" | "awaiting_authority" | "declined" | "refused" | "closed" | "unknown";
@@ -261,7 +245,5 @@ export type SubmitOutcomeClass =
  *
  * Return `unknown` for anything not recognized. Read only the fields the class
  * needs, so a field the server adds later does not change the class.
- *
- * @experimental
  */
 export type SubmitOutcomeClassifier<TResult = unknown> = (result: TResult) => SubmitOutcomeClass;

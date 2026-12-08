@@ -261,8 +261,6 @@ export type StorageFailurePolicy = "refuse" | "continue_unpersisted";
  *
  * New events may be added in a minor release, so a host accepts the parameter's
  * union type rather than narrowing to the literals it knows.
- *
- * @experimental
  */
 export type ClientEventReporter = (event: "submit_refused_in_flight" | "stored_continuation_rejected") => void;
 /**
@@ -277,8 +275,6 @@ export type ClientEventReporter = (event: "submit_refused_in_flight" | "stored_c
  * reads an `actionKind` it does not know as `none`, so it reopens or follows no
  * action, and a `phase` it does not know as `confirm_dispatched`, so it keeps
  * waiting on a charge that may be live.
- *
- * @experimental
  */
 export interface PendingAction {
     actionKind: "embedded" | "redirect" | "none";
@@ -289,8 +285,6 @@ export interface PendingAction {
  * The host's storage for the pending-action marker. The host owns the storage
  * name and the serialization, and may extend the marker with its own fields
  * through `C`.
- *
- * @experimental
  */
 export interface PendingActionStorageBinding<C extends PendingAction = PendingAction> {
     read(): C | null;
@@ -312,8 +306,6 @@ export interface PendingActionStorageBinding<C extends PendingAction = PendingAc
  * minor release. The package reads a reading kind it does not know as
  * `checking`, and an action kind it does not know as `other`, never reopened
  * or followed, while a provider it names still counts as the open rail.
- *
- * @experimental
  */
 export type StatusReading = {
     kind: "terminal";
@@ -342,8 +334,6 @@ export type StatusReading = {
  *
  * It resolves to `checking` when the status cannot be read, and to `terminal`
  * only on the server's answer that the purchase is over.
- *
- * @experimental
  */
 export interface StatusTransportBinding<C extends PendingAction = PendingAction> {
     read(pending: C): Promise<StatusReading>;
@@ -357,8 +347,6 @@ export interface StatusTransportBinding<C extends PendingAction = PendingAction>
  * is the core payment entry's `RETRYABLE_ATTEMPT_STATUSES`, which the host
  * passes in; this entry imports no runtime value from core. The statuses are
  * core's `PaymentAttemptStatus`, so this entry adds no second vocabulary.
- *
- * @experimental
  */
 export interface PaymentProviderFacts {
     providers: readonly string[];
@@ -373,8 +361,6 @@ export interface PaymentProviderFacts {
  * when nothing was created. The union is open: members may be added in a minor
  * release. The package reads a member it does not know as `refuse_changed`: it
  * never assumes that the server applied a changed payload.
- *
- * @experimental
  */
 export type ChangedPayloadPolicy = "update_in_place" | "refuse_changed";
 /**
@@ -404,8 +390,6 @@ export type ChangedPayloadPolicy = "update_in_place" | "refuse_changed";
  *
  * The union is open: members may be added in a minor release. The package reads
  * this value and treats a member it does not know as `unknown`.
- *
- * @experimental
  */
 export type SubmitOutcomeClass = "settled" | "needs_client_action" | "awaiting_authority" | "declined" | "refused" | "closed" | "unknown";
 /**
@@ -413,8 +397,6 @@ export type SubmitOutcomeClass = "settled" | "needs_client_action" | "awaiting_a
  *
  * Return `unknown` for anything not recognized. Read only the fields the class
  * needs, so a field the server adds later does not change the class.
- *
- * @experimental
  */
 export type SubmitOutcomeClassifier<TResult = unknown> = (result: TResult) => SubmitOutcomeClass;
 ```
@@ -490,6 +472,63 @@ export declare function clearContinuationRecord(bindings: {
     storage: ContinuationRecordStorageBinding;
 }): void;
 ```
+## dist/storefront/displayAmount.d.ts
+
+```ts
+declare const displayAmountBrand: unique symbol;
+/**
+ * Opaque buyer-facing money value carried by storefront view contracts.
+ * Use `formatAmount` for display and `toReportingNumber` only as an explicit
+ * searchable numeric escape.
+ *
+ * @experimental
+ */
+export interface DisplayAmount {
+    readonly [displayAmountBrand]: true;
+}
+/**
+ * Constructs an opaque `DisplayAmount` from integer minor units and an ISO currency code.
+ *
+ * @experimental
+ */
+export declare function toDisplayAmount(amountMinor: number, currency: string): DisplayAmount;
+/**
+ * Structural schema validator for serialized `DisplayAmount` payloads.
+ *
+ * @experimental
+ */
+export declare const displayAmountSchema: Readonly<{
+    parse(input: unknown): DisplayAmount;
+    safeParse(input: unknown): {
+        readonly success: true;
+        readonly data: DisplayAmount;
+    } | {
+        readonly success: false;
+        readonly error: TypeError;
+    };
+}>;
+/**
+ * Formats an opaque `DisplayAmount` for display using `Intl.NumberFormat`.
+ *
+ * @experimental
+ */
+export declare function formatAmount(amount: DisplayAmount, options?: {
+    readonly locale?: string;
+}): string;
+/**
+ * Explicit numeric escape returning integer minor units for reporting or protocol boundaries.
+ *
+ * @experimental
+ */
+export declare function toReportingNumber(amount: DisplayAmount): number;
+/**
+ * Internal helper returning the normalized ISO currency code of a `DisplayAmount`.
+ *
+ * @internal
+ */
+export declare function displayAmountCurrency(amount: DisplayAmount): string;
+export {};
+```
 ## dist/storefront/identity.d.ts
 
 ```ts
@@ -552,6 +591,9 @@ export type { StorefrontAnchor, StorefrontValueName } from "./anchor.js";
 export { storefrontAnchor } from "./anchor.js";
 export type { PaymentElementBinding, PaymentElementHandle, PaymentElementResult, PaymentElementView } from "./paymentElement.js";
 export { attachPaymentElement } from "./paymentElement.js";
+export { displayAmountSchema, formatAmount, toDisplayAmount, toReportingNumber, type DisplayAmount, } from "./displayAmount.js";
+export { projectQuoteView, quoteViewSchema, type QuoteDisclosure, type QuoteDisclosureKind, type QuoteNotAcceptableReason, type QuoteView, } from "./quoteView.js";
+export { createQuoteSession, type QuoteSession, type QuoteSessionBindings, type QuoteSessionSnapshot, } from "./quoteSession.js";
 ```
 ## dist/storefront/paymentElement.d.ts
 
@@ -631,8 +673,6 @@ import type { PaymentProviderFacts, PendingAction, StatusReading, StatusTranspor
  *
  * The union is open: members may be added in a minor release.
  * `applyPendingResume` reads a decision it does not know as `unknown`.
- *
- * @experimental
  */
 export type PendingResumeDecision = {
     kind: "reopen_embedded";
@@ -658,8 +698,6 @@ export type PendingResumeDecision = {
  * may drop the marker, and an unreadable status still halts the submit.
  *
  * An error the status binding raises propagates unchanged.
- *
- * @experimental
  */
 export declare function checkPendingResume<C extends PendingAction>(bindings: {
     status: StatusTransportBinding<C>;
@@ -692,8 +730,6 @@ export declare function checkPendingResume<C extends PendingAction>(bindings: {
  * not know acts as `confirm_dispatched`, and an action kind it does not know
  * acts as `other`: it is never reopened or followed, while a provider it names
  * still counts in rule 3. Provider names are opaque strings compared exactly.
- *
- * @experimental
  */
 export declare function decidePendingResume(bindings: {
     providerFacts: PaymentProviderFacts;
@@ -714,8 +750,6 @@ export declare function decidePendingResume(bindings: {
  *   marker, acts on nothing and halts the submit.
  *
  * An error an effect raises propagates unchanged.
- *
- * @experimental
  */
 export declare function applyPendingResume(decision: PendingResumeDecision, effects: {
     reopenAction: (actionToken: string) => void;
@@ -757,8 +791,6 @@ import { type PendingResumeDecision } from "./pendingResume.js";
  * - `resumeDecision`: the last pending-action decision, `null` once an answer
  *   is applied.
  * - `error`: the error behind the current status when a binding rejected.
- *
- * @experimental
  */
 export interface PurchaseContinuationSnapshot<TResult = unknown> {
     readonly status: "idle" | "awaiting_payment" | "awaiting_authority" | "details_changed" | "declined" | "refused" | "closed" | "paid" | "paid_pending_activation" | "storage_unavailable" | "unknown";
@@ -796,8 +828,6 @@ export interface PurchaseContinuationSnapshot<TResult = unknown> {
  *   never settles: only a following read can.
  * - `startOver`: asks the server to give up the purchase and clears it only on
  *   a `terminal` answer.
- *
- * @experimental
  */
 export interface PurchaseContinuation<TPayload, TResult, TOptions = undefined> {
     readonly getSnapshot: () => PurchaseContinuationSnapshot<TResult>;
@@ -902,8 +932,6 @@ export interface PurchaseContinuation<TPayload, TResult, TOptions = undefined> {
  * sets `error` and, when the attempt was to advance, leaves it where it was.
  * Any other binding error rejects the command with that error after `busy` is
  * released, and the snapshot keeps its values from before the command.
- *
- * @experimental
  */
 export interface PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction> {
     storage: ContinuationRecordStorageBinding;
@@ -955,8 +983,6 @@ export interface PurchaseContinuationBindings<TPayload, TRequest, TResult, TOpti
  * Pure grace-window helper for unanswered creates: returns `true` while
  * `max(0, clock.now() - submittedAtMs) < requestTimeoutMs + lateCreateMs`.
  * Non-finite inputs or negative bounds return `false`.
- *
- * @experimental
  */
 export declare function isLateCreatePending(input: {
     readonly clock: {
@@ -968,8 +994,197 @@ export declare function isLateCreatePending(input: {
 }): boolean;
 /**
  * Creates the controller of one purchase from typed host bindings.
+ */
+export declare function createPurchaseContinuation<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction>(bindings: PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions, C>): PurchaseContinuation<TPayload, TResult, TOptions>;
+```
+## dist/storefront/quoteSession.d.ts
+
+```ts
+import { type QuoteView } from "./quoteView.js";
+/**
+ * Snapshot exposed by `createQuoteSession`.
+ *
+ * - `status`: `idle` | `loading` | `current` | `refreshing` | `expired` | `unavailable`.
+ * - `quote`: non-null only when validated for the active request and not discarded/failed/changed.
+ * - `consentAccepted`: bound strictly to `quote` terms; clears on terms change, expiry, request change, or submit refusal.
+ * - `canSubmit`: true only when `status === "current"`, `quote.notAcceptableReason === null`, unexpired at check, and consent rules hold.
  *
  * @experimental
  */
-export declare function createPurchaseContinuation<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction>(bindings: PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions, C>): PurchaseContinuation<TPayload, TResult, TOptions>;
+export interface QuoteSessionSnapshot {
+    readonly status: "idle" | "loading" | "current" | "refreshing" | "expired" | "unavailable";
+    readonly requestKey: string | null;
+    readonly quote: QuoteView | null;
+    readonly consentAccepted: boolean;
+    readonly acceptable: boolean;
+    readonly canSubmit: boolean;
+    readonly errorCode: string | null;
+}
+/**
+ * Bindings supplied by a host to drive one independent quote session.
+ *
+ * @experimental
+ */
+export interface QuoteSessionBindings<TRequest> {
+    readonly clock: {
+        readonly now: () => number;
+    };
+    readonly requestKeyFor: (request: TRequest) => string;
+    readonly fetchQuote: (request: TRequest, context: {
+        readonly signal?: AbortSignal;
+    }) => Promise<{
+        readonly ok: true;
+        readonly quote: unknown;
+    } | {
+        readonly ok: false;
+        readonly code: string;
+    }>;
+    readonly requiresConsent?: (quote: QuoteView) => boolean;
+}
+/**
+ * Controller for one independent browser quote review lifecycle.
+ *
+ * @experimental
+ */
+export interface QuoteSession<TRequest> {
+    readonly getSnapshot: () => QuoteSessionSnapshot;
+    readonly subscribe: (listener: () => void) => () => void;
+    readonly refresh: (request: TRequest, options?: {
+        readonly force?: boolean;
+    }) => Promise<QuoteSessionSnapshot>;
+    readonly invalidateRequest: () => QuoteSessionSnapshot;
+    readonly setConsent: (accepted: boolean) => QuoteSessionSnapshot;
+    readonly handleSubmitRefusal: (code: string) => QuoteSessionSnapshot;
+    readonly checkExpiry: () => QuoteSessionSnapshot;
+    readonly getSubmitTerms: () => {
+        readonly expectedTotalMinor: number;
+        readonly currency: string;
+        readonly acceptance: string | null;
+        readonly termsRevision: string | null;
+    } | null;
+    readonly dispose: () => void;
+}
+/**
+ * Creates one independent quote review session upholding the seven storefront quote invariants:
+ * superseded-response discard, immediate withdrawal of stale totals on request change, fail-closed
+ * withholding (never zero/free on error or malformed payloads), identical-request reuse, terms-bound
+ * consent clearing on change/expiry/refusal, submit withholding unless reviewed/acceptable, and no
+ * automatic submit retry after a price-moved refusal.
+ *
+ * @experimental
+ */
+export declare function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TRequest>): QuoteSession<TRequest>;
+```
+## dist/storefront/quoteView.d.ts
+
+```ts
+import { type DisplayAmount } from "./displayAmount.js";
+/**
+ * Open set of structured quote disclosure kinds (`renewal`, `cancellation`, `returns`, etc.).
+ *
+ * @experimental
+ */
+export type QuoteDisclosureKind = "renewal" | "cancellation" | "returns" | (string & {});
+/**
+ * Open set of server reasons a displayed quote cannot be accepted yet (e.g. `estimate`).
+ *
+ * @experimental
+ */
+export type QuoteNotAcceptableReason = "estimate" | (string & {});
+/**
+ * One required disclosure carried on a `QuoteView`.
+ *
+ * @experimental
+ */
+export interface QuoteDisclosure {
+    readonly kind: QuoteDisclosureKind;
+    readonly summary: string;
+    readonly version?: string | null;
+    readonly recurringAmount?: DisplayAmount | null;
+    readonly cadenceDays?: number | null;
+    readonly termsRevision?: string | null;
+}
+/**
+ * Browser-safe quote contract mapped on the server from host quotes.
+ * Amounts use opaque `DisplayAmount` values; rails never derive pricing math in the browser.
+ *
+ * @experimental
+ */
+export interface QuoteView {
+    readonly mode: "one_time" | "subscription" | (string & {});
+    readonly currency: string;
+    readonly total: DisplayAmount;
+    readonly deliveryAmount: DisplayAmount | null;
+    readonly recurringTotal: DisplayAmount | null;
+    readonly fullyLoadedTotal: DisplayAmount;
+    readonly cadenceDays: number | null;
+    readonly validUntil: string | null;
+    readonly acceptance: string | null;
+    readonly termsRevision: string | null;
+    readonly notAcceptableReason: QuoteNotAcceptableReason | null;
+    readonly disclosures: readonly QuoteDisclosure[];
+    readonly derivedAmounts?: Readonly<Record<string, DisplayAmount>>;
+    readonly breakdown?: readonly {
+        readonly kind: string;
+        readonly label?: string;
+        readonly amount: DisplayAmount;
+        readonly metadata?: Readonly<Record<string, unknown>>;
+    }[];
+}
+/**
+ * Pure ISO-8601 instant parser returning UTC epoch milliseconds without touching `Date`.
+ * Storefront browser modules forbid global `Date` so time comes strictly through injected clocks.
+ *
+ * @internal
+ */
+export declare function parseIsoInstantMs(value: string): number | null;
+/**
+ * Structural validator for host-mapped `QuoteView` responses.
+ *
+ * @experimental
+ */
+export declare const quoteViewSchema: Readonly<{
+    parse(input: unknown): QuoteView;
+    safeParse(input: unknown): {
+        readonly success: true;
+        readonly data: QuoteView;
+    } | {
+        readonly success: false;
+        readonly error: TypeError;
+    };
+}>;
+/**
+ * Server-side projection helper that maps authoritative host quote values into a validated `QuoteView`.
+ * Hosts run this before serialization so view derivation stays out of browser code.
+ *
+ * @experimental
+ */
+export declare function projectQuoteView(input: {
+    readonly mode: QuoteView["mode"];
+    readonly currency: string;
+    readonly totalMinor: number;
+    readonly deliveryMinor?: number | null;
+    readonly recurringTotalMinor?: number | null;
+    readonly fullyLoadedTotalMinor?: number;
+    readonly cadenceDays?: number | null;
+    readonly validUntil?: string | null;
+    readonly acceptance?: string | null;
+    readonly termsRevision?: string | null;
+    readonly notAcceptableReason?: QuoteNotAcceptableReason | null;
+    readonly disclosures?: readonly {
+        readonly kind: QuoteDisclosureKind;
+        readonly summary: string;
+        readonly version?: string | null;
+        readonly recurringAmountMinor?: number | null;
+        readonly cadenceDays?: number | null;
+        readonly termsRevision?: string | null;
+    }[];
+    readonly derivedAmountsMinor?: Readonly<Record<string, number>>;
+    readonly breakdown?: readonly {
+        readonly kind: string;
+        readonly label?: string;
+        readonly amountMinor: number;
+        readonly metadata?: Readonly<Record<string, unknown>>;
+    }[];
+}): QuoteView;
 ```

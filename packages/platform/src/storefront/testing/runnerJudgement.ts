@@ -7,7 +7,7 @@ import { REPLAYS_PER_ACTION, type RequestFacts } from "./requestClass.js";
 import { commandEntry, requestFold, type ResolvedRequest } from "./runnerRequests.js";
 import { projectLedger, type Arrival, type JudgementPolicy, type Locator, type Measured, type Observation, type PassTrace, type RunHeader, type RunTrace, type Termination } from "./runnerTrace.js";
 import {
-  FIELD_OUTCOME, KNOWN_OUTCOMES, LEDGER_HARM, ON_EARLIER_ATTEMPT, PAID_STATES, RUN_FAULTS, SETTLING_OUTCOMES,
+  FIELD_OUTCOME, KNOWN_OUTCOMES, LEDGER_HARM, NON_PAYMENT_OUTCOMES, ON_EARLIER_ATTEMPT, PAID_STATES, RUN_FAULTS, SETTLING_OUTCOMES,
   type AddFinding, type EffectiveControl, type FieldNeed, type Judged, type Ledger, type RunName,
   type VerdictFinding, type VerdictStep,
 } from "./runnerTypes.js";
@@ -155,7 +155,7 @@ function judgePasses(
     const firstOrder = steps.find((step) => step.ledger !== null && step.ledger.orders > 0);
     if (firstOrder !== undefined && !record.createSteps.has(firstOrder.index)) add("stimulus_not_create", "only", run, firstOrder.index, { at: where(firstOrder) });
     if (run === "clean") {
-      if (creates === 0) add("adapter_matcher_unmatched", "create", run, null, { at: "The clean run" }, "commands.create");
+      if (creates === 0 && scenario.budget.creates > 0) add("adapter_matcher_unmatched", "create", run, null, { at: "The clean run" }, "commands.create");
       if (control.blocked.includes("read") && [...record.observedAt.values()].every((count) => count === 0)) {
         add("adapter_matcher_unmatched", "read", run, null, { at: "The clean run" }, "commands.read");
       }
@@ -327,6 +327,21 @@ function judgeExpected(
 }
 
 function judgeOutcome(outcome: string, ledger: Ledger, before: Pick<Ledger, "attempts" | "captures">, run: RunName, step: number, at: string, add: AddFinding): boolean {
+  if (NON_PAYMENT_OUTCOMES.has(outcome)) {
+    if (ledger.attempts > before.attempts) {
+      add("outcome_failed", "unexpected_attempt", run, step, {
+        at, name: outcome, count: ledger.attempts, limit: before.attempts,
+      }, "outcomes");
+      return true;
+    }
+    if (ledger.captures !== before.captures) {
+      add("outcome_failed", "no_effect", run, step, {
+        at, name: outcome, count: ledger.captures, limit: before.captures, detail: "the same captures as",
+      }, "outcomes");
+      return true;
+    }
+    return false;
+  }
   const newAttempt = !ON_EARLIER_ATTEMPT.has(outcome);
   const settling = SETTLING_OUTCOMES.has(outcome);
   if (newAttempt ? ledger.attempts <= before.attempts : ledger.attempts < 1) {

@@ -272,6 +272,11 @@ const texts = {
       cause: "The outcome resolved but the ledger does not show its effect (a settling outcome captures the payment, a decline or a pending attempt captures nothing), so the driver did not produce what it answered.",
       fix: "Make the outcome driver produce exactly the outcome asked for on the run subject's attempt, or declare only the outcomes it can produce.",
     },
+    unexpected_attempt: {
+      observed: (f) => `${f.at}: the outcome driver produced ${f.name}, which is a pre-checkout outcome, but the ledger shows ${f.count} payment attempts against ${f.limit} at the previous outcome.`,
+      cause: "A payment attempt was created during a pre-checkout scenario step where only quote or selection state may change.",
+      fix: "Keep pre-checkout quote and selection steps from submitting orders or starting payment attempts.",
+    },
   } },
   tier_unreachable: { part: "harness", causes: {
     only: {

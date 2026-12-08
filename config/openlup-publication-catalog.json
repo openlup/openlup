@@ -9698,6 +9698,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/displayAmount.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/identity.ts",
       "class": "public-output"
     },
@@ -9731,6 +9735,14 @@
     },
     {
       "path": "packages/platform/src/storefront/purchaseContinuation.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/quoteSession.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/quoteView.ts",
       "class": "public-output"
     },
     {
@@ -12902,6 +12914,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/storefront/displayAmount.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/storefront/exports.test.ts",
       "class": "public-output"
     },
@@ -12923,6 +12939,14 @@
     },
     {
       "path": "packages/platform/test/storefront/purchaseContinuation.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/quoteSession.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/quoteView.test.ts",
       "class": "public-output"
     },
     {

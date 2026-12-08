@@ -19,25 +19,25 @@ const STOREFRONT_EXPORTS = {
   clearContinuationRecord: { kind: "value", experimental: false },
   recoverAmbiguousSubmit: { kind: "value", experimental: false },
   AmbiguousSubmitRecovery: { kind: "type", experimental: false },
-  checkPendingResume: { kind: "value", experimental: true },
-  decidePendingResume: { kind: "value", experimental: true },
-  applyPendingResume: { kind: "value", experimental: true },
-  PendingResumeDecision: { kind: "type", experimental: true },
+  checkPendingResume: { kind: "value", experimental: false },
+  decidePendingResume: { kind: "value", experimental: false },
+  applyPendingResume: { kind: "value", experimental: false },
+  PendingResumeDecision: { kind: "type", experimental: false },
   ContinuationRecord: { kind: "type", experimental: false },
   ContinuationRecordStorageBinding: { kind: "type", experimental: false },
   SubmitTransportBinding: { kind: "type", experimental: false },
   IdentifierBinding: { kind: "type", experimental: false },
   SubmitFailureClass: { kind: "type", experimental: false },
   SubmitFailureClassifier: { kind: "type", experimental: false },
-  PendingAction: { kind: "type", experimental: true },
-  PendingActionStorageBinding: { kind: "type", experimental: true },
-  StatusTransportBinding: { kind: "type", experimental: true },
-  StatusReading: { kind: "type", experimental: true },
-  ChangedPayloadPolicy: { kind: "type", experimental: true },
-  SubmitOutcomeClass: { kind: "type", experimental: true },
-  SubmitOutcomeClassifier: { kind: "type", experimental: true },
-  PaymentProviderFacts: { kind: "type", experimental: true },
-  ClientEventReporter: { kind: "type", experimental: true },
+  PendingAction: { kind: "type", experimental: false },
+  PendingActionStorageBinding: { kind: "type", experimental: false },
+  StatusTransportBinding: { kind: "type", experimental: false },
+  StatusReading: { kind: "type", experimental: false },
+  ChangedPayloadPolicy: { kind: "type", experimental: false },
+  SubmitOutcomeClass: { kind: "type", experimental: false },
+  SubmitOutcomeClassifier: { kind: "type", experimental: false },
+  PaymentProviderFacts: { kind: "type", experimental: false },
+  ClientEventReporter: { kind: "type", experimental: false },
   StorageFailurePolicy: { kind: "type", experimental: false },
   storefrontAnchor: { kind: "value", experimental: true },
   PaymentElementBinding: { kind: "type", experimental: true },
@@ -47,11 +47,26 @@ const STOREFRONT_EXPORTS = {
   attachPaymentElement: { kind: "value", experimental: true },
   StorefrontAnchor: { kind: "type", experimental: true },
   StorefrontValueName: { kind: "type", experimental: true },
-  createPurchaseContinuation: { kind: "value", experimental: true },
-  isLateCreatePending: { kind: "value", experimental: true },
-  PurchaseContinuation: { kind: "type", experimental: true },
-  PurchaseContinuationBindings: { kind: "type", experimental: true },
-  PurchaseContinuationSnapshot: { kind: "type", experimental: true },
+  createPurchaseContinuation: { kind: "value", experimental: false },
+  isLateCreatePending: { kind: "value", experimental: false },
+  PurchaseContinuation: { kind: "type", experimental: false },
+  PurchaseContinuationBindings: { kind: "type", experimental: false },
+  PurchaseContinuationSnapshot: { kind: "type", experimental: false },
+  DisplayAmount: { kind: "type", experimental: true },
+  toDisplayAmount: { kind: "value", experimental: true },
+  displayAmountSchema: { kind: "value", experimental: true },
+  formatAmount: { kind: "value", experimental: true },
+  toReportingNumber: { kind: "value", experimental: true },
+  QuoteDisclosureKind: { kind: "type", experimental: true },
+  QuoteNotAcceptableReason: { kind: "type", experimental: true },
+  QuoteDisclosure: { kind: "type", experimental: true },
+  QuoteView: { kind: "type", experimental: true },
+  quoteViewSchema: { kind: "value", experimental: true },
+  projectQuoteView: { kind: "value", experimental: true },
+  QuoteSessionSnapshot: { kind: "type", experimental: true },
+  QuoteSessionBindings: { kind: "type", experimental: true },
+  QuoteSession: { kind: "type", experimental: true },
+  createQuoteSession: { kind: "value", experimental: true },
 } as const satisfies Record<string, { kind: "type" | "value"; experimental: boolean }>;
 
 const entryFile = fileURLToPath(new URL("../../src/storefront/index.ts", import.meta.url));
@@ -129,9 +144,13 @@ it("holds the anchor names as frozen strings", async () => {
       expect(leaf).toMatch(grammar);
     }
   }
-  expect(Object.keys(storefrontAnchor.action)).toEqual(["proceed_to_checkout", "place_order", "continue_payment", "retry_payment", "start_over", "submit_payment", "reload_payment_form"]);
-  expect(Object.keys(storefrontAnchor.state)).toEqual(["awaiting_payment", "details_changed", "awaiting_authority", "declined", "paid", "paid_pending_activation",
-    "payment_form_unavailable", "payment_form_loading", "payment_form_ready", "payment_form_failed"]);
+  expect(Object.keys(storefrontAnchor.action)).toEqual([
+    "proceed_to_checkout", "place_order", "continue_payment", "retry_payment", "start_over", "submit_payment", "reload_payment_form",
+  ]);
+  expect(Object.keys(storefrontAnchor.state)).toEqual([
+    "awaiting_payment", "details_changed", "awaiting_authority", "declined", "paid", "paid_pending_activation",
+    "payment_form_unavailable", "payment_form_loading", "payment_form_ready", "payment_form_failed",
+  ]);
   expect(Object.keys(storefrontAnchor.field)).toEqual(["email", "first_name", "last_name", "phone", "address_line1", "address_line2", "city", "postal_code", "address_region", "terms_accepted"]);
   expect(Object.keys(storefrontAnchor.value)).toEqual(["payable_total", "recurring_total", "delivery_amount", "tax_amount", "first_order_total", "cadence", "terms_revision"]);
   expect(storefrontAnchor.action.proceed_to_checkout).toBe("proceed_to_checkout");
