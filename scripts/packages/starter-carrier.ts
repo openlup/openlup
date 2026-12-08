@@ -168,7 +168,9 @@ function taggedSnapshotBlob(root: string, path: string): string | undefined {
   if (parts.length !== 2 || parts[1] !== SNAPSHOT || !/^openlup-core-v\d+\.\d+\.\d+$/u.test(parts[0]!)
     || !preparedTagExists(root, parts[0]!)) return undefined;
   try {
-    return documentationGit(root, ["rev-parse", "--verify", "--quiet", `refs/tags/${parts[0]}:${path}`]).toString("utf8").trim();
+    const row = documentationGit(root, ["ls-tree", "-z", "--full-tree", `refs/tags/${parts[0]}`, "--", path]).toString("utf8").split("\0")[0];
+    const match = /^100644 blob ([0-9a-f]{40,64})\t/u.exec(row ?? "");
+    return match?.[1];
   } catch {
     return undefined;
   }
