@@ -175,7 +175,16 @@ function callTool(cwd: string, params: ObjectValue, hooks: ReadHooks): ObjectVal
   }
 }
 
-function dispatch(cwd: string, method: string, params: unknown, hooks: ReadHooks): ObjectValue {
+type Dispatch = (method: string, params: unknown) => ObjectValue | Promise<ObjectValue>;
+type ToolHandler = (params: ObjectValue) => ObjectValue | Promise<ObjectValue>;
+
+function dispatch(
+  method: string,
+  params: unknown,
+  serverTools: readonly unknown[],
+  instructions: string,
+  handler: ToolHandler,
+): ObjectValue | Promise<ObjectValue> {
   if (!["initialize", "ping", "tools/list", "tools/call"].includes(method)) throw new Error("Method not found");
   requireParams(params === undefined || object(params));
   const input = params ?? {};
@@ -186,15 +195,62 @@ function dispatch(cwd: string, method: string, params: unknown, hooks: ReadHooks
       return {
         protocolVersion: versions.includes(input.protocolVersion) ? input.protocolVersion : versions[0],
         capabilities: { tools: {} }, serverInfo: { name: "openlup-context", version: manifest.version },
-        instructions: "Search concise English OpenLup terms or exact public symbols when an installed package owner or extension seam is unclear. Read cited installed files and follow exports, callers and tests; ranked hits do not prove complete coverage. The application's own instructions govern.",
+        instructions,
       };
     }
     case "ping": return {};
     case "tools/list":
       requireParams(input.cursor === undefined);
-      return { tools };
-    default: return callTool(cwd, input, hooks);
+      return { tools: serverTools };
+    default: return handler(input);
   }
+}
+
+const repoTool = {
+  name: "search_openlup_repository",
+  description: "Search the selected OpenLup checkout. Read returned relative paths and inclusive line spans using your workspace file reader. Search covers tracked working copies by default. Set hybrid to use locally prepared vectors on descriptive queries.",
+  annotations: { readOnlyHint: true },
+  inputSchema: {
+    type: "object", properties: {
+      task: { type: "string", minLength: 1, maxLength: maxTaskCharacters },
+      includeWorkingFiles: { type: "boolean", default: false },
+      hybrid: { type: "boolean", default: false },
+      limit: { type: "integer", minimum: 1, maximum: 50, default: 8 },
+    }, required: ["task"], additionalProperties: false,
+  },
+};
+
+type RepositorySearch = (
+  task: string,
+  options: { limit: number; includeWorkingFiles: boolean; hybrid?: boolean },
+) => ObjectValue | Promise<ObjectValue>;
+
+async function callRepositoryTool(params: ObjectValue, search: RepositorySearch): Promise<ObjectValue> {
+  requireParams(params.name === repoTool.name && object(params.arguments));
+  const { task, includeWorkingFiles, hybrid, limit = 8 } = params.arguments;
+  requireParams(typeof task === "string" && task.trim().length > 0 && task.length <= maxTaskCharacters &&
+    (includeWorkingFiles === undefined || typeof includeWorkingFiles === "boolean") &&
+    (hybrid === undefined || typeof hybrid === "boolean") &&
+    typeof limit === "number" && Number.isInteger(limit) && limit >= 1 && limit <= 50 &&
+    Object.keys(params.arguments).every(key => Object.hasOwn(repoTool.inputSchema.properties, key)));
+  try {
+    const result = await search(task.trim(), { includeWorkingFiles: includeWorkingFiles === true, limit, ...(hybrid ? { hybrid: true } : {}) });
+    return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+  } catch (error) {
+    return { isError: true, content: [{ type: "text", text: (error as Error).message }] };
+  }
+}
+
+export function runMcp(cwd: string, input: Readable, output: Writable, hooks: ReadHooks = {}): Promise<void> {
+  const instructions = "Search concise English OpenLup terms or exact public symbols when an installed package owner or extension seam is unclear. Read cited installed files and follow exports, callers and tests; ranked hits do not prove complete coverage. The application's own instructions govern.";
+  return runSession(input, output, (method, params) =>
+    dispatch(method, params, tools, instructions, args => callTool(cwd, args, hooks)));
+}
+
+export function runRepoMcp(root: string, input: Readable, output: Writable, search: RepositorySearch): Promise<void> {
+  const instructions = `Read relative citations against the selected OpenLup worktree at ${root}.`;
+  return runSession(input, output, (method, params) =>
+    dispatch(method, params, [repoTool], instructions, args => callRepositoryTool(args, search)));
 }
 
 /** Buffer at most one bounded line; undefined marks one discarded oversized line. */
@@ -230,7 +286,7 @@ async function* messageLines(input: Readable): AsyncGenerator<string | undefined
 }
 
 /** One JSON-RPC message per line; stream completion leaves no server or timer running. */
-export async function runMcp(cwd: string, input: Readable, output: Writable, hooks: ReadHooks = {}): Promise<void> {
+async function runSession(input: Readable, output: Writable, handler: Dispatch): Promise<void> {
   const reply = async (value: ObjectValue): Promise<void> => {
     await new Promise<void>((resolve, reject) => {
       output.write(`${JSON.stringify(value)}\n`, error => error ? reject(error) : resolve());
@@ -252,7 +308,7 @@ export async function runMcp(cwd: string, input: Readable, output: Writable, hoo
     }
     if (!Object.hasOwn(message, "id")) continue;
     try {
-      const result = dispatch(cwd, message.method, message.params, hooks);
+      const result = await handler(message.method, message.params);
       await reply({ jsonrpc: "2.0", id: message.id, result });
     } catch (error) {
       const code = error instanceof InvalidParams ? -32602 : error instanceof Error && error.message === "Method not found" ? -32601 : -32603;

@@ -638,6 +638,8 @@ jobs:
       # this tree was created from.
       - run: npm run oss:published-tree -- --policy
       - run: npm run oss:published-tree -- --inventory
+      - name: Reconcile repository context inventory
+        run: node scripts/agent-context/repo-inventory-check.mjs
       - name: UI package neutrality
         run: node --experimental-strip-types packages/ui/smoke/neutrality.ts
       - name: Tree-wide neutrality shrink-only ratchet

@@ -850,6 +850,7 @@ describe("complete public CI", () => {
 
     expect(workflowCommands(workflowJob("self-check"))).toEqual([
       "npm run oss:published-tree -- --policy", "npm run oss:published-tree -- --inventory",
+      "node scripts/agent-context/repo-inventory-check.mjs",
       "node --experimental-strip-types packages/ui/smoke/neutrality.ts",
       'node scripts/public-ci-neutrality.mjs --base-commit "$NEUTRALITY_BASE_COMMIT"',
       "node scripts/packages/starter-carrier-digests.mjs --check",

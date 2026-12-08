@@ -13354,6 +13354,46 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/agent-context/repo-cli.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/repo-corpus.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/repo-corpus.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/repo-inventory-check.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/repo-potion.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/repo-rank.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/repo-search.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/repo-search.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/repo-semantic.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/repo-semantic.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/agent-review-decide.mjs",
       "class": "public-output"
     },
