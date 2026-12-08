@@ -14,7 +14,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM public.subscription_pause_windows w
     WHERE w.subscription_id = p_subscription_id
-      AND isfinite(w.starts_at) AND w.starts_at <= now()
+      AND isfinite(w.starts_at) AND isfinite(w.created_at) AND w.starts_at <= now()
       AND (w.starts_at, w.created_at) > (p_requested_at, now())
   ) OR EXISTS (
     SELECT 1 FROM public.subscription_events e
@@ -29,7 +29,7 @@ BEGIN
         'dunning_ladder_exhausted',
         'subscription.paused'
       )
-      AND isfinite(e.occurred_at) AND e.occurred_at <= now()
+      AND isfinite(e.occurred_at) AND isfinite(e.created_at) AND e.occurred_at <= now()
       AND (e.occurred_at, e.created_at) > (p_requested_at, now())
   ) THEN
     RAISE EXCEPTION 'subscription_command_stale_request_clock' USING ERRCODE = '22023';
@@ -44,6 +44,29 @@ DO $$ BEGIN
   EXECUTE 'GRANT EXECUTE ON FUNCTION public.subscription_assert_pause_request_clock(uuid,timestamptz) TO service_role';
  END IF;
 END; $$;
+
+CREATE OR REPLACE FUNCTION public.subscription_pause_close_recovery(
+ p_client_id uuid,p_key text,p_subscription_id uuid,p_requested_at timestamptz
+) RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE s public.subscriptions; closed_ids uuid[];
+BEGIN
+ -- Invalid transitions and completed replays are answered by the caller.
+ IF p_key IS NULL OR char_length(btrim(p_key))<8 THEN RETURN; END IF;
+ SELECT * INTO s FROM public.subscriptions WHERE id=p_subscription_id AND client_id=p_client_id FOR UPDATE;
+ IF NOT FOUND OR s.status<>'active' OR EXISTS(SELECT 1 FROM public.subscription_events
+   WHERE subscription_id=s.id AND idempotency_key=p_key) THEN RETURN; END IF;
+ PERFORM public.subscription_assert_pause_request_clock(s.id,p_requested_at);
+ WITH closed AS (UPDATE public.subscription_dunning_cases SET status='paused',next_retry_at=NULL,updated_at=p_requested_at
+  WHERE subscription_id=s.id AND status='open' RETURNING id)
+ SELECT coalesce(array_agg(id),ARRAY[]::uuid[]) INTO closed_ids FROM closed;
+ UPDATE public.commerce_checkout_recovery_tokens token SET revoked_at=p_requested_at
+  WHERE token.revoked_at IS NULL AND token.order_id IN (SELECT orders.id FROM public.commerce_orders orders
+   JOIN public.subscription_dunning_cases cases ON cases.cycle_id=orders.subscription_cycle_id WHERE cases.id=ANY(closed_ids));
+ UPDATE public.subscription_dunning_notifications SET status='skipped',error='subscription_paused',recovery_url_path=NULL,updated_at=p_requested_at
+  WHERE case_id=ANY(closed_ids) AND status='queued';
+ PERFORM public.subscription_terminalize_unpaid_artifacts(s.id,p_requested_at,'subscription_paused','skipped');
+END;
+$$;
 
 CREATE OR REPLACE FUNCTION public.subscription_apply_lifecycle_action(
   p_client_id uuid,
@@ -287,6 +310,7 @@ DECLARE
  pause_window public.subscription_pause_windows%ROWTYPE; pause_duration interval;
  v_acceptance jsonb; v_basket jsonb;
  v_reschedule_tz text;
+ lifecycle_replay boolean := false;
 BEGIN
  IF p_actor_id IS NULL OR p_client_id IS NULL OR p_now IS NULL OR NOT isfinite(p_now)
   OR p_key IS NULL OR p_key<>btrim(p_key) OR char_length(p_key) NOT BETWEEN 8 AND 180
@@ -351,10 +375,19 @@ BEGIN
     RAISE EXCEPTION 'subscription_command_idempotency_conflict' USING ERRCODE='22023';
    END IF;
   END IF;
-  IF p_action='pause' THEN
+  IF p_action IN ('pause','resume','cancel') THEN
+   SELECT EXISTS (SELECT 1 FROM public.subscription_events e
+    WHERE e.subscription_id=s.id AND e.idempotency_key=event_key) INTO lifecycle_replay;
+  END IF;
+  IF p_action='pause' AND NOT lifecycle_replay THEN
+   IF s.status='active' AND COALESCE(NULLIF(p_payload->>'pausePreset',''),'indefinite')
+     NOT IN ('2_weeks','1_month','2_months','indefinite') THEN
+    RAISE EXCEPTION 'subscription_lifecycle_invalid_transition' USING ERRCODE='22023';
+   END IF;
    PERFORM public.subscription_pause_close_recovery(p_client_id,event_key,s.id,p_now);
   END IF;
-  IF p_action<>'cancel' AND EXISTS(SELECT 1 FROM public.subscription_dunning_cases WHERE subscription_id=s.id AND status='open') THEN
+  IF p_action<>'cancel' AND NOT lifecycle_replay
+   AND EXISTS(SELECT 1 FROM public.subscription_dunning_cases WHERE subscription_id=s.id AND status='open') THEN
    RAISE EXCEPTION 'subscription_command_payment_blocked' USING ERRCODE='22023';
   END IF;
   -- Take the same subscription lock as claim first, then the future
@@ -367,7 +400,7 @@ BEGIN
   -- Existing preparation owns the operation before it inserts a cycle. Do
   -- not wait in the reverse lock order: refuse a busy operation, or a live
   -- pre-payment lease whose worker could still prepare after this command.
-  IF p_action IN ('cancel','resume','skip_next_cycle','slide_next_cycle','order_now','reactivate')
+  IF p_action IN ('cancel','resume','skip_next_cycle','slide_next_cycle','order_now','reactivate') AND NOT lifecycle_replay
    AND NOT (p_action='slide_next_cycle'
      AND ((p_payload->>'newNextCycleAt')::timestamptz AT TIME ZONE v_reschedule_tz)::date
        =(s.next_cycle_at AT TIME ZONE v_reschedule_tz)::date) THEN
@@ -509,12 +542,16 @@ BEGIN
    UPDATE public.subscriptions SET status='active',next_cycle_at=target,ended_at=NULL,cancellation_reason=NULL,
     template_version=template_version+CASE WHEN p_action='reactivate' THEN 1 ELSE 0 END,updated_at=p_now WHERE id=s.id RETURNING * INTO s;
   ELSIF p_action IN ('pause','resume','skip_next_cycle','slide_next_cycle','cancel') THEN
-   IF p_action='cancel' THEN
+   IF p_action='cancel' AND NOT lifecycle_replay THEN
     IF EXISTS(SELECT 1 FROM public.subscription_renewal_operations WHERE subscription_id=s.id
       AND attempt_prepared_at IS NOT NULL AND state NOT IN ('succeeded','refused'))
      OR EXISTS(SELECT 1 FROM public.subscription_retry_obligations WHERE subscription_id=s.id AND state='prepared') THEN
      RAISE EXCEPTION 'subscription_command_payment_blocked' USING ERRCODE='22023';
     END IF;
+    IF s.status NOT IN ('active','paused') THEN
+     RAISE EXCEPTION 'subscription_lifecycle_invalid_transition' USING ERRCODE='22023';
+    END IF;
+    PERFORM public.subscription_assert_pause_request_clock(s.id,p_now);
     UPDATE public.subscription_dunning_notifications SET status='skipped',recovery_url_path=NULL,
      error='subscription_cancelled',updated_at=p_now WHERE status='queued' AND case_id IN
       (SELECT id FROM public.subscription_dunning_cases WHERE subscription_id=s.id AND status IN ('open','expired'));
@@ -530,11 +567,12 @@ BEGIN
     RAISE EXCEPTION 'subscription_command_payment_blocked' USING ERRCODE='22023';
    END IF;
    -- Do not move away from a current payment obligation on resume.
-   IF p_action='resume' AND s.status='paused' THEN
+   IF p_action='resume' AND NOT lifecycle_replay AND s.status='paused' THEN
+    PERFORM public.subscription_assert_pause_request_clock(s.id,p_now);
     PERFORM public.subscription_terminalize_unpaid_artifacts(s.id,p_now,'subscription_resumed','skipped');
    END IF;
-   IF p_action='resume' THEN PERFORM public.subscription_lifecycle_assert_unlocked_cycle(s.id,s.next_cycle_at); END IF;
-   IF p_action='resume' AND s.status='paused' THEN
+   IF p_action='resume' AND NOT lifecycle_replay THEN PERFORM public.subscription_lifecycle_assert_unlocked_cycle(s.id,s.next_cycle_at); END IF;
+   IF p_action='resume' AND NOT lifecycle_replay AND s.status='paused' THEN
     UPDATE public.subscription_dunning_notifications SET status='skipped',recovery_url_path=NULL,
      error='subscription_resumed',updated_at=p_now WHERE status='queued' AND case_id IN
       (SELECT id FROM public.subscription_dunning_cases WHERE subscription_id=s.id AND status='expired');
@@ -544,7 +582,7 @@ BEGIN
     UPDATE public.subscription_dunning_cases SET status='cancelled',next_retry_at=NULL,expired_at=NULL,updated_at=p_now
      WHERE subscription_id=s.id AND status='expired';
    END IF;
-   IF p_action='cancel' THEN
+   IF p_action='cancel' AND NOT lifecycle_replay THEN
     -- Operation locks above fence every worker; only elapsed, never-prepared
     -- obligations may be cancelled here. Paid/ambiguous commitments stay owned.
     UPDATE public.fulfillment_inventory_reservations stock_hold SET status='released',expires_at=NULL,
@@ -559,7 +597,7 @@ BEGIN
       AND external_attempt_ref IS NULL;
    END IF;
    answer:=public.subscription_apply_lifecycle_action(p_client_id,event_key,s.id,p_action,p_payload,p_now,p_terms);
-   IF p_action='cancel' THEN
+   IF p_action='cancel' AND answer#>>'{subscriptionAction,status}'='applied' THEN
     PERFORM public.subscription_terminalize_unpaid_artifacts(s.id,p_now,'subscription_cancelled','cancelled');
    END IF;
    outcome:=answer#>>'{subscriptionAction,status}';

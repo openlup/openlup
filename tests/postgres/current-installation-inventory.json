@@ -4,11 +4,11 @@
       "legacy": {
         "count": 260,
         "exactTailCount": 150,
-        "objectInventorySha256": "72725796003f0de57a54cc4d3331960909427006487684d157ede2ec0eecf4a2",
+        "objectInventorySha256": "b8ff47d05224a85964573cedfe2d95bdec8a7be554a65c7b96f5d4e2e0d87817",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
-            "sha256": "9611aa529215ad75820eda7cfe33fb375f316a891bda8ac58dfb2595fffcc42c"
+            "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
           },
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
@@ -1051,11 +1051,11 @@
       "bootstrap": {
         "count": 266,
         "exactTailCount": 151,
-        "objectInventorySha256": "fdaadd2da6ae98b3c37c6b0ddc0e0a2716f1e202f4ee0ac73989cffe4b1508f8",
+        "objectInventorySha256": "fb7828aabb379352231a26ea238119d7a6b98d03e0ddd861a2245f7c9c79b933",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
-            "sha256": "9611aa529215ad75820eda7cfe33fb375f316a891bda8ac58dfb2595fffcc42c"
+            "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
           },
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
@@ -2122,11 +2122,11 @@
       "separate": {
         "count": 266,
         "exactTailCount": 151,
-        "objectInventorySha256": "0415f5b61c16137ed67b419f5123e2905da34985bfb63e1eb29b701623232fee",
+        "objectInventorySha256": "cb9bb64962130bba9496517d9cf8fce6c45fced44282b13a4b37cc2033596b7b",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
-            "sha256": "9611aa529215ad75820eda7cfe33fb375f316a891bda8ac58dfb2595fffcc42c"
+            "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
           },
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
@@ -3193,11 +3193,11 @@
       "admin-managed": {
         "count": 264,
         "exactTailCount": 150,
-        "objectInventorySha256": "a057eed33750a37e932bfea5b9e2ff33bbd601f7fa836ee16aed3219554a8a63",
+        "objectInventorySha256": "77674379e96e9e994bd11392f44b499b1541944aea74d862821226ad25d942da",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
-            "sha256": "9611aa529215ad75820eda7cfe33fb375f316a891bda8ac58dfb2595fffcc42c"
+            "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
           },
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",
@@ -4256,11 +4256,11 @@
       "admin-operator": {
         "count": 264,
         "exactTailCount": 150,
-        "objectInventorySha256": "c977c39dbc6fb7ea9e9a5a3a4bf981a3985b7770edef79ae9838787ef227f747",
+        "objectInventorySha256": "f253b276b6190ea443ef36ed1bc71083180ca516d8129f10ac494d34242e9b95",
         "tail": [
           {
             "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
-            "sha256": "9611aa529215ad75820eda7cfe33fb375f316a891bda8ac58dfb2595fffcc42c"
+            "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
           },
           {
             "file": "db/platform/migrations/20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql",

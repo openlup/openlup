@@ -45,7 +45,7 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION pg_temp.fixture_failed_attempt(uuid,uuid,integer) TO service_role;
 
-SELECT plan(36);
+SELECT plan(37);
 
 -- ---- Surface -------------------------------------------------------------
 SELECT has_function(
@@ -267,6 +267,22 @@ SELECT ok(
 
 INSERT INTO public.subscription_pause_windows (subscription_id, pause_preset, starts_at, idempotency_key)
 VALUES ('ed200000-0000-4000-8000-000000000001', 'indefinite', '2026-07-01T10:00:00Z', 'expired-resume-pause');
+CREATE TEMP VIEW _expired_resume_rows AS
+SELECT jsonb_build_object(
+  'subscription', to_jsonb(s),
+  'windows', (SELECT jsonb_agg(to_jsonb(w) ORDER BY w.id) FROM public.subscription_pause_windows w WHERE w.subscription_id=s.id),
+  'events', (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.subscription_events e WHERE e.subscription_id=s.id),
+  'cycles', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM public.subscription_cycles c WHERE c.subscription_id=s.id),
+  'orders', (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.commerce_orders o WHERE o.subscription_id=s.id),
+  'intents', (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM public.commerce_payment_intents i WHERE i.subscription_id=s.id),
+  'reservations', (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM public.inventory_reservations r
+    JOIN public.commerce_orders o ON o.id=r.order_id WHERE o.subscription_id=s.id),
+  'case', (SELECT to_jsonb(c) FROM public.subscription_dunning_cases c WHERE c.id=(SELECT case_id FROM _ed_case)),
+  'tokens', (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.subscription_payment_recovery_tokens t WHERE t.case_id=(SELECT case_id FROM _ed_case)),
+  'notifications', (SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id) FROM public.subscription_dunning_notifications n WHERE n.case_id=(SELECT case_id FROM _ed_case))
+) AS snapshot
+FROM public.subscriptions s WHERE s.id='ed200000-0000-4000-8000-000000000001';
+CREATE TEMP TABLE _expired_resume_before AS SELECT * FROM _expired_resume_rows;
 SELECT throws_ok($test$
   DO $$ BEGIN
     PERFORM public.customer_self_service_apply_subscription_action(
@@ -279,6 +295,8 @@ $test$, 'P0001', 'customer_self_service_invalid_pause_request_clock',
   'expired-dunning account resume checks the pause clock before terminalization');
 SELECT is((SELECT status FROM public.subscription_dunning_cases WHERE id = (SELECT case_id FROM _ed_case)),
   'expired', 'stale resume leaves the dunning case intact');
+SELECT is((SELECT snapshot FROM _expired_resume_rows), (SELECT snapshot FROM _expired_resume_before),
+  'stale expired-dunning resume preserves the subscription, payment, renewal and recovery rows');
 
 -- ---- The rail --------------------------------------------------------------
 SELECT lives_ok(

@@ -395,9 +395,10 @@ describe.each(lifecycleProfiles)("subscription lifecycle closure on %s", profile
       (subscription_id,pause_preset,starts_at,resumed_at,idempotency_key)
       VALUES($1,'indefinite',$2,$2,$3)`, [f.subscription, later(1), randomUUID()]);
     const input = acceptPresentation(f, offer);
+    const before = await lifecycleRows(env.owner, true);
     expect(await service.accept(input)).toEqual(refused("subscription_command_stale_request_clock"));
     expect(await service.accept({ ...input, now: later(2) })).toEqual(refused("subscription_command_stale_request_clock"));
-    expect(await offerEvents(env.owner, f.subscription)).toEqual([]);
+    expect(await lifecycleRows(env.owner, true)).toEqual(before);
   });
 
   it("cx1r_accept_once_and_recover: admission filters individual presets and fences fresh dispatch", async () => {
@@ -580,6 +581,45 @@ describe.each(lifecycleProfiles)("subscription lifecycle closure on %s", profile
       expect(await lifecycleRows(env.owner, true)).toEqual(before);
     }
   }, 30_000);
+
+  it.each([
+    ["pause", "active", "subscription_dunning_cases"],
+    ["resume", "paused", "commerce_settlement_intents"],
+    ["cancel", "paused", "subscription_dunning_notifications"],
+    ["reactivate", "cancelled", "subscription_dunning_notifications"],
+  ] as const)("refuses a stale %s before touching renewal or recovery rows", async (action, status, table) => {
+    const f = await lifecycleDeclined(env.owner);
+    await env.owner.query("UPDATE public.subscriptions SET status=$2 WHERE id=$1", [f.subscription, status]);
+    if (action === "resume" || action === "reactivate") {
+      await env.owner.query(`UPDATE public.subscription_dunning_cases
+        SET status='expired',expired_at=$2,next_retry_at=NULL WHERE id=$1`, [f.caseId, AT]);
+    }
+    if (action === "reactivate") {
+      await env.owner.query("UPDATE public.subscription_cycles SET status='cancelled' WHERE id=$1", [f.original.cycleId]);
+    }
+    await env.owner.query(`INSERT INTO public.subscription_pause_windows
+      (subscription_id,pause_preset,starts_at,resumed_at,idempotency_key)
+      VALUES($1,'indefinite',$2,$3,$4)`, [f.subscription, later(1), status === "paused" ? null : later(2), randomUUID()]);
+    const before = await lifecycleRows(env.owner, true);
+    const locker = await env.owner.connect(), writer = await env.runtime.connect();
+    try {
+      await locker.query("BEGIN");
+      // SHARE permits reads and row locks but blocks DML, even if an exception would roll it back.
+      await locker.query(`LOCK TABLE public.${table} IN SHARE MODE`);
+      await writer.query("BEGIN");
+      await writer.query("SET LOCAL lock_timeout='500ms'");
+      const result = await call(writer, "subscription_command_apply", [f.actor, f.client, randomUUID(), f.subscription,
+        action, { confirmedChargeTiming: true }, AT, terms]);
+      await writer.query("COMMIT");
+      expect(result).toEqual({ status: "refused", reason: "subscription_command_stale_request_clock" });
+    } finally {
+      await writer.query("ROLLBACK");
+      await locker.query("ROLLBACK");
+      writer.release();
+      locker.release();
+    }
+    expect(await lifecycleRows(env.owner, true)).toEqual(before);
+  });
 
   it("terminalizes cancellation including exhausted cycles and never resurrects them on reactivation", async () => {
     const f = await lifecycleDeclined(env.owner);

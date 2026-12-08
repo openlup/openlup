@@ -58,11 +58,8 @@ export interface SubscriptionCommandReceipt {
   outcome: "applied" | "replayed" | "noop"; subscriptionId: string;
   originalState: string; nextCycleAt: string | null; revision: string; eventId: string | null;
 }
-export interface SubscriptionCommandRefusal {
-  outcome: "refused";
-  /** Stable machine code; never provider, PostgreSQL diagnostic or customer text.
-   * Unrecognized native or host diagnostics map to subscription_command_invalid_input. */
-  reason:
+/** Stable machine codes for native subscription command refusals. */
+export type SubscriptionCommandRefusalCode =
     | "multi_cycle_prepaid_unsupported"
     | "subscription_command_addon_not_found"
     | "subscription_command_bundle_total_mismatch"
@@ -96,6 +93,11 @@ export interface SubscriptionCommandRefusal {
     | "subscription_lifecycle_invalid_skip"
     | "subscription_lifecycle_invalid_slide"
     | "subscription_lifecycle_payment_blocked";
+
+export interface SubscriptionCommandRefusal {
+  outcome: "refused";
+  /** Unrecognized native or host diagnostics map to subscription_command_invalid_input. */
+  reason: SubscriptionCommandRefusalCode;
 }
 export type SubscriptionUnsupportedCode = "multi_cycle_prepaid_unsupported" | "native_generic_bundle_commands_unsupported" | "native_command_bound_receipts_unsupported" | "native_prepared_attempt_store_unsupported";
 export interface SubscriptionUnsupported { supported: false; refusalCode: SubscriptionUnsupportedCode }

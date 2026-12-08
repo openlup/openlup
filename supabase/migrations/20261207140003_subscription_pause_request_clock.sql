@@ -14,7 +14,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM public.subscription_pause_windows w
     WHERE w.subscription_id = p_subscription_id
-      AND isfinite(w.starts_at) AND w.starts_at <= now()
+      AND isfinite(w.starts_at) AND isfinite(w.created_at) AND w.starts_at <= now()
       AND (w.starts_at, w.created_at) > (p_requested_at, now())
   ) OR EXISTS (
     SELECT 1 FROM public.subscription_events e
@@ -28,7 +28,7 @@ BEGIN
         'subscription.system.auto_resume',
         'subscription.paused'
       )
-      AND isfinite(e.occurred_at) AND e.occurred_at <= now()
+      AND isfinite(e.occurred_at) AND isfinite(e.created_at) AND e.occurred_at <= now()
       AND (e.occurred_at, e.created_at) > (p_requested_at, now())
   ) THEN
     RAISE EXCEPTION 'customer_self_service_invalid_pause_request_clock';

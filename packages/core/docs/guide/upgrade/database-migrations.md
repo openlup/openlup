@@ -94,14 +94,23 @@ permissions.
 Apply `supabase/migrations/20261207140003_subscription_pause_request_clock.sql`
 to refuse fresh pause lifecycle requests whose effective time and transaction
 creation time sort before a recorded pause window or pause lifecycle event.
-Only finite window starts and event times at or before the database transaction
-clock contribute to the ordering check. The subscription lock orders concurrent
+Only history with finite effective and creation timestamps contributes to the
+ordering check. The effective timestamp must be at or before the database
+transaction clock. The subscription lock orders concurrent
 writes. In READ COMMITTED, a waiting request sees committed pause history in a
 fresh statement. In REPEATABLE READ and SERIALIZABLE, a concurrent lifecycle
 change, including a date-only edit, can raise PostgreSQL's serialization
 failure (`40001`) and require a transaction retry. An idempotent retry still
 returns the original event. Managed payment-recovery redemption continues to
 resume an expired dunning case using the database transaction clock.
+
+Managed self-service SQL returns `customer_self_service_invalid_pause_request_clock`
+for stale or infinite request clocks. An omitted clock defaults to transaction
+time. Explicit SQL `NULL` still follows the entry point's validation. A date
+edit returns `customer_self_service_invalid_pause_resume_mode`, and an eligible
+direct cancel fails its timestamp's `NOT NULL` constraint. Operator SQL defaults
+`NULL` to transaction time and reports the delegated clock refusal as
+`invalid_pause_request_clock`.
 
 ## Upgrade native pause and retention
 
@@ -118,6 +127,9 @@ and direct lifecycle writes, including after a recorded dunning exhaustion.
 Closed windows and previous date edits also contribute to the ordering floor.
 Exact timestamp ties still apply. The native command port and pause offer
 acceptor report stale requests as `subscription_command_stale_request_clock`.
+Native command SQL rejects a `NULL` or infinite clock as
+`subscription_command_invalid_input`. Native operator SQL defaults `NULL` to
+transaction time and maps a stale command to `invalid_pause_request_clock`.
 Timed auto-resume still uses its job clock, and dunning events still use the
 observed payment timestamps.
 
