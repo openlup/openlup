@@ -27,6 +27,15 @@ The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
+The prepared 1.10.0 set adds the experimental `@openlup/platform/blob/gcs`
+entry for create-only, exact-length or capped signed Cloud Storage uploads,
+adds experimental quote sessions, quote views and display amounts on
+`@openlup/platform/storefront`, promotes purchase continuation to stable, adds
+the pre-checkout quote flow with starter UI, adds `openlup-context repo` for
+source checkouts, and refuses stale request clocks in subscription pause writes
+(shipping one additive native platform SQL migration and one managed forward).
+See the [1.10.0 upgrade notes](packages/core/docs/guide/upgrade/v1-10-0.md).
+
 The 1.9.0 set adds vendor-neutral `ExternalFraudPort` and
 `DisputeAutomationPort` (with conformance runners on `@openlup/platform/risk*`),
 `ReturnsPort` (with `runReturnsPortConformance` on `@openlup/platform/fulfillment*`),

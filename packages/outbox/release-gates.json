@@ -75,7 +75,7 @@
     "maxUnpackedBytes": 266240,
     "maxFiles": 90,
     "baseline": {
-      "version": "1.8.0",
+      "version": "1.9.0",
       "packedBytes": 42847
     },
     "browserEntries": {}
