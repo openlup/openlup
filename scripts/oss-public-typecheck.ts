@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join, posix } from "node:path";
+import { env as processEnvironment } from "node:process";
 
 export type PublicDiagnostic = { file: string; line: number; code: string; message: string };
 export type PublicTypecheckSummary = { pairs: string[]; importers: number; targets: number; cascades: number; cascadesByCode: Record<string, number> };
@@ -87,9 +88,35 @@ export function summarizePublicDiagnostics(diagnostics: PublicDiagnostic[]): Pub
 
 type ProjectRunResult = { positioned: PublicDiagnostic[]; unpositioned: string[] };
 
-function runPublicTypecheckProject(root: string, compiler: string, project: string): Promise<ProjectRunResult> {
+export function resolvePublicTypecheckArgs(
+  root: string,
+  compiler: string,
+  project: string,
+  env: Readonly<Record<string, string | undefined>> = processEnvironment,
+): { args: string[]; buildInfoDir?: string } {
+  const args = [compiler, "-p", project, "--noEmit", "--pretty", "false"];
+  const useIncremental = env.CI !== "true"
+    && env.OPENLUP_PREFLIGHT_NO_CACHE !== "1"
+    && existsSync(join(root, ".git"));
+  if (!useIncremental) return { args };
+  const buildInfoDir = join(root, ".context", "scratch", "tsc");
+  const buildInfoFile = join(buildInfoDir, `${project.replace(/[^A-Za-z0-9._-]/gu, "_")}.tsbuildinfo`);
+  args.push("--incremental", "--tsBuildInfoFile", buildInfoFile);
+  return { args, buildInfoDir };
+}
+
+function runPublicTypecheckProject(
+  root: string,
+  compiler: string,
+  project: string,
+  env: Readonly<Record<string, string | undefined>> = processEnvironment,
+): Promise<ProjectRunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [compiler, "-p", project, "--noEmit", "--pretty", "false"], {
+    const { args, buildInfoDir } = resolvePublicTypecheckArgs(root, compiler, project, env);
+    if (buildInfoDir) {
+      try { mkdirSync(buildInfoDir, { recursive: true }); } catch { /* tsc will surface any write error */ }
+    }
+    const child = spawn(process.execPath, args, {
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -128,7 +155,11 @@ function runPublicTypecheckProject(root: string, compiler: string, project: stri
   });
 }
 
-export async function runPublicTypecheckProjects(root: string, projects: string[]): Promise<ProjectRunResult> {
+export async function runPublicTypecheckProjects(
+  root: string,
+  projects: string[],
+  env: Readonly<Record<string, string | undefined>> = processEnvironment,
+): Promise<ProjectRunResult> {
   const compiler = join(root, "node_modules", "typescript", "bin", "tsc");
   if (!existsSync(compiler)) throw new Error("the compiler did not run (node_modules/typescript/bin/tsc is absent)");
   if (projects.length === 0) return { positioned: [], unpositioned: [] };
@@ -140,7 +171,7 @@ export async function runPublicTypecheckProjects(root: string, projects: string[
     while (!aborted && nextIndex < projects.length) {
       const index = nextIndex++;
       try {
-        results[index] = await runPublicTypecheckProject(root, compiler, projects[index]);
+        results[index] = await runPublicTypecheckProject(root, compiler, projects[index], env);
       } catch (error) {
         aborted = true;
         throw error;

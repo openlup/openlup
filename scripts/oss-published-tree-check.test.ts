@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-import { runPublicTypecheckProjects } from "./oss-public-typecheck.ts";
+import { resolvePublicTypecheckArgs, runPublicTypecheckProjects } from "./oss-public-typecheck.ts";
 
 import { isExpandOnlyPlatformForward } from "./oss-source-release-contract.ts";
 import { isManifestPinnedSqlArea } from "./oss-publication-policy.ts";
@@ -1455,6 +1455,48 @@ if (project === "bad.json") process.exit(2);
 process.exit(0);
 `);
       await expect(runPublicTypecheckProjects(root, ["good.json", "bad.json"])).rejects.toThrow("bad.json: the compiler did not run successfully (exit 2)");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("enables local --incremental tsbuildinfo cache only outside CI/NO_CACHE in git checkouts", async () => {
+    const root = mkdtempSync(join(tmpdir(), "published-typecheck-inc-"));
+    try {
+      const tscDir = join(root, "node_modules", "typescript", "bin");
+      const compiler = join(tscDir, "tsc");
+      const argvLog = join(root, "argv.json");
+      mkdirSync(tscDir, { recursive: true });
+      writeFileSync(compiler, `
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)));
+process.exit(0);
+`);
+
+      // Without .git, incremental is disabled.
+      expect(resolvePublicTypecheckArgs(root, compiler, "tsconfig.app.json", {})).toEqual({
+        args: [compiler, "-p", "tsconfig.app.json", "--noEmit", "--pretty", "false"],
+      });
+
+      // With .git, CI=true and OPENLUP_PREFLIGHT_NO_CACHE=1 still disable incremental.
+      mkdirSync(join(root, ".git"), { recursive: true });
+      expect(resolvePublicTypecheckArgs(root, compiler, "tsconfig.app.json", { CI: "true" }).args).not.toContain("--incremental");
+      expect(resolvePublicTypecheckArgs(root, compiler, "tsconfig.app.json", { OPENLUP_PREFLIGHT_NO_CACHE: "1" }).args).not.toContain("--incremental");
+
+      // Local git checkout enables incremental into .context/scratch/tsc/.
+      const expectedFile = join(root, ".context", "scratch", "tsc", "tsconfig.app.json.tsbuildinfo");
+      await runPublicTypecheckProjects(root, ["tsconfig.app.json"], {});
+      expect(existsSync(join(root, ".context", "scratch", "tsc"))).toBe(true);
+      expect(JSON.parse(readFileSync(argvLog, "utf8"))).toEqual([
+        "-p", "tsconfig.app.json", "--noEmit", "--pretty", "false",
+        "--incremental", "--tsBuildInfoFile", expectedFile,
+      ]);
+
+      // Bypass under CI=true forwards no incremental flags.
+      await runPublicTypecheckProjects(root, ["tsconfig.app.json"], { CI: "true" });
+      expect(JSON.parse(readFileSync(argvLog, "utf8"))).toEqual([
+        "-p", "tsconfig.app.json", "--noEmit", "--pretty", "false",
+      ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
