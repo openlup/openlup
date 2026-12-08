@@ -150,7 +150,8 @@ export function admitApplicationClient(root, unit) {
   try {
     const modules = resolve(realpathSync(root), 'node_modules');
     if (realpathSync(modules) !== modules) throw new Error('Expected the application install.');
-    const pins = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).devDependencies;
+    const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+    const pins = { ...(record(pkg.dependencies) ? pkg.dependencies : {}), ...(record(pkg.devDependencies) ? pkg.devDependencies : {}) };
     const resolveFromUnit = createRequire(resolve(unit.directory, 'package.json')).resolve;
     function installed(name) {
       required = name;

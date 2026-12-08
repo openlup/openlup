@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, writeFile, access, lstat, mkdtemp, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { env } from 'node:process';
@@ -1098,9 +1098,26 @@ async function storefrontProofFixture(argv) {
     process.exitCode = 2;
     return;
   }
-  for (const phase of ['typecheck', 'build', 'build:fixture']) {
-    process.exitCode = runPhase(phase, 'npm', ['run', phase]);
-    if (process.exitCode !== 0) return;
+  const { fixtureBuildInputDigest, fixtureBuildOutputsPresent } = await import('./host/client-builds.ts');
+  const stampDir = resolve(root, '.context');
+  const stampFile = join(stampDir, 'fixture-build-stamp.json');
+  const buildDigest = fixtureBuildInputDigest(root, proof.proofFile);
+  let cachedBuild = false;
+  if (scenario && fixtureBuildOutputsPresent(root, proof.proofFile)) {
+    try {
+      const prior = JSON.parse(await readFile(stampFile, 'utf8'));
+      cachedBuild = prior?.digest === buildDigest;
+    } catch { cachedBuild = false; }
+  }
+  if (cachedBuild) {
+    for (const phase of ['typecheck', 'build', 'build:fixture']) process.stdout.write(`storefront proof phase ${phase}: 0 ms\n`);
+  } else {
+    for (const phase of ['typecheck', 'build', 'build:fixture']) {
+      process.exitCode = runPhase(phase, 'npm', ['run', phase]);
+      if (process.exitCode !== 0) return;
+    }
+    await mkdir(stampDir, { recursive: true });
+    await writeFile(stampFile, `${JSON.stringify({ digest: buildDigest })}\n`);
   }
   const tag = proofRunTag();
   const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', 'browser/storefront-runner.spec.ts'] : [];

@@ -300,7 +300,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     if (!(await pool.query("SELECT to_regprocedure('public.invoicing_capture_duty_with_buyer(text,text,uuid,uuid,jsonb,timestamp with time zone)') IS NOT NULL AS ready")).rows[0]?.ready)
       throw new Error('starter_billing_installation_required');
   } catch (error) { await Promise.all([pool.end(), publication?.close()]); throw error; }
-  const sessions = createSessions(origin.secureCookies);
+  const sessions = createSessions(origin.secureCookies, undefined, { partitioned: origin.partitionedCookies });
   const gateway = createPostgresDataGateway({ connectionString }, { poolFactory: () => pool });
   const operators = createPostgresOperatorIdentityStore({ connectionString });
   const oms = createPostgresCommerceOmsControlPlane(pool);

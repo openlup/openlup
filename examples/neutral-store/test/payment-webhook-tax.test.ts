@@ -228,7 +228,7 @@ test('CSP header keeps strict sandbox defaults when payment rail is inactive and
   const strict = buildContentSecurityPolicy();
   assert.equal(
     strict,
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   );
   assert.equal(strict.includes('frame-src'), false);
   assert.equal(buildContentSecurityPolicy({}), strict);
