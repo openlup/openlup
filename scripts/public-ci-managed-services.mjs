@@ -522,6 +522,12 @@ export function assertDatabaseObservationUnchanged(admitted, current, side) {
 }
 // Auth ledger admission: the pinned GoTrue digest carries its exact auth.schema_migrations inventory; a source
 // ledger is admitted only when every source ID is known to that digest and no pending ID is at or below its head.
+// Closed list of pre-squash IDs: a hosted Auth schema created before the squashed initial migration "00" records
+// the original GoTrue migrations (users, instances, refresh tokens, user metadata, instance deleted_at, audit log,
+// refresh token updated_at) whose objects "00" creates with IF NOT EXISTS; a fresh install never writes them.
+// They are admitted only when the pin starts with "00" and they sort strictly below the pin's first later ID.
+export const AUTH_LEGACY_PRE_SQUASH_IDS = Object.freeze(["20171026211738", "20171026211808", "20171026211834", "20180103212743", "20180108183307", "20180119214651", "20180125194653"]);
+const AUTH_SQUASHED_INITIAL_ID = "00";
 const DECIMAL_ID = /^\d+$/u;
 const MD5_HEX = /^[0-9a-f]{32}$/u;
 const stripZeros = (v) => v.replace(/^0+(?=\d)/u, "");
@@ -560,7 +566,9 @@ export function assertAuthLedgerCompatibility({ pin, sourceVersions }) {
   const inventory = validateAuthInventory(pin);
   if (!isVersionList(sourceVersions)) throw new Error("restore_auth_ledger_unavailable: the source auth.schema_migrations ledger is missing, empty, unreadable or malformed");
   const head = [...sourceVersions].sort(versionOrder).at(-1), known = new Set(inventory), source = new Set(sourceVersions);
-  const unknown = sourceVersions.filter((v) => !known.has(v)).sort(versionOrder);
+  const sorted = [...inventory].sort(versionOrder), firstLater = sorted[0] === AUTH_SQUASHED_INITIAL_ID ? sorted[1] : undefined;
+  const legacy = (v) => firstLater !== undefined && AUTH_LEGACY_PRE_SQUASH_IDS.includes(v) && numericCompare(v, firstLater) < 0;
+  const unknown = sourceVersions.filter((v) => !known.has(v) && !legacy(v)).sort(versionOrder);
   if (unknown.length) throw new Error(`restore_auth_unknown_migration: Auth ${pinLabel(pin)} does not know source migration ${unknown.join(", ")} (source head ${head})`);
   const pending = inventory.filter((v) => !source.has(v)).sort(versionOrder);
   const gaps = pending.filter((v) => numericCompare(v, head) <= 0);
@@ -2541,10 +2549,22 @@ export function operatorClientEnv(env = processEnvironment, statFile = lstatSync
   if (!stat?.isFile() || (stat.mode & 0o777) !== 0o600) throw new Error("restore_passfile_invalid: PGPASSFILE must name a regular file with mode 0600");
   return Object.fromEntries(Object.entries(env).filter(([key]) => !OPERATOR_PASSWORD_OVERRIDES.includes(key)));
 }
+// A session-mode pooler can drop libpq startup options (PGOPTIONS or a service's options=). Every tool session
+// therefore sets its own read-only and row-security values, then reads them back before any other statement.
+export const sessionGuardSql = (readOnly = true) => `SET default_transaction_read_only = ${readOnly ? "on" : "off"};${NL}SET row_security = off;${NL}SELECT pg_catalog.json_build_object('defaultReadOnly', pg_catalog.current_setting('default_transaction_read_only'), 'readOnly', pg_catalog.current_setting('transaction_read_only'), 'rowSecurity', pg_catalog.current_setting('row_security'))::text;${NL}`;
+export function isGuardedSession(line, readOnly = true) {
+  let observed = null;
+  try { observed = JSON.parse(String(line)); } catch { return false; }
+  const expected = readOnly ? "on" : "off";
+  return observed?.defaultReadOnly === expected && observed.readOnly === expected && observed.rowSecurity === "off";
+}
+export const SESSION_GUARD_REFUSAL = "restore_session_not_read_only: the connection did not keep default_transaction_read_only=on and row_security=off; connect directly or through a session-mode pooler that keeps session settings";
 export function readOperatorService(service, sql, failure, { runSubprocess = run, env }) {
-  const result = runSubprocess("psql", ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", `service=${service}`], { input: sql, env });
+  const result = runSubprocess("psql", ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", `service=${service}`], { input: `${sessionGuardSql()}${sql}`, env });
   if (!result || result.error || result.status !== 0) throw new Error(`${failure} (${Number.isInteger(result?.status) ? `exit ${result.status}` : "exit unknown"})`);
-  return result.stdout;
+  const [guard, ...rest] = String(result.stdout ?? "").split(NL);
+  if (!isGuardedSession(guard)) throw new Error(SESSION_GUARD_REFUSAL);
+  return rest.join(NL);
 }
 const readEvidenceFile = (path, readFile, failure) => { try { return JSON.parse(readFile(path, "utf8")); } catch { throw new Error(`${failure}: admitted evidence file unreadable`); } };
 function checkDatabaseProperties(opts, { readFile, client }) {

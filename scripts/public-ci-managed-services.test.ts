@@ -52,7 +52,7 @@ import {
   buildTemporarySchemaCreatePlanSql, captureDataDigests, diffNormalizedStatements, extractAclRoles, extractAclTocLines,
   extractDbSettingsAndAclsFromDump, extractRoleSafetyBlock, filterGlobalsStatements, filterRestoreToc, normalizeGlobalsDump, normalizeSchemaDump,
   quoteIdent, removeSchemaEntriesByDumpId, splitSqlStatements,
-  AUTH_LEDGER_SQL, assertAuthLedgerCompatibility, assertAuthReplayInventory, diffAuthLedger, parseAuthLedger, validateAuthInventory,
+  AUTH_LEDGER_SQL, AUTH_LEGACY_PRE_SQUASH_IDS, SESSION_GUARD_REFUSAL, assertAuthLedgerCompatibility, isGuardedSession, sessionGuardSql, assertAuthReplayInventory, diffAuthLedger, parseAuthLedger, validateAuthInventory,
   DB_PROPERTIES_SQL, assertDatabaseObservation, assertDatabaseObservationUnchanged, parseCollationVersionDelta, parseOperatorCheckArgs, runOperatorCheck,
 } from "./public-ci-managed-services.mjs";
 
@@ -63,6 +63,7 @@ const AUTH_LEDGER_FIXTURE = `${JSON.stringify({ rows: [{ version: "1", digest: "
 // Operator checks take an injected environment and passfile stat; tests never read the real process environment.
 const OPERATOR_ENV = { PGPASSFILE: "/fixture/restore.pgpass", PGPASSWORD: "inherited-override", PGSERVICEFILE: "/fixture/other.conf", HOME: "/fixture" };
 const passfileStat = (mode = 0o100600, file = true) => () => ({ isFile: () => file, mode });
+const GUARD_LINE = JSON.stringify({ defaultReadOnly: "on", readOnly: "on", rowSecurity: "off" });
 const OPERATOR_DEPS = { env: OPERATOR_ENV, statFile: passfileStat() };
 const testPinWithInventory = (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test", ...(name === "managed-services-auth" ? { migrationVersions: ["1"] } : {}) });
 const runnerSource = readFileSync("scripts/public-ci-managed-services.mjs", "utf8");
@@ -312,28 +313,35 @@ describe("public-ci-managed-services fenced restore input contracts", () => {
       SOURCE_PGHOST: "127.0.0.1", SOURCE_PGPORT: "5432", SOURCE_PGUSER: "source_reader", SOURCE_PGDATABASE: source.databaseName,
       SOURCE_PGSSLMODE: "disable", SOURCE_PGPASSWORD: "transport-sentinel",
     };
-    const read = async (readOnly: boolean, fail = false) => {
+    const honoured = { defaultReadOnly: "on", readOnly: "on", rowSecurity: "off" };
+    const read = async (readOnly: boolean, fail = false, guard: object = honoured, sessionOptions = { readOnly: true }) => {
       const postgres = new RestorePostgres(env, (command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
         expect(command).toBe("psql");
         expect(args).toEqual(["-X", "-w", "-qAt", "-P", "pager=off", "-v", "ON_ERROR_STOP=1"]);
         expect(options.env.PGOPTIONS).toContain("default_transaction_read_only=on");
+        // Answers each framed command in order: the session guard first, then the identity read.
         return spawn(process.execPath, ["-e", `
           let received = "";
           process.stdin.on("data", (chunk) => {
             received += chunk;
-            if (!received.includes("FROM pg_catalog.pg_control_system()") || !received.includes("d.oid::bigint")) return;
-            const marker = received.match(/restore_[a-f0-9]{48}/u)?.[0];
-            if (!marker) return;
-            if (${fail}) {
-              console.error("transport-sentinel");
-              process.exit(3);
+            for (let match; (match = received.match(/echo (restore_[a-f0-9]{48})/u));) {
+              const frame = received.slice(0, match.index);
+              received = received.slice(match.index + match[0].length);
+              if (frame.includes("SET default_transaction_read_only = on;") && frame.includes("SET row_security = off;")) {
+                console.log(${JSON.stringify(JSON.stringify(guard))});
+              } else if (frame.includes("FROM pg_catalog.pg_control_system()") && frame.includes("d.oid::bigint")) {
+                if (${fail}) {
+                  console.error("transport-sentinel");
+                  process.exit(3);
+                }
+                console.log(${JSON.stringify(JSON.stringify({ ...source, readOnly, pgMajor: 17 }))});
+              } else process.exit(4);
+              console.log(match[1]);
             }
-            console.log(${JSON.stringify(JSON.stringify({ ...source, readOnly, pgMajor: 17 }))});
-            console.log(marker);
           });
         `], options);
       });
-      const session = postgres.session("source");
+      const session = postgres.session("source", sessionOptions);
       try { return await session.identity(true); } finally { await session.close(); }
     };
     const readSource = await read(true);
@@ -344,6 +352,14 @@ describe("public-ci-managed-services fenced restore input contracts", () => {
       /^restore\/identity \(source, exit 3\)\. Arrange existing read authority for pg_control_system and use a separate PostgreSQL 17 instance\.$/u,
     );
     await expect(read(false)).rejects.toThrow("restore/identity (source)");
+    // A source session stays read-only even when a caller asks for a writable one.
+    expect(await read(true, false, honoured, { readOnly: false })).toEqual(source);
+    // A session-mode pooler that drops PGOPTIONS and does not keep the session settings refuses before any other statement.
+    for (const guard of [{ ...honoured, defaultReadOnly: "off" }, { ...honoured, readOnly: "off" }, { ...honoured, rowSecurity: "on" }, {}]) {
+      await expect(read(true, false, guard)).rejects.toThrow(
+        /^restore\/session \(source\)\. Connect directly or through a session-mode pooler that keeps session settings\.$/u,
+      );
+    }
   });
 });
 
@@ -2480,7 +2496,7 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     const messageOf = (fn: () => unknown) => { try { fn(); return ""; } catch (error) { return error instanceof Error ? error.message : String(error); } };
     let message = messageOf(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { ...OPERATOR_DEPS, runSubprocess: failing, writeOut: (t: string) => outputs.push(t) }));
     expect(message).toBe("restore_db_observation_invalid: source observation read failed (exit 2)");
-    expect(calls.map(({ command, args, input }) => ({ command, args, input }))).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: DB_PROPERTIES_SQL }]);
+    expect(calls.map(({ command, args, input }) => ({ command, args, input }))).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: `${sessionGuardSql()}${DB_PROPERTIES_SQL}` }]);
     expect(calls[0].env).toEqual({ PGPASSFILE: "/fixture/restore.pgpass", HOME: "/fixture" });
     expect(outputs).toEqual([]);
     for (const text of [message, ...outputs, ...calls.flatMap((c) => c.args)]) { expect(text).not.toContain(canaryPassword); expect(text).not.toContain("postgresql://"); }
@@ -2495,7 +2511,7 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
 
     const row = { encoding: "UTF8", datlocprovider: "i", datlocale: "en-US", datcollate: "en_US.utf8", datctype: "en_US.utf8", daticurules: null, datcollversion: "153.120", actualcollversion: "153.120" };
     let rows: Record<string, unknown> = { "service=restore_source": row, "service=restore_target": { ...row, datcollversion: "153.121", actualcollversion: "153.121" } };
-    const serving = (_command: string, args: string[]) => ({ status: 0, stdout: `${JSON.stringify(rows[args[args.length - 1]])}\n`, stderr: "" });
+    const serving = (_command: string, args: string[]) => ({ status: 0, stdout: `${GUARD_LINE}\n${JSON.stringify(rows[args[args.length - 1]])}\n`, stderr: "" });
     const deps = { ...OPERATOR_DEPS, runSubprocess: serving, writeOut: (t: string) => outputs.push(t) };
     const twoSided = ["--check=database-properties", "--source-service=restore_source", "--target-service", "restore_target"];
     const evidence = runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121"], deps);
@@ -2541,6 +2557,26 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(assertAuthLedgerCompatibility({ pin: zeroPin, sourceVersions: ["00", "20210710035447"] })).toEqual({ head: "20210710035447", pending: ["20210722035447"] });
     expect(() => assertAuthLedgerCompatibility({ pin: zeroPin, sourceVersions: ["0", "20210710035447"] })).toThrow(/restore_auth_unknown_migration: .* 0 /u);
     expect(assertAuthLedgerCompatibility({ pin: { ...pin, migrationVersions: ["9", "10", "100000000000000000000000001"] }, sourceVersions: ["9", "10"] })).toEqual({ head: "10", pending: ["100000000000000000000000001"] });
+    // Pre-squash GoTrue IDs recorded by a long-lived hosted source are admitted only from the closed list, only below the
+    // pin's first ID after the squashed initial "00", and only when the pin starts with "00"; head, gap and pending checks hold.
+    const legacy = ["20171026211738", "20171026211808", "20171026211834", "20180103212743", "20180108183307", "20180119214651", "20180125194653"];
+    expect(AUTH_LEGACY_PRE_SQUASH_IDS).toEqual(legacy);
+    expect(Object.isFrozen(AUTH_LEGACY_PRE_SQUASH_IDS)).toBe(true);
+    const currentPin = JSON.parse(readFileSync("config/ci-images.json", "utf8")).images.find(({ name }: { name: string }) => name === "managed-services-auth");
+    expect(assertAuthLedgerCompatibility({ pin: currentPin, sourceVersions: [...legacy, ...currentPin.migrationVersions] }).pending).toEqual([]);
+    const squashed = { ...pin, migrationVersions: ["00", "20210710035447", "20210722035447", "20261116120000"] };
+    expect(assertAuthLedgerCompatibility({ pin: squashed, sourceVersions: [...legacy, ...squashed.migrationVersions] })).toEqual({ head: "20261116120000", pending: [] });
+    expect(assertAuthLedgerCompatibility({ pin: squashed, sourceVersions: [...legacy.slice(0, 3), "00", "20210710035447"] })).toEqual({ head: "20210710035447", pending: ["20210722035447", "20261116120000"] });
+    expect(() => assertAuthLedgerCompatibility({ pin: squashed, sourceVersions: [...legacy, "00", "20210722035447"] })).toThrow(/^restore_auth_migration_gap: source head 20210722035447 lacks earlier Auth .* migration 20210710035447$/u);
+    expect(() => assertAuthLedgerCompatibility({ pin: squashed, sourceVersions: [...legacy, "20210710035447"] })).toThrow(/^restore_auth_migration_gap: .* migration 00$/u);
+    // An unknown ID inside or above the pinned range, or a legacy-looking ID not on the list, still refuses.
+    for (const unknownId of ["20210715000000", "20261116120001", "99999999999999", "20180125194654", "20171026211737", "20190101000000", "0020171026211738"]) {
+      expect(() => assertAuthLedgerCompatibility({ pin: squashed, sourceVersions: [...legacy, ...squashed.migrationVersions, unknownId] })).toThrow(new RegExp(`^restore_auth_unknown_migration: Auth v9\\.9\\.9@sha256:pinned does not know source migration ${unknownId} \\(source head `, "u"));
+    }
+    // A listed ID at or above the pin's first later ID, or a pin without the squashed "00" start, gets no admission.
+    expect(() => assertAuthLedgerCompatibility({ pin: { ...squashed, migrationVersions: ["00", "20180101000000", "20261116120000"] }, sourceVersions: ["00", "20180101000000", "20180103212743", "20261116120000"] })).toThrow(/restore_auth_unknown_migration: .* 20180103212743 /u);
+    expect(() => assertAuthLedgerCompatibility({ pin: { ...squashed, migrationVersions: ["00", "20171026211738", "20261116120000"] }, sourceVersions: ["00", "20171026211738", "20261116120000"] })).not.toThrow();
+    expect(() => assertAuthLedgerCompatibility({ pin: { ...squashed, migrationVersions: ["20210710035447", "20261116120000"] }, sourceVersions: [legacy[0], "20210710035447", "20261116120000"] })).toThrow(/restore_auth_unknown_migration: .* 20171026211738 /u);
     for (const bad of [[], ["1", "1"], ["x"], [1], null, undefined, ["1 "]]) {
       expect(() => assertAuthLedgerCompatibility({ pin, sourceVersions: bad as never })).toThrow(/^restore_auth_ledger_unavailable:/u);
       expect(() => validateAuthInventory({ ...pin, migrationVersions: bad })).toThrow(/^restore_auth_inventory_invalid: Auth v9\.9\.9@sha256:pinned/u);
@@ -2602,7 +2638,7 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
       runSubprocess: (command: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}) => { calls.push({ command, args, input: options.input, env: options.env }); return { status: 3, stdout: `${canaryRow}\n${canaryUrl}`, stderr: `ERROR: password=${canaryPassword} ${canaryUrl} ${canaryRow}` }; },
     }));
     expect(message).toBe("restore_auth_ledger_unavailable: source ledger read failed (exit 3)");
-    expect(calls.map(({ command, args, input }) => ({ command, args, input }))).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: AUTH_LEDGER_SQL }]);
+    expect(calls.map(({ command, args, input }) => ({ command, args, input }))).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: `${sessionGuardSql()}${AUTH_LEDGER_SQL}` }]);
     expect(calls[0].env).toEqual({ PGPASSFILE: "/fixture/restore.pgpass", HOME: "/fixture" });
     expect(outputs).toEqual([]);
     for (const text of [message, ...calls.flatMap((c) => c.args)]) for (const canary of [canaryPassword, "postgres://", "INSERT_CANARY_ROW"]) expect(text).not.toContain(canary);
@@ -2610,12 +2646,19 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     const h = (c: string) => c.repeat(32);
     let rows: Array<[string, string]> = [["1", h("a")], ["2", h("b")]];
     let otherSessions = 0, connection: Record<string, unknown> = LEDGER_CONNECTION;
-    const serving = () => ({ status: 0, stdout: JSON.stringify({ rows: rows.map(([version, digest]) => ({ version, digest })), otherSessions, connection, rawRow: canaryRow }), stderr: "" });
+    let guardLine = GUARD_LINE;
+    const serving = () => ({ status: 0, stdout: `${guardLine}\n${JSON.stringify({ rows: rows.map(([version, digest]) => ({ version, digest })), otherSessions, connection, rawRow: canaryRow })}`, stderr: "" });
     const deps = { ...OPERATOR_DEPS, readPin: () => pin, runSubprocess: serving, writeOut: (t: string) => outputs.push(t) };
     const evidence = runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], deps);
     expect(evidence).toEqual({ check: "auth-ledger", pin: { tag: "v9.9.9", digest: "sha256:pinned", inventory: ["1", "2", "3"] }, sourceService: "restore_source", connection: LEDGER_CONNECTION, head: "2", pending: ["3"], ledger: { versions: ["1", "2"], digests: { 1: h("a"), 2: h("b") } }, verdict: "admitted" });
     expect(JSON.parse(outputs[outputs.length - 1])).toEqual(evidence);
     expect(outputs.join("")).not.toContain("INSERT_CANARY_ROW");
+    // A session-mode pooler that ignores startup options: the session guard must read back its own settings first.
+    for (const bad of ['{"defaultReadOnly":"off","readOnly":"off","rowSecurity":"on"}', '{"defaultReadOnly":"on","readOnly":"on","rowSecurity":"on"}', "", canaryRow]) {
+      guardLine = bad;
+      expect(messageOf(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], deps))).toBe(SESSION_GUARD_REFUSAL);
+    }
+    guardLine = GUARD_LINE;
     const saved = JSON.stringify(evidence), withAdmitted = (text = saved) => ({ ...deps, readFile: () => text });
     const source = ["--check=auth-ledger", "--source-service=restore_source", "--admitted=auth-ledger.json"], target = ["--check=auth-ledger", "--target-service=restore_target", "--admitted=auth-ledger.json"];
     expect(runOperatorCheck(source, withAdmitted()).verdict).toBe("unchanged");

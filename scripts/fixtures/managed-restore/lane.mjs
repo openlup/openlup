@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { fileURLToPath } from "node:url";
+import { RestoreFailure, RestorePostgres } from "../../managed-restore-pg.mjs";
 import { createResourceTracker, main } from "../../public-ci-managed-services.mjs";
 import { credentialsScoped, fingerprint } from "./clients.mjs";
 
@@ -404,6 +405,30 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
     requireFixture(onSource(FINGERPRINT) === sourceBeforePreflight, "preflight source catalogue unchanged");
     assertTargetUntouched();
     if (extended && !cloud) {
+      // A session-mode pooler ignores startup options: the source session then starts writable with row security on.
+      const dropOptions = (command, commandArgs, options) =>
+        spawn(command, commandArgs, { ...options, env: { ...options.env, OPENLUP_FIXTURE_DROP_STARTUP_OPTIONS: "1" } });
+      const pooled = new RestorePostgres(environment, dropOptions);
+      const bare = dropOptions("psql", ["-X", "-w", "-qAt", "-c", "SHOW default_transaction_read_only", "-c", "SHOW row_security"],
+        { env: pooled.env("source"), stdio: ["ignore", "pipe", "ignore"] });
+      let bareOutput = "";
+      bare.stdout.on("data", (chunk) => { bareOutput += chunk; });
+      const [bareCode] = await once(bare, "close");
+      requireFixture(bareCode === 0 && bareOutput === "off\non\n", "dropped startup options leave a writable source session");
+      const guarded = pooled.session("source");
+      try {
+        requireFixture(JSON.stringify(await guarded.rows("SELECT pg_catalog.to_json(pg_catalog.current_setting('transaction_read_only') || '/' || pg_catalog.current_setting('row_security'))::text;"))
+          === JSON.stringify(["on/off"]), "guarded source session is read-only with row security off");
+        let refused = false;
+        try { await guarded.command("CREATE TABLE public.pooled_write_probe ();", "catalogue"); } catch (error) {
+          refused = error instanceof RestoreFailure && error.message.startsWith("restore/catalogue (source");
+        }
+        requireFixture(refused, "guarded source session refuses a write");
+      } finally {
+        await guarded.close();
+      }
+      requireFixture(onSource("SELECT pg_catalog.to_regclass('public.pooled_write_probe') IS NULL;") === "t", "no source write behind a pooler");
+      await unchangedPhase(["--preflight-only"], undefined, { spawn: dropOptions });
       await unchangedPhase(["--preflight-only", "--schema", JSON.parse(fixture("missing-schema.json")).schema], "restore/selection (requested schema)");
       for (const [file, refusal] of [
         ["unknown-trigger", "restore/profile (event trigger"], ["unlisted-role", "restore/profile (role "],

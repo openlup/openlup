@@ -29,7 +29,9 @@ function launchClient(target) {
   const container = readFileSync(join(dir, "container"), "utf8").trim();
   const sentinels = JSON.parse(readFileSync(join(dir, "sentinels.json"), "utf8"));
   const args = process.argv.slice(2);
-  const names = Object.keys(env).filter((key) => key.startsWith("PG"));
+  // OPENLUP_FIXTURE_DROP_STARTUP_OPTIONS stands in for a session-mode pooler that ignores source startup options.
+  const dropped = env.OPENLUP_FIXTURE_DROP_STARTUP_OPTIONS === "1" && env.PGHOST?.startsWith("openlup-restore-source-");
+  const names = Object.keys(env).filter((key) => key.startsWith("PG") && !(dropped && key === "PGOPTIONS"));
   const offline = target === "pg_restore" || args.includes("--version");
   const source = env.PGHOST?.startsWith("openlup-restore-source-");
   const scoped = offline ? names.length === 0 : source

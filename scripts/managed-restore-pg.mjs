@@ -4,9 +4,11 @@ import { createWriteStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { pipeline } from "node:stream/promises";
 import { archiveEnvironment, IDENTITY_SQL, isRestoreIdentity, restoreConnectionEnvironment } from "./managed-restore-input.mjs";
+import { isGuardedSession, sessionGuardSql } from "./public-ci-managed-services.mjs";
 
 const REMEDIES = {
   client: "Use the pinned PostgreSQL 17 tools and check the connection configuration.",
+  session: "Connect directly or through a session-mode pooler that keeps session settings.",
   identity: "Arrange existing read authority for pg_control_system and use a separate PostgreSQL 17 instance.",
   catalogue: "Check the selected inventory and read authority before retrying.",
   profile: "Use the pinned profile and resolve the unclassified inventory before retrying.",
@@ -100,15 +102,18 @@ export class RestorePostgres {
 
   session(endpoint, { readOnly = true } = {}) {
     const child = this.child("psql", clientArgs, endpoint, ["pipe", "pipe", "ignore"], readOnly);
-    return new RestoreSession(child, endpoint);
+    // Mirrors restoreConnectionEnvironment: a source session is always read-only.
+    return new RestoreSession(child, endpoint, endpoint === "source" || readOnly);
   }
 }
 
 class RestoreSession {
-  constructor({ process, completion }, endpoint) {
+  constructor({ process, completion }, endpoint, readOnly = true) {
     this.process = process;
     this.completion = completion;
     this.endpoint = endpoint;
+    this.readOnly = readOnly;
+    this.guard = null;
     this.lines = createInterface({ input: process.stdout, terminal: false, crlfDelay: Infinity });
     this.lines.pause();
     // A SQL error can close stdin before the parent finishes writing a frame.
@@ -124,7 +129,24 @@ class RestoreSession {
     }
   }
 
+  // PGOPTIONS can be dropped by a session-mode pooler; the session sets and
+  // reads back its own values before its first statement.
+  async guarded() {
+    let observed = 0;
+    await this.exchange(sessionGuardSql(this.readOnly), "session", (line) => {
+      observed += 1;
+      if (observed !== 1 || !isGuardedSession(line, this.readOnly)) throw new RestoreFailure("session", this.endpoint);
+    });
+    if (observed !== 1) throw new RestoreFailure("session", this.endpoint);
+  }
+
   async command(input, check, consume = () => {}, reference = this.endpoint) {
+    this.guard ??= this.guarded();
+    await this.guard;
+    await this.exchange(input, check, consume, reference);
+  }
+
+  async exchange(input, check, consume = () => {}, reference = this.endpoint) {
     const marker = `restore_${randomBytes(24).toString("hex")}`;
     const read = new Promise((resolve, reject) => {
       const stop = () => {
