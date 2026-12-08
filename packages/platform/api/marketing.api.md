@@ -1290,6 +1290,101 @@ export declare function productLd(origin: string, product: ProductFacts): {
         "@id": string;
     };
 };
+/**
+ * Pre-formatted server quote offer facts for Schema.org `Offer` structured data.
+ * Callers pass formatted strings derived from the server quote/view so marketing SEO
+ * helpers remain pure and free of pricing math.
+ *
+ * @experimental
+ */
+export interface ProductOfferFacts {
+    mode: "one_time" | "subscription";
+    price: string;
+    priceCurrency: string;
+    availability: "InStock" | "OutOfStock" | "PreOrder";
+    url: string;
+    recurringPrice?: string;
+    billingDurationDays?: number;
+    shippingDetailsId?: string;
+    returnPolicyId?: string;
+}
+/**
+ * Build a Schema.org `Product` node carrying quoted `Offer` entries per purchase mode.
+ *
+ * @experimental
+ */
+export declare function productWithOffersLd(origin: string, product: ProductFacts, offers: readonly ProductOfferFacts[]): {
+    offers: ({
+        hasMerchantReturnPolicy?: {
+            "@id": any;
+        } | undefined;
+        shippingDetails?: {
+            "@id": any;
+        } | undefined;
+        priceSpecification: ({
+            "@type": string;
+            price: any;
+            priceCurrency: any;
+            priceType: string;
+            referenceQuantity?: undefined;
+            billingDuration?: undefined;
+        } | {
+            "@type": string;
+            price: any;
+            priceCurrency: any;
+            referenceQuantity: {
+                "@type": string;
+                value: number;
+                unitCode: string;
+            };
+            billingDuration: any;
+            priceType?: undefined;
+        })[];
+        "@type": string;
+        "@id": string;
+        price: any;
+        priceCurrency: any;
+        availability: string;
+        url: any;
+    } | {
+        hasMerchantReturnPolicy?: {
+            "@id": any;
+        } | undefined;
+        shippingDetails?: {
+            "@id": any;
+        } | undefined;
+        priceSpecification?: undefined;
+        "@type": string;
+        "@id": string;
+        price: any;
+        priceCurrency: any;
+        availability: string;
+        url: any;
+    })[];
+    url: string;
+    weight?: {
+        "@type": string;
+        value: number;
+        unitCode: string;
+    } | undefined;
+    gtin13?: string | undefined;
+    sku?: string | undefined;
+    image: string[];
+    category?: string | undefined;
+    "@context": string;
+    "@id": string;
+    "@type": string;
+    name: string;
+    inLanguage: string;
+    brand: {
+        "@id": string;
+        "@type": string;
+        name: string;
+    };
+    manufacturer: {
+        "@id": string;
+    };
+};
 export declare function faqPageLd(faqs: {
     question: string;
     answer: string;
