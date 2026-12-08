@@ -175,7 +175,7 @@ function scanHtmlDocument(html: string): ScannedDocument {
   const valueAnchors = new Map<string, string[]>();
   const bodyChunks: string[] = [];
   const nonHeadFallbackChunks: string[] = [];
-  const activeAnchors: { tag: string; name: string; chunks: string[] }[] = [];
+  const activeAnchors: { tag: string; name: string; depth: number; chunks: string[] }[] = [];
 
   let hasBodyTag = false;
   let headDepth = 0;
@@ -197,14 +197,16 @@ function scanHtmlDocument(html: string): ScannedDocument {
         if (closeTag === "body" && bodyDepth > 0) bodyDepth--;
         for (let k = activeAnchors.length - 1; k >= 0; k--) {
           if (activeAnchors[k]!.tag === closeTag) {
-            const [closed] = activeAnchors.splice(k, 1);
-            const text = closed!.chunks.join(" ").replace(/\s+/gu, " ").trim();
-            if (text) {
-              const list = valueAnchors.get(closed!.name) ?? [];
-              list.push(text);
-              valueAnchors.set(closed!.name, list);
+            activeAnchors[k]!.depth--;
+            if (activeAnchors[k]!.depth === 0) {
+              const [closed] = activeAnchors.splice(k, 1);
+              const text = closed!.chunks.join(" ").replace(/\s+/gu, " ").trim();
+              if (text) {
+                const list = valueAnchors.get(closed!.name) ?? [];
+                list.push(text);
+                valueAnchors.set(closed!.name, list);
+              }
             }
-            break;
           }
         }
         i = closeEnd + 1;
@@ -263,8 +265,13 @@ function scanHtmlDocument(html: string): ScannedDocument {
               valueAnchors.set(anchorName, list);
             }
           }
-        } else if (anchorName) {
-          activeAnchors.push({ tag, name: anchorName, chunks: [] });
+        } else {
+          for (const anchor of activeAnchors) {
+            if (anchor.tag === tag) anchor.depth++;
+          }
+          if (anchorName) {
+            activeAnchors.push({ tag, name: anchorName, depth: 1, chunks: [] });
+          }
         }
         continue;
       }

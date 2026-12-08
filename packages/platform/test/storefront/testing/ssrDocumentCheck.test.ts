@@ -64,10 +64,14 @@ function buildValidHtml(overrides?: {
 }
 
 describe("checkStorefrontProductDocument", () => {
-  it("passes on server-rendered HTML matching quoted one-time and subscription Offers including nested icon markup", () => {
+  it("passes on server-rendered HTML matching quoted one-time and subscription Offers including nested icon and same-tag markup", () => {
+    const html = buildValidHtml({ nestedSvgAnchor: true }).replace(
+      "USD 39.00",
+      "<span class=\"currency\">USD</span> 39.00",
+    );
     const result = checkStorefrontProductDocument({
       status: 200,
-      html: buildValidHtml({ nestedSvgAnchor: true }),
+      html,
       canonicalUrl: productUrl,
       requiredValueAnchors: ["payable_total", "first_order_total", "recurring_total", "cadence"],
       expectedOffers: [
@@ -78,6 +82,18 @@ describe("checkStorefrontProductDocument", () => {
     expect(result.ok).toBe(true);
     expect(result.findings).toEqual([]);
     expect(result.extractedOffersCount).toBe(2);
+  });
+
+  it("rejects nested same-tag multi-amount bait inside an anchor", () => {
+    const html = buildValidHtml().replace("USD 39.00", "<span>39.00</span><span>99.00</span>");
+    const result = checkStorefrontProductDocument({
+      status: 200,
+      html,
+      canonicalUrl: productUrl,
+      expectedOffers: [{ mode: "one_time", price: "39.00", priceCurrency: "USD" }],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.findings.map((f) => f.code)).toContain("ssr_anchor_offer_mismatch");
   });
 
   it("rejects empty SPA shells, commented-out decoys, and inline executable script bypasses", () => {
