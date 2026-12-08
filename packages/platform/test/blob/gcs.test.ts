@@ -160,6 +160,8 @@ describe.each(modes)("$algorithm", (mode) => {
 
   const selections: Array<[Partial<GcsSignedUploadOptions>, Record<string, string>]> = [
     [{ noOverwrite: true }, createOnly],
+    [{ createOnly: true }, createOnly],
+    [{ noOverwrite: true, createOnly: true }, createOnly],
     [{ maxBytes: 0 }, { "x-goog-content-length-range": "0,0" }],
     [{ maxBytes: 4 }, { "x-goog-content-length-range": "0,4" }],
     [{ contentLengthBytes: 0 }, { "Content-Length": "0" }],
@@ -167,6 +169,7 @@ describe.each(modes)("$algorithm", (mode) => {
     [{ maxBytes: 4, contentLengthBytes: 3 }, { "Content-Length": "3" }],
     [{}, {}],
     [{ noOverwrite: false }, {}],
+    [{ createOnly: false }, {}],
   ];
 
   it.each(selections)("GCS-2 signs only the selected constraints for %j", async (requested, extra) => {
@@ -233,6 +236,8 @@ describe("GCS-3 fails closed", () => {
     ["lone low surrogate", "reports/\udc00.bin", {}, "blob_key_invalid"],
     ["expiry", key, { expiresInSeconds: 604_801 }, "blob_signed_url_expiry_invalid"],
     ["nonboolean overwrite", key, { noOverwrite: "true" }, "blob_signed_upload_no_overwrite_invalid"],
+    ["nonboolean create-only", key, { createOnly: "true" }, "blob_signed_upload_no_overwrite_invalid"],
+    ["conflicting create-only", key, { createOnly: false }, "blob_signed_upload_no_overwrite_invalid"],
     ["control character", key, { contentType: "text/plain\t" }, "blob_signed_upload_content_type_invalid"],
     ["non-ASCII parameter", key, { contentType: 'text/plain; name="☃"' }, "blob_signed_upload_content_type_invalid"],
     ["spaces only", key, { contentType: "   " }, "blob_signed_upload_content_type_invalid"],
@@ -248,7 +253,7 @@ describe("GCS-3 fails closed", () => {
     expectUnused(client);
   });
 
-  it.each(["signedUploadUrl", "urlFor", "upload"] as const)("redacts a signed PUT URL passed to %s as a raw key", async (operation) => {
+  it.each(["signedUploadUrl", "urlFor", "upload", "exists", "read", "signedReadUrl"] as const)("redacts a signed PUT URL passed to %s as a raw key", async (operation) => {
     const { client } = xmlClient();
     const blob = createGcsBlobStorage(client, options());
     const { url } = await blob.signedUploadUrl(key, defaults);
@@ -259,6 +264,9 @@ describe("GCS-3 fails closed", () => {
       signedUploadUrl: () => blob.signedUploadUrl(url, defaults),
       urlFor: () => blob.urlFor(url),
       upload: () => blob.upload(url, new Uint8Array()),
+      exists: () => blob.exists(url),
+      read: () => blob.read!(url),
+      signedReadUrl: () => blob.signedReadUrl!(url, { expiresInSeconds: 1 }),
     };
     const error = await Promise.resolve().then(async () => useAsKey[operation]()).catch((reason: unknown) => reason);
     expectRedactedError(error, "blob_key_invalid", [url, signature]);
@@ -278,6 +286,7 @@ describe("GCS-3 fails closed", () => {
 
   it.each([
     [undefined, { noOverwrite: true }, "no_overwrite"],
+    [undefined, { createOnly: true }, "no_overwrite"],
     [[], { contentLengthBytes: 0 }, "content_length"],
     [[], { maxBytes: 0 }, "content_length_range"],
     [["no_overwrite"], { noOverwrite: true, maxBytes: 4 }, "content_length_range"],
@@ -411,6 +420,24 @@ describe("GCS-4 composes the existing blob port", () => {
     ]) {
       const error = await blob.delete(invalid).catch((reason: unknown) => reason);
       expectRedactedError(error, "blob_key_invalid", [signature]);
+    }
+    expectUnused(client);
+  });
+
+  it.each(["https:notes.txt", "HTTP:notes.txt", " https:notes.txt"])("refuses URL-like key %j for every operation so upload and delete agree", async (input) => {
+    const { client } = xmlClient();
+    const blob = createGcsBlobStorage(client, options());
+    for (const operation of [
+      () => blob.upload(input, new Uint8Array([1])),
+      () => blob.delete(input),
+      () => blob.exists(input),
+      () => blob.read!(input),
+      () => blob.signedReadUrl!(input, { expiresInSeconds: 1 }),
+      () => blob.signedUploadUrl(input, defaults),
+      async () => blob.urlFor(input),
+    ]) {
+      const error = await Promise.resolve().then(operation).catch((reason: unknown) => reason);
+      expectRedactedError(error, "blob_key_invalid", [input]);
     }
     expectUnused(client);
   });

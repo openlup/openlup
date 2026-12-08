@@ -27,6 +27,8 @@ export interface GcsBlobOptions {
 export type GcsSignedUploadOptions = Parameters<NonNullable<BlobStoragePort["signedUploadUrl"]>>[1] & {
     /** Inclusive upper bound in bytes. When an exact length is supplied, it must fit within this cap. */
     maxBytes?: number;
+    /** Alias of `noOverwrite`: sign `x-goog-if-generation-match: 0`. Conflicting values are refused. */
+    createOnly?: boolean;
 };
 /** @experimental */
 export interface GcsBlobStorage extends BlobStoragePort {

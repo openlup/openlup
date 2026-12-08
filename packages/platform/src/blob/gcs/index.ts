@@ -34,6 +34,8 @@ export interface GcsBlobOptions {
 export type GcsSignedUploadOptions = Parameters<NonNullable<BlobStoragePort["signedUploadUrl"]>>[1] & {
   /** Inclusive upper bound in bytes. When an exact length is supplied, it must fit within this cap. */
   maxBytes?: number;
+  /** Alias of `noOverwrite`: sign `x-goog-if-generation-match: 0`. Conflicting values are refused. */
+  createOnly?: boolean;
 };
 
 /** @experimental */
@@ -88,9 +90,20 @@ export function createGcsBlobStorage(
     }
   }
 
+  const { read, signedReadUrl } = delegate;
   return {
     ...delegate,
     urlFor,
+
+    // Validate here so a rejected key, such as a signed URL, never reaches an error message.
+    async exists(key) {
+      return delegate.exists(assertObjectKey(key));
+    },
+    ...(read && { read: async (key: string) => read(assertObjectKey(key)) }),
+    ...(signedReadUrl && {
+      signedReadUrl: async (key: string, readOptions: { expiresInSeconds: number }) =>
+        signedReadUrl(assertObjectKey(key), readOptions),
+    }),
 
     async upload(key, data, uploadOptions) {
       const url = urlFor(key);
@@ -106,8 +119,6 @@ export function createGcsBlobStorage(
           key = keyOrUrl.slice(baseUrl.length + 1).split("/").map(decodeURIComponent).join("/");
           if (urlFor(key) !== keyOrUrl) throw invalidKey();
         } else {
-          // HTTP(S) URLs can omit slashes or start with spaces and still parse as URLs.
-          if (/^ *https?:/i.test(keyOrUrl)) throw invalidKey();
           assertObjectKey(key);
         }
       } catch {
@@ -120,9 +131,12 @@ export function createGcsBlobStorage(
       const path = objectPath(bucket, key);
       const expires = assertSignedUrlExpiry(request.expiresInSeconds);
       const contentType = signedContentType(request.contentType);
-      const { noOverwrite, contentLengthBytes, maxBytes } = request;
-      if (noOverwrite !== undefined && typeof noOverwrite !== "boolean") {
-        throw new Error("blob_signed_upload_no_overwrite_invalid");
+      const { contentLengthBytes, maxBytes } = request;
+      const noOverwrite = request.noOverwrite ?? request.createOnly;
+      for (const flag of [request.noOverwrite, request.createOnly]) {
+        if (flag !== undefined && (typeof flag !== "boolean" || flag !== noOverwrite)) {
+          throw new Error("blob_signed_upload_no_overwrite_invalid");
+        }
       }
       assertLength(contentLengthBytes);
       assertLength(maxBytes);
@@ -187,6 +201,9 @@ function assertObjectKey(key: string): string {
   }
   // In Unicode mode a matched surrogate is unpaired. Paired surrogates form one code point.
   if (/[\uD800-\uDFFF]/u.test(key)) throw invalidKey();
+  // HTTP(S) URLs can omit slashes or start with spaces and still parse as URLs, so delete
+  // could not tell such a key from a URL. Refuse it for every operation.
+  if (/^ *https?:/i.test(key)) throw invalidKey();
   return key;
 }
 
