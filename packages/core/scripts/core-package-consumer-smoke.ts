@@ -489,9 +489,12 @@ export function runCorePackageConsumerSmoke(options: CorePackageConsumerSmokeOpt
       assert(found.hits.some((hit: { file?: string; title?: string }) => hit.file?.endsWith("/how-to/extend/catalogue-extension.md") && hit.title?.toLowerCase() === recipe), `${catalogueSearch.name}: ${recipe}`);
     }
     const sourceContext = JSON.parse(run(contextExecutable, ["search", "nextRetryAttemptAt", "--package-code", "--json"], consumerDir));
-    for (const scope of ["declarations", "package-source"]) {
-      assert(sourceContext.scans.some((scan: { scope: string; packageName?: string; scannedFiles: number }) => scan.scope === scope && scan.packageName === packageName && scan.scannedFiles > 0), `installed context did not report a nonempty ${scope} scan`);
-    }
+    assert(sourceContext.hits.some((hit: { reason: string; title: string }) => hit.reason === "declared public export" && hit.title === `${packageName}/subscription (nextRetryAttemptAt)`), "installed context did not verify the exact subscription export");
+    const sourceScans: { scope: string; packageName?: string; scannedFiles: number }[] = sourceContext.scans;
+    assert(sourceScans.some(scan => scan.scope === "package-source" && scan.packageName === packageName && scan.scannedFiles > 0), "installed context did not report a nonempty package-source scan");
+    assert(!sourceScans.some(scan => scan.scope === "declarations" && scan.packageName === packageName), "installed context scanned all Core declarations for an exact public export");
+    const fallbackContext = JSON.parse(run(contextExecutable, ["search", "nextRetryAttemptAt delay", "--json"], consumerDir));
+    assert(fallbackContext.scans.some((scan: typeof sourceScans[number]) => scan.scope === "declarations" && scan.packageName === packageName && scan.scannedFiles > 0), "installed context did not report a nonempty declarations scan for a mixed query");
     assertInstalledContextMcp(contextExecutable, consumerDir, packageJson.version);
     run(process.execPath, ["smoke.mjs"], consumerDir);
     run(toolBinary("tsc", dependencyRoots), ["-p", "tsconfig.json", "--noEmit"], consumerDir);

@@ -129,7 +129,7 @@ Connect an MCP client over stdio (`search_openlup_context` and `read_openlup_fil
 }
 ```
 
-Add `--json` for structured hits (including per-symbol `maturity`), `--code` for a bounded application source scan, or `--package-code` to scan installed `@openlup/*` `src/` files. See [Core agent context internals](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/docs/platform/DEVELOPMENT_AND_RELEASE.md#core-agent-context-internals) for workspace hoisting, scan limits, and MCP framing rules.
+Add `--json` for structured hits (including per-symbol `maturity`), `--code` for a bounded application source scan, or `--package-code` for installed sources and guide links. Search an exact symbol for its public export. See [Core agent context internals](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/docs/platform/DEVELOPMENT_AND_RELEASE.md#core-agent-context-internals) for workspace hoisting, scan limits, and MCP framing rules.
 
 ## Upgrading & Compatibility
 

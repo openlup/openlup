@@ -65,6 +65,12 @@ application composition.
 
 `@openlup/core` installs the `openlup-context` bin.
 
+Search short English phrases to find current guides. Name a version to find
+its upgrade notes. Search exact symbols for package exports and maturity.
+Use `--package-code` to open a known installed `src/` path or discover source
+linked from a guide. In a checkout, use scoped `rg` on the symbol in `src/`
+and `test/` to find implementation and witnesses.
+
 <!-- generated:cli:openlup-context -->
 ```text
 Usage: openlup-context search <task> [--code] [--package-code] [--limit <1..50>] [--root <dir>] [--json] [-- <query...>]

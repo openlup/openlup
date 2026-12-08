@@ -73,7 +73,7 @@ function resolveDeclarationFile(packageRoot: string, realRoot: string, fromFile:
   return undefined;
 }
 
-export function collectExportedSymbols(packageRoot: string, realRoot: string, entrypoint: string): Set<string> {
+export function collectExportedSymbols(packageRoot: string, realRoot: string, entrypoint: string, cleanedFiles = new Map<string, string>()): Set<string> {
   const symbols = new Set<string>();
   const visited = new Set<string>();
   const queued = new Set<string>([entrypoint]);
@@ -83,9 +83,13 @@ export function collectExportedSymbols(packageRoot: string, realRoot: string, en
   while (head < queue.length && visited.size < fileLimit) {
     const file = queue[head++]!;
     if (visited.has(file)) continue;
-    if (!isContainedRegularFile(packageRoot, realRoot, file)) continue;
+    let cleaned = cleanedFiles.get(file);
+    if (cleaned === undefined) {
+      if (!isContainedRegularFile(packageRoot, realRoot, file)) continue;
+      cleaned = stripDeclarationComments(readFileSync(file, "utf8"));
+      cleanedFiles.set(file, cleaned);
+    }
     visited.add(file);
-    const cleaned = stripDeclarationComments(readFileSync(file, "utf8"));
     for (const match of cleaned.matchAll(/^export\s+(?:declare\s+)?(?:abstract\s+)?(?:const\s+enum|enum|function|const|let|var|class|interface|type|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/gmu)) {
       if (match[1]) symbols.add(match[1]);
     }
