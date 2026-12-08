@@ -171,7 +171,7 @@ function shardWeightsUnion(baseSource, leftSource, rightSource) {
 // PostgreSQL suite closures: a closed map of sorted non-control suite paths to
 // sorted dependency inputs in the exact bytes JSON.stringify(value, null, 2) + '\n' writes.
 const pgSuiteClosuresSource = closures => `${JSON.stringify(closures, null, 2)}\n`;
-const PG_SUITE_KEY = /^tests\/postgres\/[A-Za-z0-9_./-]+\.test\.ts$/u;
+const PG_SUITE_KEY = /^tests\/postgres\/[A-Za-z0-9_./-]+\.test\.tsx?$/u;
 const toSet = (value, fallback) => {
   if (value === undefined) return new Set(fallback);
   if (value instanceof Set) return value;

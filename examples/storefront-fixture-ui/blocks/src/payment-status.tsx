@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { attachPaymentElement, storefrontAnchor, type PaymentElementBinding, type PaymentElementView } from '@openlup/platform/storefront';
 import { checkoutStateCopy } from '@starter/shared/checkout-browser';
 import {
   sandboxOutcomeAttribute, type CardView, type CheckoutFlow, type FormOutput, type OrderAmount, type PaymentAction,
-  type PaymentActionOutput, type PaymentMethodKey, type PaymentSnapshot, type SimulatedOutcome, type StateAnchor,
+  type PaymentActionOutput, type PaymentMethodKey, type PaymentSnapshot, type SafeOrder, type SimulatedOutcome, type StateAnchor,
 } from '@starter/shared/checkout-flow';
 import { routes } from '@starter/shared/routes';
 import type { Locale } from '@starter/shared/locales';
@@ -66,6 +66,8 @@ export function CardPayment({ card, locale }: { card: CardView; locale: Locale }
   const [failed, setFailed] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [mounts, remount] = useState(0);
+  const reloadFromKeyboard = useRef(false);
+  const section = useRef<HTMLElement>(null);
   useEffect(() => {
     const { payload, recordReturn } = latest.current;
     const target = container.current;
@@ -91,15 +93,34 @@ export function CardPayment({ card, locale }: { card: CardView; locale: Locale }
     return () => { active = false; handle.unmount(); };
   }, [mounts]);
 
+  useEffect(() => {
+    if (!reloadFromKeyboard.current || submitted || view === 'loading') return;
+    const node = section.current;
+    if (!node) return;
+    if (document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement
+      && !node.contains(document.activeElement)) {
+      reloadFromKeyboard.current = false;
+      return;
+    }
+    if (view === 'ready') {
+      reloadFromKeyboard.current = false;
+      node.querySelector<HTMLElement>(`[data-openlup-action="${CSS.escape(action.submit_payment)}"]:not(:disabled)`)?.focus();
+    } else if (view === 'unavailable' || view === 'load_failed') {
+      reloadFromKeyboard.current = false;
+      const heading = node.closest('section.payment-status, [data-payment-element-host]')?.parentElement?.querySelector<HTMLElement>('h1[tabindex="-1"], h2[tabindex="-1"]');
+      heading?.focus();
+    }
+  }, [view, submitted]);
+
   if (!card.amount) {
-    return <section aria-label="Card payment" data-card-payment-element="">
+    return <section ref={section} aria-label="Card payment" data-card-payment-element="">
       <p role="status" {...{ [attribute.state]: state.payment_form_unavailable }}>
         <code>starter_card_total_unverified</code> The order total could not be confirmed, so the card form stays closed.
       </p>
     </section>;
   }
   const awaiting = submitted || card.payload === null;
-  return <section aria-label="Card payment" data-card-payment-element="">
+  return <section ref={section} aria-label="Card payment" data-card-payment-element="">
     {card.tax && <p data-order-tax="">Sales tax {orderAmount(card.tax, locale)}</p>}
     <p data-card-payment-total="">Amount to pay {orderAmount(card.amount, locale)}</p>
     <div key={mounts} ref={container} data-payment-element-mount="" hidden={view === 'load_failed' || view === 'unavailable'} />
@@ -108,6 +129,7 @@ export function CardPayment({ card, locale }: { card: CardView; locale: Locale }
     </p>
     {failed && !awaiting && <p role="alert">Confirmation failed. Check your card details and try again.</p>}
     {view === 'load_failed' && !awaiting && <button type="button" data-openlup-action={action.reload_payment_form}
+      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') reloadFromKeyboard.current = true; }}
       onClick={() => { setFailed(false); setView('loading'); remount(value => value + 1); }}>Reload payment form</button>}
   </section>;
 }
@@ -181,8 +203,95 @@ export function ActionControls({ flow, item }: { flow: CheckoutFlow; item: Payme
 const Guidance = () => <section data-payment-guidance=""><h2>Need help paying?</h2>
   <p>The store kept your order. Try another payment method or contact the store.</p></section>;
 
+/** Focuses a programmatically focusable region heading on entry and restores or recovers focus after async payment transitions. */
+export function usePaymentRegionFocus(
+  regionRef: RefObject<HTMLElement | null>,
+  headingRef: RefObject<HTMLHeadingElement | null>,
+  active: boolean,
+  revisionKey: string,
+): void {
+  const wasActive = useRef(false);
+  const lastControl = useRef<string | null>(null);
+  const hadFocus = useRef(false);
+  const reloadTriggered = useRef(false);
+
+  useEffect(() => {
+    const region = regionRef.current;
+    if (!region) return;
+    const descriptor = (target: Element): string | null => {
+      const actionAttr = target.getAttribute('data-openlup-action');
+      if (actionAttr) return `[data-openlup-action="${CSS.escape(actionAttr)}"]`;
+      const outcomeAttr = target.getAttribute('data-openlup-outcome');
+      if (outcomeAttr) return `[data-openlup-outcome="${CSS.escape(outcomeAttr)}"]`;
+      return null;
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target instanceof Element ? event.target.closest('button, a, select, input') : null;
+      if (target && region.contains(target)) {
+        hadFocus.current = true;
+        lastControl.current = descriptor(target);
+      } else {
+        hadFocus.current = false;
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element
+        && event.target.matches(`[data-openlup-action="${CSS.escape(action.reload_payment_form)}"]`)) {
+        reloadTriggered.current = true;
+      }
+    };
+    document.addEventListener('focusin', onFocusIn);
+    region.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      region.removeEventListener('keydown', onKeyDown);
+    };
+  }, [regionRef]);
+
+  useEffect(() => {
+    if (!active) { wasActive.current = false; return; }
+    if (!wasActive.current) {
+      wasActive.current = true;
+      headingRef.current?.focus();
+      return;
+    }
+    const region = regionRef.current;
+    if (!region || !hadFocus.current) return;
+    if (document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement) return;
+    if (reloadTriggered.current) {
+      const cardSubmit = region.querySelector<HTMLElement>(`[data-openlup-action="${CSS.escape(action.submit_payment)}"]:not(:disabled)`);
+      if (cardSubmit) {
+        reloadTriggered.current = false;
+        cardSubmit.focus();
+        return;
+      }
+    }
+    if (lastControl.current) {
+      const existing = region.querySelector<HTMLElement>(`${lastControl.current}:not(:disabled)`);
+      if (existing) { existing.focus(); return; }
+    }
+    reloadTriggered.current = false;
+    headingRef.current?.focus();
+  }, [active, revisionKey, regionRef, headingRef]);
+}
+
+/** Order total rendered above a payable action; shows an unavailable notice when absent or mismatched in currency. */
+function OrderTotal({ order, currency, locale, shown }: {
+  order?: SafeOrder | undefined; currency?: string | undefined; locale: Locale; shown: boolean;
+}) {
+  if (!shown) return null;
+  const usable = order?.total && (!currency || order.total.currency === currency) ? order.total : null;
+  return usable
+    ? <p className="order-total" data-order-total="">Order total {orderAmount(usable, locale)}</p>
+    : <p className="order-total muted" data-order-total-unavailable="">Order total unavailable</p>;
+}
+
+const payableActionKinds = new Set<PaymentAction['kind']>(['pay', 'recreate', 'retry_token', 'retry_card', 'retry_inline']);
+
 /** The completion page's payment state; a card renders through `CardPayment`. */
-export function PaymentState({ flow, payment, locale }: { flow: CheckoutFlow; payment: Exclude<PaymentSnapshot, { view: 'card' }>; locale: Locale }) {
+export function PaymentState({ flow, payment, locale, currency }: {
+  flow: CheckoutFlow; payment: Exclude<PaymentSnapshot, { view: 'card' }>; locale: Locale; currency?: string | undefined;
+}) {
   const actions = (items: readonly PaymentAction[]) => items.map(item => <ActionControls key={item.id} flow={flow} item={item} />);
   switch (payment.kind) {
     case 'none': case 'loading': return <p>Loading…</p>;
@@ -199,18 +308,33 @@ export function PaymentState({ flow, payment, locale }: { flow: CheckoutFlow; pa
         {payment.code !== undefined && <code>{payment.code}</code>}
         {payment.next === 'sign_in' && <a href={routes.auth[locale]}>Sign in</a>}
         {payment.next === 'builder' && <a href={routes.builder[locale]}>Build a new order</a>}</>;
-    case 'awaiting_payment':
+    case 'awaiting_payment': {
+      const hasPayable = Boolean(payment.destination) || payment.actions.some(item => payableActionKinds.has(item.kind));
       // The provider's address is the buyer's continuation; a sandbox payment, where the host admits one, follows it.
       if (payment.view === 'redirect') return <>
-        {payment.destination && <a {...{ [attribute.action]: action.continue_payment }} href={payment.destination}>Continue payment</a>}
+        <OrderTotal order={payment.order} currency={currency} locale={locale} shown={hasPayable} />
+        {payment.destination && <a className="button-link" {...{ [attribute.action]: action.continue_payment }} href={payment.destination}>Continue payment</a>}
         {actions(payment.actions)}
       </>;
-      if (payment.view === 'recreate') return <><Details value={payment.details} />{actions(payment.actions)}</>;
+      if (payment.view === 'recreate') return <>
+        <OrderTotal order={payment.order} currency={currency} locale={locale} shown={hasPayable} />
+        <Details value={payment.details} />{actions(payment.actions)}
+      </>;
       return <><p className="notice">Sandbox payments only: no real money moves.</p><Details value={payment.details} />
-        {payment.guidance && <Guidance />}<h2>Payment</h2>{actions(payment.actions)}</>;
-    case 'attempt':
-      if (payment.view === 'recreated') return <><Details value={payment.details} />{actions(payment.actions)}</>;
+        {payment.guidance && <Guidance />}<h2>Payment</h2>
+        <OrderTotal order={payment.order} currency={currency} locale={locale} shown={hasPayable} />
+        {actions(payment.actions)}</>;
+    }
+    case 'attempt': {
+      const hasPayable = payment.actions.some(item => payableActionKinds.has(item.kind));
+      if (payment.view === 'recreated') return <>
+        <OrderTotal order={payment.order} currency={currency} locale={locale} shown={hasPayable} />
+        <Details value={payment.details} />{actions(payment.actions)}
+      </>;
       return <><p className="notice">Sandbox payments only: no real money moves.</p><Details value={payment.details} />
-        {payment.attempt.guidance && <Guidance />}{actions(payment.actions)}</>;
+        {payment.attempt.guidance && <Guidance />}
+        <OrderTotal order={payment.order} currency={currency} locale={locale} shown={hasPayable} />
+        {actions(payment.actions)}</>;
+    }
   }
 }

@@ -352,7 +352,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       await symlink(join(installed, bin.openlup), join(modules, '.bin/openlup'));
       const definition = join(installed, 'dist/storefront/registry/definition.js');
       await writeFile(definition, await readFile(definition, 'utf8') +
-        `\nstorefrontRegistryDefinition.flows.find(flow => flow.id === 'purchase_continuation').channels.find(channel => channel.id === 'browser_ui').widths.push(${expandedWidth});\n`);
+        `\n(() => { const flow = storefrontRegistryDefinition.flows.find(item => item.id === 'purchase_continuation'); flow.channels.find(channel => channel.id === 'browser_ui').widths.push(${expandedWidth}); (flow.tierWidths.fixture_preview ??= []).push(${expandedWidth}); })();\n`);
 
       const proofFile = join(app, 'owned/storefront-proof.json');
       const declaration = JSON.parse(await readFile(proofFile, 'utf8'));

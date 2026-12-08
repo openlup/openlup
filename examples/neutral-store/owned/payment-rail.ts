@@ -69,6 +69,12 @@ export function recipeCspToPaymentElementCsp(
 }
 
 /**
+ * Application-owned payment provider adapters to mount in native composition
+ * (for example `[createAdyenAdapter(...)]`). Empty keeps zero-credential sandbox mode.
+ */
+export const ownedPaymentAdapters: readonly PaymentAdapter[] = [];
+
+/**
  * Declare the store's browser module and its provider origins together.
  * Serve the module as a public asset exporting a typed `paymentElement` binding.
  * Omit this declaration for a store that uses only sandbox payments.

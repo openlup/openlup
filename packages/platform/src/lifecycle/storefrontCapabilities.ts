@@ -1,6 +1,7 @@
-import { storefrontRegistry, type StorefrontCapability } from "../storefront/registry/index.js";
+import { storefrontRegistry } from "../storefront/registry/index.js";
+import type { StorefrontCapability } from "./storefrontContracts.js";
 
-export type { StorefrontCapability } from "../storefront/registry/index.js";
+export type { StorefrontCapability } from "./storefrontContracts.js";
 
 /**
  * The capabilities a selling store may need, each with its level in this

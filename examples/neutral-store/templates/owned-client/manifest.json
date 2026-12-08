@@ -7,6 +7,7 @@
     "src/main.tsx",
     "src/payment-status.tsx",
     "src/recovery.tsx",
+    "src/style.css",
     "src/use-snapshot.ts",
     "tsconfig.json",
     "vite.config.mjs"
@@ -87,6 +88,10 @@
           "postal_code",
           "address_region",
           "terms_accepted"
+        ],
+        "value": [
+          "tax_amount",
+          "payable_total"
         ]
       },
       "fixtureStates": [
@@ -101,6 +106,7 @@
         "src/main.tsx",
         "src/payment-status.tsx",
         "src/recovery.tsx",
+        "src/style.css",
         "src/use-snapshot.ts",
         "tsconfig.json",
         "vite.config.mjs"
@@ -135,6 +141,7 @@
         "src/main.tsx",
         "src/payment-status.tsx",
         "src/recovery.tsx",
+        "src/style.css",
         "src/use-snapshot.ts",
         "tsconfig.json",
         "vite.config.mjs"
@@ -169,6 +176,7 @@
         "src/main.tsx",
         "src/payment-status.tsx",
         "src/recovery.tsx",
+        "src/style.css",
         "src/use-snapshot.ts",
         "tsconfig.json",
         "vite.config.mjs"

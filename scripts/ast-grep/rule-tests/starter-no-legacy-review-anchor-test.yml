@@ -1,0 +1,7 @@
+id: starter-no-legacy-review-anchor
+valid:
+  - 'page.locator(`[${storefrontAnchor.attribute.value}="${storefrontAnchor.value.payable_total}"]`);'
+  - 'el("div", { [storefrontAnchor.attribute.value]: storefrontAnchor.value.tax_amount });'
+invalid:
+  - 'page.locator("[data-review-total]");'
+  - 'page.locator("[data-review-tax]");'

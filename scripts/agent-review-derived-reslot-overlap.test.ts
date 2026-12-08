@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { MIGRATION_REGISTRIES } from './agent-review-derived.mjs';
 import { syncSqlReference } from './agent-review-generators.mjs';
 import { landingMerge } from './agent-review-landing.mjs';
 import { admit, coverageRequirement, integrationReviewContext, prepareCandidate, receiptSummary, recordReport, verdict } from './agent-review-decide.mjs';
 import { captureCommittedReviewCandidate, captureCoverageEdge, captureReviewRules, validateEconomySession } from './agent-review-session.mjs';
+import { extractSqlObjects } from './agent-review/sql-objects.mjs';
+import { mergeSqlObjects, sqlObjectsOverlap } from './agent-review/sql-tokenize.mjs';
 import { checkPlatformMigrationProjection } from './packages/platform-migration-projection.ts';
 import {
   SQL_REFERENCE,
@@ -16,38 +16,7 @@ import {
   type DerivedFixture,
 } from './fixtures/agent-review-derived-fixture.ts';
 
-const migrationPaths = new Set<string>();
-
-beforeAll(() => {
-  vi.stubEnv('npm_execpath', npmCli);
-});
-
-afterAll(() => {
-  vi.unstubAllEnvs();
-});
-
-function writeMigration(f: DerivedFixture, slot: string, slug: string, sql: string) {
-  const file = `db/platform/migrations/${slot}_${slug}.sql`;
-  // A timed-out case can still be settling. Its rename and cleanup must own a separate path.
-  const path = join(realpathSync(join(f.root, 'db/platform/migrations')), `${slot}_${slug}.sql`);
-  expect(path).toBe(join(f.root, file));
-  expect(migrationPaths.has(path), `migration path already used by another case: ${path}`).toBe(false);
-  migrationPaths.add(path);
-  f.write(file, sql);
-  const sha256 = createHash('sha256').update(sql).digest('hex');
-  const manifest = JSON.parse(f.read(MIGRATION_REGISTRIES[0]));
-  for (const plan of [manifest, manifest.qualified, manifest.qualifiedAdmin]) plan.forward.push({ file, sha256 });
-  f.write(MIGRATION_REGISTRIES[0], json(manifest));
-  const registry = JSON.parse(f.read(MIGRATION_REGISTRIES[1]));
-  registry.nativeStoreForwardClass.slots.push({ row: `fixture-${slot}-${slug}`, path: file, replacedFunctions: [], createdFunctions: [] });
-  registry.nativeStoreForwards.push({ path: file, sha256, functions: [] });
-  f.write(MIGRATION_REGISTRIES[1], json(registry));
-  expect(checkPlatformMigrationProjection(f.root, true), `projection for ${file} (slot ${slot}) in ${f.root}`).toEqual([]);
-  f.write(SQL_REFERENCE, syncSqlReference(f.root));
-  return file;
-}
-
-it.each([
+const SQL_OVERLAP_CASES = [
   {
     name: 'disjoint SQL definitions stay derived (floor 0)',
     mainSql: 'CREATE OR REPLACE FUNCTION public.main_only_fn() RETURNS int LANGUAGE sql AS $$ SELECT 2; $$;\n',
@@ -114,8 +83,44 @@ it.each([
     prSql: 'ALTER FUNCTION public.other_fn(int) RENAME TO moved_fn;\n',
     expectedOverlap: true,
   },
-])('guards byte-identical SQL re-slots against semantic clobber: $name', async ({ name, mainSql, prSql, expectedOverlap }) => {
-  const f = await createDerivedFixture({ runInitialLanding: false, stubNpmEnv: false });
+] as const;
+
+let f: DerivedFixture;
+
+beforeAll(async () => {
+  vi.stubEnv('npm_execpath', npmCli);
+  f = await createDerivedFixture({ runInitialLanding: false, stubNpmEnv: false });
+}, 180_000);
+
+afterAll(() => {
+  f?.cleanup();
+  vi.unstubAllEnvs();
+});
+
+function writeMigration(fixture: DerivedFixture, slot: string, slug: string, sql: string) {
+  const file = `db/platform/migrations/${slot}_${slug}.sql`;
+  fixture.write(file, sql);
+  const sha256 = createHash('sha256').update(sql).digest('hex');
+  const manifest = JSON.parse(fixture.read(MIGRATION_REGISTRIES[0]));
+  for (const plan of [manifest, manifest.qualified, manifest.qualifiedAdmin]) plan.forward.push({ file, sha256 });
+  fixture.write(MIGRATION_REGISTRIES[0], json(manifest));
+  const registry = JSON.parse(fixture.read(MIGRATION_REGISTRIES[1]));
+  registry.nativeStoreForwardClass.slots.push({ row: `fixture-${slot}-${slug}`, path: file, replacedFunctions: [], createdFunctions: [] });
+  registry.nativeStoreForwards.push({ path: file, sha256, functions: [] });
+  fixture.write(MIGRATION_REGISTRIES[1], json(registry));
+  expect(checkPlatformMigrationProjection(fixture.root, true), `projection for ${file} (slot ${slot}) in ${fixture.root}`).toEqual([]);
+  fixture.write(SQL_REFERENCE, syncSqlReference(fixture.root));
+  return file;
+}
+
+it.each(SQL_OVERLAP_CASES)('classifies SQL re-slot overlap directly: $name', ({ mainSql, prSql, expectedOverlap }) => {
+  const movedObjects = { objects: new Set<string>(), tablesMutated: new Set<string>(), tableTargets: new Set<string>(), opaque: false };
+  mergeSqlObjects(movedObjects, extractSqlObjects(mainSql));
+  const reslotObjects = extractSqlObjects(prSql);
+  expect(sqlObjectsOverlap(movedObjects, reslotObjects)).toBe(expectedOverlap);
+});
+
+it.each([SQL_OVERLAP_CASES[0], SQL_OVERLAP_CASES[1]])('guards byte-identical SQL re-slots end-to-end: $name', async ({ name, mainSql, prSql, expectedOverlap }) => {
   const ctx = `reslot overlap (${name}) in ${f.root}`;
   try {
     const prFile = writeMigration(f, '20990101010000', 'pr_item', prSql);
@@ -177,12 +182,11 @@ it.each([
       });
     }
   } finally {
-    f.cleanup();
+    f.restoreDerivedFixture();
   }
 }, 90_000);
 
 it('preserves pre-PR-4 derived re-slot replay when RESLOT_OVERLAP_GUARD is absent on main', async () => {
-  const f = await createDerivedFixture({ runInitialLanding: false, stubNpmEnv: false });
   const ctx = `reslot overlap (pre-PR-4 derived replay) in ${f.root}`;
   try {
     const sessionSource = f.read('scripts/agent-review-session.mjs')
@@ -219,6 +223,6 @@ it('preserves pre-PR-4 derived re-slot replay when RESLOT_OVERLAP_GUARD is absen
     expect(coverageRequirement(session).floor, ctx).toBe(0);
     await expect(validateEconomySession(f.root, session), ctx).resolves.toBeUndefined();
   } finally {
-    f.cleanup();
+    f.restoreDerivedFixture();
   }
 }, 90_000);

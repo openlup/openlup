@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
-import { createCheckoutFlow, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction, type ReviewInput } from '../shared/checkout-flow.ts';
+import { createCheckoutFlow, recoveryLineage, type CheckoutFlow, type CheckoutFlowOptions, type PaymentAction, type ReviewInput } from '../shared/checkout-flow.ts';
 import { completionHandoffPath, createCredentialStore, handoffToCompletion, purchaseRecordKey } from '../shared/checkout-credentials.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
@@ -1043,6 +1043,52 @@ test('a reply that arrives after disposal changes nothing and sends nothing', as
   assert.equal(published, before.published);
 });
 
+test('recovery lineage and non-redirect replacement mismatch fences', async t => {
+  const replacement = { latestOrderRef: latest, attemptRef: attempt, state: 'dispatched' };
+  const pages = [['owned', { sandboxPayments: false, sandboxEligibility: 'answer' as const }], ['managed', { sandboxPayments: true }]] as const;
+  await t.test('paidOrder with mismatched orderRef is rejected', async st => {
+    const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, replies: {
+      'checkout.recovery': [recovery({ recoverable: false, paidOrder: { orderId: latest, orderRef: native(9), clientId: 'buyer-1' } })],
+    } });
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, 'refused');
+  });
+  await t.test('recoveryLineage rejects mismatched or non-record snapshots and admits matching PostgreSQL order_ prefix', () => {
+    for (const bad of [
+      { paidOrder: null },
+      { order: null },
+      { paidOrder: { orderId: native(9), orderRef: latest, clientId: 'buyer-1' } },
+      { paidOrder: { orderId: latest, orderRef: `order_${native(9)}`, clientId: 'buyer-1' } },
+      { order: { orderId: latest, orderRef: `order_${native(9)}` } },
+    ]) {
+      assert.equal(recoveryLineage({ originalOrderRef: native(1), latestOrderRef: latest, recoverable: true, ...bad }, native(1)).kind, 'invalid');
+    }
+    for (const good of [
+      { paidOrder: { orderId: latest, orderRef: latest, clientId: 'buyer-1' } },
+      { paidOrder: { orderId: latest, orderRef: `order_${latest}`, clientId: 'buyer-1' } },
+      { order: { orderId: latest, orderRef: `order_${latest}` } },
+    ]) {
+      assert.deepEqual(
+        recoveryLineage({ originalOrderRef: native(1), latestOrderRef: latest, recoverable: true, ...good }, native(1)),
+        { kind: 'valid', original: native(1), latest },
+      );
+    }
+  });
+  for (const [page, sandbox] of pages) {
+    await t.test(`a replacement whose non-redirect reply names another attempt with a methodKey, ${page}`, async st => {
+      const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+        'checkout.recovery': [recovery({ recoverable: false, recreatedExecution: replacement })],
+        'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: native(8), state: 'dispatched', methodKey: 'primary', canInlineRetry: false } }],
+      } });
+      flow.begin();
+      await settle();
+      const payment = flow.getSnapshot().payment;
+      assert.deepEqual(payment.kind === 'attempt' && [payment.view, payment.attempt.attemptRef], ['recreated', attempt], JSON.stringify(payment));
+    });
+  }
+});
+
 // The account handoff: the just-issued credential reaches completion with or without tab storage.
 
 test('the account handoff keeps the pair in tab storage, or carries it once in the completion fragment that capture scrubs', async t => {
@@ -1074,5 +1120,60 @@ test('the account handoff keeps the pair in tab storage, or carries it once in t
     const other = createCredentialStore(() => ({ getItem: blocked, setItem: blocked, removeItem: blocked }));
     other.capture({ pathname: routes.account[locale], search: '', hash: url.hash }, { replaceState: () => { assert.fail('not on completion'); } });
     assert.equal(other.current(config.id), null);
+  });
+});
+
+test('payment snapshots carry safe order summary on redirect, recreate and attempt', async t => {
+  const total = { amountMinor: 5723, currency: config.market.currency };
+  const [page, sandbox] = ['owned', { sandboxPayments: true }] as const;
+  await t.test(`redirect carries order total (${page})`, async st => {
+    const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+      'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment', total } }],
+      'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'dispatched', canTokenPay: false, continuationAvailable: true, methodKey: null, canInlineRetry: false, action: { kind: 'redirect', url: 'https://provider.example.test/pay' } } }],
+    } });
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.equal(payment.kind, 'awaiting_payment');
+    assert.equal(payment.view, 'redirect');
+    assert.deepEqual(payment.order?.total, total);
+  });
+  await t.test(`recreate carries nested recovery order total and preserves it across recreate pay (${page})`, async st => {
+    const nestedOrder = { orderId: latest, orderRef: `order_${latest}`, clientId: 'buyer-1', total };
+    const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox: { sandboxPayments: false }, replies: {
+      'checkout.recovery': [
+        { ok: true, value: { originalOrderRef: native(1), latestOrderRef: latest, recoverable: true, recoveryKind: 'recreate_expired', order: nestedOrder } },
+        { ok: true, value: { originalOrderRef: native(1), latestOrderRef: native(4), attemptRef: attempt, state: 'dispatched' } },
+      ],
+      'checkout.read': [{ ok: false, code: 'starter_recovery_expired' }],
+      'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: null, state: null, canTokenPay: false, continuationAvailable: false, methodKey: null, canInlineRetry: false } }],
+    } });
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.equal(payment.kind, 'awaiting_payment');
+    assert.equal(payment.view, 'recreate');
+    assert.deepEqual(payment.order?.total, total);
+    if (payment.kind === 'awaiting_payment') {
+      const recreateAction = payment.actions.find(item => item.kind === 'recreate');
+      assert.ok(recreateAction);
+      await flow.performPaymentAction({ id: recreateAction.id, kind: 'recreate' });
+      const started = flow.getSnapshot().payment;
+      assert.equal(started.kind, 'attempt');
+      assert.equal(started.view, 'recreated');
+      assert.deepEqual(started.order?.total, total);
+    }
+  });
+  await t.test(`attempt carries order total (${page})`, async st => {
+    const { flow } = harness(st, { entry: { kind: 'completion' }, credential: { token: 'token-1' }, sandbox, replies: {
+      'checkout.read': [{ ok: true, value: { orderRef: latest, status: 'pending_payment', total } }],
+      'checkout.payment': [{ ok: true, value: { orderRef: latest, attemptRef: attempt, state: 'refused', methodKey: 'primary', canInlineRetry: false, canTokenPay: true, continuationAvailable: true } }],
+    } });
+    flow.begin();
+    await settle();
+    const payment = flow.getSnapshot().payment;
+    assert.equal(payment.kind, 'attempt');
+    assert.equal(payment.view, 'attempt');
+    assert.deepEqual(payment.order?.total, total);
   });
 });

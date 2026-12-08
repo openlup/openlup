@@ -77,18 +77,20 @@ ${sections.join('\n')}</html>\n`);
   return 0;
 }
 
-function readQuoteAmounts(waitForVisible: boolean) {
+function readQuoteAmounts({ waitForVisible, taxSelector, payableSelector }: {
+  waitForVisible: boolean; taxSelector: string; payableSelector: string;
+}) {
   const hasVisibleText = (element: Element, pattern: RegExp) => {
     if (!(element instanceof HTMLElement) || !element.checkVisibility({ visibilityProperty: true })) return false;
     const { width, height } = element.getBoundingClientRect();
     return width > 0 && height > 0 && pattern.test(element.innerText);
   };
   const summary = '[data-checkout-quote-summary]';
-  const taxRows = Array.from(document.querySelectorAll(`${summary} [data-quote-tax]`));
+  const taxRows = Array.from(document.querySelectorAll(`${summary} :is(${taxSelector})`));
   const taxVisible = taxRows.some(row =>
     Array.from(row.querySelectorAll('dt')).some(label => hasVisibleText(label, /\S/u)) &&
     Array.from(row.querySelectorAll('dd')).some(amount => hasVisibleText(amount, /[0-9]/u)));
-  const payableMarkers = Array.from(document.querySelectorAll(`${summary} [data-quote-payable]`));
+  const payableMarkers = Array.from(document.querySelectorAll(`${summary} :is(${payableSelector})`));
   const payableVisible = payableMarkers.some(marker => {
     const amounts = Array.from(marker.querySelectorAll('dd'));
     return (amounts.length ? amounts : [marker]).some(amount => hasVisibleText(amount, /[0-9]/u));
@@ -127,11 +129,13 @@ export async function captureState(browser: Browser, origin: string, proof: Awai
       })));
     const anchors = await createPageHandle(page, { origin }).anchors();
     if (state.id === 'checkout.tax_added') {
+      const taxSelector = `[data-quote-tax], [${storefrontAnchor.attribute.value}="${storefrontAnchor.value.tax_amount}"]`;
+      const payableSelector = `[data-quote-payable], [${storefrontAnchor.attribute.value}="${storefrontAnchor.value.payable_total}"]`;
       try {
-        await page.waitForFunction(readQuoteAmounts, true, { timeout: 5_000 });
+        await page.waitForFunction(readQuoteAmounts, { waitForVisible: true, taxSelector, payableSelector }, { timeout: 5_000 });
       } catch (error) {
         if (!(error instanceof errors.TimeoutError)) throw error;
-        const amounts = await page.evaluate(readQuoteAmounts, false);
+        const amounts = await page.evaluate(readQuoteAmounts, { waitForVisible: false, taxSelector, payableSelector });
         if (!amounts?.taxVisible) return { screenshot: null, anchors, warning: 'The reviewed tax and payable amounts did not become visible.' };
         if (!amounts.payableVisible) {
           const warning = amounts.payableMarked

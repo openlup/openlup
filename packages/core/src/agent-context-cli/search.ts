@@ -1,7 +1,7 @@
 // Opt-in development tool search engine for installed @openlup/* packages.
 // Kernel exports never import this file.
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   collectExportedSymbols,
   declaredSymbolMaturity,
@@ -30,7 +30,7 @@ export type SearchContextOptions = {
   };
 };
 
-const ignoredWords = new Set(["a", "an", "and", "are", "by", "do", "for", "from", "how", "in", "is", "of", "on", "or", "the", "to", "with", "czy", "dla", "gdzie", "i", "jak", "jest", "na", "oraz", "po", "przez", "się", "w", "z"]);
+const ignoredWords = new Set(["a", "an", "and", "are", "by", "do", "does", "for", "from", "how", "in", "is", "of", "on", "or", "the", "to", "what", "with", "czy", "dla", "gdzie", "i", "jak", "jest", "na", "oraz", "po", "przez", "się", "w", "z"]);
 const codeExtensions = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"]);
 const skippedDirectories = new Set(["node_modules", ".git", ".next", ".turbo", "coverage", "dist", "build", ".cache"]);
 const guideEntryLimit = 400;
@@ -39,6 +39,7 @@ const applicationFileLimit = 2500;
 export const DEFAULT_HIT_LIMIT = 8;
 export const MAX_HIT_LIMIT = 50;
 const apiReportHeading = /^`?packages\/[^/]+\/api\/[^/]+\.api\.md`?$/u;
+const versionQueryPattern = /\bv?\d+\.\d+/u;
 
 export function resolveHitLimit(limit: number | undefined): number {
   if (limit === undefined) return DEFAULT_HIT_LIMIT;
@@ -85,7 +86,17 @@ function lineNumber(text: string, offset: number): number {
   return count;
 }
 
-function markdownHits(item: InstalledPackage, fileName: string, query: string, terms: string[]): Hit[] {
+type Section = { file: string; fileName: string; title: string; start: number; end: number; body: string; packageName: string };
+
+function splitIdentifiers(text: string): string {
+  return text.replace(/([\p{Ll}\p{N}])([\p{Lu}])/gu, "$1 $2").toLowerCase();
+}
+
+function words(text: string): string[] {
+  return splitIdentifiers(text).match(/[\p{L}\p{N}]{2,}/gu) ?? [];
+}
+
+function markdownSections(item: InstalledPackage, fileName: string): Section[] {
   const file = join(item.root, fileName);
   const content = readText(file);
   if (!content) return [];
@@ -101,13 +112,54 @@ function markdownHits(item: InstalledPackage, fileName: string, query: string, t
     if (heading) headings.push({ index, title: heading[2]! });
   }
   if (!headings.length) headings.push({ index: 0, title: fileName });
+  return headings.map((heading, position) => {
+    const end = headings[position + 1]?.index ?? lines.length;
+    return { file, fileName, title: heading.title, start: heading.index + 1, end,
+      body: lines.slice(heading.index, end).join("\n"), packageName: item.name };
+  });
+}
+
+function rankSections(sections: Section[], query: string, terms: string[], task: string, exact: boolean): Hit[] {
+  const versionQuery = versionQueryPattern.test(query);
+  const history = versionQuery || /changelog|release notes/u.test(query);
+  const literal = exact || versionQuery;
+  const queryWords = new Set(words(task).filter(word => !ignoredWords.has(word)));
+  const matcher = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...queryWords].join("|")})(?![\\p{L}\\p{N}])`, "gu");
+  const documentFrequency = new Map<string, number>();
+  let totalLength = 0;
+  const candidates = literal ? [] : sections.map(section => {
+    const headings = new Set(words(`${section.title} ${basename(section.fileName, ".md")}`));
+    const length = section.body.length;
+    const matches = new Map<string, number>();
+    if (queryWords.size) for (const [word] of splitIdentifiers(section.body).matchAll(matcher)) matches.set(word, (matches.get(word) ?? 0) + 1);
+    for (const word of headings) if (queryWords.has(word)) matches.set(word, (matches.get(word) ?? 0) + 4);
+    for (const word of matches.keys()) documentFrequency.set(word, (documentFrequency.get(word) ?? 0) + 1);
+    totalLength += length;
+    return { matches, length };
+  });
+  const average = Math.max(1, totalLength / Math.max(1, sections.length));
   const hits: Hit[] = [];
-  for (const [position, heading] of headings.entries()) {
-    const endIndex = headings[position + 1]?.index ?? lines.length;
-    const body = lines.slice(heading.index, endIndex).join("\n");
-    const rawScore = relevance(heading.title, body, query, terms);
-    const score = !query.includes(".api.md") && apiReportHeading.test(heading.title.trim()) ? rawScore * 0.25 : rawScore;
-    if (score > 0) hits.push({ title: heading.title, file, start: heading.index + 1, end: endIndex, packageName: item.name, score, reason: `installed ${fileName}` });
+  for (const [index, section] of sections.entries()) {
+    const { file, fileName, title, start, end, body, packageName } = section;
+    let score = 0;
+    if (literal) score = relevance(title, body, query, terms);
+    else {
+      const { matches, length } = candidates[index]!;
+      if (!matches.size) continue;
+      for (const [word, count] of matches) {
+        const frequency = documentFrequency.get(word)!;
+        const idf = Math.log1p((sections.length - frequency + 0.5) / (frequency + 0.5));
+        score += idf * count * 2.2 / (count + 1.2 * (0.5 + 0.5 * length / average));
+      }
+      score *= matches.size / queryWords.size;
+      if (title.toLowerCase().includes(query)) score += 7;
+      else if (body.toLowerCase().includes(query)) score += 3;
+      score = 19 * score / (score + 7);
+      if (start === 1 && query.startsWith(`${title.toLowerCase()} `)) score += 4;
+    }
+    if (!history && /^docs\/guide\/upgrade\/v\d/u.test(fileName) && !query.includes(".api.md")) score *= 0.55;
+    if (!query.includes(".api.md") && apiReportHeading.test(title.trim())) score *= 0.25;
+    if (score > 0) hits.push({ title, file, start, end, packageName, score, reason: `installed ${fileName}` });
   }
   return hits;
 }
@@ -197,6 +249,8 @@ function exportHits(item: InstalledPackage, query: string, terms: string[], rawT
   const hits: Hit[] = [];
   const symbol = querySymbol(rawTask);
   const exportsOffset = item.manifest.indexOf('"exports"');
+  const realRoot = symbol ? realpathSync(item.root) : item.root;
+  const cleanedFiles = new Map<string, string>();
   for (const [subpath, target] of Object.entries(parsed.exports ?? {})) {
     const title = subpath === "." ? item.name : `${item.name}/${subpath.slice(2)}`;
     const offset = item.manifest.indexOf(JSON.stringify(subpath), exportsOffset);
@@ -213,22 +267,19 @@ function exportHits(item: InstalledPackage, query: string, terms: string[], rawT
     if (!matchedByName && symbol && target && typeof target === "object" && !Array.isArray(target)) {
       const typesTarget = (target as { types?: unknown }).types;
       if (typeof typesTarget === "string" && typesTarget.endsWith(".d.ts")) {
-        const realRoot = realpathSync(item.root);
         const entrypoint = resolve(item.root, typesTarget);
-        if (isContainedRegularFile(item.root, realRoot, entrypoint)) {
-          const exported = collectExportedSymbols(item.root, realRoot, entrypoint);
-          if (exported.has(symbol)) {
-            hits.push({
-              title: `${title} (${symbol})`,
-              file: join(item.root, "package.json"),
-              start: line,
-              end: line,
-              packageName: item.name,
-              score: 26,
-              reason: "declared public export",
-              ...declaredSymbolMaturity(item.root, entrypoint, symbol, subpathMaturity(item, subpath)),
-            });
-          }
+        const exported = collectExportedSymbols(item.root, realRoot, entrypoint, cleanedFiles);
+        if (exported.has(symbol)) {
+          hits.push({
+            title: `${title} (${symbol})`,
+            file: join(item.root, "package.json"),
+            start: line,
+            end: line,
+            packageName: item.name,
+            score: 26,
+            reason: "declared public export",
+            ...declaredSymbolMaturity(item.root, entrypoint, symbol, subpathMaturity(item, subpath)),
+          });
         }
       }
     }
@@ -298,6 +349,40 @@ function packageSourceHits(item: InstalledPackage, query: string, terms: string[
   return { hits, summary: { scope: "package-source", packageName: item.name, scannedFiles: seen, fileLimit, limitReached: seen >= fileLimit } };
 }
 
+function exactSourcePath(item: InstalledPackage, task: string): Hit | undefined {
+  const input = task.trim();
+  const path = input.startsWith(`${item.name}/`) ? input.slice(item.name.length + 1) : input;
+  if (!/^src\/(?:[\w.-]+\/)*[\w.-]+$/u.test(path) || path.split("/").some(part => part === "." || part === "..") || !codeExtensions.has(extname(path))) return undefined;
+  const file = join(item.root, path);
+  if (!isContainedRegularFile(item.root, realpathSync(item.root), file)) return undefined;
+  return { title: path, file, start: 1, end: 1, packageName: item.name, score: 30, reason: "exact installed source path" };
+}
+
+function linkedSourceHits(sections: Section[], selected: Hit[], packages: InstalledPackage[]): { guide: Hit; source: Hit }[] {
+  const leads: { guide: Hit; source: Hit }[] = [];
+  let remaining = 32;
+  for (const hit of selected) {
+    if (!hit.reason.startsWith("installed docs/guide/")) continue;
+    const section = sections.find(item => item.file === hit.file && item.start === hit.start);
+    if (!section) continue;
+    for (const match of section.body.matchAll(/\]\(https:\/\/github\.com\/openlup\/openlup\/blob\/openlup-core-v([^/]+)\/packages\/([a-z0-9-]+)\/(src\/[\w./-]+)(?:#L(\d+)(?:-L(\d+))?)?\)/gu)) {
+      if (match[1] !== packages[0]!.version) continue;
+      const pkg = packages.find(item => item.name === `@openlup/${match[2]}`);
+      const source = pkg && exactSourcePath(pkg, match[3]!);
+      if (!source || leads.some(lead => lead.source.file === source.file)) continue;
+      const start = Number(match[4] ?? 1);
+      const end = Number(match[5] ?? start);
+      if (remaining-- === 0) return leads;
+      const content = readFileSync(source.file, "utf8");
+      const lines = content ? content.replace(/\r?\n$/u, "").split(/\r?\n/u).length : 0;
+      if (start < 1 || end < start || end > lines) continue;
+      leads.push({ guide: hit, source: { ...source, start, end, owner: `${section.fileName}:${hit.start}`, reason: "linked installed source", score: hit.score } });
+      if (leads.length === 2) return leads;
+    }
+  }
+  return leads;
+}
+
 export function searchContext(
   cwd: string,
   task: string,
@@ -314,28 +399,33 @@ export function searchContext(
   const terms = tokens(task);
   if (!terms.length) throw new Error("Give a specific task, path or symbol to search");
   const scans: ScanSummary[] = [];
-  const hits = packages.flatMap((item) => {
-    const packageHits = [
-      ...markdownHits(item, "AGENTS.md", query, terms),
-      ...markdownHits(item, "README.md", query, terms),
-      ...(item.name === "@openlup/core" ? [
-        ...markdownHits(item, "docs/SUBSCRIPTION_ENGINE.md", query, terms),
-        ...guideFiles(item).flatMap((file) => markdownHits(item, file, query, terms)),
-      ] : []),
-      ...(terms.some((term) => /upgrad|migrat|release|wersj/u.test(term)) ? markdownHits(item, "CHANGELOG.md", query, terms) : []),
-    ];
+  const exactPaths = includePackageCode ? packages.flatMap(item => exactSourcePath(item, task) ?? []) : [];
+  const exactSymbol = querySymbol(task) === task.trim();
+  const sections: Section[] = [];
+  const hits = packages.flatMap(item => exportHits(item, query, terms, task));
+  const verifiedPackages = new Set(exactSymbol ? hits.filter(hit => hit.title.endsWith(` (${task.trim()})`)).map(hit => hit.packageName) : []);
+  const exactLookup = exactSymbol && (verifiedPackages.size > 0 || /[A-Z_$]/u.test(task));
+  for (const item of packages) {
+    const files = ["AGENTS.md", "README.md"];
+    if (item.name === "@openlup/core") files.push("docs/SUBSCRIPTION_ENGINE.md", ...guideFiles(item));
+    if (terms.some((term) => /upgrad|migrat|release|changelog|wersj/u.test(term))) files.push("CHANGELOG.md");
+    sections.push(...files.flatMap(file => markdownSections(item, file)));
+    if (exactPaths.length || verifiedPackages.has(item.name)) continue;
     const declarations = declarationHits(item, task, declarationsLimit);
     if (declarations.summary) scans.push(declarations.summary);
-    packageHits.push(...declarations.hits, ...exportHits(item, query, terms, task));
-    return packageHits;
-  });
+    hits.push(...declarations.hits.map(hit => exactSymbol && !exactLookup ? { ...hit, score: 2 } : hit));
+  }
+  hits.push(...rankSections(sections, query, terms, task, exactLookup || query.includes(".api.md")));
   if (includeCode) {
     const result = applicationHits(cwd, query, terms, appLimit);
     hits.push(...result.hits);
     if (result.summary) scans.push(result.summary);
   }
   if (includePackageCode) {
-    for (const item of packages) {
+    if (exactPaths.length) {
+      hits.push(...exactPaths);
+      for (const { packageName } of exactPaths) scans.push({ scope: "package-source", packageName, scannedFiles: 1, fileLimit: packageSourceLimit, limitReached: packageSourceLimit === 1 });
+    } else for (const item of packages) {
       const result = packageSourceHits(item, query, terms, packageSourceLimit);
       hits.push(...result.hits);
       if (result.summary) scans.push(result.summary);
@@ -344,6 +434,8 @@ export function searchContext(
   hits.sort((left, right) => right.score - left.score || left.file.localeCompare(right.file) || left.start - right.start);
   const unique = new Set<string>();
   const apiDiffFiles = new Set<string>();
+  const guideFilesSeen = new Set<string>();
+  const overflow: Hit[] = [];
   const selected = hits.filter((hit) => {
     const key = `${hit.file}:${hit.start}:${hit.end}`;
     if (unique.has(key)) return false;
@@ -352,8 +444,27 @@ export function searchContext(
       if (apiDiffFiles.has(hit.file)) return false;
       apiDiffFiles.add(hit.file);
     }
+    if (!exactLookup && !query.includes(".api.md") && hit.reason.startsWith("installed docs/guide/") && !versionQueryPattern.test(query)) {
+      const guideKey = apiReportHeading.test(hit.title.trim()) ? `${hit.file}:api` : hit.file;
+      if (guideFilesSeen.has(guideKey)) { overflow.push(hit); return false; }
+      guideFilesSeen.add(guideKey);
+    }
     return true;
-  }).slice(0, hitLimit);
+  });
+  const leading = new Set(selected.slice(0, 3).map(hit => hit.file));
+  const alternate = overflow.find(hit => leading.has(hit.file));
+  if (alternate) selected.splice(Math.max(3, hitLimit - 1), 0, alternate);
+  selected.push(...overflow.filter(hit => hit !== alternate));
+  selected.splice(hitLimit);
+  if (includePackageCode && !exactLookup && !exactPaths.length) {
+    const leads = linkedSourceHits(sections, selected.slice(0, hitLimit - 1), packages);
+    if (leads.length) {
+      const linked = new Set(leads.map(lead => lead.source.file));
+      const withLeads = selected.filter(hit => !linked.has(hit.file))
+        .flatMap(hit => [hit, ...leads.filter(lead => lead.guide === hit).map(lead => lead.source)]);
+      selected.splice(0, selected.length, ...withLeads.slice(0, hitLimit));
+    }
+  }
   return { version: packages[0]!.version, packages: packages.map((item) => item.name), hits: selected, scans };
 }
 

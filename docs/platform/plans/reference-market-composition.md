@@ -625,7 +625,7 @@ PostgreSQL fixture witnesses. New R3 cases remain in new files.
 | `src/checkout/composer/configuratorDraftCodec.test.ts` | `4b113f3308b2fe3b8650353f020535d10cf74b67` |
 | `src/checkout/composer/configuratorPricing.test.ts` | `d9646bbb8e674e5d99f7a6eaf59bae2b85871d4a` |
 | `src/checkout/composer/marketIdentityPersistence.test.ts` | `cfc7dba7ba703102735d5238ace44a96a335cfa0` |
-| `src/components/shipping/shippingConsumer.test.tsx` | `6cfb2ff6da2424523b551acf76439bc31231a9a9` |
+| `tests/postgres/shippingConsumer.test.tsx` | `6cfb2ff6da2424523b551acf76439bc31231a9a9` |
 | `src/domains/address-canon/addressCanonClient.test.ts` | `5d98d8406f20f3920be14a9b91697bfc53d96c5b` |
 | `src/domains/address-canon/contracts.test.ts` | `7e410e8b917d86ab779dc042088ee29640912a22` |
 | `src/lib/currency/fiscalProfile.test.ts` | `a7d0cd8816a24f2cc45f92f9e376b0727e05c49a` |

@@ -6,12 +6,21 @@ import { delimiter, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { pathToFileURL } from "node:url";
 
-export const DEFAULT_LOCAL_ESLINT_CONCURRENCY = "2";
+export const DEFAULT_LOCAL_ESLINT_CONCURRENCY = "4";
 export const MAX_GATED_ESLINT_CONCURRENCY = 4;
 
 const hasExplicitConcurrency = (argv) => argv.some(
   (arg) => arg === "--concurrency" || arg.startsWith("--concurrency="),
 );
+
+const hasExplicitCache = (argv) => argv.some(
+  (arg) => arg === "--cache" || arg === "--no-cache" || arg.startsWith("--cache-"),
+);
+
+export function resolveEslintCacheArgs(argv, env = processEnvironment) {
+  if (env.CI === "true" || hasExplicitCache(argv)) return [];
+  return ["--cache", "--cache-strategy", "content"];
+}
 
 const isValidConcurrency = (value) => value === "auto" || value === "off" || /^[1-9][0-9]*$/u.test(value);
 
@@ -42,7 +51,12 @@ export function resolveEslintConcurrency(argv, env = processEnvironment) {
  */
 export function eslintInvocation(argv, env = processEnvironment, cwd = process.cwd()) {
   const concurrency = resolveEslintConcurrency(argv, env);
-  const args = concurrency ? ["--concurrency", concurrency, ...argv] : [...argv];
+  const cacheArgs = resolveEslintCacheArgs(argv, env);
+  const args = [
+    ...(concurrency ? ["--concurrency", concurrency] : []),
+    ...cacheArgs,
+    ...argv,
+  ];
   const binName = process.platform === "win32" ? "eslint.cmd" : "eslint";
   const localBin = join(resolve(cwd), "node_modules", ".bin", binName);
   const command = existsSync(localBin) ? localBin : binName;

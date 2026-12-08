@@ -80,7 +80,7 @@ For filesystem object storage, the default blob binder reads `BLOB_FS_ROOT` and
 `BLOB_FS_BASE_URL`; both must be set or the port stays unbound. Keep durable
 objects in the selected storage boundary separately from the built browser
 assets. `PLATFORM_BLOB` selects an allowed storage override for the bundle.
-The [configuration catalogue](https://github.com/openlup/openlup/blob/openlup-core-v1.8.0/config/environment-variables.json)
+The [configuration catalogue](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/config/environment-variables.json)
 records registered keys; each selected adapter owns its additional runtime
 inputs. Do not assume one deployment's environment is a package-wide contract.
 
@@ -125,6 +125,10 @@ page. A client that ignores paging returns its first page again on the second
 request; only that exact repeat (same names and folder flags, in order) ends
 the folder with the first page. Any other repeat or overlap is refused with
 `blob_list_pagination_invalid`.
+
+The Vercel adapter's `listDetailed(prefix)` also collects all pages and
+rejects invalid continuation. It returns entries with `pathname`, `url` and
+`uploadedAt` in provider order.
 
 To use the composer's `supabase` binding, inject `createSupabaseClient`; it
 uses data-gateway settings, the service-role key and disabled session

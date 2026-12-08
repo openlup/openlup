@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { captureCompletionEntry } from '@starter/shared/checkout-browser';
 import { configuration } from '@starter/shared/transport';
 import { routes } from '@starter/shared/routes';
+import './style.css';
 import { CheckoutView } from './checkout';
 import { CompletionView } from './recovery';
 

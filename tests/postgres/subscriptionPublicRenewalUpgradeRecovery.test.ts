@@ -25,7 +25,6 @@ import {
   later,
   now,
   retire,
-  requireIsolatedRenewalContainer,
   rpc,
   stock,
   transaction,
@@ -67,8 +66,6 @@ import {
   prepareWebhookRenewal,
   generationAcl,
 } from "./subscriptionPublicRenewalCases.js";
-
-requireIsolatedRenewalContainer();
 
 beforeEach(async () => {
   await retire();

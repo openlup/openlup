@@ -1,5 +1,4 @@
 import type { StorefrontVerdict } from "../../lifecycle/index.js";
-
 import type { StorefrontScenario } from "../registry/index.js";
 
 export type { StorefrontScenario } from "../registry/index.js";

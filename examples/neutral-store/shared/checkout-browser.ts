@@ -35,6 +35,13 @@ export type BrowserCheckoutFlowOptions = Pick<CheckoutFlowOptions,
   'config' | 'locale' | 'money' | 'cancelPath' | 'entry' | 'transport' | 'sandboxPayments' | 'readConsent'>
   & Partial<Pick<CheckoutFlowOptions, 'isQuote' | 'sandboxEligibility'>>;
 
+/** Select the single continuation element carrying `storefrontAnchor.action.continue_payment`. */
+export function continuePaymentTarget({ hasPanelLink, hasBodyLink, hasResume }: {
+  hasPanelLink: boolean; hasBodyLink: boolean; hasResume: boolean;
+}): 'panel' | 'link' | 'resume' | null {
+  return hasPanelLink ? 'panel' : hasBodyLink ? 'link' : hasResume ? 'resume' : null;
+}
+
 /** One flow for one mounted checkout or payment-status surface. Dispose it when the surface unmounts. */
 export function createBrowserCheckoutFlow(options: BrowserCheckoutFlowOptions): CheckoutFlow {
   // The fixture preview's tax-exclusive review reads its quote again right before create.

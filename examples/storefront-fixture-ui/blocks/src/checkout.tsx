@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { continuationMessage } from '@starter/shared/checkout-browser';
+import { continuePaymentTarget, continuationMessage } from '@starter/shared/checkout-browser';
 import type {
   AnswerLines, CheckoutContinuationText, CheckoutFlow, PanelStatus, ReviewBuyer, ReviewSnapshot,
 } from '@starter/shared/checkout-flow';
@@ -10,11 +10,11 @@ import { routes } from '@starter/shared/routes';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { createCheckoutFlow } from './bindings';
-import { useCheckoutFlow } from './use-snapshot';
-import { CardPayment, Output, Refusal, StateLine, displayAmount } from './payment-status';
+import { useCheckoutFlow, usePresentedReview } from './use-snapshot';
+import { CardPayment, Output, Refusal, StateLine, displayAmount, usePaymentRegionFocus } from './payment-status';
 
 type Cart = NonNullable<ReturnType<typeof readCart>>;
-const { action, attribute, field } = storefrontAnchor;
+const { action, attribute, field, value: valueAnchor } = storefrontAnchor;
 const reviewCopy = {
   loading: 'Checking your total…',
   refresh: 'The total changed. Review it and accept the terms again.',
@@ -65,8 +65,8 @@ function Summary({ quote, locale }: { quote: NonNullable<ReviewSnapshot['quote']
     <ul>{quote.lines.map(line => <li key={line.sku}>{line.quantity} × {line.sku}</li>)}</ul>
     <dl>
       <div><dt>Shipping</dt><dd>{money(quote.shippingMinor)}</dd></div>
-      {quote.taxMinor !== undefined && <div data-review-tax=""><dt>{quote.taxIncluded === false ? 'Tax' : 'Tax included'}</dt><dd>{money(quote.taxMinor)}</dd></div>}
-      <div data-review-total=""><dt>Total</dt><dd>{money(quote.totalMinor)}</dd></div>
+      {quote.taxMinor !== undefined && <div {...{ [attribute.value]: valueAnchor.tax_amount }}><dt>{quote.taxIncluded === false ? 'Tax' : 'Tax included'}</dt><dd>{money(quote.taxMinor)}</dd></div>}
+      <div className="payable-total" {...{ [attribute.value]: valueAnchor.payable_total }}><dt>Total</dt><dd>{money(quote.totalMinor)}</dd></div>
       {typeof quote.secondTotalMinor === 'number' && <div><dt>{reviewCopy.second}</dt><dd>{money(quote.secondTotalMinor)}</dd></div>}
     </dl>
   </section>;
@@ -119,6 +119,8 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
   const form = useRef<HTMLFormElement>(null);
   const consent = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const paymentRegion = useRef<HTMLDivElement>(null);
+  const paymentHeading = useRef<HTMLHeadingElement>(null);
   const [flow, snapshot] = useCheckoutFlow(() => createCheckoutFlow({
     config, locale, money: minor => displayAmount(minor, config.market.currency, locale),
     cancelPath: `${routes.account[locale]}#subscriptions`, entry: { kind: 'checkout', mode: cart.mode }, sandboxPayments,
@@ -130,22 +132,23 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
   const { review } = snapshot;
 
   useEffect(() => listen(flow, form.current!, consent, cart), [cart, flow]);
-  // Assent was withdrawn: the consent control clears.
-  useLayoutEffect(() => { if (consent.current) consent.current.checked = false; }, [review.clears]);
-  // The amount and any disclosure are on screen, with or without the refresh notice: assent may now apply to this revision.
-  useLayoutEffect(() => {
-    if (review.kind === 'ready') flow.markReviewPresented(review.revision);
-  }, [flow, review.kind, review.render, review.revision]);
+  usePresentedReview(flow, review, consent);
   const view = snapshot.checkout;
   const focus = view?.panel.focus ?? 0;
   useEffect(() => { if (focus > 0) panel.current?.focus(); }, [focus]);
+  const hasPaymentStatus = Boolean(view && !view.links.hidden && view.links.content.kind !== 'none');
+  usePaymentRegionFocus(paymentRegion, paymentHeading, hasPaymentStatus,
+    `${snapshot.paymentView}:${view?.links.content.kind ?? 'none'}`);
   if (!view) return null;
 
   const { choices, separate } = snapshot.continuation;
   const content = view.links.content;
   // At most one visible element carries the continue-payment action: the payment link when one is shown, else resume.
-  const carrier = view.panel.shown && showsLink(view.panel.status) ? 'panel'
-    : content.kind === 'link' ? 'link' : view.panel.shown && choices !== 'none' ? 'resume' : null;
+  const carrier = continuePaymentTarget({
+    hasPanelLink: view.panel.shown && showsLink(view.panel.status),
+    hasBodyLink: content.kind === 'link',
+    hasResume: view.panel.shown && choices !== 'none',
+  });
   const continueOn = (place: typeof carrier) => carrier === place ? { [attribute.action]: action.continue_payment } : {};
   const status = view.panel.status;
   const fields = buyerFields(config);
@@ -173,6 +176,8 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
               {...{ [attribute.field]: input.anchor }} required={!('optional' in input) || !input.optional} />
           </label>)}
         </div>
+        {/* Present the reviewed total and tax breakdown before recurring disclosure, consent, and submission in DOM and visual order. */}
+        {content.kind !== 'card' && <Review review={review} locale={locale} />}
         {review.kind === 'ready' && review.disclosure && <section aria-label="Subscription renewal terms" data-rosca-disclosure=""
           data-disclosure-version={review.disclosure.disclosureVersion} data-disclosure-bytes={review.disclosure.byteLength}
           data-pricing-mode={review.disclosure.pricingMode}>
@@ -193,11 +198,10 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
           <Output output={view.output} text={text} answer={lines => <OrderLines lines={lines} withLink={false} text={text} locale={locale} />} />
         </div>
       </form>
-      {/* The order's own total replaces the quote once the card form shows it. */}
-      {content.kind !== 'card' && <Review review={review} locale={locale} />}
     </div>
     <StateLine anchor={view.stateAnchor} locale={locale} />
-    <div aria-live="polite" data-payment-element-host="" hidden={view.links.hidden}>
+    <div ref={paymentRegion} aria-live="polite" data-payment-element-host="" hidden={!hasPaymentStatus}>
+      <h2 ref={paymentHeading} tabIndex={-1}>Payment status</h2>
       {content.kind === 'link' && <a className="button-link" href={routes.completion[locale]} {...continueOn('link')}>Complete payment</a>}
       {content.kind === 'answer' && <OrderLines lines={content.lines} withLink={false} text={text} locale={locale} />}
       {content.kind === 'card' && <CardPayment key={content.card.id} card={content.card} locale={locale} />}

@@ -245,7 +245,7 @@ async function checkMergedLandingToolchain(cwd, head, run, carrierEnv, diagnosti
   const toolchainInputs = ['.nvmrc', '.npmrc', 'package.json', 'package-lock.json', 'config/openlup-packages.json', 'scripts/agent-review-landing.mjs',
     ...DEFAULT_INCREMENTAL_PACKAGES.map(directory => `${directory}/package.json`)];
   if (await git(cwd, '--literal-pathspecs', 'diff', '--name-only', '-z', head, '--', ...toolchainInputs)) {
-    const install = [process.execPath, carrierNpmCli(), 'ci'];
+    const install = [process.execPath, carrierNpmCli(), 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'];
     const gated = resolveResourceGateInvocation({
       cwd,
       profile: 'openlup:landing-build',

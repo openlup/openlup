@@ -147,6 +147,45 @@ export function createStarterPersonalDataRegistry(additional: readonly PersonalD
   });
 }
 
+export interface OwnedPaymentRailModuleLike {
+  readonly ownedPaymentAdapters?: readonly PaymentAdapter[] | undefined;
+  readonly ownedPaymentElement?: OwnedPaymentElement | undefined;
+  readonly createOwnedPaymentRail?: (input?: {
+    adapters?: readonly PaymentAdapter[];
+    executor?: PaymentProviderExecutor;
+    railMode?: 'test' | 'live';
+    truth?: PostgresPaymentTruthOptions;
+    resolveMethodOwner?: Parameters<typeof createPostgresProviderPaymentRail>[0]['resolveMethodOwner'];
+    resolveSavedMethodOwner?: Parameters<typeof createPostgresProviderPaymentRail>[0]['resolveSavedMethodOwner'];
+    composeWebhook?: Parameters<typeof createPostgresProviderPaymentRail>[0]['composeWebhook'];
+    afterProcessed?: Parameters<typeof createPostgresProviderPaymentRail>[0]['afterProcessed'];
+  }) => { mode: 'sandbox' | 'provider'; rails: ReadonlyMap<string, PostgresProviderPaymentRail> };
+}
+
+/** Resolves the configured payment adapter and browser payment element from options or owned/payment-rail.ts. */
+export function resolveOwnedPaymentComposition(
+  ownedRailModule: OwnedPaymentRailModuleLike | undefined,
+  options?: {
+    paymentRail?: PostgresProviderPaymentRail;
+    paymentAdapter?: PaymentAdapter;
+    paymentElement?: ApplicationBindings['paymentElement'];
+  },
+): {
+  configuredPaymentAdapter: PaymentAdapter | undefined;
+  paymentElement: ApplicationBindings['paymentElement'];
+} {
+  const ownedAdapters = ownedRailModule?.ownedPaymentAdapters ?? [];
+  if (!options?.paymentAdapter && ownedAdapters.length > 1) {
+    throw new RangeError('starter_multiple_payment_adapters_unsupported: configure at most one adapter in ownedPaymentAdapters.');
+  }
+  const configuredPaymentAdapter = options?.paymentAdapter ?? ownedAdapters[0];
+  let paymentElement = options?.paymentElement;
+  if (!paymentElement && (options?.paymentRail || configuredPaymentAdapter) && ownedRailModule) {
+    paymentElement = ownedRailModule.ownedPaymentElement;
+  }
+  return { configuredPaymentAdapter, paymentElement };
+}
+
 /** Local demonstration only. Publication uses a private credential on the same database. */
 export async function composeNativeBindings(connectionString: string, origin: OriginPolicy, config: StoreConfig, quoteAcceptanceKeyring?: PromotionAcceptanceKeyring,
   publicationPassword?: string, options?: {
@@ -173,27 +212,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       + 'Fix: Pass the selected StoreConfig as argument three and the optional keyring as argument four.\n'
       + 'Recheck: Rerun the same readiness check or startup after correcting the call.');
   }
-  let paymentElement = options?.paymentElement;
   // Computed specifiers let upgraded stores typecheck without optional owned seam modules.
   const ownedRail = new URL('../owned/payment-rail.ts', import.meta.url);
   const ownedRailModule = existsSync(ownedRail)
-    ? await import(ownedRail.href) as {
-      ownedPaymentElement?: OwnedPaymentElement | undefined;
-      createOwnedPaymentRail?: (input?: {
-        adapters?: readonly PaymentAdapter[];
-        executor?: PaymentProviderExecutor;
-        railMode?: 'test' | 'live';
-        truth?: PostgresPaymentTruthOptions;
-        resolveMethodOwner?: Parameters<typeof createPostgresProviderPaymentRail>[0]['resolveMethodOwner'];
-        resolveSavedMethodOwner?: Parameters<typeof createPostgresProviderPaymentRail>[0]['resolveSavedMethodOwner'];
-        composeWebhook?: Parameters<typeof createPostgresProviderPaymentRail>[0]['composeWebhook'];
-        afterProcessed?: Parameters<typeof createPostgresProviderPaymentRail>[0]['afterProcessed'];
-      }) => { mode: 'sandbox' | 'provider'; rails: ReadonlyMap<string, PostgresProviderPaymentRail> };
-    }
+    ? await import(ownedRail.href) as OwnedPaymentRailModuleLike
     : undefined;
-  if (!paymentElement && (options?.paymentRail || options?.paymentAdapter) && ownedRailModule) {
-    paymentElement = ownedRailModule.ownedPaymentElement;
-  }
+  const { configuredPaymentAdapter, paymentElement } = resolveOwnedPaymentComposition(ownedRailModule, options);
   const ownedFulfillment = new URL('../owned/fulfillment-adapter.ts', import.meta.url);
   const ownedFulfillmentComposition = existsSync(ownedFulfillment)
     ? (await import(ownedFulfillment.href) as {
@@ -351,10 +375,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const webhookActivation = createInitialPurchaseActivation(pool);
   const paymentMethodStore = createPostgresPaymentMethodStore(pool);
   const activePaymentRail = options?.paymentRail
-    ?? (options?.paymentAdapter
+    ?? (configuredPaymentAdapter
       ? (() => {
-        const adapter = options.paymentAdapter;
-        const mode = options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
+        const adapter = configuredPaymentAdapter;
+        const mode = options?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
         const codec = createNativeRenewalCodec();
         const withRenewalTx = careTransaction(pool);
         const settlement = (db: PgQueryExecutor) => createPostgresRenewalSettlementPort(db, codec, withRenewalTx);
@@ -680,7 +704,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ? { mode: 'provider' as const, providerKinds: [activePaymentRail.provider] }
     : ownedRailModule?.createOwnedPaymentRail
       ? (() => {
-        const sandbox = ownedRailModule.createOwnedPaymentRail();
+        const sandbox = ownedRailModule.createOwnedPaymentRail({ adapters: [] });
         return { mode: sandbox.mode, providerKinds: [...sandbox.rails.keys()] };
       })()
       : undefined;

@@ -46,8 +46,11 @@ const STOREFRONT_EXPORTS = {
   PaymentElementView: { kind: "type", experimental: true },
   attachPaymentElement: { kind: "value", experimental: true },
   StorefrontAnchor: { kind: "type", experimental: true },
+  StorefrontValueName: { kind: "type", experimental: true },
   createPurchaseContinuation: { kind: "value", experimental: true },
+  isLateCreatePending: { kind: "value", experimental: true },
   PurchaseContinuation: { kind: "type", experimental: true },
+  PurchaseContinuationBindings: { kind: "type", experimental: true },
   PurchaseContinuationSnapshot: { kind: "type", experimental: true },
 } as const satisfies Record<string, { kind: "type" | "value"; experimental: boolean }>;
 
@@ -89,6 +92,16 @@ it("exposes runtime values only for the listed values", async () => {
   expect(Object.keys(entry).sort()).toEqual(names(name => STOREFRONT_EXPORTS[name].kind === "value"));
 });
 
+it("evaluates isLateCreatePending purely from injected clock and non-negative bounds", async () => {
+  const { isLateCreatePending } = await import("../../src/storefront/index.js");
+  expect(isLateCreatePending({ clock: { now: () => 24_999 }, submittedAtMs: 0, requestTimeoutMs: 10_000, lateCreateMs: 15_000 })).toBe(true);
+  expect(isLateCreatePending({ clock: { now: () => 25_000 }, submittedAtMs: 0, requestTimeoutMs: 10_000, lateCreateMs: 15_000 })).toBe(false);
+  expect(isLateCreatePending({ clock: { now: () => 100 }, submittedAtMs: 500, requestTimeoutMs: 10_000, lateCreateMs: 15_000 })).toBe(true);
+  expect(isLateCreatePending({ clock: { now: () => Number.NaN }, submittedAtMs: 0, requestTimeoutMs: 10_000, lateCreateMs: 15_000 })).toBe(false);
+  expect(isLateCreatePending({ clock: { now: () => 1_000 }, submittedAtMs: 0, requestTimeoutMs: -1, lateCreateMs: 15_000 })).toBe(false);
+  expect(isLateCreatePending({ clock: { now: () => 1_000 }, submittedAtMs: 0, requestTimeoutMs: 10_000, lateCreateMs: -1 })).toBe(false);
+});
+
 it("brands without validating", async () => {
   const { toAttemptNumber, toCommandKey, toContinuationId } = await import("../../src/storefront/index.js");
   for (const value of ["", "arbitrary value", " x ", "MiXeD-Case", "not-a-uuid"]) {
@@ -102,7 +115,7 @@ it("holds the anchor names as frozen strings", async () => {
   const { storefrontAnchor } = await import("../../src/storefront/index.js");
   const grammar = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
   expect(Object.isFrozen(storefrontAnchor)).toBe(true);
-  expect(Object.keys(storefrontAnchor)).toEqual(["attribute", "action", "state", "field"]);
+  expect(Object.keys(storefrontAnchor)).toEqual(["attribute", "action", "state", "field", "value"]);
   for (const group of Object.values(storefrontAnchor)) {
     expect(Object.isFrozen(group)).toBe(true);
     for (const leaf of Object.values(group)) expect(typeof leaf).toBe("string");
@@ -110,7 +123,7 @@ it("holds the anchor names as frozen strings", async () => {
   expect(storefrontAnchor.attribute).toEqual({
     action: "data-openlup-action", state: "data-openlup-state", field: "data-openlup-field", value: "data-openlup-value",
   });
-  for (const group of [storefrontAnchor.action, storefrontAnchor.state, storefrontAnchor.field]) {
+  for (const group of [storefrontAnchor.action, storefrontAnchor.state, storefrontAnchor.field, storefrontAnchor.value]) {
     for (const [key, leaf] of Object.entries(group)) {
       expect(leaf).toBe(key);
       expect(leaf).toMatch(grammar);
@@ -120,5 +133,7 @@ it("holds the anchor names as frozen strings", async () => {
   expect(Object.keys(storefrontAnchor.state)).toEqual(["awaiting_payment", "details_changed", "awaiting_authority", "declined", "paid", "paid_pending_activation",
     "payment_form_unavailable", "payment_form_loading", "payment_form_ready", "payment_form_failed"]);
   expect(Object.keys(storefrontAnchor.field)).toEqual(["email", "first_name", "last_name", "phone", "address_line1", "address_line2", "city", "postal_code", "address_region", "terms_accepted"]);
+  expect(Object.keys(storefrontAnchor.value)).toEqual(["payable_total", "recurring_total", "delivery_amount", "tax_amount", "first_order_total", "cadence", "terms_revision"]);
   expect(storefrontAnchor.action.proceed_to_checkout).toBe("proceed_to_checkout");
+  expect(storefrontAnchor.value.payable_total).toBe("payable_total");
 });

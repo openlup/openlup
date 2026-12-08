@@ -166,6 +166,7 @@ export default defineConfig({
             // Cross-boundary browser/application gates may exercise src and
             // injected server fakes without living inside either domain.
             "tests/stripe/**/*.{test,spec}.tsx",
+            "tests/postgres/**/*.{test,spec}.tsx",
           ],
           // Spelled out only so the exact exclusions above can be appended; the
           // rest is Vitest's own default, which this project used implicitly.

@@ -1,0 +1,6 @@
+id: starter-no-legacy-review-anchor-tsx
+valid:
+  - 'const row = <div {...{ [storefrontAnchor.attribute.value]: storefrontAnchor.value.payable_total }} />;'
+invalid:
+  - 'const row = <div data-review-total="" />;'
+  - 'const total = page.locator("[data-review-total]");'

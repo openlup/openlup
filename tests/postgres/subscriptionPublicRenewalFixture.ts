@@ -177,7 +177,12 @@ async function withFreshRenewalDatabase<T>(name: string, work: (target: {
 
 export function loginConnection(connectionString: string, login: string) {
   const url = new URL(connectionString);
-  url.username = login; url.password = secret;
+  const leaseUrl = brokerLease && runtimeUrl ? new URL(runtimeUrl) : null;
+  const usesBrokerRuntime = Boolean(
+    brokerLease && leaseUrl && url.hostname === leaseUrl.hostname && url.port === leaseUrl.port && login === brokerLease.runtimeLogin,
+  );
+  url.username = login;
+  url.password = usesBrokerRuntime ? brokerLease!.rolePassword : secret;
   url.searchParams.delete("options");
   return url.toString();
 }
