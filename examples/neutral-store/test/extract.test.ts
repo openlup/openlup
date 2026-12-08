@@ -522,6 +522,7 @@ test('scaffold declares a split client, lists blocks and refuses to replace owne
     await readFile(resolve(target, 'templates/owned-client/unit', file)), file);
   assert(!files.some(file => /(?:^|\/)package(?:-lock)?\.json$/u.test(file)));
   assert(!(await readdir(resolve(target, 'owned'))).some(file => file.startsWith('.scaffold-')));
+  assert(files.includes('src/style.css'), 'scaffold should copy default stylesheet');
   const file = resolve(target, 'owned/client/src/checkout.tsx');
   const edit = Buffer.concat([await readFile(file), Buffer.from('\n// Store edit\n')]);
   await writeFile(file, edit);
@@ -540,6 +541,16 @@ test('scaffold prints the declaration for an edited proof file and preserves its
   assert.match(result.stdout, /Merge these entries into owned\/storefront-proof\.json/u);
   assert.equal(JSON.parse(result.stdout.slice(result.stdout.indexOf('\n') + 1)).host.client.directory, 'owned/client');
   assert.equal(await readFile(path, 'utf8'), proof);
+}));
+
+test('scaffolded client source typechecks cleanly against generated client types', () => withExtractedMarket(target => {
+  const scaffold = spawnSync('./lifecycle', ['scaffold', 'client'], { cwd: target, encoding: 'utf8' });
+  assert.equal(scaffold.status, 0, scaffold.stderr);
+  const tsc = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
+  const declarations = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.client-types.json'], { cwd: target, encoding: 'utf8' });
+  assert.equal(declarations.status, 0, declarations.stderr + declarations.stdout);
+  const check = spawnSync(process.execPath, [tsc, '--noEmit', '-p', 'owned/client/tsconfig.json'], { cwd: target, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr + check.stdout);
 }));
 
 test('scaffold creates a complete declaration when the proof file is absent', () => withScaffold(async (target, run) => {

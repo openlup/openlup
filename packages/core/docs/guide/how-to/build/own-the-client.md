@@ -21,9 +21,12 @@ listing.
 ## Copy the checkout client
 
 After `npm ci` at the application root, run `./lifecycle scaffold client`.
-The command copies checkout, payment status and recovery to `owned/client/`
+The command copies checkout, payment status, recovery and their default
+stylesheet `src/style.css` to `owned/client/`
 and declares them in `owned/storefront-proof.json` if it is absent or matches
-the exact shipped bytes. If you have edited the file, merge the printed
+the exact shipped bytes. Replace `owned/client/src/style.css` to restyle the
+copied UI while meeting keyboard, focus, `320px`/`200%` reflow and payment-term
+readability rules described in the starter's customization guide. If you have edited the printed proof file, merge the printed
 `host` entries. Use `./lifecycle scaffold client --list --json` to see the
 available blocks and their anchors.
 
