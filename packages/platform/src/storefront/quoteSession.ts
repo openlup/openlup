@@ -141,11 +141,15 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     return snapshot;
   };
 
+  const hasCompleteSubscriptionTerms = (quote: QuoteView): boolean =>
+    quote.mode !== "subscription"
+    || (quote.cadenceDays !== null && quote.recurringTotal !== null && quote.disclosures.length > 0);
+
   const evaluateSubmit = (quote: QuoteView | null, consentAccepted: boolean, status: QuoteSessionSnapshot["status"]): {
     acceptable: boolean;
     canSubmit: boolean;
   } => {
-    if (!quote || status !== "current" || isExpired(quote, bindings.clock.now())) {
+    if (!quote || status !== "current" || isExpired(quote, bindings.clock.now()) || !hasCompleteSubscriptionTerms(quote)) {
       return { acceptable: false, canSubmit: false };
     }
     const acceptable = quote.notAcceptableReason === null;
@@ -154,22 +158,25 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     return { acceptable: true, canSubmit: !consentRequired || consentAccepted };
   };
 
+  const expireInPlace = (): boolean => {
+    if (disposed || !snapshot.quote || !isExpired(snapshot.quote, bindings.clock.now())) return false;
+    if (snapshot.requestKey !== null) cache.delete(snapshot.requestKey);
+    reviewedFingerprint = null;
+    snapshot = Object.freeze({
+      status: "expired",
+      requestKey: snapshot.requestKey,
+      quote: null,
+      consentAccepted: false,
+      acceptable: false,
+      canSubmit: false,
+      errorCode: snapshot.errorCode,
+    });
+    return true;
+  };
+
   const checkExpiry = (): QuoteSessionSnapshot => {
-    if (disposed || !snapshot.quote) return snapshot;
-    if (isExpired(snapshot.quote, bindings.clock.now())) {
-      if (snapshot.requestKey !== null) cache.delete(snapshot.requestKey);
-      reviewedFingerprint = null;
-      return emit({
-        status: "expired",
-        requestKey: snapshot.requestKey,
-        quote: null,
-        consentAccepted: false,
-        acceptable: false,
-        canSubmit: false,
-        errorCode: snapshot.errorCode,
-      });
-    }
-    return snapshot;
+    if (!expireInPlace()) return snapshot;
+    return emit(snapshot);
   };
 
   const invalidateRequest = (): QuoteSessionSnapshot => {
@@ -367,7 +374,10 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
   };
 
   return {
-    getSnapshot: () => snapshot,
+    getSnapshot: () => {
+      expireInPlace();
+      return snapshot;
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

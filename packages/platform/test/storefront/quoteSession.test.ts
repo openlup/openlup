@@ -425,4 +425,52 @@ describe("createQuoteSession characterization (6 lifecycle states & 7 quote inva
     await session.refresh({ sku: "A", qty: 1 });
     expect(fetchCount).toBe(beforeExpiredFetch + 1);
   });
+
+  it("B.10: getSnapshot() transitions stale quote after validUntil without emitting during render and preserves referential stability", async () => {
+    let now = Date.parse("2030-01-01T00:00:00.000Z");
+    const listener = vi.fn();
+    const session = createQuoteSession<Req>({
+      clock: { now: () => now },
+      requestKeyFor: req => `${req.sku}:${req.qty}`,
+      fetchQuote: async () => ({ ok: true, quote: buildQuote({ validUntil: "2030-01-01T00:00:05.000Z" }) }),
+    });
+    session.subscribe(listener);
+    await session.refresh({ sku: "A", qty: 1 });
+    session.setConsent(true);
+    expect(session.getSnapshot().canSubmit).toBe(true);
+    const emitsBeforeExpiry = listener.mock.calls.length;
+
+    now = Date.parse("2030-01-01T00:00:05.000Z");
+    const expired1 = session.getSnapshot();
+    const expired2 = session.getSnapshot();
+    expect(expired1.status).toBe("expired");
+    expect(expired1.quote).toBeNull();
+    expect(expired1.acceptable).toBe(false);
+    expect(expired1.canSubmit).toBe(false);
+    expect(expired1.consentAccepted).toBe(false);
+    expect(expired1).toBe(expired2);
+    expect(listener.mock.calls.length).toBe(emitsBeforeExpiry);
+  });
+
+  it("B.10: refuses submission for subscription quotes missing cadenceDays, recurringTotal, or disclosures", async () => {
+    const now = Date.parse("2030-01-01T00:00:00.000Z");
+    const cases = [
+      buildQuote({ cadenceDays: null }),
+      buildQuote({ recurringTotalMinor: null }),
+      buildQuote({ disclosures: [] }),
+    ];
+    for (const badSub of cases) {
+      const session = createQuoteSession<Req>({
+        clock: { now: () => now },
+        requestKeyFor: req => `${req.sku}:${req.qty}`,
+        fetchQuote: async () => ({ ok: true, quote: badSub }),
+      });
+      await session.refresh({ sku: "A", qty: 1 });
+      const snap = session.setConsent(true);
+      expect(snap.status).toBe("current");
+      expect(snap.acceptable).toBe(false);
+      expect(snap.canSubmit).toBe(false);
+      expect(session.getSubmitTerms()).toBeNull();
+    }
+  });
 });

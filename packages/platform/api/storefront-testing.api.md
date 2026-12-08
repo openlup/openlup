@@ -288,6 +288,46 @@ export type StorefrontRegistryDefinition = {
 };
 export {};
 ```
+## dist/storefront/testing/ageSubjectRecords.d.ts
+
+```ts
+type SqlExecutor = {
+    query(text: string, values?: readonly unknown[]): Promise<{
+        readonly rows: readonly Record<string, unknown>[];
+    }>;
+};
+/**
+ * Options for ageing one subject's timestamps in a disposable test database.
+ *
+ * @experimental
+ */
+export interface AgePostgresSubjectOptions {
+    readonly subjectEmail: string;
+    readonly shiftSeconds: number;
+    readonly confirmDisposable: true;
+}
+/**
+ * Counts returned after shifting a subject's timestamps in a disposable database.
+ *
+ * @experimental
+ */
+export interface AgePostgresSubjectResult {
+    readonly clientId: string;
+    readonly shiftedSeconds: number;
+    readonly updatedSubscriptions: number;
+    readonly updatedOrders: number;
+    readonly updatedDunningCases: number;
+}
+/**
+ * Shift one buyer subject's subscription, cycle, pause, dunning, and order timestamps backward
+ * inside a single transaction on a disposable test PostgreSQL database, eliminating the need
+ * for a production application clock port.
+ *
+ * @experimental
+ */
+export declare function agePostgresSubjectRecords(executor: SqlExecutor, options: AgePostgresSubjectOptions): Promise<AgePostgresSubjectResult>;
+export {};
+```
 ## dist/storefront/testing/contracts.d.ts
 
 ```ts
@@ -681,6 +721,7 @@ import { evaluateStorefrontFlow as evaluateFlow, type StorefrontFlowDescriptor a
 export type { PageHandle, StorefrontAdapter, StorefrontCommandMatcher, StorefrontObserver, StorefrontScenario } from "./contracts.js";
 export { createPageHandle } from "./pageHandle.js";
 export { createPostgresStorefrontObserver } from "./postgresObserver.js";
+export { agePostgresSubjectRecords, type AgePostgresSubjectOptions, type AgePostgresSubjectResult, } from "./ageSubjectRecords.js";
 export { runStorefrontScenario } from "./runner.js";
 export { storefrontScenarios } from "./scenarios.js";
 export { serializeStorefrontVerdict } from "./serialize.js";

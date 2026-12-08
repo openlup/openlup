@@ -9814,6 +9814,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/subscriptionAvailability.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/ageSubjectRecords.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/testing/anchorVisibility.ts",
       "class": "public-output"
     },
@@ -13007,6 +13015,14 @@
     },
     {
       "path": "packages/platform/test/storefront/quoteView.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/subscriptionAvailability.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/ageSubjectRecords.test.ts",
       "class": "public-output"
     },
     {
