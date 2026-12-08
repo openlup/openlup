@@ -5,6 +5,7 @@ const focusMinOutlinePx = 2;
 
 /** Verify the owned stylesheet loaded cleanly and applied non-default box/layout styling. */
 export async function assertServedScaffoldStyle(page: Page): Promise<void> {
+  await expect(page.locator('main')).toBeVisible();
   const result = await page.evaluate(prefix => {
     const ownedPrefix = `${prefix}/`;
     const links = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')];
