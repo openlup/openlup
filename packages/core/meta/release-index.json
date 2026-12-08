@@ -48,7 +48,7 @@
         {
           "kind": "feature",
           "audience": "npm",
-          "summary": "Added"
+          "summary": "`openlup-context repo` locates current repository code, tests, SQL and documentation in an OpenLup source checkout"
         },
         {
           "kind": "feature",
