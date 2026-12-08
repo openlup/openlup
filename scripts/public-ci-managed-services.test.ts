@@ -10,7 +10,7 @@ import { RestorePostgres } from "./managed-restore-pg.mjs";
 import { effectivePrivileges } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, frameArchive } from "./managed-restore-stream.mjs";
 import { projectRoles, proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
-import { applyTarget, targetPlan } from "./managed-restore-target.mjs";
+import { applyTarget, inspectTarget, targetPlan } from "./managed-restore-target.mjs";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
@@ -138,6 +138,64 @@ describe("public-ci-managed-services fenced restore input contracts", () => {
         ['--temporary-source-grants={"version":1}'], ["--temporary-source-grants", "-"],
       ]) expect(() => read(...extra)).toThrow("restore/input/arguments");
       expect(() => parseRestoreArgs([...args.slice(0, -1), '{"version":1,"roles":[]}', "--preflight-only"])).toThrow("restore/input/arguments");
+    });
+  });
+
+  describe("declared collation-version delta on the fenced restore path (A7)", () => {
+    // Hosted source ICU 153.120 restored onto a target image that ships ICU 153.112.
+    const icu = { encoding: "UTF8", datlocprovider: "i", datlocale: "und", datcollate: "C.UTF-8", datctype: "C.UTF-8", daticurules: null };
+    const srcProps = { ...icu, datcollversion: "153.120", actualcollversion: "153.120" };
+    const dstProps = { ...icu, datcollversion: "153.112", actualcollversion: "153.112" };
+    const declared = "153.120:153.112";
+    const plpgsql = { name: "plpgsql", version: "1.0", schema: "pg_catalog", owner: "postgres", config: false, oid: 13000, comment: null };
+    const signature = { name: "postgres", session: "postgres", login: true, createRole: true, createDb: true, owner: true, bootstrap: "supabase_admin", bootstrapSuper: true, super: false, replication: false, bypass: false };
+    // A catalogue-boundary stub: the target answers only the reads inspectTarget makes.
+    const targetSession = (properties: object) => ({
+      async command() {},
+      async value(sql: string, _check?: string, reference?: string) {
+        if (reference === "database") return { name: "fixture_target", owner: "postgres", properties, comment: null, explicit: false, acl: [] };
+        return sql.includes("'bootstrapSuper'") ? signature : false;
+      },
+      async rows(_sql: string, _check?: string, reference?: string) { return reference === "extensions" ? [plpgsql] : []; },
+    });
+    const admit = (phase: "preflight" | "verify", target: object, collationVersionDelta: string | null, source: object = srcProps) =>
+      inspectTarget(targetSession(target), { schemas: ["public"], databaseProperties: source, extensions: [plpgsql], targetProfile: "stock", collationVersionDelta }, { empty: phase === "preflight" });
+    const REFUSAL = "restore/target (creation properties)";
+
+    it("takes the --check declaration flag in the target phases only and validates it before any connection", () => {
+      withCapture(({ args, deltaArgs }) => {
+        const flag = `--collation-version-delta=${declared}`;
+        expect(parseRestoreArgs([...args, "--preflight-only", flag]).collationVersionDelta).toBe(declared);
+        expect(parseRestoreArgs([...args, ...deltaArgs, "--collation-version-delta", declared]).collationVersionDelta).toBe(declared);
+        expect(parseRestoreArgs([...args, "--verify-only", ...deltaArgs, flag]).collationVersionDelta).toBe(declared);
+        expect(parseRestoreArgs([...args, "--preflight-only"]).collationVersionDelta).toBeNull();
+        expect(() => parseRestoreArgs([...args, "--pre-fence-capture", flag])).toThrow("restore/input/arguments (cli)");
+        expect(() => parseRestoreArgs([...args, "--capture-fence-baseline", ...deltaArgs, flag])).toThrow("restore/input/arguments (cli)");
+        expect(() => parseRestoreArgs([...args, "--preflight-only", flag, flag])).toThrow("restore/input/arguments (cli)");
+        expect(() => parseRestoreArgs([...args, "--preflight-only", "--collation-version-delta="])).toThrow("restore/input/arguments (cli)");
+        for (const bad of ["153.120", "153.120:153.120", "153.120:", "153.*:153.112", "153.120 :153.112", "153.120:153.112:153.100", "153.120..153.112"]) {
+          expect(() => parseRestoreArgs([...args, "--preflight-only", `--collation-version-delta=${bad}`])).toThrow("restore/input/arguments (collation-version-delta)");
+        }
+      });
+      expect(readFileSync("scripts/managed-restore.mjs", "utf8")).toContain("collationVersionDelta: options.collationVersionDelta");
+    });
+
+    it.each(["preflight", "verify"] as const)("admits exactly the declared delta in %s and refuses everything else with the existing code", async (phase) => {
+      await expect(admit(phase, dstProps, declared)).resolves.toMatchObject({ signature });
+      await expect(admit(phase, { ...srcProps }, null)).resolves.toMatchObject({ signature });
+      // Undeclared delta.
+      await expect(admit(phase, dstProps, null)).rejects.toThrow(REFUSAL);
+      // A declaration that differs in either version, or reverses them.
+      for (const other of ["153.119:153.112", "153.120:153.113", "153.112:153.120"]) await expect(admit(phase, dstProps, other)).rejects.toThrow(REFUSAL);
+      // The declaration covers only the version: provider and collation fields stay exact.
+      for (const drift of [{ datlocprovider: "c" }, { datlocale: "en-US" }, { datcollate: "en_US.UTF-8" }, { datctype: "en_US.UTF-8" }, { encoding: "LATIN1" }, { daticurules: "" }]) {
+        await expect(admit(phase, { ...dstProps, ...drift }, declared)).rejects.toThrow(REFUSAL);
+      }
+      // A declaration while the stored versions are equal is stale and refuses (A7: equal-ended or stale declarations fail).
+      await expect(admit(phase, { ...srcProps }, declared)).rejects.toThrow(REFUSAL);
+      // A stale stored version refuses on either side, even when it matches the declared endpoint.
+      await expect(admit(phase, { ...dstProps, actualcollversion: "153.100" }, declared)).rejects.toThrow(REFUSAL);
+      await expect(admit(phase, dstProps, declared, { ...srcProps, actualcollversion: "153.100" })).rejects.toThrow(REFUSAL);
     });
   });
 

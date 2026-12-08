@@ -656,16 +656,25 @@ RESTORE=(node scripts/public-ci-managed-services.mjs --restore
   --source-profile hosted-supabase-v1 --provider-profile stock
   --capture-dir ./restore-capture --role-map ./role-map.json)
 DELTA=(--temporary-source-grants ./temporary-source-grants.json)
+COLLATION=(${COLLATION_VERSION_DELTA+"--collation-version-delta=$COLLATION_VERSION_DELTA"})
 
-"${RESTORE[@]}" --preflight-only
+"${RESTORE[@]}" --preflight-only "${COLLATION[@]}"
 "${RESTORE[@]}" --pre-fence-capture
 # Quiesce writers and complete the final fence probes.
 "${RESTORE[@]}" --capture-fence-baseline "${DELTA[@]}"
-"${RESTORE[@]}" --preflight-only "${DELTA[@]}"
-"${RESTORE[@]}" "${DELTA[@]}"
+"${RESTORE[@]}" --preflight-only "${DELTA[@]}" "${COLLATION[@]}"
+"${RESTORE[@]}" "${DELTA[@]}" "${COLLATION[@]}"
 # While sealed, set the Auth login password, start pinned Auth and wait for health.
-"${RESTORE[@]}" --verify-only "${DELTA[@]}"
+"${RESTORE[@]}" --verify-only "${DELTA[@]}" "${COLLATION[@]}"
 ```
+
+`--collation-version-delta` takes the same `COLLATION_VERSION_DELTA` value as the
+database property check. Pass it to preflight, apply and verify, never to capture.
+Every target admission applies the property check: the six creation properties
+stay exact, each side's stored version must equal its actual version, and the
+stored versions must be equal or exactly the declared pair. A malformed
+declaration refuses before any connection. Any other difference, including a
+declaration while the versions are equal, refuses as `restore/target (creation properties)`.
 
 Preflight reads both endpoints, reports selection and role dispositions, and takes
 the delta once `f5.json` exists. Capture reads only the source. Apply admits the
