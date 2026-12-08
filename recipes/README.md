@@ -18,11 +18,18 @@ OpenLup separates platform contracts, built-in reference adapters, and the publi
 
 ## Live catalog coverage
 
-The public `openlup/recipes` catalog currently ships **41 recipes across 13 domains** (12 exemplar, 28 verified, 1 experimental):
+The public `openlup/recipes` catalog lists every recipe with its domain, status and
+platform range in its [`index.json`](https://github.com/openlup/recipes/blob/main/index.json),
+and its [`compatibility-matrix.json`](https://github.com/openlup/recipes/blob/main/compatibility-matrix.json)
+records the `@openlup/platform` versions each recipe was verified against. Read the
+counts there rather than from this page. Every recipe is verified offline only; no
+provider is qualified live by a recipe.
 
-`payments`, `fulfillment`, `shipping`, `tracking`, `address`, `tax`, `communications`, `analytics`, `accounting`, `invoicing`, `company-identity`, `observability`, and `channels`.
-
-On `openlup/openlup` `main`, additional Tier 1 post-purchase ports and conformance kits (`ExternalFraudPort`, `DisputeAutomationPort`, `ReturnsPort`, `HelpdeskPort`) are also in place to support upcoming recipe domains.
+Recipes include a channel connector (`channels/shopify`), a Polish company identity
+lookup (`company-identity/ceidg`) and a Polish invoicing provider
+in the `invoicing` domain, alongside the post-purchase domains (`returns`, `risk`,
+`support`) that build on the `ExternalFraudPort`, `DisputeAutomationPort`,
+`ReturnsPort` and `HelpdeskPort` contracts shipped in 1.9.0.
 
 ## CLI and MCP workflow
 
