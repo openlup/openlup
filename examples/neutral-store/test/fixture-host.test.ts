@@ -1508,3 +1508,64 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
     await rm(cacheApp, { recursive: true, force: true });
   }
 });
+
+test('non-Vite host SIGTERM drains an active in-flight HTTP request cleanly', requiresProof, async t => {
+  const scope = childScope(t, childTestTimeoutMs);
+  const inlineScript = [
+    "import { startHostApplication } from './host/server.ts';",
+    'const { server } = await startHostApplication();',
+    "server.on('request', req => { if (req.method === 'POST') process.stdout.write('INFLIGHT_REQUEST\\n'); });",
+    "process.on('SIGTERM', () => { setImmediate(() => process.stdout.write('SIGTERM_HANDLED\\n')); });",
+  ].join('\n');
+  const child = scope.watch(process.execPath, [
+    '--experimental-strip-types', '--input-type=module', '-e', inlineScript,
+    'ignored', '--configuration', config.id, '--port', '0', '--data-mode', 'fixture',
+  ], { cwd: root });
+  const readyLine = await child.line(/^Fixture preview:\s+http:\/\/127\.0\.0\.1:\d+$/u);
+  const origin = readyLine.replace(/^Fixture preview:\s+/u, '').trim();
+  const session = await fetch(`${origin}/api/fixtures/state/browse.default`, { redirect: 'manual' });
+  await session.body?.cancel();
+  assert.equal(session.status, 303);
+  const cookie = session.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie);
+
+  const payload = JSON.stringify({ cart: purchase().cart });
+  const bodyPart1 = payload.slice(0, 1);
+  const bodyPart2 = payload.slice(1);
+  const response = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = httpRequest(new URL('/api/actions/offer.validate', origin), {
+      method: 'POST',
+      headers: {
+        origin,
+        cookie,
+        'content-type': 'application/json',
+        'x-starter-request': '1',
+        'idempotency-key': randomUUID(),
+        'content-length': String(Buffer.byteLength(payload)),
+      },
+    }, res => {
+      let text = '';
+      res.setEncoding('utf8').on('data', chunk => { text += chunk; });
+      res.on('error', reject);
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text }));
+    });
+    req.on('error', reject);
+    req.write(bodyPart1, () => {
+      void (async () => {
+        await child.line(/^INFLIGHT_REQUEST$/u);
+        child.child.kill('SIGTERM');
+        await child.line(/^SIGTERM_HANDLED$/u);
+        req.end(bodyPart2);
+      })().catch(error => {
+        req.destroy();
+        reject(error);
+      });
+    });
+  });
+
+  assert.equal(response.status, 200, response.body);
+  const parsed = JSON.parse(response.body) as { ok?: boolean };
+  assert.equal(parsed.ok, true);
+  const exited = await child.exit();
+  assert.equal(exited.status, 0);
+});

@@ -1,5 +1,6 @@
 import { addFixtureBanner } from '../shared/fixture-banner.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +30,16 @@ const defaultStaticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.
 type ApplicationMode = { dataMode: 'preview' | 'database' }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
 const rawHostArgs = process.argv.slice(2);
+const canonicalEntryPath = (path: string): string => {
+  try {
+    return realpathSync(resolve(path));
+  } catch {
+    return resolve(path);
+  }
+};
+const hostModulePath = canonicalEntryPath(fileURLToPath(import.meta.url));
 const isCliHostInvocation = Boolean(process.argv[1]
-  && (process.argv[1] === '-' || resolve(process.argv[1]) === fileURLToPath(import.meta.url)));
+  && (process.argv[1] === '-' || canonicalEntryPath(process.argv[1]) === hostModulePath));
 const hasHostFlags = rawHostArgs.length > 0 && hostArgumentFlags.has(rawHostArgs[0]!);
 const options = parseHostArguments(isCliHostInvocation || hasHostFlags ? rawHostArgs : [], true, isCliHostInvocation && runtimeMounted());
 const unit = readClientUnit();
@@ -553,10 +562,11 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   const stop = () => {
     if (closing) return;
     closing = true;
+    const hasViteDev = Boolean(viteDevSlot?.current);
     const finishClose = () => {
       server.close(() => { void bindings.close().finally(() => { process.exitCode = 0; }); });
       server.closeIdleConnections();
-      server.closeAllConnections();
+      if (hasViteDev) server.closeAllConnections();
     };
     if (viteDevSlot?.current) void viteDevSlot.current.close().finally(finishClose);
     else finishClose();
@@ -566,6 +576,6 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   return { server, stop };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  void startHostApplication();
+if (process.argv[1] && canonicalEntryPath(process.argv[1]) === hostModulePath) {
+  await startHostApplication();
 }
