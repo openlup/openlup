@@ -265,6 +265,15 @@ const WORKFLOW_PGTAP_INPUTS = [
 const WORKFLOW_MANAGED_SERVICES_INPUTS = [
   'supabase/migrations/',
   'packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md',
+  'config/managed-restore/',
+  'scripts/fixtures/managed-restore/',
+  'scripts/managed-restore.mjs',
+  'scripts/managed-restore-authority.mjs',
+  'scripts/managed-restore-catalog.mjs',
+  'scripts/managed-restore-input.mjs',
+  'scripts/managed-restore-pg.mjs',
+  'scripts/managed-restore-stream.mjs',
+  'scripts/managed-restore-target.mjs',
   'scripts/public-ci-managed-services.mjs',
   'config/ci-images.json',
 ];

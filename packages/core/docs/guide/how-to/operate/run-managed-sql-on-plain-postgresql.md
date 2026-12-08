@@ -544,6 +544,74 @@ This recipe supports PostgreSQL 17-to-17 restores of OpenLup managed schemas plu
 - **Extensions, triggers, and selection boundaries:** refuses extensions outside `{plpgsql, pg_trgm}`, `pg_trgm` outside `public`/`extensions` or not owned by `postgres`, any source `pg_trgm` `VERSION` unavailable on target, any event trigger, any `pg_inherits` edge crossing the selected-schema boundary, and logical replication publications/subscriptions (`--no-publications --no-subscriptions`).
 - **Large tables and external cluster state:** tables near ~33M rows require chunked per-key-range hashing instead of single-query `string_agg`; cluster objects outside the selected schemas and listed roles (other databases, tablespaces, passwords) are out of scope.
 
+### Fenced restore from a checkout
+
+Run at the repository root with pinned PostgreSQL 17 tools. Seal an empty target
+on a separate disposable instance with the properties above. Both logins need
+`pg_control_system()` access. Give the source full visibility through FORCE RLS.
+Refresh materialized views and check metadata for secrets before capture.
+
+Set `SOURCE_PGHOST`, `SOURCE_PGPORT`, `SOURCE_PGUSER`, `SOURCE_PGDATABASE` and
+`SOURCE_PGSSLMODE` and their `TARGET_PG*` counterparts. Use literal names and one
+scoped `PGPASSFILE` or `PGPASSWORD` per endpoint. Use `PGSSLROOTCERT` for TLS verification.
+
+Map every role except listed provider roles and the database owner. Memberships involving
+excluded roles refuse. Capture checks six provider triggers and their routines.
+Use `plpgsql` and optional `pg_trgm` 1.6 with default member ACLs. Domains and
+ordinary inheritance refuse. Select both partition endpoints. Match catalogue
+bounds and `ALTER TABLE` expression bytes. Pin routine `search_path` to retained
+schemas or use SQL-standard bodies with catalogue dependencies. Bodies that
+change the path refuse. The pinned `BYPASSRLS` translation refuses FORCE RLS and
+`row_security=off`.
+
+Stock role creation needs a pre-fence bootstrap grant to the admin with
+`ADMIN TRUE, INHERIT FALSE, SET FALSE`. Temporary schema `CREATE` needs an
+explicit source ACL. With `--provider-profile cloudsql` check SET authority and
+grantor role scopes with direct ADMIN edges.
+
+Keep both JSON files outside the capture directory. A null side means absence.
+A null grantee is `PUBLIC`. Use empty arrays for no edits.
+
+```json
+{"version":1,"roles":[{"source":"before_owner","action":"map","target":"after_owner"}]}
+```
+
+```json
+{"version":1,"memberships":[{"role":"reader","member":"loader","grantor":"installer",
+  "before":null,"after":{"admin":false,"inherit":true,"set":false}}],
+ "databaseAcl":[{"database":"source_db","grantor":"owner","grantee":null,"privilege":"CONNECT",
+  "before":{"grantOption":false},"after":null}]}
+```
+
+Keep `--schema`, `--adopter-roles` and profile fixed.
+
+```bash
+mkdir -m 700 ./restore-capture
+RESTORE=(node scripts/public-ci-managed-services.mjs --restore
+  --source-profile hosted-supabase-v1 --provider-profile stock
+  --capture-dir ./restore-capture --role-map ./role-map.json)
+DELTA=(--temporary-source-grants ./temporary-source-grants.json)
+
+"${RESTORE[@]}" --preflight-only
+"${RESTORE[@]}" --pre-fence-capture
+# Quiesce writers and complete the final fence probes.
+"${RESTORE[@]}" --capture-fence-baseline "${DELTA[@]}"
+"${RESTORE[@]}" --preflight-only "${DELTA[@]}"
+"${RESTORE[@]}" "${DELTA[@]}"
+# While sealed, set the Auth login password, start pinned Auth and wait for health.
+"${RESTORE[@]}" --verify-only "${DELTA[@]}"
+```
+
+Preflight reads both endpoints, reports selection and role dispositions, and takes
+the delta once `f5.json` exists. Capture reads only the source. Apply admits the
+archive before writing and publishes `restored.json` after COMMIT. Leave space
+beside the capture directory for the archive and SQL spool. Give Auth its own
+target login and JWT. Verify uses rollback-only inspection before traffic or login.
+
+On drift, quiesce writers, copy `f0.json` byte for byte to a new private directory
+and recapture with the original options and delta, or undo the fence and restart.
+Reuse an empty target after pre-write refusal. Discard failed or uncertain writes.
+
 ## Parity checklist
 
 Before routing production traffic to standalone PostgreSQL, PostgREST, and

@@ -96,6 +96,24 @@ const workflow = readFileSync(join(ROOT, WORKFLOW), "utf8");
 const sourcePreviewWorkflow = readFileSync(join(ROOT, ".github/workflows/publish-source-preview.yml"), "utf8");
 const workflowJob = (name: string, source = workflow) => source.split(`\n  ${name}:\n`)[1]?.split(/^ {2}[a-z][a-z0-9-]*:\n/mu)[0] ?? "";
 const workflowCommands = (job: string) => [...job.matchAll(/^ {6}(?:- | {2})run: (?!\|)(.+)$/gmu)].map((match) => match[1]);
+type WorkflowCase = { env: Record<string, string>; pass: boolean };
+function expectWorkflowCases(command: string, cases: WorkflowCase[]) {
+  const variables = Object.keys(cases[0]!.env).join(" ");
+  const input = cases.map(({ env }) => Object.values(env).join("/") + "\n").join("");
+  // Run each row in an errexit subshell so an explicit exit ends only that case.
+  const result = spawnSync("bash", ["-c", `while IFS=/ read -r ${variables}; do
+    (set -e
+     export ${variables}
+${command}
+    )
+    printf '%s\\n' "$?"
+  done`], { env: {}, input, encoding: "utf8" });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  const statuses = result.stdout.trimEnd().split("\n");
+  expect(statuses).toHaveLength(cases.length);
+  cases.forEach(({ env, pass }, index) => expect(statuses[index], JSON.stringify(env)).toBe(pass ? "0" : "1"));
+}
 // Fixture repositories ignore the runner's global and system Git configuration.
 const gitFixtureEnvironment = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_SYSTEM: "", GIT_CONFIG_NOSYSTEM: "1" };
 
@@ -664,23 +682,24 @@ describe("complete public CI", () => {
     expect(workflowJob("pgtap").split("\n").find(line => line.startsWith("    if:"))).toBe(pgtapFence);
     expect(aggregate).toContain("PGTAP_RESULT: ${{ needs.pgtap.result }}");
     const expectedTestCommand = '(test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" && test "$SHARD_RESULT" = "skipped" && test "$PGTAP_RESULT" = "skipped") || (test "$SHARD_RESULT" = "success" && (test "$PGTAP_RESULT" = "success" || (test "$RUN_PGTAP" = "false" && test "$PGTAP_RESULT" = "skipped")))';
-    expect(workflowCommands(aggregate)).toEqual([expectedTestCommand]);
+    const commands = workflowCommands(aggregate);
+    expect(commands).toEqual([expectedTestCommand]);
+    const cases: WorkflowCase[] = [];
     for (const reuseResult of ["success", "skipped", "failure"]) {
       for (const reuse of ["true", "false", ""]) {
         for (const runPgtap of ["true", "false", ""]) {
           for (const shardResult of ["success", "failure", "skipped"]) {
             for (const pgtap of ["success", "failure", "skipped"]) {
-              const check = spawnSync("bash", ["-e", "-c", workflowCommands(aggregate)[0]!], {
-                env: { REUSE_RESULT: reuseResult, REUSE: reuse, RUN_PGTAP: runPgtap, SHARD_RESULT: shardResult, PGTAP_RESULT: pgtap },
-              });
-              const expectedPass = (reuseResult === "success" && reuse === "true" && shardResult === "skipped" && pgtap === "skipped")
+              const env = { REUSE_RESULT: reuseResult, REUSE: reuse, RUN_PGTAP: runPgtap, SHARD_RESULT: shardResult, PGTAP_RESULT: pgtap };
+              const pass = (reuseResult === "success" && reuse === "true" && shardResult === "skipped" && pgtap === "skipped")
                 || (shardResult === "success" && (pgtap === "success" || (runPgtap === "false" && pgtap === "skipped")));
-              expect(check.status, `${reuseResult}/${reuse}/${runPgtap}/${shardResult}/${pgtap}`).toBe(expectedPass ? 0 : 1);
+              cases.push({ env, pass });
             }
           }
         }
       }
     }
+    expectWorkflowCases(commands[0]!, cases);
   });
   it("requires package, fixture and browser proof with explicit reuse and scope skips", () => {
     const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), browser = workflowJob("install-browser"), aggregate = workflowJob("install-proof");
@@ -724,6 +743,7 @@ describe("complete public CI", () => {
     expect(aggregate).toContain("RUN_BROWSER: ${{ needs.install-pack.outputs.run_browser }}");
     const command = aggregate.split("        run: |\n")[1]?.trim();
     expect(command).toBeTruthy();
+    const cases: WorkflowCase[] = [];
     for (const reuseResult of ["success", "skipped", "failure"]) {
       for (const reuse of ["true", "false", ""]) {
         for (const packed of ["success", "failure", "skipped"]) {
@@ -736,11 +756,10 @@ describe("complete public CI", () => {
                 for (const fixtureResult of fixtureResults) {
                   const env = { REUSE_RESULT: reuseResult, REUSE: reuse, PACK_RESULT: packed, PACKAGE_RESULT: pkgs,
                     BROWSER_RESULT: brw, FIXTURE_RESULT: fixtureResult, RUN_BROWSER: runBrowser };
-                  const result = spawnSync("bash", ["-e", "-c", command!], { env });
                   const proved = (status: string) => status === "success" || (runBrowser === "false" && status === "skipped");
-                  const expectedPass = (reusedPackages && brw === "skipped" && fixtureResult === "skipped")
+                  const pass = (reusedPackages && brw === "skipped" && fixtureResult === "skipped")
                     || (provedPackages && proved(brw) && proved(fixtureResult));
-                  expect(result.status, JSON.stringify(env)).toBe(expectedPass ? 0 : 1);
+                  cases.push({ env, pass });
                 }
               }
             }
@@ -748,7 +767,8 @@ describe("complete public CI", () => {
         }
       }
     }
-  });
+    expectWorkflowCases(command!, cases);
+  }, 30_000);
   it("transfers only public verified packs with pinned official artifact actions", () => {
     const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), browser = workflowJob("install-browser"), matrix = workflowJob("lookup-matrix");
     const fixture = workflowJob("install-fixture");
@@ -1531,6 +1551,51 @@ describe("the materialized public catalogue", () => {
     const catalogue = readFileSync(join(ROOT, PUBLICATION_CATALOG_PATH), "utf8");
     const paths = liveSourceInventory(ROOT).map(({ path }) => path);
     expect(() => assertMaterializedPublicationCatalog(ROOT, catalogue, paths)).not.toThrow();
+    const pathsUsedByFencedRestore = [
+      "config/managed-restore/hosted-supabase-v1.json",
+      "scripts/fixtures/managed-restore/bypass-drift.sql",
+      "scripts/fixtures/managed-restore/clients.mjs",
+      "scripts/fixtures/managed-restore/cloudsql-grantor.sql",
+      "scripts/fixtures/managed-restore/definition-after-snapshot.sql",
+      "scripts/fixtures/managed-restore/delta.json",
+      "scripts/fixtures/managed-restore/dynamic-sql.sql",
+      "scripts/fixtures/managed-restore/excluded-default.sql",
+      "scripts/fixtures/managed-restore/fence.sql",
+      "scripts/fixtures/managed-restore/fenced.sql",
+      "scripts/fixtures/managed-restore/globals-drift.sql",
+      "scripts/fixtures/managed-restore/kill-after-grant.mjs",
+      "scripts/fixtures/managed-restore/lane.mjs",
+      "scripts/fixtures/managed-restore/lost-column-grant.sql",
+      "scripts/fixtures/managed-restore/lost-edge.sql",
+      "scripts/fixtures/managed-restore/missing-schema.json",
+      "scripts/fixtures/managed-restore/profile.json",
+      "scripts/fixtures/managed-restore/provider-owner.sql",
+      "scripts/fixtures/managed-restore/reset-sequence.sql",
+      "scripts/fixtures/managed-restore/role-map.json",
+      "scripts/fixtures/managed-restore/same-cluster.sql",
+      "scripts/fixtures/managed-restore/unknown-trigger.sql",
+      "scripts/fixtures/managed-restore/unlisted-role.sql",
+      "scripts/fixtures/managed-restore/write-after-f5.sql",
+      "scripts/managed-restore-authority.mjs",
+      "scripts/managed-restore-catalog.mjs",
+      "scripts/managed-restore-input.mjs",
+      "scripts/managed-restore-pg.mjs",
+      "scripts/managed-restore-stream.mjs",
+      "scripts/managed-restore-target.mjs",
+      "scripts/managed-restore.mjs",
+    ];
+    const { publicPaths } = parsePublicPublicationCatalog(catalogue);
+    const materialized = new Set([
+      ...materializedOutputPaths(ROOT, "config/managed-restore"),
+      ...materializedOutputPaths(ROOT, "scripts/fixtures/managed-restore"),
+      ...readdirSync(join(ROOT, "scripts"), { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.startsWith("managed-restore"))
+        .map((entry) => "scripts/" + entry.name),
+    ]);
+    for (const path of pathsUsedByFencedRestore) {
+      expect(materialized.has(path), path).toBe(true);
+      expect(publicPaths).toContainEqual({ path, class: "public-output" });
+    }
   }, 30_000);
 
   it("refuses a duplicate JSON key in a publication catalogue entry", () => {

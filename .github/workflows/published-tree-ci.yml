@@ -803,6 +803,8 @@ jobs:
           GH_ACTOR: ${{ github.actor }}
         run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
       - name: Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST
+        env:
+          OPENLUP_TEST_FENCED_RESTORE: '1'
         run: node scripts/public-ci-managed-services.mjs
 
   blob-s3:

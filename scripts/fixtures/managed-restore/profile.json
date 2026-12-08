@@ -1,0 +1,4 @@
+{
+  "excludedTestExtension": {"name":"hstore","schemas":["extensions"]},
+  "additionalProviderAclGrantor": "before_owner"
+}

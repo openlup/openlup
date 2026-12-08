@@ -1,0 +1,467 @@
+import {
+  buildEnvelopeRoleGrantsSql, buildRestoreEnvelopeRevokesSql, buildPreCreateSchemaSql,
+  buildTemporarySchemaCreateGrantSql, buildDatabaseAclSyncSql, DEFAULT_GUARDED_WRITER_ROLE,
+  EMPTY_DATABASE_CHECK_SQL, quoteIdent,
+} from "./public-ci-managed-services.mjs";
+import { canonical, equal, evidence, collectCatalogue, effectivePrivileges, inspectSelection, literal, readData, sortRows } from "./managed-restore-catalog.mjs";
+import { membershipKey, renderSetting, roleGrantSql, roleRevokeSql, createRoleSql } from "./managed-restore-authority.mjs";
+import { RestoreFailure } from "./managed-restore-pg.mjs";
+
+const TARGET_ADMIN = `SELECT pg_catalog.json_build_object(
+  'name', r.rolname, 'login', r.rolcanlogin, 'super', r.rolsuper, 'replication', r.rolreplication,
+  'bypass', r.rolbypassrls, 'createRole', r.rolcreaterole, 'createDb', r.rolcreatedb,
+  'session', session_user, 'owner', d.datdba=r.oid, 'bootstrap', b.rolname,
+  'bootstrapSuper', b.rolsuper
+)::text
+  FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
+  JOIN pg_catalog.pg_roles b ON b.oid=10 WHERE r.rolname=current_user;`;
+
+const EDGE_SELECT = `SELECT pg_catalog.json_build_object(
+  'role', r.rolname, 'member', m.rolname, 'grantor', g.rolname,
+  'admin', a.admin_option, 'inherit', a.inherit_option, 'set', a.set_option
+)::text FROM pg_catalog.pg_auth_members a JOIN pg_catalog.pg_roles r ON r.oid=a.roleid
+  JOIN pg_catalog.pg_roles m ON m.oid=a.member JOIN pg_catalog.pg_roles g ON g.oid=a.grantor`;
+
+const ZERO_AUTHORITY = { admin: true, inherit: false, set: false };
+const isAdminOnly = (edge) => edge?.admin === true && edge.inherit === false && edge.set === false;
+const samePair = (left, right) => left.role === right.role && left.member === right.member;
+const settingIdentity = ({ role, database, name }) => JSON.stringify([role, database, name]);
+
+async function pairRows(session, edge) {
+  return sortRows(await session.rows(EDGE_SELECT + " WHERE r.rolname=" + literal(edge.role) + " AND m.rolname=" + literal(edge.member) + ";", "envelope"));
+}
+
+async function guardedRows(session, role) {
+  return sortRows(await session.rows(EDGE_SELECT + " WHERE r.rolname=" + literal(role) + " OR m.rolname=" + literal(role) + ";", "envelope"));
+}
+
+async function assertPair(session, edge, expected, reference) {
+  if (!equal(await pairRows(session, edge), sortRows(expected))) throw new RestoreFailure("envelope", reference);
+}
+
+export async function inspectTarget(session, context, { empty = true } = {}) {
+  const signature = await session.value(TARGET_ADMIN, "target");
+  if (!(signature.login && signature.createRole && signature.createDb && signature.owner && signature.bootstrapSuper)
+    || signature.name !== signature.session || signature.super || signature.replication || signature.bypass
+    || context.targetProfile === "cloudsql" && signature.bootstrap !== "cloudsqladmin") {
+    throw new RestoreFailure("target", "administrator signature");
+  }
+  if (empty) {
+    await session.command(EMPTY_DATABASE_CHECK_SQL, "target", () => { throw new RestoreFailure("target", "empty database"); });
+  }
+  const catalogue = await collectCatalogue(session, context.schemas);
+  if (!equal(catalogue.database.properties, context.databaseProperties) || catalogue.eventTriggers.length) {
+    throw new RestoreFailure("target", "creation properties");
+  }
+  const plpgsql = context.extensions.find(({ name }) => name === "plpgsql");
+  const targetPlpgsql = catalogue.extensions.find(({ name }) => name === "plpgsql");
+  if (!plpgsql || !targetPlpgsql || plpgsql.schema !== targetPlpgsql.schema || plpgsql.version !== targetPlpgsql.version) {
+    throw new RestoreFailure("target", "extension version");
+  }
+  const trgm = context.extensions.find(({ name }) => name === "pg_trgm");
+  if (trgm) {
+    const available = await session.value(`SELECT pg_catalog.to_json(EXISTS(SELECT FROM pg_catalog.pg_available_extension_versions
+      WHERE name='pg_trgm' AND version=${literal(trgm.version)}))::text;`, "target");
+    if (!available) throw new RestoreFailure("target", "extension version");
+  }
+  if (empty && catalogue.extensions.some(({ name }) => name !== "plpgsql")) throw new RestoreFailure("target", "extension inventory");
+  if (!empty) {
+    const installed = catalogue.extensions.find(({ name }) => name === "pg_trgm");
+    if (catalogue.extensions.length !== (trgm ? 2 : 1)
+      || (trgm && (!installed || trgm.schema !== installed.schema || trgm.version !== installed.version || trgm.comment !== installed.comment || installed.owner !== signature.name))) {
+      throw new RestoreFailure("parity", "extension inventory");
+    }
+    await inspectSelection(session, context.schemas, []);
+  }
+  const settings = context.targetProfile === "cloudsql" && empty ? await session.rows(
+    `SELECT pg_catalog.to_json(name)::text FROM pg_catalog.pg_settings
+      WHERE context='user' OR (context='superuser' AND pg_catalog.has_parameter_privilege(current_user,name,'SET'))
+      ORDER BY name;`, "target") : [];
+  return { signature, catalogue, trgm, settings };
+}
+
+function dbAclChanges(expected, current) {
+  if (expected.acl.some(({ grantor }) => grantor !== expected.owner)
+    || current.acl.some(({ grantor }) => grantor !== current.owner)) throw new RestoreFailure("target", "database grantor");
+  const normalize = (entries) => entries.map(({ grantee, privilege, grantOption }) => ({
+    grantee: grantee ?? "PUBLIC", privilege, grantable: grantOption,
+  }));
+  return [normalize(expected.acl), normalize(current.acl)];
+}
+
+function reproduceBypass(expected, existing, sourceProfile, projector, definitions) {
+  const rls = definitions.filter(({ key: [kind], definition }) => ["r", "p"].includes(kind) && definition.rls);
+  const owners = new Map(expected.objects.map(({ key, owner }) => [canonical(key), owner]));
+  const subjects = new Map(expected.objects.map(({ key, subjects }) => [canonical(key), subjects]));
+  const roles = expected.roles.map((role) => {
+    if (!role.bypass || existing.get(role.name)?.bypass) return role;
+    const source = sourceProfile.bypassTranslations.find((name) => projector.mapping.get(name) === role.name);
+    if (!source || definitions.some(({ definition }) => definition?.force)
+      || expected.settings.some(({ name, value }) => name === "row_security" && value === "off")
+      || expected.memberships.some((edge) => edge.role === role.name && edge.inherit)) {
+      throw new RestoreFailure("target", "BYPASSRLS attributes");
+    }
+    for (const { key } of rls) {
+      if (owners.get(canonical(key)) === role.name) continue;
+      const policies = definitions.filter(({ key: [kind, schema, table] }) => kind === "policy" && schema === key[1] && table === key[2]);
+      if (!["public", "auth"].includes(key[1]) || policies.some(({ definition }) => !definition.permissive)
+        || !policies.some(({ key: policy, definition }) => policy[3] === "openlup_bypass_" + source
+          && equal(subjects.get(canonical(policy)), [role.name])
+          && equal(definition, { command: "*", permissive: true, using: "true", check: "true" }))) {
+        throw new RestoreFailure("target", "BYPASSRLS behavior");
+      }
+    }
+    return { ...role, bypass: false };
+  });
+  return { ...expected, roles: sortRows(roles) };
+}
+
+function inspectionEdges(expected, { name: admin, bootstrap }, projector, cloud) {
+  const owners = [...new Set([
+    ...expected.objects.flatMap(({ owner, acl }) => [owner, ...(acl ?? []).map(({ grantor }) => grantor)]),
+    ...expected.memberships.map(({ grantor }) => grantor),
+    ...expected.defaults.map(({ owner }) => owner),
+  ])].filter((role) => role && ![admin, bootstrap, "pg_database_owner"].includes(role));
+  const writer = projector.mapping.get(DEFAULT_GUARDED_WRITER_ROLE);
+  if (writer && !owners.includes(writer)) owners.push(writer);
+  return { writer, tempEdges: owners.map((role) => ({
+    role, member: admin, grantor: cloud ? bootstrap : admin, admin: false, inherit: true, set: true,
+  })) };
+}
+
+export function assertVerifyExpectation(record, projected, target, definitions, sourceProfile, projector, context, effective, data) {
+  const existing = new Map(target.catalogue.roles.map((row) => [row.name, row]));
+  const wanted = reproduceBypass(projected, existing, sourceProfile, projector, definitions);
+  const cloud = context.targetProfile === "cloudsql";
+  const { name: admin, bootstrap } = target.signature;
+  const { tempEdges } = inspectionEdges(wanted, target.signature, projector, cloud);
+  if (!equal(record.sourceDefinitions, sortRows(definitions.map(({ key, definition, comment, extension }) => ({ key, definition, comment, extension }))))
+    || !equal(record.data, data) || !equal(record.effective, effective) || !equal(record.inspection, { admin, bootstrap, cloud, tempEdges })) {
+    throw new RestoreFailure("parity", "restored expectation binding");
+  }
+  for (const key of ["database", "objects", "defaults"]) {
+    if (!equal(record.authority?.[key], wanted[key])) throw new RestoreFailure("parity", "restored authority binding");
+  }
+  const names = new Set(wanted.roles.map(({ name }) => name));
+  if (!equal(record.authority?.roles?.filter(({ name }) => names.has(name)), wanted.roles)
+    || !equal(record.authority?.memberships?.filter(({ role, member }) => names.has(role) || names.has(member)), wanted.memberships)
+    || !wanted.settings.every((entry) => record.authority?.settings?.some((stored) => equal(entry, stored)))) {
+    throw new RestoreFailure("parity", "restored role binding");
+  }
+}
+
+export function targetPlan(target, projected, ordered, sourceProfile, projector, context, definitions) {
+  const { signature: { name: admin, bootstrap }, catalogue } = target;
+  const { targetProfile } = context;
+  const cloud = targetProfile === "cloudsql";
+  const existing = new Map(catalogue.roles.map((row) => [row.name, row]));
+  const expected = reproduceBypass(projected, existing, sourceProfile, projector, definitions);
+  const persistent = expected.memberships;
+  const unrelated = (edge) => !expected.roles.some(({ name }) => name === edge.role || name === edge.member);
+  const oldForeignEdges = catalogue.memberships.filter(unrelated);
+  if (catalogue.memberships.some((edge) => !unrelated(edge) && !persistent.some((wanted) => equal(wanted, edge)))) {
+    throw new RestoreFailure("target", "preexisting membership");
+  }
+  const creation = expected.roles.filter(({ name }) => !existing.has(name));
+  for (const role of expected.roles) {
+    const old = existing.get(role.name);
+    if (role.super || role.replication || role.bypass && (!old || !old.bypass)
+      || old && !equal({ ...old, comment: role.comment }, role)) throw new RestoreFailure("target", "role attributes");
+    if (old?.comment != null && role.comment === null) throw new RestoreFailure("target", "unexpected role comment");
+  }
+  for (const role of creation) {
+    if (role.createRole || role.createDb) throw new RestoreFailure("target", "new role attributes");
+    if (!cloud && !persistent.some((entry) => entry.role === role.name && entry.member === admin && entry.grantor === bootstrap && isAdminOnly(entry))) {
+      throw new RestoreFailure("plan", "stock creator membership");
+    }
+  }
+  if (!cloud && persistent.some((edge) => edge.grantor === bootstrap
+    && !catalogue.memberships.some((existing) => equal(existing, edge))
+    && !creation.some(({ name }) => name === edge.role && edge.member === admin && isAdminOnly(edge)))) {
+    throw new RestoreFailure("plan", "stock bootstrap grantor");
+  }
+  const { writer, tempEdges } = inspectionEdges(expected, target.signature, projector, cloud);
+  if (writer && persistent.some((edge) => (edge.role === writer || edge.member === writer)
+    && !(edge.role === writer && edge.member === admin && edge.grantor === bootstrap && isAdminOnly(edge)))) {
+    throw new RestoreFailure("plan", "guarded writer baseline");
+  }
+  const deferred = persistent.filter((edge) => tempEdges.some((temp) => membershipKey(temp) === membershipKey(edge)));
+  if (deferred.some((edge) => !cloud || !isAdminOnly(edge))) throw new RestoreFailure("plan", "membership collision");
+  if (deferred.some((edge) => catalogue.memberships.some((old) => equal(old, edge)))) throw new RestoreFailure("plan", "occupied scratch membership");
+
+  const settings = expected.settings;
+  if (cloud) {
+    const settable = new Set(target.settings.map((name) => name.toLowerCase()));
+    if (settings.some(({ name }) => !settable.has(name.toLowerCase()))) throw new RestoreFailure("plan", "role setting authority");
+  }
+  const retainedRoles = new Set(expected.roles.map(({ name }) => name));
+  const retainedSettings = new Set(settings.map(settingIdentity));
+  if (catalogue.settings.some((entry) => (entry.database || retainedRoles.has(entry.role)) && !retainedSettings.has(settingIdentity(entry)))) {
+    throw new RestoreFailure("target", "unexpected retained setting");
+  }
+  const metadataRoles = new Set([...expected.roles.filter(({ comment }) => comment !== null).map(({ name }) => name),
+    ...settings.filter(({ role }) => role !== null).map(({ role }) => role)]);
+  const canWriteMetadata = (name) => persistent.some((edge) => edge.role === name && edge.member === admin && edge.grantor === bootstrap && isAdminOnly(edge));
+  for (const name of metadataRoles) {
+    if (name !== admin && !canWriteMetadata(name)) throw new RestoreFailure("plan", "role metadata authority");
+  }
+
+  const schemas = expected.objects.filter(({ key: [kind] }) => kind === "schema").map(({ key: [, name], ...row }) => ({ name, ...row }));
+  const schemaOwners = new Map(schemas.map(({ name, owner }) => [name, owner === "pg_database_owner" ? admin : owner]));
+  if (schemas.some(({ name, owner }) => name === "public" && owner !== catalogue.objects.find(({ key }) => key[0] === "schema" && key[1] === "public")?.owner)) {
+    throw new RestoreFailure("target", "public schema owner");
+  }
+  const temporary = new Map();
+  for (const { key: [kind, schema], owner, extension } of expected.objects) {
+    if (extension || !owner || !["r", "p", "v", "m", "S", "routine", "type"].includes(kind) || owner === schemaOwners.get(schema) || owner === "pg_database_owner") continue;
+    const row = schemas.find(({ name }) => name === schema);
+    if (!row?.explicit) throw new RestoreFailure("target", "temporary CREATE with default schema ACL");
+    temporary.set(JSON.stringify([schema, owner]), { schema, role: owner, schemaOwner: schemaOwners.get(schema) });
+  }
+  dbAclChanges(expected.database, catalogue.database);
+  if (!expected.database.explicit && catalogue.database.explicit) throw new RestoreFailure("target", "database ACL state");
+  const bySourceKey = new Map(persistent.map((edge) => [membershipKey(edge), edge]));
+  const replay = ordered.map(({ role, member, grantor }) =>
+    bySourceKey.get(membershipKey({ role: projector.role(role), member: projector.role(member), grantor: projector.grantor(grantor) })));
+  if (replay.some((edge) => !edge) || new Set(replay.map(membershipKey)).size !== persistent.length || replay.length !== persistent.length) {
+    throw new RestoreFailure("authority", "membership replay order");
+  }
+  // Scratch SET/INHERIT does not authorize role grants. A user grantor
+  // needs a surviving direct ADMIN edge before replaying its own grant.
+  const scheduled = catalogue.memberships.concat(persistent.filter((edge) => !cloud && edge.grantor === bootstrap
+    && creation.some(({ name }) => name === edge.role) && edge.member === admin && isAdminOnly(edge)));
+  const remaining = replay.filter((edge) => !scheduled.some((row) => equal(row, edge)));
+  const hasAuthority = (edge) => edge.grantor === bootstrap || scheduled.some((row) =>
+    row.role === edge.role && row.member === edge.grantor && row.admin);
+  const canSetGrantor = (edge) => edge.grantor === admin || edge.grantor === bootstrap
+    || scheduled.some((row) => row.role === edge.grantor && row.member === admin && row.set);
+  const schedule = (early) => {
+    const ordered = [];
+    const ready = (edge) => hasAuthority(edge) && (early ? !deferred.includes(edge) : canSetGrantor(edge));
+    for (let index = remaining.findIndex(ready); index >= 0; index = remaining.findIndex(ready)) {
+      const [edge] = remaining.splice(index, 1);
+      if (early && edge.grantor !== admin && edge.grantor !== bootstrap && !tempEdges.some(({ role }) => role === edge.grantor)) {
+        throw new RestoreFailure("plan", "membership grantor scope");
+      }
+      scheduled.push(edge);
+      ordered.push(edge);
+    }
+    return ordered;
+  };
+  const earlyReplay = schedule(true);
+  const lateReplay = schedule(false);
+  if (remaining.length) throw new RestoreFailure("plan", "membership grant authority");
+  const laterMetadata = new Set(deferred.map(({ role }) => role));
+  return {
+    admin, bootstrap, cloud, expected, targetDb: catalogue.database.name, creation, oldForeignEdges, writer, tempEdges, deferred,
+    schemas, temporary: [...temporary.values()], dbBefore: catalogue.database, targetRoles: catalogue.roles,
+    baseSettings: catalogue.settings, laterMetadata, earlyReplay, lateReplay, initial: catalogue, trgm: target.trgm, sourceProfile,
+  };
+}
+
+function stockGrant(edge) {
+  return edge.member === "postgres" ? buildEnvelopeRoleGrantsSql([edge.role]) : roleGrantSql(edge, false);
+}
+
+function stockRevoke(edge) {
+  return edge.member === "postgres"
+    ? buildRestoreEnvelopeRevokesSql({ tempCreates: [], envelopeRoles: [edge.role], restoreSucceeded: true }) : roleRevokeSql(edge, false);
+}
+
+async function roleOperation(session, plan, options, sql, operation) {
+  if (plan.cloud && options.oid10) await options.oid10(session, sql, operation);
+  else await session.command(sql, "envelope");
+}
+
+async function setupTemporary(session, plan, options, baseline) {
+  for (const edge of plan.tempEdges) {
+    const oldRows = baseline.filter((row) => samePair(row, edge));
+    await assertPair(session, edge, oldRows, "before scratch grant");
+    if (edge.role === plan.writer && !equal(await guardedRows(session, edge.role), sortRows(oldRows))) {
+      throw new RestoreFailure("envelope", "guarded writer before grant");
+    }
+    await roleOperation(session, plan, options, plan.cloud ? roleGrantSql(edge, true) : stockGrant(edge), "grant");
+    await options.checkpoint?.("scratch-granted", { session, edge, plan });
+    await assertPair(session, edge, [...oldRows, edge], "scratch grant readback");
+    if (edge.role === plan.writer && !equal(await guardedRows(session, edge.role), sortRows([...oldRows, edge]))) {
+      throw new RestoreFailure("envelope", "guarded writer after grant");
+    }
+    await options.checkpoint?.("scratch-readback", { session, edge, plan });
+  }
+}
+
+async function replayRoleEdges(session, plan, options, edges, present) {
+  for (const edge of edges) {
+    if (present.some((row) => equal(row, edge))) continue;
+    const isProvider = plan.cloud && edge.grantor === plan.bootstrap;
+    const sql = roleGrantSql(edge, isProvider);
+    if (isProvider || edge.grantor === plan.admin) {
+      await roleOperation(session, plan, isProvider ? options : {}, sql, "grant");
+    } else {
+      await session.command("SET LOCAL ROLE " + quoteIdent(edge.grantor) + ";\n" + sql + "\nRESET ROLE;", "envelope");
+    }
+    const matches = await pairRows(session, edge);
+    if (!matches.some((row) => equal(row, edge))) throw new RestoreFailure("envelope", "persistent membership readback");
+    present.push(edge);
+  }
+}
+
+async function roleMetadata(session, plan, deferred) {
+  for (const row of plan.expected.roles) {
+    if (row.comment === null || plan.laterMetadata.has(row.name) !== deferred) continue;
+    await session.command("COMMENT ON ROLE " + quoteIdent(row.name) + " IS " + literal(row.comment) + ";", "envelope");
+  }
+  for (const entry of plan.expected.settings) {
+    if (plan.laterMetadata.has(entry.role) !== deferred) continue;
+    await session.command(renderSetting(entry, plan.targetDb), "envelope");
+  }
+}
+
+function asSchemaOwner(entry, sql, admin) {
+  return entry.schemaOwner === admin ? sql : "SET LOCAL ROLE " + quoteIdent(entry.schemaOwner) + "; " + sql + " RESET ROLE;";
+}
+
+async function schemaSetup(session, plan) {
+  for (const schema of plan.schemas) {
+    if (schema.name === "public") continue;
+    await session.command(buildPreCreateSchemaSql(schema.name, schema.owner), "envelope");
+  }
+  if (plan.trgm) await session.command("CREATE EXTENSION pg_trgm WITH SCHEMA " + quoteIdent(plan.trgm.schema)
+    + " VERSION " + literal(plan.trgm.version) + ";", "envelope");
+  const active = [];
+  for (const entry of plan.temporary) {
+    const needed = !await session.value(`SELECT pg_catalog.to_json(pg_catalog.has_schema_privilege(
+      ${literal(entry.role)},${literal(entry.schema)},'CREATE'))::text;`, "envelope");
+    if (!needed) continue;
+    const sql = plan.admin === "postgres" ? buildTemporarySchemaCreateGrantSql(entry)
+      : asSchemaOwner(entry, "GRANT CREATE ON SCHEMA " + quoteIdent(entry.schema) + " TO " + quoteIdent(entry.role) + ";", plan.admin);
+    await session.command(sql, "envelope");
+    const granted = await session.value(`SELECT pg_catalog.to_json(pg_catalog.has_schema_privilege(
+      ${literal(entry.role)},${literal(entry.schema)},'CREATE'))::text;`, "envelope");
+    if (!granted) throw new RestoreFailure("envelope", "temporary CREATE readback");
+    active.push(entry);
+  }
+  return active;
+}
+
+async function databaseAuthority(session, plan) {
+  if (plan.expected.database.comment !== plan.dbBefore.comment) {
+    const comment = plan.expected.database.comment;
+    await session.command("COMMENT ON DATABASE " + quoteIdent(plan.targetDb) + " IS " + (comment === null ? "NULL" : literal(comment)) + ";", "envelope");
+  }
+  const [expected, current] = dbAclChanges(plan.expected.database, plan.dbBefore);
+  let sql = buildDatabaseAclSyncSql(plan.targetDb, expected, current);
+  if (plan.expected.database.explicit && !plan.dbBefore.explicit && !sql) {
+    // Materialize the source's explicit, semantically default ACL.
+    sql = "GRANT CONNECT ON DATABASE " + quoteIdent(plan.targetDb) + " TO PUBLIC;";
+  }
+  if (sql) await session.command(sql, "envelope");
+}
+
+async function closeTemporary(session, plan, options, activeCreates) {
+  for (const entry of activeCreates) {
+    const schema = plan.schemas.find(({ name }) => name === entry.schema);
+    const keep = schema.acl.some(({ grantee, privilege }) => grantee === entry.role && privilege === "CREATE");
+    if (!keep) {
+      const sql = "REVOKE CREATE ON SCHEMA " + quoteIdent(entry.schema) + " FROM " + quoteIdent(entry.role) + ";";
+      await session.command(!plan.cloud && plan.admin === "postgres"
+        ? buildRestoreEnvelopeRevokesSql({ tempCreates: [entry], envelopeRoles: [], restoreSucceeded: true })
+        : asSchemaOwner(entry, sql, plan.admin), "envelope");
+    }
+  }
+  for (const edge of plan.cloud ? [...plan.tempEdges].reverse() : plan.tempEdges) {
+    await roleOperation(session, plan, options, plan.cloud ? roleRevokeSql(edge, true) : stockRevoke(edge), "revoke");
+    await options.checkpoint?.("scratch-revoked", { session, edge, plan });
+    const planned = plan.expected.memberships.filter((row) => samePair(row, edge) && !plan.deferred.includes(row));
+    await assertPair(session, edge, planned, "scratch revoke readback");
+    if (edge.role === plan.writer && !equal(await guardedRows(session, edge.role), sortRows(planned))) {
+      throw new RestoreFailure("envelope", "guarded writer after revoke");
+    }
+    if (!planned.some(({ inherit, set }) => inherit || set)) {
+      const effective = await session.value(`SELECT pg_catalog.to_json(
+        pg_catalog.pg_has_role(${literal(plan.admin)},${literal(edge.role)},'SET')
+        OR pg_catalog.pg_has_role(${literal(plan.admin)},${literal(edge.role)},'USAGE'))::text;`, "envelope");
+      if (effective && edge.role === plan.writer) throw new RestoreFailure("envelope", "guarded writer access");
+    }
+  }
+}
+
+export async function applyTarget(session, plan, stream, options) {
+  const present = [...plan.initial.memberships];
+  for (const row of plan.creation) {
+    await roleOperation(session, plan, options, createRoleSql(row), "create");
+    const role = { role: row.name, member: plan.admin };
+    const expected = plan.cloud ? [] : [{ ...role, grantor: plan.bootstrap, ...ZERO_AUTHORITY }];
+    await options.checkpoint?.("role-created", { session, edge: role, plan });
+    await assertPair(session, role, expected, "creator membership");
+    present.push(...expected);
+  }
+  await setupTemporary(session, plan, options, present);
+  await replayRoleEdges(session, plan, options, plan.earlyReplay, present);
+  await options.checkpoint?.("before-role-metadata", { session, plan });
+  await roleMetadata(session, plan, false);
+  await options.checkpoint?.("after-role-metadata", { session, plan });
+  await databaseAuthority(session, plan);
+  const activeCreates = await schemaSetup(session, plan);
+  await options.checkpoint?.("schema-create-readback", { session, plan, activeCreates });
+  await session.command(stream, "stream");
+  await options.checkpoint?.("archive-applied", { session, plan });
+  await closeTemporary(session, plan, options, activeCreates);
+  await replayRoleEdges(session, plan, options, plan.lateReplay, present);
+  await roleMetadata(session, plan, true);
+}
+
+function targetAuthority(plan) {
+  const wantedRoles = new Set(plan.expected.roles.map(({ name }) => name));
+  const wantedSettings = new Set(plan.expected.settings.map(settingIdentity));
+  return {
+    ...plan.expected,
+    roles: sortRows([...plan.expected.roles, ...plan.targetRoles.filter(({ name }) => !wantedRoles.has(name))]),
+    settings: sortRows([...plan.expected.settings, ...plan.baseSettings.filter((entry) => !wantedSettings.has(settingIdentity(entry)))]),
+    memberships: sortRows([...plan.expected.memberships, ...plan.oldForeignEdges]),
+  };
+}
+
+export function expectedTarget(plan, sourceDefinitions, stability, effective) {
+  return {
+    authority: targetAuthority(plan), sourceDefinitions, data: stability.data, effective,
+    inspection: { admin: plan.admin, bootstrap: plan.bootstrap, cloud: plan.cloud, tempEdges: plan.tempEdges },
+  };
+}
+
+export async function verifyTarget(session, target, expected, options) {
+  const { authority } = evidence(target.catalogue);
+  for (const key of ["database", "roles", "memberships", "settings", "objects", "defaults"]) {
+    if (!equal(authority[key], expected.authority[key])) throw new RestoreFailure("parity", key);
+  }
+  const actual = new Map(target.catalogue.objects.map(({ key, definition, comment, extension }) =>
+    [canonical(key), { definition, comment, extension }]));
+  if (actual.size !== expected.sourceDefinitions.length) throw new RestoreFailure("parity", "definition inventory");
+  for (const [ordinal, { key, ...definition }] of expected.sourceDefinitions.entries()) {
+    const observed = actual.get(canonical(key));
+    if (!equal(observed, definition)) {
+      const field = ["comment", "extension", "definition"].find((name) => !equal(observed?.[name], definition[name]));
+      const detail = ["rls", "force", "sql", "validated", "type", "position", "options", "default", "am", "definition", "notNull", "storage", "compression", "collation", "populated", "statistics", "partition", "sequence", "identity"]
+        .find((name) => !equal(observed?.definition?.[name], definition.definition?.[name]));
+      throw new RestoreFailure("parity", "definition " + (ordinal + 1) + " " + (detail ?? field));
+    }
+  }
+  if (await effectivePrivileges(session, target.catalogue.objects, expected.effective.roles) !== expected.effective.digest) {
+    throw new RestoreFailure("parity", "effective privileges");
+  }
+  const { inspection } = expected;
+  await session.command("SAVEPOINT restore_inspection;", "parity");
+  for (const edge of inspection.tempEdges) {
+    // A surviving bootstrap ADMIN row can alias the inspection edge on Cloud
+    // SQL. The enclosing savepoint rolls this replacement back as a unit.
+    await roleOperation(session, inspection, options, inspection.cloud ? roleGrantSql(edge, true) : stockGrant(edge), "grant");
+  }
+  const data = await readData(session, target.catalogue.objects, { asOwner: true, admin: inspection.admin });
+  await session.command("ROLLBACK TO SAVEPOINT restore_inspection; RELEASE SAVEPOINT restore_inspection;", "parity");
+  if (!equal(data.sequences, expected.data.sequences)) throw new RestoreFailure("parity", "sequence states");
+  const ledger = (tables) => tables.find(({ schema, name }) => schema === "auth" && name === "schema_migrations");
+  if (!equal(ledger(data.tables), ledger(expected.data.tables))) throw new RestoreFailure("parity", "Auth ledger");
+  if (!equal(data.tables, expected.data.tables)) throw new RestoreFailure("parity", "relation data");
+  const cleanEdges = await session.rows(EDGE_SELECT + " WHERE a.oid>=16384 OR r.oid>=16384 OR m.oid>=16384;", "parity");
+  if (!equal(sortRows(cleanEdges), expected.authority.memberships)) throw new RestoreFailure("parity", "inspection cleanup");
+}

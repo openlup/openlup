@@ -1,0 +1,197 @@
+{
+  "version": 1,
+  "pgMajor": 17,
+  "databaseOwner": "postgres",
+  "bootstrapRole": "supabase_admin",
+  "roles": [
+    {
+      "name": "anon",
+      "action": "preserve"
+    },
+    {
+      "name": "authenticated",
+      "action": "preserve"
+    },
+    {
+      "name": "authenticator",
+      "action": "preserve"
+    },
+    {
+      "name": "cli_login_postgres",
+      "action": "exclude"
+    },
+    {
+      "name": "dashboard_user",
+      "action": "exclude"
+    },
+    {
+      "name": "pgbouncer",
+      "action": "exclude"
+    },
+    {
+      "name": "postgres",
+      "action": "preserve"
+    },
+    {
+      "name": "service_role",
+      "action": "preserve"
+    },
+    {
+      "name": "supabase_admin",
+      "action": "exclude"
+    },
+    {
+      "name": "supabase_auth_admin",
+      "action": "preserve"
+    },
+    {
+      "name": "supabase_etl_admin",
+      "action": "exclude"
+    },
+    {
+      "name": "supabase_functions_admin",
+      "action": "exclude"
+    },
+    {
+      "name": "supabase_privileged_role",
+      "action": "exclude"
+    },
+    {
+      "name": "supabase_read_only_user",
+      "action": "exclude"
+    },
+    {
+      "name": "supabase_realtime_admin",
+      "action": "exclude"
+    },
+    {
+      "name": "supabase_replication_admin",
+      "action": "exclude"
+    },
+    {
+      "name": "supabase_storage_admin",
+      "action": "exclude"
+    }
+  ],
+  "providerGrantors": [
+    "postgres",
+    "supabase_admin"
+  ],
+  "bypassTranslations": ["postgres", "service_role"],
+  "providerMemberships": [],
+  "pgTrgmVersions": ["1.6"],
+  "routineExceptions": [],
+  "excludedExtensions": [
+    {
+      "name": "pg_cron",
+      "schemas": [
+        "cron"
+      ]
+    },
+    {
+      "name": "pg_graphql",
+      "schemas": [
+        "graphql",
+        "graphql_public"
+      ]
+    },
+    {
+      "name": "pg_net",
+      "schemas": [
+        "net"
+      ]
+    },
+    {
+      "name": "supabase_vault",
+      "schemas": [
+        "vault"
+      ]
+    }
+  ],
+  "excludedSchemas": [
+    "_realtime",
+    "realtime",
+    "storage",
+    "supabase_functions"
+  ],
+  "eventTriggers": [
+    {
+      "name": "issue_graphql_placeholder",
+      "owner": "supabase_admin",
+      "event": "sql_drop",
+      "enabled": "O",
+      "tags": [
+        "DROP EXTENSION"
+      ],
+      "routine": "extensions.set_graphql_placeholder()",
+      "extension": null,
+      "definitionSha256": "6a8d3f52cf5eda45c9d5efe1f6edd29a09e7ebecbd5b750ec7bac8a64de78b2c",
+      "routineSha256": "3c713c1d08553bcb96545a278c0ed60310621433dba2bc63f410674f0ef1c691"
+    },
+    {
+      "name": "issue_pg_cron_access",
+      "owner": "supabase_admin",
+      "event": "ddl_command_end",
+      "enabled": "O",
+      "tags": [
+        "CREATE EXTENSION"
+      ],
+      "routine": "extensions.grant_pg_cron_access()",
+      "extension": null,
+      "definitionSha256": "79e46a1fa2f182256f967a460a24ee42e7733db44098459f3c53c025dbed050d",
+      "routineSha256": "a639ea4ff3c25f7c73f33dab21a046cddebb8552a11dcee19414830407192417"
+    },
+    {
+      "name": "issue_pg_graphql_access",
+      "owner": "supabase_admin",
+      "event": "ddl_command_end",
+      "enabled": "O",
+      "tags": [
+        "CREATE FUNCTION"
+      ],
+      "routine": "extensions.grant_pg_graphql_access()",
+      "extension": null,
+      "definitionSha256": "18e36b1c84d17b4344af5b88df9ab1d4e3c51f8aad96a569f59952929d979ad5",
+      "routineSha256": "aa7cc9ab9608e32140017467cc7ab76c9aa6a328941682fb4aa1639d6dbeae10"
+    },
+    {
+      "name": "issue_pg_net_access",
+      "owner": "supabase_admin",
+      "event": "ddl_command_end",
+      "enabled": "O",
+      "tags": [
+        "CREATE EXTENSION"
+      ],
+      "routine": "extensions.grant_pg_net_access()",
+      "extension": null,
+      "definitionSha256": "cb9a444d0708ff5f47a82cb050268fd8ebd3e43da910b5998212c4ecb89d208b",
+      "routineSha256": "78486c0d12b4289fadf52613d9ca9574375bf2810d1a2fa26244d512ff28da7f"
+    },
+    {
+      "name": "pgrst_ddl_watch",
+      "owner": "supabase_admin",
+      "event": "ddl_command_end",
+      "enabled": "O",
+      "tags": null,
+      "routine": "extensions.pgrst_ddl_watch()",
+      "extension": null,
+      "definitionSha256": "e026880aa550614e5439edbacde738db4f28c35b344461c5675679afe25216c3",
+      "routineSha256": "4b067ac14534d320d90157d2ddf2337a88135681a336e0b7816d838a08a1a1bf"
+    },
+    {
+      "name": "pgrst_drop_watch",
+      "owner": "supabase_admin",
+      "event": "sql_drop",
+      "enabled": "O",
+      "tags": null,
+      "routine": "extensions.pgrst_drop_watch()",
+      "extension": null,
+      "definitionSha256": "d7c1ba51e1bd44c253a6d928f0b567a57f74450c513fe7c98ac933a538dcfa8d",
+      "routineSha256": "653743446efac2e20a9ae8f57772895578e4b47bb9c6e0f7bf252cf5a6517d52"
+    }
+  ],
+  "optionalSchemas": [
+    "openlup_admin",
+    "supabase_migrations"
+  ]
+}

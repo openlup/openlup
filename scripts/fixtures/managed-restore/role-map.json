@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "roles": [
+    {
+      "source": "before_owner",
+      "action": "map",
+      "target": "after_owner"
+    },
+    {
+      "source": "fixture_reader",
+      "action": "preserve"
+    },
+    {
+      "source": "fixture_loader",
+      "action": "preserve"
+    },
+    {
+      "source": "fixture_fence_only",
+      "action": "preserve"
+    },
+    {
+      "source": "openlup_channel_purchase_writer",
+      "action": "preserve"
+    },
+    {
+      "source": "fixture_metadata",
+      "action": "preserve"
+    }
+  ]
+}

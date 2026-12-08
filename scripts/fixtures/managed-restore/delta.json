@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "memberships": [
+    {
+      "role":"openlup_channel_purchase_writer",
+      "member":"postgres",
+      "grantor":"supabase_admin",
+      "before":{"admin":true,"inherit":false,"set":false},
+      "after":{"admin":true,"inherit":true,"set":false}
+    },
+    {
+      "role":"fixture_reader",
+      "member":"fixture_fence_only",
+      "grantor":"supabase_admin",
+      "before":null,
+      "after":{"admin":false,"inherit":true,"set":false}
+    }
+  ],
+  "databaseAcl": [
+    {
+      "database":"fixture_source",
+      "grantor":"postgres",
+      "grantee":null,
+      "privilege":"CONNECT",
+      "before":{"grantOption":false},
+      "after":null
+    },
+    {
+      "database":"fixture_source",
+      "grantor":"postgres",
+      "grantee":"fixture_fence_only",
+      "privilege":"CONNECT",
+      "before":null,
+      "after":{"grantOption":false}
+    }
+  ]
+}
