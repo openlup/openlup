@@ -10,12 +10,16 @@ if (!['darwin', 'linux'].includes(process.platform)) throw clientRefusal('starte
   'This operating system is outside the starter development recipe.', 'The recipe manages process groups on macOS and Linux.',
   'Use the starter on macOS or Linux.');
 if (rawArgs[0] === '--serve-host') {
-  // Node watch mode watches the directory of each loaded module and widens to a recursive
-  // watch of an ancestor by closing the narrower watchers. The host graph loads the root
-  // client-unit.mjs after host/, shared/, owned/ and dependency directories, and on macOS
-  // that late widening can leave the root watch silent. Entering through this root file
-  // makes the application root the first and only watched directory.
-  process.argv = [process.argv[0], process.argv[1], ...rawArgs.slice(1)];
+  // On macOS, Node watch mode watches the directory of each loaded module and later widens to
+  // a recursive watch of an ancestor, closing the narrower watchers. The host graph loads the
+  // root client-unit.mjs after host/, shared/, owned/ and dependency directories; we observed
+  // that late widening leave the root watch silent, so edits stopped restarting the host.
+  // Entering through this root file makes the application root the first watched directory.
+  const hostServeArgs = rawArgs.slice(1);
+  // host/server.ts applies the mounted-credential refusals only when it is the entry itself.
+  const { runtimeMounted } = await import('./host/runtime-database.ts');
+  parseHostArguments(hostServeArgs, true, runtimeMounted());
+  process.argv = [process.argv[0], process.argv[1], ...hostServeArgs];
   const { startHostApplication } = await import('./host/server.ts');
   await startHostApplication();
 } else if (rawArgs[0] === '--serve-single-port') {
