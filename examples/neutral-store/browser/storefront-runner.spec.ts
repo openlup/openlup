@@ -1140,7 +1140,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       }));
       await page.goto(`${baseURL}${routes.checkout[locale]}/status`);
       const accountLink = `a[href="${routes.account[locale]}"]`;
-      const settleBtn = `[data-starter-sandbox-outcome="captured"]`;
+      const settleBtn = `[${sandboxOutcomeAttribute}="captured"]`;
       await expect(page.locator(settleBtn)).toBeVisible();
       await tabToLocator(page, settleBtn);
       await assertFocusVisibleRing(page, settleBtn);
@@ -1386,17 +1386,21 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
 
   test('scaffold buyer UI rejects planted defect: missing_stylesheet', async ({ page, baseURL }) => {
     const locale = configurations[proof.configuration]!.market.defaultLocale;
-    await page.route('**/_owned-client/**/*.css', route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
     await page.goto(`${baseURL}${routes.checkout[locale]}`);
+    await assertServedScaffoldStyle(page);
+    await page.route('**/_owned-client/**/*.css', route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+    await page.reload();
     await assertRejectsControl(() => assertServedScaffoldStyle(page));
   });
 
   test('scaffold buyer UI rejects planted defect: suppressed_focus_outline', async ({ page, baseURL }) => {
     const { action, attribute } = storefrontAnchor;
     await page.goto(`${baseURL}/api/fixtures/state/checkout.declined`);
-    await page.addStyleTag({ content: '*:focus, *:focus-visible { outline: none !important; }' });
     const retry = `[${attribute.action}="${action.retry_payment}"]`;
-    await page.locator(retry).focus();
+    await expect(page.locator(retry)).toBeVisible();
+    await tabToLocator(page, retry);
+    await assertFocusVisibleRing(page, retry);
+    await page.addStyleTag({ content: '*:focus, *:focus-visible { outline: none !important; }' });
     await assertRejectsControl(() => assertFocusVisibleRing(page, retry));
   });
 
@@ -1405,11 +1409,13 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     await page.setViewportSize({ width: 320, height: 900 });
     await page.goto(`${baseURL}/api/fixtures/state/checkout.declined`);
     await expect(page.locator(`[${attribute.action}="${action.retry_payment}"]`)).toBeVisible();
+    await assertViewportReflow(page, 320);
     await page.addStyleTag({ content: 'section.payment-status { min-width: 600px !important; }' });
     await assertRejectsControl(() => assertViewportReflow(page, 320));
 
     await page.goto(`${baseURL}/api/fixtures/state/checkout.declined`);
     await expect(page.locator(`[${attribute.action}="${action.retry_payment}"]`)).toBeVisible();
+    await assertViewportReflow(page, 320);
     await page.addStyleTag({ content: 'section.payment-status { overflow: hidden !important; max-width: 80px !important; } section.payment-status button { min-width: 240px !important; max-width: none !important; }' });
     await assertRejectsControl(() => assertViewportReflow(page, 320));
   });

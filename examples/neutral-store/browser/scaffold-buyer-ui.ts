@@ -16,14 +16,11 @@ export async function assertServedScaffoldStyle(page: Page): Promise<void> {
     }
     const main = document.querySelector('main');
     const mainStyle = main ? getComputedStyle(main) : null;
-    const h1 = document.querySelector('h1');
-    const h1Style = h1 ? getComputedStyle(h1) : null;
     return {
       ownedLinkCount: ownedLinks.length,
       ruleCount,
       boxSizing: mainStyle?.boxSizing ?? null,
       paddingLeft: mainStyle ? parseFloat(mainStyle.paddingLeft) : 0,
-      h1MarginBottom: h1Style ? parseFloat(h1Style.marginBottom) : 0,
     };
   });
   expect(result.ownedLinkCount, 'owned stylesheet link element present').toBeGreaterThanOrEqual(1);
@@ -167,8 +164,8 @@ export async function assertQuoteTermsPresented(page: Page, expected: {
 }): Promise<void> {
   const summary = page.locator('[data-checkout-quote-summary]');
   await expect(summary).toContainText(`Shipping${expected.shippingText}`);
-  await expect(summary.locator('[data-openlup-value="tax_amount"]')).toContainText(expected.taxLabel);
-  await expect(summary.locator('[data-openlup-value="tax_amount"]')).toContainText(expected.taxText);
+  await expect(summary.locator('[data-openlup-value="tax_amount"] dt')).toHaveText(expected.taxLabel);
+  await expect(summary.locator('[data-openlup-value="tax_amount"] dd')).toContainText(expected.taxText);
   await expect(summary.locator('[data-openlup-value="payable_total"]')).toContainText(`Total${expected.totalText}`);
   if (expected.secondTotalText) {
     await expect(summary).toContainText(`Next delivery${expected.secondTotalText}`);
