@@ -615,6 +615,24 @@ describe("append-only guard (G)", () => {
     git(allowed.root, "tag", tag, allowed.before);
     expect(() => assertStarterCarriersAppendOnly(allowed.root, allowed.before, allowedHead)).toThrow("starter_carrier_file_changed");
 
+    // 2b. A drifted tagged snapshot may return to exactly its tag's blob, and to nothing else.
+    expect(assertStarterCarriersAppendOnly(allowed.root, allowedHead, allowed.before)).toEqual([`restored tagged ${snapRel}`]);
+    put(allowed.root, snapRel, validSnapshot(version, { "lib/a.ts": "a9\n", "ownership.json": `${JSON.stringify(carrierOwnership)}\n` }));
+    const otherHead = commit(allowed.root, "replace drifted snapshot with other bytes");
+    expect(() => assertStarterCarriersAppendOnly(allowed.root, allowedHead, otherHead)).toThrow("starter_carrier_file_changed");
+
+    // 2c. A tag whose snapshot.json is not a 100644 blob admits no restore, even with the same bytes.
+    const exec = setupPreparedRepo();
+    chmodSync(join(exec.root, snapRel), 0o755);
+    git(exec.root, "tag", tag, commit(exec.root, "executable tagged snapshot"));
+    chmodSync(join(exec.root, snapRel), 0o644);
+    const tagged = readFileSync(join(exec.root, snapRel), "utf8");
+    put(exec.root, snapRel, validSnapshot(version, { "lib/a.ts": "drift\n", "ownership.json": `${JSON.stringify(carrierOwnership)}\n` }));
+    const execBase = commit(exec.root, "drifted regular snapshot");
+    writeFileSync(join(exec.root, snapRel), tagged);
+    const execHead = commit(exec.root, "tag bytes as a regular file");
+    expect(() => assertStarterCarriersAppendOnly(exec.root, execBase, execHead)).toThrow("starter_carrier_file_changed");
+
     // 3. Mode change on an untagged prepared snapshot.json throws starter_carrier_file_changed.
     const modeChanged = setupPreparedRepo();
     chmodSync(join(modeChanged.root, snapRel), 0o755);

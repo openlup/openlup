@@ -159,6 +159,23 @@ function preparedTagExists(root: string, tag: string): boolean {
   return true;
 }
 
+/**
+ * A tagged snapshot.json that drifted after its tag may return to exactly the blob committed at
+ * that tag, so a carrier changed in a race with tagging can be repaired without a new exception.
+ */
+function taggedSnapshotBlob(root: string, path: string): string | undefined {
+  const parts = path.slice(STARTER_CARRIER_ROOT.length + 1).split("/");
+  if (parts.length !== 2 || parts[1] !== SNAPSHOT || !/^openlup-core-v\d+\.\d+\.\d+$/u.test(parts[0]!)
+    || !preparedTagExists(root, parts[0]!)) return undefined;
+  try {
+    const row = documentationGit(root, ["ls-tree", "-z", "--full-tree", `refs/tags/${parts[0]}`, "--", path]).toString("utf8").split("\0")[0];
+    const match = /^100644 blob ([0-9a-f]{40,64})\t/u.exec(row ?? "");
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
 type PreparedBlocker = { reason: string; unsafe?: true };
 
 /** The prepared exception applies to one existing HEAD snapshot, with safe modes on both sides. */
@@ -194,7 +211,8 @@ function resolveCarrierComparison(root: string, requestedBase: string | undefine
 /**
  * Compared with the base, an existing carrier file never changes and is never deleted, except that
  * an untagged prepared candidate's snapshot.json matching packages/core/package.json at head (with
- * no manifest/lock pair in base or head and unchanged 100644 blob mode) may refresh its bytes.
+ * no manifest/lock pair in base or head and unchanged 100644 blob mode) may refresh its bytes, and a
+ * tagged snapshot.json may return to exactly the 100644 blob committed at its own tag.
  * Only two additions are allowed: manifest.json and package-lock.json together, to a directory that
  * holds neither, and snapshot.json, to a directory that holds none. A new directory is additions
  * under the same rule.
@@ -221,6 +239,10 @@ export function assertStarterCarriersAppendOnly(root: string, base: string, head
     if (next.mode !== old.mode || next.oid !== old.oid || next.type !== old.type) {
       if (preparedTag && path === preparedPath(preparedTag) && preparedBlocker(root, preparedTag, after, before) === undefined) {
         observations.push(`refreshed prepared ${path}`);
+        continue;
+      }
+      if (regularBlob(old) && regularBlob(next) && next.oid === taggedSnapshotBlob(root, path)) {
+        observations.push(`restored tagged ${path}`);
         continue;
       }
       refuse("starter_carrier_file_changed", `${path} ${old.mode} ${old.oid.slice(0, 12)} -> ${next.mode} ${next.oid.slice(0, 12)}`,
