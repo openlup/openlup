@@ -20,6 +20,7 @@ export { captureCompletionEntry };
 
 /** The localized line each storefront state anchor shows. */
 export { checkoutStateCopy } from './limits.ts';
+export { quoteStateAnchors } from './checkout-flow.ts';
 
 /** A starter buyer text of the flow (`CheckoutContinuationText`), with its request-limit wait filled in. */
 export function continuationMessage(text: CheckoutContinuationText, locale: Locale, windowMs: number): string {

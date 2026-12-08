@@ -2487,4 +2487,24 @@ describe("non-payment pre-checkout judgement and zero-create budgets", () => {
       observed: expect.stringContaining("1 captures"),
     });
   });
+
+  it("default-arranges a zero-create-budget scenario at selectionEntry without proceeding to checkout", async () => {
+    const input = makePreCheckoutOptions();
+    const { adapter: _unused, ...withoutAdapter } = input;
+    const navigations: string[] = [];
+    const spyingPage: typeof input.page = {
+      ...input.page,
+      async navigate(url) { navigations.push(url); },
+      async perform(target) {
+        if (!("locator" in target) && target.attribute === "action" && target.value === "proceed_to_checkout") {
+          throw new Error("unexpected_proceed_to_checkout_during_default_arrange");
+        }
+        return input.page.perform(target);
+      },
+      async fill() { throw new Error("unexpected_fill_during_default_arrange"); },
+    };
+    const verdict = verdictOf(await runStorefrontScenario({ ...withoutAdapter, page: spyingPage }));
+    expect(verdict.result).toBe("passed");
+    expect(navigations).toEqual([withoutAdapter.proofFile!.routes!.selectionEntry!.one_time, withoutAdapter.proofFile!.routes!.selectionEntry!.one_time]);
+  });
 });

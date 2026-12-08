@@ -424,10 +424,14 @@ for (const scenario of storefrontScenarios) {
         if (path !== null) documentBuilds.push({ path, build: documentBuild });
         return path;
       } };
+      const read = scenario.budget.creates === 0
+        ? (request: Parameters<typeof starterStorefrontCommands.read>[0]) =>
+          starterStorefrontCommands.read(request) || (request.method === 'POST' && request.path === actionPath('offer.validate'))
+        : starterStorefrontCommands.read;
       const result = await runStorefrontScenario({
         ...storefrontRunnerOptions(tier),
         scenario, profile: proof.configuration, width, page: measuredPage, observer: session.observer, tier,
-        commands: { ...starterStorefrontCommands, create }, keyHeader: starterStorefrontKeyHeader,
+        commands: { ...starterStorefrontCommands, create, read }, keyHeader: starterStorefrontKeyHeader,
         proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
         build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
@@ -469,8 +473,14 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
     const checkoutPaths = Object.values(routes.checkout);
     const pathsByClient = {
-      managed: [...Object.values(routes.catalog), ...Object.values(routes.cart)],
-      owned: [...checkoutPaths, ...checkoutPaths.map(path => `${path}/status`), ...Object.values(routes.completion)],
+      managed: Object.values(routes.catalog),
+      owned: [
+        ...Object.values(routes.cart),
+        ...Object.values(routes.builder),
+        ...checkoutPaths,
+        ...checkoutPaths.map(path => `${path}/status`),
+        ...Object.values(routes.completion),
+      ],
     };
     for (const [client, paths] of Object.entries(pathsByClient)) {
       const digest = identity.build.clients.find(entry => entry.name === client)?.digest;
@@ -482,8 +492,8 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       }
     }
     const selection = await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
-    const managed = identity.build.clients.find(client => client.name === 'managed');
-    expect(selection?.headers()[clientBuildHeader]).toBe(`managed:${managed?.digest}`);
+    const ownedClient = identity.build.clients.find(client => client.name === 'owned');
+    expect(selection?.headers()[clientBuildHeader]).toBe(`owned:${ownedClient?.digest}`);
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
     const quote = page.waitForRequest(request => request.url().endsWith(actionPath('offer.validate'))
       && request.postDataJSON().email === 'scaffold@example.test');

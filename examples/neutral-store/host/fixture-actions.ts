@@ -38,6 +38,16 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   const byToken = new Map<string, string>();
   const paymentCommands = new Map<string, string>();
   let priceChanged = false;
+  const quoteScriptState = {
+    expired: elementSelection === 'state:cart.stale_quote',
+    priceMovement: elementSelection === 'state:cart.price_changed' ? ('pending_refresh' as 'none' | 'pending_refresh' | 'reviewed') : ('none' as const),
+    quoteRefused: elementSelection === 'state:cart.quote_refused',
+    signInRequired: elementSelection === 'state:cart.sign_in_before_recurring_assent',
+    emptySelection: elementSelection === 'state:cart.empty_selection',
+    unsellableLine: elementSelection === 'state:cart.unsellable_line',
+    modeSwitchConflict: elementSelection === 'state:cart.mode_switch_conflict',
+  };
+  if (quoteScriptState.priceMovement === 'pending_refresh') priceChanged = true;
   const outcomes = new Map<string, { fingerprint: string; answer: Promise<ActionResult> }>();
   const actions: ApplicationBindings['actions'] = {};
   const bindings = { ...pendingBindings(), actions };
@@ -80,9 +90,23 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   }
 
   // The price-change script changes one shipping unit so the buyer can review the new total.
-  const quote = (cart: unknown) => fixtureQuote(config, cart, clock, Number(priceChanged));
+  const quote = (cart: unknown) => {
+    const validUntil = quoteScriptState.expired ? '1970-01-01T00:00:00.000Z' : null;
+    const notAcceptableReason = quoteScriptState.emptySelection ? 'selection_empty'
+      : quoteScriptState.unsellableLine ? 'selection_unsellable'
+      : quoteScriptState.modeSwitchConflict ? 'mode_switch_conflict'
+      : quoteScriptState.signInRequired ? 'sign_in_required'
+      : quoteScriptState.priceMovement === 'pending_refresh' ? 'quote_price_changed'
+      : null;
+    return fixtureQuote(config, cart, clock, Number(priceChanged), undefined, {
+      validUntil,
+      notAcceptableReason,
+      termsRevision: config.legal.revision,
+    });
+  };
   const checkoutScope = digest(JSON.stringify([config.id, sessionId]));
   actions['offer.validate'] = async input => {
+    if (quoteScriptState.quoteRefused) return refused('starter_quote_unavailable');
     const result = await quote(input.cart);
     return result.ok && input.checkoutScope === true ? success({ ...result.value, checkoutScope }) : result;
   };
@@ -265,6 +289,33 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
 
   return {
     bindings,
+    async produceOutcome(outcome: string, subject: string) {
+      await script.outcomes.produce(outcome, { subject });
+      if (outcome === 'quote_expired') quoteScriptState.expired = true;
+      else if (outcome === 'quote_price_changed') { priceChanged = true; quoteScriptState.priceMovement = 'pending_refresh'; }
+      else if (outcome === 'quote_refused') quoteScriptState.quoteRefused = true;
+      else if (outcome === 'quote_disclosures') {
+        quoteScriptState.signInRequired = false;
+        quoteScriptState.modeSwitchConflict = false;
+      } else if (outcome === 'sign_in_required') quoteScriptState.signInRequired = true;
+      else if (outcome === 'empty_selection') quoteScriptState.emptySelection = true;
+      else if (outcome === 'unsellable_line') quoteScriptState.unsellableLine = true;
+      else if (outcome === 'mode_switch_conflict') quoteScriptState.modeSwitchConflict = true;
+    },
+    resolveOutcome(action: string) {
+      if (action === 'refresh_quote') {
+        quoteScriptState.expired = false;
+        quoteScriptState.quoteRefused = false;
+        if (quoteScriptState.priceMovement === 'pending_refresh') quoteScriptState.priceMovement = 'reviewed';
+      } else if (action === 'sign_in') {
+        quoteScriptState.signInRequired = false;
+      } else if (action === 'edit_selection') {
+        quoteScriptState.emptySelection = false;
+        quoteScriptState.unsellableLine = false;
+      } else if (action === 'choose_purchase_mode') {
+        quoteScriptState.modeSwitchConflict = false;
+      }
+    },
     async stage(state: string) {
       const result = await script.create({ subject: 'address', commandKey: state, fingerprint: state });
       if (!result.ok) throw new Error(result.code);

@@ -1,8 +1,15 @@
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
+import {
+  createQuoteSession, quoteViewSchema, storefrontAnchor,
+  type QuoteSession, type QuoteSessionSnapshot, type QuoteView,
+} from '@openlup/platform/storefront';
+import { isOfferQuoteView } from './checkout-review.ts';
 import type { Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { supportedLocales } from './locales.ts';
-import { validateCart, type Cart, type CartLine, type OfferIssue } from './offer.ts';
+import { emptyCart, isRecord, validateCart, type Cart, type CartLine, type OfferIssue } from './offer.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { routes } from './routes.ts';
+import { actWithNewKey } from './transport.ts';
 
 /**
  * The cart route reads a selection from these query parameters, and only these:
@@ -156,3 +163,172 @@ export const selectionEntryCopy = Object.freeze({
   useSelection: { en: 'Use the selection from the link', pl: 'Użyj wyboru z linku' },
   keepCart: { en: 'Keep my cart', pl: 'Zachowaj mój koszyk' },
 } satisfies Record<string, Text>);
+
+export function emptySelection(config: StoreConfig): Cart {
+  return emptyCart(config);
+}
+
+export function defaultSellableCart(config: StoreConfig, mode: Cart['mode'], cadenceDays: number | null): Cart {
+  const product = config.offer.products.find(item => item.permittedPurchaseModes.includes(mode)) ?? config.offer.products[0];
+  if (!product) return emptyCart(config);
+  const nextMode = product.permittedPurchaseModes.includes(mode) ? mode : product.permittedPurchaseModes[0]!;
+  return {
+    schemaVersion: 1,
+    configuration: config.id,
+    mode: nextMode,
+    cadenceDays: nextMode === 'subscription' ? (cadenceDays ?? config.offer.defaultCadenceDays) : null,
+    lines: [{ sku: product.sku, quantity: config.offer.minUnits }],
+  };
+}
+
+export async function resolveFixtureQuoteAction(actionName: string): Promise<void> {
+  if (typeof document === 'undefined' || !document.querySelector('[data-openlup-fixture-banner]')) return;
+  try {
+    const response = await fetch('/api/fixtures/resolve', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1' },
+      body: JSON.stringify({ action: actionName }),
+    });
+    await response.text();
+  } catch { /* Fixture host may not be active outside scripted preview runs. */ }
+}
+
+export interface StarterQuoteSessionOptions {
+  readonly clock?: { readonly now: () => number } | undefined;
+  readonly expectedCurrency?: string | undefined;
+  readonly onQuoteValue?: ((value: unknown, req: Cart) => void) | undefined;
+}
+
+/** Verifies server quote response parity (currency, mode, cadenceDays, SKUs and quantities) against the requested cart. */
+export function checkQuoteResponseParity(
+  value: unknown,
+  req: Cart,
+  expectedCurrency?: string,
+): { readonly ok: true; readonly quoteView: QuoteView } | { readonly ok: false; readonly code: string } {
+  if (!isRecord(value) || !('quoteView' in value) || !value.quoteView) {
+    return { ok: false, code: 'quote_invalid' };
+  }
+  const parsed = quoteViewSchema.safeParse(value.quoteView);
+  if (!parsed.success) return { ok: false, code: 'quote_invalid' };
+  const quoteView = parsed.data;
+  if (expectedCurrency !== undefined && quoteView.currency !== expectedCurrency) {
+    return { ok: false, code: 'quote_mismatch' };
+  }
+  if (quoteView.mode !== req.mode) return { ok: false, code: 'quote_mismatch' };
+  if (req.mode === 'subscription' && req.cadenceDays !== null && quoteView.cadenceDays !== req.cadenceDays) {
+    return { ok: false, code: 'quote_mismatch' };
+  }
+  if (!isOfferQuoteView(value)) return { ok: false, code: 'quote_mismatch' };
+  if (quoteView.currency !== value.currency) return { ok: false, code: 'quote_mismatch' };
+  if (expectedCurrency !== undefined && value.currency !== expectedCurrency) {
+    return { ok: false, code: 'quote_mismatch' };
+  }
+  if (value.mode !== req.mode) return { ok: false, code: 'quote_mismatch' };
+  if (req.mode === 'subscription' && req.cadenceDays !== null && value.cadenceDays !== req.cadenceDays) {
+    return { ok: false, code: 'quote_mismatch' };
+  }
+  if (value.lines.length !== req.lines.length || !req.lines.every(line =>
+    value.lines.filter(item => item.sku === line.sku && item.quantity === line.quantity).length === 1)) {
+    return { ok: false, code: 'quote_mismatch' };
+  }
+  return { ok: true, quoteView };
+}
+
+/** Binds one independent browser quote session to starter `offer.validate`. */
+export function createStarterQuoteSession(
+  optionsOrClock: StarterQuoteSessionOptions | { readonly now: () => number } = { now: () => Date.now() },
+  onQuoteValue?: (value: unknown, req: Cart) => void,
+): QuoteSession<Cart> {
+  const options: StarterQuoteSessionOptions = 'now' in optionsOrClock
+    ? { clock: optionsOrClock, onQuoteValue }
+    : optionsOrClock;
+  const clock = options.clock ?? { now: () => Date.now() };
+  const expectedCurrency = options.expectedCurrency;
+  const callback = options.onQuoteValue ?? onQuoteValue;
+  return createQuoteSession<Cart>({
+    clock,
+    requestKeyFor: req => JSON.stringify({
+      configuration: req.configuration,
+      mode: req.mode,
+      cadenceDays: req.cadenceDays,
+      lines: req.lines,
+    }),
+    fetchQuote: async req => {
+      const result = await actWithNewKey('offer.validate', {
+        cart: req,
+        ...(req.mode === 'subscription' ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
+      });
+      if (!result.ok) return { ok: false, code: result.code };
+      const parity = checkQuoteResponseParity(result.value, req, expectedCurrency);
+      if (!parity.ok) return parity;
+      callback?.(result.value, req);
+      return { ok: true, quote: parity.quoteView };
+    },
+  });
+}
+
+export type QuotePresentation = {
+  readonly anchor: (typeof storefrontAnchor.state)[keyof typeof storefrontAnchor.state] | null;
+  readonly offers: readonly (typeof storefrontAnchor.action)[keyof typeof storefrontAnchor.action][];
+  readonly transportError: boolean;
+  readonly showTotals: boolean;
+};
+
+const transportFailureCodes = new Set(['quote_fetch_failed', 'starter_transport_unavailable']);
+
+/** Maps cart selection + `QuoteSessionSnapshot` to the canonical storefront state anchor and offered actions. */
+export function deriveQuotePresentation(
+  cart: Cart,
+  localValid: boolean,
+  snapshot: QuoteSessionSnapshot,
+): QuotePresentation {
+  const { state, action } = storefrontAnchor;
+  if (cart.lines.length === 0) {
+    return { anchor: state.selection_empty, offers: [action.edit_selection], transportError: false, showTotals: false };
+  }
+  if (!localValid) {
+    return { anchor: state.selection_unsellable, offers: [action.edit_selection], transportError: false, showTotals: false };
+  }
+  const quote = snapshot.quote;
+  const reason = quote?.notAcceptableReason ?? null;
+  if (reason === 'selection_empty') {
+    return { anchor: state.selection_empty, offers: [action.edit_selection], transportError: false, showTotals: false };
+  }
+  if (reason === 'selection_unsellable') {
+    return { anchor: state.selection_unsellable, offers: [action.edit_selection], transportError: false, showTotals: false };
+  }
+  if (reason === 'mode_switch_conflict') {
+    return { anchor: state.mode_switch_conflict, offers: [action.choose_purchase_mode], transportError: false, showTotals: false };
+  }
+  if (reason === 'sign_in_required') {
+    return { anchor: state.sign_in_required, offers: [action.sign_in], transportError: false, showTotals: Boolean(quote) };
+  }
+  if (reason === 'quote_price_changed') {
+    return { anchor: state.quote_price_changed, offers: [action.refresh_quote], transportError: false, showTotals: Boolean(quote) };
+  }
+  if (snapshot.status === 'expired' || snapshot.errorCode === 'quote_expired' || reason === 'quote_expired') {
+    return { anchor: state.quote_expired, offers: [action.refresh_quote], transportError: false, showTotals: false };
+  }
+  if (snapshot.status === 'unavailable') {
+    const transportError = snapshot.errorCode !== null && transportFailureCodes.has(snapshot.errorCode);
+    return {
+      anchor: transportError ? null : state.quote_unavailable,
+      offers: [action.refresh_quote],
+      transportError,
+      showTotals: false,
+    };
+  }
+  if (snapshot.status === 'current' && quote && reason === null) {
+    if (quote.mode === 'subscription' && !snapshot.consentAccepted) {
+      return { anchor: state.consent_required, offers: [action.proceed_to_checkout], transportError: false, showTotals: true };
+    }
+    return {
+      anchor: state.quote_ready,
+      offers: [action.proceed_to_checkout, action.refresh_quote],
+      transportError: false,
+      showTotals: true,
+    };
+  }
+  return { anchor: null, offers: [], transportError: false, showTotals: false };
+}

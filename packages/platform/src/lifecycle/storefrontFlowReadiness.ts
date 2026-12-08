@@ -164,7 +164,7 @@ export function evaluateObservedStorefrontFlow(
           refusal = refuse(`${place}: ${result} with control ${observedControl}.`,
             `The scenario requires ${expected.result}${requiredControl ? ` with ${requiredControl}` : ""}.`, currentFix);
         }
-      } else if (!requiredTier || result !== "not_run") {
+      } else if (result !== "not_run" || observers === undefined) {
         const requiring = descriptor.tiers.filter(item => item.scenarios.some(entry => entry.id === scenario)).map(item => item.id);
         refusal = {
           observed: `${place} is outside the required tier coverage.`,

@@ -100,10 +100,10 @@ it("projects a second declaration through built verification, runner lookup, sel
     const { renderStorefrontReference } = await import("../../../scripts/storefront-reference.js");
     const observation = { ...storefront, judgedVerdicts: [verdict] };
     const report = (await verifyApp({ ...input, storefront: observation })).storefront!;
-    expect(report.flows.map(flow => flow.id)).toEqual(["purchase_continuation", flowId]);
+    expect(report.flows.map(flow => flow.id)).toEqual(["purchase_continuation", "quote_session", flowId]);
     expect(report.flows[0]!.proven.tiers).toEqual(baseline.proven.tiers);
     expect(report.flows[0]!.plantedDefects).toEqual([]);
-    expect(report.flows[1]).toMatchObject({
+    expect(report.flows.at(-1)).toMatchObject({
       supported: { state: "met" }, bound: { state: "met" },
       proven: { state: "met", channels: [{ id: "browser_ui", widths: [640] }], configurations: ["local"], tiers: [{
         id: "fixture_preview", required: [scenarioId],

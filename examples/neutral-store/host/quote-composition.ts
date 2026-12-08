@@ -19,6 +19,7 @@ import { createQuoteShipping } from '../owned/quote-shipping.ts';
 import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import { checkoutOfferContext, isRecord, parseCart, starterQuoteCatalogMaxItems, validateCart, type OfferQuote } from '../shared/offer.ts';
 import type { ActionContext } from './bindings.ts';
+import { projectStarterQuoteView } from './quote-view.ts';
 import type { AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
@@ -86,8 +87,11 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       if ((replay.quote.context as { starterRequest?: string } | undefined)?.starterRequest !== requestIdentity) throw new Error('starter_command_conflict');
       // The accepted request is rebuilt from the stored snapshot, so a refreshed
       // acceptance can be verified against the first order's terms.
+      const locale: 'en' | 'pl' = payload.locale === 'pl' || payload.locale === 'en'
+      ? payload.locale
+      : (config.market.defaultLocale === 'pl' ? 'pl' : 'en');
       return { request: acceptedRequest(request, replay), snapshot: replay, token: null, terms: (replay.quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms }).acquisitionTerms,
-        projection: projectQuote(replay, config.quote.acquisition.minimumProductPayableMinor) };
+        projection: projectQuote(replay, config.quote.acquisition.minimumProductPayableMinor), termsRevision: config.legal.revision, locale };
     }
     if (selected.cart.mode === 'subscription' && payload.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY) {
       throw new AcquisitionTermsError('acquisition_terms_capability_required');
@@ -120,12 +124,17 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         requireDestination: options?.requireDestination === true,
       });
       const accepted = acceptedRequest(request, snapshot);
+      const locale: 'en' | 'pl' = payload.locale === 'pl' || payload.locale === 'en'
+      ? payload.locale
+      : (config.market.defaultLocale === 'pl' ? 'pl' : 'en');
       return {
         request: accepted,
         snapshot,
         token: null,
         terms: undefined,
         projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
+        termsRevision: config.legal.revision,
+        locale,
       };
     }
     const eligibility = selected.cart.mode === 'subscription' && email !== null
@@ -177,7 +186,11 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const token = terms ? acceptance.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote, acquisitionTerms: terms,
       ...(snapshot.quote.context.shippingTerms ? { shippingTerms: snapshot.quote.context.shippingTerms } : {}),
       keyring: requireKeyring(keyring) }) : null;
-    return { request: accepted, snapshot, token, terms, projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor) };
+    const locale: 'en' | 'pl' = payload.locale === 'pl' || payload.locale === 'en'
+      ? payload.locale
+      : (config.market.defaultLocale === 'pl' ? 'pl' : 'en');
+    return { request: accepted, snapshot, token, terms, projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
+      termsRevision: config.legal.revision, locale };
   }
   return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>) {
     if (!observed.terms || observed.snapshot.quote.taxIncluded === false) return;
@@ -217,9 +230,21 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       }
       projected = inclusive;
     }
-    return { ...observed.projection, quote: projected, quoteAcceptance: observed.token,
-      ...(observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms),new Date().toISOString()) : {}),
+    const freshness = observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms), new Date().toISOString()) : undefined;
+    const base = { ...observed.projection, quote: projected, quoteAcceptance: observed.token,
+      ...(freshness ?? {}),
       expectedTotal: observed.snapshot.quote.totalGross };
+    const locale = observed.locale ?? 'en';
+    return {
+      ...base,
+      quoteView: projectStarterQuoteView({
+        ...base,
+        locale,
+        termsRevision: observed.termsRevision ?? null,
+        taxIncluded: observed.snapshot.quote.taxIncluded,
+        validUntil: freshness?.validUntil ?? null,
+      }),
+    };
   } };
 }
 

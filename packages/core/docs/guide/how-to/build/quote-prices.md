@@ -391,3 +391,21 @@ the inactive revision as the expectation. On conflict, inspect the owner
 revision and resubmit deliberately. If no tuple exists, retry the initial
 insert. For an exhausted revision, have the installation owner qualify a
 replacement rail. Sealed quotes keep their original terms.
+
+## Present server-projected quotes in the browser
+
+Both classic selection screens (`/cart`, `/koszyk`) and multi-step box or
+plan configurators (`/build-your-box`, `/skomponuj-pakiet`) share one quote
+pipeline. Map server quote results with `projectQuoteView` into a `QuoteView`
+before serialization, drive browser review through `createQuoteSession`, and
+render every monetary field with `formatAmount` so minor-unit conversion stays
+out of browser components.
+
+- Keep `notAcceptableReason`, `validUntil`, and recurring `disclosures` on
+  `QuoteView`; `createQuoteSession` withdraws totals when stale, superseded, or
+  refused, and clears consent whenever quote terms change.
+- For pre-checkout gating (`quote_expired`, `quote_price_changed`,
+  `quote_unavailable`, `consent_required`, `sign_in_required`,
+  `selection_empty`, `selection_unsellable`, `mode_switch_conflict`), attach the
+  matching `storefrontAnchor.state` and `storefrontAnchor.action` attributes so
+  both assistive technology and automated storefront proofs read one contract.

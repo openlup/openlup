@@ -51,23 +51,39 @@ function controls(page: Page, client: Client) {
 }
 
 async function checkout(page: Page, quantity: number, mode: 'one_time' | 'subscription' = 'one_time', client: Client = 'managed', country?: string) {
+  if (client === 'owned') {
+    const declaration = JSON.parse(await readFile('owned/storefront-proof.json', 'utf8'));
+    const entry = new URL(declaration.routes.selectionEntry[mode], 'http://starter.test');
+    const line = entry.searchParams.get('line')!.replace(/:\d+$/u, `:${quantity}`);
+    entry.searchParams.set('line', line);
+    await page.goto(routes.cart[locale] + entry.search);
+    const { action, attribute, field } = storefrontAnchor;
+    await page.locator(`[${attribute.state}]`).waitFor({ state: 'visible' });
+    if (mode === 'subscription') {
+      const box = page.locator(`[${attribute.field}="${field.terms_accepted}"]`);
+      if (await box.count()) await box.check();
+    }
+    await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+    await page.waitForURL(url => url.pathname === routes.checkout[locale]);
+    const us = country === 'US';
+    const expectedPostal = us ? '10001' : '00-001';
+    const checked = page.waitForResponse(row => isCheckoutReview(row) && row.request().postDataJSON().postalCode === expectedPostal);
+    for (const [name, value] of [
+      [field.email, 'customer@example.test'], [field.first_name, 'Example'], [field.last_name, 'Buyer'], [field.phone, '+48500100200'],
+      [field.address_line1, '12 Main Street'], [field.city, 'Example City'], ...(us ? [[field.address_region, 'NY']] : []),
+      [field.postal_code, expectedPostal],
+    ] as const) await page.locator(`[${attribute.field}="${name}"]`).fill(value);
+    await page.locator(`[${attribute.field}="${field.postal_code}"]`).blur();
+    const review = await (await checked).json();
+    expect(review.ok).toBe(true);
+    return review.value as OfferQuote & { expectedTotal?: Money };
+  }
   await page.goto(routes.builder[locale]);
   await page.getByRole('spinbutton').first().fill(String(quantity));
   await page.getByLabel(labels.purchaseMode, { exact: true }).selectOption(mode);
   await page.getByRole('button', { name: labels.addBox, exact: true }).click();
   const checked = page.waitForResponse(isCheckoutReview);
   await page.getByRole('button', { name: labels.checkout, exact: true }).click();
-  if (client === 'owned') {
-    // The owned form starts empty: the buyer's details, as the managed page's sample buyer.
-    const { field } = storefrontAnchor;
-    const us = country === 'US';
-    for (const [name, value] of [
-      [field.email, 'customer@example.test'], [field.first_name, 'Example'], [field.last_name, 'Buyer'], [field.phone, '+48500100200'],
-      [field.address_line1, '12 Main Street'], [field.city, 'Example City'], ...(us ? [[field.address_region, 'NY']] : []),
-      [field.postal_code, us ? '10001' : '00-001'],
-    ] as const) await page.locator(`[${storefrontAnchor.attribute.field}="${name}"]`).fill(value);
-    await page.locator(`[${storefrontAnchor.attribute.field}="${field.postal_code}"]`).blur();
-  }
   const review = await (await checked).json();
   expect(review.ok).toBe(true);
   return review.value as OfferQuote & { expectedTotal?: Money };

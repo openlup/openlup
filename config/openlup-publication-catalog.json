@@ -2138,6 +2138,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/quote-view.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/recurring-fence.ts",
       "class": "public-output"
     },
@@ -2622,7 +2626,15 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/cart.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/checkout.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/configurator.tsx",
       "class": "public-output"
     },
     {
@@ -2838,6 +2850,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/live-quote.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/locales.test.ts",
       "class": "public-output"
     },
@@ -3022,7 +3038,15 @@
       "class": "public-output"
     },
     {
+      "path": "examples/storefront-fixture-ui/blocks/src/cart.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/storefront-fixture-ui/blocks/src/checkout.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/configurator.tsx",
       "class": "public-output"
     },
     {
@@ -8099,6 +8123,10 @@
     },
     {
       "path": "packages/platform/src/lifecycle/purchaseContinuationFlow.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/quoteSessionFlow.ts",
       "class": "public-output"
     },
     {

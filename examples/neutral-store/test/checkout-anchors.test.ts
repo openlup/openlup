@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { checkoutFieldAnchors, checkoutStateAnchors, paymentElementAnchors, paymentAttemptAnchor, paymentStatusView } from '../client/pages/checkout.ts';
+import { quoteStateAnchors } from '../shared/checkout-flow.ts';
 
 const root = new URL('..', import.meta.url).pathname;
 const files = (directory: string): string[] => readdirSync(directory).flatMap(name => {
@@ -68,9 +69,9 @@ test('the payment-status page shows a pending attempt, and a declined attempt th
 // K4: no anchor value is written by hand in the starter's page code. Anchors are markup, so the scan covers `client/`;
 // `shared/storefront-bindings.ts` names outcome classes such as `awaiting_authority`, which are not anchors.
 test('anchor values are read from storefrontAnchor, never written as literals', () => {
-  // Only names that are anchors and nothing else; plain words such as `email` or `paid` are also field names and statuses.
+  // Only names that are anchors and nothing else; plain words such as `email` or `paid`, and `sign_in` (`payment.next`), also name statuses or steps.
   const names = [...Object.values(storefrontAnchor.action), ...Object.values(storefrontAnchor.state),
-    ...Object.values(storefrontAnchor.field)].filter(name => name.includes('_'));
+    ...Object.values(storefrontAnchor.field)].filter(name => name.includes('_') && name !== 'sign_in');
   const literal = new RegExp(`['"\`](?:${names.join('|')})['"\`]`);
   const found = files(join(root, 'client'))
     .filter(path => literal.test(readFileSync(path, 'utf8')));
@@ -104,7 +105,11 @@ test('only the checkout bindings name checkout.create as a request', () => {
 // K5: the status map is typed `satisfies Record<PurchaseContinuationSnapshot['status'], …>`, so `npm run typecheck`
 // proves it covers every status; at run time every state anchor is the value of some status.
 test('the checkout and element status maps name every storefront state anchor', () => {
-  const values = [...Object.values(checkoutStateAnchors), ...Object.values(paymentElementAnchors)].filter(value => value !== null);
+  const values = [
+    ...Object.values(checkoutStateAnchors),
+    ...Object.values(paymentElementAnchors),
+    ...Object.values(quoteStateAnchors),
+  ].filter(value => value !== null);
   assert.deepEqual([...new Set(values)].sort(), Object.values(storefrontAnchor.state).sort());
   assert.equal(checkoutStateAnchors.idle, null);
   assert.equal(checkoutStateAnchors.unknown, null);

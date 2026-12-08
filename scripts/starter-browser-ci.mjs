@@ -417,11 +417,18 @@ export function assertScaffoldVerdictBinding({ verdicts, runs, identity, scenari
       || entry.tier !== 'fixture_preview' || verdict.tier !== 'fixture_preview') throw unbound(slot, 'Its run manifest record does not match.');
     if (!isDeepStrictEqual(verdict.build.packages, identity.packages) || !isDeepStrictEqual(verdict.build.clients, identity.clients))
       throw unbound(slot, 'It names other packages or another served build.');
-    const clean = verdict.steps.filter(step => step.run === 'clean');
-    if (!clean.some(step => step.action === 'place_order' && step.clientBuild === ownedBuild
-      && step.commands.some(command => command.operation === 'create'))) throw unbound(slot, 'No clean place_order create came from the owned build.');
     const scenario = scenarios.find(item => item.id === verdict.scenario);
     if (!scenario) throw unbound(slot, 'Its scenario is not in the installed catalogue.');
+    const clean = verdict.steps.filter(step => step.run === 'clean');
+    if (scenario.budget.creates > 0) {
+      if (!clean.some(step => step.action === 'place_order' && step.clientBuild === ownedBuild
+        && step.commands.some(command => command.operation === 'create'))) throw unbound(slot, 'No clean place_order create came from the owned build.');
+    } else {
+      if (clean.some(step => step.commands.some(command => command.operation === 'create')))
+        throw unbound(slot, 'A zero-create scenario issued a create command.');
+      if (!clean.some(step => step.clientBuild === ownedBuild))
+        throw unbound(slot, 'No clean step ran on the owned build.');
+    }
     const required = requiredControl(scenario, autoProgress);
     if (verdict.control?.kind !== required.kind || (required.negates !== undefined && verdict.control.negates !== required.negates))
       throw unbound(slot, `It reports a ${String(verdict.control?.kind)} control where the scenario requires ${required.kind}.`);

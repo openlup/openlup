@@ -303,6 +303,22 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       expect(() => assertScaffoldVerdictBinding({ verdicts, runs: observed.startsWith('It names') ? [] : manifest, identity, ...catalogue }), observed)
         .toThrow(new RegExp(`^starter_scaffold_verdict_unbound\nObserved: .*${observed}`, 'u'));
     }
+
+    const zeroCreate = [{
+      runId: 'run-2', scenario: 'quote_refused', profile: 'supplements', tier: 'fixture_preview', width: 320, result: 'passed',
+      control: { kind: 'block_read', negates: 'quote_unavailable', applied: true }, build: structuredClone(identity), findings: [],
+      steps: [
+        step('clean', 2, 'observe', { expectedAnchor: 'state:quote_unavailable', observed: ['state:quote_unavailable'], operations: ['read'] }),
+        step('control', 1, 'control', { operations: ['read'] }),
+        step('control', 2, 'control', { expectedAnchor: 'state:quote_unavailable' }),
+      ],
+    }];
+    const zeroRuns = [{ runId: 'run-2', scenario: 'quote_refused', width: 320, configuration: 'supplements', tier: 'fixture_preview' }];
+    expect(() => assertScaffoldVerdictBinding({ verdicts: zeroCreate, runs: zeroRuns, identity, ...catalogue })).not.toThrow();
+    const withCreate = structuredClone(zeroCreate);
+    withCreate[0]!.steps[0]!.commands.push({ operation: 'create', ordinal: 1, key: { present: true, sameAs: null } });
+    expect(() => assertScaffoldVerdictBinding({ verdicts: withCreate, runs: zeroRuns, identity, ...catalogue }))
+      .toThrow(/^starter_scaffold_verdict_unbound\nObserved: .*issued a create command/u);
   });
 
   it('requires each owned exclusive review title to pass', async () => {

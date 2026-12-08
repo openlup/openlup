@@ -132,6 +132,13 @@ describe("scripted fixture bindings", () => {
       const fixture = createFixtureBindings({ ...options, scenario: scenario.id });
       expect(fixture.outcomes.capabilities).toEqual(scenario.requires.outcomes);
       for (const subject of [command.subject, "control@example.test"]) {
+        if (scenario.budget.creates === 0) {
+          for (const step of scenario.steps) {
+            if (step.kind === "outcome") await fixture.outcomes.produce(step.outcome, { subject });
+          }
+          expect(await fixture.observer.ledger(subject)).toEqual({ orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 });
+          continue;
+        }
         const order = value(await fixture.create({ ...command, subject }));
         let nextPay = 0;
         for (const step of scenario.steps) {
@@ -144,6 +151,14 @@ describe("scripted fixture bindings", () => {
         expect(counts.attempts).toBe(scenario.id === "decline_retry" ? 2 : scenario.requires.outcomes.length > 0 ? 1 : 0);
       }
     }
+  });
+
+  it("refuses out-of-order non-payment quote outcomes without creating orders or attempts", async () => {
+    const fixture = createFixtureBindings({ ...options, scenario: "stale_quote" });
+    await expect(fixture.outcomes.produce("quote_price_changed", command)).rejects.toThrow("storefront_fixture_outcome_refused");
+    await fixture.outcomes.produce("quote_expired", command);
+    await expect(fixture.outcomes.produce("quote_expired", command)).rejects.toThrow("storefront_fixture_outcome_refused");
+    await expect(fixture.observer.ledger(command.subject)).resolves.toEqual({ orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 });
   });
 
   it("keeps a pending attempt across repeated reads and settles it without another attempt", async () => {

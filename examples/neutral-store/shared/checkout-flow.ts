@@ -80,6 +80,19 @@ export const checkoutStateAnchors = {
   unknown: null,
 } as const satisfies Record<CheckoutStatus, StateAnchor | null>;
 
+/** Pre-checkout state anchors rendered by quote and selection surfaces. */
+export const quoteStateAnchors = Object.freeze({
+  quote_ready: storefrontAnchor.state.quote_ready,
+  quote_expired: storefrontAnchor.state.quote_expired,
+  quote_price_changed: storefrontAnchor.state.quote_price_changed,
+  quote_unavailable: storefrontAnchor.state.quote_unavailable,
+  consent_required: storefrontAnchor.state.consent_required,
+  sign_in_required: storefrontAnchor.state.sign_in_required,
+  selection_empty: storefrontAnchor.state.selection_empty,
+  selection_unsellable: storefrontAnchor.state.selection_unsellable,
+  mode_switch_conflict: storefrontAnchor.state.mode_switch_conflict,
+} as const satisfies Record<string, StateAnchor>);
+
 /** A status this version does not know reads as `unknown`. */
 export const knownStatus = (status: string): CheckoutStatus =>
   Object.hasOwn(checkoutStateAnchors, status) ? status as CheckoutStatus : 'unknown';

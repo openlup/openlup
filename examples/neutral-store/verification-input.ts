@@ -17,6 +17,7 @@ import { starterSellingConditions } from './shared/selling-conditions.ts';
 const appRoot = dirname(fileURLToPath(import.meta.url));
 const bindingFile = 'host/native-composition.ts';
 const declaredOperations = {
+  'offer.validate': 'host/purchase-composition.ts',
   'checkout.create': 'host/purchase-composition.ts',
   'checkout.read': 'host/purchase-composition.ts',
   'checkout.continuation': 'host/purchase-composition.ts',

@@ -133,6 +133,52 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
 
   useEffect(() => listen(flow, form.current!, consent, cart), [cart, flow]);
   usePresentedReview(flow, review, consent);
+  useEffect(() => {
+    if (review.kind !== 'ready' || !review.quote) return;
+    try {
+      const raw = sessionStorage.getItem('openlup.cartConsent');
+      if (!raw) return;
+      sessionStorage.removeItem('openlup.cartConsent');
+      const parsed = JSON.parse(raw) as {
+        cartKey?: string;
+        locale?: string;
+        currency?: string;
+        totalFormatted?: string;
+        taxFormatted?: string | null;
+        taxBasis?: string;
+        recurringFormatted?: string | null;
+        termsRevision?: string;
+        validUntil?: string;
+      };
+      const expectedKey = JSON.stringify({
+        configuration: cart.configuration,
+        mode: cart.mode,
+        cadenceDays: cart.cadenceDays,
+        lines: cart.lines,
+      });
+      if (parsed.cartKey !== expectedKey || parsed.locale !== locale) return;
+      if (parsed.currency !== review.quote.currency) return;
+      if (parsed.totalFormatted !== displayAmount(review.quote.totalMinor, review.quote.currency, locale)) return;
+      const expectedTaxFormatted = review.quote.taxMinor !== undefined
+        ? displayAmount(review.quote.taxMinor, review.quote.currency, locale)
+        : null;
+      if (parsed.taxFormatted !== expectedTaxFormatted) return;
+      const expectedTaxBasis = review.quote.taxIncluded === false ? 'tax_exclusive' : 'tax_inclusive';
+      if (parsed.taxBasis !== expectedTaxBasis) return;
+      const expectedRecurringFormatted = typeof review.quote.secondTotalMinor === 'number'
+        ? displayAmount(review.quote.secondTotalMinor, review.quote.currency, locale)
+        : null;
+      if (parsed.recurringFormatted !== expectedRecurringFormatted) return;
+      if (typeof parsed.termsRevision !== 'string' || parsed.termsRevision === '' || parsed.termsRevision !== config.legal.revision) return;
+      if (typeof parsed.validUntil !== 'string' || parsed.validUntil === '') return;
+      const validTime = Date.parse(parsed.validUntil);
+      if (!Number.isFinite(validTime) || validTime <= Date.now()) return;
+      if (consent.current) consent.current.checked = true;
+      flow.setConsent(review.revision, true);
+    } catch {
+      // Ignore invalid or inaccessible session storage state.
+    }
+  }, [cart, config.legal.revision, flow, locale, review.kind, review.quote, review.revision]);
   const view = snapshot.checkout;
   const focus = view?.panel.focus ?? 0;
   useEffect(() => { if (focus > 0) panel.current?.focus(); }, [focus]);

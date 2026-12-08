@@ -238,14 +238,15 @@ test('scaffold preview serves live owned checkout with the fixture label', {
         await until(() => stripVTControlCharacters(output).includes(origin), 'printed owned development origin', 30_000);
         await until(() => request(Number(new URL(origin).port), '/api/config'), 'proxied host', 30_000);
         if (fixture) {
-          const cart = await page.goto(origin + '/api/fixtures/state/cart.with_selection');
-          assert.match(cart?.headers()['x-openlup-client-build'] ?? '', /^managed:sha256:/u, 'Fixture state opens the managed cart');
-          await expect(page, 'Managed cart stays on the preview origin').toHaveURL(new RegExp(`^${origin}${declaration.routes.surfaces.cart}(?:\\?|$)`, 'u'));
+          const catalog = await page.goto(origin + declaration.routes.surfaces.product);
+          assert.match(catalog?.headers()['x-openlup-client-build'] ?? '', /^managed:sha256:/u, 'Preview proxies the managed catalog');
+          await page.goto(origin + '/api/fixtures/state/cart.with_selection');
+          await expect(page, 'Owned cart stays on the preview origin').toHaveURL(new RegExp(`^${origin}${declaration.routes.surfaces.cart}(?:\\?|$)`, 'u'));
           const quantity = page.locator('input[name="ASTER-DAWN-60"]');
-          await expect(quantity, 'Managed cart selection is visible').toBeVisible();
-          await expect(quantity, 'Managed cart selection has the fixture quantity').toHaveValue('1');
-          await expect(banners, 'Managed fixture preview banner count').toHaveCount(1);
-          await expect(banners, 'Managed fixture preview banner is visible').toBeVisible();
+          await expect(quantity, 'Owned cart selection is visible').toBeVisible();
+          await expect(quantity, 'Owned cart selection has the fixture quantity').toHaveValue('1');
+          await expect(banners, 'Owned cart fixture preview banner count').toHaveCount(1);
+          await expect(banners, 'Owned cart fixture preview banner is visible').toBeVisible();
           const { action, attribute } = storefrontAnchor;
           await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
           await expect(page, 'Owned checkout stays on the preview origin').toHaveURL(origin + checkout);

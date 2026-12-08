@@ -1,8 +1,11 @@
 import type { ChangedPayloadPolicy, PaymentElementBinding, PaymentElementResult, PaymentElementView } from "../index.js";
 import type { StorefrontObserver } from "./contracts.js";
+import { knownNonPaymentOutcomes } from "./outcomes.js";
 import { storefrontFixtureStates } from "./fixtureStates.js";
 import { storefrontScenarios } from "./scenarios.js";
 import { utcInstant } from "./utcInstant.js";
+
+const NON_PAYMENT_OUTCOMES: ReadonlySet<string> = new Set(knownNonPaymentOutcomes);
 
 type FixtureAction =
   | { readonly kind: "redirect"; readonly url: string }
@@ -233,9 +236,18 @@ export function createFixtureBindings(options: FixtureOptions) {
         attempts: orders.reduce((count, order) => count + order.attempts, 0), captures: orders.reduce((count, order) => count + order.captures, 0) };
     },
   };
+  const quoteOutcomeCursors = new Map<string, number>();
   const outcomes = Object.freeze({
     capabilities: Object.freeze([...(scenario?.requires.outcomes ?? [])]),
     async produce(outcome: string, context: { readonly subject: string }): Promise<void> {
+      if (NON_PAYMENT_OUTCOMES.has(outcome)) {
+        const cursor = quoteOutcomeCursors.get(context.subject) ?? 0;
+        if (script[cursor] !== outcome) {
+          fail("storefront_fixture_outcome_refused", "No expected scripted non-payment outcome matches at this step", "Select the scenario and produce its next outcome in order");
+        }
+        quoteOutcomeCursors.set(context.subject, cursor + 1);
+        return;
+      }
       const orders = [...(subjects.get(context.subject)?.orders.values() ?? [])];
       const order = orders.length === 1 ? orders[0] : undefined;
       if (!order || order.snapshot.attemptId === null || order.captures > 0 || order.snapshot.attemptStatus === "failed"

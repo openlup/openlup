@@ -249,4 +249,13 @@ export const checkoutStateCopy = Object.freeze({
   payment_form_loading: { en: 'Loading the payment form', pl: 'Wczytywanie formularza płatności' },
   payment_form_ready: { en: 'The payment form is ready', pl: 'Formularz płatności jest gotowy' },
   payment_form_failed: { en: 'The payment form could not load', pl: 'Nie udało się wczytać formularza płatności' },
+  quote_ready: { en: 'Quote ready', pl: 'Wycena gotowa' },
+  quote_expired: { en: 'Quote expired: refresh before continuing', pl: 'Wycena wygasła: odśwież przed przejściem dalej' },
+  quote_price_changed: { en: 'Quote total changed: refresh to review', pl: 'Kwota wyceny uległa zmianie: odśwież, aby sprawdzić' },
+  quote_unavailable: { en: 'Quote is currently unavailable', pl: 'Wycena jest obecnie niedostępna' },
+  consent_required: { en: 'Review recurring terms before continuing', pl: 'Zapoznaj się z warunkami subskrypcji przed przejściem dalej' },
+  sign_in_required: { en: 'Sign in before accepting recurring terms', pl: 'Zaloguj się przed akceptacją warunków subskrypcji' },
+  selection_empty: { en: 'Your selection is empty', pl: 'Twój koszyk jest pusty' },
+  selection_unsellable: { en: 'This selection is unavailable for purchase', pl: 'Ten wybór jest niedostępny do zakupu' },
+  mode_switch_conflict: { en: 'Choose a purchase mode to continue', pl: 'Wybierz tryb zakupu, aby kontynuować' },
 } satisfies Record<string, Localized>);

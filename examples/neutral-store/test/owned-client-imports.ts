@@ -170,12 +170,17 @@ const packageValueNames: Readonly<Record<string, readonly string[] | undefined>>
 };
 const sharedValueNames = new Map([
   ['shared/offer', ['parseCart', 'validateCart']],
-  ['shared/selection-entry', ['parseSelectionEntry']],
+  ['shared/selection-entry', [
+    'createStarterQuoteSession', 'decideSelectionEntry', 'defaultSellableCart', 'deriveQuotePresentation',
+    'emptySelection', 'parseSelectionEntry', 'resolveFixtureQuoteAction', 'selectionEntryCopy',
+    'selectionEntryParameter', 'withoutSelectionEntry',
+  ]],
   ['shared/rosca-disclosure', ['buildRoscaDisclosure']],
 ]);
 const sharedTypeNames = new Map([
   ['shared/config', ['StoreConfig']],
   ['shared/locales', ['Locale', 'LocaleMarket']],
+  ['shared/catalogue-products', ['StarterCatalogueItem']],
 ]);
 export const browserModuleExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
 export const browserModuleExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.cjs', '.cts'] as const;

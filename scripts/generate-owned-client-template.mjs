@@ -9,9 +9,18 @@ const source = 'examples/storefront-fixture-ui/blocks';
 const starter = 'examples/neutral-store';
 const target = `${starter}/templates/owned-client`;
 const fixture = ['index.html', 'tsconfig.json', 'vite.config.mjs'];
-const files = [...fixture, 'src/bindings.ts', 'src/checkout.tsx', 'src/env.d.ts', 'src/main.tsx',
+const files = [...fixture, 'src/bindings.ts', 'src/cart.tsx', 'src/checkout.tsx', 'src/configurator.tsx', 'src/env.d.ts', 'src/main.tsx',
   'src/payment-status.tsx', 'src/recovery.tsx', 'src/style.css', 'src/use-snapshot.ts'].sort();
 const blocks = [
+  { id: 'cart', anchors: {
+    action: ['proceed_to_checkout', 'refresh_quote', 'sign_in', 'choose_purchase_mode', 'edit_selection'],
+    state: ['quote_ready', 'quote_expired', 'quote_price_changed', 'quote_unavailable', 'consent_required', 'sign_in_required', 'selection_empty', 'selection_unsellable', 'mode_switch_conflict'],
+    field: ['terms_accepted'],
+    value: ['tax_amount', 'payable_total'],
+  }, fixtureStates: ['cart.quote_selection', 'cart.empty_selection', 'cart.unsellable_line', 'cart.mode_switch_conflict', 'cart.stale_quote', 'cart.quote_refused', 'cart.disclosures_and_consent', 'cart.sign_in_before_recurring_assent'] },
+  { id: 'configurator', anchors: {
+    value: ['tax_amount', 'payable_total'],
+  }, fixtureStates: ['cart.quote_selection'] },
   { id: 'checkout', anchors: {
     action: ['place_order', 'continue_payment', 'start_over', 'submit_payment', 'reload_payment_form'], state: ['awaiting_payment', 'details_changed', 'payment_form_ready', 'payment_form_loading', 'payment_form_failed', 'payment_form_unavailable'],
     field: ['email', 'first_name', 'last_name', 'phone', 'address_line1', 'address_line2', 'city', 'postal_code', 'address_region', 'terms_accepted'],
@@ -29,11 +38,16 @@ export async function generateOwnedClientTemplate(directory = root, { check = fa
   const proofBytes = await readFile(join(directory, starter, 'owned/storefront-proof.json'));
   const proofDefaults = JSON.parse(proofBytes.toString('utf8'));
   const proofDefaultsSha256 = createHash('sha256').update(proofBytes).digest('hex');
-  const paths = [...Object.values(routes.checkout), ...Object.values(routes.completion)];
+  const paths = [
+    ...Object.values(routes.cart),
+    ...Object.values(routes.builder),
+    ...Object.values(routes.checkout),
+    ...Object.values(routes.completion),
+  ];
   if (proofDefaults.host !== undefined || !paths.includes(proofDefaults.routes.surfaces.checkout))
     throw new Error('Review the scaffold surface assignments against the shipped proof.');
   const host = { client: { directory: 'owned/client', dependencyMode: 'application', buildCommand: 'vite build', outputDirectory: 'dist', paths,
-    development: { origin: 'http://127.0.0.1:4321', command: 'vite' } }, surfaceClients: { checkout: 'owned' } };
+    development: { origin: 'http://127.0.0.1:4321', command: 'vite' } }, surfaceClients: { cart: 'owned', checkout: 'owned' } };
   const manifest = { files, host, proofDefaults, proofDefaultsSha256, blocks: blocks.map(block => ({ ...block, files })) };
   const expected = new Map(await Promise.all(files.map(async file => [`unit/${file}`, await readFile(join(directory, source, file))])));
   expected.set('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n'));

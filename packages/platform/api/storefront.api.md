@@ -106,6 +106,10 @@ export declare const storefrontAnchor: Readonly<{
         readonly start_over: "start_over";
         readonly submit_payment: "submit_payment";
         readonly reload_payment_form: "reload_payment_form";
+        readonly refresh_quote: "refresh_quote";
+        readonly sign_in: "sign_in";
+        readonly choose_purchase_mode: "choose_purchase_mode";
+        readonly edit_selection: "edit_selection";
     }>;
     readonly state: Readonly<{
         readonly awaiting_payment: "awaiting_payment";
@@ -118,6 +122,15 @@ export declare const storefrontAnchor: Readonly<{
         readonly payment_form_loading: "payment_form_loading";
         readonly payment_form_ready: "payment_form_ready";
         readonly payment_form_failed: "payment_form_failed";
+        readonly quote_expired: "quote_expired";
+        readonly quote_price_changed: "quote_price_changed";
+        readonly quote_unavailable: "quote_unavailable";
+        readonly quote_ready: "quote_ready";
+        readonly consent_required: "consent_required";
+        readonly sign_in_required: "sign_in_required";
+        readonly selection_empty: "selection_empty";
+        readonly selection_unsellable: "selection_unsellable";
+        readonly mode_switch_conflict: "mode_switch_conflict";
     }>;
     readonly field: Readonly<{
         readonly email: "email";

@@ -2,7 +2,9 @@
   "files": [
     "index.html",
     "src/bindings.ts",
+    "src/cart.tsx",
     "src/checkout.tsx",
+    "src/configurator.tsx",
     "src/env.d.ts",
     "src/main.tsx",
     "src/payment-status.tsx",
@@ -19,6 +21,10 @@
       "buildCommand": "vite build",
       "outputDirectory": "dist",
       "paths": [
+        "/cart",
+        "/koszyk",
+        "/build-your-box",
+        "/skomponuj-pakiet",
         "/checkout",
         "/zamowienie",
         "/account/complete-payment",
@@ -30,6 +36,7 @@
       }
     },
     "surfaceClients": {
+      "cart": "owned",
       "checkout": "owned"
     }
   },
@@ -59,6 +66,88 @@
   },
   "proofDefaultsSha256": "d14804267913c1fe9deab435ac68c206592e094fd90e3e2fb6250062dccba6cc",
   "blocks": [
+    {
+      "id": "cart",
+      "anchors": {
+        "action": [
+          "proceed_to_checkout",
+          "refresh_quote",
+          "sign_in",
+          "choose_purchase_mode",
+          "edit_selection"
+        ],
+        "state": [
+          "quote_ready",
+          "quote_expired",
+          "quote_price_changed",
+          "quote_unavailable",
+          "consent_required",
+          "sign_in_required",
+          "selection_empty",
+          "selection_unsellable",
+          "mode_switch_conflict"
+        ],
+        "field": [
+          "terms_accepted"
+        ],
+        "value": [
+          "tax_amount",
+          "payable_total"
+        ]
+      },
+      "fixtureStates": [
+        "cart.quote_selection",
+        "cart.empty_selection",
+        "cart.unsellable_line",
+        "cart.mode_switch_conflict",
+        "cart.stale_quote",
+        "cart.quote_refused",
+        "cart.disclosures_and_consent",
+        "cart.sign_in_before_recurring_assent"
+      ],
+      "files": [
+        "index.html",
+        "src/bindings.ts",
+        "src/cart.tsx",
+        "src/checkout.tsx",
+        "src/configurator.tsx",
+        "src/env.d.ts",
+        "src/main.tsx",
+        "src/payment-status.tsx",
+        "src/recovery.tsx",
+        "src/style.css",
+        "src/use-snapshot.ts",
+        "tsconfig.json",
+        "vite.config.mjs"
+      ]
+    },
+    {
+      "id": "configurator",
+      "anchors": {
+        "value": [
+          "tax_amount",
+          "payable_total"
+        ]
+      },
+      "fixtureStates": [
+        "cart.quote_selection"
+      ],
+      "files": [
+        "index.html",
+        "src/bindings.ts",
+        "src/cart.tsx",
+        "src/checkout.tsx",
+        "src/configurator.tsx",
+        "src/env.d.ts",
+        "src/main.tsx",
+        "src/payment-status.tsx",
+        "src/recovery.tsx",
+        "src/style.css",
+        "src/use-snapshot.ts",
+        "tsconfig.json",
+        "vite.config.mjs"
+      ]
+    },
     {
       "id": "checkout",
       "anchors": {
@@ -101,7 +190,9 @@
       "files": [
         "index.html",
         "src/bindings.ts",
+        "src/cart.tsx",
         "src/checkout.tsx",
+        "src/configurator.tsx",
         "src/env.d.ts",
         "src/main.tsx",
         "src/payment-status.tsx",
@@ -136,7 +227,9 @@
       "files": [
         "index.html",
         "src/bindings.ts",
+        "src/cart.tsx",
         "src/checkout.tsx",
+        "src/configurator.tsx",
         "src/env.d.ts",
         "src/main.tsx",
         "src/payment-status.tsx",
@@ -171,7 +264,9 @@
       "files": [
         "index.html",
         "src/bindings.ts",
+        "src/cart.tsx",
         "src/checkout.tsx",
+        "src/configurator.tsx",
         "src/env.d.ts",
         "src/main.tsx",
         "src/payment-status.tsx",
