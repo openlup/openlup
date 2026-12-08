@@ -96,6 +96,46 @@ describe("repository search corpus", () => {
     expect(combined).toEqual(createRepositoryCorpus(root).snapshot({ includeWorkingFiles: true }).entries);
   });
 
+  it("refuses a raw Git filename that would alias a valid replacement-character filename", () => {
+    const root = newRepo();
+    const path = "record-\uFFFD";
+    put(root, path, "valid UTF-8 filename\n");
+    git(root, "add", "--", path);
+    const corpus = createRepositoryCorpus(root);
+    const valid = corpus.snapshot();
+    expect(valid.entries).toMatchObject([{ path, disposition: "text" }]);
+    expect(auditRepositoryInventory(root, valid.entries)).toEqual({ trackedPaths: 1, spanCount: 1 });
+
+    const oid = git(root, "rev-parse", `:${path}`);
+    const rawPath = Buffer.concat([Buffer.from("record-"), Buffer.from([255, 0])]);
+    execFileSync("git", ["-C", root, "update-index", "-z", "--index-info"], {
+      input: Buffer.concat([Buffer.from(`100644 ${oid}\t`), rawPath]),
+    });
+    expect(execFileSync("git", ["-C", root, "ls-files", "-z"]))
+      .toEqual(Buffer.concat([Buffer.from(`${path}\0`), rawPath]));
+    expect(() => corpus.snapshot()).toThrow("filename with invalid UTF-8 bytes");
+    expect(() => corpus.isCurrent(valid)).toThrow("filename with invalid UTF-8 bytes");
+    expect(() => auditRepositoryInventory(root, valid.entries)).toThrow("filename with invalid UTF-8 bytes");
+  });
+
+  it("preserves literal BOM, Unicode and POSIX filename characters", () => {
+    const root = newRepo();
+    const trackedPath = "record-\t\n\\\uFFFD";
+    const workingPath = "\uFEFFdraft";
+    put(root, trackedPath, "tracked text\n");
+    git(root, "add", "--", trackedPath);
+    put(root, workingPath, "untracked text\n");
+
+    const corpus = createRepositoryCorpus(root);
+    const tracked = corpus.snapshot();
+    expect(tracked.entries).toMatchObject([{ path: trackedPath, disposition: "text", spans: [{ path: trackedPath }] }]);
+    expect(auditRepositoryInventory(root, tracked.entries)).toEqual({ trackedPaths: 1, spanCount: 1 });
+    expect(corpus.snapshot({ includeWorkingFiles: true }).entries).toMatchObject([
+      { path: trackedPath, disposition: "text" },
+      { path: workingPath, disposition: "text", spans: [{ path: workingPath }] },
+    ]);
+  });
+
   it("runs the ordinary PR audit on a tree with only a previously unknown directory", () => {
     const root = newRepo();
     mkdirSync(join(root, "future-domain"));

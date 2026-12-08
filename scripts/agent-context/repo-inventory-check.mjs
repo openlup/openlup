@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createRepositoryCorpus, maxFileBytes, maxSpanLines, readRepositoryBytes, runRepositoryGit } from "./repo-corpus.mjs";
+import { createRepositoryCorpus, maxFileBytes, maxSpanLines, readRepositoryBytes, runRepositoryGit, runRepositoryGitBytes } from "./repo-corpus.mjs";
 
 function pathState(root, path) {
   const parts = path.split("/");
@@ -87,8 +87,9 @@ function justifyDisposition(root, entry, mode) {
 }
 
 export function auditRepositoryInventory(root, entries) {
-  const inventory = runRepositoryGit(root, ["ls-files", "--format=%(objectmode)%x09%(path)", "-z"]);
-  const paths = new Map(inventory.split("\0").filter(Boolean).map(row => [row.slice(row.indexOf("\t") + 1), row.slice(0, row.indexOf("\t"))]));
+  const inventory = runRepositoryGitBytes(root, ["ls-files", "--format=%(objectmode)%x09%(path)", "-z"]);
+  assert(isUtf8(inventory), "Git audit inventory contains a filename with invalid UTF-8 bytes. Rename or remove that tracked path, then retry.");
+  const paths = new Map(inventory.toString("utf8").split("\0").filter(Boolean).map(row => [row.slice(row.indexOf("\t") + 1), row.slice(0, row.indexOf("\t"))]));
   let spanCount = 0;
   for (const entry of entries) {
     const mode = paths.get(entry.path);

@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
@@ -10,6 +11,10 @@ export const maxSpanLines = 36;
 const overlap = 6;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 export function runRepositoryGit(root, args) {
+  return runRepositoryGitBytes(root, args).toString("utf8");
+}
+
+export function runRepositoryGitBytes(root, args) {
   // Resolve checkout and index identity from disk, even with ambient Git overrides.
   const windows = platform === "win32";
   const variables = Object.entries(processEnvironment);
@@ -29,7 +34,7 @@ export function runRepositoryGit(root, args) {
       continue;
     }
     return execFileSync(binary, ["-C", root, ...args], {
-      encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
       env: { ...env, PATH: directories.join(delimiter) },
     });
   }
@@ -38,9 +43,17 @@ export function runRepositoryGit(root, args) {
   });
 }
 
+function readInventoryListing(root, args) {
+  const listing = runRepositoryGitBytes(root, args);
+  if (!isUtf8(listing)) {
+    throw new Error("Git inventory contains a filename with invalid UTF-8 bytes. Rename it to a valid UTF-8 path or remove it from the selected inventory, then retry.");
+  }
+  return listing.toString("utf8").split("\0");
+}
+
 function collectInventory(root, includeWorkingFiles) {
   const members = new Map();
-  for (const row of runRepositoryGit(root, ["ls-files", "-t", "--stage", "-z"]).split("\0")) {
+  for (const row of readInventoryListing(root, ["ls-files", "-t", "--stage", "-z"])) {
     if (!row) continue;
     const tab = row.indexOf("\t");
     const path = row.slice(tab + 1);
@@ -48,7 +61,7 @@ function collectInventory(root, includeWorkingFiles) {
     members.set(path, { path, tracked: true, mode, oid, sparse: tag === "S", conflicted: stage !== "0" });
   }
   if (includeWorkingFiles) {
-    for (const path of runRepositoryGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")) {
+    for (const path of readInventoryListing(root, ["ls-files", "--others", "--exclude-standard", "-z"])) {
       if (path && !members.has(path)) members.set(path, { path, tracked: false });
     }
   }

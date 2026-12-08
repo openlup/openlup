@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
+import { env as processEnvironment } from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
@@ -1318,10 +1319,10 @@ describe("checkout-only repository launcher", () => {
     const root = checkout();
     const bin = join(root, binPath);
     const args = [bin, "repo", "status", "--json"];
-    const configured = process.env.PATH?.split(delimiter).filter(directory => isAbsolute(directory)) ?? [];
+    const configured = processEnvironment.PATH?.split(delimiter).filter(directory => isAbsolute(directory)) ?? [];
     const prefix = [join(root, "uninstalled tools"), "tools", ""];
     const run = (path: string) => spawnSync(process.execPath, args, {
-      cwd: root, encoding: "utf8", env: { ...process.env, PATH: path },
+      cwd: root, encoding: "utf8", env: { ...processEnvironment, PATH: path },
     });
     const available = run([...prefix, ...configured].join(delimiter));
     expect(available.status, available.stderr).toBe(0);
