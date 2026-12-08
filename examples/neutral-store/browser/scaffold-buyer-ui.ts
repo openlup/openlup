@@ -1,16 +1,18 @@
 import { expect, type Page } from '@playwright/test';
+import { ownedAssetPrefix } from '../client-unit.mjs';
 
 const focusMinOutlinePx = 2;
 
 /** Verify the owned stylesheet loaded cleanly and applied non-default box/layout styling. */
 export async function assertServedScaffoldStyle(page: Page): Promise<void> {
-  const result = await page.evaluate(() => {
+  const result = await page.evaluate(prefix => {
+    const ownedPrefix = `${prefix}/`;
     const links = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')];
-    const ownedLinks = links.filter(link => new URL(link.href, location.href).pathname.startsWith('/_owned-client/'));
+    const ownedLinks = links.filter(link => new URL(link.href, location.href).pathname.startsWith(ownedPrefix));
     let ruleCount = 0;
     for (const sheet of document.styleSheets) {
       if (!sheet.href) continue;
-      if (new URL(sheet.href, location.href).pathname.startsWith('/_owned-client/')) {
+      if (new URL(sheet.href, location.href).pathname.startsWith(ownedPrefix)) {
         try { ruleCount += sheet.cssRules.length; } catch { /* cross-origin sheets would throw */ }
       }
     }
@@ -22,7 +24,7 @@ export async function assertServedScaffoldStyle(page: Page): Promise<void> {
       boxSizing: mainStyle?.boxSizing ?? null,
       paddingLeft: mainStyle ? parseFloat(mainStyle.paddingLeft) : 0,
     };
-  });
+  }, ownedAssetPrefix);
   expect(result.ownedLinkCount, 'owned stylesheet link element present').toBeGreaterThanOrEqual(1);
   expect(result.ruleCount, 'owned stylesheet rules loaded').toBeGreaterThan(0);
   expect(result.boxSizing, 'owned stylesheet border-box sizing applied').toBe('border-box');

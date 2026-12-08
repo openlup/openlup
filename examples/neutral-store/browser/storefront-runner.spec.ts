@@ -19,6 +19,7 @@ import {
   type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
 import { purchaseRecordKey, sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
+import { matchesClientPrefix, ownedAssetPrefix } from '../client-unit.mjs';
 import { fixtureScenarioAddress, fixtureStateList } from '../host/fixture-mode.ts';
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { configurations } from '../owned/store.config.ts';
@@ -1071,7 +1072,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     let cssResponseStatus = 0;
     let cssType = '';
     page.on('response', response => {
-      if (new URL(response.url()).pathname.startsWith('/_owned-client/') && response.url().includes('.css')) {
+      if (matchesClientPrefix(new URL(response.url()).pathname, ownedAssetPrefix) && response.url().includes('.css')) {
         cssResponseStatus = response.status();
         cssType = response.headers()['content-type'] ?? '';
       }
@@ -1390,13 +1391,19 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     await expect(page.locator('main')).not.toContainText('57');
   });
 
-  test('scaffold buyer UI rejects planted defect: missing_stylesheet', async ({ page, baseURL }) => {
+  test('scaffold buyer UI rejects planted defect: missing_stylesheet', async ({ page, baseURL, browser }) => {
     const locale = configurations[proof.configuration]!.market.defaultLocale;
     await page.goto(`${baseURL}${routes.checkout[locale]}`);
     await assertServedScaffoldStyle(page);
-    await page.route('**/_owned-client/**/*.css', route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
-    await page.reload();
-    await assertRejectsControl(() => assertServedScaffoldStyle(page));
+    const unstyledContext = await browser.newContext();
+    try {
+      const unstyledPage = await unstyledContext.newPage();
+      await unstyledPage.route(`**${ownedAssetPrefix}/**/*.css`, route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+      await unstyledPage.goto(`${baseURL}${routes.checkout[locale]}`);
+      await assertRejectsControl(() => assertServedScaffoldStyle(unstyledPage));
+    } finally {
+      await unstyledContext.close();
+    }
   });
 
   test('scaffold buyer UI rejects planted defect: suppressed_focus_outline', async ({ page, baseURL }) => {
