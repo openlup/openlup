@@ -684,6 +684,7 @@ export { createPostgresStorefrontObserver } from "./postgresObserver.js";
 export { runStorefrontScenario } from "./runner.js";
 export { storefrontScenarios } from "./scenarios.js";
 export { serializeStorefrontVerdict } from "./serialize.js";
+export { checkStorefrontProductDocument, type StorefrontDocumentCheckResult, type StorefrontDocumentFinding, type StorefrontDocumentInput, type StorefrontExpectedOffer, } from "./ssrDocumentCheck.js";
 export { createFixtureBindings } from "./fixtureBindings.js";
 export { storefrontFixtureStates } from "./fixtureStates.js";
 export type { StorefrontFixtureState } from "./fixtureStates.js";
@@ -1176,4 +1177,65 @@ export declare function copyVerdictJson(value: unknown): unknown;
  * @experimental
  */
 export declare function serializeStorefrontVerdict(verdict: StorefrontVerdict): string;
+```
+## dist/storefront/testing/ssrDocumentCheck.d.ts
+
+```ts
+/**
+ * Expected Offer values checked against parsed `<script type="application/ld+json">` nodes
+ * from an initial server-rendered HTML document (no client scripts executed).
+ *
+ * @experimental
+ */
+export interface StorefrontExpectedOffer {
+    readonly mode?: "one_time" | "subscription";
+    readonly price: string;
+    readonly priceCurrency: string;
+    readonly availability?: "InStock" | "OutOfStock" | "PreOrder";
+    readonly url?: string;
+    readonly recurringPrice?: string;
+    readonly billingDurationDays?: number;
+}
+/**
+ * Input for checking a server-rendered storefront product or catalogue response
+ * without executing client JavaScript.
+ *
+ * @experimental
+ */
+export interface StorefrontDocumentInput {
+    readonly status: number;
+    readonly html: string;
+    readonly canonicalUrl?: string;
+    readonly requiredValueAnchors?: readonly string[];
+    readonly expectedOffers?: readonly StorefrontExpectedOffer[];
+    readonly allowZeroOffers?: boolean;
+}
+/**
+ * Single finding emitted by `checkStorefrontProductDocument`.
+ *
+ * @experimental
+ */
+export interface StorefrontDocumentFinding {
+    readonly code: string;
+    readonly message: string;
+}
+/**
+ * Result of verifying a server-rendered product/listing document under zero-script rules.
+ *
+ * @experimental
+ */
+export interface StorefrontDocumentCheckResult {
+    readonly ok: boolean;
+    readonly findings: readonly StorefrontDocumentFinding[];
+    readonly extractedOffersCount: number;
+}
+/**
+ * Verify that an initial server-rendered storefront HTML response works without client JS,
+ * renders non-empty `<body>` content, forbids inline executable `<script>` tags, emits a
+ * consistent canonical `<link>`, renders required `data-openlup-value` anchors in initial HTML,
+ * and publishes `Offer` JSON-LD matching quoted values.
+ *
+ * @experimental
+ */
+export declare function checkStorefrontProductDocument(input: StorefrontDocumentInput): StorefrontDocumentCheckResult;
 ```

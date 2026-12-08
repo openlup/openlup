@@ -124,6 +124,128 @@ export function productLd(origin: string, product: ProductFacts) {
   };
 }
 
+/**
+ * Pre-formatted server quote offer facts for Schema.org `Offer` structured data.
+ * Callers pass formatted strings derived from the server quote/view so marketing SEO
+ * helpers remain pure and free of pricing math.
+ *
+ * @experimental
+ */
+export interface ProductOfferFacts {
+  mode: "one_time" | "subscription";
+  price: string;
+  priceCurrency: string;
+  availability: "InStock" | "OutOfStock" | "PreOrder";
+  url: string;
+  recurringPrice?: string;
+  billingDurationDays?: number;
+  shippingDetailsId?: string;
+  returnPolicyId?: string;
+}
+
+const DECIMAL_PRICE = /^\d+(?:\.\d{1,4})?$/u;
+const ISO_CURRENCY = /^[A-Z]{3}$/u;
+
+function assertProductOfferFacts(offer: ProductOfferFacts, index: number): void {
+  const prefix = `productWithOffersLd: offer[${index}]`;
+  const price = offer.price.trim();
+  const currency = offer.priceCurrency.trim();
+  if (!DECIMAL_PRICE.test(price)) throw new TypeError(`${prefix} price must be a non-negative decimal string.`);
+  if (!ISO_CURRENCY.test(currency)) throw new TypeError(`${prefix} priceCurrency must be a 3-letter uppercase ISO currency code.`);
+  if (offer.url.trim().length === 0) throw new TypeError(`${prefix} url must be a non-empty string.`);
+  if (offer.mode === "subscription") {
+    const recurring = offer.recurringPrice?.trim() ?? "";
+    if (!DECIMAL_PRICE.test(recurring)) throw new TypeError(`${prefix} recurringPrice must be a non-negative decimal string for subscription offers.`);
+    if (!Number.isInteger(offer.billingDurationDays) || (offer.billingDurationDays ?? 0) <= 0) {
+      throw new TypeError(`${prefix} billingDurationDays must be a positive integer for subscription offers.`);
+    }
+  }
+}
+
+/**
+ * Schema.org `UnitPriceSpecification` node emitted for subscription offer pricing.
+ *
+ * @experimental
+ */
+export interface UnitPriceSpecificationLd {
+  "@type": "UnitPriceSpecification";
+  price: string;
+  priceCurrency: string;
+  priceType?: string;
+  referenceQuantity?: { "@type": "QuantitativeValue"; value: number; unitCode: "DAY" };
+  billingDuration?: number;
+}
+
+/**
+ * Schema.org `Offer` node emitted by `productWithOffersLd`.
+ *
+ * @experimental
+ */
+export interface ProductOfferLd {
+  "@type": "Offer";
+  "@id": string;
+  price: string;
+  priceCurrency: string;
+  availability: string;
+  url: string;
+  priceSpecification?: UnitPriceSpecificationLd[];
+  shippingDetails?: { "@id": string };
+  hasMerchantReturnPolicy?: { "@id": string };
+}
+
+/**
+ * Build a Schema.org `Product` node carrying quoted `Offer` entries per purchase mode.
+ *
+ * @experimental
+ */
+export function productWithOffersLd(
+  origin: string,
+  product: ProductFacts,
+  offers: readonly ProductOfferFacts[],
+): ReturnType<typeof productLd> & { offers: ProductOfferLd[] } {
+  if (!Array.isArray(offers) || offers.length === 0) {
+    throw new TypeError("productWithOffersLd: at least one quoted offer is required.");
+  }
+  const baseUrl = product.url.replace(/\/$/, "");
+  return {
+    ...productLd(origin, product),
+    offers: offers.map((offer, index): ProductOfferLd => {
+      assertProductOfferFacts(offer, index);
+      const price = offer.price.trim();
+      const priceCurrency = offer.priceCurrency.trim();
+      const url = offer.url.trim();
+      const recurringSpec: { priceSpecification?: UnitPriceSpecificationLd[] } = offer.mode === "subscription" ? {
+        priceSpecification: [
+          ...(offer.recurringPrice!.trim() !== price ? [{
+            "@type": "UnitPriceSpecification" as const,
+            price,
+            priceCurrency,
+            priceType: "https://schema.org/SalePrice",
+          }] : []),
+          {
+            "@type": "UnitPriceSpecification" as const,
+            price: offer.recurringPrice!.trim(),
+            priceCurrency,
+            referenceQuantity: { "@type": "QuantitativeValue" as const, value: 1, unitCode: "DAY" as const },
+            billingDuration: offer.billingDurationDays!,
+          },
+        ],
+      } : {};
+      return {
+        "@type": "Offer",
+        "@id": `${baseUrl}#offer-${offer.mode}-${index}`,
+        price,
+        priceCurrency,
+        availability: `https://schema.org/${offer.availability}`,
+        url,
+        ...recurringSpec,
+        ...(offer.shippingDetailsId ? { shippingDetails: { "@id": offer.shippingDetailsId } } : {}),
+        ...(offer.returnPolicyId ? { hasMerchantReturnPolicy: { "@id": offer.returnPolicyId } } : {}),
+      };
+    }),
+  };
+}
+
 const pageEntityId = (pageUrl: string, fragment: string) => `${pageUrl.replace(/\/$/, "")}#${fragment}`;
 
 export function faqPageLd(faqs: { question: string; answer: string }[], pageUrl: string) {

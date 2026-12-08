@@ -516,6 +516,10 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./inventory` | `previewRenewalStockProtection` | experimental | no |
 | `./inventory` | `readRenewalStockProtectionOverride` | experimental | no |
 | `./kernel` | `DEFAULT_PLATFORM_BUNDLE` | stable | yes |
+| `./marketing` | `ProductOfferFacts` | experimental | no |
+| `./marketing` | `ProductOfferLd` | experimental | no |
+| `./marketing` | `UnitPriceSpecificationLd` | experimental | no |
+| `./marketing` | `productWithOffersLd` | experimental | no |
 | `./marketing/testing` | `ConversionEventScenarioHarness` | experimental | no |
 | `./migrations` | `applyPlatformCheckoutOwnerGrant` | experimental | no |
 | `./observability` | `__resetDeprecationNoticeRegistryForTests` | experimental | yes |
@@ -687,11 +691,16 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./storefront/testing` | `PageHandle` | experimental | no |
 | `./storefront/testing` | `StorefrontAdapter` | experimental | no |
 | `./storefront/testing` | `StorefrontCommandMatcher` | experimental | no |
+| `./storefront/testing` | `StorefrontDocumentCheckResult` | experimental | no |
+| `./storefront/testing` | `StorefrontDocumentFinding` | experimental | no |
+| `./storefront/testing` | `StorefrontDocumentInput` | experimental | no |
+| `./storefront/testing` | `StorefrontExpectedOffer` | experimental | no |
 | `./storefront/testing` | `StorefrontFixtureState` | experimental | no |
 | `./storefront/testing` | `StorefrontFlowDescriptor` | experimental | no |
 | `./storefront/testing` | `StorefrontFlowReadiness` | experimental | no |
 | `./storefront/testing` | `StorefrontObserver` | experimental | no |
 | `./storefront/testing` | `StorefrontScenario` | experimental | no |
+| `./storefront/testing` | `checkStorefrontProductDocument` | experimental | no |
 | `./storefront/testing` | `createFixtureBindings` | experimental | no |
 | `./storefront/testing` | `createPageHandle` | experimental | no |
 | `./storefront/testing` | `createPostgresStorefrontObserver` | experimental | no |
