@@ -4,6 +4,11 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.6.0]
+
+- Publishable on the npm `latest` dist-tag as `1.6.0`, from tag
+  `openlup-outbox-v1.6.0`.
+
 ## [1.5.1]
 
 - Publishable on the npm `latest` dist-tag as `1.5.1`, from tag
