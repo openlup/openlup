@@ -1211,8 +1211,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       });
       await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_ready`);
       await expect(page.locator(cardSubmit)).toBeVisible();
-      await tabToLocator(page, accountLink);
-      await page.locator(cardSubmit).focus();
+      await tabToLocator(page, cardSubmit);
       await assertFocusVisibleRing(page, cardSubmit);
       holdRead = true;
       const submittedRead = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.read')));
@@ -1240,9 +1239,13 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
     await assertViewportReflow(page, 320);
 
-    for (const fixtureId of ['checkout.payment_form_failed', 'checkout.payment_form_ready', 'checkout.declined'] as const) {
+    for (const [fixtureId, readySelector] of [
+      ['checkout.payment_form_failed', `[${attribute.action}="${storefrontAnchor.action.reload_payment_form}"]`],
+      ['checkout.payment_form_ready', `[${attribute.action}="${storefrontAnchor.action.submit_payment}"]`],
+      ['checkout.declined', `[${attribute.action}="${storefrontAnchor.action.retry_payment}"]`],
+    ] as const) {
       await page.goto(`${baseURL}/api/fixtures/state/${fixtureId}`);
-      await expect(page.locator('main')).toBeVisible();
+      await expect(page.locator(readySelector)).toBeVisible();
       await assertViewportReflow(page, 320);
     }
   });
