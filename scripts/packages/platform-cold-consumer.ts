@@ -230,7 +230,7 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
       install([...tarballs, ...["zod", "@types/node", "undici-types"].map(packInstalled)]);
       assertConsumerIsolation(consumer, checkout);
       const entries = assertExportInventory(consumer);
-      for (const entry of entries) consumerNode(consumer, `await import("@openlup/platform/${entry}");`);
+      consumerNode(consumer, `for (const entry of ${JSON.stringify(entries)}) { await import(\`@openlup/platform/\${entry}\`); }`);
       proveCatalogPricingPromotionsConsumer(consumer);
       const compiler = join(checkout, "node_modules/typescript/bin/tsc");
       proveNativeDestinationConsumer(consumer, compiler);

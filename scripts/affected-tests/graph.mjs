@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { env as processEnvironment } from "node:process";
 import {
   collectTestFiles,
   isTestFile,
@@ -75,20 +76,58 @@ export function findAffectedTests({
     const subpathImportsMaps = loadSubpathImportsMaps(rootDir);
     const existingFileCache = new Map();
     const directImportsCache = new Map();
+    const useDiskCache = processEnvironment.CI !== "true"
+      && processEnvironment.OPENLUP_PREFLIGHT_NO_CACHE !== "1"
+      && existsSync(resolve(rootDir, ".git"));
+    const cacheFilePath = resolve(rootDir, ".context/scratch/affected-import-cache.json");
+    let diskCache = {};
+    let diskCacheDirty = false;
+    if (useDiskCache) {
+      try {
+        const parsed = JSON.parse(readFileSync(cacheFilePath, "utf8"));
+        if (parsed && parsed.schemaVersion === 1 && parsed.files && typeof parsed.files === "object") {
+          diskCache = parsed.files;
+        }
+      } catch {
+        diskCache = {};
+      }
+    }
+
+    const getSpecifiers = (filePath) => {
+      const fullPath = resolve(rootDir, filePath);
+      if (useDiskCache) {
+        try {
+          const stat = statSync(fullPath);
+          const entry = diskCache[filePath];
+          if (entry && entry.mtimeMs === stat.mtimeMs && entry.size === stat.size && Array.isArray(entry.specifiers)) {
+            return entry.specifiers;
+          }
+          const source = readFileSync(fullPath, "utf8");
+          const specifiers = extractStaticImports(source, filePath);
+          diskCache[filePath] = { mtimeMs: stat.mtimeMs, size: stat.size, specifiers };
+          diskCacheDirty = true;
+          return specifiers;
+        } catch {
+          return null;
+        }
+      }
+      try {
+        return extractStaticImports(readFileSync(fullPath, "utf8"), filePath);
+      } catch {
+        return null;
+      }
+    };
 
     const getDirectImports = (filePath) => {
       const cached = directImportsCache.get(filePath);
       if (cached) {
         return cached;
       }
-      let source;
-      try {
-        source = readFileSync(resolve(rootDir, filePath), "utf8");
-      } catch {
+      const specifiers = getSpecifiers(filePath);
+      if (!specifiers) {
         directImportsCache.set(filePath, []);
         return [];
       }
-      const specifiers = extractStaticImports(source, filePath);
       const resolved = [];
       for (const specifier of specifiers) {
         const target = resolveImportPath(
@@ -134,6 +173,17 @@ export function findAffectedTests({
         }
       }
       frontier = nextFrontier;
+    }
+
+    if (useDiskCache && diskCacheDirty) {
+      try {
+        mkdirSync(dirname(cacheFilePath), { recursive: true });
+        const tmpPath = `${cacheFilePath}.${process.pid}.tmp`;
+        writeFileSync(tmpPath, JSON.stringify({ schemaVersion: 1, files: diskCache }));
+        renameSync(tmpPath, cacheFilePath);
+      } catch {
+        // Disk cache is best-effort; ignore transient I/O errors.
+      }
     }
 
     // BFS along reverse edges from changedFiles up to `maxDepth`.
