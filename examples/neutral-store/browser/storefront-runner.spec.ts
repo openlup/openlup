@@ -1045,6 +1045,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
 
   async function fillCheckoutByKeyboard(page: Page, email: string): Promise<void> {
     const { attribute, field } = storefrontAnchor;
+    await expect(page.locator(`[${attribute.field}="${field.email}"]`)).toBeVisible();
     const fillEntries: [string, string][] = [
       [field.email, email], [field.first_name, 'Example'], [field.last_name, 'Buyer'],
       [field.phone, '555123456'], [field.address_line1, '12 Main Street'], [field.city, 'Example City'],
@@ -1233,6 +1234,9 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     await fillCheckoutByKeyboard(page, `reflow-${randomUUID()}@example.test`);
     await expect(page.locator(`[${storefrontAnchor.attribute.value}="${storefrontAnchor.value.payable_total}"]`)).toBeVisible();
     await assertViewportReflow(page, 320);
+    await page.setViewportSize({ width: 640, height: 900 });
+    await assertViewportReflow(page, 640);
+    await page.setViewportSize({ width: 320, height: 900 });
 
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
     await page.locator(`[${attribute.action}="${storefrontAnchor.action.proceed_to_checkout}"]`).click();
