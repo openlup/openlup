@@ -19,6 +19,7 @@ import {
   type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
 import { purchaseRecordKey, sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
+import { matchesClientPrefix, ownedAssetPrefix } from '../client-unit.mjs';
 import { fixtureScenarioAddress, fixtureStateList } from '../host/fixture-mode.ts';
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { configurations } from '../owned/store.config.ts';
@@ -29,6 +30,10 @@ import { checkoutScopeHeader, type ManagedOperation } from '../shared/api.ts';
 import { managedOperations, operationTypes } from '../shared/operation-types.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 import { expectNativeBindings } from './native-intake-contract.ts';
+import {
+  assertFocusVisibleRing, assertHeadingFocusedWithoutRing, assertOrderTotalPresented, assertQuoteTermsPresented,
+  assertServedScaffoldStyle, assertViewportReflow, tabToLocator,
+} from './scaffold-buyer-ui.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string; state: string; runtimeUrl?: string }
 const root = process.cwd();
@@ -1030,6 +1035,463 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toBeVisible();
     }
     expect(reads).toEqual([{ orderRef, token }, { orderRef, token }]);
+  });
+
+  function formatStarterMoney(minor: number, currency: string): string {
+    const locale = configurations[proof.configuration]!.market.defaultLocale;
+    const formatter = new Intl.NumberFormat(locale, { style: 'currency', currency });
+    return formatter.format(minor / 10 ** (formatter.resolvedOptions().maximumFractionDigits ?? 2));
+  }
+
+  async function fillCheckoutByKeyboard(page: Page, email: string): Promise<void> {
+    const { attribute, field } = storefrontAnchor;
+    await expect(page.locator(`[${attribute.field}="${field.email}"]`)).toBeVisible();
+    const fillEntries: [string, string][] = [
+      [field.email, email], [field.first_name, 'Example'], [field.last_name, 'Buyer'],
+      [field.phone, '555123456'], [field.address_line1, '12 Main Street'], [field.city, 'Example City'],
+    ];
+    if ((await page.locator(`[${attribute.field}="${field.address_region}"]`).count()) > 0) {
+      fillEntries.push([field.address_region, 'CA']);
+    }
+    fillEntries.push([field.postal_code, '00-001']);
+    for (const [name, value] of fillEntries) {
+      await tabToLocator(page, `[${attribute.field}="${name}"]`);
+      await page.keyboard.type(value);
+    }
+    await page.locator(`[${attribute.field}="${field.postal_code}"]`).blur();
+  }
+
+  async function assertRejectsControl(fn: () => Promise<void>): Promise<void> {
+    let caught: unknown;
+    try { await fn(); } catch (error) { caught = error; }
+    expect(caught, 'planted defect control must trigger named assertion failure').toBeInstanceOf(Error);
+  }
+
+  test('scaffold buyer UI serves the copied stylesheet with owned digest and default styling', async ({ page, baseURL }) => {
+    const locale = configurations[proof.configuration]!.market.defaultLocale;
+    const owned = identity.build.clients.find(entry => entry.name === 'owned');
+    let cssResponseStatus = 0;
+    let cssType = '';
+    page.on('response', response => {
+      if (matchesClientPrefix(new URL(response.url()).pathname, ownedAssetPrefix) && response.url().includes('.css')) {
+        cssResponseStatus = response.status();
+        cssType = response.headers()['content-type'] ?? '';
+      }
+    });
+    const doc = await page.goto(`${baseURL}${routes.checkout[locale]}`);
+    expect(doc?.headers()[clientBuildHeader]).toBe(`owned:${owned?.digest}`);
+    await assertServedScaffoldStyle(page);
+    expect(cssResponseStatus).toBe(200);
+    expect(cssType).toContain('text/css');
+  });
+
+  for (const width of [320, 1280] as const) {
+    test(`scaffold buyer UI supports keyboard navigation and focus recovery at ${width}`, async ({ page, baseURL }) => {
+      const { action, attribute, field, state } = storefrontAnchor;
+      const config = configurations[proof.configuration]!;
+      const locale = config.market.defaultLocale;
+      await page.setViewportSize({ width, height: 900 });
+
+      // Journey A: duplicate_submit cart -> owned checkout by keyboard -> continue_payment -> heading focus + Tab.
+      await page.goto(`${baseURL}${fixtureScenarioAddress('duplicate_submit')}`);
+      const proceed = `[${attribute.action}="${action.proceed_to_checkout}"]`;
+      await expect(page.locator(proceed)).toBeVisible();
+      await tabToLocator(page, proceed);
+      await page.keyboard.press('Enter');
+      await expect(page.locator(`[${attribute.field}="${field.email}"]`)).toBeVisible();
+      const reviewed = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+        && response.request().postDataJSON().postalCode === '00-001');
+      await fillCheckoutByKeyboard(page, `kb-${width}-${randomUUID()}@example.test`);
+      await reviewed;
+      await expect(page.locator(`[${storefrontAnchor.attribute.value}="${storefrontAnchor.value.payable_total}"]`)).toBeVisible();
+      await tabToLocator(page, `[${attribute.field}="${field.terms_accepted}"]`);
+      await page.keyboard.press('Space');
+      await tabToLocator(page, `[${attribute.action}="${action.place_order}"]`);
+      const created = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.create')));
+      await page.keyboard.press('Enter');
+      await created;
+      await assertHeadingFocusedWithoutRing(page, '[data-payment-element-host] h2[tabindex="-1"], main h1[tabindex="-1"]');
+      await page.keyboard.press('Tab');
+      await assertFocusVisibleRing(page);
+
+      // Journey B: token recovery -> Retry payment -> Your account link.
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.declined`);
+      await assertHeadingFocusedWithoutRing(page, 'main h1[tabindex="-1"]');
+      const retry = `[${attribute.action}="${action.retry_payment}"]`;
+      await expect(page.locator(retry)).toBeVisible();
+      await tabToLocator(page, retry);
+      await tabToLocator(page, `a[href="${routes.account[locale]}"]`);
+
+      // Journey C: saved-order status polls keep focus on unchanged read, move to h1 on disappear, and preserve external link focus.
+      const orderRef = 'a'.repeat(64);
+      const token = 'rcv_' + 'b'.repeat(43);
+      let readPhase: 'pending_first' | 'pending_repeat' | 'paid' = 'pending_first';
+      await page.evaluate(({ key, saved }) => sessionStorage.setItem(key, JSON.stringify(saved)),
+        { key: purchaseRecordKey(proof.configuration), saved: { orderRef, token } });
+      await page.route(`**${actionPath('checkout.read')}`, async route => {
+        if (readPhase !== 'paid') {
+          await route.fulfill({ json: { ok: true, value: { orderRef, status: 'pending_payment', sandboxPayment: true, total: { amountMinor: 5723, currency: config.market.currency } } } });
+        } else {
+          await route.fulfill({ json: { ok: true, value: { orderRef, status: 'paid' } } });
+        }
+      });
+      await page.route(`**${actionPath('checkout.payment')}`, route => route.fulfill({
+        json: { ok: true, value: { orderRef, attemptRef: '00000000-0000-4000-8000-000000000011', state: 'dispatched',
+          paymentBlocked: false, canTokenPay: true, continuationAvailable: true, methodKey: 'primary', canInlineRetry: false,
+          total: { amountMinor: 5723, currency: config.market.currency } } },
+      }));
+      await page.goto(`${baseURL}${routes.checkout[locale]}/status`);
+      const accountLink = `a[href="${routes.account[locale]}"]`;
+      const settleBtn = `[${sandboxOutcomeAttribute}="captured"]`;
+      await expect(page.locator(settleBtn)).toBeVisible();
+      await tabToLocator(page, settleBtn);
+      await assertFocusVisibleRing(page, settleBtn);
+
+      // Unchanged return poll keeps focus and focus-visible ring on the active control.
+      readPhase = 'pending_repeat';
+      const repeatPaymentRead = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.payment')));
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('pagehide'));
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await repeatPaymentRead;
+      await expect(page.locator(settleBtn)).toBeFocused();
+      await assertFocusVisibleRing(page, settleBtn);
+
+      // Control disappears on paid status -> focus recovers to region heading without outline.
+      readPhase = 'paid';
+      const paidStatusRead = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.read')));
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('pagehide'));
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await paidStatusRead;
+      await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toBeVisible();
+      await assertHeadingFocusedWithoutRing(page, 'main h1[tabindex="-1"]');
+
+      // Focus on an external link outside .payment-status stays on that link when status transitions to paid.
+      readPhase = 'pending_first';
+      await page.goto(`${baseURL}${routes.checkout[locale]}/status`);
+      await expect(page.locator(settleBtn)).toBeVisible();
+      await tabToLocator(page, settleBtn);
+      await tabToLocator(page, accountLink);
+      await expect(page.locator(accountLink)).toBeFocused();
+      readPhase = 'paid';
+      const externalPaidRead = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.read')));
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('pagehide'));
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await externalPaidRead;
+      await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toBeVisible();
+      await expect(page.locator(accountLink)).toBeFocused();
+      await page.unroute(`**${actionPath('checkout.read')}`);
+      await page.unroute(`**${actionPath('checkout.payment')}`);
+
+      // Journey D: failed card -> Reload payment form by keyboard -> submit_payment focus -> awaiting_authority until terminal paid.
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_failed`);
+      const reloadBtn = `[${attribute.action}="${action.reload_payment_form}"]`;
+      await expect(page.locator(reloadBtn)).toBeVisible();
+      await tabToLocator(page, reloadBtn);
+      await page.keyboard.press('Enter');
+      const cardSubmit = `[${attribute.action}="${action.submit_payment}"]`;
+      await expect(page.locator(cardSubmit)).toBeVisible();
+      await expect.poll(() => page.evaluate(sel => Boolean(document.activeElement?.matches(sel)), cardSubmit)).toBe(true);
+      await assertFocusVisibleRing(page, cardSubmit);
+
+      // Hold the authoritative checkout.read response pending on card submit -> awaiting_authority stays visible without paid until releasePaid().
+      let releasePaid!: () => void;
+      const paidGate = new Promise<void>(resolve => { releasePaid = resolve; });
+      let holdRead = false;
+      await page.route(`**${actionPath('checkout.read')}`, async route => {
+        if (!holdRead) { await route.continue(); return; }
+        await paidGate;
+        const response = await route.fetch();
+        const answer = await response.json();
+        if (answer.ok && answer.value) answer.value.status = 'paid';
+        await route.fulfill({ response, json: answer });
+      });
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_ready`);
+      await expect(page.locator(cardSubmit)).toBeVisible();
+      await tabToLocator(page, cardSubmit);
+      await assertFocusVisibleRing(page, cardSubmit);
+      holdRead = true;
+      const submittedRead = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.read')));
+      await page.keyboard.press('Enter');
+      await expect(page.locator(`[${attribute.state}="${state.awaiting_authority}"]`)).toBeVisible();
+      await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toHaveCount(0);
+      releasePaid();
+      await submittedRead;
+      await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toBeVisible();
+      await assertHeadingFocusedWithoutRing(page, 'main h1[tabindex="-1"]');
+    });
+  }
+
+  test('scaffold buyer UI reflows without horizontal overflow or clipping at 320', async ({ page, baseURL }) => {
+    const { attribute } = storefrontAnchor;
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.consent_required`);
+    await fillCheckoutByKeyboard(page, `reflow-${randomUUID()}@example.test`);
+    await expect(page.locator(`[${storefrontAnchor.attribute.value}="${storefrontAnchor.value.payable_total}"]`)).toBeVisible();
+    await assertViewportReflow(page, 320);
+    await page.setViewportSize({ width: 640, height: 900 });
+    await assertViewportReflow(page, 640);
+    await page.setViewportSize({ width: 320, height: 900 });
+
+    await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    await page.locator(`[${attribute.action}="${storefrontAnchor.action.proceed_to_checkout}"]`).click();
+    await fillCheckoutByKeyboard(page, `rosca-reflow-${randomUUID()}@example.test`);
+    await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
+    await assertViewportReflow(page, 320);
+
+    for (const [fixtureId, readySelector] of [
+      ['checkout.payment_form_failed', `[${attribute.action}="${storefrontAnchor.action.reload_payment_form}"]`],
+      ['checkout.payment_form_ready', `[${attribute.action}="${storefrontAnchor.action.submit_payment}"]`],
+      ['checkout.declined', `[${attribute.action}="${storefrontAnchor.action.retry_payment}"]`],
+    ] as const) {
+      await page.goto(`${baseURL}/api/fixtures/state/${fixtureId}`);
+      await expect(page.locator(readySelector)).toBeVisible();
+      await assertViewportReflow(page, 320);
+    }
+  });
+
+  test('scaffold buyer UI displays quote terms and second delivery before consent', async ({ page, baseURL }) => {
+    const { action, attribute, field } = storefrontAnchor;
+    const consentSelector = `[${attribute.field}="${field.terms_accepted}"]`;
+    const submitSelector = `[${attribute.action}="${action.place_order}"]`;
+
+    // Case 1: one-time consent_required quote review matches offer.validate amounts and labels before consent.
+    const oneTimeReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.consent_required`);
+    await fillCheckoutByKeyboard(page, `terms-one-${randomUUID()}@example.test`);
+    const q1 = (await (await oneTimeReply).json()).value;
+    await assertQuoteTermsPresented(page, {
+      shippingText: formatStarterMoney(q1.shippingMinor, q1.currency),
+      taxLabel: q1.taxIncluded === false ? 'Tax' : 'Tax included',
+      taxText: formatStarterMoney(q1.taxMinor, q1.currency),
+      totalText: formatStarterMoney(q1.totalMinor, q1.currency),
+      consentSelector, submitSelector,
+    });
+
+    // Case 2: subscription reply with patched secondTotalMinor and added-tax net basis (before dispatch).
+    let interceptedSub = false;
+    await page.route(`**${actionPath('offer.validate')}`, async route => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      if (!interceptedSub && answer.ok && route.request().postDataJSON().postalCode === '00-001') {
+        interceptedSub = true;
+        answer.value.secondTotalMinor = answer.value.totalMinor + 777;
+        answer.value.taxIncluded = false;
+      }
+      await route.fulfill({ response, json: answer });
+    });
+    const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
+    await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+    await fillCheckoutByKeyboard(page, `terms-sub-${randomUUID()}@example.test`);
+    const q2 = (await (await subReply).json()).value;
+    await assertQuoteTermsPresented(page, {
+      shippingText: formatStarterMoney(q2.shippingMinor, q2.currency),
+      taxLabel: 'Tax',
+      taxText: formatStarterMoney(q2.taxMinor, q2.currency),
+      totalText: formatStarterMoney(q2.totalMinor, q2.currency),
+      secondTotalText: formatStarterMoney(q2.totalMinor + 777, q2.currency),
+      consentSelector, submitSelector,
+    });
+    await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
+  });
+
+  test('scaffold buyer UI displays order totals, card pair and fallback across valid and malformed cases', async ({ page, baseURL }) => {
+    const { action, attribute } = storefrontAnchor;
+    const config = configurations[proof.configuration]!;
+    const locale = config.market.defaultLocale;
+    const currency = config.market.currency;
+    const customAmount = { amountMinor: 5723, currency };
+    const formattedCustom = formatStarterMoney(5723, currency);
+    const customTax = { amountMinor: 321, currency };
+    const formattedCustomTax = formatStarterMoney(321, currency);
+
+    // 1. Continuation & token-recovery positive amount + unavailable fallback.
+    await page.route(`**${actionPath('checkout.read')}`, async route => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      if (answer.ok && answer.value) answer.value.total = customAmount;
+      await route.fulfill({ response, json: answer });
+    });
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.declined`);
+    await assertOrderTotalPresented(page, {
+      containerSelector: 'section.payment-status',
+      actionSelector: `[${attribute.action}="${action.retry_payment}"]`,
+      expectedTotalText: formattedCustom,
+    });
+    await page.unroute(`**${actionPath('checkout.read')}`);
+
+    // Unavailable/malformed minor/currency cases render Order total unavailable while keeping Retry payment usable.
+    for (const badTotal of [
+      undefined,
+      { amountMinor: 12.5, currency },
+      { amountMinor: -100, currency },
+      { amountMinor: Number.MAX_SAFE_INTEGER + 1, currency },
+      { amountMinor: 5723, currency: 'BAD' },
+    ]) {
+      await page.route(`**${actionPath('checkout.read')}`, async route => {
+        const response = await route.fetch();
+        const answer = await response.json();
+        if (answer.ok && answer.value) {
+          if (badTotal === undefined) delete answer.value.total;
+          else answer.value.total = badTotal;
+        }
+        await route.fulfill({ response, json: answer });
+      });
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.declined`);
+      await assertOrderTotalPresented(page, {
+        containerSelector: 'section.payment-status',
+        actionSelector: `[${attribute.action}="${action.retry_payment}"]`,
+        unavailable: true,
+      });
+      await page.unroute(`**${actionPath('checkout.read')}`);
+    }
+
+    // 2. Embedded card with frozen custom total & tax vs unavailable card gate.
+    await page.route(`**${actionPath('checkout.read')}`, async route => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      if (answer.ok && answer.value) {
+        answer.value.total = customAmount;
+        answer.value.tax = customTax;
+      }
+      await route.fulfill({ response, json: answer });
+    });
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_ready`);
+    await assertOrderTotalPresented(page, {
+      containerSelector: '[data-card-payment-element]',
+      actionSelector: '[data-payment-element-mount]',
+      isCard: true,
+      expectedTotalText: formattedCustom,
+      expectedCardTaxText: formattedCustomTax,
+    });
+    await page.unroute(`**${actionPath('checkout.read')}`);
+
+    // Saved-order status with mismatched orderRef suppresses supplied amount -> Order total unavailable.
+    await page.addInitScript(({ key, saved }) => sessionStorage.setItem(key, JSON.stringify(saved)),
+      { key: purchaseRecordKey(proof.configuration), saved: { orderRef: 'c'.repeat(64), token: 'rcv_' + 'd'.repeat(43) } });
+    await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({
+      json: { ok: true, value: { orderRef: 'f'.repeat(64), status: 'pending_payment', sandboxPayment: true, total: customAmount } },
+    }));
+    await page.route(`**${actionPath('checkout.payment')}`, route => route.fulfill({
+      json: { ok: true, value: { orderRef: 'f'.repeat(64), attemptRef: null, state: null, paymentBlocked: false,
+        canTokenPay: true, continuationAvailable: true, methodKey: null, canInlineRetry: false } },
+    }));
+    const mismatchRead = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.read')));
+    await page.goto(`${baseURL}${routes.checkout[locale]}/status`);
+    await mismatchRead;
+    await expect(page.locator('main h1')).toHaveText('Payment status');
+    await expect(page.locator('section.payment-status code')).toHaveText('starter_recovery_unavailable');
+    await expect(page.locator('[data-order-total]')).toHaveCount(0);
+    await expect(page.locator('[data-card-payment-total]')).toHaveCount(0);
+    await expect(page.locator(`[${storefrontAnchor.attribute.action}="${storefrontAnchor.action.continue_payment}"]`)).toHaveCount(0);
+    await expect(page.locator('main')).not.toContainText('57');
+  });
+
+  test('scaffold buyer UI rejects planted defect: missing_stylesheet', async ({ page, baseURL, browser }) => {
+    const locale = configurations[proof.configuration]!.market.defaultLocale;
+    await page.goto(`${baseURL}${routes.checkout[locale]}`);
+    await assertServedScaffoldStyle(page);
+    const unstyledContext = await browser.newContext();
+    try {
+      const unstyledPage = await unstyledContext.newPage();
+      await unstyledPage.route(`**${ownedAssetPrefix}/**/*.css`, route => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+      await unstyledPage.goto(`${baseURL}${routes.checkout[locale]}`);
+      await assertRejectsControl(() => assertServedScaffoldStyle(unstyledPage));
+    } finally {
+      await unstyledContext.close();
+    }
+  });
+
+  test('scaffold buyer UI rejects planted defect: suppressed_focus_outline', async ({ page, baseURL }) => {
+    const { action, attribute } = storefrontAnchor;
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.declined`);
+    const retry = `[${attribute.action}="${action.retry_payment}"]`;
+    await expect(page.locator(retry)).toBeVisible();
+    await tabToLocator(page, retry);
+    await assertFocusVisibleRing(page, retry);
+    await page.addStyleTag({ content: '*:focus, *:focus-visible { outline: none !important; }' });
+    await assertRejectsControl(() => assertFocusVisibleRing(page, retry));
+  });
+
+  test('scaffold buyer UI rejects planted defect: wide_overflow_and_clipping', async ({ page, baseURL }) => {
+    const { action, attribute } = storefrontAnchor;
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.declined`);
+    await expect(page.locator(`[${attribute.action}="${action.retry_payment}"]`)).toBeVisible();
+    await assertViewportReflow(page, 320);
+    await page.addStyleTag({ content: 'section.payment-status { min-width: 600px !important; }' });
+    await assertRejectsControl(() => assertViewportReflow(page, 320));
+
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.declined`);
+    await expect(page.locator(`[${attribute.action}="${action.retry_payment}"]`)).toBeVisible();
+    await assertViewportReflow(page, 320);
+    await page.addStyleTag({ content: 'section.payment-status { overflow: hidden !important; max-width: 80px !important; } section.payment-status button { min-width: 240px !important; max-width: none !important; }' });
+    await assertRejectsControl(() => assertViewportReflow(page, 320));
+  });
+
+  test('scaffold buyer UI rejects planted defect: hidden_quote_terms_and_consent', async ({ page, baseURL }) => {
+    const { action, attribute, field } = storefrontAnchor;
+    const quoteReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.consent_required`);
+    await fillCheckoutByKeyboard(page, `defect-quote-${randomUUID()}@example.test`);
+    const q = (await (await quoteReply).json()).value;
+    const termsOptions = {
+      shippingText: formatStarterMoney(q.shippingMinor, q.currency),
+      taxLabel: q.taxIncluded === false ? 'Tax' as const : 'Tax included' as const,
+      taxText: formatStarterMoney(q.taxMinor, q.currency),
+      totalText: formatStarterMoney(q.totalMinor, q.currency),
+      consentSelector: `[${attribute.field}="${field.terms_accepted}"]`,
+      submitSelector: `[${attribute.action}="${action.place_order}"]`,
+    };
+    await assertQuoteTermsPresented(page, termsOptions);
+    await page.evaluate(() => {
+      document.querySelector('[data-openlup-value="payable_total"]')?.remove();
+    });
+    await assertRejectsControl(() => assertQuoteTermsPresented(page, termsOptions));
+  });
+
+  test('scaffold buyer UI rejects planted defect: hidden_order_total_or_tax', async ({ page, baseURL }) => {
+    const currency = configurations[proof.configuration]!.market.currency;
+    const customAmount = { amountMinor: 5723, currency };
+    const customTax = { amountMinor: 321, currency };
+    await page.route(`**${actionPath('checkout.read')}`, async route => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      if (answer.ok && answer.value) {
+        answer.value.total = customAmount;
+        answer.value.tax = customTax;
+      }
+      await route.fulfill({ response, json: answer });
+    });
+    try {
+      const cardOptions = {
+        containerSelector: '[data-card-payment-element]',
+        actionSelector: '[data-payment-element-mount]',
+        isCard: true,
+        expectedTotalText: formatStarterMoney(customAmount.amountMinor, currency),
+        expectedCardTaxText: formatStarterMoney(customTax.amountMinor, currency),
+      };
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_ready`);
+      await assertOrderTotalPresented(page, cardOptions);
+      await page.evaluate(() => { document.querySelector('[data-card-payment-total]')?.remove(); });
+      await assertRejectsControl(() => assertOrderTotalPresented(page, cardOptions));
+
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_ready`);
+      await assertOrderTotalPresented(page, cardOptions);
+      await page.evaluate(() => { document.querySelector('[data-order-tax]')?.remove(); });
+      await assertRejectsControl(() => assertOrderTotalPresented(page, cardOptions));
+    } finally {
+      await page.unroute(`**${actionPath('checkout.read')}`);
+    }
   });
 }
 
