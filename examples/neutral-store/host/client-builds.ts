@@ -154,8 +154,16 @@ const FIXTURE_BUILD_FILES = [
 ] as const;
 const FIXTURE_BUILD_DIRS = ['client', 'shared', 'owned', 'host', 'fixture-browser', 'public'] as const;
 
-export function fixtureBuildInputDigest(rootDir: string): string {
+export function fixtureBuildInputDigest(
+  rootDir: string,
+  proof?: { host?: { client?: { outputDirectory?: string } } },
+): string {
   const hash = createHash('sha256');
+  const clientDir = resolve(rootDir, 'owned/client');
+  const customOut = proof?.host?.client?.outputDirectory;
+  const resolvedCustomOut = customOut ? resolve(clientDir, customOut) : undefined;
+  const excludedOutputDir = resolvedCustomOut && isWithin(clientDir, resolvedCustomOut) && resolvedCustomOut !== clientDir
+    ? resolvedCustomOut : undefined;
   const hashFile = (file: string) => {
     if (!existsSync(file) || !lstatSync(file).isFile()) return;
     hash.update(relative(rootDir, file).split(sep).join('/'));
@@ -168,6 +176,7 @@ export function fixtureBuildInputDigest(rootDir: string): string {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (entry.name === 'node_modules' || entry.name === 'dist') continue;
       const full = join(dir, entry.name);
+      if (excludedOutputDir && resolve(full) === excludedOutputDir) continue;
       if (entry.isDirectory()) walk(full);
       else if (entry.isFile()) hashFile(full);
     }

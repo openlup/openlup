@@ -402,7 +402,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   const isStaticAssetRequest = (candidatePath: string, urlPath: string) =>
     urlPath.startsWith('/assets/')
-    || matchesClientPrefix(urlPath, '/_owned-client/assets/')
+    || matchesClientPrefix(urlPath, '/_owned-client/assets')
     || staticAssetExtensions.has(extname(candidatePath).toLowerCase());
   const isViteRoute = viteDev && !isFixtureAsset
     && (path.startsWith('/@') || path.startsWith('/src/') || path.startsWith('/node_modules/') || !unit || name === 'owned');

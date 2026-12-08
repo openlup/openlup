@@ -1355,7 +1355,7 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
   assert.equal(dotSlug.status, 200);
   assert.equal(dotSlug.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.match(await dotSlug.text(), /data-openlup-fixture-banner/u);
-  for (const missing of ['/assets/missing.js', '/missing.woff2']) {
+  for (const missing of ['/assets/missing.js', '/assets/missing', '/_owned-client/assets/missing', '/missing.woff2']) {
     const asset = await dotSlugHost.get(missing);
     assert.equal(asset.status, 404, missing);
     assert.equal(asset.headers.get('x-content-type-options'), 'nosniff');
@@ -1502,7 +1502,11 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
     await writeFile(join(cacheApp, 'custom-dist/index.html'), '<!doctype html>');
     assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: 'all', outputDirectory: 'custom-dist' } } }), false);
     await writeFile(join(cacheApp, 'owned/client/custom-dist/index.html'), '<!doctype html>');
-    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: 'all', outputDirectory: 'custom-dist' } } }), true);
+    const customProof = { host: { client: { paths: 'all', outputDirectory: 'custom-dist' } } };
+    assert.equal(fixtureBuildOutputsPresent(cacheApp, customProof), true);
+    const digestWithCustomOut = fixtureBuildInputDigest(cacheApp, customProof);
+    await writeFile(join(cacheApp, 'owned/client/custom-dist/bundle.js'), 'console.log(1);');
+    assert.equal(fixtureBuildInputDigest(cacheApp, customProof), digestWithCustomOut);
     assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: ['/checkout'], outputDirectory: 'custom-dist' } } }), false);
   } finally {
     await rm(cacheApp, { recursive: true, force: true });

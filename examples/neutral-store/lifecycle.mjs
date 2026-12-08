@@ -1101,7 +1101,7 @@ async function storefrontProofFixture(argv) {
   const { fixtureBuildInputDigest, fixtureBuildOutputsPresent } = await import('./host/client-builds.ts');
   const stampDir = resolve(root, '.context');
   const stampFile = join(stampDir, 'fixture-build-stamp.json');
-  const buildDigest = fixtureBuildInputDigest(root);
+  const buildDigest = fixtureBuildInputDigest(root, proof.proofFile);
   let cachedBuild = false;
   if (scenario && fixtureBuildOutputsPresent(root, proof.proofFile)) {
     try {
