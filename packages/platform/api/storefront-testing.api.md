@@ -1207,6 +1207,7 @@ export interface StorefrontDocumentInput {
     readonly canonicalUrl?: string;
     readonly requiredValueAnchors?: readonly string[];
     readonly expectedOffers?: readonly StorefrontExpectedOffer[];
+    readonly allowZeroOffers?: boolean;
 }
 /**
  * Single finding emitted by `checkStorefrontProductDocument`.
@@ -1229,8 +1230,9 @@ export interface StorefrontDocumentCheckResult {
 }
 /**
  * Verify that an initial server-rendered storefront HTML response works without client JS,
- * forbids inline executable `<script>` tags, emits a canonical `<link>`, renders required
- * `data-openlup-value` anchors in initial HTML, and publishes `Offer` JSON-LD matching quoted values.
+ * renders non-empty `<body>` content, forbids inline executable `<script>` tags, emits a
+ * canonical `<link>`, renders required `data-openlup-value` anchors in initial HTML, and
+ * publishes `Offer` JSON-LD matching quoted values.
  *
  * @experimental
  */

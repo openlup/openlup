@@ -9910,6 +9910,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/testing/ssrDocumentCheck.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/testing/utcInstant.ts",
       "class": "public-output"
     },
@@ -13055,6 +13059,10 @@
     },
     {
       "path": "packages/platform/test/storefront/testing/sourceScan.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/ssrDocumentCheck.test.ts",
       "class": "public-output"
     },
     {

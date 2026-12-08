@@ -9,34 +9,42 @@ function buildValidHtml(overrides?: {
   includeInlineScript?: boolean;
   canonical?: string;
   includeAnchors?: boolean;
+  nestedSvgAnchor?: boolean;
+  renderedPayable?: string;
+  includeOffers?: boolean;
   offerPrice?: string;
   recurringPrice?: string;
 }) {
-  const ld = jsonLdGraph(productWithOffersLd(
-    origin,
-    { url: productUrl, name: "Sample Item", inLanguage: "en", brandName: "Aster Goods", images: [] },
-    [
-      {
-        mode: "one_time",
-        price: overrides?.offerPrice ?? "39.00",
-        priceCurrency: "USD",
-        availability: "InStock",
-        url: `${origin}/cart?item=sample-item&mode=one_time`,
-      },
-      {
-        mode: "subscription",
-        price: "31.20",
-        recurringPrice: overrides?.recurringPrice ?? "29.64",
-        billingDurationDays: 28,
-        priceCurrency: "USD",
-        availability: "InStock",
-        url: `${origin}/cart?item=sample-item&mode=subscription`,
-      },
-    ],
-  ));
+  const ld = overrides?.includeOffers === false
+    ? jsonLdGraph({ "@type": "WebPage", url: productUrl })
+    : jsonLdGraph(productWithOffersLd(
+        origin,
+        { url: productUrl, name: "Sample Item", inLanguage: "en", brandName: "Aster Goods", images: [] },
+        [
+          {
+            mode: "one_time",
+            price: overrides?.offerPrice ?? "39.00",
+            priceCurrency: "USD",
+            availability: "InStock",
+            url: `${origin}/cart?item=sample-item&mode=one_time`,
+          },
+          {
+            mode: "subscription",
+            price: "31.20",
+            recurringPrice: overrides?.recurringPrice ?? "29.64",
+            billingDurationDays: 28,
+            priceCurrency: "USD",
+            availability: "InStock",
+            url: `${origin}/cart?item=sample-item&mode=subscription`,
+          },
+        ],
+      ));
+
+  const payableInner = `${overrides?.nestedSvgAnchor ? "<svg aria-hidden=\"true\"></svg>" : ""}USD ${overrides?.renderedPayable ?? "39.00"}`;
 
   return [
     "<!doctype html><html lang=\"en\"><head>",
+    "<title>Aster Goods — Sample Item</title>",
     overrides?.canonical === "" ? "" : `<link rel="canonical" href="${overrides?.canonical ?? productUrl}" />`,
     `<script type="application/ld+json">${serializeJsonLd(ld)}</script>`,
     `<script type="application/json" data-openlup-ssr>${serializeJsonLd({ slug: "sample-item" })}</script>`,
@@ -45,7 +53,7 @@ function buildValidHtml(overrides?: {
     "</head><body><main>",
     "<h1>Sample Item</h1>",
     overrides?.includeAnchors === false ? "" : [
-      `<span data-openlup-value="payable_total">USD 39.00</span>`,
+      `<span data-openlup-value="payable_total">${payableInner}</span>`,
       `<span data-openlup-value="first_order_total">USD 31.20</span>`,
       `<span data-openlup-value="recurring_total">USD 29.64</span>`,
       `<span data-openlup-value="cadence">28 days</span>`,
@@ -55,10 +63,10 @@ function buildValidHtml(overrides?: {
 }
 
 describe("checkStorefrontProductDocument", () => {
-  it("passes on server-rendered HTML matching quoted one-time and subscription Offers", () => {
+  it("passes on server-rendered HTML matching quoted one-time and subscription Offers including nested icon markup", () => {
     const result = checkStorefrontProductDocument({
       status: 200,
-      html: buildValidHtml(),
+      html: buildValidHtml({ nestedSvgAnchor: true }),
       canonicalUrl: productUrl,
       requiredValueAnchors: ["payable_total", "first_order_total", "recurring_total", "cadence"],
       expectedOffers: [
@@ -71,7 +79,33 @@ describe("checkStorefrontProductDocument", () => {
     expect(result.extractedOffersCount).toBe(2);
   });
 
-  it("rejects mismatched JSON-LD Offer prices, missing anchors, missing canonical links, and inline executable scripts", () => {
+  it("rejects empty SPA shells with a head title, missing JSON-LD Offers, rendered anchor drift, and inline executable scripts", () => {
+    const emptySpaShell = checkStorefrontProductDocument({
+      status: 200,
+      html: `<!doctype html><html><head><title>Store</title><link rel="canonical" href="${productUrl}" /></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>`,
+      canonicalUrl: productUrl,
+      allowZeroOffers: true,
+    });
+    expect(emptySpaShell.ok).toBe(false);
+    expect(emptySpaShell.findings.map((f) => f.code)).toContain("ssr_body_empty");
+
+    const omittedExpectedNoOffer = checkStorefrontProductDocument({
+      status: 200,
+      html: buildValidHtml({ includeOffers: false }),
+      canonicalUrl: productUrl,
+    });
+    expect(omittedExpectedNoOffer.ok).toBe(false);
+    expect(omittedExpectedNoOffer.findings.map((f) => f.code)).toContain("ssr_offer_missing");
+
+    const anchorDrift = checkStorefrontProductDocument({
+      status: 200,
+      html: buildValidHtml({ renderedPayable: "49.00" }),
+      canonicalUrl: productUrl,
+      expectedOffers: [{ price: "39.00", priceCurrency: "USD" }],
+    });
+    expect(anchorDrift.ok).toBe(false);
+    expect(anchorDrift.findings.map((f) => f.code)).toContain("ssr_anchor_offer_mismatch");
+
     const priceDrift = checkStorefrontProductDocument({
       status: 200,
       html: buildValidHtml({ offerPrice: "41.00" }),
