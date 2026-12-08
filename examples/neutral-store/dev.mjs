@@ -9,7 +9,16 @@ const rawArgs = process.argv.slice(2);
 if (!['darwin', 'linux'].includes(process.platform)) throw clientRefusal('starter_dev_platform_unsupported',
   'This operating system is outside the starter development recipe.', 'The recipe manages process groups on macOS and Linux.',
   'Use the starter on macOS or Linux.');
-if (rawArgs[0] === '--serve-single-port') {
+if (rawArgs[0] === '--serve-host') {
+  // Node watch mode watches the directory of each loaded module and widens to a recursive
+  // watch of an ancestor by closing the narrower watchers. The host graph loads the root
+  // client-unit.mjs after host/, shared/, owned/ and dependency directories, and on macOS
+  // that late widening can leave the root watch silent. Entering through this root file
+  // makes the application root the first and only watched directory.
+  process.argv = [process.argv[0], process.argv[1], ...rawArgs.slice(1)];
+  const { startHostApplication } = await import('./host/server.ts');
+  await startHostApplication();
+} else if (rawArgs[0] === '--serve-single-port') {
   const hostServeArgs = rawArgs.slice(1);
   process.argv = [process.argv[0], process.argv[1], ...hostServeArgs];
   // In single-port mode, host/server.ts owns fixture banner placement; keep Vite's two-port banner transform off.
@@ -141,7 +150,7 @@ try {
           console.error(event.error);
         }
         if (event.code === 'END' && successfulBundle && !cycleFailed && !child && !shuttingDown) {
-          child = spawn(process.execPath, ['--watch', '--watch-preserve-output', '--experimental-strip-types', 'host/server.ts', ...hostArgs], {
+          child = spawn(process.execPath, ['--watch', '--watch-preserve-output', '--experimental-strip-types', 'dev.mjs', '--serve-host', ...hostArgs], {
             cwd: root, detached: true, stdio: 'inherit',
           });
           if (development) {
