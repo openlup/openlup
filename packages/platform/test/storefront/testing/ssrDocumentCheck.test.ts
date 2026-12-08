@@ -122,6 +122,9 @@ describe("checkStorefrontProductDocument", () => {
       `<script data-x="src=1">alert(1)</script>`,
       `<script>alert(1)</script >`,
       `<!-- <script src="x"> --><script>alert(1)</script>`,
+      `<!--><script>alert(1)</script>`,
+      `<!---><script>alert(1)</script>`,
+      `<div data-trap=1"><script>alert(1)</script></div>`,
     ]) {
       const res = checkStorefrontProductDocument({
         status: 200,
@@ -131,6 +134,22 @@ describe("checkStorefrontProductDocument", () => {
       expect(res.ok, bypassScript).toBe(false);
       expect(res.findings.map((f) => f.code), bypassScript).toContain("ssr_inline_executable_script");
     }
+
+    const unclosedQuote = checkStorefrontProductDocument({
+      status: 200,
+      html: buildValidHtml().replace("</body>", `<div data-unclosed="abc><script>alert(1)</script></body>`),
+      canonicalUrl: productUrl,
+    });
+    expect(unclosedQuote.ok).toBe(false);
+    expect(unclosedQuote.findings.map((f) => f.code)).toContain("ssr_malformed_html");
+
+    const badJsonLd = checkStorefrontProductDocument({
+      status: 200,
+      html: buildValidHtml().replace("</head>", `<script type="application/ld+json">{bad</script></head>`),
+      canonicalUrl: productUrl,
+    });
+    expect(badJsonLd.ok).toBe(false);
+    expect(badJsonLd.findings.map((f) => f.code)).toContain("ssr_jsonld_invalid");
   });
 
   it("rejects Offer drift, anchor pooling/duplicate bypasses, canonical mismatches/duplicates, and missing anchors", () => {

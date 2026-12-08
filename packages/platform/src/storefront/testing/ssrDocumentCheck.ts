@@ -107,62 +107,49 @@ function offerMatchesExpected(offer: JsonRecord, expected: StorefrontExpectedOff
   return true;
 }
 
-function parseAttributes(raw: string): Map<string, string> {
+function scanTag(
+  html: string,
+  start: number,
+): { readonly attrs: Map<string, string>; readonly end: number; readonly unclosed: boolean } {
   const attrs = new Map<string, string>();
-  let i = 0;
-  const len = raw.length;
+  let i = start;
+  const len = html.length;
   while (i < len) {
-    while (i < len && /[\s/]/u.test(raw[i]!)) i++;
-    if (i >= len) break;
+    while (i < len && /[\s/]/u.test(html[i]!)) i++;
+    if (i >= len) return { attrs, end: -1, unclosed: true };
+    if (html[i] === ">") return { attrs, end: i, unclosed: false };
+
     const nameStart = i;
-    while (i < len && !/[\s=/>]/u.test(raw[i]!)) i++;
-    const name = raw.slice(nameStart, i).toLowerCase();
-    if (!name) {
-      i++;
-      continue;
-    }
-    while (i < len && /\s/u.test(raw[i]!)) i++;
+    while (i < len && !/[\s=/>]/u.test(html[i]!)) i++;
+    const name = html.slice(nameStart, i).toLowerCase();
+    while (i < len && /\s/u.test(html[i]!)) i++;
+
     let value = "";
-    if (i < len && raw[i] === "=") {
+    if (i < len && html[i] === "=") {
       i++;
-      while (i < len && /\s/u.test(raw[i]!)) i++;
-      if (i < len && (raw[i] === "\"" || raw[i] === "'")) {
-        const quote = raw[i]!;
+      while (i < len && /\s/u.test(html[i]!)) i++;
+      if (i < len && (html[i] === "\"" || html[i] === "'")) {
+        const quote = html[i]!;
         i++;
         const valStart = i;
-        while (i < len && raw[i] !== quote) i++;
-        value = raw.slice(valStart, i);
-        if (i < len && raw[i] === quote) i++;
+        while (i < len && html[i] !== quote) i++;
+        if (i >= len) return { attrs, end: -1, unclosed: true };
+        value = html.slice(valStart, i);
+        i++;
       } else {
         const valStart = i;
-        while (i < len && !/[\s>]/u.test(raw[i]!)) i++;
-        value = raw.slice(valStart, i);
+        while (i < len && !/[\s>]/u.test(html[i]!)) i++;
+        value = html.slice(valStart, i);
       }
     }
-    if (!attrs.has(name)) attrs.set(name, value);
+    if (name && !attrs.has(name)) attrs.set(name, value);
   }
-  return attrs;
-}
-
-function findTagEnd(html: string, start: number): number {
-  let quote: string | null = null;
-  for (let i = start; i < html.length; i++) {
-    const ch = html[i]!;
-    if (quote) {
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === "\"" || ch === "'") {
-      quote = ch;
-    } else if (ch === ">") {
-      return i;
-    }
-  }
-  return -1;
+  return { attrs, end: -1, unclosed: true };
 }
 
 interface ScannedDocument {
   readonly hasBodyTag: boolean;
+  readonly hasUnclosedTag: boolean;
   readonly bodyVisibleText: string;
   readonly scripts: readonly { attrs: Map<string, string>; body: string }[];
   readonly canonicalHrefs: readonly string[];
@@ -178,20 +165,32 @@ function scanHtmlDocument(html: string): ScannedDocument {
   const activeAnchors: { tag: string; name: string; depth: number; chunks: string[] }[] = [];
 
   let hasBodyTag = false;
+  let hasUnclosedTag = false;
   let headDepth = 0;
   let bodyDepth = 0;
   let i = 0;
 
   while (i < html.length) {
     if (html.startsWith("<!--", i)) {
+      if (html.startsWith("<!-->", i)) {
+        i += 5;
+        continue;
+      }
+      if (html.startsWith("<!--->", i)) {
+        i += 6;
+        continue;
+      }
       const endComment = html.indexOf("-->", i + 4);
       i = endComment === -1 ? html.length : endComment + 3;
       continue;
     }
     if (html[i] === "<") {
       if (html.startsWith("</", i)) {
-        const closeEnd = findTagEnd(html, i + 2);
-        if (closeEnd === -1) break;
+        const closeEnd = html.indexOf(">", i + 2);
+        if (closeEnd === -1) {
+          hasUnclosedTag = true;
+          break;
+        }
         const closeTag = html.slice(i + 2, closeEnd).trim().split(/\s+/u)[0]?.toLowerCase() ?? "";
         if (closeTag === "head" && headDepth > 0) headDepth--;
         if (closeTag === "body" && bodyDepth > 0) bodyDepth--;
@@ -215,18 +214,24 @@ function scanHtmlDocument(html: string): ScannedDocument {
 
       if (html.startsWith("<!", i) || html.startsWith("<?", i)) {
         const declEnd = html.indexOf(">", i + 2);
-        i = declEnd === -1 ? html.length : declEnd + 1;
+        if (declEnd === -1) {
+          hasUnclosedTag = true;
+          break;
+        }
+        i = declEnd + 1;
         continue;
       }
 
       const nameMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])/u.exec(html.slice(i, i + 80));
       if (nameMatch) {
         const tag = nameMatch[1]!.toLowerCase();
-        const tagEnd = findTagEnd(html, i + 1 + nameMatch[1]!.length);
-        if (tagEnd === -1) break;
-        const rawAttrs = html.slice(i + 1 + nameMatch[1]!.length, tagEnd);
-        const attrs = parseAttributes(rawAttrs);
-        i = tagEnd + 1;
+        const parsedTag = scanTag(html, i + 1 + nameMatch[1]!.length);
+        if (parsedTag.unclosed) {
+          hasUnclosedTag = true;
+          break;
+        }
+        const attrs = parsedTag.attrs;
+        i = parsedTag.end + 1;
 
         if (tag === "script" || tag === "style") {
           const closePattern = new RegExp(`</${tag}(?=[\\s>])[^>]*>`, "giu");
@@ -287,6 +292,7 @@ function scanHtmlDocument(html: string): ScannedDocument {
 
   return {
     hasBodyTag,
+    hasUnclosedTag,
     bodyVisibleText: (hasBodyTag ? bodyChunks : nonHeadFallbackChunks).join("").replace(/\s+/gu, " ").trim(),
     scripts,
     canonicalHrefs,
@@ -320,6 +326,9 @@ export function checkStorefrontProductDocument(input: StorefrontDocumentInput): 
   }
 
   const doc = scanHtmlDocument(input.html);
+  if (doc.hasUnclosedTag) {
+    findings.push({ code: "ssr_malformed_html", message: "Unclosed HTML tag or quoted attribute detected in server-rendered document." });
+  }
   if (doc.bodyVisibleText.length === 0) {
     findings.push({ code: "ssr_body_empty", message: "Server-rendered body contains no visible content outside script/style tags." });
   }
