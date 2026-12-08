@@ -37,7 +37,7 @@ Do not copy a deployment-specific assumption into a platform contract.
 ## Choose evidence for the task
 
 - If a path, exported symbol or error is known, open it or run scoped `rg`, then read its implementation and nearest tests. Stop searching when the affected contract and failure boundary are clear.
-- When a concept has no known owner, start with lexical search in the OpenLup checkout. If the results lack evidence, try a descriptive query with `--hybrid` (MCP: `hybrid: true`) when a local vector cache is prepared. Use literal paths and known identifiers for exact lookup, and open the cited source and tests before acting. See [Repository context search](docs/platform/DEVELOPMENT_AND_RELEASE.md#repository-context-search).
+- Start with lexical search. If evidence is missing, try [hybrid search](docs/platform/DEVELOPMENT_AND_RELEASE.md#repository-context-search).
 - If the owner is unclear, use the [source map](docs/platform/SOURCE_MAP.md) and `config/doc-routing.json` to find owner pages and code paths. Search repository documentation for the missing concept, then open cited pages. Check each page's stated maturity and limits against its owner code; a hit is a lead, not proof that every constraint was found.
 - For changes across modules, migrations or architecture, trace each owner's code, callers, invariants and tests. Check ordered migrations and replay or compatibility boundaries when relevant.
 - In an adopter application, follow its own instructions and use `openlup-context` from the **installed** `@openlup/*` version. Use its opt-in `--package-code` scan only when installed package source is needed. Do not treat this checkout's documentation as the contract of a different installed version.
