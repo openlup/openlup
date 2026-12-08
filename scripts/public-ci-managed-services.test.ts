@@ -289,6 +289,7 @@ describe("public-ci-managed-services fenced archive admission", () => {
       definition: { type: "text", collation: null, default: "'before_owner'", notNull: false } },
     { key: ["column", "private", "before_owner", "threshold"], definition: { type: "boolean", collation: null, default: "(1 >= 2)", notNull: true } },
     { key: ["column", "private", "before_owner", "escaped"], definition: { default: String.raw`E'\\\\141'::text` } },
+    { key: ["column", "private", "before_owner", "status"], definition: { type: "public.generated", collation: null, default: null, notNull: false } },
     { key: ["policy", "private", "before_owner", "fixture_read"], subjects: ["before_owner"],
       definition: { command: "*", permissive: true, using: "true", check: null } },
     { key: ["S", "private", "fixture_seq", ""] },
@@ -365,6 +366,15 @@ describe("public-ci-managed-services fenced archive admission", () => {
     }
     for (const column of ["threshold boolean DEFAULT (1>=2)", "threshold boolean DEFAULT (1 > = 2)", "threshold boolean DEFAULT (1 >= 2)  NOT NULL",
       "threshold boolean DEFAULT (1 >= 2) /* comment */", "threshold boolean DEFAULT /* comment */ (1 >= 2)"]) {
+      await expect(consume(statement(column) + NL)).rejects.toThrow(/^restore\/stream \(statement 1\)/u);
+    }
+  });
+
+  it("reads a column type named generated as a type, not a generated-column clause (R2A-1)", async () => {
+    const statement = (column: string) => 'CREATE TABLE private."before_owner" (' + column + ");";
+    await expect(consume(statement("status public.generated") + NL)).resolves.toBe(statement("status public.generated"));
+    for (const column of ["status public.generated NOT NULL", "status public.generated DEFAULT 'ready'::public.generated",
+      "status public.generated GENERATED ALWAYS AS (1) STORED"]) {
       await expect(consume(statement(column) + NL)).rejects.toThrow(/^restore\/stream \(statement 1\)/u);
     }
   });

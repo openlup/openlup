@@ -488,7 +488,9 @@ function admittedTable(text, statementEnd, tail, operand, part, reference) {
       }
       const type = column.type + (column.collation && column.collation !== '"default"' ? " COLLATE " + column.collation : "");
       const nullability = column.notNull ? ["", " NOT NULL"] : [""];
-      const at = field.findIndex((token, position) => position > 0 && ["DEFAULT", "GENERATED"].includes(word(token)));
+      // A clause keyword starts only where the catalogue type ends, so a type named "generated" stays a type.
+      const at = field.findIndex((token, position) => position > 1 && ["DEFAULT", "GENERATED"].includes(word(token))
+        && !symbol(field[position - 1], ".") && matchesSql(field.slice(1, position), type, reference));
       if (at < 0) {
         if (column.generated === "s" || !nullability.some((notNull) => matchesSql(field.slice(1), type + notNull, reference))) return false;
         continue;
