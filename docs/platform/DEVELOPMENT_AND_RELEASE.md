@@ -771,6 +771,11 @@ Over MCP stdio (`openlup-context mcp`), `search_openlup_context` returns structu
 
 Run the bundled executable from its OpenLup source checkout.
 
+Git is selected from absolute directories in `PATH`, in order. Relative and
+empty entries are skipped. When `PATH` is unset on Unix, the lookup checks
+`/usr/bin` and `/bin`. If lookup cannot find Git, add the absolute directory
+containing the executable to `PATH`.
+
 ```sh
 node packages/core/src/openlup-context.js repo search "late delivery extends next cycle" --json
 node packages/core/src/openlup-context.js repo search nextRetryAttemptAt

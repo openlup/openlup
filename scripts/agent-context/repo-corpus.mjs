@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
-import { env as processEnvironment } from "node:process";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, join, parse, relative, sep } from "node:path";
+import { env as processEnvironment, platform } from "node:process";
 
 export const corpusPolicyVersion = 1;
 export const maxFileBytes = 512 * 1024;
@@ -11,9 +11,30 @@ const overlap = 6;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 export function runRepositoryGit(root, args) {
   // Resolve checkout and index identity from disk, even with ambient Git overrides.
-  const env = Object.fromEntries(Object.entries(processEnvironment).filter(([name]) => !name.toUpperCase().startsWith("GIT_")));
-  return execFileSync("git", ["-C", root, ...args], {
-    encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], env,
+  const windows = platform === "win32";
+  const variables = Object.entries(processEnvironment);
+  const pathName = windows ? variables.find(([name]) => name.toUpperCase() === "PATH")?.[0] ?? "PATH" : "PATH";
+  const env = Object.fromEntries(variables.filter(([name]) => !(windows && name.toUpperCase() === "PATH") && !name.toUpperCase().startsWith("GIT_")));
+  const searchPath = processEnvironment[pathName] ?? (windows ? "" : "/usr/bin:/bin");
+  const directories = searchPath.split(delimiter)
+    .map(directory => windows ? directory.replace(/^"([^"]+)"$/u, "$1") : directory)
+    .filter(directory => isAbsolute(directory) && (!windows || parse(directory).root.length > 1));
+  const filename = windows ? "git.exe" : "git";
+  for (const directory of directories) {
+    const binary = directory.endsWith(sep) ? directory + filename : directory + sep + filename;
+    try {
+      accessSync(binary, constants.X_OK);
+      if (!statSync(binary).isFile()) continue;
+    } catch {
+      continue;
+    }
+    return execFileSync(binary, ["-C", root, ...args], {
+      encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+      env: { ...env, PATH: directories.join(delimiter) },
+    });
+  }
+  throw Object.assign(new Error("Repository lookup requires Git. Add the absolute directory containing Git to PATH."), {
+    code: "OPENLUP_REPOSITORY_GIT_NOT_FOUND",
   });
 }
 

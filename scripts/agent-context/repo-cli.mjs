@@ -20,7 +20,8 @@ function worktree(directory) {
   try {
     const [root, common] = runRepositoryGit(directory, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]).replace(/\r?\n$/u, "").split(/\r?\n/u);
     return { root: realpathSync(root), common: realpathSync(common) };
-  } catch {
+  } catch (error) {
+    if (error.code === "OPENLUP_REPOSITORY_GIT_NOT_FOUND") throw error;
     throw new Error("Repository lookup requires Git and a non-bare worktree");
   }
 }

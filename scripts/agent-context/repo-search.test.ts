@@ -84,6 +84,16 @@ describe("checkout repository search", () => {
     expect(createSemantic).toHaveBeenCalledOnce();
   });
 
+  it("preserves exact intent for symbol shapes without requiring a declaration", async () => {
+    const repo = createRepositorySearch(newRepo());
+    for (const task of ["snake_case", "żółć_42", "hash$value", "$$id", "id$$", "API2", "żółćaB", "`label`", "scope.name"]) {
+      expect(await repo.search(task), task).toMatchObject({ mode: "exact", hits: [] });
+    }
+    for (const task of ["plain", "$label", "label$", "status__code", "_label", "ABcd", "do raportu", "v2.1.0"]) {
+      expect(await repo.search(task), task).toMatchObject({ mode: "lexical", hits: [] });
+    }
+  });
+
   it("refreshes linked worktree state after commits, renames, deletes and branch changes", async () => {
     const root = newRepo();
     const linked = join(root, "linked");

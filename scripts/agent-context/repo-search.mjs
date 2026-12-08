@@ -7,9 +7,18 @@ const maxLimit = 50;
 const failureReasons = new Set(["changed-during-read", "read-failed", "outside-worktree", "unmerged"]);
 const unavailablePaths = new Set(["missing", "sparse", "unmerged", "read-failed", "changed-during-read", "outside-worktree", "symlink-ancestor"]);
 const pathLike = /^(?:[^\s]+\/[^\s]+|[^.\s]+\.[^\s.]+)$/u;
-const symbolLike = /^(?:[\p{L}\p{N}$]+(?:[_$][\p{L}\p{N}$]+)+|[A-Z]{2,}[\dA-Z]*|[\p{L}\p{N}$]*[a-z][A-Z][\p{L}\p{N}$]*)$/u;
+const symbolRun = /^[\p{L}\p{N}$]+$/u;
 const standaloneIdentifier = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
 const versionLike = /\bv?\d+\.\d+(?:\.\d+)?\b/u;
+
+function looksLikeSymbol(literal) {
+  const runs = literal.split("_");
+  if (!runs.every(run => symbolRun.test(run))) return false;
+  return runs.length > 1
+    || literal.slice(1, -1).includes("$")
+    || /^[A-Z]{2}[\dA-Z]*$/u.test(literal)
+    || /[a-z][A-Z]/u.test(literal);
+}
 
 function normalizePath(path) {
   return path.replace(/^\.\//u, "");
@@ -24,7 +33,7 @@ function queryIntent(entries, task) {
   if (matches.length) return { type: "path", entries: matches };
   const parts = literal.split(".");
   const qualified = parts.length > 1 && parts.every(part => /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(part));
-  if (qualified || (quoted && !literal.includes("/")) || symbolLike.test(literal)) return { type: "symbol", literal };
+  if (qualified || (quoted && !literal.includes("/")) || looksLikeSymbol(literal)) return { type: "symbol", literal };
   if (!versionLike.test(literal) && pathLike.test(literal)) return { type: "path", entries: [] };
   if (standaloneIdentifier.test(literal) && hasExactDeclaration(entries, literal)) return { type: "symbol", literal };
   return { type: "prose", includeHistory: versionLike.test(task) || /\b(?:changelog|history|release notes)\b/iu.test(task) };

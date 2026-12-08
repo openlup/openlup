@@ -1,6 +1,6 @@
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -1313,6 +1313,24 @@ describe("checkout-only repository launcher", () => {
   function launch(cwd: string, bin: string, ...args: string[]) {
     return spawnSync(process.execPath, [bin, "repo", ...args], { cwd, encoding: "utf8" });
   }
+
+  it("finds Git with configured absolute directories and reports missing Git", () => {
+    const root = checkout();
+    const bin = join(root, binPath);
+    const args = [bin, "repo", "status", "--json"];
+    const configured = process.env.PATH?.split(delimiter).filter(directory => isAbsolute(directory)) ?? [];
+    const prefix = [join(root, "uninstalled tools"), "tools", ""];
+    const run = (path: string) => spawnSync(process.execPath, args, {
+      cwd: root, encoding: "utf8", env: { ...process.env, PATH: path },
+    });
+    const available = run([...prefix, ...configured].join(delimiter));
+    expect(available.status, available.stderr).toBe(0);
+    expect(JSON.parse(available.stdout)).toMatchObject({ root });
+
+    const missing = run(prefix.join(delimiter));
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("Add the absolute directory containing Git to PATH");
+  });
 
   it("uses the original helper via a bin symlink and treats a linked worktree as data", () => {
     const root = checkout();
