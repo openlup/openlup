@@ -11,7 +11,7 @@ let fixture: GovernedFixture | undefined;
 let hasDocker = false;
 
 beforeAll(async () => {
-  hasDocker = dockerAvailable();
+  hasDocker = await dockerAvailable();
   if (!hasDocker) return;
   store = await lifecycleInstallation("qualified-v2", { freshCluster: true });
   fixture = await seedGovernedDraft(store.owner, { product: 3, shipping: 7 });
@@ -84,11 +84,17 @@ it("ages subject subscriptions, cycles, occurrences, dunning, and mutable order 
     [pauseId, subscriptionId, t0, pauseEnd, `pause-${pauseId}`, eventId],
   );
 
-  const result = await agePostgresSubjectRecords(asPostgresSqlExecutor(owner), {
-    subjectEmail: email.toUpperCase(),
-    shiftSeconds,
-    confirmDisposable: true,
-  });
+  const session = await owner.connect();
+  let result: Awaited<ReturnType<typeof agePostgresSubjectRecords>>;
+  try {
+    result = await agePostgresSubjectRecords(asPostgresSqlExecutor(session), {
+      subjectEmail: email.toUpperCase(),
+      shiftSeconds,
+      confirmDisposable: true,
+    });
+  } finally {
+    session.release();
+  }
 
   expect(result).toEqual({
     clientId,
