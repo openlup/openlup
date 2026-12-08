@@ -4,6 +4,7 @@ import { starterDiagnosticCode } from '../shared/refusals.ts';
 export interface OriginPolicy {
   originFor(authority: string): string | null;
   secureCookies: boolean;
+  partitionedCookies?: boolean;
   devOrigin?: string;
 }
 
@@ -51,7 +52,7 @@ export function previewOriginOptions(config: StoreConfig, options: ReturnType<ty
 
 /** Use canonical origins. Forwarded headers are deliberately not inputs. */
 export function createOriginPolicy(config: Pick<StoreConfig, 'publicOrigin'>, port: number,
-  origins = config.publicOrigin ? [new URL(config.publicOrigin)] : [], devOrigin?: string): OriginPolicy {
+  origins = config.publicOrigin ? [new URL(config.publicOrigin)] : [], devOrigin?: string, partitionedCookies = false): OriginPolicy {
   const authorities = new Map(origins.length ? origins.map(origin => [origin.host, origin.origin] as const)
     : [`127.0.0.1:${port}`, `localhost:${port}`].map(authority => [authority, `http://${authority}`] as const));
   if (devOrigin) {
@@ -62,6 +63,7 @@ export function createOriginPolicy(config: Pick<StoreConfig, 'publicOrigin'>, po
     originFor: authority => authorities.get(authority) ?? null,
     ...(devOrigin ? { devOrigin } : {}),
     secureCookies: origins.length > 0 && origins.every(origin => origin.protocol === 'https:'),
+    ...(partitionedCookies ? { partitionedCookies: true } : {}),
   };
 }
 

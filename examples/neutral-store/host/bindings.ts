@@ -304,15 +304,21 @@ export async function dispatchAction(
   if (refusal) return refusal;
   const limit = operationLimits[operation];
   if (limit) return { ok: false, code: limit.code };
+  const action = bindings.actions[operation];
   if (operation === 'offer.validate' || operation === 'checkout.create') {
+    const preCheck = parseCart(context.config.id, input.cart);
+    if (!preCheck.ok) return { ok: false, code: preCheck.issues[0]!.code };
+    if (action || operation === 'offer.validate') {
+      const invalid = validateActionInput(operation, originalInput);
+      if (invalid) return invalid;
+    }
     if (bindings.actions[operation] && bindings.resolveCatalogue) {
-      const parsed = parseCart(context.config.id, input.cart);
-      if (parsed.ok && parsed.cart.lines.some(({ sku }) => !context.config.offer.products.some(item => item.sku === sku)
+      if (preCheck.cart.lines.some(({ sku }) => !context.config.offer.products.some(item => item.sku === sku)
         && !context.config.subscriptionEditing.catalogue.some(item => item.sku === sku))) {
         const result = await bindings.resolveCatalogue(context.config);
         if (!result.ok) return result;
         context = { ...context, quoteProducts: result.value.products };
-        if (operation === 'offer.validate') input = { ...input, cart: parsed.cart };
+        if (operation === 'offer.validate') input = { ...input, cart: preCheck.cart };
       }
     }
     const preParsed = parseCart(context.config.id, input.cart);
@@ -345,7 +351,6 @@ export async function dispatchAction(
       return { ok: false, code: 'starter_terms_required' };
     }
   }
-  const action = bindings.actions[operation];
   if (action && bindings.sandboxPayments === false
     && (operation === 'checkout.inlineRetry' || operation === 'checkout.tokenPay')) return sandboxDisabledRefusal;
   if (action || operation === 'offer.validate') {

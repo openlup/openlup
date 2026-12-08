@@ -1,69 +1,56 @@
 # Install or scaffold a provider recipe
 
-Install a code-owned, zero-SDK provider adapter into your application's `owned/adapters/<domain>/<provider>` tree, or scaffold a new provider recipe from scratch and verify it offline before wiring credentials.
+Install a code-owned, zero-SDK provider adapter into `owned/adapters/<domain>/<provider>`, plan multi-provider wiring, audit installed adapters, or scaffold and verify a new recipe offline before wiring credentials.
 
-## When to use a provider recipe
+## 3-tier provider model
 
-Use a provider recipe when you need to integrate an external payment, fulfillment, shipping, tax, communications, accounting, observability, or sales-channel service without adding third-party vendor SDKs or modifying platform internals.
+1. **Tier 1 (`@openlup/platform`):** Neutral domain ports, `@openlup/platform/adapter-kit`, `@openlup/platform/recipe-guardrails` (`RECIPE_SCHEMA_V1`, `CSP_SCHEMA_V1`), `@openlup/platform/*/testing` conformance runners, and `openlup recipe` CLI + MCP server.
+2. **Tier 2 (Built-in platform adapters):** Opt-in reference adapters shipped inside `@openlup/platform`. Include them in discovery and planning with `--include-platform`.
+3. **Tier 3 (Public zero-SDK catalog):** Code-owned recipes in `openlup/recipes` on GitHub (see [recipes/README.md](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/recipes/README.md)) across 13 active domains: `payments`, `fulfillment`, `shipping`, `tracking`, `address`, `tax`, `communications`, `analytics`, `accounting`, `invoicing`, `company-identity`, `observability`, and `channels`.
 
-- **Code-owned:** `openlup recipe add` copies plain TypeScript source files into your application (`owned/adapters/<domain>/<provider>`). You own, audit, and customize the code directly.
-- **Isolated by the provider recipe contract:** Recipe runtime files import only declared public exports of `@openlup/core`, `@openlup/platform`, and `@openlup/outbox`, Node built-ins (in server runtime modules only), and local relative files. Credentials and `fetchImpl` are injected explicitly at composition time.
-- **Offline-verified first:** Every recipe ships with manifest parity checks, static isolation checks, and offline Vitest conformance and mount-proof suites (Stages 1–3).
+Recipes copy plain TypeScript into `owned/adapters/<domain>/<provider>`, import only declared `@openlup/*` exports, Node built-ins (server only), and relative files, inject credentials and `fetchImpl` explicitly, and verify Stages 1–3 offline.
 
-## Discover and inspect available recipes
-
-List the available recipes or filter by domain, maturity status, or region:
+## Discover, inspect, and plan
 
 ```bash
-npx --no -- openlup recipe list
-npx --no -- openlup recipe list --domain payments --json
-npx --no -- openlup recipe show payments/adyen
+npx --no -- openlup recipe list --registry official --include-platform
+npx --no -- openlup recipe list --registry official --domain payments --capability refunds --json
+npx --no -- openlup recipe show payments/<provider> --registry official --ref <sha|tag>
+npx --no -- openlup recipe plan payments/<provider> shipping/<provider> --registry official --include-platform --env test
 ```
 
-When running outside an OpenLup monorepo checkout, pass `--catalog <path-to-recipes>` pointing to your local recipe registry checkout. Add `--json` for single-object machine-readable output (`formatVersion: 1`).
+Remote `--registry` access is explicit opt-in over HTTPS with redirect refusal (or use `--catalog <dir>` for a local checkout); pass `--ref <sha|tag>` to pin an immutable ref and `--json` for `formatVersion: 1` output. `openlup recipe plan` merges host seams, egress origins, webhook routes, and CSP directives (`--env test|live`) and exits `1` on conflicts.
 
-## Install and verify a certified recipe
-
-Install a recipe into `owned/adapters/<domain>/<provider>` and run offline Stages 1–3 verification in a single command:
+## Install, verify, and scaffold
 
 ```bash
-npx --no -- openlup recipe add payments/adyen --verify
-```
-
-`openlup recipe add` refuses to overwrite a non-empty destination unless you pass `--force`, refuses symlinked paths, and writes companion schema/index/provenance metadata outside the recipe directory (`owned/adapters/.openlup-provenance.json`) so the recipe's `files.allFiles` inventory stays exact.
-
-Use a `<container>/<domain>/<provider>` destination layout (the default) when specifying `--dest` so conformance suites that read companion `schema/` files and `index.json` from the parent adapter container resolve cleanly.
-
-## Scaffold a new provider recipe
-
-When no catalog recipe exists for your provider, generate a starter tree that follows the provider recipe contract and verify it offline immediately:
-
-```bash
+npx --no -- openlup recipe add payments/<provider> --registry official --ref <sha|tag> --verify
+npx --no -- openlup recipe verify owned/adapters/payments/<provider> --json
 npx --no -- openlup recipe scaffold --domain payments --provider acme-pay --verify
 ```
 
-Supported domains are `payments`, `fulfillment`, `shipping`, `tax`, `communications`, `accounting`, `observability`, and `channels`. Replace the starter transport and adapter methods in the generated server client and adapter modules with the neutral port contract listed in the generated `README.md`, wire the domain conformance runner in the recipe's conformance suite, and rerun verification after each edit.
+Before writing to disk, remote `add` checks `compatibility-matrix.json` against your installed `@openlup/platform` version (refusing unverified entries unless `--allow-unverified` is set) and verifies SHA-256 `fileDigests` for `recipe.json` and every declared file. It refuses non-empty targets without `--force`, refuses symlinks, and records provenance in `owned/adapters/.openlup-provenance.json` (use `<container>/<domain>/<provider>` with `--dest`).
 
-## Re-verify after local customization
+`openlup recipe verify` checks five offline stages:
+1. **Manifest & disk parity:** `recipe.json` matches `RECIPE_SCHEMA_V1` and `files.allFiles`.
+2. **Static isolation:** No ambient env reads, global `fetch()`, disallowed SDKs, or browser-to-server imports.
+3. **Isolated typecheck:** Isolated `tsc --noEmit` on recipe files (`--skip-typecheck` escape hatch only).
+4. **Platform range & scaffold-only:** Installed `@openlup/platform` satisfies `openlupPlatformRange`; standalone `verify` refuses `scaffold-only` skeletons at exit `1` without `--allow-scaffold` (`scaffold --verify` reports `scaffold-only`).
+5. **Stages 1–3 Vitest suites:** Declared `conformanceTest` and `mountProofTest` pass with zero skips (`--skip-tests` for diagnostics only).
 
-Run offline verification at any time after editing your owned adapter files:
+`scaffold` ships templates for `payments`, `fulfillment`, `shipping`, `tax`, `communications`, `accounting`, `observability`, and `channels`; other domains can be copied from `openlup/recipes` on GitHub.
+
+## Audit with `doctor` and expose via `mcp`
 
 ```bash
-npx --no -- openlup recipe verify owned/adapters/payments/adyen --json
+npx --no -- openlup recipe doctor --json
+npx --no -- openlup recipe doctor --strict-stage4
+npx --no -- openlup recipe mcp --registry official --ref <sha|tag>
 ```
 
-Verification checks four offline stages:
+`doctor` reads `.openlup-provenance.json` (and adjacent `*.provenance.json`), verifies host seam wiring and `adapter-component` CSP (`browser/csp.json`), reports `pristine` vs `locally-modified`, and checks Stage 4 status (warning at exit `0`; exit `1` with `--strict-stage4`). `mcp` serves read-only stdio JSON-RPC 2.0 tools (`list_openlup_providers`, `inspect_openlup_recipe`, `plan_openlup_recipes`) offline by default unless `--registry` is passed.
 
-1. **Manifest & disk parity:** `recipe.json` satisfies the recipe schema and `files.allFiles` matches every file on disk.
-2. **Provider recipe contract static isolation:** Runtime files contain no ambient runtime environment reads, no ambient global `fetch()` calls, no disallowed external SDK imports, and no browser-to-server imports.
-3. **Platform range compatibility:** Your installed `@openlup/platform` version satisfies `openlupPlatformRange`.
-4. **Offline Stages 1–3 suites:** Both declared Vitest suites (`files.conformanceTest` and `files.mountProofTest` in `recipe.json`) pass with zero skipped assertions.
-
-Provenance reports `pristine` when files match the installed hash and `locally-modified` after intentional local edits (local edits do not fail verification).
-
-## Complete live qualification before enabling live traffic
-
-Passing offline Stages 1–3 never certifies live account credentials, webhook secrets, or remote API configuration. Complete the recipe's `LIVE_QUALIFICATION.md` checklist in your own sandbox environment before routing live traffic.
+Passing offline Stages 1–3 never certifies live credentials or webhook secrets. Complete each recipe's `LIVE_QUALIFICATION.md` checklist in your sandbox before enabling live traffic.
 
 ## Related pages
 

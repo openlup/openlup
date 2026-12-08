@@ -20,14 +20,48 @@ boundaries, typed ports and executable contract checks.
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.6.0.
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.8.0.
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath classifications.
 The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
-The prepared 1.7.0 set adds an experimental browser-safe retention entry,
+The prepared 1.9.0 set adds vendor-neutral `ExternalFraudPort` and
+`DisputeAutomationPort` (with conformance runners on `@openlup/platform/risk*`),
+`ReturnsPort` (with `runReturnsPortConformance` on `@openlup/platform/fulfillment*`),
+and `HelpdeskPort` (with `runHelpdeskPortConformance` on
+`@openlup/platform/account-support*`), adds storefront value anchors, per-tier
+viewport widths, and managed-to-owned upgrade handoff in
+`@openlup/platform/storefront` and `./lifecycle`, fixes multi-page pagination
+in `VercelBlobStorage.listDetailed(prefix)`, updates the Provider Recipes and
+browser checkout-flow guides, wires `ownedPaymentAdapters` and stronger recovery
+lineage/action fences in the starter, and resolves 13 confirmed bugs across
+inventory settlement reservations, catalogue tax-class withdrawals and
+tax-exclusive pricing, subscription dunning/stock-wait/clock handling, Node HTTP
+malformed URL containment, customer recovery conflicts, promotion-code sub-floor
+carts, Core amountless refund events, and starter checkout/recovery (shipping
+three additive native platform SQL migrations and two managed forwards). See the
+[1.9.0 upgrade notes](packages/core/docs/guide/upgrade/v1-9-0.md).
+
+The 1.8.0 set adds per-product `taxClass` and per-SKU `taxClassOverride`
+on governed catalogue drafts and publications (with one additive platform SQL
+migration), opt-in tax-inclusive EU/VAT invoice projection
+(`localDocumentTaxMode: "captured_inclusive_vat"` and
+`projectPostgresTaxInclusiveInvoicePositions`), vendor-neutral
+`ConversionEventPort` and PII hashing helpers with the new
+`@openlup/platform/marketing/testing` conformance subpath, `SmsTransport` and
+SMS `MarketingSync` extensions with communications conformance runners,
+`PaymentAdapter` US hardening (`ach`, widened `refundCreate` and
+`authorizationCaptureSplit` capabilities, `event-delta` refunds, and `hmac-sha1`
+webhook auth), `CarrierTrackingPort` and `AddressValidationPort` with shipping
+conformance runners, and `openlup recipe doctor` plus read-only
+`openlup recipe mcp` while retiring the monorepo `recipes/` incubator in favor
+of `openlup/recipes`. The starter validates all managed action contracts and
+runs the owned checkout client through the shared checkout flow. See the
+[1.8.0 upgrade notes](packages/core/docs/guide/upgrade/v1-8-0.md).
+
+The 1.7.0 set adds an experimental browser-safe retention entry,
 `@openlup/platform/subscriptions/retention`, with the cancellation-offer policy,
 pause vocabularies and strict parsing of managed account retention rows. It
 restores the 1.5.1 input read order of `buildSubscriptionInventoryForecast`,
@@ -252,6 +286,7 @@ revision without copying moving gap counts into this page.
 ## Documentation and contribution
 
 - [Reader guide](packages/core/docs/guide/README.md), [glossary](packages/core/docs/guide/glossary.md) and [upgrades](packages/core/docs/guide/upgrade/README.md).
+- [Provider recipes catalog](https://github.com/openlup/recipes) and [provider recipe guide](packages/core/docs/guide/how-to/extend/provider-recipes.md).
 - [Contributing](CONTRIBUTING.md), [maintainer documentation](docs/platform/README.md) and [source map](docs/platform/SOURCE_MAP.md).
 - [Releases](https://github.com/openlup/openlup/releases) and [issue reports](https://github.com/openlup/openlup/issues).
 - [Security reporting](SECURITY.md), [governance](.github/GOVERNANCE.md) and [Code of Conduct](CODE_OF_CONDUCT.md).

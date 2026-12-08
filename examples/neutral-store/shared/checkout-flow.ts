@@ -322,10 +322,15 @@ export function sameOrderRef(left: unknown, right: unknown): boolean {
   return uuidShape.test(left) && uuidShape.test(right) ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
+function matchesLatestOrderRef(candidate: unknown, latest: string): boolean {
+  return sameOrderRef(candidate, latest) || (typeof candidate === 'string' && candidate.startsWith('order_') && sameOrderRef(candidate.slice(6), latest));
+}
+
 /**
  * The authorized lineage of a recovery success. A value that names no order and no terminal status (the fixture's
  * `{ recoverable: false }`) has none and falls through. Any other value must name its original and latest orders; a
- * pinned origin must be the original; a recreated execution and a named order must be the latest.
+ * pinned origin must be the original; a recreated execution, `order`, and `paidOrder` must match the latest order
+ * (accepting `'order_' + latest` on `orderRef` to match PostgreSQL recovery snapshots).
  */
 export function recoveryLineage(value: Record<string, unknown>, pinnedOrigin: string | undefined):
   { kind: 'none' } | { kind: 'valid'; original: string; latest: string } | { kind: 'invalid' } {
@@ -337,7 +342,12 @@ export function recoveryLineage(value: Record<string, unknown>, pinnedOrigin: st
   if (pinnedOrigin !== undefined && !sameOrderRef(original, pinnedOrigin)) return { kind: 'invalid' };
   if (value.recreatedExecution !== undefined
     && (!isRecord(value.recreatedExecution) || !sameOrderRef(value.recreatedExecution.latestOrderRef, latest))) return { kind: 'invalid' };
-  if (isRecord(value.order) && value.order.orderId !== undefined && !sameOrderRef(value.order.orderId, latest)) return { kind: 'invalid' };
+  for (const snapshot of [value.order, value.paidOrder]) {
+    if (snapshot === undefined) continue;
+    if (!isRecord(snapshot)
+      || (snapshot.orderId !== undefined && !sameOrderRef(snapshot.orderId, latest))
+      || (snapshot.orderRef !== undefined && !matchesLatestOrderRef(snapshot.orderRef, latest))) return { kind: 'invalid' };
+  }
   return { kind: 'valid', original, latest };
 }
 
@@ -386,13 +396,18 @@ export interface SafeOrder {
 }
 
 export function safeOrder(value: Record<string, unknown>): SafeOrder {
+  const source = isRecord(value.order) ? value.order : value;
+  const orderRef = typeof value.orderRef === 'string' ? value.orderRef
+    : typeof value.latestOrderRef === 'string' ? value.latestOrderRef
+    : typeof source.orderRef === 'string' ? source.orderRef
+    : undefined;
   return {
-    ...(typeof value.orderRef === 'string' ? { orderRef: value.orderRef } : {}),
-    ...(typeof value.status === 'string' ? { status: value.status } : {}),
-    ...frozenOrderAmounts(value),
-    ...(typeof value.mode === 'string' ? { mode: value.mode } : {}),
-    ...(typeof value.cadenceDays === 'number' ? { cadenceDays: value.cadenceDays } : {}),
-    ...(value.activationPending === true ? { activationPending: true as const } : {}),
+    ...(orderRef !== undefined ? { orderRef } : {}),
+    ...(typeof source.status === 'string' ? { status: source.status } : {}),
+    ...frozenOrderAmounts(source),
+    ...(typeof source.mode === 'string' ? { mode: source.mode } : {}),
+    ...(typeof source.cadenceDays === 'number' ? { cadenceDays: source.cadenceDays } : {}),
+    ...(source.activationPending === true ? { activationPending: true as const } : {}),
   };
 }
 
@@ -470,7 +485,7 @@ export type PaymentSnapshot =
     /** For a `redirect` view: the provider address the host named for this order, which the view links with `continue_payment`. */
     readonly destination?: string }
   | { readonly kind: 'attempt'; readonly anchor: StateAnchor | null; readonly view: 'customer' | 'attempt' | 'recreated';
-    readonly attempt: SafeAttempt; readonly details: unknown; readonly actions: readonly PaymentAction[] }
+    readonly attempt: SafeAttempt; readonly order?: SafeOrder; readonly details: unknown; readonly actions: readonly PaymentAction[] }
   | { readonly kind: 'paid' | 'paid_pending_activation'; readonly anchor: StateAnchor; readonly copy: boolean; readonly details: unknown; readonly order?: SafeOrder }
   | { readonly kind: 'closed'; readonly anchor: null; readonly copy: 'recoveryCancelled' | 'recoveryChanged' | 'recoveryExpired' | 'recoveryUnavailable';
     readonly details: unknown; readonly next: 'builder' | 'cart' | null; readonly order?: SafeOrder }
@@ -1400,9 +1415,11 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     const simulate = simulateAction('checkout.recoverySimulate', outcome => ({ ...started, outcome }), { answer: eligible, replacement: true },
       { onSuccess: () => { reread.action(); } });
     if (simulate) actions.push(simulate);
+    const orderSource = isRecord(eligible) ? (isRecord(eligible.order) ? eligible.order : eligible) : null;
+    const startedOrder = orderSource && cardOrderTotal(orderSource) ? { order: safeOrder(eligible as Record<string, unknown>) } : {};
     const view: PaymentSnapshot = { kind: 'attempt', anchor: paymentAttemptAnchor(result.state), view: 'recreated',
       attempt: { orderRef: result.latestOrderRef, attemptRef: result.attemptRef, state: result.state, guidance: false },
-      details: result, actions };
+      ...startedOrder, details: result, actions };
     showState(view);
     shownAttempt = { key, epoch: viewEpoch };
     return answer;
@@ -1436,16 +1453,17 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
     // to this order and its attempt. An unbound answer, or one whose address is not a provider address, is refused like
     // a read of another order, so the buyer never waits on a payment section with nothing to do.
     if (inspected.token && isRecord(value?.action) && value.action.kind === 'redirect') {
+      const answerOrder = isRecord(eligibility.answer) ? { order: safeOrder(eligibility.answer) } : {};
       if (isRecord(eligibility.answer) && eligibility.answer.sandboxPayment === true) {
         showState({ kind: 'awaiting_payment', anchor: storefrontAnchor.state.awaiting_payment, view: 'redirect', guidance: false,
-          actions: [freshPay(inspected, 'pay', storefrontAnchor.action.continue_payment)] });
+          ...answerOrder, actions: [freshPay(inspected, 'pay', storefrontAnchor.action.continue_payment)] });
         return finalAnswer;
       }
       if (!sameOrderRef(value.orderRef, inspected.orderRef) || typeof value.attemptRef !== 'string') return unauthorized();
       const destination = providerDestination(value);
       if (!destination) return unauthorized();
       showState({ kind: 'awaiting_payment', anchor: storefrontAnchor.state.awaiting_payment, view: 'redirect', guidance: false,
-        destination, actions: [] });
+        ...answerOrder, destination, actions: [] });
       return finalAnswer;
     }
     if (value && paymentStatusView(value, inspected.token) === 'attempt' && typeof value.attemptRef === 'string') {
@@ -1476,9 +1494,10 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         if (simulate) actions.push(simulate);
       }
       if (offersBuyerLink(value, inspected.orderRef)) actions.push(buyerLinkAction(inspected.orderRef));
+      const answerOrder = isRecord(eligibility.answer) ? { order: safeOrder(eligibility.answer) } : {};
       const view: PaymentSnapshot = { kind: 'attempt', anchor: paymentAttemptAnchor(value.state), view: 'attempt',
         attempt: { orderRef: inspected.orderRef, attemptRef, state: value.state, guidance: isRecord(value.recoveryGuidance) },
-        details: { orderRef: inspected.orderRef, attemptRef, state: value.state }, actions };
+        ...answerOrder, details: { orderRef: inspected.orderRef, attemptRef, state: value.state }, actions };
       showState(view);
       shownAttempt = { key, epoch: viewEpoch };
       return answer;
@@ -1541,11 +1560,13 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
         // A provider action on a provider rail is the buyer's continuation instead, with or without a method, but only from a
         // reply naming the order and attempt this recovery names. Any other reply leaves the named attempt waiting.
         const named = isRecord(value.recreatedExecution) ? value.recreatedExecution : null;
-        const providerAction = isRecord(execution?.action) && execution.action.kind === 'redirect' && value.sandboxPayment !== true
-          // Attempt references are compared like order references: UUIDs in any letter case, anything else exactly.
-          && (named === null || sameOrderRef(execution.orderRef, named.latestOrderRef) && sameOrderRef(execution.attemptRef, named.attemptRef));
-        const recreatedAttempt = isRecord(value.recreatedExecution) && execution?.methodKey === null && execution.paymentBlocked !== true
-          && !providerAction;
+        const redirectAction = isRecord(execution?.action) && execution.action.kind === 'redirect';
+        // Attempt references are compared like order references: UUIDs in any letter case, anything else exactly.
+        const matchesNamed = named !== null && execution !== null
+          && sameOrderRef(execution.orderRef, named.latestOrderRef) && sameOrderRef(execution.attemptRef, named.attemptRef);
+        const providerAction = redirectAction && value.sandboxPayment !== true && (named === null || matchesNamed);
+        const recreatedAttempt = named !== null && execution?.paymentBlocked !== true
+          && (redirectAction ? !providerAction : (!matchesNamed || execution?.methodKey === null));
         const shown = admittedExecution && !recreatedAttempt
           ? renderExecution({ orderRef: value.latestOrderRef, token: credential.token }, execution,
             { answer: value, replacement: isRecord(value.recreatedExecution) }, keep) : null;
@@ -1561,13 +1582,16 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
             // The answer continues the inspected lineage: the same original order and a new latest order. Any other answer
             // is refused like a mismatched read, before it shows an attempt or a control.
             if (!continuesRecovery(result, lineage, value.latestOrderRef)) { unauthorized(); return; }
-            const answer = showStarted(result, false, { sandboxPayment: true });
+            const answer = showStarted(result, false, {
+              ...(isRecord(value.order) ? { order: value.order } : {}),
+              sandboxPayment: true,
+            });
             if (answer.kind === 'pending') reread.recreated(answer.attempt);
           },
           onFailure: code => {
             showState({ kind: 'refused', anchor: null, copy: code === 'starter_recovery_order_changed' ? 'recoveryChanged' : 'recoveryUnavailable', next: 'builder' });
           } });
-        showState({ kind: 'awaiting_payment', anchor: null, view: 'recreate', details: value, guidance: false,
+        showState({ kind: 'awaiting_payment', anchor: null, view: 'recreate', order: safeOrder(value), details: value, guidance: false,
           actions: [{ id, kind: 'recreate', state: actionState(id) }] });
         return finalAnswer;
       }
@@ -1586,7 +1610,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       return unauthorized();
     }
     learned(result.value);
-    if (result.value.status === 'paid') {
+    if (paidStatuses.includes(result.value.status)) {
       settled(result.value);
       const awaitingActivation = result.value.activationPending === true;
       showState({ kind: awaitingActivation ? 'paid_pending_activation' : 'paid',

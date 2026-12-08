@@ -1,0 +1,32 @@
+id: starter-no-legacy-review-anchor
+language: TypeScript
+severity: error
+message: Starter source and tests must use storefrontAnchor.value instead of legacy [data-review-*] selectors (AGENTS.md / resume-checkout-in-the-browser.md#mark-the-page-with-anchors).
+note: |
+  Architecture rule (AGENTS.md & packages/core/docs/guide/how-to/build/resume-checkout-in-the-browser.md#mark-the-page-with-anchors):
+  use storefrontAnchor.attribute.value with storefrontAnchor.value members (tax_amount, payable_total) instead of ad-hoc data-review-* attributes.
+files:
+  - examples/**/*.ts
+ignores:
+  - examples/**/release-inputs/**
+rule:
+  kind: string_fragment
+  regex: "data-review-"
+---
+id: starter-no-legacy-review-anchor-tsx
+language: Tsx
+severity: error
+message: Starter UI blocks must use storefrontAnchor.value instead of legacy data-review-* attributes (AGENTS.md / resume-checkout-in-the-browser.md#mark-the-page-with-anchors).
+note: |
+  Architecture rule (AGENTS.md & packages/core/docs/guide/how-to/build/resume-checkout-in-the-browser.md#mark-the-page-with-anchors):
+  use storefrontAnchor.attribute.value with storefrontAnchor.value members (tax_amount, payable_total) instead of ad-hoc data-review-* attributes.
+files:
+  - examples/**/*.tsx
+ignores:
+  - examples/**/release-inputs/**
+rule:
+  any:
+    - kind: string_fragment
+      regex: "data-review-"
+    - kind: property_identifier
+      regex: "^data-review-"

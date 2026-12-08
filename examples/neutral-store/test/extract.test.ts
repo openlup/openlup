@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, lstat, readlink, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { delimiter, resolve, dirname, posix, relative } from 'node:path';
@@ -30,15 +30,29 @@ const hostBanner = /^Neutral store local candidate: (http:\/\/127\.0\.0\.1:\d+)$
 const extractedTestTimeoutMs = 600_000;
 
 /** Run an extracted application's default test discovery with an empty environment and report its failing tests. */
-function passExtractedSuite(target: string): string {
-  const tests = spawnSync(process.execPath, ['--experimental-strip-types', '--test'], {
-    cwd: target, encoding: 'utf8', stdio: 'pipe', env: {}, maxBuffer: 64 * 1024 * 1024,
+async function passExtractedSuite(target: string, signal?: AbortSignal): Promise<string> {
+  return await new Promise<string>((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, ['--experimental-strip-types', '--test'], {
+      cwd: target, env: {}, stdio: ['ignore', 'pipe', 'pipe'], signal, killSignal: 'SIGTERM',
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', chunk => { stdout += chunk; });
+    child.stderr?.on('data', chunk => { stderr += chunk; });
+    child.once('error', rejectPromise);
+    child.once('close', (status, exitSignal) => {
+      try {
+        const failureReport = stdout.indexOf('✖ failing tests:');
+        assert.equal(status, 0, `extracted suite exited status=${status} signal=${exitSignal}\n${stdout.slice(Math.max(0, failureReport))}${stderr}`);
+        assert.match(stdout, /fail 0/);
+        resolvePromise(stdout);
+      } catch (error) {
+        rejectPromise(error);
+      }
+    });
   });
-  assert.ifError(tests.error);
-  const failureReport = tests.stdout.indexOf('✖ failing tests:');
-  assert.equal(tests.status, 0, tests.stdout.slice(Math.max(0, failureReport)) + tests.stderr);
-  assert.match(tests.stdout, /fail 0/);
-  return tests.stdout;
 }
 
 function assertNoOptionalOwnedImports(file: string, text: string): void {
@@ -414,7 +428,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
     assert.ok(ownership.sourceOnly.includes('test/editor-mail.test.ts'));
     assert.ok((await readFile(resolve(target,'host/editor-mail.ts'),'utf8')).includes('export function composeSizedPaidEmailNote'));
     // The materialized application's default test discovery must not need archive tooling.
-    const tests = passExtractedSuite(target);
+    const tests = await passExtractedSuite(target);
     assert.match(tests, /a supplied database is marked, installed and served .*The packed starter suite runs the PostgreSQL witness\./u);
     for (const [args, code] of [
       [['--unknown', 'value'], 'starter_argument_unknown'],
@@ -522,6 +536,7 @@ test('scaffold declares a split client, lists blocks and refuses to replace owne
     await readFile(resolve(target, 'templates/owned-client/unit', file)), file);
   assert(!files.some(file => /(?:^|\/)package(?:-lock)?\.json$/u.test(file)));
   assert(!(await readdir(resolve(target, 'owned'))).some(file => file.startsWith('.scaffold-')));
+  assert(files.includes('src/style.css'), 'scaffold should copy default stylesheet');
   const file = resolve(target, 'owned/client/src/checkout.tsx');
   const edit = Buffer.concat([await readFile(file), Buffer.from('\n// Store edit\n')]);
   await writeFile(file, edit);
@@ -540,6 +555,16 @@ test('scaffold prints the declaration for an edited proof file and preserves its
   assert.match(result.stdout, /Merge these entries into owned\/storefront-proof\.json/u);
   assert.equal(JSON.parse(result.stdout.slice(result.stdout.indexOf('\n') + 1)).host.client.directory, 'owned/client');
   assert.equal(await readFile(path, 'utf8'), proof);
+}));
+
+test('scaffolded client source typechecks cleanly against generated client types', () => withExtractedMarket(target => {
+  const scaffold = spawnSync('./lifecycle', ['scaffold', 'client'], { cwd: target, encoding: 'utf8' });
+  assert.equal(scaffold.status, 0, scaffold.stderr);
+  const tsc = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
+  const declarations = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.client-types.json'], { cwd: target, encoding: 'utf8' });
+  assert.equal(declarations.status, 0, declarations.stderr + declarations.stdout);
+  const check = spawnSync(process.execPath, [tsc, '--noEmit', '-p', 'owned/client/tsconfig.json'], { cwd: target, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr + check.stdout);
 }));
 
 test('scaffold creates a complete declaration when the proof file is absent', () => withScaffold(async (target, run) => {
@@ -1133,10 +1158,6 @@ test('an extracted client unit owns its dependencies, build and served paths', {
   }
 });
 
-test('a Polish-only owned market passes the extracted starter tests', () => withExtractedMarket(target => {
-  passExtractedSuite(target);
-}));
-
 test('extraction and upgrade reserve the owned client directory', async () => {
   const target = await mkdtemp(resolve(tmpdir(), 'openlup-owned-client-'));
   try {
@@ -1506,7 +1527,12 @@ test('extraction refuses unknown, duplicated or incomplete flags and release inp
 });
 
 
-test('a third owned-only registry supplies the host default and shared offer rules', { timeout: extractedTestTimeoutMs }, async t => {
+describe('concurrent extracted market suites', { concurrency: 2 }, () => {
+  test('a Polish-only owned market passes the extracted starter tests', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket(async target => {
+    await passExtractedSuite(target, t.signal);
+  }));
+
+  test('a third owned-only registry supplies the host default and shared offer rules', { timeout: extractedTestTimeoutMs }, async t => {
   const children = childScope(t, extractedTestTimeoutMs);
   const { mkdir } = await import('node:fs/promises');
   await mkdir(dirname(scratch), { recursive: true });
@@ -1545,7 +1571,7 @@ export function selectConfiguration(id: string = defaultConfigurationId): StoreC
     const proofPath = resolve(target, 'owned/storefront-proof.json');
     const proof = JSON.parse(await readFile(proofPath, 'utf8'));
     await writeFile(proofPath, JSON.stringify({ ...proof, configurations: [config.id] }, null, 2) + '\n');
-    passExtractedSuite(target);
+    await passExtractedSuite(target, t.signal);
     const probe = createServer();
     probe.listen(0, '127.0.0.1');
     await once(probe, 'listening');
@@ -1596,6 +1622,7 @@ export function selectConfiguration(id: string = defaultConfigurationId): StoreC
     await host?.stop();
     await rm(target, { recursive: true, force: true });
   }
+  });
 });
 
 test('RP2 source wrapper checks the independent registry from packed dependencies', async () => {

@@ -79,6 +79,28 @@ it.each(["2_weeks", "1_month", "indefinite"] as const)("delegates pause %s then 
   const refusedBefore = await snapshot(); expect(await invoke(f, refusedKey, "pause")).toEqual(refused); expect(await snapshot()).toEqual(refusedBefore);
   expect(await invoke(f, `resume-${randomUUID()}`, "resume", {}, paused.templateVersion)).toMatchObject({ outcome: "applied", subscriptionStatus: "active", ownerReceipt: { actorId: f.operator } });
 });
+it("reports the stale pause lifecycle clock through the operator authority", async () => {
+  const f = await fixture(), payload = { pausePreset: "indefinite" as const };
+  const key = randomUUID();
+  const first = await call(h.pool, "customer_support_apply_subscription_action_v1", [
+    f.operator, f.subscription, "pause", payload, 1, key, later(1),
+  ]);
+  expect(first).toMatchObject({ outcome: "applied", subscriptionStatus: "paused" });
+  const authority = createPostgresOperatorAuthority({ run: work => work(h.pool) }, {
+    operatorId: f.operator, now: () => Date.parse(AT), recoveryPath: token => `/repair?token=${token}`,
+  });
+  const command = { operatorId: f.operator, subscriptionId: f.subscription, subscriptionAction: "pause" as const,
+    idempotencyKey: key, expectedVersion: 1, payload };
+  expect(await authority.applySubscriptionAction(command)).toMatchObject({ outcome: "replayed", eventId: first.eventId });
+  expect(await authority.applySubscriptionAction({ ...command, subscriptionAction: "resume", payload: {},
+    idempotencyKey: randomUUID(), expectedVersion: first.templateVersion }))
+    .toMatchObject({ outcome: "refused", refusalCode: "invalid_pause_request_clock" });
+  expect((await h.pool.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscription])).rows)
+    .toEqual([{ status: "paused" }]);
+  expect(await call(h.pool, "customer_support_apply_subscription_action_v1", [
+    f.operator, f.subscription, "resume", {}, first.templateVersion, randomUUID(), null,
+  ])).toMatchObject({ outcome: "applied", subscriptionStatus: "active" });
+});
 it.each([3, 60])("delegates the %s-day slide window edge without changing the operator actor", async days => {
   const f = await fixture(); const target = later(days * 24);
   const result = await invoke(f, `slide-${randomUUID()}`, "slide_next_cycle", { newNextCycleAt: target });

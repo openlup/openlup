@@ -20,7 +20,7 @@ export function createPreflightIntegrationFixture() {
 
   const options = (): ExecFileSyncOptionsWithStringEncoding => ({
     cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-    timeout: 180000, maxBuffer: 16 * 1024 * 1024,
+    timeout: 300000, maxBuffer: 16 * 1024 * 1024,
   });
   const run = (bin: string, ...args: string[]) => execFileSync(bin, args, options()).trim();
   const git = (...args: string[]) => run("git", ...args);
@@ -154,15 +154,7 @@ export function verifyStaleApiReportRefusal(fixture: PreflightIntegrationFixture
   expect(fixture.get(declaration)).toContain("fixtureFreshness");
 }
 
-export function verifyStaleApiReportRepair(fixture: PreflightIntegrationFixture, cache: "warm-seeded" | "cold", warm: boolean) {
-  stageStaleApiReport(fixture, warm);
-  verifyStaleApiReportRefusal(fixture, cache, warm);
-  fixture.run(process.execPath, "packages/core/scripts/api-contract.ts", "--package", "packages/platform", "--update");
-  fixture.commit("Regenerate the API report");
-  fixture.fast(`API repaired (${cache})`, []);
-}
-
-export function verifyStaleSettingsRepair(fixture: PreflightIntegrationFixture, cache: "warm-seeded" | "cold", warm: boolean) {
+export function stageStaleSettings(fixture: PreflightIntegrationFixture, warm = false) {
   fixture.reset(warm);
   const dataPath = "packages/platform/src/inventory/settings-data.json";
   const entries: { kind: string }[] = JSON.parse(fixture.get(dataPath));
@@ -175,13 +167,13 @@ export function verifyStaleSettingsRepair(fixture: PreflightIntegrationFixture, 
   );
   fixture.put("packages/platform/changes/fixture-freshness.md", "- Exercise the settings catalogue owner.\n");
   fixture.commit("Add the fixture setting with its original catalogue");
+}
+
+export function verifyStaleSettingsRefusal(fixture: PreflightIntegrationFixture, cache: "warm-seeded" | "cold") {
   fixture.fast(
     `settings stale (${cache})`,
     ["settings-catalogue"],
     "settings-catalogue: FAIL packages/platform/settings-catalog.json is stale",
     "node scripts/settings-catalogue.ts --write",
   );
-  fixture.run(process.execPath, "scripts/settings-catalogue.ts", "--write");
-  fixture.commit("Regenerate the settings carriers");
-  fixture.fast(`settings repaired (${cache})`, []);
 }

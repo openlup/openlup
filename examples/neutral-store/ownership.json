@@ -58,6 +58,7 @@
     "templates/owned-client/unit/src/main.tsx",
     "templates/owned-client/unit/src/payment-status.tsx",
     "templates/owned-client/unit/src/recovery.tsx",
+    "templates/owned-client/unit/src/style.css",
     "templates/owned-client/unit/src/use-snapshot.ts",
     "templates/owned-client/unit/tsconfig.json",
     "templates/owned-client/unit/vite.config.mjs",
@@ -246,6 +247,7 @@
     "browser/states-sheet.ts",
     "verification-input.ts",
     "browser/storefront-runner.spec.ts",
+    "browser/scaffold-buyer-ui.ts",
     "shared/action-path.ts",
     "test/storefront-proof-kit.test.ts",
     "test/status-reread.test.ts",
@@ -389,6 +391,8 @@
     "release-inputs/openlup-core-v1.6.0/manifest.json",
     "release-inputs/openlup-core-v1.6.0/package-lock.json",
     "release-inputs/openlup-core-v1.6.0/snapshot.json",
-    "release-inputs/openlup-core-v1.7.0/snapshot.json"
+    "release-inputs/openlup-core-v1.7.0/snapshot.json",
+    "release-inputs/openlup-core-v1.8.0/snapshot.json",
+    "release-inputs/openlup-core-v1.9.0/snapshot.json"
   ]
 }

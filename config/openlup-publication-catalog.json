@@ -1758,6 +1758,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/scaffold-buyer-ui.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/states-sheet.ts",
       "class": "public-output"
     },
@@ -2430,6 +2434,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.8.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.9.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/scaffold-client.mjs",
       "class": "public-output"
     },
@@ -2623,6 +2635,10 @@
     },
     {
       "path": "examples/neutral-store/templates/owned-client/unit/src/recovery.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/style.css",
       "class": "public-output"
     },
     {
@@ -3019,6 +3035,10 @@
     },
     {
       "path": "examples/storefront-fixture-ui/blocks/src/recovery.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/style.css",
       "class": "public-output"
     },
     {
@@ -4694,6 +4714,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/account-support/contracts/helpdesk.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/account-support/contracts/index.ts",
       "class": "public-output"
     },
@@ -4739,6 +4763,10 @@
     },
     {
       "path": "packages/platform/src/account-support/customerAccountReadDiagnostics.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/account-support/helpdeskConformance.ts",
       "class": "public-output"
     },
     {
@@ -5339,6 +5367,10 @@
     },
     {
       "path": "packages/platform/src/catalog/publicationSkuIdentity.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/catalog/publicationTaxClass.ts",
       "class": "public-output"
     },
     {
@@ -7030,6 +7062,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/fulfillment/contracts/returns.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/fulfillment/contracts/store.ts",
       "class": "public-output"
     },
@@ -7331,6 +7367,10 @@
     },
     {
       "path": "packages/platform/src/fulfillment/testing/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/fulfillment/testing/returnsConformance.ts",
       "class": "public-output"
     },
     {
@@ -8135,6 +8175,10 @@
     },
     {
       "path": "packages/platform/src/lifecycle/storefrontCapabilities.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/storefrontContracts.ts",
       "class": "public-output"
     },
     {
@@ -9282,6 +9326,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/promotions/evaluateQuoteAdjustmentsV2.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/promotions/index.ts",
       "class": "public-output"
     },
@@ -9374,6 +9422,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/risk/contracts/disputeAutomation.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/risk/contracts/externalFraud.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/risk/contracts/index.ts",
       "class": "public-output"
     },
@@ -9383,6 +9439,10 @@
     },
     {
       "path": "packages/platform/src/risk/contracts/types.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/risk/externalRiskConformance.ts",
       "class": "public-output"
     },
     {
@@ -9654,6 +9714,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/displayAmount.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/identity.ts",
       "class": "public-output"
     },
@@ -9687,6 +9751,14 @@
     },
     {
       "path": "packages/platform/src/storefront/purchaseContinuation.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/quoteSession.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/quoteView.ts",
       "class": "public-output"
     },
     {
@@ -10238,6 +10310,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/account-support/helpdeskConformance.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/account-support/invoiceAccess.test.ts",
       "class": "public-output"
     },
@@ -10507,6 +10583,10 @@
     },
     {
       "path": "packages/platform/test/catalog/postgresPublicationDiscovery.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/catalog/publicationTaxClass.test.ts",
       "class": "public-output"
     },
     {
@@ -11474,6 +11554,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/fulfillment/returnsConformance.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/fulfillment/scriptedFake.test.ts",
       "class": "public-output"
     },
@@ -11643,6 +11727,10 @@
     },
     {
       "path": "packages/platform/test/identity/postgresCustomerMe.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/identity/postgresCustomerRecovery.test.ts",
       "class": "public-output"
     },
     {
@@ -12746,6 +12834,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/risk/externalFraudAndDisputeConformance.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/risk/orderPaidRiskPort.test.ts",
       "class": "public-output"
     },
@@ -12846,6 +12938,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/storefront/displayAmount.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/storefront/exports.test.ts",
       "class": "public-output"
     },
@@ -12867,6 +12963,14 @@
     },
     {
       "path": "packages/platform/test/storefront/purchaseContinuation.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/quoteSession.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/quoteView.test.ts",
       "class": "public-output"
     },
     {
@@ -12983,6 +13087,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/nativeRenewalTerms.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/nativeStockWaitNetFixedTax.test.ts",
       "class": "public-output"
     },
     {
@@ -13422,6 +13530,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/ast-grep/rule-tests/starter-no-legacy-review-anchor-test.yml",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/ast-grep/rule-tests/starter-no-legacy-review-anchor-tsx-test.yml",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/ast-grep/rules/bff-database-through-ports.yml",
       "class": "public-output"
     },
@@ -13439,6 +13555,10 @@
     },
     {
       "path": "scripts/ast-grep/rules/recipes-no-ambient-fetch.yml",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/ast-grep/rules/starter-no-legacy-review-anchor.yml",
       "class": "public-output"
     },
     {
@@ -24646,10 +24766,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/shipping/shippingConsumer.test.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/alert-dialog.tsx",
       "class": "public-output"
     },
@@ -29770,6 +29886,18 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261207120001_payment_recovery_server_clock.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261207140001_managed_cancel_expired_dunning.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261207140003_subscription_pause_request_clock.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -30283,6 +30411,10 @@
     },
     {
       "path": "supabase/tests/payment_reconciliation_prepared_attempt_watchdog_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/payment_recovery_server_clock_test.sql",
       "class": "public-output"
     },
     {
@@ -31086,7 +31218,19 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/catalogPricePublicationV2Pgtap.fixture.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/catalogPricePublicationV2Pgtap.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/catalogPricePublicationV2PgtapIssuance.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/catalogPricePublicationV2PgtapReadiness.test.ts",
       "class": "public-output"
     },
     {
@@ -32342,6 +32486,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/shippingConsumer.test.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/shippingNative.test.ts",
       "class": "public-output"
     },
@@ -32427,6 +32575,10 @@
     },
     {
       "path": "tests/postgres/subscriptionExactInstallation.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/subscriptionExpiredDunningAndStockWait.test.ts",
       "class": "public-output"
     },
     {

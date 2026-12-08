@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
 import { assertCanaryImage, assertDatabaseAccountCatalogueContracts, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
-import { assertScaffoldVerdictBinding, ownedExclusiveReviewTests, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness } from './starter-browser-ci.mjs';
+import { assertScaffoldVerdictBinding, ownedExclusiveReviewTests, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness, scaffoldBrowserTitles } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, reportFixtureProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
@@ -330,6 +330,30 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     }
   });
 
+  it('requires every scaffold buyer UI positive witness and defect control title to pass', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'fixture-scaffold-ui-results-'));
+    const report = join(directory, 'report.json');
+    const logger = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const check = (changed?: string, status?: 'skipped') => runRequiredBrowserWitness({
+        label: 'scaffold buyer UI', report, privateValues: [], recheck: 'Run the scaffold buyer UI fixture tests.',
+        requiredTitles: scaffoldBrowserTitles,
+        run: () => writeFile(report, JSON.stringify({ suites: [{ specs: scaffoldBrowserTitles
+          .filter(title => status || title !== changed)
+          .map(title => ({ title, tests: [{ results: [{ status: title === changed ? status : 'passed' }] }] })) }] })),
+      });
+      await expect(check()).resolves.toBeUndefined();
+      expect(scaffoldBrowserTitles.some(t => t.includes('scaffold buyer UI rejects planted defect:'))).toBe(true);
+      for (const title of scaffoldBrowserTitles) {
+        await expect(check(title)).rejects.toThrow('starter_browser_witness_results_missing');
+        await expect(check(title, 'skipped')).rejects.toThrow('starter_browser_witness_results_missing');
+      }
+    } finally {
+      logger.mockRestore();
+      await rm(directory, { recursive: true });
+    }
+  });
+
   it('judges retained history through installed verify at an added fixture width', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'fixture-history-'));
     const app = join(directory, 'app');
@@ -352,7 +376,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       await symlink(join(installed, bin.openlup), join(modules, '.bin/openlup'));
       const definition = join(installed, 'dist/storefront/registry/definition.js');
       await writeFile(definition, await readFile(definition, 'utf8') +
-        `\nstorefrontRegistryDefinition.flows.find(flow => flow.id === 'purchase_continuation').channels.find(channel => channel.id === 'browser_ui').widths.push(${expandedWidth});\n`);
+        `\n(() => { const flow = storefrontRegistryDefinition.flows.find(item => item.id === 'purchase_continuation'); flow.channels.find(channel => channel.id === 'browser_ui').widths.push(${expandedWidth}); (flow.tierWidths.fixture_preview ??= []).push(${expandedWidth}); })();\n`);
 
       const proofFile = join(app, 'owned/storefront-proof.json');
       const declaration = JSON.parse(await readFile(proofFile, 'utf8'));

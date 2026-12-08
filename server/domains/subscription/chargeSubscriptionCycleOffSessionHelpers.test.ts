@@ -44,6 +44,14 @@ describe("chargeSubscriptionCycleOffSessionHelpers", () => {
     })).toBe("tpay_recurring_requires_blik_payid");
   });
 
+  it("evaluates method expiry against the supplied now reference instead of wall time", () => {
+    const methodExpiresAt = "2026-07-15T00:00:00.000Z";
+    expect(validateProviderChargeInput({ ...stripeDue, methodExpiresAt }, "2026-07-14T23:59:59.000Z"))
+      .toBeNull();
+    expect(validateProviderChargeInput({ ...stripeDue, methodExpiresAt }, "2026-07-15T00:00:00.000Z"))
+      .toBe("payment_method_invalid");
+  });
+
   it("normalizes provider customer and Tpay payer facts", () => {
     expect(providerCustomerRef(stripeDue, providerCustomer)).toBe("cus_123");
     expect(providerCustomerRef({

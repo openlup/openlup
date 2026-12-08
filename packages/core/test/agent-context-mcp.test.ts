@@ -105,6 +105,37 @@ describe("installed context MCP protocol", () => {
     expect(readResponse.result.content[0].text).toContain("1: # Guide discovery\n2: Read this installed guide page.");
   });
 
+  it("follows current guide source links with explicit source consent and reads the cited span", async () => {
+    const root = fixture();
+    const core = join(root, prefix);
+    mkdirSync(join(core, "src"));
+    writeFileSync(join(core, "src/owner.ts"), "// owner\nexport function handler() {}\n");
+    writeFileSync(join(core, "src/stale.ts"), "export const stale = true;\n");
+    writeFileSync(join(root, "outside.ts"), "export const outside = true;\n");
+    symlinkSync(join(root, "outside.ts"), join(core, "src/escape.ts"));
+    const release = "https://github.com/openlup/openlup/blob/openlup-core-v";
+    writeFileSync(join(core, "docs/guide/retry.md"), [
+      "# Replay transaction",
+      `[older source](${release}0.36.0/packages/core/src/stale.ts)`,
+      `[escaped source](${release}0.37.0/packages/core/src/escape.ts)`,
+      `[missing package](${release}0.37.0/packages/platform/src/owner.ts)`,
+      `[out of bounds](${release}0.37.0/packages/core/src/owner.ts#L3)`,
+      `[owner](${release}0.37.0/packages/core/src/owner.ts#L2)`,
+    ].join("\n"));
+    const task = "replay transaction";
+    const plain = await result(root, search({ task }));
+    expect(plain.result.structuredContent.hits).toHaveLength(1);
+    const optedIn = await result(root, search({ task, includePackageCode: true, limit: 2 }));
+    expect(optedIn.result.structuredContent.hits).toMatchObject([
+      { file: `${prefix}docs/guide/retry.md` },
+      { file: `${prefix}src/owner.ts`, start: 2, end: 2, reason: "linked installed source", owner: "docs/guide/retry.md:1" },
+    ]);
+    const exact = await result(root, search({ task: "src/owner.ts", includePackageCode: true, limit: 1 }));
+    expect(exact.result.structuredContent.hits[0]).toMatchObject({ file: `${prefix}src/owner.ts`, reason: "exact installed source path" });
+    const opened = await result(root, read(`${prefix}src/owner.ts`, { startLine: 2, endLine: 2 }));
+    expect(opened.result.content[0].text).toContain("2: export function handler() {}");
+  });
+
   it.each([["2025-06-18", "2025-06-18"], ["2024-11-05", "2024-11-05"], ["2025-03-26", "2025-06-18"], ["2099-01-01", "2025-06-18"]])("negotiates %s to %s and reads its own installed server version", async (version, expected) => {
     const response = await result(temporaryRoot(), initialize(version));
     expect(response).toMatchObject({ jsonrpc: "2.0", id: 1, result: {

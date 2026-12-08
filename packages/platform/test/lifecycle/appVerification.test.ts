@@ -112,7 +112,7 @@ const storefront = {
 } satisfies StorefrontReadinessObservation;
 
 function verdicts(): StorefrontVerdict[] {
-  return purchaseContinuationFlow.tiers.flatMap(tier => tier.scenarios.flatMap(scenario => [320, 1280].map(width => {
+  return purchaseContinuationFlow.tiers.flatMap(tier => tier.scenarios.flatMap(scenario => (tier.widths ?? [320, 1280]).map(width => {
     const target = storefrontScenarios.find(item => item.id === scenario.id)!;
     const control = effectiveControl(target, "refuse_changed", []);
     return {
@@ -141,8 +141,8 @@ describe("storefront verification", () => {
       operations: ["checkout.create", "checkout.read", "checkout.continuation", "checkout.payment", "checkout.recovery"],
       channels: [{ id: "browser_ui", widths: [320, 1280] }],
       tiers: [
-        { id: "fixture_preview", scenarios: [...recovery, { id: "paid_pending_activation", result: "passed" }] },
-        { id: "postgres_sandbox", scenarios: [...recovery, { id: "reload_pending_attempt", result: "passed" }, { id: "decline_retry", result: "passed" }] },
+        { id: "fixture_preview", widths: [320, 1280], scenarios: [...recovery, { id: "paid_pending_activation", result: "passed" }] },
+        { id: "postgres_sandbox", widths: [1280], scenarios: [...recovery, { id: "reload_pending_attempt", result: "passed" }, { id: "decline_retry", result: "passed" }] },
       ],
       gaps: [{ observed: "paid_pending_activation is outside the required postgres_sandbox coverage.",
         cause: "The starter PostgreSQL driver does not produce activation_pending.",
@@ -340,7 +340,7 @@ describe("storefront verification", () => {
     ["decline_retry", "postgres_sandbox", "fixture_preview"],
     ["paid_pending_activation", "fixture_preview", "postgres_sandbox"],
   ] as const)("directs %s recorded outside %s to the required proof tier (recorded at %s)", async (scenario, requiredTier, recordedTier) => {
-    const width = 320;
+    const width = 1280;
     const row = verdicts().find(item => item.scenario === scenario && item.tier === requiredTier && item.width === width)!;
     row.tier = recordedTier;
     row.harness.observer = recordedTier === "fixture_preview" ? "fixture" : "package";
@@ -424,6 +424,14 @@ describe("storefront verification", () => {
     const another = { ...purchaseContinuationFlow, id: "another_flow" };
     const flows = [purchaseContinuationFlow, another].map(descriptor => evaluateStorefrontFlow(descriptor, { ...storefront, verdicts: evidence }));
     expect(flows[0]).toEqual(parsed.storefront.flows[0]);
+    expect(evaluateStorefrontFlow(purchaseContinuationFlow, {
+      ...storefront,
+      verdicts: [...evidence, { ...evidence.find(item => item.tier === "postgres_sandbox")!, width: 320 }],
+    }).proven.findings).toContainEqual(expect.objectContaining({
+      observed: expect.stringContaining("at 320px has an incompatible width"),
+      fix: expect.stringContaining("1280px"),
+      recheck: "npm run proof -- --scenario lost_response_reload",
+    }));
     expect(flows.map(flow => flow.id)).toEqual(["purchase_continuation", "another_flow"]);
     expect(parsed.storefront.sellStatus.capabilities.map((row: { id: string }) => row.id)).toEqual(storefrontCapabilities.map(row => row.id));
     expect(parsed.storefront.sellStatus.capabilities).toEqual(expect.arrayContaining([

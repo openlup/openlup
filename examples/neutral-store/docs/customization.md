@@ -4,9 +4,9 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 
 `dev.mjs` owns the source build/watch and host restart loop.
 
-Run `./lifecycle scaffold client` to copy the unstyled React checkout, payment
-status and recovery views into `owned/client/` after running `npm ci` at the
-application root. The command adds `host` to an absent or byte-pristine
+Run `./lifecycle scaffold client` to copy the React checkout, payment status
+and recovery views plus default `src/style.css` into `owned/client/` after
+running `npm ci` at the application root. The command adds `host` to an absent or byte-pristine
 `owned/storefront-proof.json`. If you edited the proof file, merge the printed
 `host` entries before building or running proof. Use
 `./lifecycle scaffold client --list --json` to inspect the available blocks.
@@ -331,3 +331,12 @@ Repeating an identical tuple is safe. A different provenance or inactive row
 fails the entire transaction rather than overwriting it. A customer environment
 needs its own owner-loaded registry and onboarding. Editing this list never
 grants runtime registry writes or customer delivery qualification.
+
+## Buyer quality bar
+
+Every owned checkout, payment status and recovery page in `owned/client/` must meet four buyer-facing requirements:
+
+1. **Keyboard & focus.** Every interactive control is reachable in DOM order with `Tab` and `Shift+Tab`, displays an unclipped focus ring (`>= 2px` outline), moves focus to the programmatically focusable `Payment status` heading after an in-document submit/transition, and recovers focus cleanly when an async refresh or card reload removes or disables the active control without overriding subsequent buyer focus.
+2. **Reflow & zoom.** At `320` CSS pixels and `200%` browser zoom from `1280` CSS pixels, all labels, errors, disclosures and enabled controls stay reachable by vertical scroll with zero horizontal overflow or ancestor clipping.
+3. **Clear payment terms before assent.** The review displays payable total, shipping (even zero), `Tax included` or `Tax`, optional `Next delivery`, and the exact `buildRoscaDisclosure` renewal text inline above the consent checkbox and submit control. Changing a payable quote clears consent and demands fresh assent.
+4. **Order total & card confirmation.** Payment status displays `Order total` (or `Order total unavailable` while keeping valid actions) above payable buttons and shows the frozen `Amount to pay` (and `Sales tax` when supplied) above embedded card entry. Keep `owned/client/src/style.css` independent of commerce anchors so design changes never alter proof attribution.

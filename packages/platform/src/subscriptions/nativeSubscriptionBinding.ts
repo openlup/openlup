@@ -3,10 +3,10 @@ import type { NativeRenewalCodec, SubscriptionQueryExecutor } from "./postgresRe
 import { createPostgresRetryLifecycleBinding } from "./postgresRetryStore.js";
 import { createPostgresStockWaitStore } from "./postgresStockWaitStore.js";
 import { createSubscriptionServices, NATIVE_SUBSCRIPTION_CAPABILITIES } from "./services.js";
-import { correlatedLogicalCycle, runOneAutomaticSubscriptionRenewal } from "./automaticRenewal.js";
+import { correlatedLogicalCycle, isRenewalTaxDeferralCapExceeded, isRenewalTaxQuoteExpired, runOneAutomaticSubscriptionRenewal } from "./automaticRenewal.js";
 import type { AutomaticRenewalRunDeps, AutomaticRenewalRunResult } from "./automaticRenewal.js";
 import { runRenewalBatchRows } from "./index.js";
-import { normalizeRenewalConcurrency } from "./automaticRenewalExecution.js";
+import { automaticRenewalResult, normalizeRenewalConcurrency, refuseRenewalBeforePayment } from "./automaticRenewalExecution.js";
 import type { RenewalDue, RenewalDynamicTaxPort, RenewalFrozenSnapshot, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { SubscriptionCapabilities } from "./contracts/commands.js";
 import type { ReadinessReport, RequiredSchema } from "@openlup/core/readiness";
@@ -108,6 +108,33 @@ export function createNativeSubscriptionBinding(input: {
             correlatedLogicalCycle(snapshot);
             const operation = await store.readRenewal(input.codec.identity(snapshot));
             if (!operation) throw new Error("stock_wait_operation_missing");
+            if (operation.state === "succeeded" || (operation.state === "refused"
+              && operation.terminalReason !== "inventory_unavailable"
+              && operation.terminalReason !== "reservation_expired")) {
+              return automaticRenewalResult(operation, "terminal_replay", operation.terminalReason);
+            }
+            // Expired net_fixed tax quotes defer (or refuse at the 72h cap) before stock
+            // reacquisition so ATP holds are never acquired or re-extended while deferred.
+            if (snapshot.pricingSnapshot.pricingMode === "net_fixed") {
+              const expiresAt = snapshot.pricingSnapshot.taxCalculationExpiresAt;
+              if (!expiresAt || isRenewalTaxQuoteExpired(expiresAt, now)) {
+                if (!isRenewalTaxDeferralCapExceeded(snapshot.scheduledInstant, now)) {
+                  return { subscriptionId: snapshot.subscriptionId, operationId: operation.operationId, identityKey: operation.identityKey, replayed: false, status: "deferred", reason: "tax_calculation_expired" };
+                }
+                let targetOperation = operation;
+                if (operation.state !== "refused") {
+                  const claimed = await store.claimDue({ snapshot, workerId: input.workerId, now });
+                  if (claimed.state === "succeeded" || claimed.state === "refused") {
+                    return automaticRenewalResult(claimed, "terminal_replay", claimed.terminalReason);
+                  }
+                  if (!claimed.acquired) {
+                    return automaticRenewalResult(claimed, "lease_active", claimed.reason);
+                  }
+                  targetOperation = claimed;
+                }
+                return refuseRenewalBeforePayment({ store, operation: targetOperation, reason: "tax_deferral_cap_exceeded", occurredAt: now });
+              }
+            }
             // Static and delivery admission precede stock reacquisition too.
             const admission = await store.admitDeliveryAlignment({ ...snapshot, occurredAt: now });
             if (!admission.allowed) {

@@ -285,14 +285,14 @@ export declare const carrierRateQuoteResultSchema: z.ZodDiscriminatedUnion<[z.Zo
     providerKind: z.ZodString;
     reason: z.ZodEnum<{
         invalid_address: "invalid_address";
+        rate_limited: "rate_limited";
+        provider_unavailable: "provider_unavailable";
         unsupported_country: "unsupported_country";
         unsupported_currency: "unsupported_currency";
         invalid_parcel: "invalid_parcel";
         multi_parcel_unsupported: "multi_parcel_unsupported";
         service_unsupported: "service_unsupported";
         authentication_failed: "authentication_failed";
-        rate_limited: "rate_limited";
-        provider_unavailable: "provider_unavailable";
         timeout: "timeout";
         provider_error: "provider_error";
     }>;

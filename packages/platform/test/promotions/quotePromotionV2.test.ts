@@ -251,6 +251,32 @@ describe("quote promotion v2 adapter", () => {
       reasonCode: expect.stringContaining("legacy_parity_floor"),
     })]);
   });
+
+  it("rejects a raw sub-floor cart with RangeError to preserve the 1.x minimum-payable floor refusal", async () => {
+    await expect(evaluateAutomaticPromotionV2({
+      promoDataPort: port([]),
+      clientId: null,
+      mode: "one_time",
+      regionCode: "ZZ",
+      referenceProductMinor: 50,
+      currentProductMinor: 50,
+      shippingMinor: 1_500,
+      atTime: "2035-07-14T12:00:00.000Z",
+    })).rejects.toThrow(RangeError);
+  });
+
+  it("rejects a zero-reference cart with RangeError", async () => {
+    await expect(evaluateAutomaticPromotionV2({
+      promoDataPort: port([]),
+      clientId: null,
+      mode: "one_time",
+      regionCode: "ZZ",
+      referenceProductMinor: 0,
+      currentProductMinor: 0,
+      shippingMinor: 0,
+      atTime: "2035-07-14T12:00:00.000Z",
+    })).rejects.toThrow(RangeError);
+  });
 });
 
 function row(id: string, extra: Record<string, unknown> = {}): PromotionRow {

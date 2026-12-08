@@ -21,7 +21,7 @@ listing before running a proof.
 Keep one purchase in your own UI when the buyer reloads the page, a response
 is lost on the way back, or the buyer presses "Place order" twice. The browser
 resumes the same purchase instead of creating a duplicate order. This page
-binds the purchase-continuation controller of `@openlup/platform/storefront`
+binds the [purchase-continuation controller](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/packages/platform/src/storefront/purchaseContinuation.ts) of `@openlup/platform/storefront`
 in any browser UI. Recovering abandoned checkouts on the server, with
 reminders and payment links, is a separate page:
 [Recover abandoned checkouts and payments](checkout-recovery.md).
@@ -70,6 +70,11 @@ Each is a branded type: a plain `string` or `number`, or one identity in place
 of another, does not type-check. `toContinuationId`, `toCommandKey` and
 `toAttemptNumber` brand a value your code already accepted; they never
 validate or throw. The first stored attempt is `0`.
+
+See [ambiguous submit replay](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/packages/platform/src/storefront/ambiguousSubmit.ts)
+and the [continuation controller](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/packages/platform/src/storefront/purchaseContinuation.ts).
+For server effects, see [handler replay](../../concepts/idempotency.md#handler-effects-across-retries)
+and the [outbox producer transaction](outbox.md#postgresql-installation-and-transactions).
 
 ## What the package owns and what you declare
 
@@ -451,7 +456,7 @@ In each group every value equals its name, and a name is never renamed.
 | `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `submit_payment`, `reload_payment_form` |
 | `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_form_unavailable`, `payment_form_loading`, `payment_form_ready`, `payment_form_failed` |
 | `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `address_region`, `terms_accepted` |
-| `data-openlup-value` | No named members | A value of your own that a test addresses |
+| `data-openlup-value` | Displayed values (`storefrontAnchor.value`) | `payable_total`, `recurring_total`, `delivery_amount`, `tax_amount`, `first_order_total`, `cadence`, `terms_revision` |
 
 Give each name its visible text in one place. A name added to a group later
 fails this example until you label it, so the table above cannot fall behind
@@ -501,6 +506,33 @@ export const fieldLabels = {
 
 Show a state anchor with visible text, on the element that shows the state.
 
+## Run one flow per starter surface
+
+When a starter application exposes `@starter/shared/checkout-browser` and
+`@starter/shared/checkout-flow` (available from starter 1.8.0), its managed
+pages and scaffolded checkout, payment status and recovery blocks share one
+browser flow rather than sending checkout operations directly:
+
+1. Wire `createBrowserCheckoutFlow({ ...options, transport: act })` in one
+   client module (`bindings.ts` in the scaffold) and call
+   `captureCompletionEntry()` at bootstrap before rendering so completion tokens
+   and account-handoff fragments move into memory/tab storage and leave the URL.
+2. Create one flow per mounted checkout or payment-status surface, call
+   `begin()` after first render, render `getSnapshot()` on every `subscribe`
+   notification, and call `dispose()` on unmount.
+3. Update reviewed details with `updateReview`, call
+   `markReviewPresented(review.revision)` while the amount and disclosure are on
+   screen, pass consent via `setConsent(review.revision, checked)`, and submit
+   through `placeOrder()` (which refreshes expired or invalidated quotes in
+   `refresh_required` instead of creating an order).
+4. For card surfaces, pass `recordReturn` to `attachPaymentElement` and display
+   the card's frozen `amount` and `tax` rather than a current quote. For
+   redirect rails, expose a valid `https:`/`http:` `destination` on
+   `continue_payment`, or offer sandbox settlement controls when admitted by
+   the host.
+5. Reject any recovery, order, or payment reply outside the inspected order
+   lineage with `starter_recovery_unavailable`, keeping nothing from that reply.
+
 ## Tab scope and storage denial
 
 Keep the continuation record in per-tab storage such as `sessionStorage`. A
@@ -549,13 +581,19 @@ see [`mixed_purchase_modes_per_order`](../../reference/storefront-capabilities.m
 
 `@openlup/platform/storefront` is a stable subpath. Its identity types and
 their constructors, the continuation record and its four functions, the
-storage, transport, identifier and failure-classifier bindings with
-`SubmitFailureClass`, `recoverAmbiguousSubmit` with `AmbiguousSubmitRecovery`,
-and `StorageFailurePolicy` follow the stable policy.
+storage, transport, identifier, failure-classifier, outcome-classifier,
+changed-payload-policy, client-event-reporter and `StorageFailurePolicy` bindings,
+`recoverAmbiguousSubmit` with `AmbiguousSubmitRecovery`, the pending-resume
+functions (`checkPendingResume`, `decidePendingResume`, `applyPendingResume`) with
+`PendingResumeDecision`, and the controller (`createPurchaseContinuation`,
+`isLateCreatePending`, `PurchaseContinuation`, `PurchaseContinuationBindings`,
+`PurchaseContinuationSnapshot`) follow the stable policy.
 Every other symbol of the entry is tagged `@experimental` and may still change
-in a minor release, among them the controller and its snapshot, the
-pending-resume functions, the outcome classification, the changed-payload
-policy and the client-event reporter. `@openlup/platform/lifecycle` is an
+in a minor release, among them `storefrontAnchor`, the payment-element
+bindings (`attachPaymentElement`, `PaymentElementBinding` and its view/result
+types), display amounts (`DisplayAmount`, `toDisplayAmount`, `displayAmountSchema`,
+`formatAmount`, `toReportingNumber`), quote projections (`QuoteView`,
+`quoteViewSchema`, `projectQuoteView`), and quote sessions (`createQuoteSession`). `@openlup/platform/lifecycle` is an
 experimental subpath, and `@openlup/platform/storefront/testing` is a testing
 subpath whose symbols are experimental. Read the
 [maturity reference](../../reference/maturity.md) of the installed version
@@ -843,9 +881,7 @@ undone between calls.
 Run `./lifecycle verify` to see which purchase-continuation obligations your
 current build has proven. The starter uses the profiles in
 `owned/storefront-proof.json` or the shipped profile when the file is absent.
-Readiness requires browser verdicts at 320px and 1280px for each profile. Add
-both widths to the proof file for PostgreSQL and rerun both tiers after editing
-it. Verification uses the newest verdict for each slot and checks it against
+Fixture readiness requires browser verdicts at 320px and 1280px for each profile, while PostgreSQL readiness (`postgres_sandbox`) requires 1280px (`widths: [1280]`). Add extra widths to the proof file and rerun the corresponding tier if you widen coverage. Verification uses the newest verdict for each slot and checks it against
 the current build and the starter proof judge. Each rejected verdict appears
 as `failed` with a refusal for its own slot. To earn credit, the verdict
 must use a compatible observer and record the scenario's required control.

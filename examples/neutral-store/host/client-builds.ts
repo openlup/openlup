@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { digestStorefrontFiles, type StorefrontProofFile } from '@openlup/platform/lifecycle';
@@ -132,9 +134,65 @@ export async function inspectClientBuilds(managed: string, unit?: ClientUnit, su
   return builds;
 }
 
-export function clientAssetPath(path: string, directory: string, owned: boolean): string | undefined {
+export function clientAssetCandidate(path: string, directory: string, owned: boolean): string | undefined {
   const local = owned && matchesClientPrefix(path, ownedAssetPrefix) ? path.slice(ownedAssetPrefix.length) : path;
   const candidate = resolve(directory, `.${local || '/'}`);
   if (!isWithin(directory, candidate)) return;
+  return candidate;
+}
+
+export function clientAssetPath(path: string, directory: string, owned: boolean): string | undefined {
+  const candidate = clientAssetCandidate(path, directory, owned);
+  if (candidate === undefined) return;
   return extname(candidate) ? candidate : resolve(directory, 'index.html');
+}
+
+const FIXTURE_BUILD_FILES = [
+  'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.client-types.json',
+  'tsconfig.installation.json', 'vite.config.ts', 'playwright.config.ts',
+  'playwright.fixture.config.ts', 'index.html', 'client-unit.mjs', 'lifecycle.mjs',
+] as const;
+const FIXTURE_BUILD_DIRS = ['client', 'shared', 'owned', 'host', 'fixture-browser', 'public'] as const;
+
+export function fixtureBuildInputDigest(
+  rootDir: string,
+  proof?: { host?: { client?: { outputDirectory?: string } } },
+): string {
+  const hash = createHash('sha256');
+  const clientDir = resolve(rootDir, 'owned/client');
+  const customOut = proof?.host?.client?.outputDirectory;
+  const resolvedCustomOut = customOut ? resolve(clientDir, customOut) : undefined;
+  const excludedOutputDir = resolvedCustomOut && isWithin(clientDir, resolvedCustomOut) && resolvedCustomOut !== clientDir
+    ? resolvedCustomOut : undefined;
+  const hashFile = (file: string) => {
+    if (!existsSync(file) || !lstatSync(file).isFile()) return;
+    hash.update(relative(rootDir, file).split(sep).join('/'));
+    hash.update('\0');
+    hash.update(readFileSync(file));
+    hash.update('\0');
+  };
+  const walk = (dir: string) => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      const full = join(dir, entry.name);
+      if (excludedOutputDir && resolve(full) === excludedOutputDir) continue;
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) hashFile(full);
+    }
+  };
+  for (const file of FIXTURE_BUILD_FILES) hashFile(join(rootDir, file));
+  for (const dir of FIXTURE_BUILD_DIRS) walk(join(rootDir, dir));
+  return hash.digest('hex');
+}
+
+export function fixtureBuildOutputsPresent(
+  rootDir: string,
+  proof?: { host?: { client?: { paths?: unknown; outputDirectory?: string } } },
+): boolean {
+  const client = proof?.host?.client;
+  if ((!client || client.paths !== 'all') && !existsSync(join(rootDir, 'dist/index.html'))) return false;
+  if (!existsSync(join(rootDir, '.context/fixture-browser/fixture-payment-element.js'))) return false;
+  if (client?.outputDirectory && !existsSync(join(rootDir, 'owned/client', client.outputDirectory, 'index.html'))) return false;
+  return true;
 }

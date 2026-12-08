@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import { createConnection } from "node:net";
+import type { AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -479,6 +481,21 @@ describe("runtime deadlines and faults", () => {
     expect(config.onError).toHaveBeenCalledExactlyOnceWith(path, fault);
   });
 
+  it.each(["http://host:99999/x", "http://[/x"])(
+    "returns a safe 400 JSON envelope for malformed request URL %s without rejecting",
+    async (malformedUrl) => {
+      const config = options();
+      const res = await get(config, malformedUrl);
+      expect(res.statusCode).toBe(400);
+      expect(res.getHeader("content-type")).toBe("application/json; charset=utf-8");
+      expect(res.getHeader("x-content-type-options")).toBe("nosniff");
+      expect(res.body).toBe('{"ok":false,"error":{"code":"BAD_REQUEST","message":"Invalid request URL"}}');
+      expect(res.end).toHaveBeenCalledOnce();
+      expect(config.onError).not.toHaveBeenCalled();
+      expect(config.dispatch).not.toHaveBeenCalled();
+    },
+  );
+
   it("stops aborted buffered admission without an error envelope or handler call", async () => {
     const req = Object.assign(new PassThrough(), { method: "POST", url: "/api/bounded", headers: {} }) as unknown as HttpRequest;
     const handler = vi.fn();
@@ -597,6 +614,95 @@ describe("Node listener seam", () => {
       serverTimeouts: { [field]: badValue },
     }))).toThrow("invalid_node_http_server_timeout");
     expect(serverFactory).not.toHaveBeenCalled();
+  });
+
+  it("defensively catches rejections escaping handle without emitting unhandledRejection", async () => {
+    let accept!: (req: HttpRequest, res: HttpResponse) => void;
+    const server = { listen: vi.fn((_port: number, _host: string, ready: () => void) => ready()) };
+    serverFactory.mockReset().mockImplementation((callback) => { accept = callback; return server; });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const onError = vi.fn(() => { throw new Error("sink failure"); });
+      const runtime = createNodeHttpRuntime(options({
+        onError,
+        extraEntrypoints: [{ path: "/api/boom", load: loader(() => { throw new Error("handler boom"); }) }],
+      }));
+      await runtime.listen!({ port: 4326 });
+      const req = request("/api/boom");
+      const res = response();
+      const finished = new Promise<void>((resolve) => res.once("finish", resolve));
+      accept(req, res);
+      await finished;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(res.statusCode).toBe(500);
+      expect(res.body).toBe('{"ok":false,"error":{"code":"NODE_HTTP_ERROR","message":"Internal server error"}}');
+      expect(onError).toHaveBeenCalledWith("node-http:unhandled", expect.any(Error));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("handles raw malformed TCP request URLs without unhandledRejection and keeps serving subsequent requests", async () => {
+    const realHttp = await vi.importActual<typeof import("node:http")>("node:http");
+    serverFactory.mockReset().mockImplementation((...args: Parameters<typeof realHttp.createServer>) => realHttp.createServer(...args));
+
+    const sendRaw = (port: number, rawRequest: string): Promise<string> => new Promise((resolve, reject) => {
+      const socket = createConnection({ host: "127.0.0.1", port });
+      const chunks: Buffer[] = [];
+      const timer = setTimeout(() => {
+        socket.destroy();
+        reject(new Error("raw TCP request timed out"));
+      }, 5_000);
+      socket.on("connect", () => { socket.write(rawRequest); });
+      socket.on("data", (chunk) => { chunks.push(chunk); });
+      socket.on("end", () => { clearTimeout(timer); resolve(Buffer.concat(chunks).toString("utf8")); });
+      socket.on("error", (error) => { clearTimeout(timer); reject(error); });
+    });
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+
+    const runtime = createNodeHttpRuntime(options({
+      extraEntrypoints: [{ path: "/api/probe", load: loader((_req, res) => res.status(200).json({ ok: true })) }],
+    }));
+
+    try {
+      await runtime.listen!({ port: 0, host: "127.0.0.1" });
+      const address = runtime.server!.address() as AddressInfo;
+
+      const badPortRes = await sendRaw(
+        address.port,
+        "GET http://host:99999/x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+      );
+      expect(badPortRes).toMatch(/^HTTP\/1\.1 400 /);
+      expect(badPortRes).toContain('{"ok":false,"error":{"code":"BAD_REQUEST","message":"Invalid request URL"}}');
+
+      const badBracketRes = await sendRaw(
+        address.port,
+        "GET http://[/x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+      );
+      expect(badBracketRes).toMatch(/^HTTP\/1\.1 400 /);
+      expect(badBracketRes).toContain('{"ok":false,"error":{"code":"BAD_REQUEST","message":"Invalid request URL"}}');
+
+      const healthyRes = await sendRaw(
+        address.port,
+        "GET /api/probe HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n",
+      );
+      expect(healthyRes).toMatch(/^HTTP\/1\.1 200 /);
+      expect(healthyRes).toContain('{"ok":true}');
+
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      if (runtime.server) {
+        await new Promise<void>((resolve, reject) => runtime.server!.close((err) => (err ? reject(err) : resolve())));
+      }
+    }
   });
 });
 

@@ -74,7 +74,7 @@ it("keys the finding texts by code and cause, with one cause per single-cause co
   expect(causes("arrange_failed")).toEqual(["edit", "field", "only"]);
   expect(causes("adapter_matcher_unmatched")).toEqual(["blocked_set", "create", "read"]);
   expect(causes("observer_failed")).toEqual(["rejected", "unattributable"]);
-  expect(causes("outcome_failed")).toEqual(["no_attempt", "no_effect", "rejected"]);
+  expect(causes("outcome_failed")).toEqual(["no_attempt", "no_effect", "rejected", "unexpected_attempt"]);
   expect(causes("forbidden_state_shown")).toEqual(["paid_without_capture", "regression", "ruled_out", "unknowable"]);
   expect(causes("vacuous_progress")).toEqual(["blocked", "omitted", "other_policy"]);
   for (const [code, cause] of findingTextKeys) {

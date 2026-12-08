@@ -6,6 +6,7 @@ import { append, el, link, button, renderValue } from '../dom.ts';
 import { field, nativeActions, refusal, type FieldSpec } from '../forms.ts';
 import { offerIssues, selectionForPage } from './storefront.ts';
 import { continuationMessage, type CheckoutContinuationText } from '../purchase.ts';
+import { continuePaymentTarget } from '../../shared/checkout-browser.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import type {
   AnswerLines, CheckoutFlowSnapshot, FormOutput, LinksContent, PanelStatus, ReviewBuyer, ReviewSnapshot,
@@ -161,7 +162,12 @@ export function checkoutPage(context: PageContext): HTMLElement {
     const below = links.querySelector('a');
     const candidates = [panel.link(), below, panel.resume];
     for (const candidate of candidates) candidate?.removeAttribute(storefrontAnchor.attribute.action);
-    const carrier = panel.link() ?? below ?? (panel.resumeShown() ? panel.resume : null);
+    const target = continuePaymentTarget({
+      hasPanelLink: panel.link() !== null,
+      hasBodyLink: below !== null,
+      hasResume: panel.resumeShown(),
+    });
+    const carrier = target === 'panel' ? panel.link() : target === 'link' ? below : target === 'resume' ? panel.resume : null;
     carrier?.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.continue_payment);
   }
 

@@ -3,9 +3,10 @@
  * `data-openlup-action={storefrontAnchor.action.proceed_to_checkout}`.
  *
  * `attribute` holds the four attribute names. In `action` (buyer actions),
- * `state` (states a buyer sees) and `field` (buyer-detail fields) every value
- * equals its key. Groups and members are only added: a member is never renamed,
- * and a wrong one is superseded by a new member.
+ * `state` (states a buyer sees), `field` (buyer-detail fields) and `value`
+ * (displayed money and disclosure values) every value equals its key. Groups
+ * and members are only added: a member is never renamed, and a wrong one is
+ * superseded by a new member.
  *
  * @experimental
  */
@@ -49,6 +50,15 @@ export const storefrontAnchor = Object.freeze({
     address_region: "address_region",
     terms_accepted: "terms_accepted",
   } as const),
+  value: Object.freeze({
+    payable_total: "payable_total",
+    recurring_total: "recurring_total",
+    delivery_amount: "delivery_amount",
+    tax_amount: "tax_amount",
+    first_order_total: "first_order_total",
+    cadence: "cadence",
+    terms_revision: "terms_revision",
+  } as const),
 } as const);
 
 /**
@@ -57,3 +67,10 @@ export const storefrontAnchor = Object.freeze({
  * @experimental
  */
 export type StorefrontAnchor = typeof storefrontAnchor;
+
+/**
+ * Named displayed value anchors under `storefrontAnchor.value`.
+ *
+ * @experimental
+ */
+export type StorefrontValueName = keyof typeof storefrontAnchor.value;

@@ -51,7 +51,7 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION pg_temp.fixture_failed_attempt(uuid,uuid,integer) TO service_role;
 
-SELECT plan(26);
+SELECT plan(28);
 
 -- ---- Surface -------------------------------------------------------------
 SELECT has_function(
@@ -203,6 +203,33 @@ SELECT is(
 UPDATE public.commerce_payment_attempts
    SET status = 'failed'
  WHERE id = 'faa00000-0000-4000-8000-000000000001';
+
+INSERT INTO public.subscription_pause_windows (subscription_id,pause_preset,starts_at,resumed_at,idempotency_key)
+VALUES ('fa200000-0000-4000-8000-000000000001','indefinite','2026-07-01T10:00:00Z','2026-07-01T10:00:00Z',
+  'resume-terminalize-pause');
+CREATE TEMP VIEW _unpaid_resume_rows AS
+SELECT jsonb_build_object(
+  'subscription', to_jsonb(s),
+  'windows', (SELECT jsonb_agg(to_jsonb(w) ORDER BY w.id) FROM public.subscription_pause_windows w WHERE w.subscription_id=s.id),
+  'events', (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM public.subscription_events e WHERE e.subscription_id=s.id),
+  'cycles', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM public.subscription_cycles c WHERE c.subscription_id=s.id),
+  'orders', (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.commerce_orders o WHERE o.subscription_id=s.id),
+  'intents', (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id) FROM public.commerce_payment_intents i WHERE i.subscription_id=s.id),
+  'reservations', (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM public.inventory_reservations r
+    JOIN public.commerce_orders o ON o.id=r.order_id WHERE o.subscription_id=s.id)
+) AS snapshot
+FROM public.subscriptions s WHERE s.id='fa200000-0000-4000-8000-000000000001';
+CREATE TEMP TABLE _unpaid_resume_before AS SELECT * FROM _unpaid_resume_rows;
+SELECT throws_ok($test$
+  DO $$ BEGIN
+    PERFORM public.customer_self_service_apply_subscription_action(
+      'fa000000-0000-4000-8000-000000000001', 'resume-terminalize-stale',
+      'fa200000-0000-4000-8000-000000000001', 'resume', '{}', '2026-07-01T09:59:00Z');
+    RAISE EXCEPTION 'unexpected_unpaid_resume';
+  END $$;
+$test$, 'P0001', 'customer_self_service_invalid_pause_request_clock', 'stale resume with no dunning case refuses before terminalization');
+SELECT is((SELECT snapshot FROM _unpaid_resume_rows), (SELECT snapshot FROM _unpaid_resume_before),
+  'stale resume with no dunning case preserves the subscription, payment and renewal rows');
 
 -- ---- The resume -----------------------------------------------------------
 SELECT lives_ok(

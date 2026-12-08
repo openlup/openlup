@@ -233,6 +233,45 @@ export type { CapturedFulfillmentCommand } from "../capturedAdapter.js";
 export { createScriptedFulfillmentFake, ScriptedFulfillmentTransportError } from "./scriptedFake.js";
 export type { ScriptedFulfillmentOutcome } from "./scriptedFake.js";
 export type { FulfillmentAdapterCertificationScenarios, FulfillmentAdapterTestSubject, FulfillmentConformanceOptions, FulfillmentQualification, FulfillmentTransportScenario } from "./scenarios.js";
+export { runReturnsPortConformance } from "./returnsConformance.js";
+export type { ReturnsScenarioHarness, ReturnsPortTestSubject, ReturnsLedgerEntry, ReturnsConformanceEvidence, } from "./returnsConformance.js";
+```
+## dist/fulfillment/testing/returnsConformance.d.ts
+
+```ts
+import type { CancelReturnRequest, CreateReturnRequest, GetReturnStatusRequest, ReturnsPort, ReturnsPortCapabilities } from "../contracts/returns.js";
+export interface ReturnsScenarioHarness<TRequest> {
+    readonly adapter: ReturnsPort;
+    readonly request: TRequest;
+    readIoCount(): number;
+}
+export interface ReturnsPortTestSubject {
+    readonly id: string;
+    readonly validCreate: () => ReturnsScenarioHarness<CreateReturnRequest>;
+    readonly statusReadback: () => ReturnsScenarioHarness<GetReturnStatusRequest>;
+    readonly transientFailure: () => ReturnsScenarioHarness<CreateReturnRequest>;
+    readonly notFoundStatus?: () => ReturnsScenarioHarness<GetReturnStatusRequest>;
+    readonly cancelReturn?: () => ReturnsScenarioHarness<CancelReturnRequest>;
+    readonly sensitiveValues?: readonly string[];
+}
+export interface ReturnsLedgerEntry {
+    readonly scenario: string;
+    readonly role: "happy" | "idempotency" | "readback" | "zero-io-refusal" | "not-found" | "transient-failure" | "cancel";
+    readonly ioDelta: number;
+}
+export interface ReturnsConformanceEvidence {
+    readonly subjectId: string;
+    readonly providerKind: string;
+    readonly capabilities: ReturnsPortCapabilities;
+    readonly ledger: readonly ReturnsLedgerEntry[];
+}
+/**
+ * Verifies a `ReturnsPort` implementation against the canonical returns contract:
+ * deterministic capability projection, valid RMA creation and idempotency, status readback,
+ * zero-I/O refusals on invalid inputs and unsafe RMA references, secret/PII redaction on
+ * failures, retryable transient error handling, and optional `cancelReturn` idempotency.
+ */
+export declare function runReturnsPortConformance(subject: ReturnsPortTestSubject): Promise<ReturnsConformanceEvidence>;
 ```
 ## dist/fulfillment/testing/scenarios.d.ts
 

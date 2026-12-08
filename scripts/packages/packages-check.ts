@@ -19,8 +19,9 @@
  * names one publishable package, requires its manifest version to be that
  * version, and packs only that package. `--release-set <version>` names the
  * whole set: every publishable package, each at that set version. Nothing here
- * publishes. `--cold` also removes untracked dist outputs before each attempt;
- * preflight and publisher use it so no package depends on another pack's residue.
+ * publishes. `--cold` removes untracked dist outputs before building (once
+ * upfront in topological order for multi-package sets, or before the target
+ * attempt for a single package) so packs never inherit stale dist residue.
  */
 import { isChangelogFragmentArea, validateChangelogFragment } from "./changelog-fragments.ts";
 import { documentationGit } from "../documentation-routing.ts";
@@ -35,7 +36,7 @@ import { isDeepStrictEqual } from "node:util";
 import { PACKAGES_CONFIG_PATH, SET_VERSION, checkPackageDirectories, checkPackageManifest, checkSetVersions, checkUnreleasedManifest, releaseVersionAbove, parsePackageReleaseTag, parsePackagesConfig, type Finding, type PackageEntry } from "./package-manifest-policy.ts";
 import { checkTarballEntries, type TarballEntry } from "./package-tarball-gate.ts";
 import { browserEntryBytes, checkBrowserEntry, checkPackBudget, measurePack, readPackBudget } from "./package-size-policy.ts";
-import { preparePackage } from "./package-build.ts";
+import { preparePackage, preparePackages } from "./package-build.ts";
 
 type PackResult = { filename: string; integrity: string; sha256: string; entryCount: number };
 export const PACKAGES_MANIFEST_FILE = "packages-manifest.json";
@@ -50,12 +51,12 @@ function walk(directory: string, onSymlink: (path: string) => void): string[] {
   });
 }
 
-function packAndCheck(root: string, entry: PackageEntry, packages: readonly PackageEntry[], cold: boolean, readTracked: (path: string) => Uint8Array | undefined, findings: Finding[], keepDir?: string, releaseSet?: string, releaseNotes?: string): PackResult | undefined {
+function packAndCheck(root: string, entry: PackageEntry, packages: readonly PackageEntry[], cold: boolean, readTracked: (path: string) => Uint8Array | undefined, findings: Finding[], keepDir?: string, releaseSet?: string, releaseNotes?: string, alreadyPrepared = false): PackResult | undefined {
   const finding = (rule: string, detail: string): void => { findings.push({ subject: entry.name, rule, detail }); };
   const dirty = (): string => capture(root, "git", ["status", "--porcelain", "--untracked-files=no", "--", entry.directory]).trim();
   if (dirty()) { finding("dirty-tree", `commit or discard the changes under ${entry.directory} first; a pack is checked against the commit`); return undefined; }
   const directory = join(root, entry.directory);
-  preparePackage(root, entry, packages, cold);
+  if (!alreadyPrepared) preparePackage(root, entry, packages, cold);
   if (dirty()) { finding("dirty-tree", `the build rewrote tracked files under ${entry.directory}`); return undefined; }
   const scratch = mkdtempSync(join(tmpdir(), "openlup-packages-"));
   try {
@@ -136,24 +137,63 @@ const EXPORT_LIST = /^(\s*export (?:type )?)\{([^{}]*)\}((?: from "[^"]*")?;)$/u
 /** The comments that open a line and close on it, with the whitespace before and after them. */
 const LEADING_COMMENTS = /^\s*(?:\/\*.*?\*\/\s*)+/u;
 
+/** Single-level `z.ZodEnum<{ ... }>` blocks and parenthesised string-literal unions whose member order reflects TS `Type.id` interning. */
+const ZOD_ENUM_OPEN = /\bz\.ZodEnum<\{$/u;
+const ZOD_ENUM_CLOSE = /^\s*\}>/u;
+const ZOD_ENUM_MEMBER = /^\s*(?:[A-Za-z_$][A-Za-z0-9_$]*|"[^"\n]+"):\s*"[^"\n]+";$/u;
+const QUOTED_STRING_UNION = /\(("[^"\n]+"(?:\s*\|\s*"[^"\n]+")+)\)/gu;
+
+function normalizeQuotedStringUnions(line: string): string {
+  return line.replace(QUOTED_STRING_UNION, (_match, body: string) => {
+    const members = body.split(/\s*\|\s*/u).sort();
+    return `(${members.join(" | ")})`;
+  });
+}
+
+function canonicalizeZodEnumBlocks(lines: readonly string[]): string[] {
+  const result: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    result.push(line);
+    if (!ZOD_ENUM_OPEN.test(line)) continue;
+    const members: string[] = [];
+    let j = i + 1;
+    while (j < lines.length && ZOD_ENUM_MEMBER.test(lines[j]!)) {
+      members.push(lines[j]!);
+      j += 1;
+    }
+    if (members.length > 1 && j < lines.length && ZOD_ENUM_CLOSE.test(lines[j]!)) {
+      members.sort();
+      result.push(...members);
+      i = j - 1;
+    }
+  }
+  return result;
+}
+
 /**
  * An API snapshot's declaration lines: everything from its first `## <declaration file>` section, without the
  * generated header. A comment that opens a line is removed, never the code after it: a line inside an unclosed
  * comment reads as if the comment opened at its start, the code after the comment's close is kept with its leading
  * whitespace trimmed, and a line left empty is dropped. A comment after code stays as written. A one-line export list
- * becomes one line per specifier, as written, so adding a name or a comment is an addition.
+ * becomes one line per specifier, as written, so adding a name or a comment is an addition. Single-level
+ * `z.ZodEnum<{ ... }>` member lists and parenthesised string-literal unions are canonically sorted so TS `Type.id`
+ * key-order permutations do not look like breaking removals while any removed or renamed member still fails.
  */
 function declarationLines(text: string | undefined): string[] {
   const lines = text?.split("\n") ?? [];
   const start = lines.findIndex((line) => line.startsWith("## "));
   let comment = false;
-  return (start < 0 ? [] : lines.slice(start)).flatMap((line) => {
+  const raw = (start < 0 ? [] : lines.slice(start)).flatMap((line) => {
     const code = (comment ? `/*${line}` : line).replace(LEADING_COMMENTS, "");
     comment = code.trimStart().startsWith("/*");
     if (comment || (code === "" && line !== "")) return [];
     const list = EXPORT_LIST.exec(code);
-    return list ? list[2]!.split(",").map((specifier) => specifier.trim()).filter(Boolean).map((specifier) => `${list[1]}{ ${specifier} }${list[3]}`) : [code];
+    return list
+      ? list[2]!.split(",").map((specifier) => specifier.trim()).filter(Boolean).map((specifier) => `${list[1]}{ ${specifier} }${list[3]}`)
+      : [normalizeQuotedStringUnions(code)];
   });
+  return canonicalizeZodEnumBlocks(raw);
 }
 
 /** Whether `after` keeps every line of `before`, in order, so the change only added lines. */
@@ -337,9 +377,20 @@ export function runPackagesCheck(root: string, args: readonly string[]): number 
   try {
     const packed: Array<{ name: string; version: string } & PackResult> = [];
     if (options.pack && findings.length === 0) {
-      for (const entry of selected) {
+      // Perform one topological cold wipe+build across all selected packages upfront
+      // instead of wiping and recompiling shared upstream packages before each pack.
+      const batchCold = options.cold && selected.length > 1;
+      if (batchCold) {
+        for (const entry of selected) {
+          if (capture(root, "git", ["status", "--porcelain", "--untracked-files=no", "--", entry.directory]).trim()) {
+            findings.push({ subject: entry.name, rule: "dirty-tree", detail: `commit or discard the changes under ${entry.directory} first; a pack is checked against the commit` });
+          }
+        }
+        if (findings.length === 0) preparePackages(root, selected, config.packages, true);
+      }
+      for (const entry of findings.length === 0 ? selected : []) {
         const releaseNotes = options.releaseSet !== undefined ? processEnvironment.RELEASE_NOTES ?? "" : undefined;
-        const result = packAndCheck(root, entry, config.packages, options.cold, readTracked, findings, keepDir, options.releaseSet, releaseNotes);
+        const result = packAndCheck(root, entry, config.packages, options.cold && !batchCold, readTracked, findings, keepDir, options.releaseSet, releaseNotes, batchCold);
         if (!result) continue;
         const version = String(versions.get(entry.name));
         console.log(`packed ${entry.name}@${version}: ${result.filename}, ${result.entryCount} files, ${result.integrity}`);

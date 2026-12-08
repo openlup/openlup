@@ -1,12 +1,11 @@
 import { storefrontRegistryDefinition } from "./definition.js";
 import { controlIdentity, effectiveControl, POLICIES } from "./scenarioControl.js";
-import type { StorefrontFixtureState, StorefrontFlowDescriptor, StorefrontRegistryDefinition, StorefrontScenario } from "./types.js";
+import type { StorefrontFlowDescriptor } from "../../lifecycle/index.js";
+import type { StorefrontFixtureState, StorefrontRegistryDefinition, StorefrontScenario } from "./types.js";
 
 export { controlIdentity, effectiveControl, POLICIES, progressOf, type EffectiveControl } from "./scenarioControl.js";
 export { isName, isRecord, OPEN_SET_PATTERN, scenarioProblem } from "./scenarioValidation.js";
-export type {
-  Finding, StorefrontCapability, StorefrontFixtureState, StorefrontFlowDescriptor, StorefrontScenario,
-} from "./types.js";
+export type { StorefrontFixtureState, StorefrontScenario } from "./types.js";
 
 type ScenarioControl = ReturnType<typeof controlIdentity>;
 type ScenarioControls = {
@@ -41,7 +40,7 @@ export function projectStorefrontRegistry(definition: StorefrontRegistryDefiniti
   const reasons = Object.fromEntries(scenarioRows.map(row => [row.scenario.id, row.readinessReason.trim()]));
   const requiredTiers = Object.fromEntries(scenarioRows.map(row => [row.scenario.id, row.requiredTiers]));
 
-  const descriptors = flows.map(({ scenarios, gaps, ...flow }): StorefrontFlowDescriptor => {
+  const descriptors = flows.map(({ scenarios, gaps, tierWidths, ...flow }): StorefrontFlowDescriptor => {
     type Requirement = StorefrontFlowDescriptor["tiers"][number]["scenarios"][number];
     const byTier = new Map<string, Requirement[]>();
     for (const { scenario, requiredTiers } of scenarios) {
@@ -52,7 +51,10 @@ export function projectStorefrontRegistry(definition: StorefrontRegistryDefiniti
         byTier.set(tier, requirements);
       }
     }
-    const tiers = [...byTier].map(([id, scenarios]) => ({ id, scenarios }));
+    const tiers = [...byTier].map(([id, scenarios]) => {
+      const widths = tierWidths?.[id];
+      return widths === undefined ? { id, scenarios } : { id, widths, scenarios };
+    });
     return { ...flow, tiers, ...(gaps === undefined ? {} : { gaps }) };
   });
 

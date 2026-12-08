@@ -721,8 +721,8 @@ export declare const platformControlPlaneReadResponseSchema: z.ZodObject<{
         }>;
         lastStatus: z.ZodNullable<z.ZodEnum<{
             failed: "failed";
-            skipped: "skipped";
             success: "success";
+            skipped: "skipped";
             running: "running";
         }>>;
         lastStartedAt: z.ZodNullable<z.ZodString>;

@@ -10,7 +10,8 @@ import { matchesPublicationHead, publicationHeadSchema } from "./publicationEvid
 import { createCatalogCandidateServiceWithPublication, parseCatalogCandidateReference } from "./candidateService.js";
 import { CatalogCandidateError } from "./candidate.js";
 import { createPostgresCatalogDraftStoreV4 } from "./catalogDraftStore.js";
-import { readPublicationDraftRecord } from "./publicationIntent.js";
+import { lifecycleWithdrawalOnly, readPublicationDraftRecord } from "./publicationIntent.js";
+import { requiredActivePublicationTaxClasses } from "./publicationTaxClass.js";
 import { catalogPublicationClaim, evaluateCatalogPublication } from "./publicationValidation.js";
 import { decodeStoredPublicationReceipt, legacyPublicationReceipt, publicationApprovalState, publicationDigest, publicationJson } from "./publicationCodec.js";
 import { CatalogPublicationError, catalogPublicationAdmissionRefusal, publicationReadFailure, refusePublicationCommand, publicationIssue,
@@ -227,10 +228,6 @@ export function createPostgresCatalogPublicationCommands<Context>(deps: Postgres
               if (catalogPublicationAdmissionRefusal(error)) refusePublicationCommand("catalog_publication_candidate_invalid", "validation_issue");
               throw error;
             }
-            if (definition.taxClass) {
-              const tax = (await db.query("SELECT status FROM public.catalog_tax_classes WHERE key=$1 FOR SHARE", [definition.taxClass])).rows[0];
-              requireCommand(tax?.status === "active", "catalog_publication_tax_class_unavailable", "validation_issue");
-            }
             return { head: previous.head, unavailable: false, expectedHead: previous.head ?? undefined };
           },
           observations: {
@@ -248,14 +245,21 @@ export function createPostgresCatalogPublicationCommands<Context>(deps: Postgres
         if (issue) throw new CatalogPublicationError(issue.diagnostic, issue.outcome);
         const plan = result.compiled;
         requireCommand(plan && previous, "publication_preparation_unavailable", "dependency_unavailable");
-        const explicitTaxClasses = [...new Set([plan.product.taxClass, ...plan.skus.map(sku => sku.taxClassOverride)]
-          .filter((key): key is string => typeof key === "string"))].sort();
-        if (explicitTaxClasses.length) {
+        const withdrawalOnly = record.payload.schemaVersion === 4 && lifecycleWithdrawalOnly(record.payload);
+        const requiredTaxClasses = requiredActivePublicationTaxClasses({
+          withdrawalOnly,
+          typeTaxClass: definition.taxClass,
+          product: plan.product,
+          skus: plan.skus,
+          previousProduct: previous.evidence.product,
+          previousSkus: previous.evidence.skus,
+        });
+        if (requiredTaxClasses.length) {
           const { rows: activeClasses } = await db.query(
             "SELECT key FROM public.catalog_tax_classes WHERE key = ANY($1::text[]) AND status = 'active' ORDER BY key FOR SHARE",
-            [explicitTaxClasses],
+            [requiredTaxClasses],
           );
-          requireCommand(activeClasses.length === explicitTaxClasses.length, "catalog_publication_tax_class_unavailable", "validation_issue");
+          requireCommand(activeClasses.length === requiredTaxClasses.length, "catalog_publication_tax_class_unavailable", "validation_issue");
         }
         const seal = publicationApprovalState(plan.product, plan.skus);
         if (action === "approve") {

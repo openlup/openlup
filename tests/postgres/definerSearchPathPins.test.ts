@@ -27,6 +27,7 @@ const runInContainerSlot = withContainerSlot(2);
 
 // Installed counts that the appended forward changes; the rest already carry their final value.
 const appendedChanges = { legacy: 392, bootstrap: 371, separate: 371, "admin-managed": 390, "admin-operator": 390 } as const;
+const pauseRecovery = "public.subscription_pause_close_recovery(uuid,text,uuid,timestamptz)";
 
 describe.concurrent("appended function search_path pin", () => {
   it.concurrent.each(profiles)(
@@ -84,7 +85,17 @@ describe.concurrent("appended function search_path pin", () => {
 
         expect((await runner.apply()).applied[0]).toBe(appended.path);
         const after = await observe(owner, appendedSignatures);
-        const unchangedIndices = appendedSignatures.flatMap((signature, index) => (laterReplacedByForward.has(signature) ? [] : [index]));
+        const pauseRecoveryIndex = appendedSignatures.indexOf(pauseRecovery);
+        const expectedPauseRecovery = expected[pauseRecoveryIndex]!;
+        expect(after.functions[pauseRecoveryIndex]).toEqual({
+          ...expectedPauseRecovery,
+          record: {
+            ...expectedPauseRecovery.record,
+            prosrc: expect.stringContaining("PERFORM public.subscription_assert_pause_request_clock(s.id,p_requested_at);"),
+          },
+        });
+        const unchangedIndices = appendedSignatures.flatMap((signature, index) =>
+          (index === pauseRecoveryIndex || laterReplacedByForward.has(signature) ? [] : [index]));
         expect(unchangedIndices.map(index => after.functions[index])).toEqual(unchangedIndices.map(index => expected[index]));
         for (const [index, signature] of appendedSignatures.entries()) {
           if (!laterReplacedByForward.has(signature)) continue;

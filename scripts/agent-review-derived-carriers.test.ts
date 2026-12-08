@@ -273,9 +273,10 @@ it.each([
         f.write(installedLock, json(installed));
       },
     });
+    const ciArgs = [npmCli, 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'];
     const install = marker === undefined && hasBroker
-      ? [broker, ['run', '--wait', '--queue-timeout', '300', '--execution-timeout', '900', `openlup:landing-build:wt${worktreeGateSuffix(f.root)}`, '--', process.execPath, npmCli, 'ci'], right]
-      : [process.execPath, [npmCli, 'ci'], right];
+      ? [broker, ['run', '--wait', '--queue-timeout', '300', '--execution-timeout', '900', `openlup:landing-build:wt${worktreeGateSuffix(f.root)}`, '--', process.execPath, ...ciArgs], right]
+      : [process.execPath, ciArgs, right];
     expect(calls).toEqual([[process.execPath, toolchainCheck, undefined], install, [process.execPath, toolchainCheck, right]]);
     expect(f.git('show', '-s', '--format=%P%n%B', landed.head)).toBe(`${left} ${right}\nMerge origin/main and refresh derived carriers\n\nSigned-off-by: Fixture <fixture@example.invalid>`);
     expect(f.status()).toBe('');
@@ -403,7 +404,7 @@ it.each(['merged check', 'npm ci'])('aborts when the merged toolchain still fail
     });
     direct.mockClear();
     const failure = await landingMerge(f.root, { runCommand }).catch(error => error);
-    const expectedCalls = [[process.execPath, toolchainCheck], [process.execPath, [npmCli, 'ci']]];
+    const expectedCalls = [[process.execPath, toolchainCheck], [process.execPath, [npmCli, 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false']]];
     if (step === 'merged check') expectedCalls.push([process.execPath, toolchainCheck]);
     expect(runCommand.mock.calls.map(([command, args]) => [command, args])).toEqual(expectedCalls);
     f.expectRestoredHead(left);

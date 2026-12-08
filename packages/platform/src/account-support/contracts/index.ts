@@ -146,3 +146,18 @@ export type {
 } from "./mutations.js";
 
 export type { CustomerBillingProfileInput, CustomerBillingProfileDelete, CustomerBillingProfilesResponse, CustomerBillingProfilePort } from "./billing.js";
+export type {
+  HelpdeskTicketStatus,
+  HelpdeskTicketPriority,
+  HelpdeskTicketChannel,
+  HelpdeskRefusalReason,
+  HelpdeskPortCapabilities,
+  CreateHelpdeskTicketRequest,
+  CreateHelpdeskTicketResult,
+  GetHelpdeskTicketRequest,
+  HelpdeskTicketSnapshot,
+  GetHelpdeskTicketResult,
+  SyncHelpdeskCustomerContextRequest,
+  SyncHelpdeskCustomerContextResult,
+  HelpdeskPort,
+} from "./helpdesk.js";

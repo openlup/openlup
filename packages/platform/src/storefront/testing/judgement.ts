@@ -19,6 +19,7 @@ export const JUDGEMENT: Readonly<Record<string, { readonly group: number; readon
   // An outcome the driver reported but the ledger does not show never counts as stimulus.
   "outcome_failed:no_attempt": { group: 3, rank: 1, result: "not_run" },
   "outcome_failed:no_effect": { group: 3, rank: 1, result: "not_run" },
+  "outcome_failed:unexpected_attempt": { group: 3, rank: 1, result: "not_run" },
   // A declared auto-progress the page did not perform explains a missing outcome effect, so it ranks first.
   auto_progress_not_performed: { group: 3, rank: 0, result: "not_run" },
   duplicate_order: { group: 5, rank: 0, result: "failed" },

@@ -180,13 +180,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: needs.reuse-gate.outputs.reuse != 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: needs.reuse-gate.outputs.reuse != 'true'
         with:
           node-version: 24.21.0
           cache: npm
       - name: Assert Node and npm contract
+        if: needs.reuse-gate.outputs.reuse != 'true'
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
           test "$(npm --version)" = "11.19.0"
@@ -341,7 +344,7 @@ jobs:
     # (catalogue upgrade), group 2, the storefront proof (group 6) and each pending-attempt group (7-8).
     strategy:
       fail-fast: false
-      max-parallel: 9
+      max-parallel: 10
       matrix:
         groups: ['0', '10', '1', '2', '3,5', '4', '6', '7', '8', '9']
     steps:

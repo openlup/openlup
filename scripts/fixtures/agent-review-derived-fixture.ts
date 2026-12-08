@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -202,10 +202,12 @@ export async function createDerivedFixture(options: { runInitialLanding?: boolea
       ...sourcePaths('ls-files', '-z', '--others', '--exclude-standard'),
     ]);
     for (const path of overlays) {
+      if (path.endsWith('/') || path.startsWith('.context-') || path.startsWith('.pnpm-store/')) continue;
       if (!existsSync(join(source, path))) {
         rmSync(join(state.root, path), { force: true });
         continue;
       }
+      if (statSync(join(source, path)).isDirectory()) continue;
       mkdirSync(dirname(join(state.root, path)), { recursive: true });
       cpSync(join(source, path), join(state.root, path));
     }

@@ -617,6 +617,88 @@ owns its permissions, setup, refusals and recovery.
    the completed release's exact note bytes, identity and GitHub attestation.
    The package workflow skips a preview, so no package is published.
 
+## Qualify a provider test account from source
+
+The qualification command requires a candidate extraction with the optional
+provider profile, Node 24.21.0, npm 11.19.0, and the 1Password CLI (`op` on your
+PATH). Install the source checkout's dependencies with `npm ci`, then create and
+install the candidate extraction:
+
+```sh
+candidate_dir="$(mktemp -d "${TMPDIR:-/tmp}/provider-qualify-XXXXXX")"
+revision="$(git rev-parse HEAD)"
+version="$(node -p "require('./packages/core/package.json').version")"
+npm --prefix . run packages:check -- --out "$candidate_dir/packs" --release-set "$version"
+manifest="$candidate_dir/packs/packages-manifest.json"
+
+node --experimental-strip-types --input-type=module --eval "$(cat <<'NODE'
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { readCurrentPackManifest } from './scripts/packages/pack-manifest-input.ts';
+
+const [candidate, revision, manifest] = process.argv.slice(1);
+const packs = readCurrentPackManifest(process.cwd(), manifest, revision);
+const read = path => JSON.parse(readFileSync(path, 'utf8'));
+const { providerQualification, ...app } = read('examples/neutral-store/package.json');
+Object.assign(app.dependencies, providerQualification.dependencies);
+const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+for (const section of sections) {
+  for (const name of Object.keys(app[section] ?? {})) {
+    if (packs.has(name)) app[section][name] = 'file:' + packs.get(name).path;
+  }
+}
+const input = join(candidate, 'input');
+mkdirSync(input);
+writeFileSync(join(input, 'package.json'), JSON.stringify(app));
+execFileSync('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--fund=false'],
+  { cwd: input, stdio: 'inherit' });
+const path = join(input, 'package-lock.json'), lock = read(path);
+for (const section of sections) {
+  for (const name of Object.keys(lock.packages[''][section] ?? {})) {
+    if (packs.has(name)) lock.packages[''][section][name] = packs.get(name).version;
+  }
+}
+for (const [name, pack] of packs) lock.packages['node_modules/' + name].resolved = 'file:' + pack.path;
+writeFileSync(path, JSON.stringify(lock, null, 2) + '\n');
+NODE
+)" "$candidate_dir" "$revision" "$manifest"
+
+node examples/neutral-store/extract.mjs "$candidate_dir/application" \
+  --mode candidate --set-version "$version" --source-revision "$revision" \
+  --manifest "$manifest" --lockfile "$candidate_dir/input/package-lock.json" \
+  --provider-qualification enabled
+cd "$candidate_dir/application"
+npm ci
+```
+
+Keep the candidate's `packs` directory available for `npm ci`. The generated
+opt-in lock is at `$candidate_dir/input/package-lock.json`.
+
+In an interactive terminal inside `$candidate_dir/application`, configure the
+named variable with a private 1Password reference for the test account's secret
+key. Set `ACCOUNT_ID` to the expected test account ID and `KEY_ENV` to the
+variable's name, then run the extracted application's `provider:qualify` script:
+
+```sh
+node --experimental-strip-types host/provider-qualification.ts --run --test-mode --account "$ACCOUNT_ID" --key-env "$KEY_ENV"
+```
+
+Open the local link when prompted and complete the provider challenge within
+five minutes. This command qualifies card behavior using synthetic test objects
+and writes a transcript with hashed identifiers (`tax: not_run`). If a write has
+an unknown outcome, reconcile it with the original operation in the bound test
+account before re-running qualification.
+
+## Contributor candidates
+
+A candidate extraction retains local package-archive pins. Only for that mode,
+set `CORE_ARCHIVE`, `OUTBOX_ARCHIVE` and `PLATFORM_ARCHIVE` to the full paths of
+the selected candidate archives, then run `./lifecycle candidate "$CORE_ARCHIVE"
+"$OUTBOX_ARCHIVE" "$PLATFORM_ARCHIVE"` followed by `npm ci`. Import checks
+package names, equal versions and digests; never silently substitute candidate
+artifacts for a released set or rewrite a released lock.
+
 ## Documentation and distribution boundary
 
 This guide and repo-level workflow/agent/Sonar configuration are public repository
@@ -656,7 +738,9 @@ The monorepo's package artifact checker enforces each publishable package's `rel
 
 ## Core agent context internals
 
-`openlup-context` searches core's installed reader guide under `docs/guide/`, package `AGENTS.md`, `README.md`, declarations and exports, and `CHANGELOG.md` for upgrade questions. It returns file-and-line citations offline. Add `--code` for a bounded local application source scan, or `--package-code` to inspect the installed packages' `src/` files. Both scans are opt-in and may be incomplete; use direct search when a path or symbol is known.
+`openlup-context` searches core's installed reader guide under `docs/guide/`, package `AGENTS.md`, `README.md`, declarations and exports, and `CHANGELOG.md` for upgrade questions. It returns file-and-line citations offline. Add `--code` for a bounded local application source scan, or `--package-code` to inspect the installed packages' `src/` files. Both scans are opt-in and may be incomplete. A verified exact symbol uses the public export declarations without an additional broad declaration scan. An exact contained installed source path can be read directly with `--package-code`.
+
+Use concise English queries for discovery, one per affected contract when possible. The ranker weights current guide headings, paths and term frequency. It demotes versioned notes for general queries and prioritizes the best section per guide file, keeping a second section when it adds context within the result limit. Explicit version and API report queries retain detailed results. With package code enabled, selected guide sections can also surface up to two same-version links to installed package source. These links require an existing contained `src/` file in the selected set. In a checkout, use [the source map](SOURCE_MAP.md) and scoped `rg` to follow the exact symbol into callers, SQL and repository tests. The installed reader does not open checkout tests.
 
 Add `--json` for structured results, including a `scans` array for executed declaration, application and package-source scans. Each summary reports its scope, package when applicable, budget-consuming `scannedFiles`, `fileLimit` and conservative `limitReached` flag. The flag is true even when the count exactly equals the limit; it does not prove another file exists. A false flag does not prove exhaustive coverage: filters and other bounds still apply. An exact package-source path consumes budget even when its contents are not read. Text output notices reached limits, including when there are no hits. The top-eight result cap is separate from these scan limits. It never downloads packages or starts a service. Its Node-only launcher is isolated from the I/O-free kernel exports and adds no runtime dependency.
 

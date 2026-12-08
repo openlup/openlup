@@ -8,6 +8,7 @@ import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { env } from 'node:process';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { request as playwrightRequest } from '@playwright/test';
@@ -20,10 +21,12 @@ import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios } f
 import { createFixtureProofObserver } from '../browser/storefront-proof-kit.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
-import { createFixtureHost, fixtureObserverAddress, fixtureScenarioAddress, readFixtureProof } from '../host/fixture-mode.ts';
+import { createFixtureHost, fixtureObserverAddress, fixtureScenarioAddress, fixtureStateList, readFixtureProof } from '../host/fixture-mode.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { actionAdmissionDocs } from '../host/origin-policy.ts';
-import { createApplication } from '../host/server.ts';
+import { createApplication, type ViteDevSlot } from '../host/server.ts';
+import { fixtureBuildInputDigest, fixtureBuildOutputsPresent } from '../host/client-builds.ts';
+import { admitApplicationClient } from '../client-unit.mjs';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
@@ -1284,4 +1287,289 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
   } else {
     await assert.rejects(() => createFixtureHost(config), /starter_fixture_proof_unreadable/u);
   }
+});
+
+test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, dependencies pins, and single-port Vite dev', { ...requiresProof, timeout: childTestTimeoutMs }, async t => {
+  const apiServer = createApplication(undefined, config, 0, {
+    dataMode: 'fixture',
+    fixture: await createFixtureHost(config, 'browse.default'),
+  });
+  apiServer.listen(0, '127.0.0.1');
+  await once(apiServer, 'listening');
+  t.after(async () => {
+    apiServer.closeIdleConnections();
+    apiServer.closeAllConnections();
+    await new Promise<void>(resolve => apiServer.close(() => resolve()));
+  });
+  const apiAddress = apiServer.address();
+  assert.ok(apiAddress && typeof apiAddress !== 'string');
+  const apiOrigin = `http://127.0.0.1:${apiAddress.port}`;
+  const listResponse = await fetch(`${apiOrigin}/api/fixtures/states`);
+  assert.equal(listResponse.status, 200);
+  const listed = await listResponse.json();
+  assert.equal(listed.ok, true);
+  assert.deepEqual(listed.states, fixtureStateList());
+  const postStates = await fetch(`${apiOrigin}/api/fixtures/states`, {
+    method: 'POST', headers: { origin: apiOrigin, 'content-type': 'application/json', 'x-starter-request': '1' }, body: '{}',
+  });
+  assert.equal(postStates.status, 405);
+  await postStates.body?.cancel();
+  const getState = await fetch(`${apiOrigin}/api/fixtures/state`);
+  assert.equal(getState.status, 405);
+  await getState.body?.cancel();
+
+  const framedPublicOrigin = 'https://preview.example.test';
+  const framedHost = await start(t, [...fixtureArgs, '--public-origin', framedPublicOrigin, '--fixture-frame-ancestor', 'https://studio.example.test']);
+  const framedPost = (payload: string) => framedHost.request('/api/fixtures/state', {
+    host: 'preview.example.test', origin: framedPublicOrigin, 'content-type': 'application/json', 'x-starter-request': '1',
+  }, payload);
+  assert.equal((await framedPost('{}')).status, 400);
+  assert.equal((await framedPost(JSON.stringify({ stateId: 'unknown' }))).status, 404);
+  assert.equal((await framedPost(JSON.stringify({ stateId: 'checkout.tax_added' }))).status, 409);
+
+  const pendingResponse = await framedPost(JSON.stringify({ stateId: 'checkout.pending_attempt' }));
+  assert.equal(pendingResponse.status, 200);
+  const pendingCookieHeader = pendingResponse.headers.get('set-cookie') ?? '';
+  assert.match(pendingCookieHeader, /^openlup_fixture=[0-9a-f-]+; Path=\/; HttpOnly; SameSite=None; Secure; Partitioned$/u);
+  const cspHeader = pendingResponse.headers.get('content-security-policy') ?? '';
+  assert.match(cspHeader, /img-src 'self' data:/u);
+  assert.match(cspHeader, /font-src 'self' data:/u);
+  assert.match(cspHeader, /frame-ancestors https:\/\/studio\.example\.test/u);
+  const pendingJson = await pendingResponse.json();
+  assert.equal(pendingJson.ok, true);
+  assert.equal(pendingJson.state, 'checkout.pending_attempt');
+  const pendingCookie = pendingCookieHeader.split(';')[0]!;
+  const pendingToken = new URL(pendingJson.target, framedPublicOrigin).searchParams.get('token');
+  assert.ok(pendingToken);
+  const checkoutReadRes = await framedHost.request('/api/actions/checkout.read', {
+    host: 'preview.example.test', origin: framedPublicOrigin, 'content-type': 'application/json',
+    'x-starter-request': '1', 'idempotency-key': randomUUID(), cookie: pendingCookie,
+  }, JSON.stringify({ token: pendingToken }));
+  assert.equal((await checkoutReadRes.json()).value.attemptState, 'indeterminate');
+
+  const staticBuild = await mkdtemp(join(tmpdir(), 'openlup-dot-slug-'));
+  t.after(() => rm(staticBuild, { recursive: true, force: true }));
+  await writeFile(join(staticBuild, 'index.html'), '<!doctype html><html><body><div>Storefront</div></body></html>');
+  const dotSlugHost = await start(t, [...fixtureArgs, '--static-root', staticBuild]);
+  const dotSlug = await dotSlugHost.get('/products/d3-2.5mg');
+  assert.equal(dotSlug.status, 200);
+  assert.equal(dotSlug.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(await dotSlug.text(), /data-openlup-fixture-banner/u);
+  for (const missing of ['/assets/missing.js', '/assets/missing', '/_owned-client/assets/missing', '/missing.woff2']) {
+    const asset = await dotSlugHost.get(missing);
+    assert.equal(asset.status, 404, missing);
+    assert.equal(asset.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal((await asset.json()).code, 'starter_asset_unavailable');
+  }
+
+  // Application-mode client admission reads both dependencies and devDependencies.
+  const depDir = await mkdtemp(join(tmpdir(), 'openlup-client-deps-'));
+  t.after(() => rm(depDir, { recursive: true, force: true }));
+  const rootPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const relocatedPkg = {
+    ...rootPkg,
+    dependencies: { ...rootPkg.dependencies, react: rootPkg.devDependencies.react, 'react-dom': rootPkg.devDependencies['react-dom'] },
+    devDependencies: Object.fromEntries(Object.entries(rootPkg.devDependencies).filter(([k]) => k !== 'react' && k !== 'react-dom')),
+  };
+  const lockPackages = Object.fromEntries(
+    ['react', 'react-dom', '@types/react', '@types/react-dom', 'typescript', 'vite']
+      .map(name => [`node_modules/${name}`, { version: rootPkg.devDependencies[name] }]),
+  );
+  await writeFile(join(depDir, 'package.json'), JSON.stringify(relocatedPkg));
+  await writeFile(join(depDir, 'package-lock.json'), JSON.stringify({ packages: lockPackages }));
+  await mkdir(join(depDir, 'owned/client/src'), { recursive: true });
+  await writeFile(join(depDir, 'owned/client/tsconfig.json'), '{}');
+  for (const [pkgName, entryFiles] of [
+    ['react', ['package.json', 'jsx-runtime.js', 'jsx-dev-runtime.js']],
+    ['react-dom', ['package.json', 'client.js']],
+    ['@types/react', ['package.json', 'index.d.ts', 'jsx-runtime.d.ts', 'jsx-dev-runtime.d.ts']],
+    ['@types/react-dom', ['package.json', 'index.d.ts', 'client.d.ts']],
+    ['typescript', ['package.json', 'bin/tsc']],
+    ['vite', ['package.json', 'index.js', 'bin/vite.js', 'dist/node/index.js']],
+  ] as const) {
+    for (const rel of entryFiles) {
+      const dest = join(depDir, 'node_modules', pkgName, rel);
+      await mkdir(join(dest, '..'), { recursive: true });
+      if (rel === 'package.json') {
+        const version = rootPkg.devDependencies[pkgName];
+        const meta = pkgName === 'typescript' ? { name: pkgName, version, bin: { tsc: 'bin/tsc' } }
+          : pkgName === 'vite' ? { name: pkgName, version, main: 'index.js', exports: { '.': './dist/node/index.js' }, bin: { vite: 'bin/vite.js' } }
+          : pkgName.startsWith('@types/') ? { name: pkgName, version, types: 'index.d.ts' }
+          : { name: pkgName, version, exports: pkgName === 'react' ? { '.': './jsx-runtime.js', './jsx-runtime': './jsx-runtime.js', './jsx-dev-runtime': './jsx-dev-runtime.js' } : { '.': './client.js', './client': './client.js' } };
+        await writeFile(dest, JSON.stringify(meta));
+      } else {
+        await writeFile(dest, '');
+      }
+    }
+  }
+  const admitted = admitApplicationClient(depDir, {
+    directory: join(depDir, 'owned/client'), output: join(depDir, 'owned/client/dist'),
+    outputPath: 'owned/client/dist', paths: 'all', buildCommand: 'vite build', dependencyMode: 'application',
+  });
+  assert.ok(admitted?.viteModule.endsWith('dist/node/index.js'));
+
+  // Direct single-port Vite middleware + HMR attachment on host HTTP server.
+  const viteSlot: ViteDevSlot = {};
+  const viteServer = createApplication(undefined, config, 0, {
+    dataMode: 'fixture',
+    fixture: await createFixtureHost(config, 'browse.default'),
+  }, undefined, viteSlot);
+  const { createServer: createViteServer } = await import('vite');
+  const vite = await createViteServer({
+    root,
+    appType: 'custom',
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: { server: viteServer }, allowedHosts: ['127.0.0.1', 'localhost'], watch: { ignored: ['**/*'] } },
+  });
+  viteSlot.current = {
+    root,
+    middlewares: (request, response, next) => { vite.middlewares(request, response, next); },
+    transformIndexHtml: (url, html) => vite.transformIndexHtml(url, html),
+    close: () => vite.close(),
+  };
+  viteServer.listen(0, '127.0.0.1');
+  await once(viteServer, 'listening');
+  try {
+    const addr = viteServer.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const singleOrigin = `http://127.0.0.1:${addr.port}`;
+    const [viteClient, spaRoute, missingJs] = await Promise.all([
+      fetch(`${singleOrigin}/@vite/client`),
+      fetch(`${singleOrigin}/products/d3-2.5mg`),
+      fetch(`${singleOrigin}/assets/missing.js`),
+    ]);
+    assert.equal(viteClient.status, 200);
+    assert.match(await viteClient.text(), /createHotContext|updateStyle/u);
+    assert.equal(spaRoute.status, 200);
+    assert.match(await spaRoute.text(), /\/@vite\/client/u);
+    await missingJs.body?.cancel();
+    assert.equal(missingJs.status, 404);
+  } finally {
+    await vite.close();
+    viteServer.closeIdleConnections();
+    viteServer.closeAllConnections();
+    await new Promise<void>(resolve => viteServer.close(() => resolve()));
+  }
+
+  // CLI dev.mjs --serve-single-port starts once (no double-start EADDRINUSE) and serves Vite + SPA routes
+  // without leaking inherited OPENLUP_DEV_DATA_MODE=fixture into preview transforms.
+  const scope = childScope(t, childTestTimeoutMs);
+  const cliChild = scope.watch(process.execPath, ['--experimental-strip-types', 'dev.mjs', '--serve-single-port', '--port', '0'], {
+    cwd: root, env: { ...env, OPENLUP_DEV_DATA_MODE: 'fixture' },
+  });
+  let cliStderr = '';
+  cliChild.child.stderr?.on('data', chunk => { cliStderr += String(chunk); });
+  try {
+    const line = await cliChild.line(/^Neutral store local candidate:\s+http:\/\/127\.0\.0\.1:\d+$/u);
+    const cliOrigin = line.replace(/^Neutral store local candidate:\s+/u, '').trim();
+    const [cliSpa, cliIndex, cliVite, cliMissing] = await Promise.all([
+      fetch(`${cliOrigin}/products/d3-2.5mg`),
+      fetch(`${cliOrigin}/index.html`),
+      fetch(`${cliOrigin}/@vite/client`),
+      fetch(`${cliOrigin}/assets/missing.js`),
+    ]);
+    const cliSpaHtml = await cliSpa.text();
+    assert.equal(cliSpa.status, 200);
+    assert.match(cliSpaHtml, /\/@vite\/client/u);
+    assert.doesNotMatch(cliSpaHtml, /data-openlup-fixture-banner/u);
+    assert.equal(cliIndex.status, 200);
+    assert.match(await cliIndex.text(), /\/@vite\/client/u);
+    assert.equal(cliVite.status, 200);
+    await cliVite.body?.cancel();
+    assert.equal(cliMissing.status, 404);
+    await cliMissing.body?.cancel();
+    assert.doesNotMatch(cliStderr, /EADDRINUSE/u);
+  } finally {
+    await cliChild.stop();
+  }
+
+  // Build stamp cache invalidates on client/ and tsconfig.client-types.json edits and checks configured outputDirectory.
+  const cacheApp = await mkdtemp(join(tmpdir(), 'fixture-build-cache-'));
+  try {
+    await mkdir(join(cacheApp, 'client'), { recursive: true });
+    await mkdir(join(cacheApp, '.context/fixture-browser'), { recursive: true });
+    await mkdir(join(cacheApp, 'custom-dist'), { recursive: true });
+    await mkdir(join(cacheApp, 'owned/client/custom-dist'), { recursive: true });
+    await writeFile(join(cacheApp, 'client/main.ts'), 'export const a = 1;\n');
+    await writeFile(join(cacheApp, 'tsconfig.client-types.json'), '{"compilerOptions":{}}\n');
+    const digestBefore = fixtureBuildInputDigest(cacheApp);
+    await writeFile(join(cacheApp, 'client/main.ts'), 'export const a = 2;\n');
+    const digestAfterClient = fixtureBuildInputDigest(cacheApp);
+    assert.notEqual(digestAfterClient, digestBefore);
+    await writeFile(join(cacheApp, 'tsconfig.client-types.json'), '{"compilerOptions":{"strict":true}}\n');
+    assert.notEqual(fixtureBuildInputDigest(cacheApp), digestAfterClient);
+    await writeFile(join(cacheApp, '.context/fixture-browser/fixture-payment-element.js'), '');
+    await writeFile(join(cacheApp, 'custom-dist/index.html'), '<!doctype html>');
+    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: 'all', outputDirectory: 'custom-dist' } } }), false);
+    await writeFile(join(cacheApp, 'owned/client/custom-dist/index.html'), '<!doctype html>');
+    const customProof = { host: { client: { paths: 'all', outputDirectory: 'custom-dist' } } };
+    assert.equal(fixtureBuildOutputsPresent(cacheApp, customProof), true);
+    const digestWithCustomOut = fixtureBuildInputDigest(cacheApp, customProof);
+    await writeFile(join(cacheApp, 'owned/client/custom-dist/bundle.js'), 'console.log(1);');
+    assert.equal(fixtureBuildInputDigest(cacheApp, customProof), digestWithCustomOut);
+    assert.equal(fixtureBuildOutputsPresent(cacheApp, { host: { client: { paths: ['/checkout'], outputDirectory: 'custom-dist' } } }), false);
+  } finally {
+    await rm(cacheApp, { recursive: true, force: true });
+  }
+});
+
+test('non-Vite host SIGTERM drains an active in-flight HTTP request cleanly', requiresProof, async t => {
+  const scope = childScope(t, childTestTimeoutMs);
+  const inlineScript = [
+    "import { startHostApplication } from './host/server.ts';",
+    'const { server } = await startHostApplication();',
+    "server.on('request', req => { if (req.method === 'POST') process.stdout.write('INFLIGHT_REQUEST\\n'); });",
+    "process.on('SIGTERM', () => { setImmediate(() => process.stdout.write('SIGTERM_HANDLED\\n')); });",
+  ].join('\n');
+  const child = scope.watch(process.execPath, [
+    '--experimental-strip-types', '--input-type=module', '-e', inlineScript,
+    'ignored', '--configuration', config.id, '--port', '0', '--data-mode', 'fixture',
+  ], { cwd: root });
+  const readyLine = await child.line(/^Fixture preview:\s+http:\/\/127\.0\.0\.1:\d+$/u);
+  const origin = readyLine.replace(/^Fixture preview:\s+/u, '').trim();
+  const session = await fetch(`${origin}/api/fixtures/state/browse.default`, { redirect: 'manual' });
+  await session.body?.cancel();
+  assert.equal(session.status, 303);
+  const cookie = session.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie);
+
+  const payload = JSON.stringify({ cart: purchase().cart });
+  const bodyPart1 = payload.slice(0, 1);
+  const bodyPart2 = payload.slice(1);
+  const response = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = httpRequest(new URL('/api/actions/offer.validate', origin), {
+      method: 'POST',
+      headers: {
+        origin,
+        cookie,
+        'content-type': 'application/json',
+        'x-starter-request': '1',
+        'idempotency-key': randomUUID(),
+        'content-length': String(Buffer.byteLength(payload)),
+      },
+    }, res => {
+      let text = '';
+      res.setEncoding('utf8').on('data', chunk => { text += chunk; });
+      res.on('error', reject);
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text }));
+    });
+    req.on('error', reject);
+    req.write(bodyPart1, () => {
+      void (async () => {
+        await child.line(/^INFLIGHT_REQUEST$/u);
+        child.child.kill('SIGTERM');
+        await child.line(/^SIGTERM_HANDLED$/u);
+        req.end(bodyPart2);
+      })().catch(error => {
+        req.destroy();
+        reject(error);
+      });
+    });
+  });
+
+  assert.equal(response.status, 200, response.body);
+  const parsed = JSON.parse(response.body) as { ok?: boolean };
+  assert.equal(parsed.ok, true);
+  const exited = await child.exit();
+  assert.equal(exited.status, 0);
 });

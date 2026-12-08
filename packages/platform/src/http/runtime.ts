@@ -201,9 +201,13 @@ function matchPathEntrypoint(
   return null;
 }
 
+const defaultOnError = (ctx: string, err: unknown): void => {
+  console.error(`[node-http] ${ctx}`, err);
+};
+
 /** Build the runtime's request handler (exported for unit tests; wraps every dispatch path). */
 export function createRequestHandler(options: NodeHttpRuntimeOptions): HttpRuntimePort["handle"] {
-  const onError = options.onError ?? ((ctx, err) => console.error(`[node-http] ${ctx}`, err));
+  const onError = options.onError ?? defaultOnError;
   const staticReader = options.staticReader;
   const routing = options.routing ?? EMPTY_ROUTING;
   const ssgPaths = new Set(routing.ssgPaths);
@@ -211,22 +215,40 @@ export function createRequestHandler(options: NodeHttpRuntimeOptions): HttpRunti
   const extra = new Map((options.extraEntrypoints ?? []).map((entry) => [entry.path, entry]));
 
   return async function handle(req: HttpRequest, res: HttpResponse): Promise<void> {
-    const url = requestUrl(req);
-    const pathname = url.pathname;
     const host = req.headers.host;
-    const bounded = (durationMs: number, run: () => Promise<unknown> | unknown) =>
-      runWithHttpDeadline({ req, res, durationMs, run, onLateError: (error) => onError(`${pathname}:late`, error) });
-    const invoke = (
-      loader: EntrypointLoader,
-      durationMs: number,
-      rawStream?: boolean,
-      query?: Record<string, string>,
-    ) => bounded(durationMs, async () => {
-      const [mod, vreq] = await Promise.all([loader(), adaptRequest(req, pathname, rawStream)]);
-      if (query) vreq.query = Object.assign(Object.create(null), vreq.query, query);
-      await mod.default(vreq, res);
-    });
+    let pathname = "/";
     try {
+      let url: URL;
+      try {
+        url = requestUrl(req);
+      } catch {
+        applySecurityHeaders(res, "/", host, options.security);
+        closeInputAfterResponse(req, res);
+        if (!res.headersSent && !res.destroyed) {
+          res.statusCode = 400;
+          res.setHeader("content-type", "application/json; charset=utf-8");
+        }
+        if (!res.writableEnded && !res.destroyed) {
+          res.end(JSON.stringify({ ok: false, error: {
+            code: "BAD_REQUEST",
+            message: "Invalid request URL",
+          } }));
+        }
+        return;
+      }
+      pathname = url.pathname;
+      const bounded = (durationMs: number, run: () => Promise<unknown> | unknown) =>
+        runWithHttpDeadline({ req, res, durationMs, run, onLateError: (error) => onError(`${pathname}:late`, error) });
+      const invoke = (
+        loader: EntrypointLoader,
+        durationMs: number,
+        rawStream?: boolean,
+        query?: Record<string, string>,
+      ) => bounded(durationMs, async () => {
+        const [mod, vreq] = await Promise.all([loader(), adaptRequest(req, pathname, rawStream)]);
+        if (query) vreq.query = Object.assign(Object.create(null), vreq.query, query);
+        await mod.default(vreq, res);
+      });
       applySecurityHeaders(res, pathname, host, options.security);
       if (pathname.length > 1 && pathname.endsWith("/")) {
         res.statusCode = 308;
@@ -377,6 +399,7 @@ export function createNodeHttpRuntime(options: NodeHttpRuntimeOptions): HttpRunt
     options.serverTimeouts?.requestTimeoutMs,
     defaultRequestTimeoutMs(options),
   );
+  const onError = options.onError ?? defaultOnError;
   const handle = createRequestHandler(options);
   let server: Server | null = null;
 
@@ -385,7 +408,33 @@ export function createNodeHttpRuntime(options: NodeHttpRuntimeOptions): HttpRunt
     handle,
     async listen({ port, host }): Promise<void> {
       server = createServer((req, res) => {
-        void handle(decorateRequest(req), decorateResponse(res));
+        let pending: Promise<unknown>;
+        try {
+          pending = Promise.resolve(handle(decorateRequest(req), decorateResponse(res)));
+        } catch (error) {
+          pending = Promise.reject(error);
+        }
+        void pending.catch((error) => {
+          try {
+            onError("node-http:unhandled", error);
+          } catch {
+            // Never allow an error sink failure to produce an unhandled rejection.
+          }
+          try {
+            if (!res.headersSent && !res.destroyed) {
+              res.statusCode = 500;
+              res.setHeader("content-type", "application/json; charset=utf-8");
+            }
+            if (!res.writableEnded && !res.destroyed) {
+              res.end(JSON.stringify({ ok: false, error: {
+                code: "NODE_HTTP_ERROR",
+                message: "Internal server error",
+              } }));
+            }
+          } catch {
+            // Best-effort fallback only; socket may already be closed or errored.
+          }
+        });
       });
       server.headersTimeout = headersTimeoutMs;
       server.keepAliveTimeout = keepAliveTimeoutMs;

@@ -12,7 +12,7 @@ export type OperatorSubscriptionPayload = {
 } | OperatorShippingAddressPayload;
 export type OperatorSubscriptionRefusal = "subscription_not_found" | "subject_not_found"
   | "subject_account_unlinked" | "version_conflict" | "slide_target_invalid" | "slide_not_available"
-  | "slide_out_of_window" | "payment_blocked" | "invalid_transition" | "charge_timing_not_confirmed"
+  | "slide_out_of_window" | "payment_blocked" | "invalid_pause_request_clock" | "invalid_transition" | "charge_timing_not_confirmed"
   | "payment_method_not_chargeable" | "invalid_address";
 export type RecoveryRefusal = "subject_not_found" | "case_not_found" | "lifecycle_not_eligible"
   | "dunning_authority_unavailable" | "case_not_open" | "recoverable_order_unavailable";

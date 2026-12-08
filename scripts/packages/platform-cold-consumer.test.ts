@@ -416,14 +416,14 @@ it("compiles actual declarations in both modes and refuses leaked peer types", (
   const nodeTypes = join(consumer, "node_modules/@types/node"); mkdirSync(nodeTypes, { recursive: true });
   writeFileSync(join(nodeTypes, "index.d.ts"), "export {};\n");
   compileConsumer(consumer, NON_ADAPTER_ENTRIES, compiler);
-  const registry = join(consumer, "node_modules/@openlup/platform/storefront/registry");
-  renameSync(registry, `${registry}.missing`);
+  const contracts = join(consumer, "node_modules/@openlup/platform/lifecycle/storefrontContracts.d.ts");
+  renameSync(contracts, `${contracts}.missing`);
   try {
     expect(() => compileConsumer(consumer, NON_ADAPTER_ENTRIES, compiler)).toThrow(expect.objectContaining({
-      status: 2, stdout: expect.stringMatching(/Cannot find module '\.\.\/storefront\/registry\/index\.js'/),
+      status: 2, stdout: expect.stringMatching(/Could not find a declaration file for module '\.\/storefrontContracts\.js'/),
     }));
   } finally {
-    renameSync(`${registry}.missing`, registry);
+    renameSync(`${contracts}.missing`, contracts);
   }
   const declaration = join(consumer, "node_modules/@openlup/platform/index.d.ts");
   writeFileSync(declaration, readFileSync(declaration, "utf8") + 'import type { Pool } from "pg"; export type Leaked = Pool;\n');

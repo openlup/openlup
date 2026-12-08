@@ -69,8 +69,12 @@ export interface SubscriptionRenewalBatchDependencies {
 }
 
 /** The preflight block's slice of the batch deps, spelled once. */
-const preflightDeps = (d: SubscriptionRenewalBatchDependencies) =>
-  ({ persistence: d.persistence, chargeFailurePropagation: d.chargeFailurePropagation, paymentPort: d.paymentPort });
+const preflightDeps = (d: SubscriptionRenewalBatchDependencies) => ({
+  persistence: d.persistence,
+  chargeFailurePropagation: d.chargeFailurePropagation,
+  paymentPort: d.paymentPort,
+  now: () => d.clock.now().toISOString(),
+});
 export interface SubscriptionRenewalBatchSuccess {
   kind: "completed";
   rows: DueSubscription[];
@@ -189,7 +193,7 @@ export async function runSubscriptionRenewalBatch(
         methodExpiresAt: due.methodExpiresAt,
         payerEmail: due.payerEmail,
       },
-      { providerDisabledReason },
+      { providerDisabledReason, now: rowStartedAt },
     );
     if (!paymentMethod.canAttemptCharge) {
       const reason = paymentMethod.preflightReason ?? "payment_method_invalid";

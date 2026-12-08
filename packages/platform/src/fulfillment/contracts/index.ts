@@ -16,3 +16,17 @@ export type { FulfillmentCommerceReadPort, FulfillmentCommerceReadPolicy, Fulfil
 export type { FulfillmentProgressInput, FulfillmentProgressPresentation } from './read.js';
 export type { FulfillmentServicesOptions, FulfillmentServices } from './bindings.js';
 export type { CanonicalLocalFulfillmentStatus, CustomerFulfillmentStep } from "@openlup/core/fulfillment";
+export type {
+  ReturnStatus,
+  ReturnFailureReason,
+  ReturnResolution,
+  ReturnsPortCapabilities,
+  ReturnLineItem,
+  CreateReturnRequest,
+  CreateReturnResult,
+  GetReturnStatusRequest,
+  GetReturnStatusResult,
+  CancelReturnRequest,
+  CancelReturnResult,
+  ReturnsPort,
+} from "./returns.js";

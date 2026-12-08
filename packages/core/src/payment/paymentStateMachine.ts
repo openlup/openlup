@@ -122,12 +122,19 @@ function assertMoneyMatches(input: {
     return failure("currency_mismatch", "Provider event currency does not match the local payment intent");
   }
 
-  if (input.event.amountMinor === undefined) return success(undefined);
-  if (input.exactAmount && input.event.amountMinor !== input.intent.amountMinor) {
-    return failure("amount_mismatch", "Provider event amount does not match the local payment intent");
+  if (!input.exactAmount) {
+    if (input.event.amountMinor === undefined) {
+      return failure("amount_mismatch", "Refund event requires an explicit positive refund amount");
+    }
+    if (!Number.isSafeInteger(input.event.amountMinor) || input.event.amountMinor < 1 || input.event.amountMinor > input.intent.amountMinor) {
+      return failure("amount_mismatch", "Refund amount must be positive and not exceed the original payment amount");
+    }
+    return success(undefined);
   }
-  if (!input.exactAmount && (input.event.amountMinor < 1 || input.event.amountMinor > input.intent.amountMinor)) {
-    return failure("amount_mismatch", "Refund amount must be positive and not exceed the original payment amount");
+
+  if (input.event.amountMinor === undefined) return success(undefined);
+  if (input.event.amountMinor !== input.intent.amountMinor) {
+    return failure("amount_mismatch", "Provider event amount does not match the local payment intent");
   }
 
   return success(undefined);

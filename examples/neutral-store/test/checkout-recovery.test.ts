@@ -724,3 +724,34 @@ test('a continuation view with sandbox controls followed by the owner answer for
   // The owner view still waits for the attempt, so the loop keeps reading.
   assert.equal(loop.length, 1);
 });
+
+test('checkout.recovery action pay returns starter_recovery_paid for fulfillment_pending and fulfilled orders', async () => {
+  for (const status of ['fulfillment_pending', 'fulfilled'] as const) {
+    const snapshot = {
+      orderId, orderRef: `order_${orderId}`, orderNumber: 'EXAMPLE-1', clientId: orderId,
+      status, mode: 'one_time_order', totalMinor: 100, currency: 'XXX', createdAt: '2030-01-01T00:00:00Z',
+      cadenceDays: null, customerEmail: null, customerName: null, paymentIntentId: null, paymentIntentStatus: 'succeeded',
+      subscriptionId: null, subscriptionCycleId: null, shippingAddressId: orderId, initialDeclarationId: null,
+      initialActivationState: null, quoteSnapshot: { quote: {} }, runtimeMetadata: {}, invoiceBuyerSnapshot: {},
+      recoveryRootOrderId: orderId, recreatedFromOrderId: null, technicallyExpired: false,
+    };
+    const pool = {
+      async query(sql: string) {
+        if (sql.includes('checkout_recovery_latest_order_snapshot') || sql.includes('checkout_recovery_order_snapshot')) {
+          return { rows: [{ result: snapshot }] };
+        }
+        if (sql.includes('commerce_order_draft_receipts')) return { rows: [{ governed: false, quote_matches: true }] };
+        throw new Error(`unexpected statement: ${sql}`);
+      },
+    } as unknown as Pool;
+    const tokens = {
+      async inspect() { return { orderId, clientId: orderId, tokenState: 'order_not_recoverable' }; },
+    } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
+    const context = { config: Object.values(configurations)[0]!, commandKey: 'test-command-identity', actor: { customerRef: null, operatorRef: null } };
+    const request = { token: `rcv_${'a'.repeat(43)}`, action: 'pay' };
+    for (const sandboxWrites of [false, true]) {
+      const action = composeExpiredRecovery(pool, {} as never, tokens, undefined, { sandboxWrites })['checkout.recovery']!;
+      assert.deepEqual(await action(request, context), { ok: false, code: 'starter_recovery_paid' });
+    }
+  }
+});

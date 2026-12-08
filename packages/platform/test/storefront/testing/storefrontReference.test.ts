@@ -523,9 +523,10 @@ it("E-04 publishes the proof file prerequisite before the fixture proof command"
 it("E-06 describes all three experimental exports on the testing subpath", () => {
   // A release bump folds the fragment into the changelog, so read whichever holds the entry.
   const fragmentUrl = new URL("../../../changes/storefront-fixture-bindings.md", import.meta.url);
+  const historyUrl = new URL("../../../CHANGELOG-HISTORY.md", import.meta.url);
   const fragment = existsSync(fragmentUrl)
     ? readFileSync(fragmentUrl, "utf8")
-    : readFileSync(new URL("../../../CHANGELOG.md", import.meta.url), "utf8");
+    : `${readFileSync(new URL("../../../CHANGELOG.md", import.meta.url), "utf8")}\n${existsSync(historyUrl) ? readFileSync(historyUrl, "utf8") : ""}`;
   const api = readFileSync(new URL("../../../api/storefront-testing.api.md", import.meta.url), "utf8");
   const maturity = readGuide("reference/maturity.md");
   for (const symbol of ["createFixtureBindings", "storefrontFixtureStates", "StorefrontFixtureState"]) {

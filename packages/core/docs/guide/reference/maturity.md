@@ -14,7 +14,7 @@ is scheduled for removal. Each package section lists these symbols after its sub
 | `stable` | `stable` |
 | `testing` | `testing` |
 
-[Compatibility policy mapping](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/core/scripts/public-api-config.ts)
+[Compatibility policy mapping](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/packages/core/scripts/public-api-config.ts)
 <!-- /generated:compatibility-policies -->
 
 ## Reading the symbol tables
@@ -223,7 +223,7 @@ No symbol of this package differs from its subpath's maturity or is deprecated.
 | `./tax` | capability | experimental |
 | `./tax/contracts` | capability | experimental |
 
-5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/AGENTS.md#subpath-maturity).
+5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/packages/platform/AGENTS.md#subpath-maturity).
 <!-- /generated:maturity:platform -->
 
 Symbols whose maturity differs from their subpath, or that are deprecated:
@@ -661,29 +661,29 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./shipping` | `validateDestinationAddressV2` | experimental | no |
 | `./shipping` | `validateShippingPaymentMethodPreferences` | experimental | no |
 | `./shipping/testing` | `runShippingRateAdapterConformance` | experimental | no |
-| `./storefront` | `ChangedPayloadPolicy` | experimental | no |
-| `./storefront` | `ClientEventReporter` | experimental | no |
+| `./storefront` | `DisplayAmount` | experimental | no |
 | `./storefront` | `PaymentElementBinding` | experimental | no |
 | `./storefront` | `PaymentElementHandle` | experimental | no |
 | `./storefront` | `PaymentElementResult` | experimental | no |
 | `./storefront` | `PaymentElementView` | experimental | no |
-| `./storefront` | `PaymentProviderFacts` | experimental | no |
-| `./storefront` | `PendingAction` | experimental | no |
-| `./storefront` | `PendingActionStorageBinding` | experimental | no |
-| `./storefront` | `PendingResumeDecision` | experimental | no |
-| `./storefront` | `PurchaseContinuation` | experimental | no |
-| `./storefront` | `PurchaseContinuationSnapshot` | experimental | no |
-| `./storefront` | `StatusReading` | experimental | no |
-| `./storefront` | `StatusTransportBinding` | experimental | no |
+| `./storefront` | `QuoteDisclosure` | experimental | no |
+| `./storefront` | `QuoteDisclosureKind` | experimental | no |
+| `./storefront` | `QuoteNotAcceptableReason` | experimental | no |
+| `./storefront` | `QuoteSession` | experimental | no |
+| `./storefront` | `QuoteSessionBindings` | experimental | no |
+| `./storefront` | `QuoteSessionSnapshot` | experimental | no |
+| `./storefront` | `QuoteView` | experimental | no |
 | `./storefront` | `StorefrontAnchor` | experimental | no |
-| `./storefront` | `SubmitOutcomeClass` | experimental | no |
-| `./storefront` | `SubmitOutcomeClassifier` | experimental | no |
-| `./storefront` | `applyPendingResume` | experimental | no |
+| `./storefront` | `StorefrontValueName` | experimental | no |
 | `./storefront` | `attachPaymentElement` | experimental | no |
-| `./storefront` | `checkPendingResume` | experimental | no |
-| `./storefront` | `createPurchaseContinuation` | experimental | no |
-| `./storefront` | `decidePendingResume` | experimental | no |
+| `./storefront` | `createQuoteSession` | experimental | no |
+| `./storefront` | `displayAmountSchema` | experimental | no |
+| `./storefront` | `formatAmount` | experimental | no |
+| `./storefront` | `projectQuoteView` | experimental | no |
+| `./storefront` | `quoteViewSchema` | experimental | no |
 | `./storefront` | `storefrontAnchor` | experimental | no |
+| `./storefront` | `toDisplayAmount` | experimental | no |
+| `./storefront` | `toReportingNumber` | experimental | no |
 | `./storefront/testing` | `PageHandle` | experimental | no |
 | `./storefront/testing` | `StorefrontAdapter` | experimental | no |
 | `./storefront/testing` | `StorefrontCommandMatcher` | experimental | no |
@@ -755,6 +755,6 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 
 68 symbols are not listed because their declarations are not in this package's API reports.
 
-5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.7.0/packages/platform/AGENTS.md#subpath-maturity).
+5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/packages/platform/AGENTS.md#subpath-maturity).
 <!-- /generated:maturity-symbols:platform -->
 

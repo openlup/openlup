@@ -37,7 +37,7 @@ const tasks = Object.freeze([
   { id: 'storefront-fixture-preview', query: 'preview checkout states without a database', direct: '^## Preview and prove without a database$', target: '^## Preview and prove without a database(?:\\n|$)', guide: 'how-to/build/resume-checkout-in-the-browser.md' },
   { id: 'storefront-states-sheet', query: 'storefront fixture state contact sheet states:sheet', direct: '^## Preview and prove without a database$', target: '^## Preview and prove without a database(?:\\n|$)', guide: 'how-to/build/resume-checkout-in-the-browser.md' },
   { id: 'storefront-lost-response', query: 'lost response duplicate order', direct: '^## Keep one order after a lost response or a duplicate submit$', target: '^## Keep one order after a lost response or a duplicate submit(?:\\n|$)', guide: 'how-to/build/resume-checkout-in-the-browser.md', first: true },
-  { id: 'storefront-controller-maturity', query: 'createPurchaseContinuation', direct: '"\\./storefront"', target: '"\\./storefront"', packageName: '@openlup/platform', exportMaturity: 'experimental' },
+  { id: 'storefront-controller-maturity', query: 'createPurchaseContinuation', direct: '"\\./storefront"', target: '"\\./storefront"', packageName: '@openlup/platform', exportMaturity: 'stable' },
   { id: 'polish-with-symbol', query: 'Gdzie jest nextRetryAttemptAt i retry?', direct: 'nextRetryAttemptAt|retry', target: 'nextRetryAttemptAt' },
   { id: 'polish-freeform', query: 'Czy opóźniona dostawa przesuwa kolejny cykl wcześniej?', direct: 'opóźniona|dostawa|wcześniej', target: 'monotonic|late.payment|late.delivery', exploratory: true },
   { id: 'symbol-maturity', maturity: 'experimental' },

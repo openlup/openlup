@@ -77,6 +77,8 @@ describe("ci-vitest-shard", () => {
     const manifest = { defaultDurationMs: 18, durationsMs: {
       [digestKeyForPath("scripts/z.test.ts")]: 50, "scripts/unmeasured.test.ts": 55,
       "src/components/PaymentRepairStatus.test.tsx": 50,
+      "scripts/stale-deleted.test.ts": 1234,
+      [digestKeyForPath("scripts/stale-digest.test.ts")]: 5678,
     } };
     const { measured, weights } = refreshShardWeights(log, manifest, files);
     expect(measured).toBe(3);

@@ -1,9 +1,10 @@
 import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
-import { storefrontRegistry, type Finding, type StorefrontFlowDescriptor } from "../storefront/registry/index.js";
+import { storefrontRegistry } from "../storefront/registry/index.js";
 import { sameStorefrontBuild } from "./storefrontBuildIdentity.js";
+import type { Finding, StorefrontFlowDescriptor } from "./storefrontContracts.js";
 import type { StorefrontVerdict } from "./storefrontVerdict.js";
 
-export type { StorefrontFlowDescriptor } from "../storefront/registry/index.js";
+export type { StorefrontFlowDescriptor } from "./storefrontContracts.js";
 
 type Result = "met" | "unmet" | "not_run";
 type Level = { state: Result; findings: readonly Finding[] };
@@ -130,7 +131,8 @@ export function evaluateObservedStorefrontFlow(
     const requiredTier = descriptor.tiers.find(item => item.id === tier);
     const expected = requiredTier?.scenarios.find(item => item.id === scenario);
     const requiredChannel = descriptor.channels.find(item => item.id === channel);
-    const requiredWidth = requiredChannel && (requiredChannel.widths ?? [undefined]).some(value => value === width);
+    const effectiveWidths = requiredTier?.widths ?? requiredChannel?.widths;
+    const requiredWidth = requiredChannel && (effectiveWidths ?? [undefined]).some(value => value === width);
     const freshness = !build?.clients.length || !build.packages.length ? "unknown" : sameStorefrontBuild(verdict.build, build) ? "current" : "stale";
     const place = `${scenario} at ${tier} for ${profile} via ${channel}${width === undefined ? "" : ` at ${width}px`}`;
     const refuse = (observed: string, cause: string, fix: string, recheckWidth = width): Finding =>
@@ -147,8 +149,8 @@ export function evaluateObservedStorefrontFlow(
           `Use a required channel: ${descriptor.channels.map(item => item.id).join(", ")}.`);
       } else if (!requiredWidth) {
         refusal = refuse(`${place} has an incompatible width.`, "The width is outside the flow's required proof slots.",
-          requiredChannel.widths ? `Run the proof at a required width: ${requiredChannel.widths.join(", ")}px.` : "Run the proof without specifying a width.",
-          requiredChannel.widths?.[0]);
+          effectiveWidths?.length ? `Run the proof at a required width: ${effectiveWidths.join(", ")}px.` : "Run the proof without specifying a width.",
+          effectiveWidths?.[0]);
       } else if (observers && !observers.includes(harness.observer)) {
         refusal = refuse(`${place} used observer ${harness.observer}.`, `The ${tier} tier requires a compatible observer.`,
           `Rerun the proof with observer ${observers.join(" or ")} and verify again.`);
@@ -204,7 +206,7 @@ export function evaluateObservedStorefrontFlow(
     for (const { id: scenario } of tier.scenarios) {
       for (const profile of configurations) {
         for (const channel of descriptor.channels) {
-          for (const width of channel.widths ?? [undefined]) {
+          for (const width of tier.widths ?? channel.widths ?? [undefined]) {
             const id = key({ scenario, tier: tier.id, profile, channel: channel.id, ...(width === undefined ? {} : { width }) });
             requiredSlots.add(id);
             const item = evidence.get(id);

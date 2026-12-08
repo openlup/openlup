@@ -184,7 +184,7 @@ holds the writing rules. It ships in the `@openlup/core` npm tarball under
 `docs/guide/`. The installed `openlup-context` command and its MCP tools index
 these Markdown pages alongside package `AGENTS.md`, `README.md`, declarations
 and exports, with `CHANGELOG.md` included for upgrade questions. Nested headings
-produce disjoint spans. The optional `--package-code` scan provides bounded
+produce disjoint spans. General searches favor current pages over versioned release history and prioritize a leading section per page. Explicit historical/API report searches retain detailed sections. With package source enabled, same-version OpenLup source links in matching guide sections can resolve against the selected installed package set. The optional `--package-code` scan provides bounded
 installed `src/` leads; results never prove application composition or database
 state. The [lookup smoke matrix](../../scripts/agent-context/evaluate.mjs) gains a row
 only in the change that adds the guide page it targets. A row marked `first`

@@ -517,7 +517,7 @@ export interface SubscriptionCommandRefusal {
     outcome: "refused";
     /** Stable machine code; never provider, PostgreSQL diagnostic or customer text.
      * Unrecognized native or host diagnostics map to subscription_command_invalid_input. */
-    reason: "multi_cycle_prepaid_unsupported" | "subscription_command_addon_not_found" | "subscription_command_bundle_total_mismatch" | "subscription_command_charge_timing_not_confirmed" | "subscription_command_idempotency_conflict" | "subscription_command_invalid_composition_constraint" | "subscription_command_invalid_input" | "subscription_command_pause_date_forbidden" | "subscription_command_invalid_pause_resume_mode" | "subscription_command_invalid_pause_resume_preset" | "subscription_command_invalid_pause_resume_status" | "subscription_command_invalid_pause_resume_window" | "subscription_command_invalid_pause_resume_requires_indefinite" | "subscription_command_invalid_pause_resume_requires_dated" | "subscription_command_not_active" | "subscription_command_operation_busy" | "subscription_command_pause_forbidden" | "subscription_command_payment_blocked" | "subscription_command_preview_unsupported" | "subscription_command_renewal_terms_missing" | "subscription_command_unsupported_action" | "subscription_edit_catalog_unavailable" | "subscription_edit_invalid_lines" | "subscription_edit_invalid_request" | "subscription_edit_quote_expired" | "subscription_edit_quote_required" | "subscription_edit_stale_template" | "subscription_edit_window_closed" | "subscription_lifecycle_invalid_transition" | "subscription_lifecycle_invalid_skip" | "subscription_lifecycle_invalid_slide" | "subscription_lifecycle_payment_blocked";
+    reason: "multi_cycle_prepaid_unsupported" | "subscription_command_addon_not_found" | "subscription_command_bundle_total_mismatch" | "subscription_command_charge_timing_not_confirmed" | "subscription_command_idempotency_conflict" | "subscription_command_invalid_composition_constraint" | "subscription_command_invalid_input" | "subscription_command_stale_request_clock" | "subscription_command_pause_date_forbidden" | "subscription_command_invalid_pause_resume_mode" | "subscription_command_invalid_pause_resume_preset" | "subscription_command_invalid_pause_resume_status" | "subscription_command_invalid_pause_resume_window" | "subscription_command_invalid_pause_resume_requires_indefinite" | "subscription_command_invalid_pause_resume_requires_dated" | "subscription_command_not_active" | "subscription_command_operation_busy" | "subscription_command_pause_forbidden" | "subscription_command_payment_blocked" | "subscription_command_preview_unsupported" | "subscription_command_renewal_terms_missing" | "subscription_command_unsupported_action" | "subscription_edit_catalog_unavailable" | "subscription_edit_invalid_lines" | "subscription_edit_invalid_request" | "subscription_edit_quote_expired" | "subscription_edit_quote_required" | "subscription_edit_stale_template" | "subscription_edit_window_closed" | "subscription_lifecycle_invalid_transition" | "subscription_lifecycle_invalid_skip" | "subscription_lifecycle_invalid_slide" | "subscription_lifecycle_payment_blocked";
 }
 export type SubscriptionUnsupportedCode = "multi_cycle_prepaid_unsupported" | "native_generic_bundle_commands_unsupported" | "native_command_bound_receipts_unsupported" | "native_prepared_attempt_store_unsupported";
 export interface SubscriptionUnsupported {
@@ -925,6 +925,108 @@ export interface DiagnosticHistoryReadPort<Request, Result> {
     history(request: Request): Promise<Result>;
 }
 ```
+## dist/account-support/contracts/helpdesk.d.ts
+
+```ts
+export type HelpdeskTicketStatus = "open" | "pending" | "solved" | "closed";
+export type HelpdeskTicketPriority = "low" | "normal" | "high" | "urgent";
+export type HelpdeskTicketChannel = "email" | "web" | "chat" | "api";
+export type HelpdeskRefusalReason = "invalid_request" | "not_found" | "rate_limited" | "provider_unavailable" | "provider_rejected" | "unsupported" | "configuration_error";
+export interface HelpdeskPortCapabilities {
+    readonly providerKind: string;
+    readonly supportsTicketCreate: boolean;
+    readonly supportsTicketReply: boolean;
+    readonly supportsCustomerContextSync: boolean;
+    readonly supportsOrderTimelineLink: boolean;
+    readonly supportsWebhookVerification: boolean;
+}
+export interface CreateHelpdeskTicketRequest {
+    readonly idempotencyKey: string;
+    readonly subject: string;
+    readonly body: string;
+    readonly customerEmail: string;
+    readonly customerName?: string;
+    readonly orderRef?: string;
+    readonly subscriptionRef?: string;
+    readonly tags?: readonly string[];
+    readonly priority?: HelpdeskTicketPriority;
+    readonly channel?: HelpdeskTicketChannel;
+    readonly metadata?: Readonly<Record<string, string>>;
+    readonly signal?: AbortSignal;
+}
+export type CreateHelpdeskTicketResult = {
+    readonly outcome: "created";
+    readonly ticketReference: string;
+    readonly status: HelpdeskTicketStatus;
+    readonly ticketUrl?: string;
+    readonly retryable: false;
+} | {
+    readonly outcome: "refused";
+    readonly reason: HelpdeskRefusalReason;
+    readonly retryable: boolean;
+    readonly message: string;
+};
+export interface GetHelpdeskTicketRequest {
+    readonly ticketReference: string;
+    readonly signal?: AbortSignal;
+}
+export interface HelpdeskTicketSnapshot {
+    readonly ticketReference: string;
+    readonly subject: string;
+    readonly status: HelpdeskTicketStatus;
+    readonly priority?: HelpdeskTicketPriority;
+    readonly customerEmail: string;
+    readonly orderRef?: string;
+    readonly subscriptionRef?: string;
+    readonly tags?: readonly string[];
+    readonly ticketUrl?: string;
+    readonly createdAtIso: string;
+    readonly updatedAtIso: string;
+}
+export type GetHelpdeskTicketResult = {
+    readonly outcome: "found";
+    readonly ticket: HelpdeskTicketSnapshot;
+    readonly retryable: false;
+} | {
+    readonly outcome: "not_found";
+    readonly retryable: false;
+    readonly message: string;
+} | {
+    readonly outcome: "refused";
+    readonly reason: HelpdeskRefusalReason;
+    readonly retryable: boolean;
+    readonly message: string;
+};
+export interface SyncHelpdeskCustomerContextRequest {
+    readonly idempotencyKey: string;
+    readonly customerEmail: string;
+    readonly customerRef?: string;
+    readonly displayName?: string;
+    readonly locale?: string;
+    readonly countryCode?: string;
+    readonly activeSubscriptionCount?: number;
+    readonly totalOrderCount?: number;
+    readonly recentOrderRefs?: readonly string[];
+    readonly tags?: readonly string[];
+    readonly signal?: AbortSignal;
+}
+export type SyncHelpdeskCustomerContextResult = {
+    readonly outcome: "synced";
+    readonly externalCustomerReference: string;
+    readonly retryable: false;
+} | {
+    readonly outcome: "refused";
+    readonly reason: HelpdeskRefusalReason;
+    readonly retryable: boolean;
+    readonly message: string;
+};
+export interface HelpdeskPort {
+    capabilities(): HelpdeskPortCapabilities;
+    createTicket(request: CreateHelpdeskTicketRequest): Promise<CreateHelpdeskTicketResult>;
+    getTicket(request: GetHelpdeskTicketRequest): Promise<GetHelpdeskTicketResult>;
+    syncCustomerContext?(request: SyncHelpdeskCustomerContextRequest): Promise<SyncHelpdeskCustomerContextResult>;
+}
+```
 ## dist/account-support/contracts/index.d.ts
 
 ```ts
@@ -941,6 +1043,7 @@ export type { OperatorAuthorityCapabilities } from "./capabilities.js";
 export type { NativeCustomerSubscriptionSnapshot, NativeCustomerNewsletterPreferences } from "./account.js";
 export type { CustomerProfileUpdateRequest, CustomerProfileUpdateResponse, CustomerInvoiceCorrectionRequest, CustomerInvoiceCorrectionResponse, CustomerAccountMutationPort, CustomerAccountMutationPolicy, CustomerAccountMutationRefusalCode, } from "./mutations.js";
 export type { CustomerBillingProfileInput, CustomerBillingProfileDelete, CustomerBillingProfilesResponse, CustomerBillingProfilePort } from "./billing.js";
+export type { HelpdeskTicketStatus, HelpdeskTicketPriority, HelpdeskTicketChannel, HelpdeskRefusalReason, HelpdeskPortCapabilities, CreateHelpdeskTicketRequest, CreateHelpdeskTicketResult, GetHelpdeskTicketRequest, HelpdeskTicketSnapshot, GetHelpdeskTicketResult, SyncHelpdeskCustomerContextRequest, SyncHelpdeskCustomerContextResult, HelpdeskPort, } from "./helpdesk.js";
 ```
 ## dist/account-support/contracts/invoice.d.ts
 
@@ -1107,7 +1210,7 @@ export type OperatorSubscriptionPayload = {
     slideMinDays?: number;
     confirmedChargeTiming?: boolean;
 } | OperatorShippingAddressPayload;
-export type OperatorSubscriptionRefusal = "subscription_not_found" | "subject_not_found" | "subject_account_unlinked" | "version_conflict" | "slide_target_invalid" | "slide_not_available" | "slide_out_of_window" | "payment_blocked" | "invalid_transition" | "charge_timing_not_confirmed" | "payment_method_not_chargeable" | "invalid_address";
+export type OperatorSubscriptionRefusal = "subscription_not_found" | "subject_not_found" | "subject_account_unlinked" | "version_conflict" | "slide_target_invalid" | "slide_not_available" | "slide_out_of_window" | "payment_blocked" | "invalid_pause_request_clock" | "invalid_transition" | "charge_timing_not_confirmed" | "payment_method_not_chargeable" | "invalid_address";
 export type RecoveryRefusal = "subject_not_found" | "case_not_found" | "lifecycle_not_eligible" | "dunning_authority_unavailable" | "case_not_open" | "recoverable_order_unavailable";
 export type EmailCorrectionRefusal = "subject_not_found" | "subject_account_linked" | "email_expectation_conflict" | "email_already_in_use";
 export type PhoneCorrectionRefusal = "subject_not_found" | "phone_expectation_conflict";

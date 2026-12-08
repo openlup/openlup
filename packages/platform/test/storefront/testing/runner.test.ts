@@ -6,6 +6,7 @@ import { findingText, type CauseOf } from "../../../src/storefront/testing/findi
 import { judgeRunTrace } from "../../../src/storefront/testing/runnerJudgement.js";
 import { snapshotRunTrace, type RunTrace } from "../../../src/storefront/testing/runnerTrace.js";
 import { validateRunOptions } from "../../../src/storefront/testing/runnerValidation.js";
+import { knownOutcomes } from "../../../src/storefront/testing/outcomes.js";
 import { ALL_OUTCOMES, storeDouble, type FieldKind, type StoreDoubleSwitches } from "./storeDouble.js";
 
 vi.mock(import("../../../src/storefront/testing/runnerTrace.js"), async (load) => {
@@ -1798,7 +1799,7 @@ describe("final trace judgement", () => {
     for (const async of [false, true]) {
       const double = storeDouble({ async });
       const outcomes = {
-        capabilities: [...ALL_OUTCOMES, "settled_after_element_return"],
+        capabilities: [...knownOutcomes],
         produce: double.outcomes.produce,
       };
       for (const [label, driver] of [["declared", outcomes], ["unset", undefined]] as const) {
@@ -2337,4 +2338,153 @@ it("retains a sampling rejection after the step's observer fault without adding 
     { step: 0, source: "observer", operation: "step_ledger", diagnostic: "Error" },
     { step: 0, source: "page", operation: "anchors", diagnostic: "Error", afterSettle: true },
   ]);
+});
+
+describe("non-payment pre-checkout judgement and zero-create budgets", () => {
+  const quoteScenario: StorefrontScenario = {
+    id: "pre_checkout_quote",
+    title: "Pre-checkout non-payment judgement scenario",
+    purchaseMode: "one_time",
+    requires: { outcomes: ["quote_expired"] },
+    budget: { creates: 0 },
+    text: {
+      stimulus: "The quote expires before submit and the buyer retries refresh.",
+      safety: "No order, hold, attempt, or capture is created.",
+      progress: "The page shows declined, offers retry_payment, and advances to awaiting_payment.",
+      control: "Without retry_payment, the page must not show awaiting_payment.",
+    },
+    steps: [
+      { kind: "arrange" },
+      { kind: "outcome", outcome: "quote_expired" },
+      { kind: "expect", state: "declined", offers: ["retry_payment"] },
+      { kind: "act", action: "retry_payment", submitsCreate: false },
+      { kind: "expect", state: "awaiting_payment", offers: ["continue_payment"] },
+    ],
+    safety: { maxPayableOrders: 0, maxHolds: 0, maxAttempts: 0, maxCaptures: 0 },
+    control: { kind: "omit_action", action: "retry_payment", negates: "awaiting_payment", outcomes: "kept" },
+  };
+  const measured = { width: 120, height: 40, insideScrollArea: true, hidden: false, transparent: false, coveredAtCentre: false } as const;
+
+  function makePreCheckoutOptions(overrides: {
+    scenario?: StorefrontScenario;
+    ledgerOverride?: (pass: number, produced: boolean) => { orders: number; payableOrders: number; holds: number; attempts: number; captures: number };
+  } = {}) {
+    let pass = 0;
+    let produced = false;
+    let refreshed = false;
+    const double = storeDouble();
+    const keyOf = (target: Parameters<Double["page"]["find"]>[0]) =>
+      "locator" in target ? target.locator : `${target.attribute}:${target.value}`;
+    const anchorsFor = () => {
+      if (pass === 1 && refreshed) return ["state:awaiting_payment", "action:continue_payment"];
+      if (produced) return ["state:declined", "action:retry_payment"];
+      return ["state:awaiting_payment", "action:continue_payment"];
+    };
+    const page: RunOptions["page"] = {
+      ...double.page,
+      async clearClientState() { pass += 1; produced = false; refreshed = false; await double.page.clearClientState?.(); },
+      async navigate() {},
+      async anchors() { return anchorsFor(); },
+      async find(target) {
+        return anchorsFor().includes(keyOf(target)) ? measured : null;
+      },
+      async observeOffers(state, offers) {
+        const present = anchorsFor();
+        return {
+          stateVisible: present.includes(keyOf(state)),
+          offers: offers.map((target) => (present.includes(keyOf(target)) ? { ...measured, actionable: true } : null)),
+        };
+      },
+      async perform(target) {
+        if (!anchorsFor().includes(keyOf(target))) return false;
+        if (keyOf(target) === "action:retry_payment") refreshed = true;
+        return true;
+      },
+      async fill() { return true; },
+      async reload() {},
+    };
+    const observer: RunOptions["observer"] = {
+      ...double.observer,
+      async ledger(subject) {
+        return overrides.ledgerOverride
+          ? overrides.ledgerOverride(pass, produced)
+          : double.observer.ledger(subject);
+      },
+    };
+    const outcomes: RunOptions["outcomes"] = {
+      capabilities: ["quote_expired"],
+      async produce(name) {
+        if (name === "quote_expired") produced = true;
+      },
+    };
+    let now = 2_000_000;
+    return {
+      scenario: overrides.scenario ?? quoteScenario,
+      adapter: { arrange: async () => {} },
+      page,
+      observer,
+      outcomes,
+      tier: "fixture_preview" as const,
+      profile: "default",
+      width: 1280,
+      commands,
+      proofFile: proofWith({}),
+      build: { packages: [{ name: "@openlup/platform", version: "1.3.0" }], clients: [], proofFile: null },
+      harness: { runnerVersion: "1.3.0" },
+      runId: "run-0002-quote",
+      clock: { now: () => (now += 7) },
+      quietMs: 0,
+      timeoutMs: 0,
+    } satisfies RunOptions;
+  }
+
+  it("passes a zero-create-budget non-payment scenario without requiring a create request", async () => {
+    const input = makePreCheckoutOptions();
+    const verdict = verdictOf(await runStorefrontScenario(input));
+    expect(verdict.findings).toEqual([]);
+    expect(verdict.result).toBe("passed");
+
+    // Raising budget.creates > 0 on the same 0-create trace must emit adapter_matcher_unmatched:create
+    const strictScenario: StorefrontScenario = { ...quoteScenario, id: "stale_quote_requires_create", budget: { creates: 1 } };
+    const { judgement } = validateRunOptions({ ...input, scenario: strictScenario });
+    const trace = frozenTrace(finalTrace());
+    const strictVerdict = verdictOf(judgeRunTrace(trace, strictScenario, judgement) as Awaited<ReturnType<typeof runStorefrontScenario>>);
+    expect(strictVerdict.result).toBe("not_run");
+    expect(finding(strictVerdict, "adapter_matcher_unmatched")).toMatchObject({ run: "clean", field: "commands.create" });
+  });
+
+  it("refuses unexpected payment attempts or captures during a NON_PAYMENT_OUTCOMES step", async () => {
+    // Under full stale_quote safety (maxAttempts: 0), proven ledger harm outranks outcome_failed:unexpected_attempt (R33)
+    const rankedWithHarm = verdictOf(await runStorefrontScenario(makePreCheckoutOptions({
+      ledgerOverride: (_pass, produced) => ({ orders: 0, payableOrders: 0, holds: 0, attempts: produced ? 1 : 0, captures: 0 }),
+    })));
+    expect(rankedWithHarm.result).toBe("failed");
+    expect(rankedWithHarm.findings.map((item) => item.code)).toEqual(["second_attempt", "outcome_failed"]);
+
+    const attemptScenario: StorefrontScenario = { ...quoteScenario, safety: { maxPayableOrders: 0, maxHolds: 0, maxCaptures: 0 } };
+    const withAttempt = verdictOf(await runStorefrontScenario(makePreCheckoutOptions({
+      scenario: attemptScenario,
+      ledgerOverride: (_pass, produced) => ({ orders: 0, payableOrders: 0, holds: 0, attempts: produced ? 1 : 0, captures: 0 }),
+    })));
+    expect(withAttempt.result).toBe("not_run");
+    expect(finding(withAttempt, "outcome_failed")).toMatchObject({
+      run: "clean",
+      step: 1,
+      field: "outcomes",
+      observed: expect.stringContaining("1 payment attempts against 0"),
+    });
+
+    const captureScenario: StorefrontScenario = { ...quoteScenario, safety: { maxPayableOrders: 0, maxHolds: 0, maxAttempts: 0 } };
+    const withCapture = verdictOf(await runStorefrontScenario(makePreCheckoutOptions({
+      scenario: captureScenario,
+      ledgerOverride: (_pass, produced) => ({ orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: produced ? 1 : 0 }),
+    })));
+    expect(withCapture.result).toBe("not_run");
+    expect(finding(withCapture, "outcome_failed")).toMatchObject({
+      run: "clean",
+      step: 1,
+      field: "outcomes",
+      observed: expect.stringContaining("1 captures"),
+    });
+  });
 });

@@ -1,10 +1,11 @@
 import { expect } from "vitest";
+import type { StorefrontCapability } from "../../../src/lifecycle/index.js";
 import { knownChannels, knownTiers } from "../../../src/lifecycle/storefrontVerdictSchema.js";
 import { storefrontAnchor } from "../../../src/storefront/index.js";
 import { controlIdentity, effectiveControl, hasPolicyExpectation, POLICIES } from "../../../src/storefront/registry/scenarioControl.js";
 import { isName, scenarioProblem } from "../../../src/storefront/registry/scenarioValidation.js";
 import type {
-  StorefrontCapability, StorefrontFixtureDeclaration, StorefrontRegistryDefinition, StorefrontScenario,
+  StorefrontFixtureDeclaration, StorefrontRegistryDefinition, StorefrontScenario,
 } from "../../../src/storefront/registry/types.js";
 
 type FixtureShape = Omit<StorefrontFixtureDeclaration, "scenarios">;
@@ -76,6 +77,13 @@ export function assertStorefrontRegistryDefinition(definition: StorefrontRegistr
       } else {
         expect(channel.widths, widths).toBeUndefined();
       }
+    }
+    for (const [tier, tierWidths] of Object.entries(flow.tierWidths ?? {})) {
+      const label = field(`tierWidths ${tier}`);
+      expect(knownTiers, label).toContain(tier);
+      expect(tierWidths.length, label).toBeGreaterThan(0);
+      assertUnique(tierWidths, label);
+      for (const width of tierWidths) expect(Number.isSafeInteger(width) && width > 0, `${label} ${width}`).toBe(true);
     }
     for (const row of flow.scenarios) {
       const { id } = row.scenario;

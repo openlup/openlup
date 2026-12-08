@@ -299,6 +299,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_fixture_selection_entry_required: fixtureStartup('Add a selection entry for the requested purchase mode to owned/storefront-proof.json.'),
   starter_fixture_session_required: fixtureAddress('Open a fixture state or scenario address first.'),
   starter_fixture_state_unknown: fixtureAddress('Choose an id from storefrontFixtureStates.'),
+  starter_fixture_state_request_invalid: fixtureAddress('Send `{ "stateId": "<id>" }` as JSON from `/api/fixtures/states`.'),
   starter_fixture_subject_required: fixtureAddress('Supply the checkout email in one subject query parameter.'),
   starter_fixture_tax_adapter_required: fixtureStartup('Choose a tax-exclusive configuration or a compatible fixture state.'),
   starter_host_credential_file_exposed: fixtureStartup('Keep host credential files outside the directory passed to --static-root.'),

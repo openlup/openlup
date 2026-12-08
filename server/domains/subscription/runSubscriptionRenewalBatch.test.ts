@@ -7,6 +7,7 @@ import {
   runSubscriptionRenewalBatch,
   type SubscriptionRenewalBatchDependencies,
 } from "./subscriptionRenewalInvocation.js";
+import { PLATFORM_DEFAULT_CURRENCY } from "../../../src/lib/currency/platformCurrency.js";
 const mockCharge = vi.hoisted(() => vi.fn());
 vi.mock("./chargeSubscriptionCycleOffSession.js", () => ({
   chargeSubscriptionCycleOffSession: mockCharge,
@@ -80,6 +81,119 @@ describe("runSubscriptionRenewalBatch", () => {
     });
     expect(duePort.listDue).toHaveBeenCalledWith(50, asOf);
     expect(admitDeliveryAlignment).toHaveBeenCalledTimes(1);
+  });
+
+  it("honors a past-shifted injected clock when evaluating payment-method expiry", async () => {
+    const wallNowMs = Date.now();
+    const pastClock = new Date(wallNowMs - 60 * 24 * 60 * 60 * 1000);
+    // Expired against wall clock Date.now(), but still valid against deps.clock.
+    const methodExpiresAt = new Date(wallNowMs - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const row = { ...due, currency: PLATFORM_DEFAULT_CURRENCY, methodExpiresAt };
+    mockCharge.mockReset();
+    mockCharge.mockResolvedValue({
+      subscriptionId: row.subscriptionId, outcome: "charged",
+      cycleId: null, cycleNumber: null, orderId: null, paymentIntentId: null,
+      attemptStatus: "succeeded", replayed: false,
+    });
+    const deps: SubscriptionRenewalBatchDependencies = {
+      persistence: persistenceWithNote(async () => undefined),
+      deliveryAlignment: {
+        admitDeliveryAlignment: vi.fn(async () => ({ allowed: true as const, state: "none", reason: "on_time" })),
+      },
+      chargeFailurePropagation: {} as SubscriptionRenewalBatchDependencies["chargeFailurePropagation"],
+      paymentPort: {} as SubscriptionRenewalBatchDependencies["paymentPort"],
+      duePort: { listDue: vi.fn(async () => [row]) },
+      resolveExecutionPort: () => ({ port: { execute: vi.fn() }, reason: null }),
+      capabilities: publishedCapabilities,
+      clock: { now: () => pastClock },
+    };
+
+    const result = await runSubscriptionRenewalBatch(deps);
+
+    expect(result).toMatchObject({
+      kind: "completed",
+      startedRows: 1,
+      errors: [],
+      results: [expect.objectContaining({ outcome: "charged" })],
+    });
+    expect(mockCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it("honors a future-shifted injected clock for payment-method expiry and preflight block occurredAt", async () => {
+    const wallNowMs = Date.now();
+    const futureClock = new Date(wallNowMs + 60 * 24 * 60 * 60 * 1000);
+    const futureClockIso = futureClock.toISOString();
+    // Still valid against wall clock Date.now(), but expired against deps.clock.
+    const methodExpiresAt = new Date(wallNowMs + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const row = { ...due, currency: PLATFORM_DEFAULT_CURRENCY, methodExpiresAt };
+    mockCharge.mockReset();
+
+    const applyFailedResult = vi.fn(async () => ({ replayed: false, paymentAttemptId: "attempt-1" }));
+    const openDunningCase = vi.fn(async () => ({ status: "opened" as const, caseId: "case-1" }));
+    const persistence = {
+      buildCycleSnapshots: vi.fn(async () => ({
+        cycleNumber: 2,
+        retryAttempt: 0,
+        providerAttemptSequence: 0,
+        templateSnapshot: {},
+        pricingSnapshot: {},
+        orderSnapshot: { totals: { totalGross: { amountMinor: 4900 } } },
+      })),
+      createCycleOrder: vi.fn(async () => ({
+        cycleId: "cycle-1",
+        orderUuid: "order-1",
+        orderRef: "order_order-1",
+        paymentRef: "payment_1",
+        replayed: false,
+      })),
+      preflightReservation: vi.fn(),
+      readMandateRecurringModel: vi.fn(),
+      noteRowOutcome: vi.fn(async () => undefined),
+    } as unknown as SubscriptionRenewalBatchDependencies["persistence"];
+    const paymentPort = {
+      createIntent: vi.fn(async () => ({
+        paymentIntentId: "intent-1",
+        paymentId: "payment-1",
+        status: "created",
+        replayed: false,
+      })),
+    } as unknown as SubscriptionRenewalBatchDependencies["paymentPort"];
+    const chargeFailurePropagation: SubscriptionRenewalBatchDependencies["chargeFailurePropagation"] = {
+      recordBlockedPreflightAttempt: vi.fn(async () => undefined),
+      readDurableAttemptInstant: vi.fn(async () => null),
+      applyFailedResult,
+      readCycleRetryState: vi.fn(async () => ({ retryAttempt: 1, nextRetryAt: null, rowPresent: true })),
+      openDunningCase,
+    };
+
+    const result = await runSubscriptionRenewalBatch({
+      persistence,
+      deliveryAlignment: {
+        admitDeliveryAlignment: vi.fn(async () => ({ allowed: true as const, state: "none", reason: "on_time" })),
+      },
+      chargeFailurePropagation,
+      paymentPort,
+      duePort: { listDue: vi.fn(async () => [row]) },
+      resolveExecutionPort: () => ({ port: { execute: vi.fn() }, reason: null }),
+      capabilities: publishedCapabilities,
+      clock: { now: () => futureClock },
+    });
+
+    expect(mockCharge).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      kind: "completed",
+      startedRows: 1,
+      errors: [],
+      results: [expect.objectContaining({ outcome: "failed", reason: "payment_method_invalid" })],
+    });
+    expect(applyFailedResult).toHaveBeenCalledWith(expect.objectContaining({
+      occurredAt: futureClockIso,
+      failureReason: "payment_method_invalid",
+    }));
+    expect(openDunningCase).toHaveBeenCalledWith(expect.objectContaining({
+      occurredAt: futureClockIso,
+      failureReason: "payment_method_invalid",
+    }));
   });
 
   // ---- quarantine bookkeeping (PR-0c) --------------------------------------

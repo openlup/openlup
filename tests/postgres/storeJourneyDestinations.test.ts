@@ -1,5 +1,6 @@
 import { afterAll, expect, it } from "vitest";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
+import { createPostgresNativeCheckoutPersistence } from "@openlup/platform/commerce/server/native-checkout";
 import { createPostgresFulfillmentShipmentSpinePort, createPostgresFulfillmentStockSyncPort } from "@openlup/platform/fulfillment";
 import { createPostgresPurchaseReservationPort, type PurchaseReservationInput } from "@openlup/platform/inventory";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
@@ -15,7 +16,14 @@ it("restores immutable destinations and exact purchase holds, then expires the s
   const source = await resources.installation("destinations-source"), target = await resources.installation("destinations-target");
   for (const store of [source, target]) await assertJourneyWithoutIntake(store);
   const pristine = await captureStoreJourney(target.owner, "destinations-pristine");
-  const purchase = await captureAndActivateJourney(source, await draftStoreJourney(source));
+  const draft = await draftStoreJourney(source);
+  const purchase = await captureAndActivateJourney(source, draft);
+  // Expirable purchase holds belong to an unpaid pending_payment order; paid orders retain their holds past expiresAt.
+  const pendingDraft = await createPostgresNativeCheckoutPersistence(source.runtime).createOrderDraft(
+    { ...draft.request, idempotencyKey: "journey-pending-hold-draft" },
+    { clientId: purchase.clientId },
+  );
+  const pendingOrderId = pendingDraft.orderDraft.orderId.replace(/^order_/, "");
   const registration = { idempotencyKey: "journey-destination", orderId: purchase.orderId, now: journeyPaidAt,
     address: { recipientName: "Synthetic Buyer", line1: "1 Synthetic Lane", city: "Synthetic", postalCode: "00000", country: "ZZ" } };
   const destination = await createPostgresDestinationPort(source.runtime).registerOrder(registration);
@@ -25,10 +33,10 @@ it("restores immutable destinations and exact purchase holds, then expires the s
     providerRef: "synthetic-stock", collectedAt: journeyPaidAt, sourceRevision: null, revisionSource: "collection", quantityKind: "snapshot",
     skuRef: line.sku, totalQuantity: 100, forSaleQuantity: 100, reservedOrUnavailableQuantity: 0, syncRunId: "destination-stock" },
   inventoryClass: "sellable", lastSyncedAt: journeyPaidAt, staleAfter: "2027-01-01T00:00:00.000Z" });
-  const items = (await source.owner.query("SELECT id,sku_id,quantity FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_ordinal", [purchase.orderId])).rows;
-  const input: PurchaseReservationInput = { idempotencyKey: "journey-purchase-hold", orderId: purchase.orderId,
+  const items = (await source.owner.query("SELECT id,sku_id,quantity FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_ordinal", [pendingOrderId])).rows;
+  const input: PurchaseReservationInput = { idempotencyKey: "journey-purchase-hold", orderId: pendingOrderId,
     stockSourceKey: journeyFacts.stockSourceKey, items: items.map(item => ({ orderItemId: item.id, skuId: item.sku_id, quantity: item.quantity })),
-    paymentStatus: "succeeded", expiresAt: expires, now: journeyPaidAt, metadata: { fixture: "synthetic" } };
+    paymentStatus: "created", expiresAt: expires, now: journeyPaidAt, metadata: { fixture: "synthetic" } };
   const held = await createPostgresPurchaseReservationPort(source.runtime).reserveOrderItems(input);
   expect(held).toMatchObject({ status: "reserved", replayed: false,
     reservations: items.map(item => ({ orderItemId: item.id, reservationId: expect.any(String), status: "reserved", replayed: false })) });
@@ -56,7 +64,7 @@ it("restores immutable destinations and exact purchase holds, then expires the s
     expect(await reservations.reserveOrderItems(input)).toEqual({ ...held, replayed: true,
       reservations: held.reservations.map(row => ({ ...row, replayed: true })) });
     expect(await budget(store)).toEqual(originalBudget);
-    expect((await store.owner.query("SELECT count(*)::int AS count FROM public.fulfillment_inventory_reservations WHERE purchase_order_id=$1", [purchase.orderId])).rows)
+    expect((await store.owner.query("SELECT count(*)::int AS count FROM public.fulfillment_inventory_reservations WHERE purchase_order_id=$1", [pendingOrderId])).rows)
       .toEqual([{ count: items.length }]);
     expect((await store.owner.query("SELECT count(*)::int AS count FROM public.commerce_destination_bindings WHERE shipment_id=$1", [parcel.shipmentId])).rows)
       .toEqual([{ count: 0 }]);

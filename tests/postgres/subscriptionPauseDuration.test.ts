@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { activateNativePurchaseWithRenewal, createNativeRenewalCodec, createPostgresRenewalSettlementPort, createPostgresRenewalStore, createPostgresRetryLifecycleBinding,
-  createPostgresSandboxRenewalRail, createPostgresSubscriptionAutoResume, createPostgresLifecycleMessages, createSandboxRenewalPolicy, runOneAutomaticSubscriptionRenewal,
+  createPostgresSandboxRenewalRail, createPostgresSubscriptionAutoResume, createPostgresSubscriptionCommands, createPostgresLifecycleMessages, createSandboxRenewalPolicy, runOneAutomaticSubscriptionRenewal,
   type SubscriptionQueryExecutor } from "@openlup/platform/subscriptions";
 import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
@@ -9,7 +9,7 @@ import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
 import { createPostgresFulfillmentShipmentSpinePort } from "@openlup/platform/fulfillment";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
-import { AT, call, lifecycleInstallation, lifecycleProfiles, lifecycleSubject, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
+import { AT, call, lifecycleInstallation, lifecycleProfiles, lifecycleRows, lifecycleSubject, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 
 const days = (stamp: string, count: number) => new Date(Date.parse(stamp) + count * 86400000).toISOString();
 describe.each(lifecycleProfiles)("pause duration on %s", profile => {
@@ -17,11 +17,15 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
   beforeAll(async () => { env = await lifecycleInstallation(profile); }, postgresSetupTimeoutMs);
   afterAll(async () => { if (env) await env.close(); }, postgresTeardownTimeoutMs);
   beforeEach(async () => { await env.owner.query("UPDATE public.subscription_pause_windows SET resumed_at='2099-01-01T00:00:00Z' WHERE resumed_at IS NULL"); });
-  async function paused(start = AT, next = days(start, 14)) {
-    const f = await lifecycleSubject(env.owner), window = randomUUID(), end = days(start, 7);
-    await env.owner.query("UPDATE public.subscriptions SET status='paused',cadence_days=14,next_cycle_at=$2 WHERE id=$1", [f.subscription, next]);
+  async function subjectWithLines() {
+    const f = await lifecycleSubject(env.owner);
     await env.owner.query(`INSERT INTO public.subscription_lines(subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code)
       SELECT $1,s.id,2,0,false,100,'XXX' FROM public.catalog_skus s JOIN public.subscription_renewal_term_lines t ON t.sku=s.sku WHERE t.subscription_id=$1`, [f.subscription]);
+    return f;
+  }
+  async function paused(start = AT, next = days(start, 14)) {
+    const f = await subjectWithLines(), window = randomUUID(), end = days(start, 7);
+    await env.owner.query("UPDATE public.subscriptions SET status='paused',cadence_days=14,next_cycle_at=$2 WHERE id=$1", [f.subscription, next]);
     // The stored window duration is authoritative, independently of the preset label.
     await env.owner.query(`INSERT INTO public.subscription_pause_windows(id,subscription_id,pause_preset,starts_at,ends_at,idempotency_key)
       VALUES($1::uuid,$2,'2_weeks',$3,$4,$1::uuid::text)`, [window, f.subscription, start, end]);
@@ -42,6 +46,174 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     return call(env.runtime, "subscription_command_apply", [f.actor, f.client, key, f.subscription,
       "set_pause_resume_date", { actorKind: "customer", ...payload }, now]);
   }
+  async function transaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T> {
+    const db = await env.runtime.connect();
+    try {
+      await db.query("BEGIN");
+      const result = await work(db);
+      await db.query("COMMIT");
+      return result;
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+  const clockRefusal = { outcome: "refused", reason: "subscription_command_stale_request_clock" };
+  const cancel = { action: "cancel", reason: null, confirmedChargeTiming: false } as const;
+  const reactivate = { action: "reactivate", confirmedChargeTiming: true } as const;
+  const pause = { action: "pause", pausePreset: "2_weeks", reason: null, survey: null, saveOffer: null } as const;
+  function commandContext(f: { actor: string; client: string; subscription: string }, now: string) {
+    return { actor: { kind: "customer" as const, actorId: f.actor, clientId: f.client },
+      subscriptionId: f.subscription, now, idempotencyKey: randomUUID() };
+  }
+  function commands() {
+    return createPostgresSubscriptionCommands({ withTransaction: transaction,
+      futureTerms: async () => { throw new Error("unexpected_future_terms"); } });
+  }
+  it("refuses stale cancellation and reactivation while the chronological indefinite pause stays open", async () => {
+    const f = await subjectWithLines(), port = commands(), start = "2026-09-10T12:00:00Z";
+    const opening = await port.apply({ ...commandContext(f, start), ...pause });
+    expect(opening).toMatchObject({ outcome: "applied" });
+    const window = await env.owner.query("SELECT * FROM public.subscription_pause_windows WHERE subscription_id=$1", [f.subscription]);
+    const stale = commandContext(f, "2026-09-10T11:57:00Z");
+    expect.soft(await port.apply({ ...stale, ...cancel })).toEqual(clockRefusal);
+    expect.soft((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscription])).rows)
+      .toEqual([{ status: "paused" }]);
+    expect.soft((await env.owner.query("SELECT * FROM public.subscription_pause_windows WHERE subscription_id=$1", [f.subscription])).rows)
+      .toEqual(window.rows);
+    expect.soft((await env.owner.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1", [f.subscription])).rows)
+      .toEqual([{ id: "eventId" in opening ? opening.eventId : null }]);
+    expect(await port.apply({ ...commandContext(f, "2026-09-10T12:01:00Z"), ...cancel })).toMatchObject({ outcome: "applied" });
+    expect.soft(await port.apply({ ...commandContext(f, "2026-09-10T12:00:30Z"), ...reactivate })).toEqual(clockRefusal);
+    expect(await port.apply({ ...commandContext(f, "2026-09-10T12:02:00Z"), ...reactivate })).toMatchObject({ outcome: "applied" });
+    expect(await port.apply({ ...commandContext(f, "2026-09-10T12:03:00Z"), ...pause, pausePreset: "indefinite" }))
+      .toMatchObject({ outcome: "applied" });
+    expect(await run(days(start, 14))).toMatchObject({ resumed: 0, failed: 0 });
+    expect((await env.owner.query(`SELECT s.status,w.resumed_at,w.ends_at FROM public.subscriptions s
+      JOIN public.subscription_pause_windows w ON w.subscription_id=s.id
+      WHERE s.id=$1 AND w.pause_preset='indefinite'`, [f.subscription])).rows)
+      .toEqual([{ status: "paused", resumed_at: null, ends_at: null }]);
+  });
+  it("checks the direct lifecycle overload against closed windows and dunning events after replay", async () => {
+    const f = await paused(), key = randomUUID();
+    await env.owner.query("UPDATE public.subscription_pause_windows SET resumed_at=starts_at WHERE id=$1", [f.window]);
+    const direct = (action: string, now: string | null, requestKey = randomUUID()) => call(env.runtime,
+      "subscription_apply_lifecycle_action", [f.client, requestKey, f.subscription, action, {}, now]);
+    await expect(direct("cancel", days(AT, -1))).rejects.toMatchObject({ code: "22023", message: clockRefusal.reason });
+    await expect(direct("cancel", null)).rejects.toMatchObject({ code: "23502", column: "updated_at" });
+    for (const invalid of ["infinity", "-infinity"]) {
+      await expect(direct("cancel", invalid)).rejects.toMatchObject({ code: "22023", message: "subscription_command_invalid_input" });
+    }
+    await env.owner.query(`INSERT INTO public.subscription_events(subscription_id,event_type,occurred_at,idempotency_key)
+      VALUES($1,'dunning_ladder_exhausted',$2,$3)`, [f.subscription, days(AT, 2), randomUUID()]);
+    await expect(direct("cancel", days(AT, 1))).rejects.toMatchObject({ code: "22023", message: clockRefusal.reason });
+    const applied = await direct("cancel", days(AT, 2), key);
+    expect(applied.subscriptionAction).toMatchObject({ status: "applied" });
+    expect((await direct("cancel", days(AT, -1), key)).subscriptionAction)
+      .toMatchObject({ status: "replayed", eventId: applied.subscriptionAction.eventId });
+  });
+  it("refuses an older extension without a receipt and replays the newer edit", async () => {
+    const f = await paused(), port = commands();
+    const newer = { ...commandContext(f, days(AT, 2)), action: "set_pause_resume_date", mode: "extend" } as const;
+    const applied = await port.apply(newer);
+    expect(applied).toMatchObject({ outcome: "applied" });
+    const stale = commandContext(f, days(AT, 1));
+    const before = await lifecycleRows(env.owner);
+    expect.soft(await port.apply({ ...newer, ...stale })).toEqual(clockRefusal);
+    expect(await lifecycleRows(env.owner)).toEqual(before);
+    expect((await env.owner.query("SELECT ends_at FROM public.subscription_pause_windows WHERE id=$1", [f.window])).rows)
+      .toEqual([{ ends_at: new Date(days(f.end, 14)) }]);
+    expect((await env.owner.query("SELECT id FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2",
+      [f.actor, stale.idempotencyKey])).rows).toEqual([]);
+    expect(await port.apply({ ...newer, now: stale.now })).toEqual({ ...applied, outcome: "replayed" });
+    expect((await env.owner.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1", [f.subscription])).rows).toHaveLength(1);
+  });
+  it("refuses an edit before a past-dated window as an invalid window", async () => {
+    const f = await paused();
+    const before = await lifecycleRows(env.owner);
+    expect(await dateEdit(f, { mode: "extend" }, days(AT, -1))).toEqual({
+      status: "refused", reason: "subscription_command_invalid_pause_resume_window",
+    });
+    expect(await lifecycleRows(env.owner)).toEqual(before);
+  });
+  it.each([
+    ["window", `INSERT INTO public.subscription_pause_windows
+      (subscription_id,pause_preset,starts_at,resumed_at,idempotency_key,created_at)
+      VALUES($1,'indefinite',$2,$2,$3,'infinity')`],
+    ["event", `INSERT INTO public.subscription_events
+      (subscription_id,event_type,occurred_at,idempotency_key,created_at)
+      VALUES($1,'subscription.customer_self_service.cancel',$2,$3,'infinity')`],
+  ])("ignores a historical %s with infinite created_at", async (_history, insert) => {
+    const f = await subjectWithLines();
+    await env.owner.query(insert, [f.subscription, days(AT, 1), randomUUID()]);
+    expect(await commands().apply({ ...commandContext(f, AT), ...pause })).toMatchObject({ outcome: "applied" });
+  });
+  it("ignores future and non-finite history for a pause and cancel at the database clock", async () => {
+    const f = await subjectWithLines(), port = commands();
+    await env.owner.query(`INSERT INTO public.subscription_pause_windows
+      (subscription_id,pause_preset,starts_at,resumed_at,idempotency_key)
+      VALUES($1,'indefinite',now()+interval '1 day',now()+interval '1 day',$2)`, [f.subscription, randomUUID()]);
+    await env.owner.query(`INSERT INTO public.subscription_events(subscription_id,event_type,occurred_at,idempotency_key)
+      SELECT $1,'subscription.customer_self_service.cancel',t,$2||ord
+      FROM unnest(ARRAY[now()+interval '1 day','infinity','-infinity']) WITH ORDINALITY AS times(t,ord)`,
+    [f.subscription, randomUUID()]);
+    const databaseClock = async () => (await env.owner.query<{ clock: Date }>(
+      "SELECT date_trunc('milliseconds',now()) AS clock")).rows[0].clock.toISOString();
+    expect(await port.apply({ ...commandContext(f, await databaseClock()), ...pause })).toMatchObject({ outcome: "applied" });
+    expect(await port.apply({ ...commandContext(f, await databaseClock()), ...cancel })).toMatchObject({ outcome: "applied" });
+  });
+  it.each(["REPEATABLE READ", "SERIALIZABLE"] as const)("applies fresh date edits and replays under %s", async isolation => {
+    const f = await paused(), body = { actorKind: "customer", mode: "extend" }, key = randomUUID();
+    const applied = await dateEdit(f, body, days(AT, 2), key);
+    const db = await env.runtime.connect();
+    try {
+      await db.query(`BEGIN ISOLATION LEVEL ${isolation}`);
+      const edit = (requestKey: string, now: string | null) => call(db, "subscription_command_apply",
+        [f.actor, f.client, requestKey, f.subscription, "set_pause_resume_date", body, now]);
+      expect(await edit(key, AT)).toMatchObject({ status: "replayed", eventId: applied.eventId });
+      expect(await edit(randomUUID(), days(AT, 3))).toMatchObject({ status: "applied" });
+      await expect(edit(key, null)).rejects.toMatchObject({
+        code: "22023", message: "subscription_command_invalid_input",
+      });
+    } finally {
+      await db.query("ROLLBACK");
+      db.release();
+    }
+  });
+  it.each(["READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"] as const)(
+    "prevents a waiting cancel from missing a concurrent date edit under %s", async isolation => {
+      const f = await paused();
+      const holder = await env.runtime.connect(), waiter = await env.runtime.connect();
+      let pending: ReturnType<typeof call> | undefined;
+      try {
+        await waiter.query(`BEGIN ISOLATION LEVEL ${isolation}`);
+        await waiter.query("SELECT now()");
+        await holder.query("BEGIN");
+        const { pid } = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0];
+        await holder.query("SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE", [f.subscription]);
+        pending = call(waiter, "subscription_command_apply", [f.actor, f.client, randomUUID(), f.subscription, "cancel", {}, f.end]);
+        void pending.catch(() => undefined);
+        await expect.poll(async () => (await env.owner.query(`SELECT EXISTS (
+          SELECT 1 FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid))
+        ) AS blocked`, [pid])).rows[0].blocked, { timeout: 5000 }).toBe(true);
+        expect(await call(holder, "subscription_command_apply", [f.actor, f.client, randomUUID(), f.subscription,
+          "set_pause_resume_date", { actorKind: "customer", mode: "extend" }, f.end])).toMatchObject({ status: "applied" });
+        await holder.query("COMMIT");
+        if (isolation === "READ COMMITTED") {
+          expect(await pending).toEqual({ status: "refused", reason: clockRefusal.reason });
+        } else {
+          await expect(pending).rejects.toMatchObject({ code: "40001" });
+        }
+      } finally {
+        await holder.query("ROLLBACK");
+        await pending?.catch(() => undefined);
+        await waiter.query("ROLLBACK");
+        holder.release();
+        waiter.release();
+      }
+    });
   it("sets and extends the same window and replays its actor receipt after timed resume", async () => {
     const request = "2030-01-31T00:00:00.125Z", next = "2030-02-20T00:00:00.125Z";
     const f = await paused("2030-01-30T00:00:00.125Z", next);
@@ -296,11 +468,6 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     await env.owner.query("UPDATE public.subscription_pause_windows SET ends_at=$2 WHERE id=$1", [window, days(AT, 7)]);
     const f = { ...seed, subscription, window, start: AT, end: days(AT, 7), next: days(AT, 14) }, shifted = days(AT, 21);
     await resumed(f, f.end, shifted);
-    async function transaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T> {
-      const db = await env.runtime.connect();
-      try { await db.query("BEGIN"); const result = await work(db); await db.query("COMMIT"); return result; }
-      catch (error) { await db.query("ROLLBACK"); throw error; } finally { db.release(); }
-    }
     const codec = createNativeRenewalCodec(), store = createPostgresRenewalStore(env.runtime, codec, transaction);
     const rail = createPostgresSandboxRenewalRail(env.runtime, { scenario: "succeeded", now: () => shifted }), execute = vi.spyOn(rail, "execute");
     const lifecycle = createPostgresRetryLifecycleBinding({ executor: env.runtime, withTransaction: transaction,
