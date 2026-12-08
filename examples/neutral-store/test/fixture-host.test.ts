@@ -1591,3 +1591,16 @@ test('non-Vite host SIGTERM drains an active in-flight HTTP request cleanly', re
   const exited = await child.exit();
   assert.equal(exited.status, 0);
 });
+
+test('the watched dev host entry keeps the mounted-credential refusals of the direct host entry', () => {
+  for (const args of [['--data-mode', 'fixture', '--port', '4393'], ['--port', '0']]) {
+    const direct = spawnSync(process.execPath, ['--experimental-strip-types', 'host/server.ts', ...args],
+      { cwd: root, encoding: 'utf8', env: { ...env, OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1' }, timeout: 30_000 });
+    const watched = spawnSync(process.execPath, ['--experimental-strip-types', 'dev.mjs', '--serve-host', ...args],
+      { cwd: root, encoding: 'utf8', env: { ...env, OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1' }, timeout: 30_000 });
+    assert.notEqual(direct.status, 0, `direct entry must refuse ${args.join(' ')}`);
+    assert.equal(watched.status, direct.status, `watched entry must refuse ${args.join(' ')} like the direct entry: ${watched.stderr}`);
+    const code = /starter_[a-z_]+/u.exec(direct.stderr)?.[0];
+    assert.ok(code && watched.stderr.includes(code), `same refusal code expected (${code}): ${watched.stderr}`);
+  }
+});
