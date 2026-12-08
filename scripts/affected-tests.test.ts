@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -634,5 +634,76 @@ describe("affected-tests", () => {
         separate: [],
       },
     });
+  });
+
+  it("caches static specifiers on disk, invalidates on (mtimeMs, size) change, respects CI/NO_CACHE bypass, and recovers from corrupt cache", () => {
+    const dir = createTempRepo({
+      "src/a.ts": "export const a = 1;\n",
+      "src/b.ts": "export const b = 2;\n",
+      "src/feature.test.ts": 'import { a } from "./a";\nexport const x = a;\n',
+    });
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    const cacheFile = join(dir, ".context/scratch/affected-import-cache.json");
+
+    // 1. CI=true and OPENLUP_PREFLIGHT_NO_CACHE=1 bypass disk cache without writing it.
+    expect(
+      findAffectedTests({ changedFiles: ["src/a.ts"], rootDir: dir, env: { CI: "true" } }).affectedTests,
+    ).toEqual([{ path: "src/feature.test.ts", reasons: ["import-graph"] }]);
+    expect(existsSync(cacheFile)).toBe(false);
+
+    expect(
+      findAffectedTests({ changedFiles: ["src/a.ts"], rootDir: dir, env: { OPENLUP_PREFLIGHT_NO_CACHE: "1" } }).affectedTests,
+    ).toEqual([{ path: "src/feature.test.ts", reasons: ["import-graph"] }]);
+    expect(existsSync(cacheFile)).toBe(false);
+
+    // 2. Local run populates the disk cache.
+    expect(
+      findAffectedTests({ changedFiles: ["src/a.ts"], rootDir: dir, env: {} }).affectedTests,
+    ).toEqual([{ path: "src/feature.test.ts", reasons: ["import-graph"] }]);
+    expect(existsSync(cacheFile)).toBe(true);
+    const cached = JSON.parse(readFileSync(cacheFile, "utf8")) as {
+      schemaVersion: number;
+      files: Record<string, { mtimeMs: number; size: number; specifiers: string[] }>;
+    };
+    expect(cached.schemaVersion).toBe(1);
+    expect(cached.files["src/feature.test.ts"]?.specifiers).toEqual(["./a"]);
+
+    // 3. Cache hit serves cached specifiers when (mtimeMs, size) match; bypass ignores stale cache.
+    cached.files["src/feature.test.ts"]!.specifiers = ["./b"];
+    writeFileSync(cacheFile, JSON.stringify(cached), "utf8");
+    expect(
+      findAffectedTests({ changedFiles: ["src/b.ts"], rootDir: dir, env: {} }).affectedTests,
+    ).toEqual([{ path: "src/feature.test.ts", reasons: ["import-graph"] }]);
+    expect(
+      findAffectedTests({ changedFiles: ["src/b.ts"], rootDir: dir, env: { OPENLUP_PREFLIGHT_NO_CACHE: "1" } }).affectedTests,
+    ).toEqual([]);
+
+    // 4. Updating the file invalidates the entry and re-extracts specifiers.
+    writeFileSync(join(dir, "src/feature.test.ts"), 'import { a } from "./a";\nimport { b } from "./b";\nexport const x = a + b;\n', "utf8");
+    expect(
+      findAffectedTests({ changedFiles: ["src/a.ts"], rootDir: dir, env: {} }).affectedTests,
+    ).toEqual([{ path: "src/feature.test.ts", reasons: ["import-graph"] }]);
+    const refreshed = JSON.parse(readFileSync(cacheFile, "utf8")) as {
+      files: Record<string, { specifiers: string[] }>;
+    };
+    expect(refreshed.files["src/feature.test.ts"]?.specifiers).toEqual(["./a", "./b"]);
+
+    // 5. Corrupt JSON, array files, and mismatched schemaVersion recover cleanly.
+    for (const badPayload of [
+      "{not-valid-json",
+      JSON.stringify({ schemaVersion: 1, files: [] }),
+      JSON.stringify({ schemaVersion: 99, files: { "src/feature.test.ts": { mtimeMs: 0, size: 0, specifiers: [] } } }),
+    ]) {
+      writeFileSync(cacheFile, badPayload, "utf8");
+      expect(
+        findAffectedTests({ changedFiles: ["src/b.ts"], rootDir: dir, env: {} }).affectedTests,
+      ).toEqual([{ path: "src/feature.test.ts", reasons: ["import-graph"] }]);
+      const recovered = JSON.parse(readFileSync(cacheFile, "utf8")) as {
+        schemaVersion: number;
+        files: Record<string, { specifiers: string[] }>;
+      };
+      expect(recovered.schemaVersion).toBe(1);
+      expect(recovered.files["src/feature.test.ts"]?.specifiers).toEqual(["./a", "./b"]);
+    }
   });
 });
