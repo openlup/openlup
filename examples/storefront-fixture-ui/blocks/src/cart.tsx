@@ -290,7 +290,7 @@ export function CartView({
         <>
           <StateLine anchor={presentation.anchor} locale={locale} />
 
-          {presentation.transportError && (
+          {(presentation.transportError || presentation.anchor === quoteStateAnchors.quote_unavailable) && (
             <div className="refusal" role="alert">
               <strong>{locale === 'pl' ? 'Nie udało się pobrać wyceny.' : 'Quote could not be loaded.'}</strong>
             </div>

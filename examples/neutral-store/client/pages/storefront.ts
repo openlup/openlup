@@ -378,7 +378,7 @@ export function cartPage(context: PageContext): HTMLElement {
       statusLine.textContent = '';
     }
     const rawQuote = rawQuotes.get(cartKey(cart));
-    if (presentation.transportError) {
+    if (presentation.transportError || presentation.anchor === storefrontAnchor.state.quote_unavailable) {
       result.replaceChildren(el('p', {}, snapshot.errorCode && isQuoteRefusalCode(snapshot.errorCode)
         ? quoteRefusalCopy[context.locale][snapshot.errorCode]
         : quoteCopy[context.locale].unavailable));
