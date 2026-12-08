@@ -30,10 +30,10 @@ const hostBanner = /^Neutral store local candidate: (http:\/\/127\.0\.0\.1:\d+)$
 const extractedTestTimeoutMs = 600_000;
 
 /** Run an extracted application's default test discovery with an empty environment and report its failing tests. */
-async function passExtractedSuite(target: string): Promise<string> {
+async function passExtractedSuite(target: string, signal?: AbortSignal): Promise<string> {
   return await new Promise<string>((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, ['--experimental-strip-types', '--test'], {
-      cwd: target, env: {}, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: target, env: {}, stdio: ['ignore', 'pipe', 'pipe'], signal, killSignal: 'SIGTERM',
     });
     let stdout = '';
     let stderr = '';
@@ -42,10 +42,10 @@ async function passExtractedSuite(target: string): Promise<string> {
     child.stdout?.on('data', chunk => { stdout += chunk; });
     child.stderr?.on('data', chunk => { stderr += chunk; });
     child.once('error', rejectPromise);
-    child.once('close', (status) => {
+    child.once('close', (status, exitSignal) => {
       try {
         const failureReport = stdout.indexOf('✖ failing tests:');
-        assert.equal(status, 0, stdout.slice(Math.max(0, failureReport)) + stderr);
+        assert.equal(status, 0, `extracted suite exited status=${status} signal=${exitSignal}\n${stdout.slice(Math.max(0, failureReport))}${stderr}`);
         assert.match(stdout, /fail 0/);
         resolvePromise(stdout);
       } catch (error) {
@@ -1528,8 +1528,8 @@ test('extraction refuses unknown, duplicated or incomplete flags and release inp
 
 
 describe('concurrent extracted market suites', { concurrency: 2 }, () => {
-  test('a Polish-only owned market passes the extracted starter tests', { timeout: extractedTestTimeoutMs }, () => withExtractedMarket(async target => {
-    await passExtractedSuite(target);
+  test('a Polish-only owned market passes the extracted starter tests', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket(async target => {
+    await passExtractedSuite(target, t.signal);
   }));
 
   test('a third owned-only registry supplies the host default and shared offer rules', { timeout: extractedTestTimeoutMs }, async t => {
@@ -1571,7 +1571,7 @@ export function selectConfiguration(id: string = defaultConfigurationId): StoreC
     const proofPath = resolve(target, 'owned/storefront-proof.json');
     const proof = JSON.parse(await readFile(proofPath, 'utf8'));
     await writeFile(proofPath, JSON.stringify({ ...proof, configurations: [config.id] }, null, 2) + '\n');
-    await passExtractedSuite(target);
+    await passExtractedSuite(target, t.signal);
     const probe = createServer();
     probe.listen(0, '127.0.0.1');
     await once(probe, 'listening');
