@@ -234,10 +234,11 @@ operational pilot gate, and OpenLup makes no legal or tax compliance claim. The
 [storefront capability list](packages/core/docs/guide/reference/storefront-capabilities.md)
 states what a selling store may need and whether this version supports it.
 
-U.S. market readiness is the current priority. The settings configurator,
-provider recipes, storefront rails and hostability (hosted runs and provider
-portability) follow; the [roadmap](ROADMAP.md) carries status and order, which
-are plans rather than release commitments.
+U.S. market readiness is the current priority. Provider recipes and storefront
+rails are in active development alongside it; the settings configurator and
+hostability (hosted runs and provider portability) follow. The
+[roadmap](ROADMAP.md) carries status and order, which are plans rather than
+release commitments.
 
 Read [current limits](packages/core/docs/guide/reference/limits.md) and [versioning and stability](packages/core/docs/guide/reference/stability.md).
 
