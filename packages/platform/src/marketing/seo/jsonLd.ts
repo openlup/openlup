@@ -163,35 +163,70 @@ function assertProductOfferFacts(offer: ProductOfferFacts, index: number): void 
 }
 
 /**
+ * Schema.org `UnitPriceSpecification` node emitted for subscription offer pricing.
+ *
+ * @experimental
+ */
+export interface UnitPriceSpecificationLd {
+  "@type": "UnitPriceSpecification";
+  price: string;
+  priceCurrency: string;
+  priceType?: string;
+  referenceQuantity?: { "@type": "QuantitativeValue"; value: number; unitCode: "DAY" };
+  billingDuration?: number;
+}
+
+/**
+ * Schema.org `Offer` node emitted by `productWithOffersLd`.
+ *
+ * @experimental
+ */
+export interface ProductOfferLd {
+  "@type": "Offer";
+  "@id": string;
+  price: string;
+  priceCurrency: string;
+  availability: string;
+  url: string;
+  priceSpecification?: UnitPriceSpecificationLd[];
+  shippingDetails?: { "@id": string };
+  hasMerchantReturnPolicy?: { "@id": string };
+}
+
+/**
  * Build a Schema.org `Product` node carrying quoted `Offer` entries per purchase mode.
  *
  * @experimental
  */
-export function productWithOffersLd(origin: string, product: ProductFacts, offers: readonly ProductOfferFacts[]) {
+export function productWithOffersLd(
+  origin: string,
+  product: ProductFacts,
+  offers: readonly ProductOfferFacts[],
+): ReturnType<typeof productLd> & { offers: ProductOfferLd[] } {
   if (!Array.isArray(offers) || offers.length === 0) {
     throw new TypeError("productWithOffersLd: at least one quoted offer is required.");
   }
   const baseUrl = product.url.replace(/\/$/, "");
   return {
     ...productLd(origin, product),
-    offers: offers.map((offer, index) => {
+    offers: offers.map((offer, index): ProductOfferLd => {
       assertProductOfferFacts(offer, index);
       const price = offer.price.trim();
       const priceCurrency = offer.priceCurrency.trim();
       const url = offer.url.trim();
-      const recurringSpec = offer.mode === "subscription" ? {
+      const recurringSpec: { priceSpecification?: UnitPriceSpecificationLd[] } = offer.mode === "subscription" ? {
         priceSpecification: [
           ...(offer.recurringPrice!.trim() !== price ? [{
-            "@type": "UnitPriceSpecification",
+            "@type": "UnitPriceSpecification" as const,
             price,
             priceCurrency,
             priceType: "https://schema.org/SalePrice",
           }] : []),
           {
-            "@type": "UnitPriceSpecification",
+            "@type": "UnitPriceSpecification" as const,
             price: offer.recurringPrice!.trim(),
             priceCurrency,
-            referenceQuantity: { "@type": "QuantitativeValue", value: 1, unitCode: "DAY" },
+            referenceQuantity: { "@type": "QuantitativeValue" as const, value: 1, unitCode: "DAY" as const },
             billingDuration: offer.billingDurationDays!,
           },
         ],

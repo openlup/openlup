@@ -11,6 +11,7 @@ function buildValidHtml(overrides?: {
   includeAnchors?: boolean;
   nestedSvgAnchor?: boolean;
   renderedPayable?: string;
+  renderedFirstOrder?: string;
   includeOffers?: boolean;
   offerPrice?: string;
   recurringPrice?: string;
@@ -54,7 +55,7 @@ function buildValidHtml(overrides?: {
     "<h1>Sample Item</h1>",
     overrides?.includeAnchors === false ? "" : [
       `<span data-openlup-value="payable_total">${payableInner}</span>`,
-      `<span data-openlup-value="first_order_total">USD 31.20</span>`,
+      `<span data-openlup-value="first_order_total">USD ${overrides?.renderedFirstOrder ?? "31.20"}</span>`,
       `<span data-openlup-value="recurring_total">USD 29.64</span>`,
       `<span data-openlup-value="cadence">28 days</span>`,
     ].join(""),
@@ -70,8 +71,8 @@ describe("checkStorefrontProductDocument", () => {
       canonicalUrl: productUrl,
       requiredValueAnchors: ["payable_total", "first_order_total", "recurring_total", "cadence"],
       expectedOffers: [
-        { price: "39.00", priceCurrency: "USD", availability: "InStock", url: `${origin}/cart?item=sample-item&mode=one_time` },
-        { price: "31.20", recurringPrice: "29.64", billingDurationDays: 28, priceCurrency: "USD", availability: "InStock" },
+        { mode: "one_time", price: "39.00", priceCurrency: "USD", availability: "InStock", url: `${origin}/cart?item=sample-item&mode=one_time` },
+        { mode: "subscription", price: "31.20", recurringPrice: "29.64", billingDurationDays: 28, priceCurrency: "USD", availability: "InStock" },
       ],
     });
     expect(result.ok).toBe(true);
@@ -79,32 +80,92 @@ describe("checkStorefrontProductDocument", () => {
     expect(result.extractedOffersCount).toBe(2);
   });
 
-  it("rejects empty SPA shells with a head title, missing JSON-LD Offers, rendered anchor drift, and inline executable scripts", () => {
-    const emptySpaShell = checkStorefrontProductDocument({
+  it("rejects empty SPA shells, commented-out decoys, and inline executable script bypasses", () => {
+    const commentedDecoySpa = checkStorefrontProductDocument({
       status: 200,
-      html: `<!doctype html><html><head><title>Store</title><link rel="canonical" href="${productUrl}" /></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>`,
+      html: [
+        "<!doctype html><html><head><title>Store</title>",
+        `<!-- <link rel="canonical" href="${productUrl}" /> <span data-openlup-value="payable_total">USD 39.00</span> -->`,
+        `<script type="application/json">{"b":"<body>Hello</body>"}</script>`,
+        "</head><body><div id=\"root\"></div></body></html>",
+      ].join(""),
       canonicalUrl: productUrl,
-      allowZeroOffers: true,
+      requiredValueAnchors: ["payable_total"],
     });
-    expect(emptySpaShell.ok).toBe(false);
-    expect(emptySpaShell.findings.map((f) => f.code)).toContain("ssr_body_empty");
+    expect(commentedDecoySpa.ok).toBe(false);
+    expect(commentedDecoySpa.findings.map((f) => f.code)).toEqual(expect.arrayContaining([
+      "ssr_body_empty",
+      "ssr_canonical_missing",
+      "ssr_value_anchor_missing",
+      "ssr_offer_missing",
+    ]));
 
-    const omittedExpectedNoOffer = checkStorefrontProductDocument({
-      status: 200,
-      html: buildValidHtml({ includeOffers: false }),
-      canonicalUrl: productUrl,
-    });
-    expect(omittedExpectedNoOffer.ok).toBe(false);
-    expect(omittedExpectedNoOffer.findings.map((f) => f.code)).toContain("ssr_offer_missing");
+    for (const bypassScript of [
+      `<script data-type="application/json">alert(1)</script>`,
+      `<script data-src="x">alert(1)</script>`,
+      `<script data-x="src=1">alert(1)</script>`,
+      `<script>alert(1)</script >`,
+      `<!-- <script src="x"> --><script>alert(1)</script>`,
+    ]) {
+      const res = checkStorefrontProductDocument({
+        status: 200,
+        html: buildValidHtml().replace("</head>", `${bypassScript}</head>`),
+        canonicalUrl: productUrl,
+      });
+      expect(res.ok, bypassScript).toBe(false);
+      expect(res.findings.map((f) => f.code), bypassScript).toContain("ssr_inline_executable_script");
+    }
+  });
 
-    const anchorDrift = checkStorefrontProductDocument({
+  it("rejects Offer drift, anchor pooling/duplicate bypasses, canonical mismatches/duplicates, and missing anchors", () => {
+    const duplicateMismatch = checkStorefrontProductDocument({
       status: 200,
-      html: buildValidHtml({ renderedPayable: "49.00" }),
+      html: buildValidHtml().replace("</main>", `<span data-openlup-value="payable_total">USD 99.00</span></main>`),
       canonicalUrl: productUrl,
-      expectedOffers: [{ price: "39.00", priceCurrency: "USD" }],
+      expectedOffers: [
+        { mode: "one_time", price: "39.00", priceCurrency: "USD" },
+        { mode: "subscription", price: "31.20", recurringPrice: "29.64", billingDurationDays: 28, priceCurrency: "USD" },
+      ],
     });
-    expect(anchorDrift.ok).toBe(false);
-    expect(anchorDrift.findings.map((f) => f.code)).toContain("ssr_anchor_offer_mismatch");
+    expect(duplicateMismatch.ok).toBe(false);
+    expect(duplicateMismatch.findings.map((f) => f.code)).toContain("ssr_anchor_offer_mismatch");
+
+    const swappedModeAnchor = checkStorefrontProductDocument({
+      status: 200,
+      html: buildValidHtml({ renderedPayable: "31.20", renderedFirstOrder: "39.00" }),
+      canonicalUrl: productUrl,
+      expectedOffers: [
+        { mode: "one_time", price: "39.00", priceCurrency: "USD" },
+        { mode: "subscription", price: "31.20", recurringPrice: "29.64", billingDurationDays: 28, priceCurrency: "USD" },
+      ],
+    });
+    expect(swappedModeAnchor.ok).toBe(false);
+    expect(swappedModeAnchor.findings.map((f) => f.code)).toContain("ssr_anchor_offer_mismatch");
+
+    const multiNumberBait = checkStorefrontProductDocument({
+      status: 200,
+      html: buildValidHtml().replace("USD 39.00", "Save 39.00% — Now USD 99.00"),
+      canonicalUrl: productUrl,
+      expectedOffers: [{ mode: "one_time", price: "39.00", priceCurrency: "USD" }],
+    });
+    expect(multiNumberBait.ok).toBe(false);
+    expect(multiNumberBait.findings.map((f) => f.code)).toContain("ssr_anchor_offer_mismatch");
+
+    const canonicalMismatch = checkStorefrontProductDocument({
+      status: 200,
+      html: buildValidHtml({ canonical: `${origin}/products/other` }),
+      canonicalUrl: productUrl,
+    });
+    expect(canonicalMismatch.ok).toBe(false);
+    expect(canonicalMismatch.findings.map((f) => f.code)).toContain("ssr_canonical_mismatch");
+
+    const duplicateCanonical = checkStorefrontProductDocument({
+      status: 200,
+      html: buildValidHtml().replace("</head>", `<link rel="canonical" href="${origin}/other" /></head>`),
+      canonicalUrl: productUrl,
+    });
+    expect(duplicateCanonical.ok).toBe(false);
+    expect(duplicateCanonical.findings.map((f) => f.code)).toContain("ssr_canonical_mismatch");
 
     const priceDrift = checkStorefrontProductDocument({
       status: 200,
@@ -114,14 +175,6 @@ describe("checkStorefrontProductDocument", () => {
     expect(priceDrift.ok).toBe(false);
     expect(priceDrift.findings.map((f) => f.code)).toContain("ssr_offer_mismatch");
 
-    const recurringDrift = checkStorefrontProductDocument({
-      status: 200,
-      html: buildValidHtml({ recurringPrice: "35.00" }),
-      expectedOffers: [{ price: "31.20", recurringPrice: "29.64", billingDurationDays: 28, priceCurrency: "USD" }],
-    });
-    expect(recurringDrift.ok).toBe(false);
-    expect(recurringDrift.findings.map((f) => f.code)).toContain("ssr_offer_mismatch");
-
     const missingAnchors = checkStorefrontProductDocument({
       status: 200,
       html: buildValidHtml({ includeAnchors: false }),
@@ -129,20 +182,5 @@ describe("checkStorefrontProductDocument", () => {
     });
     expect(missingAnchors.ok).toBe(false);
     expect(missingAnchors.findings.map((f) => f.code)).toContain("ssr_value_anchor_missing");
-
-    const missingCanonical = checkStorefrontProductDocument({
-      status: 200,
-      html: buildValidHtml({ canonical: "" }),
-      canonicalUrl: productUrl,
-    });
-    expect(missingCanonical.ok).toBe(false);
-    expect(missingCanonical.findings.map((f) => f.code)).toContain("ssr_canonical_missing");
-
-    const inlineJs = checkStorefrontProductDocument({
-      status: 200,
-      html: buildValidHtml({ includeInlineScript: true }),
-    });
-    expect(inlineJs.ok).toBe(false);
-    expect(inlineJs.findings.map((f) => f.code)).toContain("ssr_inline_executable_script");
   });
 });

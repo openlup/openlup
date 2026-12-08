@@ -5,6 +5,7 @@
  * @experimental
  */
 export interface StorefrontExpectedOffer {
+  readonly mode?: "one_time" | "subscription";
   readonly price: string;
   readonly priceCurrency: string;
   readonly availability?: "InStock" | "OutOfStock" | "PreOrder";
@@ -55,11 +56,9 @@ const isJsonRecord = (value: unknown): value is JsonRecord =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const NON_EXECUTABLE_SCRIPT_TYPES = new Set(["application/ld+json", "application/json"]);
-
-function readAttribute(attrs: string, name: string): string | null {
-  const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "iu").exec(attrs);
-  return match ? (match[1] ?? match[2] ?? "") : null;
-}
+const VOID_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+]);
 
 function collectNodes(value: unknown, nodes: JsonRecord[]): void {
   if (Array.isArray(value)) {
@@ -108,62 +107,202 @@ function offerMatchesExpected(offer: JsonRecord, expected: StorefrontExpectedOff
   return true;
 }
 
-function extractValueAnchors(html: string): Map<string, string[]> {
-  const anchors = new Map<string, string[]>();
-  const openTagPattern = /<([a-z][a-z0-9-]*)\b([^>]*\bdata-openlup-value\s*=\s*(?:"[^"]*"|'[^']*')[^>]*)>/giu;
-  for (const match of html.matchAll(openTagPattern)) {
-    const tag = (match[1] ?? "").toLowerCase();
-    const attrs = match[2] ?? "";
-    if (attrs.trimEnd().endsWith("/")) continue;
-    const name = readAttribute(attrs, "data-openlup-value")?.trim() ?? "";
-    if (!name) continue;
-
-    const startIndex = (match.index ?? 0) + match[0].length;
-    const tagBoundary = new RegExp(`<(/?)(${tag})\\b[^>]*>`, "giu");
-    tagBoundary.lastIndex = startIndex;
-    let depth = 1;
-    let endIndex = -1;
-    for (const inner of html.matchAll(tagBoundary)) {
-      if ((inner[0] ?? "").trimEnd().endsWith("/>")) continue;
-      depth += inner[1] === "/" ? -1 : 1;
-      if (depth === 0) {
-        endIndex = inner.index ?? -1;
-        break;
+function parseAttributes(raw: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  let i = 0;
+  const len = raw.length;
+  while (i < len) {
+    while (i < len && /[\s/]/u.test(raw[i]!)) i++;
+    if (i >= len) break;
+    const nameStart = i;
+    while (i < len && !/[\s=/>]/u.test(raw[i]!)) i++;
+    const name = raw.slice(nameStart, i).toLowerCase();
+    if (!name) {
+      i++;
+      continue;
+    }
+    while (i < len && /\s/u.test(raw[i]!)) i++;
+    let value = "";
+    if (i < len && raw[i] === "=") {
+      i++;
+      while (i < len && /\s/u.test(raw[i]!)) i++;
+      if (i < len && (raw[i] === "\"" || raw[i] === "'")) {
+        const quote = raw[i]!;
+        i++;
+        const valStart = i;
+        while (i < len && raw[i] !== quote) i++;
+        value = raw.slice(valStart, i);
+        if (i < len && raw[i] === quote) i++;
+      } else {
+        const valStart = i;
+        while (i < len && !/[\s>]/u.test(raw[i]!)) i++;
+        value = raw.slice(valStart, i);
       }
     }
-    if (endIndex < startIndex) continue;
-
-    const innerText = html
-      .slice(startIndex, endIndex)
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, "")
-      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, "")
-      .replace(/<!--[\s\S]*?-->/gu, "")
-      .replace(/<[^>]+>/gu, " ")
-      .replace(/\s+/gu, " ")
-      .trim();
-    if (innerText.length > 0) {
-      const existing = anchors.get(name) ?? [];
-      existing.push(innerText);
-      anchors.set(name, existing);
-    }
+    if (!attrs.has(name)) attrs.set(name, value);
   }
-  return anchors;
+  return attrs;
 }
 
-function textMatchesAmount(rendered: string, amount: string): boolean {
-  const normalizedTarget = Number(amount);
+function findTagEnd(html: string, start: number): number {
+  let quote: string | null = null;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "\"" || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+interface ScannedDocument {
+  readonly hasBodyTag: boolean;
+  readonly bodyVisibleText: string;
+  readonly scripts: readonly { attrs: Map<string, string>; body: string }[];
+  readonly canonicalHrefs: readonly string[];
+  readonly valueAnchors: ReadonlyMap<string, readonly string[]>;
+}
+
+function scanHtmlDocument(html: string): ScannedDocument {
+  const scripts: { attrs: Map<string, string>; body: string }[] = [];
+  const canonicalHrefs: string[] = [];
+  const valueAnchors = new Map<string, string[]>();
+  const bodyChunks: string[] = [];
+  const nonHeadFallbackChunks: string[] = [];
+  const activeAnchors: { tag: string; name: string; chunks: string[] }[] = [];
+
+  let hasBodyTag = false;
+  let headDepth = 0;
+  let bodyDepth = 0;
+  let i = 0;
+
+  while (i < html.length) {
+    if (html.startsWith("<!--", i)) {
+      const endComment = html.indexOf("-->", i + 4);
+      i = endComment === -1 ? html.length : endComment + 3;
+      continue;
+    }
+    if (html[i] === "<") {
+      if (html.startsWith("</", i)) {
+        const closeEnd = findTagEnd(html, i + 2);
+        if (closeEnd === -1) break;
+        const closeTag = html.slice(i + 2, closeEnd).trim().split(/\s+/u)[0]?.toLowerCase() ?? "";
+        if (closeTag === "head" && headDepth > 0) headDepth--;
+        if (closeTag === "body" && bodyDepth > 0) bodyDepth--;
+        for (let k = activeAnchors.length - 1; k >= 0; k--) {
+          if (activeAnchors[k]!.tag === closeTag) {
+            const [closed] = activeAnchors.splice(k, 1);
+            const text = closed!.chunks.join(" ").replace(/\s+/gu, " ").trim();
+            if (text) {
+              const list = valueAnchors.get(closed!.name) ?? [];
+              list.push(text);
+              valueAnchors.set(closed!.name, list);
+            }
+            break;
+          }
+        }
+        i = closeEnd + 1;
+        continue;
+      }
+
+      if (html.startsWith("<!", i) || html.startsWith("<?", i)) {
+        const declEnd = html.indexOf(">", i + 2);
+        i = declEnd === -1 ? html.length : declEnd + 1;
+        continue;
+      }
+
+      const nameMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])/u.exec(html.slice(i, i + 80));
+      if (nameMatch) {
+        const tag = nameMatch[1]!.toLowerCase();
+        const tagEnd = findTagEnd(html, i + 1 + nameMatch[1]!.length);
+        if (tagEnd === -1) break;
+        const rawAttrs = html.slice(i + 1 + nameMatch[1]!.length, tagEnd);
+        const attrs = parseAttributes(rawAttrs);
+        i = tagEnd + 1;
+
+        if (tag === "script" || tag === "style") {
+          const closePattern = new RegExp(`</${tag}(?=[\\s>])[^>]*>`, "giu");
+          closePattern.lastIndex = i;
+          const closeMatch = closePattern.exec(html);
+          const bodyEnd = closeMatch ? closeMatch.index : html.length;
+          const rawContent = html.slice(i, bodyEnd);
+          if (tag === "script") scripts.push({ attrs, body: rawContent.trim() });
+          i = closeMatch ? closeMatch.index + closeMatch[0].length : html.length;
+          continue;
+        }
+
+        if (tag === "head") {
+          headDepth++;
+          continue;
+        }
+        if (tag === "body") {
+          hasBodyTag = true;
+          bodyDepth++;
+          continue;
+        }
+        if (tag === "link") {
+          const relTokens = (attrs.get("rel") ?? "").toLowerCase().split(/\s+/u);
+          if (relTokens.includes("canonical")) {
+            canonicalHrefs.push((attrs.get("href") ?? "").trim());
+          }
+        }
+
+        const anchorName = (attrs.get("data-openlup-value") ?? "").trim();
+        if (VOID_TAGS.has(tag)) {
+          if (anchorName) {
+            const val = (attrs.get("value") ?? "").trim();
+            if (val) {
+              const list = valueAnchors.get(anchorName) ?? [];
+              list.push(val);
+              valueAnchors.set(anchorName, list);
+            }
+          }
+        } else if (anchorName) {
+          activeAnchors.push({ tag, name: anchorName, chunks: [] });
+        }
+        continue;
+      }
+    }
+
+    const nextTag = html.indexOf("<", i + 1);
+    const textChunk = html.slice(i, nextTag === -1 ? html.length : nextTag);
+    if (bodyDepth > 0) bodyChunks.push(textChunk);
+    if (headDepth === 0) nonHeadFallbackChunks.push(textChunk);
+    for (const anchor of activeAnchors) anchor.chunks.push(textChunk);
+    i = nextTag === -1 ? html.length : nextTag;
+  }
+
+  return {
+    hasBodyTag,
+    bodyVisibleText: (hasBodyTag ? bodyChunks : nonHeadFallbackChunks).join("").replace(/\s+/gu, " ").trim(),
+    scripts,
+    canonicalHrefs,
+    valueAnchors,
+  };
+}
+
+function textMatchesSingleAmount(rendered: string, candidateAmounts: readonly string[]): boolean {
   const tokens = rendered.match(/\d+(?:[.,]\d{1,4})?/gu) ?? [];
-  return tokens.some((token) => {
-    const normalized = token.replace(/,/u, ".");
-    return normalized === amount || (Number.isFinite(normalizedTarget) && Number(normalized) === normalizedTarget);
+  if (tokens.length !== 1) return false;
+  const normalizedToken = tokens[0]!.replace(/,/u, ".");
+  const numericToken = Number(normalizedToken);
+  return candidateAmounts.some((amount) => {
+    const numericTarget = Number(amount);
+    return normalizedToken === amount || (Number.isFinite(numericTarget) && numericToken === numericTarget);
   });
 }
 
 /**
  * Verify that an initial server-rendered storefront HTML response works without client JS,
  * renders non-empty `<body>` content, forbids inline executable `<script>` tags, emits a
- * canonical `<link>`, renders required `data-openlup-value` anchors in initial HTML, and
- * publishes `Offer` JSON-LD matching quoted values.
+ * consistent canonical `<link>`, renders required `data-openlup-value` anchors in initial HTML,
+ * and publishes `Offer` JSON-LD matching quoted values.
  *
  * @experimental
  */
@@ -173,25 +312,15 @@ export function checkStorefrontProductDocument(input: StorefrontDocumentInput): 
     findings.push({ code: "ssr_status_unexpected", message: `Expected HTTP 200 for rendered storefront document, got ${input.status}.` });
   }
 
-  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/iu.exec(input.html);
-  const visibleSource = bodyMatch ? (bodyMatch[1] ?? "") : input.html.replace(/<head\b[^>]*>[\s\S]*?<\/head>/giu, "");
-  const strippedVisible = visibleSource
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, "")
-    .replace(/<!--[\s\S]*?-->/gu, "")
-    .replace(/<[^>]+>/gu, "")
-    .trim();
-  if (strippedVisible.length === 0) {
+  const doc = scanHtmlDocument(input.html);
+  if (doc.bodyVisibleText.length === 0) {
     findings.push({ code: "ssr_body_empty", message: "Server-rendered body contains no visible content outside script/style tags." });
   }
 
   const jsonLdNodes: JsonRecord[] = [];
-  const scriptPattern = /<script\b([^>]*)>([\s\S]*?)<\/script>/giu;
-  for (const match of input.html.matchAll(scriptPattern)) {
-    const attrs = match[1] ?? "";
-    const body = (match[2] ?? "").trim();
-    const hasSrc = /\bsrc\s*=/iu.test(attrs);
-    const scriptType = (readAttribute(attrs, "type") ?? "").toLowerCase();
+  for (const script of doc.scripts) {
+    const hasSrc = script.attrs.has("src");
+    const scriptType = (script.attrs.get("type") ?? "").toLowerCase();
     if (!hasSrc && !NON_EXECUTABLE_SCRIPT_TYPES.has(scriptType)) {
       findings.push({
         code: "ssr_inline_executable_script",
@@ -200,7 +329,7 @@ export function checkStorefrontProductDocument(input: StorefrontDocumentInput): 
     }
     if (scriptType === "application/ld+json") {
       try {
-        collectNodes(JSON.parse(body), jsonLdNodes);
+        collectNodes(JSON.parse(script.body), jsonLdNodes);
       } catch (error) {
         findings.push({
           code: "ssr_jsonld_invalid",
@@ -210,22 +339,23 @@ export function checkStorefrontProductDocument(input: StorefrontDocumentInput): 
     }
   }
 
-  const canonicalMatches = [...input.html.matchAll(/<link\b([^>]*)>/giu)]
-    .map((m) => m[1] ?? "")
-    .filter((attrs) => (readAttribute(attrs, "rel") ?? "").toLowerCase().split(/\s+/u).includes("canonical"));
-  const canonicalHref = canonicalMatches.map((attrs) => readAttribute(attrs, "href")?.trim() ?? "").find((href) => href.length > 0) ?? null;
-  if (!canonicalHref) {
+  const nonEmptyCanonicals = [...new Set(doc.canonicalHrefs.filter((href) => href.length > 0))];
+  if (nonEmptyCanonicals.length === 0) {
     findings.push({ code: "ssr_canonical_missing", message: "Missing <link rel=\"canonical\" href=\"...\"> in server-rendered document." });
-  } else if (input.canonicalUrl !== undefined && canonicalHref !== input.canonicalUrl) {
+  } else if (nonEmptyCanonicals.length > 1) {
     findings.push({
       code: "ssr_canonical_mismatch",
-      message: `Expected canonical href "${input.canonicalUrl}", got "${canonicalHref}".`,
+      message: `Found conflicting canonical href values: ${nonEmptyCanonicals.join(", ")}.`,
+    });
+  } else if (input.canonicalUrl !== undefined && nonEmptyCanonicals[0] !== input.canonicalUrl) {
+    findings.push({
+      code: "ssr_canonical_mismatch",
+      message: `Expected canonical href "${input.canonicalUrl}", got "${nonEmptyCanonicals[0]}".`,
     });
   }
 
-  const presentAnchors = extractValueAnchors(input.html);
   for (const anchor of input.requiredValueAnchors ?? []) {
-    if (!presentAnchors.has(anchor)) {
+    if (!doc.valueAnchors.has(anchor)) {
       findings.push({
         code: "ssr_value_anchor_missing",
         message: `Required data-openlup-value="${anchor}" anchor is missing or empty in server-rendered HTML.`,
@@ -252,23 +382,22 @@ export function checkStorefrontProductDocument(input: StorefrontDocumentInput): 
   }
 
   if (expectedOffers.length > 0) {
-    const initialAmounts = expectedOffers.map((offer) => offer.price);
-    for (const anchorName of ["payable_total", "first_order_total"] as const) {
-      const texts = presentAnchors.get(anchorName) ?? [];
-      if (texts.length > 0 && !texts.some((text) => initialAmounts.some((amount) => textMatchesAmount(text, amount)))) {
+    const oneTimeOffers = expectedOffers.filter((o) => o.mode === "one_time");
+    const subOffers = expectedOffers.filter((o) => o.mode === "subscription" || o.recurringPrice !== undefined);
+    const payableTargets = (oneTimeOffers.length > 0 ? oneTimeOffers : expectedOffers).map((o) => o.price);
+    const firstOrderTargets = (subOffers.length > 0 ? subOffers : expectedOffers).map((o) => o.price);
+
+    const anchorChecks: readonly [string, readonly string[]][] = [
+      ["payable_total", payableTargets],
+      ["first_order_total", firstOrderTargets],
+      ["recurring_total", subOffers.map((o) => o.recurringPrice).filter((v): v is string => v !== undefined)],
+    ];
+    for (const [anchorName, targets] of anchorChecks) {
+      const texts = doc.valueAnchors.get(anchorName) ?? [];
+      if (targets.length > 0 && texts.length > 0 && !texts.every((text) => textMatchesSingleAmount(text, targets))) {
         findings.push({
           code: "ssr_anchor_offer_mismatch",
-          message: `Rendered data-openlup-value="${anchorName}" text did not match any expected Offer price.`,
-        });
-      }
-    }
-    const recurringAmounts = expectedOffers.map((offer) => offer.recurringPrice).filter((v): v is string => v !== undefined);
-    if (recurringAmounts.length > 0) {
-      const texts = presentAnchors.get("recurring_total") ?? [];
-      if (texts.length > 0 && !texts.some((text) => recurringAmounts.some((amount) => textMatchesAmount(text, amount)))) {
-        findings.push({
-          code: "ssr_anchor_offer_mismatch",
-          message: "Rendered data-openlup-value=\"recurring_total\" text did not match any expected subscription recurringPrice.",
+          message: `All rendered data-openlup-value="${anchorName}" anchors must match quoted Offer amounts.`,
         });
       }
     }

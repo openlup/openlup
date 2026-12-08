@@ -1309,81 +1309,49 @@ export interface ProductOfferFacts {
     returnPolicyId?: string;
 }
 /**
+ * Schema.org `UnitPriceSpecification` node emitted for subscription offer pricing.
+ *
+ * @experimental
+ */
+export interface UnitPriceSpecificationLd {
+    "@type": "UnitPriceSpecification";
+    price: string;
+    priceCurrency: string;
+    priceType?: string;
+    referenceQuantity?: {
+        "@type": "QuantitativeValue";
+        value: number;
+        unitCode: "DAY";
+    };
+    billingDuration?: number;
+}
+/**
+ * Schema.org `Offer` node emitted by `productWithOffersLd`.
+ *
+ * @experimental
+ */
+export interface ProductOfferLd {
+    "@type": "Offer";
+    "@id": string;
+    price: string;
+    priceCurrency: string;
+    availability: string;
+    url: string;
+    priceSpecification?: UnitPriceSpecificationLd[];
+    shippingDetails?: {
+        "@id": string;
+    };
+    hasMerchantReturnPolicy?: {
+        "@id": string;
+    };
+}
+/**
  * Build a Schema.org `Product` node carrying quoted `Offer` entries per purchase mode.
  *
  * @experimental
  */
-export declare function productWithOffersLd(origin: string, product: ProductFacts, offers: readonly ProductOfferFacts[]): {
-    offers: ({
-        hasMerchantReturnPolicy?: {
-            "@id": any;
-        } | undefined;
-        shippingDetails?: {
-            "@id": any;
-        } | undefined;
-        priceSpecification: ({
-            "@type": string;
-            price: any;
-            priceCurrency: any;
-            priceType: string;
-            referenceQuantity?: undefined;
-            billingDuration?: undefined;
-        } | {
-            "@type": string;
-            price: any;
-            priceCurrency: any;
-            referenceQuantity: {
-                "@type": string;
-                value: number;
-                unitCode: string;
-            };
-            billingDuration: any;
-            priceType?: undefined;
-        })[];
-        "@type": string;
-        "@id": string;
-        price: any;
-        priceCurrency: any;
-        availability: string;
-        url: any;
-    } | {
-        hasMerchantReturnPolicy?: {
-            "@id": any;
-        } | undefined;
-        shippingDetails?: {
-            "@id": any;
-        } | undefined;
-        priceSpecification?: undefined;
-        "@type": string;
-        "@id": string;
-        price: any;
-        priceCurrency: any;
-        availability: string;
-        url: any;
-    })[];
-    url: string;
-    weight?: {
-        "@type": string;
-        value: number;
-        unitCode: string;
-    } | undefined;
-    gtin13?: string | undefined;
-    sku?: string | undefined;
-    image: string[];
-    category?: string | undefined;
-    "@context": string;
-    "@id": string;
-    "@type": string;
-    name: string;
-    inLanguage: string;
-    brand: {
-        "@id": string;
-        "@type": string;
-        name: string;
-    };
-    manufacturer: {
-        "@id": string;
-    };
+export declare function productWithOffersLd(origin: string, product: ProductFacts, offers: readonly ProductOfferFacts[]): ReturnType<typeof productLd> & {
+    offers: ProductOfferLd[];
 };
 export declare function faqPageLd(faqs: {
     question: string;

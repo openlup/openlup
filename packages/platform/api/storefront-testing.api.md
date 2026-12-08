@@ -1188,6 +1188,7 @@ export declare function serializeStorefrontVerdict(verdict: StorefrontVerdict): 
  * @experimental
  */
 export interface StorefrontExpectedOffer {
+    readonly mode?: "one_time" | "subscription";
     readonly price: string;
     readonly priceCurrency: string;
     readonly availability?: "InStock" | "OutOfStock" | "PreOrder";
@@ -1231,8 +1232,8 @@ export interface StorefrontDocumentCheckResult {
 /**
  * Verify that an initial server-rendered storefront HTML response works without client JS,
  * renders non-empty `<body>` content, forbids inline executable `<script>` tags, emits a
- * canonical `<link>`, renders required `data-openlup-value` anchors in initial HTML, and
- * publishes `Offer` JSON-LD matching quoted values.
+ * consistent canonical `<link>`, renders required `data-openlup-value` anchors in initial HTML,
+ * and publishes `Offer` JSON-LD matching quoted values.
  *
  * @experimental
  */
