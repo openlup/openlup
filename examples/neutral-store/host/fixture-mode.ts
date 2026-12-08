@@ -101,7 +101,10 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
 
   async function stageSession(request: IncomingMessage, response: ServerResponse, url: URL, state: StorefrontFixtureState, scenario?: StorefrontScenario) {
     const usesCheckoutSelection = scenario !== undefined || checkoutSelection(state);
-    const mode = scenario?.purchaseMode ?? 'one_time';
+    const subscriptionCartState = state.id === 'cart.disclosures_and_consent'
+      || state.id === 'cart.sign_in_before_recurring_assent'
+      || state.id === 'cart.mode_switch_conflict';
+    const mode = scenario?.purchaseMode ?? (subscriptionCartState ? 'subscription' : 'one_time');
     const entry = entries?.[mode];
     if ((usesCheckoutSelection || state.reach === 'selection') && !entry) {
       reply(response, 409, fixtureRefusal('starter_fixture_selection_entry_required', `No selection entry is defined for ${mode}.`,
@@ -119,6 +122,8 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
     let target = new URL(state.surface === 'account' ? routes.account[config.market.defaultLocale] : surfaces![state.surface]!, url.origin);
     if (state.reach === 'selection') {
       target = new URL(entry!, url.origin);
+    } else if (state.surface === 'cart' && state.id.startsWith('cart.')) {
+      if (state.id !== 'cart.empty_selection' && entry) target = new URL(entry, url.origin);
     } else if (state.surface === 'checkout') {
       if (usesCheckoutSelection) {
         target.search = new URL(entry!, url.origin).search;
@@ -198,6 +203,54 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
             target: `${staged.target.pathname}${staged.target.search}`,
             surface: state!.surface, anchor: state!.anchor, reach: state!.reach,
           }));
+        return true;
+      }
+      if (url.pathname === `${prefix}outcome`) {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { Allow: 'POST' }).end();
+          return true;
+        }
+        const session = readSession(request, url.origin);
+        if (!session) { reply(response, 404, expiredSession()); return true; }
+        const bodyResult = await readJsonBody(request);
+        if (!bodyResult.ok || typeof bodyResult.value.outcome !== 'string' || typeof bodyResult.value.subject !== 'string') {
+          reply(response, 400, fixtureRefusal('starter_fixture_state_request_invalid',
+            'The fixture outcome request requires JSON `{ outcome, subject }`.',
+            'Fixture outcomes are driven with explicit outcome names and subject identifiers.',
+            'Send `{ "outcome": "<name>", "subject": "<email>" }` as JSON.', openRecheck));
+          return true;
+        }
+        try {
+          await session.actions.produceOutcome(bodyResult.value.outcome, bodyResult.value.subject);
+        } catch {
+          reply(response, 409, fixtureRefusal('storefront_fixture_outcome_refused',
+            `Fixture outcome ${JSON.stringify(bodyResult.value.outcome)} could not be produced.`,
+            'The active fixture script did not admit that outcome at this step.',
+            'Select a matching scenario and trigger its scripted outcomes in order.', openRecheck));
+          return true;
+        }
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+          .end(JSON.stringify({ ok: true, outcome: bodyResult.value.outcome }));
+        return true;
+      }
+      if (url.pathname === `${prefix}resolve`) {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { Allow: 'POST' }).end();
+          return true;
+        }
+        const session = readSession(request, url.origin);
+        if (!session) { reply(response, 404, expiredSession()); return true; }
+        const bodyResult = await readJsonBody(request);
+        if (!bodyResult.ok || typeof bodyResult.value.action !== 'string') {
+          reply(response, 400, fixtureRefusal('starter_fixture_state_request_invalid',
+            'The fixture resolution request requires JSON `{ action }`.',
+            'Fixture pre-checkout resolutions name a valid anchor action.',
+            'Send `{ "action": "<name>" }` as JSON.', openRecheck));
+          return true;
+        }
+        session.actions.resolveOutcome(bodyResult.value.action);
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+          .end(JSON.stringify({ ok: true, action: bodyResult.value.action }));
         return true;
       }
       if (request.method !== 'GET') {

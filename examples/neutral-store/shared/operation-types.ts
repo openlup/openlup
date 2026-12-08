@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
+import { quoteViewSchema, type QuoteView } from '@openlup/platform/storefront';
 import type { StoreOperationName } from './api.ts';
 import { isRecord, matchesExpectedTotal } from './offer.ts';
 import { configuredLocales } from './locales.ts';
@@ -70,6 +71,7 @@ const quoteEstimate = z.object({
   productPayableMinor: minor.optional(), taxMinor: minor.optional(), taxIncluded: z.boolean().optional(), totalMinor: minor, currency: text,
   mode, cadenceDays: cadence, acquisitionTerms: acquisitionTermsSchema.optional(), secondTotalMinor: minor.optional(),
   observedAt: date.optional(), validUntil: date.optional(),
+  quoteView: z.custom<QuoteView>(value => quoteViewSchema.safeParse(value).success).optional(),
 });
 const checkoutReadyQuote = quoteEstimate.extend({
   quote: z.union([

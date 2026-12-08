@@ -396,6 +396,23 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
     const selection = { ...purchase(mode), acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
     const quote = await host.action('offer.validate', selection, cookie);
     assert.equal(quote.ok, true, `${scenario.id}: ${quote.code}`);
+    if (scenario.budget.creates === 0) {
+      assert.ok(quote.value.quoteView, `${scenario.id} projects quoteView`);
+      const subject = `subject-${scenario.id}@example.test`;
+      for (const outcome of scenario.requires.outcomes) {
+        const res = await fetch(`${host.origin}/api/fixtures/outcome`, {
+          method: 'POST',
+          headers: { origin: host.origin, cookie, 'content-type': 'application/json', 'x-starter-request': '1' },
+          body: JSON.stringify({ outcome, subject }),
+        });
+        assert.equal(res.status, 200, `${scenario.id} ${outcome}`);
+      }
+      const observedZero = await host.observe(cookie, subject);
+      assert.equal(observedZero.orders, 0, scenario.id);
+      const resetZero = await host.open(`/api/fixtures/scenario/${scenario.id}`, cookie);
+      assert.deepEqual(await host.observe(resetZero.cookie, subject), ledger);
+      continue;
+    }
     const { expectedTotal } = quote.value;
     const input = { ...selection, expectedTotal };
     const key = randomUUID();
@@ -706,7 +723,8 @@ test('exclusive CLI seals the discounted net merchandise and delivery tax at the
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepEqual(await host.action('offer.validate', input), result);
     assert.deepEqual(await host.action('offer.validate', input, cookie), result);
-    const { quote, ...value } = result.value;
+    const { quote, quoteView, ...value } = result.value;
+    assert.ok(quoteView && quoteView.total.amountMinor === total && quoteView.currency === config.market.currency);
     assert.deepEqual({ ...value, lines: undefined }, {
       lines: undefined, subtotalMinor: product + discount, modeDiscountMinor: selection.mode === 'subscription' ? 190 : 0,
       discountMinor: discount, shippingMinor: shipping, totalMinor: total, taxMinor: tax,

@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import { evaluatePromos, evaluatePromotionAdjustmentsV2, promoEligibilityFailure, type PromoEvaluationCart } from '@openlup/core/promo';
 import { ACQUISITION_TERMS_CAPABILITY, calculateIncludedVat, composeCommerceQuoteMoneyV2, planCommerceQuoteMoneyV2, quoteDigest,
   type CommerceQuoteMoneyV2Plan, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
+import type { QuoteNotAcceptableReason } from '@openlup/platform/storefront';
 import { localRateTable, makeTaxQuoteRequest, verifyTaxQuoteResult } from '@openlup/platform/tax';
 import type { StoreConfig } from '../shared/config.ts';
 import { evaluateOffer } from '../shared/offer.ts';
 import { demoAcquisitionPromotion, demoBundlePromotion } from '../shared/quote-config.ts';
+import { projectStarterQuoteView } from './quote-view.ts';
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function fixtureId(value: unknown) {
@@ -72,7 +74,7 @@ async function exclusiveEvidence(market: string, planned: CommerceQuoteMoneyV2Pl
 }
 
 export async function fixtureQuote(config: StoreConfig, cart: unknown, clock: number, shippingAdjustment = 0,
-  rateTable = localRateTable) {
+  rateTable = localRateTable, quoteOptions: { validUntil?: string | null; notAcceptableReason?: QuoteNotAcceptableReason | null; termsRevision?: string | null } = {}) {
   const result = evaluateOffer(config, cart);
   if (!result.ok) return { ok: false as const, code: result.issues[0]!.code };
   const { currency, mode, cadenceDays, subtotalMinor, modeDiscountMinor } = result.quote;
@@ -178,8 +180,32 @@ export async function fixtureQuote(config: StoreConfig, cart: unknown, clock: nu
   const vat = (grossMinor: number) => calculateIncludedVat(grossMinor, vatRateBps).vatMinor;
   const taxMinor = exclusive ? composed.money.taxTotal : result.quote.lines.reduce((sum, line) => sum + vat(line.lineMinor), 0)
     - vat(discountMinor) + vat(shippingMinor);
-  return { ok: true as const, value: { ...result.quote, discountMinor, shippingMinor, totalMinor, taxMinor, taxIncluded: !exclusive,
+  const validUntil = quoteOptions.validUntil !== undefined ? quoteOptions.validUntil : null;
+  const value = {
+    ...result.quote,
+    discountMinor,
+    shippingMinor,
+    totalMinor,
+    taxMinor,
+    taxIncluded: !exclusive,
     ...(exclusive ? { productPayableMinor: composed.money.lines.reduce((net, line) => net + line.netMinor, 0) } : {}),
     quote: { ...unsigned, quoteDigest: quoteDigest('commerce.quote.v2', unsigned) },
-    expectedTotal: { amountMinor: totalMinor, currency }, quoteAcceptance: null } };
+    expectedTotal: { amountMinor: totalMinor, currency },
+    quoteAcceptance: null,
+    ...(validUntil !== null ? { validUntil } : {}),
+  };
+  return {
+    ok: true as const,
+    value: {
+      ...value,
+      quoteView: projectStarterQuoteView({
+        ...value,
+        locale: config.market.defaultLocale,
+        taxIncluded: !exclusive,
+        validUntil,
+        termsRevision: quoteOptions.termsRevision ?? config.legal.revision,
+        notAcceptableReason: quoteOptions.notAcceptableReason ?? null,
+      }),
+    },
+  };
 }

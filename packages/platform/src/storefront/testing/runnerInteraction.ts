@@ -155,6 +155,7 @@ export function createPageInteraction(input: {
     }
     pageOperation("navigate");
     await page.navigate(entryPath);
+    if (scenario.budget.creates === 0) return true;
     return await perform("proceed_to_checkout", step) && await fillDetails(step, edit);
   };
 

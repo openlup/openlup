@@ -51,8 +51,17 @@ const proofRecheck = 'Run `npm run proof:postgres` again; it reads the proof fil
 const fixtureProofRecheck = 'Run `npm run proof:fixture` again.';
 const tierRecheck = (tier: ProofTier) => tier === 'fixture_preview' ? fixtureProofRecheck : proofRecheck;
 const packageNames = ['@openlup/core', '@openlup/outbox', '@openlup/platform'] as const;
+/** Non-payment outcome kinds supported by fixture pre-checkout quote scenarios. */
+export const nonPaymentOutcomes = [
+  'quote_expired', 'quote_price_changed', 'quote_refused', 'quote_disclosures',
+  'sign_in_required', 'empty_selection', 'unsellable_line', 'mode_switch_conflict',
+] as const;
+const nonPaymentOutcomeSet: ReadonlySet<string> = new Set(nonPaymentOutcomes);
 /** The outcome kinds the storefront runner knows; a scenario needing any other kind is never admitted. */
-const runnerOutcomes: ReadonlySet<string> = new Set(['declined', 'pending', 'settled', 'settled_after_pending', 'activation_pending', 'settled_after_element_return']);
+const runnerOutcomes: ReadonlySet<string> = new Set([
+  'declined', 'pending', 'settled', 'settled_after_pending', 'activation_pending', 'settled_after_element_return',
+  ...nonPaymentOutcomes,
+]);
 
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === 'object') {
@@ -166,9 +175,24 @@ export function fixtureScenarioSession(page: Page, origin: string, scenario: str
   const sandbox = createStarterOutcomeDriver(sessionHandle, { timeoutMs: 10_000, counter: page, lateAnswer: fixtureCapture });
   return { handle: sessionHandle, observer, outcomes: {
     capabilities: fixtureOutcomes,
-    produce: (outcome: string, context: { subject: string }) => outcome === 'settled_after_element_return'
-      ? fixtureCapture()
-      : sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context),
+    produce: async (outcome: string, context: { subject: string }) => {
+      if (nonPaymentOutcomeSet.has(outcome)) {
+        const response = await page.request.post(`${origin}/api/fixtures/outcome`, {
+          data: { outcome, subject: context.subject },
+          headers: { Origin: origin, 'X-Starter-Request': '1' },
+        });
+        if (!response.ok()) {
+          throw new Error(`The fixture outcome request failed (${response.status()}).`);
+        }
+        await page.evaluate(name => {
+          window.dispatchEvent(new CustomEvent('openlup:quote-sync', { detail: { outcome: name } }));
+        }, outcome);
+        return;
+      }
+      return outcome === 'settled_after_element_return'
+        ? fixtureCapture()
+        : sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context);
+    },
   } };
 }
 
@@ -279,8 +303,8 @@ export const starterSandboxOutcomes: Readonly<Record<string, 'captured' | 'refus
   settled: 'captured',
   settled_after_pending: 'captured',
 });
-// The fixture runner settles between payment-form polls and captures the existing attempt after the card element returns.
-export const fixtureOutcomes = [...Object.keys(starterSandboxOutcomes), 'activation_pending', 'settled_after_element_return'];
+// The fixture runner settles between payment-form polls, captures the existing attempt after card return, and drives pre-checkout outcomes.
+export const fixtureOutcomes = [...Object.keys(starterSandboxOutcomes), 'activation_pending', 'settled_after_element_return', ...nonPaymentOutcomes];
 /** The outcome the driver produces through its late answer, never by a page click. */
 const lateOutcome = 'settled_after_pending';
 
@@ -585,7 +609,9 @@ function checkoutOwnershipFinding(verdict: StorefrontVerdict, proof: StorefrontP
   const creates: unknown[] = Array.isArray(raw) ? raw : [];
   const count = verdict.steps.flatMap(step => step.commands).filter(command => command.operation === 'create').length;
   const positive = positiveStorefrontVerdict(verdict);
-  if (!count && !creates.length && !positive) return;
+  const scenario = storefrontScenarios.find(item => item.id === verdict.scenario);
+  const createsAllowed = scenario?.budget.creates ?? 1;
+  if (!count && !creates.length && (!positive || createsAllowed === 0)) return;
   const route = proof.proofFile.routes?.surfaces?.checkout;
   const path = route === undefined ? undefined : new URL(route, 'http://localhost').pathname;
   const digest = verdict.build.clients.find(build => build.name === 'owned')?.digest;

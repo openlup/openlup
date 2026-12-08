@@ -1,7 +1,10 @@
 import { expect, it } from "vitest";
 import { storefrontFixtureStates } from "../../../src/storefront/testing/index.js";
 
-const ids = ["browse.default", "cart.with_selection", "checkout.declined", "checkout.awaiting_authority", "checkout.pending_attempt",
+const ids = ["browse.default", "cart.with_selection",
+  "cart.quote_selection", "cart.empty_selection", "cart.unsellable_line", "cart.mode_switch_conflict",
+  "cart.stale_quote", "cart.quote_refused", "cart.disclosures_and_consent", "cart.sign_in_before_recurring_assent",
+  "checkout.declined", "checkout.awaiting_authority", "checkout.pending_attempt",
   "checkout.paid_pending_activation", "checkout.expired", "checkout.recovery_link_expired", "checkout.consent_required", "checkout.price_changed",
   "checkout.tax_added", "checkout.declined_retry_same_attempt", "checkout.handoff_resumed",
   "checkout.payment_form_unavailable", "checkout.payment_form_loading", "checkout.payment_form_ready", "checkout.payment_form_failed", "account.signed_in"];

@@ -525,15 +525,15 @@ export function proveStarterFixtureCommands(app: string) {
   assert.equal(refused.status, 2, refused.stderr);
   assert.match(refused.stderr, /starter_argument_unknown\nPath: argv\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
   if (existsSync(join(app, "templates/owned-client/manifest.json"))) {
+    const manifest = JSON.parse(readFileSync(join(app, "templates/owned-client/manifest.json"), "utf8"));
     const blocks = spawnSync(process.execPath, [starterLifecycle, "scaffold", "client", "--list", "--json"], options);
     assert.ifError(blocks.error);
     assert.equal(blocks.status, 0, blocks.stderr);
-    assert.deepEqual(JSON.parse(blocks.stdout).map((block: { id: string }) => block.id), ["checkout", "payment-status", "recovery"]);
+    assert.deepEqual(JSON.parse(blocks.stdout).map((block: { id: string }) => block.id), manifest.blocks.map((block: { id: string }) => block.id));
     const client = join(app, "owned/client");
     if (existsSync(client)) return;
     const proofPath = join(app, "owned/storefront-proof.json");
     const existing = existsSync(proofPath) ? readFileSync(proofPath) : null;
-    const manifest = JSON.parse(readFileSync(join(app, "templates/owned-client/manifest.json"), "utf8"));
     const scaffold = () => {
       const result = spawnSync(process.execPath, [starterLifecycle, "scaffold", "client"], options);
       assert.ifError(result.error);

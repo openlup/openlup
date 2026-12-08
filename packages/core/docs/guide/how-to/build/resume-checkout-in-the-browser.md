@@ -453,8 +453,8 @@ In each group every value equals its name, and a name is never renamed.
 
 | Attribute | Group | Names |
 | --- | --- | --- |
-| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `submit_payment`, `reload_payment_form` |
-| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_form_unavailable`, `payment_form_loading`, `payment_form_ready`, `payment_form_failed` |
+| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `submit_payment`, `reload_payment_form`, `refresh_quote`, `sign_in`, `choose_purchase_mode`, `edit_selection` |
+| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_form_unavailable`, `payment_form_loading`, `payment_form_ready`, `payment_form_failed`, `quote_expired`, `quote_price_changed`, `quote_unavailable`, `quote_ready`, `consent_required`, `sign_in_required`, `selection_empty`, `selection_unsellable`, `mode_switch_conflict` |
 | `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `address_region`, `terms_accepted` |
 | `data-openlup-value` | Displayed values (`storefrontAnchor.value`) | `payable_total`, `recurring_total`, `delivery_amount`, `tax_amount`, `first_order_total`, `cadence`, `terms_revision` |
 
@@ -475,6 +475,10 @@ export const actionLabels = {
   start_over: "Start over",
   submit_payment: "Confirm payment",
   reload_payment_form: "Reload payment form",
+  refresh_quote: "Refresh quote",
+  sign_in: "Sign in",
+  choose_purchase_mode: "Choose purchase mode",
+  edit_selection: "Edit selection",
 } satisfies Labels<typeof storefrontAnchor.action>;
 
 export const stateLabels = {
@@ -488,6 +492,15 @@ export const stateLabels = {
   payment_form_loading: "Loading the payment form",
   payment_form_ready: "The payment form is ready",
   payment_form_failed: "The payment form could not load",
+  quote_expired: "Your quote expired; refresh to check the current total",
+  quote_price_changed: "The quoted total changed",
+  quote_unavailable: "The quote is unavailable",
+  quote_ready: "Quote ready",
+  consent_required: "Review the terms and accept before continuing",
+  sign_in_required: "Sign in to review recurring terms",
+  selection_empty: "Your cart is empty",
+  selection_unsellable: "A selected item cannot be sold in this configuration",
+  mode_switch_conflict: "Choose one purchase mode before continuing",
 } satisfies Labels<typeof storefrontAnchor.state>;
 
 export const fieldLabels = {

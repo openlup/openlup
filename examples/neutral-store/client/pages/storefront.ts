@@ -9,9 +9,13 @@ import { resolveProp65Warning } from '../../shared/config.ts';
 import { selectCatalogueProduct } from '../../shared/catalogue-products.ts';
 import { append, button, el, link } from '../dom.ts';
 import { field, refusal } from '../forms.ts';
-import { storefrontAnchor } from '@openlup/platform/storefront';
-import { decideSelectionEntry, parseSelectionEntry, selectionEntryCopy, withoutSelectionEntry,
-  type SelectionEntryCatalogue } from '../../shared/selection-entry.ts';
+import { formatAmount, storefrontAnchor, type QuoteView } from '@openlup/platform/storefront';
+import { checkoutStateCopy } from '../../shared/limits.ts';
+import {
+  createStarterQuoteSession, decideSelectionEntry, defaultSellableCart, deriveQuotePresentation,
+  parseSelectionEntry, resolveFixtureQuoteAction, selectionEntryCopy, withoutSelectionEntry,
+  type SelectionEntryCatalogue,
+} from '../../shared/selection-entry.ts';
 
 function fixtureQuoteSummary(context: PageContext, quote: Parameters<PageContext['fragments']['checkoutSummary']>[1]) {
   const summary = context.fragments.checkoutSummary(context, quote);
@@ -266,45 +270,188 @@ export function cartPage(context: PageContext): HTMLElement {
   const page = el('div', {}, el('h1', {}, context.t('cart')));
   const selected = selectionForPage(context, page);
   if (selected === null) return page;
-  const cart: Cart = selected;
+  let cart: Cart = selected;
   if (cart.lines.length === 0) {
     append(page, el('p', {}, context.t('cartEmpty')), link(context.t('builder'), routes.builder[context.locale]));
     return page;
   }
   const mode = modeFields(context, cart);
+  const statusLine = el('p', { role: 'status' });
   const result = el('div', { 'aria-live': 'polite' });
+  const actionRow = el('div', { class: 'actions' });
   const rows = el('div', { class: 'cart-lines' });
   const quantities = new Map<string, HTMLInputElement>();
-  for (const line of cart.lines) {
-    const product = context.catalogueProducts.find(item => item.sku === line.sku);
-    const quantity = field(context, { name: line.sku, label: 'quantity', type: 'number',
-      value: String(line.quantity), min: product?.minQuantity ?? 1, max: context.config.offer.maxUnits });
-    quantities.set(line.sku, quantity.control as HTMLInputElement);
-    append(rows, el('section', { class: 'cart-row' },
-      el('h2', {}, product?.variantTitle ? `${product.variantTitle} · ${line.sku}` : product?.name[context.locale] ?? line.sku), quantity.wrapper,
-      button(context.t('remove'), () => {
-        cart.lines = cart.lines.filter(item => item.sku !== line.sku);
-        context.setCart(cart);
-        context.navigate(routes.cart[context.locale]);
-      }, 'secondary')));
+  const { action, attribute, value: valueAnchor } = storefrontAnchor;
+  const rawQuotes = new Map<string, Parameters<PageContext['fragments']['checkoutSummary']>[1]>();
+  const cartKey = (value: Cart) => JSON.stringify({
+    configuration: value.configuration,
+    mode: value.mode,
+    cadenceDays: value.cadenceDays,
+    lines: value.lines,
+  });
+  const session = createStarterQuoteSession({
+    expectedCurrency: context.config.market.currency,
+    onQuoteValue: (value, req) => {
+      rawQuotes.set(cartKey(req), value as Parameters<PageContext['fragments']['checkoutSummary']>[1]);
+    },
+  });
+  const expiryTimer = setInterval(() => { session.checkExpiry(); }, 1_000);
+  const syncHandler = () => {
+    if (!page.isConnected) {
+      window.removeEventListener('openlup:quote-sync', syncHandler);
+      session.dispose();
+      return;
+    }
+    if (cart.lines.length > 0) void session.refresh(cart, { force: true });
+  };
+  window.addEventListener('openlup:quote-sync', syncHandler);
+  context.onDispose(() => {
+    clearInterval(expiryTimer);
+    window.removeEventListener('openlup:quote-sync', syncHandler);
+    session.dispose();
+  });
+  function renderRows(): void {
+    quantities.clear();
+    const rowNodes: HTMLElement[] = [];
+    for (const line of cart.lines) {
+      const product = context.catalogueProducts.find(item => item.sku === line.sku);
+      const quantity = field(context, { name: line.sku, label: 'quantity', type: 'number',
+        value: String(line.quantity), min: product?.minQuantity ?? 1, max: context.config.offer.maxUnits });
+      quantities.set(line.sku, quantity.control as HTMLInputElement);
+      rowNodes.push(el('section', { class: 'cart-row' },
+        el('h2', {}, product?.variantTitle ? `${product.variantTitle} · ${line.sku}` : product?.name[context.locale] ?? line.sku), quantity.wrapper,
+        button(context.t('remove'), () => {
+          cart.lines = cart.lines.filter(item => item.sku !== line.sku);
+          context.setCart(cart);
+          context.navigate(routes.cart[context.locale]);
+        }, 'secondary')));
+    }
+    rows.replaceChildren(...rowNodes);
   }
-  function save(showTotal: boolean): boolean {
-    const next: Cart = { ...cart, mode: mode.value(), cadenceDays: mode.cadence(),
-      lines: cart.lines.map(line => ({ sku: line.sku, quantity: Number(quantities.get(line.sku)?.value) })) };
+  renderRows();
+  function currentCart(): Cart {
+    return {
+      ...cart,
+      mode: mode.value(),
+      cadenceDays: mode.cadence(),
+      lines: cart.lines.map(line => ({ sku: line.sku, quantity: Number(quantities.get(line.sku)?.value) })),
+    };
+  }
+  function renderQuoteView(quote: QuoteView): HTMLElement {
+    const summary = el('section', { class: 'summary', 'aria-label': context.locale === 'pl' ? 'Wycena' : 'Quote summary' },
+      el('h2', {}, context.locale === 'pl' ? 'Wycena' : 'Quote summary'));
+    const list = el('dl', {});
+    const tax = quote.derivedAmounts?.tax;
+    if (quote.deliveryAmount) {
+      append(list, el('div', {}, el('dt', {}, context.locale === 'pl' ? 'Dostawa' : 'Shipping'),
+        el('dd', {}, formatAmount(quote.deliveryAmount, { locale: context.locale }))));
+    }
+    if (tax) {
+      append(list, el('div', { [attribute.value]: valueAnchor.tax_amount },
+        el('dt', {}, context.locale === 'pl' ? 'Podatek' : 'Tax'),
+        el('dd', {}, formatAmount(tax, { locale: context.locale }))));
+    }
+    append(list, el('div', { class: 'payable-total', [attribute.value]: valueAnchor.payable_total },
+      el('dt', {}, context.locale === 'pl' ? 'Razem' : 'Total'),
+      el('dd', {}, formatAmount(quote.total, { locale: context.locale }))));
+    if (quote.recurringTotal) {
+      append(list, el('div', {}, el('dt', {}, context.locale === 'pl' ? 'Kolejna dostawa' : 'Next delivery'),
+        el('dd', {}, formatAmount(quote.recurringTotal, { locale: context.locale }))));
+    }
+    append(summary, list);
+    if (quote.disclosures.length > 0) {
+      append(summary, el('ul', {}, ...quote.disclosures.map(d =>
+        el('li', {}, `${d.kind}: ${d.summary}`))));
+    }
+    return summary;
+  }
+  function renderSnapshot(): void {
+    const snapshot = session.getSnapshot();
+    const localValid = validateCart(context.config, cart, 'checkout', context.catalogueProducts).ok;
+    const presentation = deriveQuotePresentation(cart, localValid, snapshot);
+    if (presentation.anchor) {
+      statusLine.setAttribute(attribute.state, presentation.anchor);
+      statusLine.textContent = checkoutStateCopy[presentation.anchor]?.[context.locale] ?? presentation.anchor;
+    } else {
+      statusLine.removeAttribute(attribute.state);
+      statusLine.textContent = '';
+    }
+    const rawQuote = rawQuotes.get(cartKey(cart));
+    if (presentation.transportError) {
+      result.replaceChildren(refusal(context, 'starter_transport_unavailable', context.t('applicationUnavailable')));
+    } else if (presentation.showTotals && snapshot.quote) {
+      result.replaceChildren(rawQuote ? fixtureQuoteSummary(context, rawQuote) : renderQuoteView(snapshot.quote));
+    } else {
+      result.replaceChildren();
+    }
+    const offeredButtons: HTMLElement[] = [
+      button(context.t('update'), () => { void save(true, true); }),
+    ];
+    for (const offer of presentation.offers) {
+      if (offer === storefrontAnchor.action.proceed_to_checkout) {
+        const proceed = button(context.t('checkout'), () => {
+          const checked = session.checkExpiry();
+          if (checked.status === 'current' && checked.quote && save(false)) context.navigate(routes.checkout[context.locale]);
+        });
+        proceed.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.proceed_to_checkout);
+        offeredButtons.push(proceed);
+      } else if (offer === action.refresh_quote) {
+        const refresh = button(context.locale === 'pl' ? 'Odśwież wycenę' : 'Refresh quote', () => {
+          void resolveFixtureQuoteAction(action.refresh_quote).then(() => session.refresh(cart, { force: true }));
+        }, presentation.anchor === storefrontAnchor.state.quote_ready ? 'secondary' : undefined);
+        refresh.setAttribute(attribute.action, action.refresh_quote);
+        offeredButtons.push(refresh);
+      } else if (offer === action.sign_in) {
+        const signInBtn = button(context.t('signIn'), () => {
+          void resolveFixtureQuoteAction(action.sign_in).then(() => session.refresh(cart, { force: true }));
+        });
+        signInBtn.setAttribute(attribute.action, action.sign_in);
+        offeredButtons.push(signInBtn);
+      } else if (offer === action.edit_selection) {
+        const editBtn = button(context.locale === 'pl' ? 'Uaktualnij wybór' : 'Edit selection', () => {
+          void resolveFixtureQuoteAction(action.edit_selection).then(() => {
+            const next = defaultSellableCart(context.config, cart.mode, cart.cadenceDays);
+            cart = next;
+            context.setCart(next);
+            renderRows();
+            return session.refresh(next, { force: true });
+          });
+        });
+        editBtn.setAttribute(attribute.action, action.edit_selection);
+        offeredButtons.push(editBtn);
+      } else if (offer === action.choose_purchase_mode) {
+        const modeBtn = button(context.locale === 'pl' ? 'Potwierdź tryb zakupu' : 'Choose purchase mode', () => {
+          void resolveFixtureQuoteAction(action.choose_purchase_mode).then(() => session.refresh(cart, { force: true }));
+        });
+        modeBtn.setAttribute(attribute.action, action.choose_purchase_mode);
+        offeredButtons.push(modeBtn);
+      }
+    }
+    offeredButtons.push(button(context.t('demoReset'), () => {
+      context.setCart(emptyCart(context.config));
+      context.navigate(routes.cart[context.locale]);
+    }, 'secondary'));
+    actionRow.replaceChildren(...offeredButtons);
+  }
+  function save(showTotal: boolean, force = false): boolean {
+    const next = currentCart();
     const value = validateCart(context.config, next, 'checkout', context.catalogueProducts);
-    if (!value.ok) { clearLiveQuote(result); result.replaceChildren(offerIssues(context,value)); return false; }
-    if (showTotal) void refreshLiveQuote(context,value.cart,result,quote => result.replaceChildren(fixtureQuoteSummary(context, quote)));
+    if (!value.ok) {
+      cart = next;
+      session.invalidateRequest();
+      result.replaceChildren(offerIssues(context, value));
+      return false;
+    }
+    cart = value.cart;
     context.setCart(value.cart);
+    if (showTotal) void session.refresh(value.cart, force ? { force: true } : undefined);
     return true;
   }
-  const proceed = button(context.t('checkout'), () => { if (save(false)) context.navigate(routes.checkout[context.locale]); });
-  proceed.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.proceed_to_checkout);
-  append(page, rows, mode.node, el('div', { class: 'actions' },
-    button(context.t('update'), () => { save(true); }),
-    proceed,
-    button(context.t('demoReset'), () => { context.setCart(emptyCart(context.config)); context.navigate(routes.cart[context.locale]); }, 'secondary')),
-    result, context.catalogueError ? refusal(context, context.catalogueError, context.t('applicationUnavailable')) : null,
+  session.subscribe(renderSnapshot);
+  append(page, statusLine, rows, mode.node, actionRow, result,
+    context.catalogueError ? refusal(context, context.catalogueError, context.t('applicationUnavailable')) : null,
     link(context.t('builder'), routes.builder[context.locale]));
+  renderSnapshot();
   save(true);
   return page;
 }

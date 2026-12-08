@@ -420,7 +420,10 @@ describe("storefront verification", () => {
     const report = await verifyApp({ ...input, storefront: { ...storefront, conditions: { subscriptions: true, takes_cards: false },
       boundCapabilities: ["recurring_consent_evidence"], judgedVerdicts: evidence } });
     const parsed = JSON.parse(JSON.stringify(report));
-    expect(parsed.storefront.flows).toMatchObject([{ id: "purchase_continuation", build, proven: { state: "met" } }]);
+    expect(parsed.storefront.flows).toMatchObject([
+      { id: "purchase_continuation", build, proven: { state: "met" } },
+      { id: "quote_session", build, proven: { state: "not_run" } },
+    ]);
     const another = { ...purchaseContinuationFlow, id: "another_flow" };
     const flows = [purchaseContinuationFlow, another].map(descriptor => evaluateStorefrontFlow(descriptor, { ...storefront, verdicts: evidence }));
     expect(flows[0]).toEqual(parsed.storefront.flows[0]);
@@ -441,5 +444,32 @@ describe("storefront verification", () => {
     ]));
     expect(storefrontSellStatus().summary).toContain("conditions undeclared");
     expect(input.contributions[0]!.routes[0]!.handle).not.toHaveBeenCalled();
+
+    const quoteFlow = parsed.storefront.flows.find((flow: { id: string }) => flow.id === "quote_session");
+    expect(quoteFlow).toBeDefined();
+    const quoteNotRunReport = await verifyApp({
+      ...input,
+      storefront: {
+        ...storefront,
+        conditions: { subscriptions: true, takes_cards: false },
+        boundCapabilities: ["recurring_consent_evidence"],
+        judgedVerdicts: [
+          ...evidence,
+          {
+            ...evidence.find(item => item.tier === "postgres_sandbox")!,
+            scenario: "stale_quote",
+            result: "not_run",
+            control: { kind: "none", negates: "pricing", applied: false },
+            steps: [{ run: "clean", action: "refresh_quote", clientBuild: "owned:digest", commands: [] }],
+          },
+        ],
+      },
+    });
+    const quoteAfter = quoteAfterParse(quoteNotRunReport);
+    expect(quoteAfter.proven.findings.filter((f: { observed: string }) => f.observed.includes("outside the required tier coverage"))).toEqual([]);
   });
 });
+
+function quoteAfterParse(report: Awaited<ReturnType<typeof verifyApp>>) {
+  return JSON.parse(JSON.stringify(report)).storefront.flows.find((flow: { id: string }) => flow.id === "quote_session");
+}

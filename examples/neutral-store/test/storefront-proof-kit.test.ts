@@ -1413,7 +1413,7 @@ test('K8b T8 row 11: every status read of the managed pages is a read operation,
   }
   for (const file of [
     'client/pages/checkout-continuation-view.ts', 'client/pages/checkout-form-page.ts', 'client/pages/checkout.ts',
-    'client/purchase.ts', 'shared/storefront-bindings.ts', 'shared/checkout-credentials.ts',
+    'client/pages/storefront.ts', 'client/purchase.ts', 'shared/storefront-bindings.ts', 'shared/checkout-credentials.ts',
   ]) {
     assert.doesNotMatch(await readFile(join(root, file), 'utf8'), /'simulate'/, file);
   }
@@ -1425,7 +1425,7 @@ test('K8b T8 row 11: every status read of the managed pages is a read operation,
   for (const name of (await readdir(join(root, 'browser'))).filter(item => /\.(?:spec|proof)\.ts$|fixture\.ts$/.test(item))) {
     assert.doesNotMatch(await readFile(join(root, 'browser', name), 'utf8'), /postDataJSON\(\)\??\.action\s*[!=]==?\s*'simulate'/, name);
   }
-  // Only the checkout and payment-status pages show a storefront state; the account and repair pages, which send the
+  // Only the cart, checkout and payment-status pages show a storefront state; the account and repair pages, which send the
   // unmatched account.orders and payment.recover, show none, so those answers never report a scenario's outcome.
   const clientFiles = (await readdir(join(root, 'client'), { recursive: true })).filter(name => name.endsWith('.ts'));
   const stateRenderers: string[] = [];
@@ -1435,6 +1435,7 @@ test('K8b T8 row 11: every status read of the managed pages is a read operation,
     'pages/checkout-completion-page.ts',
     'pages/checkout-continuation-view.ts',
     'pages/checkout-form-page.ts',
+    'pages/storefront.ts',
   ]);
   for (const name of clientFiles) {
     const source = await readFile(join(root, 'client', name), 'utf8');
@@ -1908,7 +1909,11 @@ test('fixture proof requires the card element scenario to pass at every width', 
   const tier = 'fixture_preview';
   const widths = fixtureWidths(proof.proofFile.widths);
   const reload = storefrontScenarios.find(item => item.id === 'client_action_pending_reload_return')!;
-  assert.deepEqual([...fixtureOutcomes].sort(), ['activation_pending', 'declined', 'pending', 'settled', 'settled_after_element_return', 'settled_after_pending']);
+  assert.deepEqual([...fixtureOutcomes].sort(), [
+    'activation_pending', 'declined', 'empty_selection', 'mode_switch_conflict', 'pending', 'quote_disclosures',
+    'quote_expired', 'quote_price_changed', 'quote_refused', 'settled', 'settled_after_element_return',
+    'settled_after_pending', 'sign_in_required', 'unsellable_line',
+  ]);
   assert.equal(expectedStorefrontResult(reload, fixtureOutcomes).result, 'passed');
   assert.equal(expectedStorefrontResult(reload, Object.keys(starterSandboxOutcomes)).result, 'not_run');
   const verdicts = widths.flatMap(width => [

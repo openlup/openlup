@@ -22,6 +22,19 @@ A run whose outcome driver does not declare every outcome its scenario requires 
 | `postgres_sandbox` | `reload_pending_attempt` | `passed` | A pending attempt must survive a reload without starting a second attempt. |
 | `postgres_sandbox` | `decline_retry` | `passed` | Retrying a decline must settle payment on the same order within the attempt and capture limits. |
 
+### `quote_session`
+
+| Tier | Scenario | Expected result | Reason |
+| --- | --- | --- | --- |
+| `fixture_preview` | `stale_quote` | `passed` | An expired quote must clear submit readiness until the buyer reviews a refreshed quote. |
+| `fixture_preview` | `price_changed` | `passed` | A changed server quote must clear prior consent and withhold submit until the refreshed total is reviewed. |
+| `fixture_preview` | `quote_refused` | `passed` | A failed or malformed quote response must never display free or zero pricing or allow checkout. |
+| `fixture_preview` | `disclosures_and_consent` | `passed` | Recurring disclosures and terms version must be validated from the server quote before accepting terms. |
+| `fixture_preview` | `sign_in_before_recurring_assent` | `passed` | Recurring terms acceptance must remain gated until required buyer authentication succeeds. |
+| `fixture_preview` | `empty_selection` | `passed` | Removing all items must withdraw any cached quote total and disable checkout entry. |
+| `fixture_preview` | `unsellable_line` | `passed` | An unsellable cart or currency mismatch must explain the refusal and block checkout. |
+| `fixture_preview` | `mode_switch_requires_choice` | `passed` | Purchase mode conflicts between one-time and subscription items must require an explicit buyer choice. |
+
 ## `lost_response_reload`
 
 A lost order response and a reload keep one order.
@@ -144,6 +157,150 @@ Required outcomes, each of which the run's outcome driver must declare for the s
 
 - `settled_after_element_return`: The payment authority settles the existing attempt after the buyer submits the scripted element.
 
+## `stale_quote`
+
+An expired quote withdraws total and blocks submit until refreshed.
+
+| Part | Text |
+| --- | --- |
+| Purchase mode | `one_time` |
+| Stimulus | The active server quote passes its valid-until deadline before submit and the buyer refreshes the quote. |
+| Safety | No payable order, inventory hold, payment attempt or capture is created while the quote is expired. |
+| Progress | The page shows the expired quote state, offers refresh_quote, and shows quote_ready after refresh. |
+| Control | Without performing refresh_quote, the page must not reach quote_ready. |
+| Required readiness tiers | `fixture_preview` |
+| Readiness reason | An expired quote must clear submit readiness until the buyer reviews a refreshed quote. |
+
+Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
+
+- `quote_expired`: The active quote expires before submit without starting a payment attempt.
+
+## `price_changed`
+
+A changed quote updates displayed totals and clears prior assent.
+
+| Part | Text |
+| --- | --- |
+| Purchase mode | `subscription` |
+| Stimulus | The server returns a changed quote total while reviewing the selection. |
+| Safety | No payable order, inventory hold, payment attempt or capture is created automatically on price movement. |
+| Progress | The page shows quote_price_changed, offers refresh_quote, and shows consent_required for re-assent after refresh. |
+| Control | Without performing refresh_quote, the page must not show consent_required. |
+| Required readiness tiers | `fixture_preview` |
+| Readiness reason | A changed server quote must clear prior consent and withhold submit until the refreshed total is reviewed. |
+
+Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
+
+- `quote_price_changed`: The server quote changes price without starting a payment attempt.
+
+## `quote_refused`
+
+A quote refusal withholds totals and fails closed.
+
+| Part | Text |
+| --- | --- |
+| Purchase mode | `one_time` |
+| Stimulus | The server refuses to quote the buyer selection or returns a non-acceptable quote. |
+| Safety | No payable order, inventory hold, payment attempt or capture is created when quoting fails. |
+| Progress | The page shows the quote unavailable state instead of a zero or free price. |
+| Control | With quote reads blocked from the start, the page must not claim a quoted unavailable state from stale data. |
+| Required readiness tiers | `fixture_preview` |
+| Readiness reason | A failed or malformed quote response must never display free or zero pricing or allow checkout. |
+
+Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
+
+- `quote_refused`: The server refuses the quote before any order or payment attempt is created.
+
+## `disclosures_and_consent`
+
+Recurring disclosures precede consent and order submission.
+
+| Part | Text |
+| --- | --- |
+| Purchase mode | `subscription` |
+| Stimulus | A subscription selection loads its server quote with renewal, cancellation and returns disclosures. |
+| Safety | No payable order, inventory hold, payment attempt or capture is created before consent. |
+| Progress | The page requires explicit consent with recurring disclosures before checkout can proceed. |
+| Control | With quote reads blocked, the page must not present consent_required from unvalidated client state. |
+| Required readiness tiers | `fixture_preview` |
+| Readiness reason | Recurring disclosures and terms version must be validated from the server quote before accepting terms. |
+
+Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
+
+- `quote_disclosures`: The server returns recurring disclosures and terms for buyer assent without starting a payment attempt.
+
+## `sign_in_before_recurring_assent`
+
+Subscription recurring assent requires buyer sign-in when unauthenticated.
+
+| Part | Text |
+| --- | --- |
+| Purchase mode | `subscription` |
+| Stimulus | An unauthenticated buyer reviews a subscription quote requiring sign-in before recurring assent. |
+| Safety | No payable order, inventory hold, payment attempt or capture is created before authentication and assent. |
+| Progress | The page shows sign_in_required, offers sign_in, and advances to consent_required once signed in. |
+| Control | Without performing sign_in, the page must not advance to consent_required. |
+| Required readiness tiers | `fixture_preview` |
+| Readiness reason | Recurring terms acceptance must remain gated until required buyer authentication succeeds. |
+
+Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
+
+- `sign_in_required`: The server requires buyer authentication before recurring terms can be accepted.
+
+## `empty_selection`
+
+An empty selection withdraws quote totals and checkout progression.
+
+| Part | Text |
+| --- | --- |
+| Purchase mode | `one_time` |
+| Stimulus | The buyer removes all items so no sellable selection remains, then edits selection. |
+| Safety | No payable order, inventory hold, payment attempt or capture is created for an empty cart. |
+| Progress | The page shows selection_empty, offers edit_selection, and returns to quote_ready after restoring a selection. |
+| Control | Without performing edit_selection, the page must not show quote_ready. |
+| Required readiness tiers | `fixture_preview` |
+| Readiness reason | Removing all items must withdraw any cached quote total and disable checkout entry. |
+
+Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
+
+- `empty_selection`: The buyer selection becomes empty and withdraws checkout progression.
+
+## `unsellable_line`
+
+An unsellable selection is refused without offering checkout.
+
+| Part | Text |
+| --- | --- |
+| Purchase mode | `one_time` |
+| Stimulus | The buyer selection references an unsellable product, market or currency rule, then edits selection. |
+| Safety | No payable order, inventory hold, payment attempt or capture is created for an unsellable selection. |
+| Progress | The page shows selection_unsellable, offers edit_selection, and shows quote_ready after replacing the line. |
+| Control | Without performing edit_selection, the page must not reach quote_ready. |
+| Required readiness tiers | `fixture_preview` |
+| Readiness reason | An unsellable cart or currency mismatch must explain the refusal and block checkout. |
+
+Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
+
+- `unsellable_line`: The server refuses an unsellable product or currency combination before checkout.
+
+## `mode_switch_requires_choice`
+
+Switching between one-time and subscription never switches silently.
+
+| Part | Text |
+| --- | --- |
+| Purchase mode | `subscription` |
+| Stimulus | The buyer selects an option that conflicts with the active cart purchase mode and resolves the choice. |
+| Safety | No payable order, inventory hold, payment attempt or capture is created before mode resolution. |
+| Progress | The page shows mode_switch_conflict, offers choose_purchase_mode, and advances to consent_required once resolved. |
+| Control | Without performing choose_purchase_mode, the page must not advance to consent_required. |
+| Required readiness tiers | `fixture_preview` |
+| Readiness reason | Purchase mode conflicts between one-time and subscription items must require an explicit buyer choice. |
+
+Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
+
+- `mode_switch_conflict`: The selection mixes or conflicts across purchase modes until the buyer chooses one mode.
+
 ## Fixture states
 
 Sell status: unsupported none declared | bindings unconfirmed none declared | proof pending none declared | conditions undeclared mixed_purchase_modes, post_purchase_add_ons, subscriptions, takes_cards, replaces_payment_methods, adds_tax_at_checkout, addresses_need_region, agent_payments, agent_subscription_management, agent_purchases, uses_purchase_continuation.
@@ -179,6 +336,126 @@ Sell status: unsupported none declared | bindings unconfirmed none declared | pr
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
 | The cart contains the store's sellable selection in the selected purchase mode. | `proceed_to_checkout` | `catalogue` |
+
+### `cart.quote_selection`
+
+| Part | Value |
+| --- | --- |
+| Surface | `cart` |
+| Expected state anchor | `null` |
+| Reach | `selection` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `cart-quote_selection` |
+| Scenarios | `stale_quote`, `price_changed`, `quote_refused`, `disclosures_and_consent`, `sign_in_before_recurring_assent`, `empty_selection`, `unsellable_line`, `mode_switch_requires_choice` |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The selected cart reviews the current server quote before entering checkout. | `proceed_to_checkout` | `quote` |
+
+### `cart.empty_selection`
+
+| Part | Value |
+| --- | --- |
+| Surface | `cart` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `cart-empty_selection` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The cart has no items selected and withholds checkout progression. | None | `catalogue` |
+
+### `cart.unsellable_line`
+
+| Part | Value |
+| --- | --- |
+| Surface | `cart` |
+| Expected state anchor | `null` |
+| Reach | `selection` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `cart-unsellable_line` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The selected product or currency is unsellable under the active store configuration. | `edit_selection` | `catalogue` |
+
+### `cart.mode_switch_conflict`
+
+| Part | Value |
+| --- | --- |
+| Surface | `cart` |
+| Expected state anchor | `null` |
+| Reach | `selection` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `cart-mode_switch_conflict` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| Selecting a conflicting purchase mode requires explicit confirmation before replacing the cart mode. | `choose_purchase_mode` | `catalogue` |
+
+### `cart.stale_quote`
+
+| Part | Value |
+| --- | --- |
+| Surface | `cart` |
+| Expected state anchor | `null` |
+| Reach | `selection` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `cart-stale_quote` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The previously quoted totals passed their valid-until deadline and require a fresh quote. | `refresh_quote` | `quote` |
+
+### `cart.quote_refused`
+
+| Part | Value |
+| --- | --- |
+| Surface | `cart` |
+| Expected state anchor | `null` |
+| Reach | `selection` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `cart-quote_refused` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| Quoting the active selection was refused or returned an estimate that cannot yet be submitted. | `refresh_quote` | `quote` |
+
+### `cart.disclosures_and_consent`
+
+| Part | Value |
+| --- | --- |
+| Surface | `cart` |
+| Expected state anchor | `null` |
+| Reach | `selection` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `cart-disclosures_and_consent` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| Subscription quotes carry renewal, cancellation and returns disclosures prior to assent. | `proceed_to_checkout` | `quote` |
+
+### `cart.sign_in_before_recurring_assent`
+
+| Part | Value |
+| --- | --- |
+| Surface | `cart` |
+| Expected state anchor | `null` |
+| Reach | `selection` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `cart-sign_in_before_recurring_assent` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| An unauthenticated buyer must sign in before accepting recurring subscription terms. | `sign_in` | `buyer` |
 
 ### `checkout.declined`
 

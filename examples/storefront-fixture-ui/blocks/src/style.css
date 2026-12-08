@@ -37,6 +37,43 @@ main {
   overflow-wrap: anywhere;
 }
 
+.store-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.store-header-inner {
+  max-width: 70rem;
+  margin: 0 auto;
+  padding: 0.75rem clamp(1rem, 3vw, 2rem);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand-link {
+  font-weight: 700;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.store-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.store-nav a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.store-nav a:hover {
+  text-decoration: underline;
+}
+
 h1,
 h2,
 h3 {
@@ -169,6 +206,7 @@ section[tabindex="-1"]:focus {
 }
 
 .fields input,
+.fields select,
 .action-form select {
   width: 100%;
   min-height: 2.5rem;

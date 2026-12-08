@@ -124,6 +124,7 @@ export type { Finding, StorefrontCapability, StorefrontFlowDescriptor, } from ".
 export { storefrontCapabilities, } from "./storefrontCapabilities.js";
 export { storefrontSellStatus, type StorefrontSellStatus, type StorefrontVerificationReport } from "./storefrontVerification.js";
 export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
+export { quoteSessionFlow } from "./quoteSessionFlow.js";
 export { evaluateStorefrontFlow, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
 ```
 ## dist/lifecycle/postgresInstallQualification.d.ts
@@ -187,6 +188,13 @@ export declare function inspectLegacyPostgresInstallRoles(db: PostgresInstallQue
 import type { StorefrontFlowDescriptor } from "./storefrontContracts.js";
 /** The installed purchase continuation operations and proof obligations. @experimental */
 export declare const purchaseContinuationFlow: StorefrontFlowDescriptor;
+```
+## dist/lifecycle/quoteSessionFlow.d.ts
+
+```ts
+import type { StorefrontFlowDescriptor } from "./storefrontContracts.js";
+/** The installed quote and selection review operations and proof obligations. @experimental */
+export declare const quoteSessionFlow: StorefrontFlowDescriptor;
 ```
 ## dist/lifecycle/storefrontCapabilities.d.ts
 
