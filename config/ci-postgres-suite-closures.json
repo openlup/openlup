@@ -66,6 +66,21 @@
     ],
     "tests/postgres/catalogPricePublicationV2Pgtap.test.ts": [
       "@managedCompat",
+      "tests/postgres/catalogPricePublicationV2Pgtap.fixture.ts",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/fixtures/catalogPricePublicationV2/grants.sql"
+    ],
+    "tests/postgres/catalogPricePublicationV2PgtapIssuance.test.ts": [
+      "@managedCompat",
+      "tests/postgres/catalogPricePublicationV2Pgtap.fixture.ts",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/fixtures/catalogPricePublicationV2/grants.sql"
+    ],
+    "tests/postgres/catalogPricePublicationV2PgtapReadiness.test.ts": [
+      "@managedCompat",
+      "tests/postgres/catalogPricePublicationV2Pgtap.fixture.ts",
       "tests/postgres/catalogPublicationFixture.ts",
       "tests/postgres/customerAccountMutations.fixture.ts",
       "tests/postgres/fixtures/catalogPricePublicationV2/grants.sql"

@@ -31170,7 +31170,19 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/catalogPricePublicationV2Pgtap.fixture.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/catalogPricePublicationV2Pgtap.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/catalogPricePublicationV2PgtapIssuance.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/catalogPricePublicationV2PgtapReadiness.test.ts",
       "class": "public-output"
     },
     {
