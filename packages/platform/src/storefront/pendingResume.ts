@@ -19,8 +19,6 @@ import type { PaymentProviderFacts, PendingAction, StatusReading, StatusTranspor
  *
  * The union is open: members may be added in a minor release.
  * `applyPendingResume` reads a decision it does not know as `unknown`.
- *
- * @experimental
  */
 export type PendingResumeDecision =
   | { kind: "reopen_embedded"; actionToken: string }
@@ -44,8 +42,6 @@ export type PendingResumeDecision =
  * may drop the marker, and an unreadable status still halts the submit.
  *
  * An error the status binding raises propagates unchanged.
- *
- * @experimental
  */
 export async function checkPendingResume<C extends PendingAction>(
   bindings: { status: StatusTransportBinding<C>; clock: { now: () => number }; providerFacts: PaymentProviderFacts },
@@ -83,8 +79,6 @@ export async function checkPendingResume<C extends PendingAction>(
  * not know acts as `confirm_dispatched`, and an action kind it does not know
  * acts as `other`: it is never reopened or followed, while a provider it names
  * still counts in rule 3. Provider names are opaque strings compared exactly.
- *
- * @experimental
  */
 export function decidePendingResume(
   bindings: { providerFacts: PaymentProviderFacts },
@@ -143,8 +137,6 @@ export function decidePendingResume(
  *   marker, acts on nothing and halts the submit.
  *
  * An error an effect raises propagates unchanged.
- *
- * @experimental
  */
 export function applyPendingResume(
   decision: PendingResumeDecision,

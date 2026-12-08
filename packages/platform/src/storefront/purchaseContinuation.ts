@@ -36,8 +36,6 @@ import { buildPurchaseContinuation } from "./purchase-continuation/controller.js
  * - `resumeDecision`: the last pending-action decision, `null` once an answer
  *   is applied.
  * - `error`: the error behind the current status when a binding rejected.
- *
- * @experimental
  */
 export interface PurchaseContinuationSnapshot<TResult = unknown> {
   readonly status:
@@ -78,8 +76,6 @@ export interface PurchaseContinuationSnapshot<TResult = unknown> {
  *   never settles: only a following read can.
  * - `startOver`: asks the server to give up the purchase and clears it only on
  *   a `terminal` answer.
- *
- * @experimental
  */
 export interface PurchaseContinuation<TPayload, TResult, TOptions = undefined> {
   readonly getSnapshot: () => PurchaseContinuationSnapshot<TResult>;
@@ -167,8 +163,6 @@ export interface PurchaseContinuation<TPayload, TResult, TOptions = undefined> {
  * sets `error` and, when the attempt was to advance, leaves it where it was.
  * Any other binding error rejects the command with that error after `busy` is
  * released, and the snapshot keeps its values from before the command.
- *
- * @experimental
  */
 export interface PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction> {
   storage: ContinuationRecordStorageBinding;
@@ -203,8 +197,6 @@ export interface PurchaseContinuationBindings<TPayload, TRequest, TResult, TOpti
  * Pure grace-window helper for unanswered creates: returns `true` while
  * `max(0, clock.now() - submittedAtMs) < requestTimeoutMs + lateCreateMs`.
  * Non-finite inputs or negative bounds return `false`.
- *
- * @experimental
  */
 export function isLateCreatePending(input: {
   readonly clock: { readonly now: () => number };
@@ -228,8 +220,6 @@ export function isLateCreatePending(input: {
 
 /**
  * Creates the controller of one purchase from typed host bindings.
- *
- * @experimental
  */
 export function createPurchaseContinuation<TPayload, TRequest, TResult, TOptions = undefined, C extends PendingAction = PendingAction>(
   bindings: PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions, C>,

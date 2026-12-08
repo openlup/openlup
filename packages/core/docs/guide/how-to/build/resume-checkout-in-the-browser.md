@@ -581,13 +581,19 @@ see [`mixed_purchase_modes_per_order`](../../reference/storefront-capabilities.m
 
 `@openlup/platform/storefront` is a stable subpath. Its identity types and
 their constructors, the continuation record and its four functions, the
-storage, transport, identifier and failure-classifier bindings with
-`SubmitFailureClass`, `recoverAmbiguousSubmit` with `AmbiguousSubmitRecovery`,
-and `StorageFailurePolicy` follow the stable policy.
+storage, transport, identifier, failure-classifier, outcome-classifier,
+changed-payload-policy, client-event-reporter and `StorageFailurePolicy` bindings,
+`recoverAmbiguousSubmit` with `AmbiguousSubmitRecovery`, the pending-resume
+functions (`checkPendingResume`, `decidePendingResume`, `applyPendingResume`) with
+`PendingResumeDecision`, and the controller (`createPurchaseContinuation`,
+`isLateCreatePending`, `PurchaseContinuation`, `PurchaseContinuationBindings`,
+`PurchaseContinuationSnapshot`) follow the stable policy.
 Every other symbol of the entry is tagged `@experimental` and may still change
-in a minor release, among them the controller and its snapshot, the
-pending-resume functions, the outcome classification, the changed-payload
-policy and the client-event reporter. `@openlup/platform/lifecycle` is an
+in a minor release, among them `storefrontAnchor`, the payment-element
+bindings (`attachPaymentElement`, `PaymentElementBinding` and its view/result
+types), display amounts (`DisplayAmount`, `toDisplayAmount`, `displayAmountSchema`,
+`formatAmount`, `toReportingNumber`), quote projections (`QuoteView`,
+`quoteViewSchema`, `projectQuoteView`), and quote sessions (`createQuoteSession`). `@openlup/platform/lifecycle` is an
 experimental subpath, and `@openlup/platform/storefront/testing` is a testing
 subpath whose symbols are experimental. Read the
 [maturity reference](../../reference/maturity.md) of the installed version

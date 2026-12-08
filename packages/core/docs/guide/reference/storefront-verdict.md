@@ -117,7 +117,7 @@ The tier a run claims. The caller supplies it, and the runner does not verify it
 
 ## Outcome kinds
 
-The outcomes an outcome driver can declare and produce. Each implies a payment attempt in the ledger after it is produced.
+The outcomes an outcome driver can declare and produce. Payment outcomes imply a payment attempt in the ledger after being produced; pre-checkout quote and selection outcomes imply no new payment attempt and unchanged captures.
 
 | Outcome | Meaning |
 | --- | --- |
@@ -127,6 +127,14 @@ The outcomes an outcome driver can declare and produce. Each implies a payment a
 | `settled_after_pending` | The attempt an earlier outcome left pending settles and captures the payment. |
 | `activation_pending` | The payment settles and is captured, and the purchase still awaits activation. |
 | `settled_after_element_return` | The payment authority settles the existing attempt after the buyer submits the scripted element. |
+| `quote_expired` | The active quote expires before submit without starting a payment attempt. |
+| `quote_price_changed` | The server quote changes price without starting a payment attempt. |
+| `quote_refused` | The server refuses the quote before any order or payment attempt is created. |
+| `quote_disclosures` | The server returns recurring disclosures and terms for buyer assent without starting a payment attempt. |
+| `sign_in_required` | The server requires buyer authentication before recurring terms can be accepted. |
+| `empty_selection` | The buyer selection becomes empty and withdraws checkout progression. |
+| `unsellable_line` | The server refuses an unsellable product or currency combination before checkout. |
+| `mode_switch_conflict` | The selection mixes or conflicts across purchase modes until the buyer chooses one mode. |
 
 ## Finding codes
 
@@ -280,6 +288,7 @@ Each finding code names the part at fault. A code with several cases gives the c
 | `rejected` | ‹step›: the outcome driver rejected ‹name› (‹detail›). | The outcome driver could not produce the outcome, so the steps after it observe nothing about the store. | Make the outcome driver's sandbox reachable for the harness, or declare only the outcomes it can produce. | The outcome driver | `not_run` |
 | `no_attempt` | ‹step›: the outcome driver produced ‹name›, but the ledger shows ‹count› payment attempts against ‹limit› at the previous outcome. | The outcome resolved but the ledger shows no payment attempt eligible for this outcome, so it did not act on this run's payment. | Make the page start a payment attempt before the outcome, and the driver act on the run subject's attempt. | The outcome driver | `not_run` |
 | `no_effect` | ‹step›: the outcome driver produced ‹name›, but the ledger shows ‹count› captures; the outcome needs ‹detail› the ‹limit› at the previous outcome. | The outcome resolved but the ledger does not show its effect (a settling outcome captures the payment, a decline or a pending attempt captures nothing), so the driver did not produce what it answered. | Make the outcome driver produce exactly the outcome asked for on the run subject's attempt, or declare only the outcomes it can produce. | The outcome driver | `not_run` |
+| `unexpected_attempt` | ‹step›: the outcome driver produced ‹name›, which is a pre-checkout outcome, but the ledger shows ‹count› payment attempts against ‹limit› at the previous outcome. | A payment attempt was created during a pre-checkout scenario step where only quote or selection state may change. | Keep pre-checkout quote and selection steps from submitting orders or starting payment attempts. | The outcome driver | `not_run` |
 
 ### `observer_failed`
 
