@@ -121,6 +121,32 @@ describe("repository search corpus", () => {
     }
   });
 
+  it("rejects indexed exclusions, unbounded spans and citations from another path", () => {
+    const root = newRepo();
+    const lines = Array.from({ length: 100 }, (_, index) => `eligible line ${index + 1}`);
+    put(root, "implementation", `${lines.join("\n")}\n`);
+    put(root, ".env.fixture", "SYNTHETIC=true\n");
+    put(root, "binary", Buffer.from([0]));
+    git(root, "add", ".");
+    const { entries } = createRepositoryCorpus(root).snapshot();
+    const replace = (path: string, change: (entry: typeof entries[number]) => typeof entries[number]) =>
+      entries.map(entry => entry.path === path ? change(entry) : entry);
+
+    expect(() => auditRepositoryInventory(root, replace(".env.fixture", entry => ({ ...entry, disposition: "text" }))))
+      .toThrow("Ineligible text path");
+    expect(() => auditRepositoryInventory(root, replace("binary", entry => ({ ...entry, disposition: "text" }))))
+      .toThrow("Ineligible text bytes");
+    expect(() => auditRepositoryInventory(root, replace("implementation", entry => ({
+      ...entry, spans: [{ ...entry.spans[0], end: 100, text: lines.join("\n") }],
+    })))).toThrow("Invalid or discontinuous span");
+    expect(() => auditRepositoryInventory(root, replace("implementation", entry => ({
+      ...entry, spans: [{ ...entry.spans[0], path: "another-path" }, ...entry.spans.slice(1)],
+    })))).toThrow("Invalid span provenance");
+    expect(() => auditRepositoryInventory(root, replace("implementation", entry => ({
+      ...entry, spans: [{ ...entry.spans[0], text: "different content" }, ...entry.spans.slice(1)],
+    })))).toThrow("Span does not match working file");
+  });
+
   it("reports a partial read without indexing bytes from the incomplete file", () => {
     const root = newRepo();
     put(root, "implementation", "ordinary text with a partial read\n");

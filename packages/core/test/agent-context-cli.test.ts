@@ -1284,6 +1284,7 @@ describe("checkout-only repository launcher", () => {
   const binPath = "packages/core/src/openlup-context.js";
   const helperPath = "scripts/agent-context/repo-cli.mjs";
   const enginePath = "scripts/agent-context/repo-search.mjs";
+  const corpusPath = "scripts/agent-context/repo-corpus.mjs";
 
   function git(cwd: string, ...args: string[]): void {
     const run = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
@@ -1296,7 +1297,9 @@ describe("checkout-only repository launcher", () => {
     for (const path of [binPath, helperPath]) mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module", name: "openlup", workspaces: ["packages/core"] }));
     cpSync(cliSource, join(root, binPath));
-    cpSync(fileURLToPath(new URL(`../../../${helperPath}`, import.meta.url)), join(root, helperPath));
+    for (const path of [helperPath, corpusPath]) {
+      cpSync(fileURLToPath(new URL(`../../../${path}`, import.meta.url)), join(root, path));
+    }
     writeFileSync(join(root, enginePath), [
       "export function searchRepository(root, task, options) { return { root, task, options, engine: import.meta.url }; }",
       "export function repositoryStatus(root, options) { return { root, options }; }",

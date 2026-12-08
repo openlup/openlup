@@ -34,17 +34,33 @@ export function exactPathHits(entries, query, limit) {
     });
 }
 
-function rankExact(entries, symbol) {
+function exactPatterns(symbol, indentation = "[ \\t]*") {
   const literal = escapePattern(symbol);
   const boundary = "[\\p{L}\\p{N}_$]";
   const occurrence = new RegExp(`(?<!${boundary})${literal}(?!${boundary})`, "u");
-  const definition = new RegExp(`^[ \\t]*(?:(?:export|default|declare|async|abstract|public|private|pub) +)*(?:function|class|type|interface|enum|const|let|var|def|fn|func|struct|trait)\\s+${literal}(?!${boundary})`, "mu");
+  const definition = new RegExp(`^${indentation}(?:(?:export|default|declare|async|abstract|public|private|pub) +)*(?:function|class|type|interface|enum|const|let|var|def|fn|func|struct|trait)\\s+${literal}(?!${boundary})`, "mu");
   const sqlDeclaration = new RegExp(`^[ \\t]*create (?:or replace )?(?:function|procedure|table|view)\\s+(?:[\\w"]+\\.)?"?${literal}(?!${boundary})`, "imu");
+  return { occurrence, definition, sqlDeclaration };
+}
+
+function declares(span, { definition, sqlDeclaration }) {
+  return definition.test(span.text) || (span.role === "sql" && sqlDeclaration.test(span.text));
+}
+
+export function hasExactDeclaration(entries, symbol) {
+  // A local binding can also be a topic word. Require a top-level declaration to infer exact intent.
+  const patterns = exactPatterns(symbol, "");
+  return entries.some(entry => ["source", "sql", "test"].includes(entry.role) &&
+    entry.spans.some(span => span.text.includes(symbol) && declares(span, patterns)));
+}
+
+function rankExact(entries, symbol) {
+  const patterns = exactPatterns(symbol);
   const hits = [];
   for (const entry of entries) {
     for (const span of entry.spans) {
-      if (!span.text.includes(symbol) || !occurrence.test(span.text)) continue;
-      const defines = definition.test(span.text) || (entry.role === "sql" && sqlDeclaration.test(span.text));
+      if (!span.text.includes(symbol) || !patterns.occurrence.test(span.text)) continue;
+      const defines = declares(span, patterns);
       const active = entry.role !== "generated" && entry.role !== "history";
       hits.push(spanHit(span,
         defines ? "declaration syntax for exact identifier; verify source" : "literal identifier occurrence; unverified",

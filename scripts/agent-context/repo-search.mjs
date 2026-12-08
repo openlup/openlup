@@ -1,6 +1,6 @@
 import { basename, isAbsolute, posix } from "node:path";
 import { createRepositoryCorpus } from "./repo-corpus.mjs";
-import { exactPathHits, rankLexical, selectEvidence } from "./repo-rank.mjs";
+import { exactPathHits, hasExactDeclaration, rankLexical, selectEvidence } from "./repo-rank.mjs";
 
 const defaultLimit = 8;
 const maxLimit = 50;
@@ -8,6 +8,7 @@ const failureReasons = new Set(["changed-during-read", "read-failed", "outside-w
 const unavailablePaths = new Set(["missing", "sparse", "unmerged", "read-failed", "changed-during-read", "outside-worktree", "symlink-ancestor"]);
 const pathLike = /^(?:[^\s]+\/[^\s]+|[^.\s]+\.[^\s.]+)$/u;
 const symbolLike = /^(?:[\p{L}\p{N}$]+(?:[_$][\p{L}\p{N}$]+)+|[A-Z]{2,}[\dA-Z]*|[\p{L}\p{N}$]*[a-z][A-Z][\p{L}\p{N}$]*)$/u;
+const standaloneIdentifier = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
 const versionLike = /\bv?\d+\.\d+(?:\.\d+)?\b/u;
 
 function normalizePath(path) {
@@ -25,6 +26,7 @@ function queryIntent(entries, task) {
   const qualified = parts.length > 1 && parts.every(part => /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(part));
   if (qualified || (quoted && !literal.includes("/")) || symbolLike.test(literal)) return { type: "symbol", literal };
   if (!versionLike.test(literal) && pathLike.test(literal)) return { type: "path", entries: [] };
+  if (standaloneIdentifier.test(literal) && hasExactDeclaration(entries, literal)) return { type: "symbol", literal };
   return { type: "prose", includeHistory: versionLike.test(task) || /\b(?:changelog|history|release notes)\b/iu.test(task) };
 }
 
@@ -109,9 +111,8 @@ export function createRepositorySearch(root, { createSemantic = defaultSemantic(
       const candidates = intent.type === "path"
         ? exactPathHits(intent.entries.filter(entry => !unavailablePaths.has(entry.disposition)), query, limit)
         : rankLexical(snapshot.entries, query, intent, limit);
-      const vectors = exact ? undefined : await semantic(snapshot, { query: hybrid ? query : undefined, limit, refresh: true });
-      const vectorHits = hybrid ? vectors?.hits : undefined;
-      const result = selectEvidence(candidates, vectorHits, snapshot.entries, limit, intent);
+      const vectors = hybrid && !exact ? await semantic(snapshot, { query, limit }) : undefined;
+      const result = selectEvidence(candidates, vectors?.hits, snapshot.entries, limit, intent);
       const mode = exact ? "exact" : result.some(hit => hit.reason.includes("semantic")) ? "hybrid" : "lexical";
       if (!corpus.isCurrent(snapshot)) continue;
       const hits = result.filter(hit => corpus.verify(entries.get(hit.path)));

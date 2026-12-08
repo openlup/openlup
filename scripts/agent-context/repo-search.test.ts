@@ -58,6 +58,32 @@ describe("checkout repository search", () => {
     expect(status.coverage).toMatchObject({ trackedPaths: 4, lexical: { eligibleFiles: 3, eligibleSpans: 3 } });
   });
 
+  it("uses exact lookup for bare declarations and leaves prose off the model path by default", async () => {
+    const root = newRepo();
+    put(root, "implementation.ts", "export function renew() {}\nexport class Buffer {}\nfunction makeShipment() {\n  const courier = 1;\n}\n");
+    put(root, "renew.md", "# renew\nrenew renew renew; courier service\n");
+    put(root, "Buffer.md", "# Buffer\nBuffer Buffer Buffer; courier service\n");
+    git(root, "add", ".");
+    const createSemantic = vi.fn(async () => ({ reconcile: () => ({ hits: [], coverage: {} }) }));
+    const repo = createRepositorySearch(root, { createSemantic });
+
+    for (const task of ["renew", "Buffer"]) {
+      for (const hybrid of [false, true]) {
+        const result = await repo.search(task, { hybrid, limit: 1 });
+        expect(result).toMatchObject({
+          mode: "exact", hits: [{ path: "implementation.ts", reason: expect.stringContaining("declaration syntax") }],
+        });
+      }
+    }
+    const topic = await repo.search("courier");
+    expect(topic.mode).toBe("lexical");
+    expect(topic.hits.map(hit => hit.path)).toEqual(expect.arrayContaining(["renew.md", "Buffer.md"]));
+    expect((await repo.search("courier service")).mode).toBe("lexical");
+    expect(createSemantic).not.toHaveBeenCalled();
+    await repo.search("courier service", { hybrid: true });
+    expect(createSemantic).toHaveBeenCalledOnce();
+  });
+
   it("refreshes linked worktree state after commits, renames, deletes and branch changes", async () => {
     const root = newRepo();
     const linked = join(root, "linked");
@@ -111,7 +137,7 @@ describe("checkout repository search", () => {
       })
       .mockReturnValue({ hits: [], coverage: {} });
     const repo = createRepositorySearch(root, { createSemantic: async () => ({ reconcile }) });
-    const result = await repo.search("delivery hold pending shipment receipt");
+    const result = await repo.search("delivery hold pending shipment receipt", { hybrid: true });
     expect(reconcile).toHaveBeenCalledTimes(2);
     expect(result.hits[0]).toMatchObject({ path: "future", start: 1, end: 1 });
   });

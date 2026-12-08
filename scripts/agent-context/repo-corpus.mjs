@@ -6,7 +6,7 @@ import { env as processEnvironment } from "node:process";
 
 export const corpusPolicyVersion = 1;
 export const maxFileBytes = 512 * 1024;
-const linesPerSpan = 36;
+export const maxSpanLines = 36;
 const overlap = 6;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 export function runRepositoryGit(root, args) {
@@ -149,8 +149,8 @@ function chunkText(text, member, role, contentId) {
   const spans = [];
   for (const [sectionIndex, section] of sections.entries()) {
     const sectionEnd = sections[sectionIndex + 1]?.start ?? lines.length;
-    for (let offset = section.start; offset < sectionEnd; offset += linesPerSpan - overlap) {
-      const end = Math.min(sectionEnd, offset + linesPerSpan);
+    for (let offset = section.start; offset < sectionEnd; offset += maxSpanLines - overlap) {
+      const end = Math.min(sectionEnd, offset + maxSpanLines);
       const start = offset + 1;
       spans.push({ path: member.path, tracked: member.tracked, role, contentId, id: JSON.stringify([member.path, contentId, start, end]), start, end, title: section.title, text: lines.slice(offset, end).join("\n") });
       if (end === sectionEnd) break;

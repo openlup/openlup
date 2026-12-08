@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createRepositoryCorpus, maxFileBytes, readRepositoryBytes, runRepositoryGit } from "./repo-corpus.mjs";
+import { createRepositoryCorpus, maxFileBytes, maxSpanLines, readRepositoryBytes, runRepositoryGit } from "./repo-corpus.mjs";
 
 function pathState(root, path) {
   const parts = path.split("/");
@@ -31,9 +31,25 @@ function knownCredentialPath(path) {
     || path.split("/").some(part => [".aws", ".gnupg", ".ssh"].includes(part));
 }
 
+function localArtifactPath(path) {
+  return path.split("/").some(part => [".git", ".context", ".codex", "node_modules", ".cache", ".turbo", ".next", "coverage", "dist"].includes(part));
+}
+
 function recognizedPrivateKey(text) {
   const pemLabels = ["PRIVATE KEY", "RSA PRIVATE KEY", "DSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"];
-  return text.split("\n").some(line => pemLabels.some(label => line.trim() === `-----BEGIN ${label}-----`));
+  return text.split(/[\r\n\u2028\u2029]/u)
+    .some(line => pemLabels.some(label => line.replace(/^[ \t]+|[ \t]+$/gu, "") === `-----BEGIN ${label}-----`));
+}
+
+function independentlyClassify(bytes) {
+  if (!isUtf8(bytes) || bytes.some(byte => byte < 32 && (byte < 9 || byte > 13))) return { disposition: "binary" };
+  const text = bytes.toString("utf8").replace(/^\uFEFF/u, "");
+  const lines = text.split(/\r?\n/u);
+  if (lines.length > 1 && lines[0] === "version https://git-lfs.github.com/spec/v1") return { disposition: "lfs-pointer" };
+  if (recognizedPrivateKey(text)) return { disposition: "credential-content" };
+  if (!text.trim()) return { disposition: "empty" };
+  if (lines.at(-1) === "") lines.pop();
+  return { disposition: "text", lines };
 }
 
 function justifyDisposition(root, entry, mode) {
@@ -44,7 +60,7 @@ function justifyDisposition(root, entry, mode) {
     case "credential-path":
       return knownCredentialPath(path);
     case "local-artifact":
-      return path.split("/").some(part => [".git", ".context", ".codex", "node_modules", ".cache", ".turbo", ".next", "coverage", "dist"].includes(part));
+      return localArtifactPath(path);
     case "missing":
     case "sparse":
       return pathState(root, path).missing;
@@ -63,15 +79,7 @@ function justifyDisposition(root, entry, mode) {
     case "credential-content":
     case "lfs-pointer": {
       const bytes = readRepositoryBytes(root, path);
-      if (!bytes) return false;
-      if (disposition === "binary") {
-        return !isUtf8(bytes) || bytes.some(byte => byte < 32 && (byte < 9 || byte > 13));
-      }
-      if (!isUtf8(bytes)) return false;
-      const text = bytes.toString("utf8").replace(/^\uFEFF/u, "");
-      if (disposition === "empty") return !text.trim();
-      if (disposition === "credential-content") return recognizedPrivateKey(text);
-      return text.split(/\r?\n/u, 1)[0] === "version https://git-lfs.github.com/spec/v1";
+      return Boolean(bytes) && independentlyClassify(bytes).disposition === disposition;
     }
     default:
       return false;
@@ -91,17 +99,26 @@ export function auditRepositoryInventory(root, entries) {
       assert.equal(entry.spans.length, 0, `Non-text entry contains spans: ${entry.path}`);
       continue;
     }
+    assert(mode !== "160000" && !knownCredentialPath(entry.path) && !localArtifactPath(entry.path),
+      `Ineligible text path: ${entry.path}`);
+    const bytes = readRepositoryBytes(root, entry.path);
+    assert(bytes, `Could not independently verify text span coverage: ${entry.path}`);
+    const { disposition, lines } = independentlyClassify(bytes);
+    assert.equal(disposition, "text", `Ineligible text bytes: ${entry.path}`);
     let covered = 0;
     for (const span of entry.spans) {
-      assert(span.start > 0 && span.start <= covered + 1 && span.end > covered,
-        `Invalid or discontinuous span in ${entry.path} at line ${span.start}`);
+      assert(span.path === entry.path && span.tracked === true,
+        `Invalid span provenance in ${entry.path} at line ${span.start}`);
+      assert(Number.isInteger(span.start) && Number.isInteger(span.end) &&
+        span.start > 0 && span.start <= covered + 1 && span.end > covered &&
+        span.end <= lines.length && span.end - span.start + 1 <= maxSpanLines,
+      `Invalid or discontinuous span in ${entry.path} at line ${span.start}`);
+      assert(span.text === lines.slice(span.start - 1, span.end).join("\n"),
+        `Span does not match working file ${entry.path} at line ${span.start}`);
       covered = span.end;
     }
-    const bytes = readRepositoryBytes(root, entry.path);
-    assert(bytes && isUtf8(bytes), `Could not independently verify text span coverage: ${entry.path}`);
-    const newlines = bytes.reduce((count, byte) => count + Number(byte === 10), 0);
-    const lineCount = newlines + Number(bytes.length > 0 && bytes.at(-1) !== 10);
-    assert.equal(covered, lineCount, `Missing eligible lines in ${entry.path}`);
+    assert.equal(covered, lines.length, `Missing eligible lines in ${entry.path}`);
+    assert.equal(entry.lineCount, lines.length, `Incorrect line count in ${entry.path}`);
     spanCount += entry.spans.length;
   }
   assert.equal(paths.size, 0, `Missing inventory paths: ${[...paths.keys()].slice(0, 5).join(", ")}`);
