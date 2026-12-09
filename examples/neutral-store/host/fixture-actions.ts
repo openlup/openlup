@@ -25,7 +25,7 @@ const selectionKey = (cart: Cart) => JSON.stringify({
 });
 
 export function fixtureActions(script: Script, sessionId: string, config: StoreConfig, clock: number, resumesHandoff: boolean,
-  elementSelection?: string, timeline = 'active') {
+  elementSelection?: string, timeline?: string) {
   const cardRetry = elementSelection === 'state:checkout.declined_retry_same_attempt';
   const commands = new Map<string, { subject: string; selection?: string }>();
   type Total = { amountMinor: number; currency: string };
@@ -121,7 +121,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       outcome: 'applied', actorId: '11111111-1111-4111-8111-111111111111', idempotencyKey: 'fixture', commandFingerprint: saveGen,
       subscriptionId: '11111111-1111-4111-8111-111111111111', originalState, nextCycleAt, revision, eventId: evId(evNum),
     });
-    const buildEvents = (subId: string) => [
+    const buildEvents = (subId: string) => !timeline ? [] : [
       { eventId: evId(1), eventType: 'subscription_activated', entityType: 'subscription', entityId: subId, occurredAt: iso(-14) },
       ...(timeline === 'renewal_upcoming' ? [{ eventId: evId(2), eventType: 'renewal_upcoming', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }] : []),
       ...(timeline === 'renewal_refused' || timeline === 'repaired' ? [{ eventId: evId(2), eventType: 'renewal_upcoming', entityType: 'subscription', entityId: subId, occurredAt: iso(-4) }, { eventId: evId(3), eventType: 'renewal_refused', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }] : []),
@@ -145,6 +145,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
         : timeline === 'delivery_late' ? iso(cadenceDays + 4) : account.nextCycleAt;
       const subscription = { subscriptionId, status, nextCycleAt, editCutoffAt: iso(cadenceDays - 3) };
       const refusedRenewal = timeline === 'renewal_refused';
+      const hasSaveOffer = Boolean(timeline) && status !== 'cancelled';
       return success({
         profile: { clientId: 'fixture-customer', email: 'buyer@example.test', firstName: 'Jan', lastName: 'Kowalski', lifecycleStage: 'customer' },
         subscriptionControl: null,
@@ -155,8 +156,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
             blockedReason: 'payment_blocked', failureCause: 'method_dead', recoveryEligible: true, dueAt: iso(0), nextRetryAt: iso(1) } : null,
           payment: { healthState: refusedRenewal ? 'blocked' : 'healthy', unattendedChargeAuthorizedAt: iso(-14), stockWaitState: null },
           deliveryAlignment: timeline === 'delivery_late' ? { state: 'protected' } : { state: 'aligned' },
-          effectiveAddress: null, saveOfferGeneration: status === 'cancelled' ? null : saveGen }] },
-        ...(saveOfferFor !== undefined ? { saveOffer: status === 'cancelled' ? null : {
+          effectiveAddress: null, saveOfferGeneration: hasSaveOffer ? saveGen : null }] },
+        ...(saveOfferFor !== undefined ? { saveOffer: !hasSaveOffer ? null : {
           subscriptionRef: subscriptionId, generation: saveGen, kind: 'pause', preselectedPausePreset: '1_month',
           pausePresets: [{ pausePreset: '2_weeks', duration: { unit: 'days', value: 14 } },
             { pausePreset: '1_month', duration: { unit: 'months', value: 1 } }, { pausePreset: 'indefinite', duration: { unit: 'indefinite' } }],
