@@ -12,7 +12,7 @@ export default defineConfig(({ command }) => {
     proxy['/api'] = { target: host };
     if (Array.isArray(paths)) {
       const exact = paths.filter(path => ['/', '/pl', '/account', '/konto'].includes(path));
-      const exactPattern = exact.map(path => path === '/' ? '(?:$|\\?)' : `${RegExp.escape(path.slice(1))}(?:$|\\?)`).join('|');
+      const exactPattern = exact.map(path => path === '/' ? '(?:$|\\?)' : `${RegExp.escape(path.slice(1))}/?(?:$|\\?)`).join('|');
       const owned = paths.filter(path => !exact.includes(path)).map(path => RegExp.escape(path.slice(1))).join('|');
       // Serve Vite modules and owned pages locally. Forward managed pages and assets with the original origin and cookies.
       proxy[`^/(?!${exactPattern ? `${exactPattern}|` : ''}@|(?:src|node_modules${owned ? `|${owned}` : ''})(?:[/?]|$))`] = { target: host };

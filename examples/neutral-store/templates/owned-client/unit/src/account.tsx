@@ -55,7 +55,7 @@ export function AccountView({ config, locale, onNavigate }: { config: StoreConfi
     const next = accRes.value as AccountReadValue, s = next.renewal?.subscriptions[0];
     if (!s || shouldInvalidateSaveOffer(offerGenRef.current, s.saveOfferGeneration, s.status)) { setOfferStep('none'); setSaveOffer(null); }
     offerGenRef.current = s?.saveOfferGeneration;
-    setSignedOut(false); setAccount(next);
+    setConfirmTiming(null); setTimingOk(false); setSignedOut(false); setAccount(next);
     if (ordRes.ok && Array.isArray((ordRes.value as { orders?: unknown }).orders)) setOrders((ordRes.value as { orders: AccountOrderItem[] }).orders);
   }
   useEffect(() => { const active = { current: true }; void reload(active); return () => { active.current = false; }; }, []);
@@ -105,7 +105,7 @@ export function AccountView({ config, locale, onNavigate }: { config: StoreConfi
           {confirmTiming && <div className="panel"><label className="consent"><input type="checkbox" checked={timingOk} onChange={e => setTimingOk(e.target.checked)} />
             <span>{tr(locale, 'confirmTiming')} ({confirmTiming === 'order_now' ? `${care.terms.orderNowDelayMinutes} min` : fmtDate(new Date(Date.now() + care.terms.reactivateDelayDays * 86_400_000).toISOString(), locale)})</span></label><button type="button" onClick={() => void runCare(confirmTiming as (typeof care.actions.active)[number])}>{tr(locale, confirmTiming)}</button></div>}
           {offerStep === 'ask' && ['active', 'paused'].includes(sub.status) && <div className="panel"><p>{tr(locale, 'offerPrompt')}</p><div className="actions">
-            <button type="button" onClick={async () => { const seq = seqRef.current, gen = sub.saveOfferGeneration, r = await readAccountData(sub.subscriptionId), so = r.ok ? (r.value as AccountReadValue).saveOffer : null; if (seq !== seqRef.current) return; if (so && so.subscriptionRef === sub.subscriptionId && so.generation === gen) { if (so.kind === 'pause') setPreset(so.preselectedPausePreset); setSaveOffer(so); setOfferStep('offer'); } else setOfferStep('ready'); }}>{tr(locale, 'showOffer')}</button>
+            <button type="button" onClick={async () => { const seq = seqRef.current, gen = sub.saveOfferGeneration, r = await readAccountData(sub.subscriptionId), so = r.ok ? (r.value as AccountReadValue).saveOffer : null; if (seq !== seqRef.current || tracker.has('subscription.cancelDirect')) return; if (!r.ok) { setMsg(friendlyAccountError(r.code, locale)); return; } if (so && so.subscriptionRef === sub.subscriptionId && so.generation === gen) { if (so.kind === 'pause') setPreset(so.preselectedPausePreset); setSaveOffer(so); setOfferStep('offer'); } else setOfferStep('ready'); }}>{tr(locale, 'showOffer')}</button>
             <button type="button" className="secondary" onClick={() => void dispatchWrite('subscription.cancelDirect', { subscriptionRef: sub.subscriptionId })}>{tr(locale, 'keepCancel')}</button>
           </div></div>}
           {offerStep === 'offer' && saveOffer && ['active', 'paused'].includes(sub.status) && <div className="panel">
@@ -124,7 +124,7 @@ export function AccountView({ config, locale, onNavigate }: { config: StoreConfi
       </section>
       <section className="panel" data-account-orders=""><h2>{tr(locale, 'orders')}</h2>
         {orders.length ? <ul>{orders.map(o => <li key={o.orderId}><span>{fmtDate(o.createdAt, locale)} — {tr(locale, o.status)} — {formatAmount(toDisplayAmount(o.total.amountMinor, o.total.currency), { locale })}</span>
-          {o.recoverableCheckout && <button type="button" onClick={async () => { const out = await startOrderRecovery(o.orderId, config.id, routes.completion[locale], p => location.assign(p)); if (!out.handedOff && out.errorCode) setMsg(friendlyAccountError(out.errorCode, locale)); if (!out.handedOff && out.fallbackRoute) onNavigate(out.fallbackRoute === 'builder' ? routes.builder[locale] : routes.account[locale]); }}>{tr(locale, 'completePayment')}</button>}</li>)}</ul> : <p className="small">{tr(locale, 'noOrders')}</p>}
+          {o.recoverableCheckout && <button type="button" onClick={async () => { const out = await startOrderRecovery(o.orderId, config.id, routes.completion[locale], p => location.assign(p)); if (!out.handedOff && out.errorCode) setMsg(friendlyAccountError(out.errorCode, locale)); else if (!out.handedOff && out.fallbackRoute === 'account') setMsg((locale as string) === 'pl' ? 'To zamówienie nie ma już oczekującej płatności.' : 'This order no longer has a pending payment.'); if (!out.handedOff && out.fallbackRoute) onNavigate(out.fallbackRoute === 'builder' ? routes.builder[locale] : routes.account[locale]); }}>{tr(locale, 'completePayment')}</button>}</li>)}</ul> : <p className="small">{tr(locale, 'noOrders')}</p>}
       </section></main>
   );
 }

@@ -139,8 +139,8 @@ const eventPairs: Record<string, readonly [string, string]> = {
   renewal_refused: ['Renewal payment declined', 'Odnowienie płatności odrzucone'], payment_repaired: ['Payment method repaired', 'Metoda płatności naprawiona'],
   delivery_late: ['Shipment delayed', 'Opóźnienie dostawy'], cycle_aligned: ['Next cycle adjusted forward', 'Kolejny cykl przesunięty do przodu'],
 };
-export const friendlyAccountError = (c: string | null | undefined, l: Locale) => pick((c && errorPairs[c]) || errorPairs.default!, l);
-export const timelineEventLabel = (e: string, l: Locale) => eventPairs[e] ? pick(eventPairs[e], l) : e.replaceAll('_', ' ');
+export const friendlyAccountError = (c: string | null | undefined, l: Locale) => pick((c && Object.hasOwn(errorPairs, c) ? errorPairs[c] : undefined) || errorPairs.default!, l);
+export const timelineEventLabel = (e: string, l: Locale) => Object.hasOwn(eventPairs, e) ? pick(eventPairs[e]!, l) : e.replaceAll('_', ' ');
 export const recoveryStateText = (cfg: StoreConfig, s: RecoveryState, l: Locale) => (cfg.recovery ?? demoRecoveryConfiguration).states[s][l];
 export const readAccountData = (saveOfferFor?: string) => actWithNewKey('account.read', saveOfferFor ? { saveOfferFor } : {});
 export const readOrderHistory = () => actWithNewKey('account.orders', {});
