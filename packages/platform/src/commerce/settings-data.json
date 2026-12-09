@@ -144,6 +144,24 @@
     "rules": []
   },
   {
+    "key": "market.minimumProductPayableMinor",
+    "domain": "commerce",
+    "kind": "code",
+    "goal": "Set the minimum payable product amount in currency minor units via COMMERCE_MIN_PRODUCT_PAYABLE_MINOR alongside its public.commerce_settings mirror min_product_payable_minor.",
+    "schemaVersion": 1,
+    "schema": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "previewSchema": null,
+    "examples": [{"value": 100}, {"value": 1}],
+    "fallback": null,
+    "absentMeans": {"description": "readMinimumProductPayableMinor derives 10 ** currencyExponent(currency) (one major unit, such as 100 for USD/EUR or 1 for zero-decimal currencies) when COMMERCE_MIN_PRODUCT_PAYABLE_MINOR is unset or blank after trimming. Non-digit or zero values throw InvalidMinimumProductPayableError. SQL functions that enforce the floor in PostgreSQL read the min_product_payable_minor mirror row in public.commerce_settings.", "source": "derived 10 ** currencyExponent(currency) in readMinimumProductPayableMinor (@openlup/platform/market-packs)", "value": null},
+    "defaultBasis": {"kind": "reference-code"},
+    "whyThisDefault": "Deriving one major unit from the settlement currency exponent avoids a fixed 100-unit mistake on zero-decimal currencies while allowing deployments to set a lower floor such as 1 minor unit.",
+    "effect": {"appliesTo": "readMinimumProductPayableMinor (@openlup/platform/market-packs) supplies minimumProductPayableMinor in readSettlementProfile for new quotes and promotional discount floors; keep COMMERCE_MIN_PRODUCT_PAYABLE_MINOR and any public.commerce_settings min_product_payable_minor mirror row aligned.", "frozenOn": ["Saved quotes, created orders, and issued invoices retain their recorded payable amounts."], "impact": "money"},
+    "runtime": {"level": "read-only", "reason": "Set COMMERCE_MIN_PRODUCT_PAYABLE_MINOR in the application environment (and keep any public.commerce_settings min_product_payable_minor mirror row aligned) on deployment."},
+    "change": {"reference": "docs/guide/reference/configuration.md"},
+    "rules": []
+  },
+  {
     "key": "market.settlementProfile",
     "domain": "commerce",
     "kind": "code",

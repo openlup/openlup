@@ -36,7 +36,7 @@ export type SettingsCandidateChange = {
 const PLATFORM_DOMAIN_TS = /^packages\/platform\/src\/([^/]+)\/.+\.ts$/u;
 const TEST_TS = /\.test\.ts$/u;
 const CANDIDATE_EXPORT =
-  /^export\s+const\s+(DEFAULT_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_(?:MINUTES|DAYS|HOURS|SECONDS|THRESHOLD|LIMIT|BPS|MINOR))\b/u;
+  /^export\s+const\s+(DEFAULT_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_(?:MINUTES|DAYS|HOURS|SECONDS|MS|THRESHOLD|LIMIT|BPS|MINOR))\b/u;
 const CANDIDATE_ANNOTATION =
   /\/\/\s*settings-candidate:\s*(?:excluded|planned)\s*\(([^)]+)\)/u;
 const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/u;

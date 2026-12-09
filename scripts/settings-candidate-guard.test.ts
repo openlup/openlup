@@ -38,6 +38,7 @@ describe("findUnaccountedSettingsCandidates", () => {
     "GRACE_PERIOD_DAYS",
     "EDIT_CUTOFF_HOURS",
     "LEASE_TTL_SECONDS",
+    "RENEWAL_DEFERRAL_MS",
     "FREE_SHIPPING_THRESHOLD",
     "BATCH_CLAIM_LIMIT",
     "SUBSCRIPTION_DISCOUNT_BPS",

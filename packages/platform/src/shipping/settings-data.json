@@ -73,7 +73,7 @@
     "goal": "Support optional postal codes and address regions.",
     "schemaVersion": 1,
     "kind": "cap",
-    "runtime": {"level": "read-only", "reason": "The native address contract requires a postal code and has no region field."},
+    "runtime": {"level": "read-only", "reason": "Checkout destinations v2 support configurable region rules through shipping.addressPolicy, whereas the v1 customer saved-address book and postal-code requirement remain fixed."},
     "change": {"reference": "docs/guide/concepts/starter-ownership.md#saved-addresses-billing-and-preferences"}
   },
   {

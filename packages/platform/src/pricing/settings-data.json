@@ -58,7 +58,7 @@
     "goal": "Choose a sales channel for strict quotes and price lists.",
     "schemaVersion": 1,
     "kind": "cap",
-    "runtime": {"level": "read-only", "reason": "The native strict quote and base-price writer currently use one fixed channel."},
+    "runtime": {"level": "read-only", "reason": "Native price lists are keyed by region and currency without a channel column, and strict v1 quotes plus subscription price-policy readiness currently bind the fixed D2C channel."},
     "change": {"reference": "docs/guide/how-to/build/quote-prices.md#preserve-the-price-history"}
   },
   {

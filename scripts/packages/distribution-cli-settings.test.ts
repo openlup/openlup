@@ -923,12 +923,15 @@ it("observes live app edits and load failures in a single MCP session without re
   const { directory, write } = fixture();
   const key = "offer.freeShippingFromMinor";
   const zodSpecifier = JSON.stringify(import.meta.resolve("zod"));
-  const writeApp = (value: number) => write(starterSettingsHost, `import { z } from ${zodSpecifier};
+  const transitiveValue = "owned/owned-live-value.mjs";
+  const writeApp = (value: number) => write(transitiveValue, `export const freeShippingMinor = ${value};\n`);
+  write(starterSettingsHost, `import { z } from ${zodSpecifier};
+import { freeShippingMinor } from "./owned-live-value.mjs";
 export function createSettingsBindings() {
   console.log("app console log");
   process.stdout.write("app stdout log\\n");
   return { file: { configuration: "supplements", validate() {}, entries: {
-    ${JSON.stringify(key)}: { value: ${value}, location: { file: "owned/store.config.ts", symbol: "threshold" },
+    ${JSON.stringify(key)}: { value: freeShippingMinor, location: { file: "owned/store.config.ts", symbol: "threshold" },
       descriptor: { domain: "shipping", goal: "Free shipping threshold", schema: z.number().int().min(0),
         effect: { appliesTo: "New orders.", impact: "customer-promise", frozenOn: [] } } },
   } } };
@@ -1046,3 +1049,34 @@ it("returns exit 0 for openlup settings mcp --help", () => {
   expect(json.stderr).toBe("");
   expect(JSON.parse(json.stdout)).toEqual({ schemaVersion: 1, help: text.stdout.trimEnd() });
 });
+
+it("reaps settings-mcp-tool grandchild processes when proveSettingsMcp times out", async () => {
+  const { directory, write } = fixture();
+  rmSync(join(directory, "node_modules"), { recursive: true, force: true });
+  symlinkSync(join(packedSettingsDirectory, "node_modules"), join(directory, "node_modules"), "dir");
+  const pidFile = join(directory, "grandchild.pid");
+  write(starterSettingsHost, `import { appendFileSync } from "node:fs";
+export async function createSettingsBindings() {
+  appendFileSync(${JSON.stringify(pidFile)}, String(process.pid) + "\\n");
+  await new Promise(resolveWait => setTimeout(resolveWait, 30_000));
+  return { file: { configuration: "supplements", validate() {}, entries: {} } };
+}
+`);
+  expect(() => proveSettingsMcp(directory, undefined, { timeoutMs: 800 })).toThrow(
+    /exceeded the shared 800 ms subprocess deadline/u,
+  );
+  const pids = readFileSync(pidFile, "utf8").trim().split("\n").filter(Boolean).map(Number);
+  expect(pids.length).toBeGreaterThan(0);
+  const grandchildPid = pids[0]!;
+  const deadline = performance.now() + 1_000;
+  let alive = true;
+  while (performance.now() < deadline) {
+    try {
+      process.kill(grandchildPid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") { alive = false; break; }
+    }
+    await new Promise(resolveWait => setTimeout(resolveWait, 20));
+  }
+  expect(alive).toBe(false);
+}, 10_000);
