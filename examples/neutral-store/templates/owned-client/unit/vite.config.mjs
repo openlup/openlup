@@ -11,9 +11,10 @@ export default defineConfig(({ command }) => {
     const { host: { client: { paths } } } = JSON.parse(readFileSync(new URL('../storefront-proof.json', import.meta.url), 'utf8'));
     proxy['/api'] = { target: host };
     if (Array.isArray(paths)) {
-      const owned = paths.map(path => RegExp.escape(path.slice(1))).join('|');
+      const rootExact = paths.includes('/') ? '(?:$|\\?)|' : '';
+      const owned = paths.filter(path => path !== '/').map(path => RegExp.escape(path.slice(1))).join('|');
       // Serve Vite modules and owned pages locally. Forward managed pages and assets with the original origin and cookies.
-      proxy[`^/(?!@|(?:src|node_modules|${owned})(?:[/?]|$))`] = { target: host };
+      proxy[`^/(?!${rootExact}@|(?:src|node_modules${owned ? `|${owned}` : ''})(?:[/?]|$))`] = { target: host };
     }
   }
   const shared = fileURLToPath(new URL('../../shared', import.meta.url));

@@ -47,6 +47,7 @@ if (rawArgs[0] === '--serve-host') {
       root: devRoot,
       middlewares: (request, response, next) => { vite.middlewares(request, response, next); },
       transformIndexHtml: (url, html) => vite.transformIndexHtml(url, html),
+      ssrLoadModule: id => vite.ssrLoadModule(id),
       close: () => vite.close(),
     };
   });

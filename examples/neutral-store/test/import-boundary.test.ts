@@ -27,6 +27,7 @@ const optionalOwnedImports = new Map<string, readonly { name: string; specifier:
     { name: 'ownedInvoice', specifier: ownedInvoice },
   ]],
   [storeOperations, [{ name: 'ownedMount', specifier: ownedMount }]],
+  [resolve(root, 'host/server.ts'), [{ name: 'ssrEntry', specifier: '../owned/client/dist-server/entry-server.js' }]],
 ]);
 const { ownedClient } = JSON.parse(readFileSync(resolve(root, 'ownership.json'), 'utf8')) as { ownedClient: { directory: string } };
 const ownedClientDirectory = resolve(root, ownedClient.directory);
@@ -52,9 +53,13 @@ function* htmlScriptPaths(file: string, source: string): Iterable<string> {
   const attributes = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gu;
   for (const tag of source.matchAll(tags)) {
     if (tag[1]?.toLowerCase() !== 'script') continue;
-    const src = [...tag[0].slice(7, -1).matchAll(attributes)].find(([, key]) => key?.toLowerCase() === 'src');
+    const tagAttrs = [...tag[0].slice(7, -1).matchAll(attributes)];
+    const src = tagAttrs.find(([, key]) => key?.toLowerCase() === 'src');
     const path = (src?.[2] ?? src?.[3] ?? src?.[4] ?? '').trim().split(/[?#]/u, 1)[0]!;
     if (path === '') {
+      const typeAttr = tagAttrs.find(([, key]) => key?.toLowerCase() === 'type');
+      const mime = (typeAttr?.[2] ?? typeAttr?.[3] ?? typeAttr?.[4] ?? '').trim().toLowerCase();
+      if (mime === 'application/json' || mime === 'application/ld+json') continue;
       throw new Error(importFinding('starter_client_inline_script', file, 'The source HTML contains an inline script.',
         'Move it to a JavaScript or TypeScript file and load it with a src attribute.'));
     }
@@ -601,5 +606,17 @@ test('the lifecycle transport witness copies every module lifecycle.mjs loads at
     const written = new Set([...upgradeProof.matchAll(/write\((?:starterLifecycle|"([^"]+)")/g)].map(match => match[1] ?? 'lifecycle.mjs'));
     const absent = [...modules].map(path => path.slice(root.length + 1)).filter(path => !written.has(path));
     assert.deepEqual(absent, []);
+  }
+});
+
+test('htmlScriptPaths allows only non-executable json and ld+json inline scripts', () => {
+  const safe = '<html><head><script type="application/ld+json">{"@type":"Product"}</script><script type="application/json" data-openlup-ssr>{}</script></head><body><script type="module" src="/src/main.tsx"></script></body></html>';
+  assert.deepEqual([...htmlScriptPaths('owned/client/index.html', safe)], ['/src/main.tsx']);
+  for (const unsafe of [
+    '<script>window.x=1</script>',
+    '<script type="module">console.log(1)</script>',
+    '<script type="text/javascript">alert(1)</script>',
+  ]) {
+    assert.throws(() => [...htmlScriptPaths('owned/client/index.html', unsafe)], /starter_client_inline_script/u);
   }
 });

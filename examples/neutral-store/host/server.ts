@@ -1,10 +1,14 @@
 import { addFixtureBanner } from '../shared/fixture-banner.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
+import { resolveRoute, routes } from '../shared/routes.ts';
+import { selectionEntryPath } from '../shared/selection-entry.ts';
 import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
 import { clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
@@ -164,6 +168,7 @@ export interface ViteDevHandle {
   root: string;
   middlewares: (request: IncomingMessage, response: ServerResponse, next: (error?: unknown) => void) => void;
   transformIndexHtml: (url: string, html: string) => Promise<string>;
+  ssrLoadModule?: (id: string) => Promise<Record<string, unknown>>;
   close: () => Promise<void>;
 }
 
@@ -207,6 +212,60 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
       activeOriginPolicy = createOriginPolicy(activeConfig, address.port, overridden ? undefined : origins, overridden ? undefined : options.devOrigin, Boolean(allowedFrame));
   });
   return server;
+}
+
+const escapeHtmlText = (v: string) => v.replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;');
+const escapeHtmlAttr = (v: string) => escapeHtmlText(v).replace(/"/gu, '&quot;');
+const noindexPrefixes = ['/account', '/konto', '/admin', '/pl/admin', '/operator'] as const;
+
+type SsrRenderFn = (input: { url: string; origin: string; config: StoreConfig; catalogueProducts: readonly StarterCatalogueItem[]; catalogueError: string | null; offersBySku: Readonly<Record<string, readonly ProductOfferFacts[]>> }) =>
+  { status: 200 | 404; lang: string; title: string; canonicalUrl: string | null; appHtml: string; jsonLd: string | null; stateJson: string };
+
+function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[]) {
+  const locale = resolveRoute(path, activeConfig.market).locale;
+  const digits = new Intl.NumberFormat('en-US', { style: 'currency', currency: activeConfig.market.currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  const offersBySku: Record<string, readonly ProductOfferFacts[]> = {};
+  for (const product of products) {
+    const price = (product.unitPrice.amountMinor / 10 ** digits).toFixed(digits);
+    offersBySku[product.sku] = product.permittedPurchaseModes.map((mode): ProductOfferFacts => ({
+      mode, price, priceCurrency: product.unitPrice.currency, availability: 'InStock',
+      url: new URL(selectionEntryPath(locale, { mode, ...(mode === 'subscription' ? { cadenceDays: activeConfig.offer.defaultCadenceDays } : {}), lines: [{ sku: product.sku, quantity: product.minQuantity ?? 1 }] }), origin).href,
+      ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: activeConfig.offer.defaultCadenceDays } : {}),
+    }));
+  }
+  return offersBySku;
+}
+
+async function renderOwnedSsrDocument(url: URL, path: string, html: string, origin: string, activeConfig: StoreConfig,
+  bindings: ApplicationBindings, viteDev?: ViteDevHandle): Promise<{ status: number; html: string } | undefined> {
+  const route = resolveRoute(path, activeConfig.market);
+  if (activeConfig.market.locales.some(l => [routes.cart[l], routes.builder[l], routes.completion[l], routes.checkout[l], `${routes.checkout[l]}/status`].includes(path))) return undefined;
+  let renderer: SsrRenderFn | undefined;
+  if (viteDev?.ssrLoadModule && existsSync(resolve(viteDev.root, 'src/entry-server.tsx'))) {
+    const mod = await viteDev.ssrLoadModule('/src/entry-server.tsx');
+    if (typeof mod.renderStorefrontPage === 'function') renderer = mod.renderStorefrontPage as SsrRenderFn;
+  } else if (unit) {
+    const ssrEntry = new URL('../owned/client/dist-server/entry-server.js', import.meta.url);
+    if (existsSync(ssrEntry)) {
+      const mod = await import(ssrEntry.href) as { renderStorefrontPage?: SsrRenderFn };
+      if (typeof mod.renderStorefrontPage === 'function') renderer = mod.renderStorefrontPage;
+    }
+  }
+  if (!renderer) return undefined;
+  let catalogueProducts: readonly StarterCatalogueItem[] = activeConfig.offer.products, catalogueError: string | null = null;
+  if (bindings.resolveCatalogue) {
+    const resolved = await bindings.resolveCatalogue(activeConfig);
+    if (resolved.ok) catalogueProducts = resolved.value.products; else catalogueError = 'applicationUnavailable';
+  }
+  const offersBySku = route.key === 'product' ? buildSsrOffersBySku(activeConfig, origin, path, catalogueProducts) : {};
+  const rendered = renderer({ url: `${url.pathname}${url.search}`, origin, config: activeConfig, catalogueProducts, catalogueError, offersBySku });
+  const headTags = `${rendered.canonicalUrl ? `<link rel="canonical" href="${escapeHtmlAttr(rendered.canonicalUrl)}">` : ''}${rendered.jsonLd ? `<script type="application/ld+json">${rendered.jsonLd}</script>` : ''}<script type="application/json" data-openlup-ssr>${rendered.stateJson}</script>`;
+  const doc = html
+    .replace(/<html\b([^>]*)>/iu, (_, attrs: string) => `<html${/\blang=/iu.test(attrs) ? attrs.replace(/\blang=(?:"[^"]*"|'[^']*'|[^\s>]+)/iu, `lang="${rendered.lang}"`) : ` lang="${rendered.lang}"${attrs}`}>`)
+    .replace(/<title>[\s\S]*?<\/title>/iu, `<title>${escapeHtmlText(rendered.title)}</title>`)
+    .replace(/<\/head>/iu, `${headTags}</head>`)
+    .replace(/<div\s+id=["']root["']\s*><\/div>/iu, `<div id="root">${rendered.appHtml}</div>`);
+  return { status: rendered.status, html: doc };
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
@@ -392,7 +451,11 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (path.includes('\\') || path.includes('\0') || path.split('/').some(part => part === '.' || part === '..')) {
     sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return;
   }
+
   const isFixtureAsset = path.toLowerCase() === fixturePaymentElement;
+  if (noindexPrefixes.some(prefix => matchesClientPrefix(path, prefix))) {
+    response.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  }
   const name = modulePath === path && !isFixtureAsset && unit ? 'managed' : clientForPath(unit, path);
   const build = clientBuilds.find(item => item.name === name);
   const directory = build?.root ?? managedRoot;
@@ -435,13 +498,15 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       return;
     }
     const transformed = await viteDev.transformIndexHtml(`${url.pathname}${url.search}`, rawHtml);
-    const bytes = mode.dataMode === 'fixture' ? addFixtureBanner(transformed) : transformed;
+    const ssr = name === 'owned' ? await renderOwnedSsrDocument(url, path, transformed, hostOrigin, activeConfig, bindings, viteDev) : undefined;
+    const htmlSource = ssr?.html ?? transformed;
+    const bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;
     if (bytes === undefined) {
       sendJson(response, 500, { ok: false, code: 'starter_fixture_banner_unplaceable' });
       return;
     }
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
-    response.statusCode = 200;
+    response.statusCode = ssr?.status ?? 200;
     response.end(request.method === 'HEAD' ? undefined : bytes);
     return;
   }
@@ -470,15 +535,23 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     return;
   }
   try {
-    const bytes = mode.dataMode === 'fixture' && extname(target) === '.html'
-      ? addFixtureBanner(await readFile(resolvedAsset, 'utf8'))
-      : await readFile(resolvedAsset);
+    let statusCode = 200;
+    let bytes: string | Buffer | undefined;
+    if (extname(target) === '.html') {
+      const rawHtml = await readFile(resolvedAsset, 'utf8');
+      const ssr = name === 'owned' && !isFixtureAsset ? await renderOwnedSsrDocument(url, path, rawHtml, hostOrigin, activeConfig, bindings) : undefined;
+      if (ssr) statusCode = ssr.status;
+      const htmlSource = ssr?.html ?? rawHtml;
+      bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;
+    } else {
+      bytes = await readFile(resolvedAsset);
+    }
     if (bytes === undefined) {
       sendJson(response, 500, { ok: false, code: 'starter_fixture_banner_unplaceable' }); return;
     }
     response.setHeader('Content-Type', contentTypes[extname(target).toLowerCase()] ?? 'application/octet-stream');
     if (build && !isFixtureAsset) response.setHeader(clientBuildHeader, `${build.name}:${build.digest}`);
-    response.statusCode = 200;
+    response.statusCode = statusCode;
     response.end(request.method === 'HEAD' ? undefined : bytes);
   } catch {
     sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });

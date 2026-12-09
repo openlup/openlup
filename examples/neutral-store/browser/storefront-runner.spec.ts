@@ -473,8 +473,10 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
     const checkoutPaths = Object.values(routes.checkout);
     const pathsByClient = {
-      managed: Object.values(routes.catalog),
+      managed: Object.values(routes.admin),
       owned: [
+        ...Object.values(routes.home),
+        ...Object.values(routes.catalog),
         ...Object.values(routes.cart),
         ...Object.values(routes.builder),
         ...checkoutPaths,

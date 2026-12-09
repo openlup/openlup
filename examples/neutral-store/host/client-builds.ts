@@ -7,7 +7,7 @@ import { clientRefusal, clientServes, isWithin, matchesClientPrefix, ownedAssetP
 import { refusal } from '../shared/refusals.ts';
 
 export const clientBuildHeader = 'x-openlup-client-build';
-export type ClientBuild = { name: 'managed' | 'owned'; root: string; digest: string };
+export type ClientBuild = { name: 'managed' | 'owned' | 'ownedServer'; root: string; digest: string };
 
 export function clientForPath(unit: ClientUnit | undefined, path: string): ClientBuild['name'] {
   return clientServes(unit, path) || (unit && matchesClientPrefix(path, ownedAssetPrefix)) ? 'owned' : 'managed';
@@ -104,10 +104,15 @@ export async function inspectClientBuild(root: string, name: ClientBuild['name']
   const attrs = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gu;
   for (const tag of html.matchAll(tags)) {
     if (tag[1]?.toLowerCase() !== 'script') continue;
-    const external = [...tag[0].slice(7, -1).matchAll(attrs)].some(([, key, quoted, single, bare]) =>
+    const tagAttrs = [...tag[0].slice(7, -1).matchAll(attrs)];
+    const external = tagAttrs.some(([, key, quoted, single, bare]) =>
       key?.toLowerCase() === 'src' && Boolean((quoted ?? single ?? bare)?.trim()));
-    if (!external) throw clientRefusal('starter_client_inline_script', `An inline script appears in ${index}.`,
-      'The host uses a script policy that requires external JavaScript files.', 'Move the script into a JavaScript asset and load it with a src attribute.');
+    const scriptType = tagAttrs.find(([, key]) => key?.toLowerCase() === 'type');
+    const mime = (scriptType?.[2] ?? scriptType?.[3] ?? scriptType?.[4] ?? '').trim().toLowerCase();
+    if (!external && mime !== 'application/json' && mime !== 'application/ld+json') {
+      throw clientRefusal('starter_client_inline_script', `An inline script appears in ${index}.`,
+        'The host uses a script policy that requires external JavaScript files.', 'Move the script into a JavaScript asset and load it with a src attribute.');
+    }
   }
   const files = await buildFiles(directory, directory, regular);
   return { name, root: directory, digest: await digestStorefrontFiles(files) };
@@ -130,6 +135,11 @@ export async function inspectClientBuilds(managed: string, unit?: ClientUnit, su
         'A path prefix must keep the managed client assets reachable.', 'Choose prefixes outside the managed asset paths.');
     }
     builds.push((await inspectClientBuild(unit.output, 'owned', true))!);
+    const serverDirectory = await realpath(resolve(unit.directory, 'dist-server')).catch(() => undefined);
+    if (serverDirectory && (await lstat(serverDirectory)).isDirectory() && isWithin(unit.directory, serverDirectory)) {
+      const serverFiles = await buildFiles(serverDirectory, serverDirectory, true);
+      builds.push({ name: 'ownedServer', root: serverDirectory, digest: await digestStorefrontFiles(serverFiles) });
+    }
   }
   return builds;
 }
@@ -174,7 +184,7 @@ export function fixtureBuildInputDigest(
   const walk = (dir: string) => {
     if (!existsSync(dir)) return;
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'dist-server') continue;
       const full = join(dir, entry.name);
       if (excludedOutputDir && resolve(full) === excludedOutputDir) continue;
       if (entry.isDirectory()) walk(full);

@@ -155,9 +155,9 @@ const packageValueNames: Readonly<Record<string, readonly string[] | undefined>>
     'PRELAUNCH_ACQUISITION_VIEW', 'prelaunchAcquisitionDetailRequestSchema',
     'prelaunchAcquisitionDetailResponseSchema', 'prelaunchAcquisitionLeadSchema',
     'prelaunchAcquisitionListRequestSchema', 'prelaunchAcquisitionListResponseSchema', 'productLd',
-    'researchSurveySubmitRequestSchema', 'researchSurveySubmitResponseSchema', 'researchSurveyTypeSchema',
-    'schemaWeight', 'selectMarketingHistoricalConsentTime', 'serializeJsonLd', 'syncAdvertisingConsent',
-    'trackAdvertisingPurchase', 'trackDeploymentEvent', 'websiteLd',
+    'productWithOffersLd', 'researchSurveySubmitRequestSchema', 'researchSurveySubmitResponseSchema',
+    'researchSurveyTypeSchema', 'schemaWeight', 'selectMarketingHistoricalConsentTime', 'serializeJsonLd',
+    'syncAdvertisingConsent', 'trackAdvertisingPurchase', 'trackDeploymentEvent', 'websiteLd',
   ],
   '@openlup/platform/pricing/browser': [
     'acquisitionCapabilitySchema', 'acquisitionTermsExpectationSchema', 'acquisitionTermsSchema',
@@ -170,6 +170,7 @@ const packageValueNames: Readonly<Record<string, readonly string[] | undefined>>
 };
 const sharedValueNames = new Map([
   ['shared/offer', ['parseCart', 'validateCart']],
+  ['shared/catalogue-products', ['selectCatalogueProduct']],
   ['shared/selection-entry', [
     'createStarterQuoteSession', 'decideSelectionEntry', 'defaultSellableCart', 'deriveQuotePresentation',
     'emptySelection', 'parseSelectionEntry', 'resolveFixtureQuoteAction', 'selectionEntryCopy',
@@ -180,7 +181,6 @@ const sharedValueNames = new Map([
 const sharedTypeNames = new Map([
   ['shared/config', ['StoreConfig']],
   ['shared/locales', ['Locale', 'LocaleMarket']],
-  ['shared/catalogue-products', ['StarterCatalogueItem']],
 ]);
 export const browserModuleExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
 export const browserModuleExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.cjs', '.cts'] as const;
