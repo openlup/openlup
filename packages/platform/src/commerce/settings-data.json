@@ -144,6 +144,24 @@
     "rules": []
   },
   {
+    "key": "market.minimumProductPayableMinor",
+    "domain": "commerce",
+    "kind": "code",
+    "goal": "Set the minimum payable product amount in currency minor units via COMMERCE_MIN_PRODUCT_PAYABLE_MINOR alongside its public.commerce_settings mirror min_product_payable_minor.",
+    "schemaVersion": 1,
+    "schema": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "integer", "minimum": 1, "maximum": 2147483647},
+    "previewSchema": null,
+    "examples": [{"value": 100}, {"value": 1}],
+    "fallback": null,
+    "absentMeans": {"description": "readMinimumProductPayableMinor derives 10 ** currencyExponent(currency) (one major unit, such as 100 for USD/EUR or 1 for zero-decimal currencies) when COMMERCE_MIN_PRODUCT_PAYABLE_MINOR is unset or blank after trimming; non-digit or zero values throw InvalidMinimumProductPayableError. In PostgreSQL, public.commerce_settings defines an optional 32-bit integer mirror row min_product_payable_minor (value_minor >= 1), while SQL promotion and starter-pack floor checks (promotion_product_floor and subscription_starter_pack_payable_below_floor) currently enforce a hardcoded 100-minor-unit floor rather than reading that row.", "source": "derived 10 ** currencyExponent(currency) in readMinimumProductPayableMinor (@openlup/platform/market-packs)", "value": null},
+    "defaultBasis": {"kind": "reference-code"},
+    "whyThisDefault": "Deriving one major unit from the settlement currency exponent avoids a fixed 100-unit mistake on zero-decimal currencies while allowing deployments to set a lower floor such as 1 minor unit.",
+    "effect": {"appliesTo": "readMinimumProductPayableMinor (@openlup/platform/market-packs) supplies minimumProductPayableMinor in readSettlementProfile for TypeScript quote and promotion adjustment engines (@openlup/core/promo); keep any public.commerce_settings min_product_payable_minor mirror row aligned, and note that PostgreSQL promotion-claim and starter-pack RPCs still enforce a hardcoded 100-minor-unit floor independently of that row.", "frozenOn": ["Saved quotes, created orders, and issued invoices retain their recorded payable amounts."], "impact": "money"},
+    "runtime": {"level": "read-only", "reason": "Set COMMERCE_MIN_PRODUCT_PAYABLE_MINOR in the application environment (and keep any public.commerce_settings min_product_payable_minor mirror row aligned) on deployment."},
+    "change": {"reference": "docs/guide/reference/configuration.md"},
+    "rules": []
+  },
+  {
     "key": "market.settlementProfile",
     "domain": "commerce",
     "kind": "code",

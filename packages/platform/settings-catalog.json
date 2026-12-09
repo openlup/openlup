@@ -1265,6 +1265,53 @@
       "rules": []
     },
     {
+      "key": "market.minimumProductPayableMinor",
+      "domain": "commerce",
+      "kind": "code",
+      "goal": "Set the minimum payable product amount in currency minor units via COMMERCE_MIN_PRODUCT_PAYABLE_MINOR alongside its public.commerce_settings mirror min_product_payable_minor.",
+      "schemaVersion": 1,
+      "examples": [
+        {
+          "value": 100
+        },
+        {
+          "value": 1
+        }
+      ],
+      "fallback": null,
+      "absentMeans": {
+        "description": "readMinimumProductPayableMinor derives 10 ** currencyExponent(currency) (one major unit, such as 100 for USD/EUR or 1 for zero-decimal currencies) when COMMERCE_MIN_PRODUCT_PAYABLE_MINOR is unset or blank after trimming; non-digit or zero values throw InvalidMinimumProductPayableError. In PostgreSQL, public.commerce_settings defines an optional 32-bit integer mirror row min_product_payable_minor (value_minor >= 1), while SQL promotion and starter-pack floor checks (promotion_product_floor and subscription_starter_pack_payable_below_floor) currently enforce a hardcoded 100-minor-unit floor rather than reading that row.",
+        "source": "derived 10 ** currencyExponent(currency) in readMinimumProductPayableMinor (@openlup/platform/market-packs)",
+        "value": null
+      },
+      "defaultBasis": {
+        "kind": "reference-code"
+      },
+      "whyThisDefault": "Deriving one major unit from the settlement currency exponent avoids a fixed 100-unit mistake on zero-decimal currencies while allowing deployments to set a lower floor such as 1 minor unit.",
+      "effect": {
+        "appliesTo": "readMinimumProductPayableMinor (@openlup/platform/market-packs) supplies minimumProductPayableMinor in readSettlementProfile for TypeScript quote and promotion adjustment engines (@openlup/core/promo); keep any public.commerce_settings min_product_payable_minor mirror row aligned, and note that PostgreSQL promotion-claim and starter-pack RPCs still enforce a hardcoded 100-minor-unit floor independently of that row.",
+        "frozenOn": [
+          "Saved quotes, created orders, and issued invoices retain their recorded payable amounts."
+        ],
+        "impact": "money"
+      },
+      "runtime": {
+        "level": "read-only",
+        "reason": "Set COMMERCE_MIN_PRODUCT_PAYABLE_MINOR in the application environment (and keep any public.commerce_settings min_product_payable_minor mirror row aligned) on deployment."
+      },
+      "change": {
+        "reference": "docs/guide/reference/configuration.md"
+      },
+      "schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2147483647
+      },
+      "previewSchema": null,
+      "rules": []
+    },
+    {
       "key": "market.settlementProfile",
       "domain": "commerce",
       "kind": "code",
@@ -1642,7 +1689,7 @@
       "kind": "cap",
       "runtime": {
         "level": "read-only",
-        "reason": "The native strict quote and base-price writer currently use one fixed channel."
+        "reason": "Native price lists are keyed by region and currency without a channel column, and strict v1 quotes plus subscription price-policy readiness currently bind the fixed D2C channel."
       },
       "change": {
         "reference": "docs/guide/how-to/build/quote-prices.md#preserve-the-price-history"
@@ -1882,7 +1929,7 @@
       "kind": "cap",
       "runtime": {
         "level": "read-only",
-        "reason": "The native address contract requires a postal code and has no region field."
+        "reason": "Checkout destinations v2 support configurable region rules through shipping.addressPolicy, whereas the v1 customer saved-address book and postal-code requirement remain fixed."
       },
       "change": {
         "reference": "docs/guide/concepts/starter-ownership.md#saved-addresses-billing-and-preferences"
@@ -2403,7 +2450,7 @@
       "kind": "cap",
       "runtime": {
         "level": "read-only",
-        "reason": "Native lifecycle commands support two weeks, one month and indefinite."
+        "reason": "Native lifecycle commands support fixed presets (two weeks, one month, two months, and indefinite) rather than arbitrary custom durations."
       },
       "change": {
         "reference": "docs/guide/how-to/build/customize-the-starter.md#configure-account-actions-and-pauses"
@@ -3142,6 +3189,7 @@
     "tax.classMap": "tax class map, provider tax code, market pack, class-map revision",
     "tax.localRateTable": "local tax rules, jurisdiction, tax class, effective interval, rate, exemption, fixed fee, legal basis, rounding, digest",
     "market.fiscalProfile": "fiscal jurisdiction, tax category, VAT rate, basis points, statutory citation, inclusive VAT",
+    "market.minimumProductPayableMinor": "minimum payable, payable floor, discount floor, COMMERCE_MIN_PRODUCT_PAYABLE_MINOR, min_product_payable_minor",
     "market.settlementProfile": "settlement currency, settlement region, commerce settings mirror, market profile",
     "inventory.offerLowStockThreshold": "low stock threshold, availability status, stock badge cutoff, sellable threshold",
     "catalog.bundleAvailabilityPolicy": "bundle low stock, bundle availability, add-on stock, limiting component",
@@ -3155,6 +3203,7 @@
     "pricing.acquisitionFinancialPolicy": "acquisition promotion, starter pack discount, financial policy, initial discount",
     "subscriptions.sizedPortionProposal": "sized portion, portion mode, daily need, bundle resize",
     "bundles.compositionRules": "bundle composition, composition constraint, core lines, addon lines, resize",
+    "catalog.optionalGtin": "brand, MPN, manufacturer part number, product feed, merchant feed, trade identifier, internal GTIN",
     "account-support": "operator permissions, administrative access",
     "blob": "signed upload, object storage, create-only, exact content length",
     "catalog": "product assortment, SKU records",

@@ -353,7 +353,7 @@ it("signals partialMatch only on partial goal matches in list text and JSON", as
 it.each([
   ["list result", ["list", "--goal", "inventory buffer"], "inventory_renewal_protection (installed, preview)"],
   ["compact list reason", ["list", "--goal", "shipping.addressRegions"],
-    "\n  The native address contract requires a postal code and has no region field.\n  Change: docs/guide/"],
+    "\n  Checkout destinations v2 support configurable region rules through shipping.addressPolicy, whereas the v1 customer saved-address book and postal-code requirement remain fixed.\n  Change: docs/guide/"],
   ["text refusal", ["show", "unknown"], "commerce_setting_unknown"],
   ["text explanation", ["explain", "commerce_setting_unknown"], "commerce_setting_unknown"],
   ["text provenance", ["show", key], "Basis: reference-code (matches the reference deployment’s code)"],
@@ -526,7 +526,7 @@ it("prints the reason and reference for a fact without value fields", async () =
   const key = "shipping.addressRegions";
   const { exit, output } = await run(["show", key]);
   expect(exit).toBe(0);
-  const reason = "The native address contract requires a postal code and has no region field.";
+  const reason = "Checkout destinations v2 support configurable region rules through shipping.addressPolicy, whereas the v1 customer saved-address book and postal-code requirement remain fixed.";
   expect(output.split(reason)).toHaveLength(2);
   expect(output).toContain("Change: docs/guide/");
   expect(output).not.toContain("Default:");
@@ -827,6 +827,7 @@ it("checks every packaged schema against its default and valid examples", async 
     "inventory.offerLowStockThreshold",
     key,
     "market.fiscalProfile",
+    "market.minimumProductPayableMinor",
     "market.settlementProfile",
     "payment_method_expiry_warning_days",
     "payments.declineNoticeTiming",
@@ -1172,9 +1173,9 @@ async function settingsParity() {
     const { exit, output } = await run(json ? [...args, "--json"] : args);
     liveBytes.push([exit, output]);
   }
-  // Current package output includes the winback policy's optional exclusion list, refusal details, and pricing.mixedTaxRates.
+  // Current package output includes the winback policy's optional exclusion list, refusal details, pricing.mixedTaxRates, updated cap reasons, catalog.optionalGtin search terms, and market.minimumProductPayableMinor.
   expect(createHash("sha256").update(JSON.stringify(liveBytes)).digest("hex"))
-    .toBe("6b8446a11f93bfb0ccee1a4d6b15f88b4310b245d67aa65834dddf5a2d938bca");
+    .toBe("c29e9d9d2877e78f70861d366476044c2f9cf47ca44d0a321dd7c600d65886db");
   const checkKeys = liveData.entries.filter(({ kind }) => kind === "code" || kind === "installed").map(({ key }) => key);
   const representatives = bound.filter(({ args, fixture }) => fixture !== undefined &&
     (args[0] === "check" || args[1] === key || args[1] === "checkout_recovery_reminders" && args[0] === "show" ||
@@ -1620,6 +1621,52 @@ it("delegates MCP tool calls to host.runTool when supplied", async () => {
     { jsonrpc: "2.0", id: 1, result: { isError: false, structuredContent: JSON.parse(delegatedList), content: [{ type: "text", text: delegatedList.trimEnd() }] } },
     { jsonrpc: "2.0", id: 2, result: { isError: true, structuredContent: JSON.parse(delegatedRefusal), content: [{ type: "text", text: delegatedRefusal.trimEnd() }] } },
   ]);
+});
+
+it("reads and validates subscriber_winback_policy through bindSettings", async () => {
+  let rows: Record<string, unknown>[] = [];
+  vi.resetModules();
+  vi.doMock("pg", () => {
+    class MockClient {}
+    (MockClient.prototype as { getStartupConf?: () => void }).getStartupConf = () => {};
+    class MockPool {
+      on() {}
+      async query() { return { rows }; }
+      async end() {}
+    }
+    return { Pool: MockPool, Client: MockClient };
+  });
+  try {
+    const { bindSettings } = await import("../../src/lifecycle/openlup-cli/settings.mjs");
+    const bound = await bindSettings({ database: { connectionString: "postgresql://reader@db.invalid/shop" } }) as {
+      readers: Record<string, () => Promise<unknown>>;
+      close: () => Promise<void>;
+    };
+    try {
+      const read = bound.readers.subscriber_winback_policy!;
+      expect(await read()).toEqual({ present: false });
+
+      rows = [{ value_text: JSON.stringify({ excludedCancelReasonCodes: ["too_expensive"] }) }];
+      expect(await read()).toEqual({ present: true, value: { excludedCancelReasonCodes: ["too_expensive"] }, revision: null });
+
+      for (const bad of [
+        null,
+        "{",
+        JSON.stringify([]),
+        JSON.stringify({ extra: true }),
+        JSON.stringify({ minCancellationAgeDays: 30, maxCancellationAgeDays: 10 }),
+        JSON.stringify({ excludedCancelReasonCodes: [""] }),
+        JSON.stringify({ excludedCancelReasonCodes: ["dup", "dup"] }),
+      ]) {
+        rows = [{ value_text: bad }];
+        await expect(read()).rejects.toThrow("subscriber_winback_policy_invalid");
+      }
+    } finally {
+      await bound.close();
+    }
+  } finally {
+    vi.doUnmock("pg");
+  }
 });
 
 // This case resets the module cache to replay the fixed package-data capture.

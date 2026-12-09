@@ -125,7 +125,7 @@
     "goal": "Offer custom subscription pause durations.",
     "schemaVersion": 1,
     "kind": "cap",
-    "runtime": {"level": "read-only", "reason": "Native lifecycle commands support two weeks, one month and indefinite."},
+    "runtime": {"level": "read-only", "reason": "Native lifecycle commands support fixed presets (two weeks, one month, two months, and indefinite) rather than arbitrary custom durations."},
     "change": {"reference": "docs/guide/how-to/build/customize-the-starter.md#configure-account-actions-and-pauses"}
   },
   {

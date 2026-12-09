@@ -114,6 +114,41 @@ export async function bindSettings({ database, app, configuration }) {
           const policy = await readSubscriptionRetryScheduleOverride(db);
           return policy ? { present: true, value: { ...policy, backoffHours: [...policy.backoffHours] }, revision: policy.revision } : { present: false };
         },
+        subscriber_winback_policy: async () => {
+          const { rows } = await db.query("SELECT value_text FROM public.commerce_settings WHERE key = 'subscriber_winback_policy'");
+          if (!rows.length) return { present: false };
+          const raw = rows[0].value_text;
+          if (typeof raw !== "string") throw new Error("subscriber_winback_policy_invalid");
+          let parsed;
+          try { parsed = JSON.parse(raw); } catch { throw new Error("subscriber_winback_policy_invalid"); }
+          const allowed = new Set(["requireRetentionConsent", "minCancellationAgeDays", "maxCancellationAgeDays", "excludedCancelReasonCodes"]);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+            || Object.keys(parsed).some(key => !allowed.has(key))) {
+            throw new Error("subscriber_winback_policy_invalid");
+          }
+          if (Object.hasOwn(parsed, "requireRetentionConsent") && typeof parsed.requireRetentionConsent !== "boolean") {
+            throw new Error("subscriber_winback_policy_invalid");
+          }
+          if (Object.hasOwn(parsed, "minCancellationAgeDays")
+            && (!Number.isSafeInteger(parsed.minCancellationAgeDays) || parsed.minCancellationAgeDays < 0 || parsed.minCancellationAgeDays > 2147483647)) {
+            throw new Error("subscriber_winback_policy_invalid");
+          }
+          if (Object.hasOwn(parsed, "maxCancellationAgeDays")
+            && (!Number.isSafeInteger(parsed.maxCancellationAgeDays) || parsed.maxCancellationAgeDays < 1 || parsed.maxCancellationAgeDays > 2147483647)) {
+            throw new Error("subscriber_winback_policy_invalid");
+          }
+          const minAge = Object.hasOwn(parsed, "minCancellationAgeDays") ? parsed.minCancellationAgeDays : 14;
+          const maxAge = Object.hasOwn(parsed, "maxCancellationAgeDays") ? parsed.maxCancellationAgeDays : 120;
+          if (maxAge <= minAge) throw new Error("subscriber_winback_policy_invalid");
+          if (Object.hasOwn(parsed, "excludedCancelReasonCodes")) {
+            const codes = parsed.excludedCancelReasonCodes;
+            if (!Array.isArray(codes) || codes.some(item => typeof item !== "string" || !item.length)
+              || new Set(codes).size !== codes.length) {
+              throw new Error("subscriber_winback_policy_invalid");
+            }
+          }
+          return { present: true, value: structuredClone(parsed), revision: null };
+        },
         subscription_minimum_base_units: async () => {
           const { rows } = await db.query("SELECT value_text FROM public.commerce_settings WHERE key = 'subscription_minimum_base_units'");
           if (!rows.length) return { present: false };
@@ -242,23 +277,35 @@ function formatSettingsPreview(result) {
 }
 
 const maxToolStdoutBytes = 16 * 1024 * 1024;
-function runSettingsToolProcess(argv, stdin, cliEntrypointPath) {
+function killToolProcessGroup(child) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    process.kill(process.platform === "win32" ? child.pid : -child.pid, "SIGKILL");
+  } catch {
+    // Child already exited.
+  }
+}
+
+function runSettingsToolProcess(argv, stdin, cliEntrypointPath, activeChildren) {
   return new Promise(resolveResult => {
     const child = spawn(process.execPath, [...process.execArgv, cliEntrypointPath, "settings-mcp-tool", ...argv], {
+      detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
     });
+    activeChildren?.add(child);
     const chunks = [];
     let bytes = 0;
     let settled = false;
     const finish = result => {
       if (settled) return;
       settled = true;
+      activeChildren?.delete(child);
       resolveResult(result);
     };
     child.stdout.on("data", chunk => {
       bytes += chunk.length;
       if (bytes > maxToolStdoutBytes) {
-        child.kill();
+        killToolProcessGroup(child);
         finish({ exit: 74, stdout: "" });
         return;
       }
@@ -301,8 +348,35 @@ export async function runSettingsCli(args, { cliEntrypointPath }) {
     globalThis.console = new Console(process.stderr);
     // eslint-disable-next-line no-restricted-syntax -- tool entry uses the same public preview contract as the catalogue generator
     const { renewalStockProtectionPreviewResult } = await import("@openlup/platform/inventory");
-    return runSettingsCommand(mcpArgs, { ...io, write, input: process.stdin },
-      { ...host, previewResultSchema: renewalStockProtectionPreviewResult, runTool: (argv, stdin) => runSettingsToolProcess(argv, stdin, cliEntrypointPath) });
+    const activeChildren = new Set();
+    const cleanupChildren = () => {
+      for (const child of activeChildren) killToolProcessGroup(child);
+    };
+    const onSigint = () => {
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+      cleanupChildren();
+      process.kill(process.pid, "SIGINT");
+    };
+    const onSigterm = () => {
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+      cleanupChildren();
+      process.kill(process.pid, "SIGTERM");
+    };
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+    try {
+      return await runSettingsCommand(mcpArgs, { ...io, write, input: process.stdin }, {
+        ...host,
+        previewResultSchema: renewalStockProtectionPreviewResult,
+        runTool: (argv, stdin) => runSettingsToolProcess(argv, stdin, cliEntrypointPath, activeChildren),
+      });
+    } finally {
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+      cleanupChildren();
+    }
   }
   let toolIo = io;
   if (isolateStdout) {
