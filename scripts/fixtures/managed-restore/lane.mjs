@@ -806,6 +806,63 @@ async function bypassWitnesses({ fault, onSource, onTarget, invoke }) {
   }
 }
 
+// A full stock cycle on a target whose service_role lacks BYPASSRLS: the source role
+// translates, so the restore creates the exact bypass policy on the provider-owned
+// table through the temporary owner edge, and verify demands it (G1C-25). The same
+// cycle applies and verifies a composite type, view options with a check option and
+// a constraint trigger (G1C-27).
+async function translationCycle({ dir, args, captures, delta, fault, onSource, onTarget, invoke, discardTarget, fingerprint }) {
+  const withoutBypass = () => onTarget("ALTER ROLE service_role NOBYPASSRLS;", "target service role without BYPASSRLS");
+  await discardTarget();
+  withoutBypass();
+  const forms = ["composite-type", "view-options", "constraint-trigger"].map((name) => fault(name).changes[0]).join("\n");
+  onSource(UNDO_FENCE + "SET ROLE postgres; DROP TABLE public.fixture_large; RESET ROLE;\n"
+    + fault("private-bypass").changes[0] + "\n" + forms, "translation cycle setup");
+  const capture = mkdtempSync(join(dir, "translation-"));
+  const cli = args.map((value) => value === captures ? capture : value);
+  await invoke(["--pre-fence-capture"], undefined, {}, cli);
+  onSource(fixture("fence.sql"), "translation cycle fence delta");
+  await invoke(["--capture-fence-baseline", ...delta], undefined, {}, cli);
+  // CREATE POLICY needs the owner's privileges: with the temporary owner edge
+  // reduced to NOINHERIT the provider refuses "must be owner" (G1C-25, measured).
+  const before = fingerprint();
+  let narrowed = false;
+  await invoke(delta, "restore/envelope (bypass policy, exit 3)", {
+    async checkpoint(name, { session }) {
+      if (name !== "before-bypass-policies") return;
+      await session.command("RESET SESSION AUTHORIZATION;\nGRANT supabase_auth_admin TO postgres WITH INHERIT FALSE;\nSET SESSION AUTHORIZATION postgres;", "envelope");
+      narrowed = true;
+    },
+  }, cli);
+  requireFixture(narrowed && fingerprint() === before && !existsSync(join(capture, "restored.json")),
+    "temporary owner edge narrowed before bypass policies, target untouched");
+  await discardTarget();
+  withoutBypass();
+  await invoke(delta, undefined, {}, cli);
+  requireFixture(onTarget(`SELECT count(*) FROM pg_catalog.pg_policy p WHERE p.polrelid='auth.provider_rls'::regclass
+      AND p.polname='openlup_bypass_service_role' AND p.polpermissive AND p.polcmd='*' AND p.polroles=ARRAY['service_role'::regrole::oid]
+      AND pg_catalog.pg_get_expr(p.polqual,p.polrelid)='true' AND pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid)='true';
+    SELECT count(*) FROM pg_catalog.pg_policy WHERE polrelid='auth.provider_rls'::regclass;
+    SELECT count(*) FROM pg_catalog.pg_auth_members WHERE roleid='supabase_auth_admin'::regrole AND member='postgres'::regrole
+      AND (inherit_option OR set_option);
+    SELECT rolbypassrls FROM pg_catalog.pg_roles WHERE rolname='service_role';`) === "1\n1\n0\nf",
+  "restore-created bypass policy without a persistent owner edge");
+  requireFixture(onTarget(`SELECT pg_catalog.string_agg(a.attname || ':' || pg_catalog.format_type(a.atttypid,a.atttypmod) || ':'
+      || a.attcollation::regcollation::text, ',' ORDER BY a.attnum) FROM pg_catalog.pg_attribute a WHERE a.attrelid='public.fixture_pair'::regclass;
+    SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid='public.fixture_empty'::regclass;
+    SELECT pg_catalog.array_to_string(reloptions, ',') FROM pg_catalog.pg_class WHERE oid='public.fixture_invoker'::regclass;
+    SELECT tgdeferrable::text || tginitdeferred::text FROM pg_catalog.pg_trigger WHERE tgname='fixture_deferred' AND tgconstraint<>0;`)
+    === 'left_value:integer:-,label:text:"C",tags:text[]:"default",owner_name:name:"C",loose:name:"default"\n0\n'
+      + "security_invoker=true,security_barrier=true,check_option=local\ntruetrue", "restored composite type, view options and constraint trigger");
+  await invoke(["--verify-only", ...delta], undefined, {}, cli);
+  // Verify demands the restore-created bypass policy (G1C-25).
+  onTarget("DROP POLICY openlup_bypass_service_role ON auth.provider_rls;", "remove restore-created policy");
+  await invoke(["--verify-only", ...delta], "restore/parity (objects)", {}, cli);
+  onTarget("CREATE POLICY openlup_bypass_service_role ON auth.provider_rls AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);",
+    "restore the restore-created policy");
+  await invoke(["--verify-only", ...delta], undefined, {}, cli);
+}
+
 export async function runFencedFixture({ postgresImage, authImage, targetProfile = "stock", labels = [], log = console.log, extended = true,
   targetProvided = false, tracker = createResourceTracker() }) {
   const dir = mkdtempSync(join(tmpdir(), "openlup-fenced-"));
@@ -1321,18 +1378,6 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
           });
           await discardTarget();
         }
-        // CREATE POLICY needs the owner's privileges: with the temporary owner edge
-        // reduced to NOINHERIT the provider refuses "must be owner" (G1C-25, measured).
-        let narrowed = false;
-        await attempt(delta, "restore/envelope (bypass policy, exit 3)", {
-          async checkpoint(name, { session }) {
-            if (name !== "before-bypass-policies") return;
-            await session.command("RESET SESSION AUTHORIZATION;\nGRANT supabase_auth_admin TO postgres WITH INHERIT FALSE;\nSET SESSION AUTHORIZATION postgres;", "envelope");
-            narrowed = true;
-          },
-        });
-        requireFixture(narrowed, "temporary owner edge narrowed before bypass policies");
-        await discardTarget();
       }
       let liveCreate = false;
       await attempt(delta, "restore/envelope", {
@@ -1363,14 +1408,11 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         WHERE roleid='after_owner'::regrole AND member='fixture_loader'::regrole AND grantor='cloudsqladmin'::regrole
           AND NOT admin_option AND NOT inherit_option AND NOT set_option;`) === "1", "administrator grant recorded under the bootstrap");
     }
-    // Restore-created bypass policy on the provider-owned table, created through the
-    // temporary owner edge; no owner membership with INHERIT or SET remains (G1C-25).
-    requireFixture(onTarget(`SELECT count(*) FROM pg_catalog.pg_policy p WHERE p.polrelid='auth.provider_rls'::regclass
-        AND p.polname='openlup_bypass_service_role' AND p.polpermissive AND p.polcmd='*' AND p.polroles=ARRAY['service_role'::regrole::oid]
-        AND pg_catalog.pg_get_expr(p.polqual,p.polrelid)='true' AND pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid)='true';
-      SELECT count(*) FROM pg_catalog.pg_policy WHERE polrelid='auth.provider_rls'::regclass;
+    // The target already holds service_role with BYPASSRLS, so the source role is not translated:
+    // the restore creates no bypass policy, and no owner membership with INHERIT or SET remains (G1C-25).
+    requireFixture(onTarget(`SELECT count(*) FROM pg_catalog.pg_policy WHERE polrelid='auth.provider_rls'::regclass;
       SELECT count(*) FROM pg_catalog.pg_auth_members WHERE roleid='supabase_auth_admin'::regrole AND member='postgres'::regrole
-        AND (inherit_option OR set_option);`) === "1\n1\n0", "restore-created bypass policy without a persistent owner edge");
+        AND (inherit_option OR set_option);`) === "0\n0", "no bypass policy for a target-held BYPASSRLS role");
     let activeAuth;
     if (authImage) {
       onTarget(passwordSql("supabase_auth_admin", authPassword), "prepare restored Auth login");
@@ -1398,12 +1440,6 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       onTarget("ALTER ROLE fixture_metadata SET pgaudit.log TO 'none';", "different deferred setting");
       await invoke(["--verify-only", ...delta], "restore/parity (settings)", {}, applyArgs);
       onTarget("ALTER ROLE fixture_metadata RESET pgaudit.log;", "undo deferred setting");
-      // Verify demands the restore-created bypass policy (G1C-25).
-      onTarget("DROP POLICY openlup_bypass_service_role ON auth.provider_rls;", "remove restore-created policy");
-      await invoke(["--verify-only", ...delta], "restore/parity (objects)", {}, applyArgs);
-      onTarget("CREATE POLICY openlup_bypass_service_role ON auth.provider_rls AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);",
-        "restore the restore-created policy");
-      await invoke(["--verify-only", ...delta], undefined, {}, applyArgs);
       onSource(reparent("partitioned", "alternate"));
       await invoke(["--verify-only", ...delta], "restore/definition (F0 fingerprint)", {}, applyArgs, true);
       onSource(reparent("alternate", "partitioned"));
@@ -1465,6 +1501,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         },
       }, largeArgs);
       requireFixture(renderings === 1 && existsSync(join(largeCapture, "restored.json")), "one large rendering applied through COMMIT");
+      await translationCycle({ dir, args, captures, delta, fault, onSource, onTarget, invoke, discardTarget,
+        fingerprint: () => onTarget(FINGERPRINT) });
     }
     if (extended && cloud) {
       if (activeAuth) docker(["rm", "-f", "-v", activeAuth]);
