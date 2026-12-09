@@ -261,7 +261,10 @@ function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = f
     preinstalledKeys: source.declared?.keys, roleMap: inputs.roleMap.value, definitions: source.catalogue.objects,
     receipts, facts, existingRoles: targetCatalogue?.roles.map(({ name }) => name) ?? [],
   });
-  return { actual, expected, receipts, facts };
+  // Source definitions plus the restore-created bypass policies (G1C-25): the
+  // one list F0 binding, the target plan, apply and verify read.
+  const definitions = [...source.catalogue.objects, ...(expected.bypassPolicies ?? [])];
+  return { actual, expected, receipts, facts, definitions };
 }
 
 // Retained source roles that inherit the provider owner: their cells on a
@@ -397,7 +400,7 @@ export async function runFencedRestore(argv, overrides = {}) {
       throw new RestoreFailure("identity", "restored target or extension addresses");
     }
     const target = await inspectTarget(targetSession, context, { empty: !verifying });
-    const { actual, expected, receipts, facts } = sourceProjection(source, profile.value, inputs, target.signature, f0, false, target.catalogue);
+    const { actual, expected, receipts, facts, definitions } = sourceProjection(source, profile.value, inputs, target.signature, f0, false, target.catalogue);
     await checkSettingGuards(targetSession, facts);
     await compareDeclaredTarget(targetSession, source, target, actual,
       verifying ? { addresses: inputs.restored.value.expected.extensionAddresses, parity: true } : {});
@@ -406,7 +409,7 @@ export async function runFencedRestore(argv, overrides = {}) {
 
     if (verifying) {
       const restore = inputs.restored.value;
-      assertVerifyExpectation(restore.expected, expected, target, source.catalogue.objects, profile.value, actual,
+      assertVerifyExpectation(restore.expected, expected, target, definitions, profile.value, actual,
         context, mappedEffective(f0, actual, facts.translatedSchemas), f5.stability.data);
       await targetSession.close(true);
       // Inspection may require temporary SET or FORCE changes. This connection
@@ -430,7 +433,8 @@ export async function runFencedRestore(argv, overrides = {}) {
 
     const globals = f0 ? f0.globals : (await inspectGlobals(postgres, source.authority, actual.mapping, actual.predefined)).globals;
     const ordered = orderedMemberships(globals, f0?.authority.memberships ?? source.authority.memberships);
-    const targetAdmission = targetPlan(target, expected, ordered, profile.value, actual, context, source.catalogue.objects);
+    const targetAdmission = targetPlan(target, expected, ordered, profile.value, actual, context, definitions);
+    await checkpoint?.("target-plan", { plan: targetAdmission });
     const effective = f0 && mappedEffective(f0, actual, facts.translatedSchemas);
     runDirectory = storagePath(options.captureDir);
     if (f5) {
@@ -494,7 +498,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     crossedWrites = true;
     await applyTarget(targetSession, targetAdmission, stream(), overrides);
     const finalExpectation = {
-      ...expectedTarget(targetAdmission, semanticDefinitions(source.catalogue.objects.filter(({ key }) => !source.declared?.keys.has(canonical(key)))),
+      ...expectedTarget(targetAdmission, semanticDefinitions(definitions.filter(({ key }) => !source.declared?.keys.has(canonical(key)))),
         f5.stability, effective),
       extensionDeclarationsSha256: inputs.declarations.sha256,
       ...(freshTarget.declared ? { extensionAddresses: freshTarget.declared.addresses } : {}),
