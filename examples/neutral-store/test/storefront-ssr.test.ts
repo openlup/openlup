@@ -9,11 +9,13 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build as viteBuild } from 'vite';
+import { formatDecimalAmount, toDisplayAmount } from '@openlup/platform/storefront';
 import { checkStorefrontProductDocument } from '@openlup/platform/storefront/testing';
 import { clientForPath, fixtureBuildInputDigest, inspectClientBuild, inspectClientBuilds } from '../host/client-builds.ts';
 import { matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
 import { configurations, defaultConfigurationId } from '../owned/store.config.ts';
 import { market } from '../owned/market.config.ts';
+import { evaluateOffer } from '../shared/offer.ts';
 import { productPath, routes } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 
@@ -152,28 +154,60 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     const pdp = await fetch(`${origin}${canonicalProductPath}`);
     assert.equal(pdp.status, 200);
     const pdpHtml = await pdp.text();
-    const digits = new Intl.NumberFormat('en-US', { style: 'currency', currency: config.market.currency }).resolvedOptions().maximumFractionDigits ?? 2;
-    const price = (product.unitPrice.amountMinor / 10 ** digits).toFixed(digits);
-    const docCheck = checkStorefrontProductDocument({
-      status: pdp.status,
-      html: pdpHtml,
-      canonicalUrl: `${origin}${canonicalProductPath}`,
-      requiredValueAnchors: ['unit_price'],
-      expectedOffers: product.permittedPurchaseModes.map(mode => ({
+    const subMin = Math.max(
+      config.offer.minUnits,
+      config.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? config.subscriptionOffers.classic.minimumBaseUnits,
+    );
+    const expectedOffers = product.permittedPurchaseModes.map(mode => {
+      const minQty = 'minQuantity' in product && typeof product.minQuantity === 'number' ? product.minQuantity : 1;
+      const qty = Math.max(minQty, mode === 'subscription' ? subMin : config.offer.minUnits);
+      const evaluated = evaluateOffer(config, {
+        schemaVersion: 1, configuration: config.id, mode,
+        cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
+        lines: [{ sku: product.sku, quantity: qty }],
+      }, config.offer.products);
+      const unitMinor = evaluated.ok ? evaluated.quote.lines[0]!.unitMinor : product.unitPrice.amountMinor;
+      const price = formatDecimalAmount(toDisplayAmount(unitMinor, config.market.currency));
+      return {
         mode,
         price,
         priceCurrency: config.market.currency,
-        availability: 'InStock',
+        availability: 'InStock' as const,
         url: new URL(selectionEntryPath(locale, {
           mode,
           ...(mode === 'subscription' ? { cadenceDays: config.offer.defaultCadenceDays } : {}),
           lines: [{ sku: product.sku, quantity: 1 }],
         }), origin).href,
         ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: config.offer.defaultCadenceDays } : {}),
-      })),
+      };
+    });
+    if (product.permittedPurchaseModes.includes('subscription') && config.offer.subscriptionDiscountBps > 0) {
+      const oneTime = expectedOffers.find(o => o.mode === 'one_time');
+      const subscription = expectedOffers.find(o => o.mode === 'subscription');
+      assert.ok(oneTime && subscription && oneTime.price !== subscription.price, 'subscription offer reflects discount');
+      assert.match(pdpHtml, /data-openlup-value="recurring_total"/u);
+    }
+    const docCheck = checkStorefrontProductDocument({
+      status: pdp.status,
+      html: pdpHtml,
+      canonicalUrl: `${origin}${canonicalProductPath}`,
+      requiredValueAnchors: ['unit_price'],
+      expectedOffers,
     });
     assert.deepEqual(docCheck.findings, []);
     assert.equal(docCheck.ok, true);
+
+    const ownedIndex = join(unitDir, 'dist/index.html');
+    const origIndex = await readFile(ownedIndex, 'utf8');
+    await writeFile(
+      ownedIndex,
+      origIndex.replace('<div id="root"></div>', '<div data-shell="1" class="app" id=\'root\' data-after="2">\n  </div>'),
+    );
+    const hardenedHome = await fetch(`${origin}${homePath}`);
+    assert.equal(hardenedHome.status, 200);
+    const hardenedHtml = await hardenedHome.text();
+    assert.match(hardenedHtml, /<div data-shell="1" class="app" id='root' data-after="2"><header class="store-header">/u);
+    await writeFile(ownedIndex, origIndex);
 
     const missing = await fetch(`${origin}${productPath('missing-product-slug', locale)}`);
     assert.equal(missing.status, 404);

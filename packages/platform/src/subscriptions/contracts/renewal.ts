@@ -9,6 +9,18 @@ export type SubscriptionRenewalOutcome = "charged" | "requires_action" | "failed
 export interface HostedRenewalDue {
   subscriptionId: string; nextCycleAt: string; providerKind: string;
   providerMethodRef: string | null;
+  /**
+   * The retry generation the due reader selected: `0` for a term's first
+   * attempt, `N` for a selection whose rung-`N` retry is due. When present,
+   * `executeRenewalCycle` and `recordRenewalPreflightBlock` compare it with the
+   * cycle snapshot's `retryAttempt` before any write and return a `skipped`
+   * result with reason `renewal_selection_stale` on a mismatch, so a decline
+   * applied between selection and the snapshot read cannot start or fail the
+   * next rung before its `next_retry_at`. When absent the mechanism performs no
+   * such check, so a due reader that selects retry-lane rows should always
+   * supply it. Omit it rather than passing `null`, which always refuses.
+   */
+  retryAttempt?: number;
 }
 export interface SubscriptionRenewalChargeResult {
   subscriptionId: string; outcome: SubscriptionRenewalOutcome; cycleId: string | null;
