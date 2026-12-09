@@ -1555,6 +1555,9 @@ describe("the materialized public catalogue", () => {
     expect(() => assertMaterializedPublicationCatalog(ROOT, catalogue, paths)).not.toThrow();
     const pathsUsedByFencedRestore = [
       "config/managed-restore/hosted-supabase-v1.json",
+      "scripts/fixtures/managed-restore/adopter-path.sql",
+      "scripts/fixtures/managed-restore/auth-schema-owner.sql",
+      "scripts/fixtures/managed-restore/bootstrap-default-acl.sql",
       "scripts/fixtures/managed-restore/bypass-drift.sql",
       "scripts/fixtures/managed-restore/clients.mjs",
       "scripts/fixtures/managed-restore/cloudsql-grantor.sql",
@@ -1572,7 +1575,10 @@ describe("the materialized public catalogue", () => {
       "scripts/fixtures/managed-restore/lost-column-grant.sql",
       "scripts/fixtures/managed-restore/lost-edge.sql",
       "scripts/fixtures/managed-restore/missing-schema.json",
+      "scripts/fixtures/managed-restore/predefined-edge.sql",
       "scripts/fixtures/managed-restore/profile.json",
+      "scripts/fixtures/managed-restore/provider-attributes.sql",
+      "scripts/fixtures/managed-restore/provider-grantee.sql",
       "scripts/fixtures/managed-restore/provider-owner.sql",
       "scripts/fixtures/managed-restore/reset-sequence.sql",
       "scripts/fixtures/managed-restore/role-map.json",

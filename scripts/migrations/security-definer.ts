@@ -20,6 +20,8 @@ export type SecurityDefinerToken = {
   value: string;
   start: number;
   end: number;
+  /** Set on a `U&"..."` token: a Unicode-escaped quoted identifier rather than a literal. */
+  identifier?: true;
   /** Escape and Unicode-escape tokens: the quoted text with doubled quotes collapsed and segments joined; escapes stay undecoded. */
   raw?: string;
 };
@@ -35,7 +37,7 @@ function secQualified(tokens: readonly SecurityDefinerToken[], start: number): {
   return schema !== null && name !== null && secSymbol(tokens, start + 1, ".") && !secSymbol(tokens, start + 3, ".") ? { name: `${schema}.${name}`, next: start + 3 } : null;
 }
 
-// PostgreSQL `scan.l`: space [ \t\n\r\f\v], newline [\n\r], horiz_space [ \t\f].
+// PostgreSQL 17 `scan.l`: space [ \t\n\r\f\v], newline [\n\r], horiz_space [ \t\f\v].
 const isSqlSpace = (ch: string | undefined): boolean =>
   ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
 const isSqlNewline = (ch: string | undefined): boolean => ch === "\n" || ch === "\r";
@@ -47,8 +49,9 @@ const lineCommentEnd = (source: string, index: number): number => {
 
 /**
  * Advances past PostgreSQL `quotecontinue` whitespace/comments after a closing single quote.
- * Matches PostgreSQL `scan.l`: horizontal space (` `, `\t`, `\f`) and `--` comments, one
- * newline (`\n` or `\r`), then any space or newline-terminated comments, immediately followed by `'`.
+ * Matches PostgreSQL 17 `scan.l` `quotecontinue`: horizontal space (` `, `\t`, `\f`, `\v`) and
+ * `--` comments, a newline (`\n` or `\r`), then any space or newline-terminated comments,
+ * immediately followed by `'`. The two literals are joined as one.
  */
 function readQuoteContinue(source: string, index: number): number | null {
   let cursor = index;
@@ -56,7 +59,7 @@ function readQuoteContinue(source: string, index: number): number | null {
   while (cursor < source.length) {
     const ch = source[cursor]!;
     if (isSqlNewline(ch)) { sawNewline = true; cursor++; continue; }
-    if (sawNewline ? isSqlSpace(ch) : ch === " " || ch === "\t" || ch === "\f") { cursor++; continue; }
+    if (sawNewline ? isSqlSpace(ch) : ch === " " || ch === "\t" || ch === "\f" || ch === "\v") { cursor++; continue; }
     if (source.startsWith("--", cursor)) {
       const end = lineCommentEnd(source, cursor);
       if (end >= source.length) return null;
@@ -189,7 +192,7 @@ export function tokenizeSecurityDefinerStatements(source: string, path?: string,
         value += source[index++];
       }
       if (!closed) throw new Error(`SECURITY DEFINER check found unterminated Unicode escape literal${ctx}`);
-      tokens.push({ kind: "unicode-escape", value, raw: value, start, end: index });
+      tokens.push({ kind: "unicode-escape", value, raw: value, start, end: index, identifier: true });
       continue;
     }
     if (!prevIdent && (ch === "E" || ch === "e") && source[index + 1] === "'") {

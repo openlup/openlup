@@ -644,6 +644,106 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
   log("target-provided:reserved-pg-trgm passed");
 }
 
+// Provider-side classification witnesses at preflight (G1C-12 .. G1C-21, G1C-30).
+async function providerSideWitnesses({ dir, args, roleMapPath, profilePath, fault, onSource, onTarget, unchangedPhase, invoke, stageSource }) {
+  const writeJson = (name, value) => {
+    const path = join(dir, name);
+    writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
+    return path;
+  };
+  const withMap = (path) => args.map((value) => value === roleMapPath ? path : value);
+  const hosted = () => JSON.parse(readFileSync(profilePath, "utf8"));
+  const overlay = async (name, steps) => {
+    const { changes, undo } = fault(name);
+    try {
+      for (const [index, refusal, options = {}, cli] of steps) {
+        if (index !== null) onSource(changes[index], name + " overlay " + index);
+        await unchangedPhase(["--preflight-only"], refusal, options, cli);
+      }
+    } finally {
+      onSource(undo, name + " undo");
+    }
+    await unchangedPhase(["--preflight-only"]);
+  };
+
+  // G1C-12: an excluded root in its pinned root namespace passes only while every member lies in the excluded schemas.
+  onSource("CREATE EXTENSION hstore WITH SCHEMA extensions;", "excluded root namespace");
+  const rooted = hosted();
+  rooted.excludedExtensions.push({ name: "hstore", rootSchema: "extensions", schemas: ["hstore_members"] });
+  await unchangedPhase(["--preflight-only"], "restore/profile (excluded extension member ", { profilePath: writeJson("rooted-profile.json", rooted) });
+  onSource("DROP EXTENSION hstore;", "excluded root namespace undo");
+
+  // R1B-1: a schema the install script creates is a namespace-less member; it passes when it is an excluded schema.
+  stageSource("restore_schema_member", "relocatable = false\nsuperuser = true\ndefault_version = '1'\n",
+    "CREATE SCHEMA restore_members;\nCREATE FUNCTION restore_members.probe() RETURNS integer LANGUAGE sql AS 'SELECT 1';\n");
+  onSource("CREATE EXTENSION restore_schema_member WITH SCHEMA extensions;", "schema-creating excluded extension");
+  const schemaMember = hosted();
+  schemaMember.excludedExtensions.push({ name: "restore_schema_member", rootSchema: "extensions", schemas: ["restore_members"] });
+  await unchangedPhase(["--preflight-only"], undefined, { profilePath: writeJson("schema-member-profile.json", schemaMember) });
+  schemaMember.excludedExtensions.at(-1).schemas = ["restore_other"];
+  await unchangedPhase(["--preflight-only"], "restore/profile (excluded extension member 1 restore_schema_member: function restore_members.probe()",
+    { profilePath: writeJson("schema-member-wrong-profile.json", schemaMember) });
+  onSource("DROP EXTENSION restore_schema_member;", "schema-creating excluded extension undo");
+
+  // G1C-16: an adopter-declared exclusion of an unlisted role; never for a listed adopter role; never across a retained path.
+  const excluded = JSON.parse(readFileSync(roleMapPath, "utf8"));
+  excluded.roles.push({ source: "unknown_role", action: "exclude" });
+  const excludeMap = withMap(writeJson("exclude-map.json", excluded));
+  const unlisted = fault("unlisted-role");
+  onSource(unlisted.changes[0], "unlisted role overlay");
+  try {
+    await unchangedPhase(["--preflight-only"], undefined, {}, excludeMap);
+    await unchangedPhase(["--preflight-only"], "restore/profile (role exclusion ", {}, excludeMap.map((value, index) =>
+      excludeMap[index - 1] === "--adopter-roles" ? value + ",unknown_role" : value));
+    onSource("GRANT SELECT ON public.fixture_access TO unknown_role;", "excluded role on a selected object");
+    await unchangedPhase(["--preflight-only"], "restore/profile (ACL grantee table public.fixture_access grantee unknown_role)", {}, excludeMap);
+    onSource("REVOKE SELECT ON public.fixture_access FROM unknown_role;", "excluded role on a selected object undo");
+    const path = fault("adopter-path");
+    onSource(path.changes[0], "adopter path overlay");
+    await unchangedPhase(["--preflight-only"], "restore/profile (dropped membership path ", {}, excludeMap);
+    onSource(path.undo, "adopter path undo");
+  } finally {
+    onSource(unlisted.undo, "unlisted role undo");
+  }
+
+  // G1C-17: grants to an unreachable profile-excluded role are dropped; a retained member reaching it refuses.
+  const reach = hosted();
+  reach.providerMemberships.push({ role: "dashboard_user", member: "fixture_reader", grantor: "supabase_admin", admin: false, inherit: false, set: false });
+  await overlay("provider-grantee", [[0, undefined],
+    [1, "restore/profile (ACL grantee schema private grantee dashboard_user)", { profilePath: writeJson("reach-profile.json", reach) }]]);
+  // G1C-18: a bootstrap-owned default ACL row is not restored.
+  await overlay("bootstrap-default-acl", [[0, undefined]]);
+  // G1C-19: a bootstrap-owned Auth schema translates to the provider owner unless another role owns an object in it.
+  await overlay("auth-schema-owner", [[0, undefined], [1, "restore/profile (provider owner translation 1 auth"]]);
+  // G1C-30: listed provider attributes are not reproduced; any other difference refuses.
+  await overlay("provider-attributes", [[0, undefined], [1, "restore/target (role attributes supabase_auth_admin (createDb))"]]);
+
+  // G1C-20, G1C-21: a retained predefined edge is a target precondition with equal options; an excluded one needs an exact pin.
+  const { changes, undo } = fault("predefined-edge");
+  try {
+    onSource(changes[0], "predefined edge overlay");
+    await unchangedPhase(["--preflight-only"], "restore/target (predefined membership 1 service_role in pg_monitor)");
+    onTarget("GRANT pg_monitor TO service_role WITH INHERIT FALSE, SET FALSE;", "target predefined edge with another option");
+    await invoke(["--preflight-only"], "restore/target (predefined membership 1 service_role in pg_monitor)");
+    onTarget("REVOKE pg_monitor FROM service_role; GRANT pg_monitor TO service_role WITH INHERIT TRUE, SET FALSE;", "target predefined edge");
+    await invoke(["--preflight-only"]);
+    onSource(changes[1], "excluded predefined edge overlay");
+    await invoke(["--preflight-only"], "restore/profile (excluded membership dashboard_user in pg_monitor");
+    const pin = { role: "pg_monitor", member: "dashboard_user", grantor: "supabase_admin", admin: false, inherit: true, set: false };
+    const pinned = hosted();
+    pinned.providerMemberships.push(pin);
+    await invoke(["--preflight-only"], undefined, { profilePath: writeJson("pinned-profile.json", pinned) });
+    const wrong = hosted();
+    wrong.providerMemberships.push({ ...pin, set: true });
+    await invoke(["--preflight-only"], "restore/profile (excluded membership dashboard_user in pg_monitor",
+      { profilePath: writeJson("wrong-pin-profile.json", wrong) });
+  } finally {
+    onSource(undo, "predefined edge undo");
+    onTarget("REVOKE pg_monitor FROM service_role;", "target predefined edge undo");
+  }
+  await unchangedPhase(["--preflight-only"]);
+}
+
 export async function runFencedFixture({ postgresImage, authImage, targetProfile = "stock", labels = [], log = console.log, extended = true,
   targetProvided = false, tracker = createResourceTracker() }) {
   const dir = mkdtempSync(join(tmpdir(), "openlup-fenced-"));
@@ -724,11 +824,7 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       track("container", migrate);
       launchAuth(["run", "--pull=never", "--rm", "--name", migrate, ...labels, "--network", network, ...AUTH_ARGS, authImage, "auth", "migrate"],
         "sourceAuth", "restore/auth source migration");
-      sql(source, sourceBootstrap, "fixture_source", `
-        ALTER FUNCTION auth.uid() SET search_path TO pg_catalog;
-        ALTER FUNCTION auth.role() SET search_path TO pg_catalog;
-        ALTER FUNCTION auth.email() SET search_path TO pg_catalog;
-        ALTER FUNCTION auth.jwt() SET search_path TO pg_catalog;`, "pin Auth routine paths");
+      // The Auth helpers keep their unpinned paths: the profile pins their exact bodies (G1C-10).
     }
 
     const bin = join(dir, "bin");
@@ -936,12 +1032,23 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         "8589cb8a76be3d7c89dea7f075c9d39e41457899113a8f40b17394d9d170821d";
       writeFileSync(eventProfile, JSON.stringify(eventPin), { mode: 0o600 });
       onSource("CREATE EVENT TRIGGER pgrst_ddl_watch ON ddl_command_end EXECUTE FUNCTION extensions.pgrst_ddl_watch();");
+      // The pinned handler is provider-side: selecting its schema neither restores nor scans it (G1C-15).
+      onSource("ALTER SCHEMA extensions OWNER TO postgres;", "selectable handler schema");
+      await unchangedPhase(["--preflight-only", "--schema", "extensions"], undefined, { profilePath: eventProfile });
+      await unchangedPhase(["--preflight-only", "--schema", "extensions"], "restore/profile (event trigger");
+      onSource("ALTER SCHEMA extensions OWNER TO supabase_admin;", "selectable handler schema undo");
       const eventCapture = mkdtempSync(join(dir, "event-capture-"));
       await invoke(["--pre-fence-capture"], undefined, { profilePath: eventProfile }, args.map((value) => value === captures ? eventCapture : value));
       onSource(`CREATE OR REPLACE FUNCTION extensions.pgrst_ddl_watch() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; END $$;`);
       await unchangedPhase(["--pre-fence-capture"], "restore/profile (event trigger", { profilePath: eventProfile });
       requireFixture(!existsSync(join(captures, "f0.json")), "body-only event trigger drift refused at first capture");
       onSource("DROP EVENT TRIGGER pgrst_ddl_watch;");
+      const stageSource = (name, control, body) => {
+        for (const [file, content] of [[name + ".control", control], [name + "--1.sql", body]]) {
+          docker(["exec", "-i", "-u", "root", source, "sh", "-c", 'cat > "$(pg_config --sharedir)/extension/$1"', "extension-fixture", file], { input: content });
+        }
+      };
+      await providerSideWitnesses({ dir, args, roleMapPath, profilePath, fault, onSource, onTarget, unchangedPhase, invoke, stageSource });
 
       for (const [seed, undo, refusal] of [
         ["CREATE TABLE public.child () INHERITS (public.fixture_access);", "DROP TABLE public.child;", "restore/selection (inheritance)"],

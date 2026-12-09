@@ -112,20 +112,50 @@ export function literalValue(tokens, index) {
   if (token?.kind !== "unicode-escape") return null;
   let escape = "\\";
   if (word(tokens[index + 1]) === "UESCAPE") {
-    const marker = tokens[index + 2];
-    // PostgreSQL requires one byte that is not a hex digit, +, a quote or whitespace.
-    if (marker?.kind !== "string" || !/^[\x21-\x7e]$/u.test(marker.value) || /^[0-9A-Fa-f+'"]$/u.test(marker.value)) return undefined;
-    escape = marker.value;
+    if (!uescapeMarker(tokens[index + 2])) return undefined;
+    escape = tokens[index + 2].value;
   }
   return decodeUnicodeEscape(token.raw, escape);
 }
 
+// PostgreSQL's UESCAPE marker: one printable byte that is not a hex digit, +, a quote or whitespace.
+const uescapeMarker = (marker) => marker?.kind === "string" && /^[\x21-\x7e]$/u.test(marker.value)
+  && !/^[0-9A-Fa-f+'"]$/u.test(marker.value);
+
+// A Unicode-escaped quoted identifier (U&"...", optionally with UESCAPE) names
+// the same object as its decoded quoted form, so it is folded into one quoted
+// token before any rule reads it. One PostgreSQL would reject refuses.
+function foldUnicodeIdentifiers(tokens, check, reference) {
+  const folded = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.kind !== "unicode-escape" || !token.identifier) {
+      folded.push(token);
+      continue;
+    }
+    let escape = "\\";
+    let end = token.end;
+    if (word(tokens[index + 1]) === "UESCAPE") {
+      if (!uescapeMarker(tokens[index + 2])) throw new RestoreFailure(check, reference + " undecodable identifier");
+      escape = tokens[index + 2].value;
+      end = tokens[index + 2].end;
+      index += 2;
+    }
+    const value = decodeUnicodeEscape(token.raw, escape);
+    if (!value) throw new RestoreFailure(check, reference + " undecodable identifier");
+    folded.push({ kind: "quoted", value, start: token.start, end });
+  }
+  return folded;
+}
+
 export function sqlTokens(text, reference, { complete = true, check = "stream" } = {}) {
+  let statements;
   try {
-    return tokenizeSecurityDefinerStatements(text, undefined, { requireComplete: complete });
+    statements = tokenizeSecurityDefinerStatements(text, undefined, { requireComplete: complete });
   } catch {
     throw new RestoreFailure(check, reference);
   }
+  return statements.map((tokens) => foldUnicodeIdentifiers(tokens, check, reference));
 }
 
 function nameAt(tokens, index) {
@@ -232,7 +262,7 @@ function verifiedImplicitAcl({ statement, kind, operand, privilege, grantee, gra
 // Archive SQL is checked once before writes and again when it is consumed.
 // Mutation permissions and role rewrites come from the same inventory both times.
 export function archiveGrammar({ objects, defaults = [], extensions, projectRole, targetProfile, stripGrantor, data,
-  preinstalledKeys = new Set(), declaredNames = new Set(), admin }) {
+  preinstalledKeys = new Set(), declaredNames = new Set(), admin, dropGrantee = () => false, bootstrapRole = null, translated = new Map() }) {
   const inventory = new Map();
   for (const entry of objects) {
     const key = JSON.stringify(entry.key.slice(0, 3));
@@ -257,12 +287,14 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
       const exact = text.slice(tokens[0].start, tokens.at(-1).end);
       const initial = word(tokens[0]);
       const edits = [];
+      // A translated schema's ACL names the provider owner where the source names the bootstrap role (G1C-19).
+      let mapRole = projectRole;
       const role = (index, subject = false) => {
         const token = tokens[index];
         if (subject && word(token) === "PUBLIC") return null;
         const source = identifier(token);
         if (source === null) refuse();
-        const target = projectRole(source);
+        const target = mapRole(source);
         if (!target) refuse();
         if (target !== source) edits.push([token.start, token.end, quoteIdent(target)]);
         return target;
@@ -285,13 +317,15 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
         return { ...operand, entry };
       };
       const part = (kind, operand, name) => lookup(kind, operand.schema, operand.name).find(({ key }) => key[3] === name);
-      const roleList = (start, end) => {
+      // `unprojected(name)` names grantees that are read but never projected.
+      const roleList = (start, end, unprojected = () => false) => {
         if (start >= end || (end - start) % 2 !== 1) refuse();
         const subjects = [];
         for (let index = start; index < end; index += 2) {
           if (index > start && !symbol(tokens[index - 1], ",")) refuse();
-          subjects.push(word(tokens[index]) === "PUBLIC" ? null : identifier(tokens[index]));
-          role(index, true);
+          const name = word(tokens[index]) === "PUBLIC" ? null : identifier(tokens[index]);
+          subjects.push(name);
+          if (!unprojected(name)) role(index, true);
         }
         return subjects;
       };
@@ -333,12 +367,15 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
         let operand;
         let entry;
         let family;
+        let bootstrapDefault = false;
         if (defaultGrant) {
           let index = 3;
           let owner = grantContext?.source;
           if (word(tokens[index]) === "FOR" && ["ROLE", "USER"].includes(word(tokens[index + 1]))) {
             owner = identifier(tokens[index + 2]);
-            role(index + 2);
+            // A bootstrap-owned default ACL row is not restored (G1C-18).
+            bootstrapDefault = owner !== null && owner === bootstrapRole && !grantContext;
+            if (!bootstrapDefault) role(index + 2);
             index += 3;
           }
           let schema = null;
@@ -358,12 +395,20 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
           operand = object(KINDS.get(aclKind), aclKind === kind ? index : on + 1, { kind: aclKind });
           entry = operand.entry;
           if (operand.end !== to) refuse();
+          if (entry.key[0] === "schema" && translated.has(entry.key[1])) {
+            const owner = translated.get(entry.key[1]);
+            mapRole = (name) => projectRole(name === bootstrapRole ? owner : name);
+          }
         }
         const grant = word(tokens[op]) === "GRANT";
         const optionOnly = !grant && word(tokens[op + 1]) === "GRANT";
         if (optionOnly && tokens.slice(op + 1, op + 4).map(word).join(" ") !== "GRANT OPTION FOR") refuse();
         const tail = seekTopLevel(tokens, to + 1, ["WITH", "GRANTED"]);
-        const grantees = roleList(to + 1, tail < 0 ? tokens.length - 1 : tail);
+        const grantees = roleList(to + 1, tail < 0 ? tokens.length - 1 : tail, (name) => bootstrapDefault || dropGrantee(name));
+        // Grants to dropped provider grantees render empty; a list mixing them with others refuses (G1C-17).
+        const droppedGrantees = grantees.filter((name) => dropGrantee(name)).length;
+        if (droppedGrantees && droppedGrantees !== grantees.length) refuse();
+        if (droppedGrantees || bootstrapDefault) skip = true;
         let end = tail < 0 ? tokens.length - 1 : tail;
         const grantOption = grant && tokens.slice(end, end + 3).map(word).join(" ") === "WITH GRANT OPTION";
         if (grantOption) end += 3;
@@ -372,7 +417,7 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
         const sourceGrantor = explicit ? identifier(tokens[by + 2]) : grantContext?.source ?? entry.owner;
         if (explicit) end += 3;
         if (end !== tokens.length - 1 || !sourceGrantor) refuse();
-        const targetGrantor = explicit ? role(by + 2) : null;
+        const targetGrantor = explicit && !skip ? role(by + 2) : null;
         // compareDeclaredTarget requires a preinstalled member's target ACL to equal the projected
         // source ACL before writes, so a statement only its host grantor could replay changes nothing.
         if (!defaultGrant && preinstalledKeys.has(JSON.stringify(entry.key)) && projectRole(sourceGrantor) !== admin) skip = true;
@@ -861,7 +906,11 @@ export function readArchive(path, grammar, observe) {
   return frameArchive(createReadStream(path), grammar, observe);
 }
 
-export function archiveToc(toc, roles, profile, objects, declared) {
+export function archiveToc(toc, roles, profile, objects, declared, providerSide = []) {
+  // Provider event-trigger handlers: the FUNCTION entry by class:oid, ACL and COMMENT by exact description (G1C-15).
+  const handlerIds = new Set(providerSide.map(({ oid }) => "1255:" + oid));
+  const handlerEntries = new Set(providerSide.flatMap(({ key: [, schema, name, signature], owner }) =>
+    ["ACL", "COMMENT"].map((kind) => kind + " " + schema + " FUNCTION " + name + "(" + signature + ") " + owner)));
   const allowed = [...roles, "-", "pg_database_owner"].sort((a, b) => b.length - a.length);
   const schemaIds = new Set(objects.filter(({ key }) => key[0] === "schema").map(({ oid }) => String(oid)));
   const keep = [];
@@ -901,6 +950,7 @@ export function archiveToc(toc, roles, profile, objects, declared) {
       if (profile.excludedExtensions.some(({ name }) => name === extension)) continue;
     }
     if (/^(?:EVENT TRIGGER|COMMENT - EVENT TRIGGER)\b/u.test(match[4])) continue;
+    if (handlerIds.has(address) || handlerEntries.has(description.trimEnd())) continue;
     if (match[2] === "2615" && schemaIds.has(match[3]) && match[4].startsWith("SCHEMA - ")) continue;
     keep.push(line);
   }
