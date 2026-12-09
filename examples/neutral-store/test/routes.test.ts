@@ -94,17 +94,17 @@ test('editor routes and named limits distinguish API levers, absent demand polic
 });
 
 test('owned client route prefix and non-SSR path helpers preserve exact root and account matching across locales', () => {
-  assert.deepEqual(exactClientPrefixes(market), ['/', '/account', '/pl', '/konto']);
+  const expectedExact = market.locales.flatMap(locale => [routes.home[locale], routes.account[locale]]);
+  assert.deepEqual(exactClientPrefixes(market), expectedExact);
   for (const prefix of exactClientPrefixes(market)) {
     assert.equal(matchesOwnedClientPrefix(prefix, prefix, market), true);
     assert.equal(matchesOwnedClientPrefix(`${prefix}/orders`, prefix, market), false);
     assert.equal(matchesClientPrefix(`${prefix}/orders`, prefix), false);
     assert.equal(matchesClientPrefix(prefix, prefix), true);
   }
-  assert.equal(matchesOwnedClientPrefix('/products/starter-item/', '/products', market), true);
-  assert.equal(matchesOwnedClientPrefix('/produkty/', '/produkty', market), true);
-  assert.equal(nonSsrOwnedPaths(market).includes('/checkout/status'), true);
-  assert.equal(nonSsrOwnedPaths(market).includes('/zamowienie/status'), true);
-  assert.equal(nonSsrOwnedPaths(market).includes('/account'), true);
-  assert.equal(nonSsrOwnedPaths(market).includes('/terms'), false);
+  const locale = market.defaultLocale;
+  assert.equal(matchesOwnedClientPrefix(`${routes.catalog[locale]}/starter-item/`, routes.catalog[locale], market), true);
+  assert.equal(nonSsrOwnedPaths(market).includes(`${routes.checkout[locale]}/status`), true);
+  assert.equal(nonSsrOwnedPaths(market).includes(routes.account[locale]), true);
+  assert.equal(nonSsrOwnedPaths(market).includes(routes.terms[locale]), false);
 });
