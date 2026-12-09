@@ -263,6 +263,7 @@
             "server/runtime/commerce/orderReviewBinding.ts",
             "server/bff/order-review/index.ts",
             "server/bff/order-review/media.ts",
+            "server/bff/order-review/streamMedia.ts",
             "server/bff/admin/order-review/index.ts",
             "server/bff/admin/order-review/media.ts"
           ],

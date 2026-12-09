@@ -110,6 +110,14 @@ export declare const storefrontAnchor: Readonly<{
         readonly sign_in: "sign_in";
         readonly choose_purchase_mode: "choose_purchase_mode";
         readonly edit_selection: "edit_selection";
+        readonly pause_subscription: "pause_subscription";
+        readonly resume_subscription: "resume_subscription";
+        readonly skip_delivery: "skip_delivery";
+        readonly reschedule_delivery: "reschedule_delivery";
+        readonly cancel_subscription: "cancel_subscription";
+        readonly accept_save_offer: "accept_save_offer";
+        readonly complete_order_payment: "complete_order_payment";
+        readonly repair_payment: "repair_payment";
     }>;
     readonly state: Readonly<{
         readonly awaiting_payment: "awaiting_payment";
@@ -131,6 +139,12 @@ export declare const storefrontAnchor: Readonly<{
         readonly selection_empty: "selection_empty";
         readonly selection_unsellable: "selection_unsellable";
         readonly mode_switch_conflict: "mode_switch_conflict";
+        readonly subscription_active: "subscription_active";
+        readonly subscription_paused: "subscription_paused";
+        readonly subscription_cancelled: "subscription_cancelled";
+        readonly subscription_payment_blocked: "subscription_payment_blocked";
+        readonly delivery_protected: "delivery_protected";
+        readonly save_offer_shown: "save_offer_shown";
     }>;
     readonly field: Readonly<{
         readonly email: "email";
@@ -529,6 +543,13 @@ export declare function formatAmount(amount: DisplayAmount, options?: {
     readonly locale?: string;
 }): string;
 /**
+ * Formats an opaque `DisplayAmount` as an unlocalized dot-decimal major-unit string
+ * suitable for structured-data `Offer` prices without browser floating-point arithmetic.
+ *
+ * @experimental
+ */
+export declare function formatDecimalAmount(amount: DisplayAmount): string;
+/**
  * Explicit numeric escape returning integer minor units for reporting or protocol boundaries.
  *
  * @experimental
@@ -604,9 +625,10 @@ export type { StorefrontAnchor, StorefrontValueName } from "./anchor.js";
 export { storefrontAnchor } from "./anchor.js";
 export type { PaymentElementBinding, PaymentElementHandle, PaymentElementResult, PaymentElementView } from "./paymentElement.js";
 export { attachPaymentElement } from "./paymentElement.js";
-export { displayAmountSchema, formatAmount, toDisplayAmount, toReportingNumber, type DisplayAmount, } from "./displayAmount.js";
+export { displayAmountSchema, formatAmount, formatDecimalAmount, toDisplayAmount, toReportingNumber, type DisplayAmount, } from "./displayAmount.js";
 export { projectQuoteView, quoteViewSchema, type QuoteDisclosure, type QuoteDisclosureKind, type QuoteNotAcceptableReason, type QuoteView, } from "./quoteView.js";
 export { createQuoteSession, type QuoteSession, type QuoteSessionBindings, type QuoteSessionSnapshot, } from "./quoteSession.js";
+export { evaluateSubscriptionActionAvailability, subscriptionFactsSchema, type SubscriptionActionAvailability, type SubscriptionActionName, type SubscriptionActionPolicy, type SubscriptionFacts, type SubscriptionLifecycleStatus, } from "./subscriptionAvailability.js";
 ```
 ## dist/storefront/paymentElement.d.ts
 
@@ -1200,4 +1222,90 @@ export declare function projectQuoteView(input: {
         readonly metadata?: Readonly<Record<string, unknown>>;
     }[];
 }): QuoteView;
+```
+## dist/storefront/subscriptionAvailability.d.ts
+
+```ts
+import { type DisplayAmount } from "./displayAmount.js";
+/**
+ * Open lifecycle status union accepted by subscription action availability evaluation.
+ *
+ * @experimental
+ */
+export type SubscriptionLifecycleStatus = "active" | "paused" | "cancelled" | (string & {});
+/**
+ * Open self-service action union accepted by subscription action availability evaluation.
+ *
+ * @experimental
+ */
+export type SubscriptionActionName = "pause" | "resume" | "skip" | "slide" | "reschedule" | "order_now" | "cancel" | "reactivate" | "edit" | "manage_addons" | (string & {});
+/**
+ * Subscription facts projected on the host/server before evaluating UI action availability.
+ *
+ * @experimental
+ */
+export interface SubscriptionFacts {
+    readonly status: SubscriptionLifecycleStatus;
+    readonly cadenceDays: number;
+    readonly nextCycleAt: string | null;
+    readonly editCutoffAt: string | null;
+    readonly canEditUpcomingCycle: boolean;
+    readonly editBlockedReason: string | null;
+    readonly paymentMethodChargeable: boolean;
+    readonly paymentState: "ok" | "payment_blocked" | "payment_expired";
+    readonly deliveryAlignment?: "aligned" | "protected";
+    readonly recurringTotal?: DisplayAmount | null;
+    readonly nextChargeTotal?: DisplayAmount | null;
+}
+/**
+ * Host-declared subscription action policy defining permitted actions per lifecycle status,
+ * blocked/expired payment exceptions, edit-window actions, and optional actor authorities.
+ *
+ * @experimental
+ */
+export interface SubscriptionActionPolicy {
+    readonly actionsByStatus: Readonly<Record<string, readonly string[]>>;
+    readonly whilePaymentBlocked: readonly string[];
+    readonly whilePaymentExpired: readonly string[];
+    readonly editWindowActions?: readonly string[];
+    readonly visibleWhenInactive?: readonly string[];
+    readonly requiredAuthority?: Readonly<Record<string, readonly string[]>>;
+}
+/**
+ * Evaluated availability for one subscription UI action.
+ *
+ * @experimental
+ */
+export interface SubscriptionActionAvailability {
+    readonly visible: boolean;
+    readonly enabled: boolean;
+    readonly reason: string | null;
+    readonly repairRouteApplies: boolean;
+}
+/**
+ * Schema validating host-projected subscription facts into a frozen `SubscriptionFacts` record.
+ *
+ * @experimental
+ */
+export declare const subscriptionFactsSchema: Readonly<{
+    parse(input: unknown): SubscriptionFacts;
+    safeParse(input: unknown): {
+        readonly success: true;
+        readonly data: SubscriptionFacts;
+    } | {
+        readonly success: false;
+        readonly error: TypeError;
+    };
+}>;
+/**
+ * Evaluate visibility, enabled state, open refusal reason, and repair-route applicability
+ * for a single self-service subscription action against host policy and optional actor authority.
+ *
+ * @experimental
+ */
+export declare function evaluateSubscriptionActionAvailability(facts: SubscriptionFacts, action: SubscriptionActionName, options: {
+    readonly policy: SubscriptionActionPolicy;
+    readonly actorAuthority?: readonly string[];
+    readonly now?: string;
+}): SubscriptionActionAvailability;
 ```

@@ -90,7 +90,7 @@ const answer = (order: Order, replayed = false): FixtureResult => ({ ok: true, v
  * Expired recovery links refuse payment without closing the payment authority.
  * `paymentElement` supplies a browser binding with `show` and `report` controls
  * for each mount. These callbacks change no order, attempt or capture.
- * `readAccount` presents one active subscription in `account.signed_in`,
+ * `readAccount` presents one active subscription in `account.*` fixture states,
  * using the product and cadence supplied by the store.
  *
  * All timestamps come from the injected epoch-millisecond clock; identifiers
@@ -265,7 +265,7 @@ export function createFixtureBindings(options: FixtureOptions) {
     },
   });
   function readAccount(product: { readonly sku: string; readonly title: string; readonly cadenceDays: number }) {
-    if (state?.id !== "account.signed_in") return null;
+    if (state?.surface !== "account") return null;
     return {
       subscriptionId: `${seed}-subscription`, status: "active" as const,
       nextCycleAt: utcInstant(options.clock.now() + product.cadenceDays * 86_400_000),

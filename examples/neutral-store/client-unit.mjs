@@ -11,6 +11,7 @@ export const applicationRoot = fileURLToPath(new URL('.', import.meta.url));
 export const proofPath = 'owned/storefront-proof.json';
 export const ownedAssetPrefix = '/_owned-client';
 const unitPath = 'owned/client';
+const ssrEntrySource = ['src', 'entry-server.tsx'].join('/');
 const segment = '[a-zA-Z0-9_-]+';
 const prefixPattern = new RegExp(`^(/${segment})+$`, 'u');
 const directoryPattern = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/u;
@@ -56,8 +57,11 @@ export function isWithin(root, path) {
   return local !== '..' && !local.startsWith('..' + sep) && !isAbsolute(local);
 }
 
+const exactClientPaths = new Set(['/', '/pl', '/account', '/konto']);
 export function matchesClientPrefix(path, prefix) {
-  return path === prefix || path.startsWith(prefix + '/');
+  const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
+  if (exactClientPaths.has(prefix)) return clean === prefix;
+  return clean === prefix || clean.startsWith(prefix + '/');
 }
 
 export function clientServes(unit, path) {
@@ -77,7 +81,7 @@ export function parseClientUnit(value, root) {
     || value.outputDirectory.split('/').some(part => ['.', '..', 'node_modules'].includes(part))) throw invalidClient('The client directory, output directory or build command is invalid.');
   const paths = value.paths;
   if (paths !== 'all' && (!Array.isArray(paths) || paths.length === 0 || paths.some(prefix =>
-    typeof prefix !== 'string' || !prefixPattern.test(prefix)
+    typeof prefix !== 'string' || (prefix !== '/' && !prefixPattern.test(prefix))
     || ['/api', ownedAssetPrefix].some(reserved => matchesClientPrefix(prefix, reserved)))
     || new Set(paths).size !== paths.length)) throw invalidClient('The client paths are empty, malformed, reserved or repeated.');
   const development = value.development;
@@ -146,6 +150,7 @@ export function admitApplicationClient(root, unit) {
   catch { /* Missing and unreadable locks have the same repair step. */ }
   if (!record(locked)) throw lockRefusal('The root package-lock.json has no readable packages list.');
 
+  const hasServerEntry = existsSync(resolve(unit.directory, ssrEntrySource));
   let required = 'node_modules and package.json';
   try {
     const modules = resolve(realpathSync(root), 'node_modules');
@@ -166,7 +171,7 @@ export function admitApplicationClient(root, unit) {
     }
     for (const [name, entries] of [
       ['react', ['react', 'react/jsx-runtime', 'react/jsx-dev-runtime']],
-      ['react-dom', ['react-dom', 'react-dom/client']],
+      ['react-dom', hasServerEntry ? ['react-dom', 'react-dom/client', 'react-dom/server'] : ['react-dom', 'react-dom/client']],
     ]) {
       const { directory } = installed(name);
       for (const entry of entries) {
@@ -177,7 +182,7 @@ export function admitApplicationClient(root, unit) {
     for (const name of ['@types/react', '@types/react-dom']) {
       const { directory, metadata } = installed(name);
       readableFile(directory, resolve(directory, metadata.types));
-      const entries = name === '@types/react' ? ['jsx-runtime', 'jsx-dev-runtime'] : ['client'];
+      const entries = name === '@types/react' ? ['jsx-runtime', 'jsx-dev-runtime'] : hasServerEntry ? ['client', 'server'] : ['client'];
       for (const entry of entries) readableFile(directory, resolve(directory, entry + '.d.ts'));
     }
     const typescript = installed('typescript');
@@ -280,11 +285,16 @@ function compileClient(root, task, unit, tools) {
   appendFileSync(resolve(staging, 'shared/operation-types.d.ts'), "\nimport type {} from '../owned/operation-types.js';\n");
   // Stage on the same filesystem and replace complete files while other client tasks read them.
   publishDeclarations(staging, output);
-  if (tools) return task === 'typecheck'
-    ? run(root, process.execPath, [tools.tsc, '-p', unitPath + '/tsconfig.json', '--noEmit'])
-    : run(unit.directory, process.execPath, [tools.vite, 'build', '--configLoader', 'runner']);
+  if (tools) {
+    if (task === 'typecheck') return run(root, process.execPath, [tools.tsc, '-p', unitPath + '/tsconfig.json', '--noEmit']);
+    const clientStatus = run(unit.directory, process.execPath, [tools.vite, 'build', '--configLoader', 'runner']);
+    if (clientStatus !== 0 || !existsSync(resolve(unit.directory, ssrEntrySource))) return clientStatus;
+    return run(unit.directory, process.execPath, [tools.vite, 'build', '--configLoader', 'runner', '--ssr', ssrEntrySource, '--outDir', 'dist-server']);
+  }
   if (task === 'typecheck') return run(unit.directory, 'npm', ['run', 'typecheck']);
-  return run(unit.directory, unit.buildCommand, [], true);
+  const buildStatus = run(unit.directory, unit.buildCommand, [], true);
+  if (buildStatus !== 0 || !existsSync(resolve(unit.directory, ssrEntrySource))) return buildStatus;
+  return run(unit.directory, 'npx', ['--no', '--', 'vite', 'build', '--ssr', ssrEntrySource, '--outDir', 'dist-server']);
 }
 
 function main([task, ...args]) {

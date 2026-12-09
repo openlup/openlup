@@ -1290,6 +1290,69 @@ export declare function productLd(origin: string, product: ProductFacts): {
         "@id": string;
     };
 };
+/**
+ * Pre-formatted server quote offer facts for Schema.org `Offer` structured data.
+ * Callers pass formatted strings derived from the server quote/view so marketing SEO
+ * helpers remain pure and free of pricing math.
+ *
+ * @experimental
+ */
+export interface ProductOfferFacts {
+    mode: "one_time" | "subscription";
+    price: string;
+    priceCurrency: string;
+    availability: "InStock" | "OutOfStock" | "PreOrder";
+    url: string;
+    recurringPrice?: string;
+    billingDurationDays?: number;
+    shippingDetailsId?: string;
+    returnPolicyId?: string;
+}
+/**
+ * Schema.org `UnitPriceSpecification` node emitted for subscription offer pricing.
+ *
+ * @experimental
+ */
+export interface UnitPriceSpecificationLd {
+    "@type": "UnitPriceSpecification";
+    price: string;
+    priceCurrency: string;
+    priceType?: string;
+    referenceQuantity?: {
+        "@type": "QuantitativeValue";
+        value: number;
+        unitCode: "DAY";
+    };
+    billingDuration?: number;
+}
+/**
+ * Schema.org `Offer` node emitted by `productWithOffersLd`.
+ *
+ * @experimental
+ */
+export interface ProductOfferLd {
+    "@type": "Offer";
+    "@id": string;
+    price: string;
+    priceCurrency: string;
+    availability: string;
+    url: string;
+    priceSpecification?: UnitPriceSpecificationLd[];
+    shippingDetails?: {
+        "@id": string;
+    };
+    hasMerchantReturnPolicy?: {
+        "@id": string;
+    };
+}
+/**
+ * Build a Schema.org `Product` node carrying quoted `Offer` entries per purchase mode.
+ *
+ * @experimental
+ */
+export declare function productWithOffersLd(origin: string, product: ProductFacts, offers: readonly ProductOfferFacts[]): ReturnType<typeof productLd> & {
+    offers: ProductOfferLd[];
+};
 export declare function faqPageLd(faqs: {
     question: string;
     answer: string;

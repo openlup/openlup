@@ -510,7 +510,7 @@ test('scaffold declares a split client, lists blocks and refuses to replace owne
   const bytes = await readFile(proofFile);
   const list = run('--list', '--json');
   assert.equal(list.status, 0, list.stderr);
-  assert.deepEqual(JSON.parse(list.stdout).map((block: { id: string }) => block.id), ['cart', 'configurator', 'checkout', 'payment-status', 'recovery']);
+  assert.deepEqual(JSON.parse(list.stdout).map((block: { id: string }) => block.id), ['cart', 'configurator', 'checkout', 'payment-status', 'recovery', 'account']);
   const all = run('--all');
   assert.equal(all.status, 2, all.stderr);
   assert.match(all.stderr, /starter_client_scaffold_all_unavailable/u);
@@ -524,8 +524,8 @@ test('scaffold declares a split client, lists blocks and refuses to replace owne
   assert.equal(host.client.dependencyMode, 'application');
   assert.equal(host.client.buildCommand, 'vite build');
   assert.equal(host.client.development.command, 'vite');
-  assert.deepEqual(host.client.paths, ['/cart', '/koszyk', '/build-your-box', '/skomponuj-pakiet', '/checkout', '/zamowienie', '/account/complete-payment', '/konto/dokoncz-platnosc']);
-  assert.deepEqual(host.surfaceClients, { cart: 'owned', checkout: 'owned' });
+  assert.deepEqual(host.client.paths, ['/', '/pl', '/products', '/produkty', '/cart', '/koszyk', '/build-your-box', '/skomponuj-pakiet', '/checkout', '/zamowienie', '/account/complete-payment', '/konto/dokoncz-platnosc', '/account', '/konto', '/auth/sign-in', '/pl/auth/sign-in', '/auth/callback', '/pl/auth/callback', '/account/payment/recover', '/konto/platnosc/napraw', '/terms', '/regulamin']);
+  assert.deepEqual(host.surfaceClients, { product: 'owned', cart: 'owned', checkout: 'owned', account: 'owned' });
   assert.equal(proof.routes.surfaces.cart, '/cart');
   assert.equal(proof.routes.surfaces.product, '/products');
   assert.equal(proof.adapterModule, undefined);

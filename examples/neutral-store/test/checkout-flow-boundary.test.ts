@@ -43,6 +43,7 @@ const stops: ReadonlyMap<string, string> = new Map([
   ...['client/dom.ts', 'client/forms.ts', 'client/quote-acceptance.ts', 'client/live-quote.ts', 'client/context.ts', 'client/purchase.ts',
     'client/pages/storefront.ts'].map(path => [path, 'managed rendering'] as const),
   ['client/recovery-page.ts', 'authenticated subscription repair, outside the checkout flow'],
+  ['shared/account-client.ts', 'authenticated account, sign-in and subscription repair, outside the checkout flow'],
   ['@openlup/platform/storefront', 'storefront anchors and the provider element mount'],
   ['openlup-store-payment-element', 'the provider element'],
   ...['react', 'react-dom/client'].map(name => [name, 'the view framework'] as const),

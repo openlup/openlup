@@ -18,6 +18,9 @@ const STOREFRONT_TESTING_EXPORTS = {
   storefrontScenarios: "value",
   runStorefrontScenario: "value",
   createPostgresStorefrontObserver: "value",
+  AgePostgresSubjectOptions: "type",
+  AgePostgresSubjectResult: "type",
+  agePostgresSubjectRecords: "value",
   createFixtureBindings: "value",
   storefrontFixtureStates: "value",
   StorefrontFixtureState: "type",
@@ -25,6 +28,11 @@ const STOREFRONT_TESTING_EXPORTS = {
   StorefrontFlowReadiness: "type",
   purchaseContinuationFlow: "value",
   evaluateStorefrontFlow: "value",
+  StorefrontExpectedOffer: "type",
+  StorefrontDocumentInput: "type",
+  StorefrontDocumentFinding: "type",
+  StorefrontDocumentCheckResult: "type",
+  checkStorefrontProductDocument: "value",
 } as const satisfies Record<string, "type" | "value">;
 
 const entryFile = fileURLToPath(new URL("../../../src/storefront/testing/index.ts", import.meta.url));

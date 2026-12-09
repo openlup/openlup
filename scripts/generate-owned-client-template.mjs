@@ -9,8 +9,8 @@ const source = 'examples/storefront-fixture-ui/blocks';
 const starter = 'examples/neutral-store';
 const target = `${starter}/templates/owned-client`;
 const fixture = ['index.html', 'tsconfig.json', 'vite.config.mjs'];
-const files = [...fixture, 'src/bindings.ts', 'src/cart.tsx', 'src/checkout.tsx', 'src/configurator.tsx', 'src/env.d.ts', 'src/main.tsx',
-  'src/payment-status.tsx', 'src/recovery.tsx', 'src/style.css', 'src/use-snapshot.ts'].sort();
+const files = [...fixture, 'src/account.tsx', 'src/bindings.ts', 'src/cart.tsx', 'src/checkout.tsx', 'src/configurator.tsx', 'src/entry-server.tsx',
+  'src/env.d.ts', 'src/main.tsx', 'src/payment-status.tsx', 'src/recovery.tsx', 'src/storefront-views.tsx', 'src/style.css', 'src/use-snapshot.ts'].sort();
 const blocks = [
   { id: 'cart', anchors: {
     action: ['proceed_to_checkout', 'refresh_quote', 'sign_in', 'choose_purchase_mode', 'edit_selection'],
@@ -32,6 +32,7 @@ const blocks = [
   { id: 'recovery', anchors: {
     action: ['continue_payment', 'retry_payment'], state: ['awaiting_payment', 'awaiting_authority', 'declined', 'paid', 'paid_pending_activation'],
   }, fixtureStates: ['checkout.declined', 'checkout.awaiting_authority', 'checkout.recovery_link_expired', 'checkout.paid_pending_activation'] },
+  { id: 'account', anchors: {}, fixtureStates: ['account.signed_in'] },
 ];
 
 export async function generateOwnedClientTemplate(directory = root, { check = false } = {}) {
@@ -39,15 +40,22 @@ export async function generateOwnedClientTemplate(directory = root, { check = fa
   const proofDefaults = JSON.parse(proofBytes.toString('utf8'));
   const proofDefaultsSha256 = createHash('sha256').update(proofBytes).digest('hex');
   const paths = [
+    ...Object.values(routes.home),
+    ...Object.values(routes.catalog),
     ...Object.values(routes.cart),
     ...Object.values(routes.builder),
     ...Object.values(routes.checkout),
     ...Object.values(routes.completion),
+    ...Object.values(routes.account),
+    ...Object.values(routes.auth),
+    ...Object.values(routes.callback),
+    ...Object.values(routes.repair),
+    ...Object.values(routes.terms),
   ];
   if (proofDefaults.host !== undefined || !paths.includes(proofDefaults.routes.surfaces.checkout))
     throw new Error('Review the scaffold surface assignments against the shipped proof.');
   const host = { client: { directory: 'owned/client', dependencyMode: 'application', buildCommand: 'vite build', outputDirectory: 'dist', paths,
-    development: { origin: 'http://127.0.0.1:4321', command: 'vite' } }, surfaceClients: { cart: 'owned', checkout: 'owned' } };
+    development: { origin: 'http://127.0.0.1:4321', command: 'vite' } }, surfaceClients: { product: 'owned', cart: 'owned', checkout: 'owned', account: 'owned' } };
   const manifest = { files, host, proofDefaults, proofDefaultsSha256, blocks: blocks.map(block => ({ ...block, files })) };
   const expected = new Map(await Promise.all(files.map(async file => [`unit/${file}`, await readFile(join(directory, source, file))])));
   expected.set('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n'));

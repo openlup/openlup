@@ -8,8 +8,8 @@ and page components.
 
 Import runtime helpers from `@openlup/platform/marketing` and content types
 from `@openlup/platform/marketing/contracts`. See the
-[runtime API report](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/packages/platform/api/marketing.api.md) and
-[contracts API report](https://github.com/openlup/openlup/blob/openlup-core-v1.9.0/packages/platform/api/marketing-contracts.api.md)
+[runtime API report](https://github.com/openlup/openlup/blob/openlup-core-v1.10.0/packages/platform/api/marketing.api.md) and
+[contracts API report](https://github.com/openlup/openlup/blob/openlup-core-v1.10.0/packages/platform/api/marketing-contracts.api.md)
 for the available helpers and types. These helpers take values, without
 database or transport ports. Your application supplies route lookup,
 translations, content and document updates.
@@ -51,6 +51,13 @@ script-breaking characters while retaining the parsed JSON value. Passing nodes
 to `buildHeadDescriptor` performs graph assembly and serialization for you;
 without nodes its `jsonLd` is null. The helpers return data and strings; your
 renderer owns inserting the structured-data script into the document.
+
+For quoted storefront product pages rendered on the server (for example `renderStorefrontPage`
+in `examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx`), call `productWithOffersLd` with server-formatted
+`ProductOfferFacts` entries (`one_time` and optional `subscription` offers linking to the
+cart selection entry) and emit the result via `serializeJsonLd` inside
+`<script type="application/ld+json">` alongside `<script type="application/json" data-openlup-ssr>`.
+Both non-executable script blocks satisfy strict `script-src 'self'` CSP with no inline JavaScript.
 
 ## Supply contact and legal content
 

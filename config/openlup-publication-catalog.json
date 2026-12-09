@@ -2406,6 +2406,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.10.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.2.0/snapshot.json",
       "class": "public-output"
     },
@@ -2451,6 +2455,10 @@
     },
     {
       "path": "examples/neutral-store/scaffold-client.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/account-client.ts",
       "class": "public-output"
     },
     {
@@ -2622,6 +2630,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/account.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/bindings.ts",
       "class": "public-output"
     },
@@ -2635,6 +2647,10 @@
     },
     {
       "path": "examples/neutral-store/templates/owned-client/unit/src/configurator.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx",
       "class": "public-output"
     },
     {
@@ -2654,6 +2670,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/storefront-views.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/style.css",
       "class": "public-output"
     },
@@ -2667,6 +2687,10 @@
     },
     {
       "path": "examples/neutral-store/templates/owned-client/unit/vite.config.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/account-client.test.ts",
       "class": "public-output"
     },
     {
@@ -2954,6 +2978,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/storefront-ssr.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/subscription-creation.test.ts",
       "class": "public-output"
     },
@@ -3034,6 +3062,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/storefront-fixture-ui/blocks/src/account.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/storefront-fixture-ui/blocks/src/bindings.ts",
       "class": "public-output"
     },
@@ -3050,6 +3082,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/storefront-fixture-ui/blocks/src/entry-server.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/storefront-fixture-ui/blocks/src/env.d.ts",
       "class": "public-output"
     },
@@ -3063,6 +3099,10 @@
     },
     {
       "path": "examples/storefront-fixture-ui/blocks/src/recovery.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/storefront-views.tsx",
       "class": "public-output"
     },
     {
@@ -9814,6 +9854,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/subscriptionAvailability.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/ageSubjectRecords.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/testing/anchorVisibility.ts",
       "class": "public-output"
     },
@@ -9907,6 +9955,10 @@
     },
     {
       "path": "packages/platform/src/storefront/testing/serialize.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/ssrDocumentCheck.ts",
       "class": "public-output"
     },
     {
@@ -13006,6 +13058,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/storefront/subscriptionAvailability.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/ageSubjectRecords.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/storefront/testing/exports.test.ts",
       "class": "public-output"
     },
@@ -13055,6 +13115,10 @@
     },
     {
       "path": "packages/platform/test/storefront/testing/sourceScan.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/ssrDocumentCheck.test.ts",
       "class": "public-output"
     },
     {
@@ -19667,6 +19731,10 @@
     },
     {
       "path": "server/bff/order-review/media.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/bff/order-review/streamMedia.ts",
       "class": "public-output"
     },
     {
@@ -31346,6 +31414,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/ageSubjectRecords.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/benchmarks/managedQueries.ts",
       "class": "public-output"
     },
@@ -32563,6 +32635,10 @@
     },
     {
       "path": "tests/postgres/postgresContainerCleanup.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/postgresLockWitness.ts",
       "class": "public-output"
     },
     {

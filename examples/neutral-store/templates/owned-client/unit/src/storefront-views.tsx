@@ -1,0 +1,153 @@
+import { useState } from 'react';
+import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
+import { createBrowserCart } from '@starter/shared/cart-draft';
+import type { StoreConfig } from '@starter/shared/config';
+import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
+import type { Locale } from '@starter/shared/locales';
+import { productPath, routes } from '@starter/shared/routes';
+
+const { action, attribute } = storefrontAnchor;
+
+export function selectProduct(products: readonly StarterCatalogueItem[], slug: string, sku: string | null) {
+  if (sku === null) return products.find(p => p.slug === slug);
+  const matches = products.filter(p => p.slug === slug && p.sku === sku);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+const uiCopy = {
+  en: { nav: 'Storefront navigation', catalog: 'Catalog', builder: 'Build your box', cart: 'Cart', account: 'Account', details: 'View product', preview: 'Store preview', sandboxOnly: 'Simulated preview environment. Live provider credentials require explicit host composition.', limits: 'View storefront limits', offerCta: 'Configure & checkout', packContents: 'Pack contents', quantity: 'Quantity', addToCart: 'Add to cart', added: 'Saved to your cart.', qtyInvalid: 'Enter a valid quantity within the product minimum and store limit.', maxUnits: 'Total cart units exceed the store maximum.', unavailable: 'Catalogue temporarily unavailable. Please try again later.', notFound: 'Page not found (404)', notFoundBody: 'The requested storefront route does not exist.', goHome: 'Store home' },
+  pl: { nav: 'Nawigacja sklepu', catalog: 'Katalog', builder: 'Konfigurator', cart: 'Koszyk', account: 'Konto', details: 'Zobacz produkt', preview: 'Podgląd sklepu', sandboxOnly: 'Środowisko podglądu testowego. Dostawcy produkcyjni wymagają jawnej konfiguracji hosta.', limits: 'Zobacz ograniczenia', offerCta: 'Konfiguruj i zamów', packContents: 'Zawartość opakowania', quantity: 'Ilość', addToCart: 'Dodaj do koszyka', added: 'Zapisano w koszyku.', qtyInvalid: 'Podaj poprawną liczbę sztuk w zakresie limitu sklepu.', maxUnits: 'Łączna liczba sztuk przekracza limit zamówienia.', unavailable: 'Katalog jest chwilowo niedostępny. Spróbuj ponownie później.', notFound: 'Nie znaleziono strony (404)', notFoundBody: 'Podany adres sklepu nie istnieje.', goHome: 'Strona główna' },
+} as const;
+
+function defaultSelectionHref(config: StoreConfig, locale: Locale, products: readonly StarterCatalogueItem[]): string {
+  const first = products[0];
+  if (!first) return routes.cart[locale];
+  const mode = first.permittedPurchaseModes[0] ?? 'one_time';
+  const cadence = mode === 'subscription' ? `&cadence=${config.offer.defaultCadenceDays}` : '';
+  return `${routes.cart[locale]}?mode=${mode}${cadence}&line=${encodeURIComponent(`${first.sku}:${first.minQuantity ?? 1}`)}`;
+}
+
+const itemHref = (p: StarterCatalogueItem, locale: Locale) =>
+  p.variantTitle !== undefined ? `${productPath(p.slug, locale)}?sku=${encodeURIComponent(p.sku)}` : productPath(p.slug, locale);
+
+export function StoreHeader({ config, locale }: { config: StoreConfig; locale: Locale }) {
+  const t = uiCopy[locale];
+  return (
+    <header className="store-header"><div className="store-header-inner">
+      <a className="brand-link" href={routes.home[locale]}>{config.brand.name}</a>
+      <nav className="store-nav" aria-label={t.nav}>
+        <a href={routes.catalog[locale]}>{t.catalog}</a><a href={routes.builder[locale]}>{t.builder}</a><a href={routes.cart[locale]}>{t.cart}</a><a href={routes.account[locale]}>{t.account}</a>
+      </nav>
+    </div></header>
+  );
+}
+
+export function NotFoundView({ locale, alert }: { locale: Locale; alert?: boolean }) {
+  const t = uiCopy[locale];
+  return (
+    <main className="checkout-layout">
+      <h1>{t.notFound}</h1>
+      {alert ? <p className="refusal" role="alert">{t.unavailable}</p> : <p>{t.notFoundBody}</p>}
+      <p><a className="button-link" href={routes.home[locale]}>{t.goHome}</a></p>
+    </main>
+  );
+}
+
+function ProductGrid({ config, locale, products, catalogueError }: { config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; catalogueError: string | null }) {
+  const t = uiCopy[locale];
+  return (
+    <div className={`products ${config.offer.layout}`}>
+      {catalogueError ? <p className="refusal" role="alert">{t.unavailable}</p> : null}
+      {products.map(p => (
+        <article key={p.sku} className="product-card">
+          {p.media ? <img src={p.media} alt={p.mediaAlt[locale]} width={320} height={320} loading="lazy" /> : null}
+          <div>
+            <h3>{p.name[locale]}</h3>{p.variantTitle ? <p className="small">{p.variantTitle}</p> : null}<p>{p.description[locale]}</p>
+            <p className="price" {...{ [attribute.value]: 'unit_price' }}>{formatAmount(toDisplayAmount(p.unitPrice.amountMinor, p.unitPrice.currency), { locale })}</p>
+            <a href={itemHref(p, locale)}>{t.details}</a>
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+export function HomeView({ config, locale, products, catalogueError }: { config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; catalogueError: string | null }) {
+  const t = uiCopy[locale];
+  return (
+    <main>
+      <section className="hero">
+        <div>
+          <p className="eyebrow">{config.brand.strapline[locale]}</p><h1>{config.copy.heroTitle[locale]}</h1><p>{config.copy.heroBody[locale]}</p>
+          <div className="actions">
+            <a className="button-link" href={routes.catalog[locale]}>{t.catalog}</a>
+            <a className="button-link secondary" href={defaultSelectionHref(config, locale, products)} {...{ [attribute.action]: action.proceed_to_checkout }}>{t.offerCta}</a>
+          </div>
+        </div>
+        {config.media.hero ? <img src={config.media.hero} alt={config.media.heroAlt[locale]} width={320} height={320} /> : null}
+      </section>
+      <section className="offer-intro"><h2>{config.copy.offerTitle[locale]}</h2><p>{config.copy.offerBody[locale]}</p></section>
+      <ProductGrid config={config} locale={locale} products={products} catalogueError={catalogueError} />
+      <section className="panel"><h2>{t.preview}</h2><p>{config.brand.description[locale]}</p><p className="small">{t.sandboxOnly}</p><a href={routes.limits[locale]}>{t.limits}</a></section>
+    </main>
+  );
+}
+
+export function CatalogView({ config, locale, products, catalogueError }: { config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; catalogueError: string | null }) {
+  const t = uiCopy[locale];
+  return (
+    <main>
+      <div className="actions"><h1>{t.catalog}</h1><a className="button-link" href={defaultSelectionHref(config, locale, products)} {...{ [attribute.action]: action.proceed_to_checkout }}>{t.offerCta}</a></div>
+      <ProductGrid config={config} locale={locale} products={products} catalogueError={catalogueError} />
+      <section className="offer-intro"><h2>{config.copy.offerTitle[locale]}</h2><p>{config.copy.offerBody[locale]}</p></section>
+    </main>
+  );
+}
+
+function prop65WarningText(product: StarterCatalogueItem, locale: Locale): string | null {
+  const value = product.prop65Warning ?? product.attributes?.prop65Warning;
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (!value || typeof value !== 'object') return null;
+  const localized = (value as Record<string, unknown>)[locale] ?? Object.values(value as Record<string, unknown>)[0];
+  return typeof localized === 'string' && localized.trim() ? localized.trim() : null;
+}
+
+export function ProductView({ config, locale, products, slug, selections, catalogueError }: { config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; slug: string; selections: readonly string[]; catalogueError: string | null }) {
+  const t = uiCopy[locale];
+  const product = selections.length <= 1 ? selectProduct(products, slug, selections[0] ?? null) : undefined;
+  const [qtyText, setQtyText] = useState(() => String(product?.minQuantity ?? 1));
+  const [feedback, setFeedback] = useState<'none' | 'added' | 'qty_invalid' | 'max_units'>('none');
+  if (!product) return <NotFoundView locale={locale} alert={Boolean(catalogueError)} />;
+  const minimum = product.minQuantity ?? 1, warning = prop65WarningText(product, locale);
+  const siblings = products.filter(item => item.slug === slug && item.sku !== product.sku);
+  const add = () => {
+    const count = Number(qtyText);
+    if (!Number.isSafeInteger(count) || count < minimum || count > config.offer.maxUnits) { setFeedback('qty_invalid'); return; }
+    const storeCart = createBrowserCart(config, () => {}, () => products), next = storeCart.get();
+    if (product.minQuantity !== undefined && !next.lines.length && !product.permittedPurchaseModes.includes(next.mode)) {
+      next.mode = product.permittedPurchaseModes[0]!; next.cadenceDays = next.mode === 'subscription' ? config.offer.defaultCadenceDays : null;
+    }
+    const existing = next.lines.find(line => line.sku === product.sku);
+    if (existing) existing.quantity += count; else next.lines.push({ sku: product.sku, quantity: count });
+    if (next.lines.reduce((sum, line) => sum + line.quantity, 0) > config.offer.maxUnits) { storeCart.close(); setFeedback('max_units'); return; }
+    storeCart.set(next); storeCart.close(); setFeedback('added');
+  };
+  return (
+    <main><article className="product-detail">
+      {product.media ? <img src={product.media} alt={product.mediaAlt[locale]} width={440} height={440} /> : null}
+      <div>
+        <p><a href={routes.catalog[locale]}>{t.catalog}</a></p><h1>{product.name[locale]}</h1>
+        {product.variantTitle ? <p className="small">{product.variantTitle}</p> : null}
+        {siblings.length > 0 && <div className="actions">{siblings.map(item => <a key={item.sku} className="button-link secondary" href={itemHref(item, locale)}>{item.variantTitle ?? item.name[locale]}</a>)}</div>}
+        {product.description[locale] ? <p>{product.description[locale]}</p> : null}
+        {product.details[locale] ? <p>{product.details[locale]}</p> : null}
+        {product.contents ? <p className="small">{t.packContents}: {product.contents}</p> : null}
+        {warning ? <aside className="prop65-warning" role="note" data-prop65="true">{warning}</aside> : null}
+        <p className="price" {...{ [attribute.value]: 'unit_price' }}>{formatAmount(toDisplayAmount(product.unitPrice.amountMinor, product.unitPrice.currency), { locale })}</p>
+        <div className="field"><label htmlFor="product-quantity">{t.quantity}</label><input id="product-quantity" type="number" min={minimum} max={config.offer.maxUnits} value={qtyText} onChange={e => setQtyText(e.target.value)} /></div>
+        <div className="actions"><button type="button" onClick={add}>{t.addToCart}</button><a className="button-link secondary" href={routes.cart[locale]} {...{ [attribute.action]: action.proceed_to_checkout }}>{t.cart}</a></div>
+        <div aria-live="polite">{feedback === 'added' ? <p className="notice">{t.added} <a href={routes.cart[locale]}>{t.cart}</a></p> : feedback === 'qty_invalid' ? <p className="refusal">{t.qtyInvalid}</p> : feedback === 'max_units' ? <p className="refusal">{t.maxUnits}</p> : null}</div>
+      </div>
+    </article></main>
+  );
+}

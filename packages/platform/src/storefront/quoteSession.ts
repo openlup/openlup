@@ -104,7 +104,7 @@ function termsFingerprint(quote: QuoteView): string {
 function isExpired(quote: QuoteView, nowMs: number): boolean {
   if (quote.validUntil === null) return false;
   const deadline = parseIsoInstantMs(quote.validUntil);
-  return deadline === null || deadline <= nowMs;
+  return !Number.isFinite(nowMs) || deadline === null || deadline <= nowMs;
 }
 
 /**
@@ -123,6 +123,7 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
   let disposed = false;
   let activeController: AbortController | undefined;
   let reviewedFingerprint: string | null = null;
+  let expiredProjection: { readonly base: QuoteSessionSnapshot; readonly view: QuoteSessionSnapshot } | null = null;
   let snapshot: QuoteSessionSnapshot = Object.freeze({
     status: "idle",
     requestKey: null,
@@ -141,11 +142,15 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     return snapshot;
   };
 
+  const hasCompleteSubscriptionTerms = (quote: QuoteView): boolean =>
+    quote.mode !== "subscription"
+    || (quote.cadenceDays !== null && quote.recurringTotal !== null && quote.disclosures.length > 0);
+
   const evaluateSubmit = (quote: QuoteView | null, consentAccepted: boolean, status: QuoteSessionSnapshot["status"]): {
     acceptable: boolean;
     canSubmit: boolean;
   } => {
-    if (!quote || status !== "current" || isExpired(quote, bindings.clock.now())) {
+    if (!quote || status !== "current" || isExpired(quote, bindings.clock.now()) || !hasCompleteSubscriptionTerms(quote)) {
       return { acceptable: false, canSubmit: false };
     }
     const acceptable = quote.notAcceptableReason === null;
@@ -154,22 +159,25 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     return { acceptable: true, canSubmit: !consentRequired || consentAccepted };
   };
 
+  const expireInPlace = (): boolean => {
+    if (disposed || !snapshot.quote || !isExpired(snapshot.quote, bindings.clock.now())) return false;
+    if (snapshot.requestKey !== null) cache.delete(snapshot.requestKey);
+    reviewedFingerprint = null;
+    snapshot = Object.freeze({
+      status: "expired",
+      requestKey: snapshot.requestKey,
+      quote: null,
+      consentAccepted: false,
+      acceptable: false,
+      canSubmit: false,
+      errorCode: snapshot.errorCode,
+    });
+    return true;
+  };
+
   const checkExpiry = (): QuoteSessionSnapshot => {
-    if (disposed || !snapshot.quote) return snapshot;
-    if (isExpired(snapshot.quote, bindings.clock.now())) {
-      if (snapshot.requestKey !== null) cache.delete(snapshot.requestKey);
-      reviewedFingerprint = null;
-      return emit({
-        status: "expired",
-        requestKey: snapshot.requestKey,
-        quote: null,
-        consentAccepted: false,
-        acceptable: false,
-        canSubmit: false,
-        errorCode: snapshot.errorCode,
-      });
-    }
-    return snapshot;
+    if (!expireInPlace()) return snapshot;
+    return emit(snapshot);
   };
 
   const invalidateRequest = (): QuoteSessionSnapshot => {
@@ -325,7 +333,12 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
         canSubmit: false,
       });
     }
-    if (!snapshot.quote || snapshot.status !== "current" || snapshot.quote.notAcceptableReason !== null) {
+    if (
+      !snapshot.quote
+      || snapshot.status !== "current"
+      || snapshot.quote.notAcceptableReason !== null
+      || !hasCompleteSubscriptionTerms(snapshot.quote)
+    ) {
       return snapshot;
     }
     const flags = evaluateSubmit(snapshot.quote, true, snapshot.status);
@@ -366,8 +379,33 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     };
   };
 
+  const projectSnapshot = (): QuoteSessionSnapshot => {
+    if (
+      disposed
+      || !snapshot.quote
+      || snapshot.status === "expired"
+      || snapshot.status === "unavailable"
+      || !isExpired(snapshot.quote, bindings.clock.now())
+    ) {
+      expiredProjection = null;
+      return snapshot;
+    }
+    if (expiredProjection?.base === snapshot) return expiredProjection.view;
+    const view = Object.freeze({
+      status: "expired" as const,
+      requestKey: snapshot.requestKey,
+      quote: null,
+      consentAccepted: false,
+      acceptable: false,
+      canSubmit: false,
+      errorCode: snapshot.errorCode,
+    });
+    expiredProjection = { base: snapshot, view };
+    return view;
+  };
+
   return {
-    getSnapshot: () => snapshot,
+    getSnapshot: projectSnapshot,
     subscribe(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

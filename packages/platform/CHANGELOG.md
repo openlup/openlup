@@ -10,6 +10,95 @@ in the source repository.
 
 ## [Unreleased]
 
+### Account timeline states, storefront anchors and decimal offer formatting
+
+- Added canonical account `action` and `state` members to `storefrontAnchor` and registered `account.renewal_upcoming`, `account.renewal_refused`, `account.repaired`, and `account.delivery_late` fixture states in `@openlup/platform/storefront/testing`.
+- Extended `createFixtureBindings().readAccount(...)` to cover all `account.*` fixture states.
+- Added `@experimental` `formatDecimalAmount(amount)` to `@openlup/platform/storefront`, added `SubscriptionLifecycleStatus` and `SubscriptionActionName` open union types plus `subscriptionFactsSchema.safeParse`, and kept `createQuoteSession().getSnapshot()` pure without suppressing `checkExpiry()` emissions.
+
+Migration: All additions and open unions are backward-compatible. Consumers switching exhaustively over `storefrontAnchor.action` / `storefrontAnchor.state` should cover the added account members, and callers replacing explicit `string` annotations on `SubscriptionFacts.status` or `evaluateSubscriptionActionAvailability` may widen from `string` to `SubscriptionLifecycleStatus` / `SubscriptionActionName` (`"..." | (string & {})`). Before: `readonly status: string` and `action: string`; after: `readonly status: SubscriptionLifecycleStatus` and `action: SubscriptionActionName`.
+
+## [1.10.0]
+
+- Publishable on the npm `latest` dist-tag as `1.10.0`, from tag
+  `openlup-platform-v1.10.0`.
+
+### Constrained signed PUTs for Cloud Storage
+
+The experimental `@openlup/platform/blob/gcs` entry composes a path-style XML
+API transport with explicit GOOG4 or AWS4 HMAC signing. Hosts can mint
+create-only, exact-length or capped single-request PUT grants after verifying
+the requested combination in their deployment. The GCS upload options expose
+`maxBytes` for the inclusive cap.
+
+### Pre-checkout quote and selection flow
+
+Added `quoteSessionFlow` to `@openlup/platform/lifecycle`, extended `storefrontAnchor` with pre-checkout quote and selection actions (`refresh_quote`, `sign_in`, `choose_purchase_mode`, `edit_selection`) and states (`quote_expired`, `quote_price_changed`, `quote_unavailable`, `quote_ready`, `consent_required`, `sign_in_required`, `selection_empty`, `selection_unsellable`, `mode_switch_conflict`), added the eight `quote_session` pre-checkout scenarios (`fixture_preview` tier) and `cart.*` fixture states to `@openlup/platform/storefront/testing`, updated `createFixtureBindings` for ordered non-payment outcomes and zero-create scenario arrangement, and documented unified quoting, selection, and configurator binding in the reader guide.
+
+Migration: Existing `@openlup/platform/storefront` and `@openlup/platform/lifecycle` consumers require no changes. Stores using `storefrontAnchor` exhaustively should add labels for the new `action` and `state` members (`refresh_quote`, `sign_in`, `choose_purchase_mode`, `edit_selection` and the nine pre-checkout states), and fixture harnesses admitting `quote_session` scenarios should expose pre-checkout quote/selection fixture states on the store's owned cart and builder routes.
+
+### Quote sessions, display amounts and stable purchase continuation
+
+- Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on `@openlup/platform/storefront` from `@experimental` to stable.
+- Added `@experimental` `DisplayAmount` (`toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `toReportingNumber`), `QuoteView` (`quoteViewSchema`, `projectQuoteView`, `QuoteDisclosure`, `QuoteDisclosureKind`, `QuoteNotAcceptableReason`), and `createQuoteSession` (`QuoteSession`, `QuoteSessionBindings`, `QuoteSessionSnapshot`) on `@openlup/platform/storefront`.
+- Added pre-checkout non-payment outcome classification and zero-create-budget judgement (including `outcome_failed:unexpected_attempt` in `RUN_FAULTS`) in `@openlup/platform/storefront/testing`.
+
+Migration: None; additive exports, non-payment outcome classification, and experimental-to-stable promotion on `@openlup/platform/storefront` and `@openlup/platform/storefront/testing` require no SQL migration or consumer import changes.
+
+### Product Offer JSON-LD and zero-script document checks
+
+- Added `@experimental` `productWithOffersLd` (`ProductOfferFacts`, `ProductOfferLd`, `UnitPriceSpecificationLd`) on `@openlup/platform/marketing`. It builds a Schema.org `Product` node with one `Offer` per purchase mode from server-formatted quote strings, rejects malformed prices, currencies and empty offer lists, and adds a `UnitPriceSpecification` with the billing duration in days to subscription offers.
+- Added `@experimental` `checkStorefrontProductDocument` (`StorefrontDocumentInput`, `StorefrontDocumentCheckResult`, `StorefrontDocumentFinding`, `StorefrontExpectedOffer`) on `@openlup/platform/storefront/testing`. It checks an initial server-rendered HTML response without running client scripts: status, non-empty body, no inline executable scripts, the canonical link, required `data-openlup-value` anchors, and `Offer` JSON-LD that matches the quoted values.
+
+Migration: None; additive experimental exports on `@openlup/platform/marketing` and `@openlup/platform/storefront/testing`.
+
+### Subscription action availability and quote session guards
+
+- Added `@experimental` `evaluateSubscriptionActionAvailability` (`subscriptionFactsSchema`, `SubscriptionFacts`, `SubscriptionActionPolicy`, `SubscriptionActionAvailability`) on `@openlup/platform/storefront`. It evaluates whether one self-service subscription action is visible and enabled, its refusal reason and whether a payment repair route applies, from host-projected facts, a host-declared policy and optional actor authority.
+- Changed experimental `createQuoteSession`: a non-finite clock reading counts as expired, `getSnapshot()` applies expiry in place before it returns, and a subscription-mode quote without `cadenceDays`, `recurringTotal` or at least one disclosure is never acceptable or submittable.
+- Added `@experimental` `agePostgresSubjectRecords` (`AgePostgresSubjectOptions`, `AgePostgresSubjectResult`) on `@openlup/platform/storefront/testing`. It shifts one subject's subscription, cycle, occurrence, dunning and mutable order timestamps backward in one transaction on a disposable test database, and requires `confirmDisposable: true`.
+
+Migration: The additive exports need no change. A store whose quote endpoint returns subscription-mode quotes without `cadenceDays`, `recurringTotal` or disclosures must supply them before `createQuoteSession` allows submission.
+
+### Stale request clocks in subscription pause writes
+
+- Refuse stale subscription pause lifecycle requests before they can put a
+  newer transition behind pause history. The clock check runs after locking and
+  replay and before recovery cleanup or lifecycle writes. History sets the floor
+  only if both timestamps are finite and its effective time is at or before the
+  database transaction clock. Native commands and pause save offers report
+  `subscription_command_stale_request_clock`. Managed self-service SQL reports
+  `customer_self_service_invalid_pause_request_clock` for stale or infinite
+  clocks. Explicit SQL `NULL` keeps the entry point's existing validation, such
+  as `subscription_command_invalid_input` for native commands and
+  `customer_self_service_invalid_pause_resume_mode` for managed date edits.
+  Operator SQL defaults `NULL` to transaction time and returns
+  `invalid_pause_request_clock` for delegated stale requests. Successful retries
+  return the stored result, and expired-dunning token redemption uses the
+  database transaction clock.
+
+Migration: Update exhaustive refusal handlers and custom response mappings for
+the widened unions. The declaration excerpts below show the changed members.
+
+- In `@openlup/platform/subscriptions/contracts`, `SubscriptionCommandRefusal`
+  previously declared `reason` as an inline union. The declaration now uses
+  `reason: SubscriptionCommandRefusalCode`, and the subpath exports that type.
+  In that type and in the `SubscriptionCommandRefusal.reason` declarations in
+  `@openlup/platform/account-support` and `@openlup/platform/account-support/contracts`,
+  `"subscription_command_invalid_input" | "subscription_command_pause_date_forbidden"`
+  becomes `"subscription_command_invalid_input" | "subscription_command_stale_request_clock" | "subscription_command_pause_date_forbidden"`.
+  Map `subscription_command_stale_request_clock` as the stale-clock refusal
+  for native subscription commands and pause save offers.
+- In the account-support root, `/contracts` and `/postgres` exports,
+  `OperatorSubscriptionRefusal` changes from
+  `"payment_blocked" | "invalid_transition"` to
+  `"payment_blocked" | "invalid_pause_request_clock" | "invalid_transition"`.
+  Map `invalid_pause_request_clock` as the delegated clock refusal for
+  operator subscription actions.
+- For direct managed self-service SQL, map the released code
+  `customer_self_service_invalid_pause_request_clock` for stale or infinite
+  request clocks.
+
 ## [1.9.0]
 
 - Publishable on the npm `latest` dist-tag as `1.9.0`, from tag
@@ -98,134 +187,3 @@ Added additive, SemVer 1.x backward-compatible US payment adapter capabilities a
 `MarketingSync` contracts add an optional nullable `phone?: string | null` field to `ProfileProjection`, an optional `channel?: ConsentPushChannel` (`"email" | "sms"`) field to `ConsentPushRequest["payload"]`, the `ConsentPushReceipt` type alias, and vendor-neutral helper constructors (`createOpaqueSubjectReference`, `createSyncReceipt`, `createConsentPushReceipt`, `resolveConsentPushChannel`) in `@openlup/platform/communications`.
 
 `@openlup/platform/communications/testing` adds offline conformance runners `runSmsTransportConformance`, `runEcommerceEventsPortConformance`, and `runConsentPushPortConformance`.
-
-## [1.7.0]
-
-- Publishable on the npm `latest` dist-tag as `1.7.0`, from tag
-  `openlup-platform-v1.7.0`.
-
-### Browser-safe subscription retention
-
-The experimental `@openlup/platform/subscriptions/retention` entry exposes the
-cancellation-offer policy, managed pause and offer vocabularies, pause duration
-descriptors, and strict validation for managed account retention RPC rows.
-
-### Optional recipient subdivision on fulfillment dispatch contracts
-
-`FulfillmentDispatchRequest.recipient` and the fulfillment conformance request
-schema now accept an optional `subdivision?: string | null` field for state,
-province, or region codes required by US and regional 3PL adapters. Native
-delivery and parcel contact helpers pass `subdivision` through when provided
-and omit it when unset so existing payloads remain unchanged.
-
-Migration: No action required. Existing dispatch requests, SQL rows, and
-adapters without `subdivision` continue to work identically.
-
-### Order-total discounts on mixed-VAT quotes and order drafts
-
-Mixed-VAT tax-inclusive quotes, order draft persistence, and order history
-reads now accept order-level (`order_total`) promotion discounts alongside paid
-or discounted shipping, allocating discounts proportionally by largest
-remainder and coalescing split VAT order-item rows with zero minor-unit drift.
-Line-scoped (`appliesTo: "line"`) discounts remain refused on mixed-VAT carts.
-
-`createDbBackedCommerceQuotePort` allocates mixed-VAT `order_total` discounts
-only when the host passes `mixedVatOrderDiscounts: "allocate"`. The default,
-`"refuse"`, keeps the 1.6.0 refusal `mixed_vat_order_discount_unsupported`.
-
-Migration: apply `20261206140001_promoted_mixed_vat_order_draft.sql`, or the
-managed `20261206140000_managed_promoted_mixed_vat_orders.sql`, before passing
-`mixedVatOrderDiscounts: "allocate"`. A host with its own order-draft writer
-keeps the default until that writer stores the same allocation.
-
-### Inclusive multi-VAT class rates on composed quotes
-
-`DbBackedCommerceQuotePortV2Deps` accepts an optional `publishedTaxClasses`
-resolver on tax-inclusive installations and pins optional ascending
-`fiscal.classRates` into `pin.composition.fiscal`, `evidence.classRates`, and
-the `fiscal-profile` `policyRevision` digest via `tax_calculation_check_domain_v1`
-and `tax_calculation_terminal_v1`. Single-rate fiscal pins that omit `classRates`
-keep byte-identical hashes and payloads.
-
-Migration: Existing callers of `createDbBackedCommerceQuotePortV2` and single-rate
-`readFiscal` bindings continue working without changes. To enable per-SKU VAT
-classes on inclusive composed quotes, provide `publishedTaxClasses` on
-`DbBackedCommerceQuotePortV2Deps`, return `classRates` entries from `readFiscal`
-sorted by `taxClass` in strictly ascending UTF-8 byte order, one entry per class,
-and apply the additive platform SQL migration
-`20261206150000_tax_calculation_inclusive_class_rates.sql`.
-
-### Provider recipe CLI remote registry, Store Wiring Plan, and isolated verification
-
-`openlup recipe` now validates manifests through the single-source
-`@openlup/platform/recipe-guardrails` validator, supports explicit opt-in
-remote HTTPS registries (`--registry official|<https-url>`, `--ref <sha|tag>`,
-`--allow-unverified`) with redirect refusal, SHA-256 `fileDigests` verification
-before disk writes, and `compatibility-matrix.json` version gating, merges
-built-in Tier 2 platform providers with Tier 3 recipes via
-`--include-platform` and `--capability <tag>`, adds `openlup recipe plan` to
-produce merged Store Wiring Plans with conflict detection, upgrades `scaffold`
-to `@openlup/platform/adapter-kit` with dynamic platform versioning and
-`scaffold-only` verification semantics (`--allow-scaffold`), and runs an
-isolated TypeScript typecheck (`--skip-typecheck`) plus bounded Vitest stderr
-capture during `openlup recipe verify`.
-
-Migration: Every recipe verification (`openlup recipe verify`,
-`openlup recipe add --verify` and `openlup recipe scaffold --verify`) now runs an
-isolated TypeScript typecheck and exits `74` (`OPENLUP_E_RECIPE_TSC_MISSING`) when
-TypeScript is not installed locally; install TypeScript in the application or
-pass `--skip-typecheck`. Standalone `openlup recipe verify` also exits `1`
-(`OPENLUP_E_RECIPE_SCAFFOLD_UNIMPLEMENTED`) on unimplemented scaffold skeletons
-unless `--allow-scaffold` is passed; a successful `openlup recipe scaffold --verify`
-exits `0` with `state: "scaffold-only"`.
-
-### Provider recipe guardrails subpath and forward-tolerant manifest v1.1
-
-`@openlup/platform/recipe-guardrails` (`experimental`) now exports the
-single-source `RECIPE_SCHEMA_V1` (forward-tolerant `x-*` extensions, slug
-`domain`, optional `wiring`, `credentials`, `capabilityTags`, and
-`providerApiVersion`), hardened `CSP_SCHEMA_V1`, `validateRecipeManifest()`,
-`validateRecipeCspManifest()`, `RECIPE_AST_GREP_RULES`,
-`createRecipeEslintConfig()`, and `discoverTier2PlatformProviders()`.
-
-Migration: Existing v1 recipe manifests remain valid with `"schemaVersion": 1`.
-Recipe tests can import `validateRecipeManifest` and `validateRecipeCspManifest`
-directly from `@openlup/platform/recipe-guardrails` instead of reading
-`../../schema/*.json` from disk.
-
-### Storefront proof requirements
-
-The storefront scenarios reference lists the installed proof requirements and
-their reasons by flow and tier. The package uses the same declarations for
-verification, runner lookup, fixture states and selling capability claims.
-
-Migration: Keep the same imports from `@openlup/platform/lifecycle` and
-`@openlup/platform/storefront/testing`. The API reports now follow the
-declarations into an internal module. Existing imports, proof files and
-fixture addresses continue to work.
-
-### Storefront proof fault diagnostics
-
-Runner findings use fixed diagnostics for browser and harness faults. A page
-settle timeout reports the unfinished request count and time bound. The direct
-page handle retains its detailed diagnostic.
-
-Migration: Existing scenario inputs and saved format-1 verdicts work as before.
-Use finding codes and step coordinates when checking the runner's findings.
-
-### Storefront testing selectors and request matchers
-
-The test-support `@openlup/platform/storefront/testing` subpath supports
-separate state and action selectors and named request matchers. Additional
-matches appear in format-1 verdict steps and clean-run stimulus counts.
-
-Migration: Move custom state selectors from `actions` to `states`, keeping
-action selectors in `actions`. Move `commands.keyHeader` beside `commands`
-in adapter and runner options, keeping `create` and `read` in `commands`.
-Harnesses using markup anchors and the default header keep their proof
-declarations. Saved format-1 verdicts need no migration.
-
-### Subscription inventory forecast input read order
-
-`buildSubscriptionInventoryForecast` restores the input read order from 1.5.1.
-The response metadata getters run before the subscription count getters.

@@ -10,6 +10,7 @@ import { restoreConnectedNativeStore } from "../../server/adapters/postgres/conn
 import { fixture as paidParcel } from "../helpers/fulfillmentNative.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { captureStoreJourney, journeySelection, storeJourneyResources } from "../helpers/storeJourney.js";
+import { postgresBackendPid, releasePostgresBlocker, waitForPostgresBlocker } from "./postgresLockWitness.js";
 import { request } from "./subscriptionNativeFixture.js";
 import { AT, call, later, lifecycleDeclined, lifecycleForward, lifecycleProfiles, lifecycleRows, lifecycleSubject, lifecycleTimeZone,
   lifecycleUpgradeInstallation, type LifecycleUpgradeInstallation } from "./subscriptionLifecycleClosureFixture.js";
@@ -78,7 +79,7 @@ describe.each(lifecycleProfiles)("subscription lifecycle closure on %s", profile
   beforeAll(async () => { env = await lifecycleUpgradeInstallation(profile); }, postgresSetupTimeoutMs);
   afterAll(async () => { if (env) await env.close(); }, postgresTeardownTimeoutMs);
   const invoke = (f: { actor: string; client: string; subscription: string }, key: string, action: string,
-    payload: Record<string, unknown> = {}, now = AT, policy?: SubscriptionLifecycleTerms) => call(env.runtime, "subscription_command_apply",
+    payload: Record<string, unknown> = {}, now = AT, policy?: SubscriptionLifecycleTerms, db: Pool | PoolClient = env.runtime) => call(db, "subscription_command_apply",
     [f.actor.toUpperCase(), f.client.toUpperCase(), key, f.subscription.toUpperCase(), action, payload, now, ...(policy ? [policy] : [])]);
 
   it("cx1r_accept_once_and_recover: one concurrent skip, then the next real renewal occurrence", async () => {
@@ -770,21 +771,30 @@ describe.each(lifecycleProfiles)("subscription lifecycle closure on %s", profile
     const identity = await call(env.owner, "subscription_renewal_identity", [f.subscription, later(240)]);
     const op = await call(env.owner, "subscription_claim_due_renewal", [identity, f.fingerprint, snapshot, "lifecycle-race", 300, later(240)]);
     await call(env.owner, "fulfillment_reserve_subscription_renewal", [op.operationId, op.claimToken, 900, later(240)]);
-    const db = await env.owner.connect();
+    const blocker = await env.owner.connect();
+    let waiter: PoolClient | undefined;
     let pending: Promise<Record<string, unknown>> | undefined;
     try {
-      await db.query("BEGIN");
-      await call(db, "commerce_prepare_subscription_renewal", [op.operationId, op.claimToken, later(240)]);
-      pending = invoke(f, `prepare-race:${f.subscription}`, "pause", {}, later(240));
-      let blocked = false;
-      for (let n = 0; n < 100 && !blocked; n++) blocked = (await env.owner.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-        WHERE cardinality(pg_blocking_pids(pid))>0 AND query LIKE '%subscription_command_apply%') AS blocked`)).rows[0].blocked;
-      expect(blocked).toBe(true);
-      await db.query("COMMIT");
+      waiter = await env.runtime.connect();
+      const blockerPid = await postgresBackendPid(blocker);
+      const waiterPid = await postgresBackendPid(waiter);
+      await blocker.query("BEGIN");
+      await call(blocker, "commerce_prepare_subscription_renewal", [op.operationId, op.claimToken, later(240)]);
+      pending = invoke(f, `prepare-race:${f.subscription}`, "pause", {}, later(240), undefined, waiter);
+      void pending.catch(() => undefined);
+      await waitForPostgresBlocker(blocker, waiterPid, blockerPid);
+      await blocker.query("COMMIT");
       expect(await pending).toMatchObject({ status: "refused", reason: "subscription_command_payment_blocked" });
-      expect((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscription])).rows[0].status).toBe("active");
+      expect((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscription])).rows[0]).toEqual({ status: "active" });
       expect((await env.owner.query("SELECT id FROM public.subscription_pause_windows WHERE subscription_id=$1", [f.subscription])).rows).toEqual([]);
-    } finally { await db.query("ROLLBACK"); db.release(); if (pending) await pending.catch(() => undefined); }
+    } finally {
+      try {
+        await releasePostgresBlocker(blocker);
+      } finally {
+        await pending?.catch(() => undefined);
+        waiter?.release();
+      }
+    }
   }, 30_000);
 
   it("fences sandbox dispatch under the order lock and unresolved observations after commit", async () => {

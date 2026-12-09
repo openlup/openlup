@@ -36,6 +36,7 @@ export { attachPaymentElement } from "./paymentElement.js";
 export {
   displayAmountSchema,
   formatAmount,
+  formatDecimalAmount,
   toDisplayAmount,
   toReportingNumber,
   type DisplayAmount,
@@ -54,3 +55,12 @@ export {
   type QuoteSessionBindings,
   type QuoteSessionSnapshot,
 } from "./quoteSession.js";
+export {
+  evaluateSubscriptionActionAvailability,
+  subscriptionFactsSchema,
+  type SubscriptionActionAvailability,
+  type SubscriptionActionName,
+  type SubscriptionActionPolicy,
+  type SubscriptionFacts,
+  type SubscriptionLifecycleStatus,
+} from "./subscriptionAvailability.js";
