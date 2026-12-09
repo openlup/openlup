@@ -846,8 +846,12 @@ const settingRule = (name) => ["role", "session_authorization"].includes(name.to
 
 // Functions that run a query given as text or a cursor: dynamic SQL without an
 // EXECUTE token. Never waivable, unlike EXECUTE.
+// PostgreSQL 17 core functions that run a query given as text or chosen by a
+// runtime cursor, table, schema or database name.
 const DYNAMIC_SQL_FUNCTIONS = new Set([
   "query_to_xml", "query_to_xml_and_xmlschema", "query_to_xmlschema", "cursor_to_xml", "cursor_to_xmlschema", "ts_stat", "ts_rewrite",
+  "table_to_xml", "table_to_xml_and_xmlschema", "table_to_xmlschema", "schema_to_xml", "schema_to_xml_and_xmlschema", "schema_to_xmlschema",
+  "database_to_xml", "database_to_xml_and_xmlschema", "database_to_xmlschema",
 ]);
 const dynamicCall = (tokens, index) => DYNAMIC_SQL_FUNCTIONS.has(identifier(tokens[index])) && isSymbol(tokens[index + 1], "(");
 

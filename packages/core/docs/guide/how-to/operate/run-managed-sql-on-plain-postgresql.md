@@ -846,9 +846,11 @@ without an exception. Any other `UPDATE`, `INSERT` or `MERGE` on
 `pg_settings` refuses. The scanner reads
 a Unicode-escaped identifier (`U&"..."`, with or without `UESCAPE`) by its
 decoded name for every rule, and refuses one PostgreSQL would reject as
-`undecodable identifier`. Functions that run a query given as text or a cursor,
-`query_to_xml`, `query_to_xml_and_xmlschema`, `query_to_xmlschema`,
-`cursor_to_xml`, `cursor_to_xmlschema`, `ts_stat` and `ts_rewrite`, refuse as
+`undecodable identifier`. Functions that run a query given as text, a cursor, or a table, schema or
+database name, `query_to_xml`, `query_to_xml_and_xmlschema`,
+`query_to_xmlschema`, `cursor_to_xml`, `cursor_to_xmlschema`, `ts_stat`,
+`ts_rewrite`, and the `table_to_xml*`, `schema_to_xml*` and
+`database_to_xml*` families, refuse as
 `dynamic SQL <name>` in a body or argument default and are never waived. A
 denied name, such as a role, row security, replication role, `search_path`,
 `standard_conforming_strings`, `escape_string_warning`, `backslash_quote`,

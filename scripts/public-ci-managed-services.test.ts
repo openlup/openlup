@@ -3372,7 +3372,11 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     for (const call of ["query_to_xml('SELECT 1', true, false, '')", "pg_catalog.query_to_xml_and_xmlschema(q, true, false, '')",
       "query_to_xmlschema(q, true, false, '')", "cursor_to_xml(c, 1, true, false, '')", "cursor_to_xmlschema(c, true, false, '')",
       "ts_stat('SELECT v FROM public.t')", "ts_rewrite('a'::tsquery, 'SELECT t, s FROM public.aliases')", "QUERY_TO_XML (q, true, false, '')",
-      String.raw`U&"ts\005Fstat"('SELECT 1')`]) {
+      String.raw`U&"ts\005Fstat"('SELECT 1')`,
+      // R1B-3: these run a query over a table, schema or database chosen by a runtime name.
+      "schema_to_xml('cron', true, false, '')", "schema_to_xmlschema(n, true, false, '')", "schema_to_xml_and_xmlschema(n, true, false, '')",
+      "table_to_xml('public.t'::regclass, true, false, '')", "table_to_xmlschema(r, true, false, '')", "table_to_xml_and_xmlschema(r, true, false, '')",
+      "database_to_xml(true, false, '')", "database_to_xmlschema(true, false, '')", "database_to_xml_and_xmlschema(true, false, '')"]) {
       const object = routine("BEGIN PERFORM " + call + "; END");
       expect(scan(object)).toThrow(/routine 2 public\.f\(\) dynamic SQL [a-z_]+ [a-f0-9]{64}\)/u);
       const waiver = { key: object.key, definitionSha256: sha256Bytes(object.definition.sql), waive: ["EXECUTE", "set_config", "unpinned-search-path"], reviewRef: "RV-2" };
