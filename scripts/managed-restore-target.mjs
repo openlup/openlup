@@ -4,9 +4,9 @@ import {
   declaredEmptyDatabaseCheckSql, EMPTY_DATABASE_CHECK_SQL, quoteIdent,
 } from "./public-ci-managed-services.mjs";
 import { canonical, equal, evidence, collectCatalogue, effectivePrivileges, extensionFailure, inspectDeclaredExtensions,
-  inspectSelection, literal, readData, sortRows } from "./managed-restore-catalog.mjs";
-import { membershipKey, projectAcl, renderSetting, roleGrantSql, roleRevokeSql, createRoleSql } from "./managed-restore-authority.mjs";
-import { RestoreFailure } from "./managed-restore-pg.mjs";
+  inspectSelection, literal, objectLabel, readData, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
+import { edgeLabel, membershipKey, projectAcl, renderSetting, roleGrantSql, roleRevokeSql, createRoleSql } from "./managed-restore-authority.mjs";
+import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
 
 const TARGET_ADMIN = `SELECT pg_catalog.json_build_object(
   'name', r.rolname, 'login', r.rolcanlogin, 'super', r.rolsuper, 'replication', r.rolreplication,
@@ -26,7 +26,7 @@ const EDGE_SELECT = `SELECT pg_catalog.json_build_object(
 const ZERO_AUTHORITY = { admin: true, inherit: false, set: false };
 const isAdminOnly = (edge) => edge?.admin === true && edge.inherit === false && edge.set === false;
 const samePair = (left, right) => left.role === right.role && left.member === right.member;
-const settingIdentity = ({ role, database, name }) => JSON.stringify([role, database, name]);
+const settingKey = ({ role, database, name }) => JSON.stringify([role, database, name]);
 
 async function pairRows(session, edge) {
   return sortRows(await session.rows(EDGE_SELECT + " WHERE r.rolname=" + literal(edge.role) + " AND m.rolname=" + literal(edge.member) + ";", "envelope"));
@@ -140,9 +140,7 @@ export async function compareDeclaredTarget(session, source, target, projector, 
   if (!parity) {
     const [extra] = await session.rows(declaredEmptyDatabaseCheckSql(declared.addresses), "target", "empty database");
     if (extra) {
-      const identity = typeof extra.identity === "string" && /^[A-Za-z0-9_." (),-]{1,160}$/u.test(extra.identity)
-        ? " " + extra.identity : "";
-      throw new RestoreFailure("target", "empty database " + extra.catalogue + identity);
+      throw new RestoreFailure("target", identified("empty database " + extra.catalogue, extra.identity));
     }
   }
 }
@@ -162,11 +160,13 @@ function reproduceBypass(expected, existing, sourceProfile, projector, definitio
   const roles = expected.roles.map((role) => {
     if (!role.bypass || existing.get(role.name)?.bypass) return role;
     const source = sourceProfile.bypassTranslations.find((name) => projector.mapping.get(name) === role.name);
-    if (!source || definitions.some(({ definition }) => definition?.force)
-      || expected.settings.some(({ name, value }) => name === "row_security" && value === "off")
-      || expected.memberships.some((edge) => edge.role === role.name && edge.inherit)) {
-      throw new RestoreFailure("target", "BYPASSRLS attributes");
-    }
+    const attributes = (identity) => { throw new RestoreFailure("target", identified("BYPASSRLS attributes", role.name + ": " + identity)); };
+    if (!source) attributes("not translated");
+    const forced = definitions.find(({ definition }) => definition?.force);
+    if (forced) attributes("FORCE RLS on " + objectLabel(forced.key));
+    if (expected.settings.some(({ name, value }) => name === "row_security" && value === "off")) attributes("row_security off");
+    const inheriting = expected.memberships.find((edge) => edge.role === role.name && edge.inherit);
+    if (inheriting) attributes("inheriting member " + inheriting.member);
     for (const { key } of rls) {
       if (owners.get(canonical(key)) === role.name) continue;
       const policies = definitions.filter(({ key: [kind, schema, table] }) => kind === "policy" && schema === key[1] && table === key[2]);
@@ -174,7 +174,7 @@ function reproduceBypass(expected, existing, sourceProfile, projector, definitio
         || !policies.some(({ key: policy, definition }) => policy[3] === "openlup_bypass_" + source
           && equal(subjects.get(canonical(policy)), [role.name])
           && equal(definition, { command: "*", permissive: true, using: "true", check: "true" }))) {
-        throw new RestoreFailure("target", "BYPASSRLS behavior");
+        throw new RestoreFailure("target", identified("BYPASSRLS behavior", role.name + " on " + objectLabel(key)));
       }
     }
     return { ...role, bypass: false };
@@ -197,6 +197,9 @@ function inspectionEdges(expected, { name: admin, bootstrap }, projector, cloud,
 }
 
 export function assertVerifyExpectation(record, projected, target, definitions, sourceProfile, projector, context, effective, data) {
+  if (!equal(record.authority?.deferredSettings ?? [], projected.deferredSettings ?? [])) {
+    throw new RestoreFailure("parity", "restored role binding");
+  }
   const existing = new Map(target.catalogue.roles.map((row) => [row.name, row]));
   const wanted = reproduceBypass(projected, existing, sourceProfile, projector, definitions);
   const cloud = context.targetProfile === "cloudsql";
@@ -227,20 +230,25 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const persistent = expected.memberships;
   const unrelated = (edge) => !expected.roles.some(({ name }) => name === edge.role || name === edge.member);
   const oldForeignEdges = catalogue.memberships.filter(unrelated);
-  if (catalogue.memberships.some((edge) => !unrelated(edge) && !persistent.some((wanted) => equal(wanted, edge)))) {
-    throw new RestoreFailure("target", "preexisting membership");
-  }
+  const preexisting = catalogue.memberships.find((edge) => !unrelated(edge) && !persistent.some((wanted) => equal(wanted, edge)));
+  if (preexisting) throw new RestoreFailure("target", identified("preexisting membership", edgeLabel(preexisting)));
   const creation = expected.roles.filter(({ name }) => !existing.has(name));
   for (const role of expected.roles) {
     const old = existing.get(role.name);
-    if (role.super || role.replication || role.bypass && (!old || !old.bypass)
-      || old && !equal({ ...old, comment: role.comment }, role)) throw new RestoreFailure("target", "role attributes");
-    if (old?.comment != null && role.comment === null) throw new RestoreFailure("target", "unexpected role comment");
+    // Attribute names only, never values such as a connection limit or expiry.
+    const differing = old ? [...new Set([...Object.keys(old), ...Object.keys(role)])]
+      .filter((field) => field !== "comment" && !equal(old[field], role[field])) : [];
+    for (const [field, refused] of [["super", role.super], ["replication", role.replication], ["bypass", role.bypass && !old?.bypass]]) {
+      if (refused && !differing.includes(field)) differing.push(field);
+    }
+    if (differing.length) throw new RestoreFailure("target", identified("role attributes", role.name + " (" + differing.join(", ") + ")"));
+    if (old?.comment != null && role.comment === null) throw new RestoreFailure("target", identified("unexpected role comment", role.name));
   }
   for (const role of creation) {
-    if (role.createRole || role.createDb) throw new RestoreFailure("target", "new role attributes");
+    const granted = ["createRole", "createDb"].filter((field) => role[field]);
+    if (granted.length) throw new RestoreFailure("target", identified("new role attributes", role.name + " (" + granted.join(", ") + ")"));
     if (!cloud && !persistent.some((entry) => entry.role === role.name && entry.member === admin && entry.grantor === bootstrap && isAdminOnly(entry))) {
-      throw new RestoreFailure("plan", "stock creator membership");
+      throw new RestoreFailure("plan", identified("stock creator membership", role.name));
     }
   }
   if (!cloud && persistent.some((edge) => edge.grantor === bootstrap
@@ -260,18 +268,20 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const settings = expected.settings;
   if (cloud) {
     const settable = new Set(target.settings.map((name) => name.toLowerCase()));
-    if (settings.some(({ name }) => !settable.has(name.toLowerCase()))) throw new RestoreFailure("plan", "role setting authority");
+    const unsettable = settings.find(({ name }) => !settable.has(name.toLowerCase()));
+    if (unsettable) throw new RestoreFailure("plan", identified("role setting authority", settingIdentity(unsettable)));
   }
   const retainedRoles = new Set(expected.roles.map(({ name }) => name));
-  const retainedSettings = new Set(settings.map(settingIdentity));
-  if (catalogue.settings.some((entry) => (entry.database || retainedRoles.has(entry.role)) && !retainedSettings.has(settingIdentity(entry)))) {
-    throw new RestoreFailure("target", "unexpected retained setting");
+  const retainedSettings = new Set(settings.map(settingKey));
+  const unexpected = catalogue.settings.find((entry) => (entry.database || retainedRoles.has(entry.role)) && !retainedSettings.has(settingKey(entry)));
+  if (unexpected) throw new RestoreFailure("target", identified("unexpected retained setting", settingIdentity(unexpected)));
+  const canWriteMetadata = (name) => name === admin
+    || persistent.some((edge) => edge.role === name && edge.member === admin && edge.grantor === bootstrap && isAdminOnly(edge));
+  for (const { name } of expected.roles.filter(({ comment }) => comment !== null)) {
+    if (!canWriteMetadata(name)) throw new RestoreFailure("plan", identified("role metadata authority", name));
   }
-  const metadataRoles = new Set([...expected.roles.filter(({ comment }) => comment !== null).map(({ name }) => name),
-    ...settings.filter(({ role }) => role !== null).map(({ role }) => role)]);
-  const canWriteMetadata = (name) => persistent.some((edge) => edge.role === name && edge.member === admin && edge.grantor === bootstrap && isAdminOnly(edge));
-  for (const name of metadataRoles) {
-    if (name !== admin && !canWriteMetadata(name)) throw new RestoreFailure("plan", "role metadata authority");
+  for (const entry of settings.filter(({ role }) => role !== null)) {
+    if (!canWriteMetadata(entry.role)) throw new RestoreFailure("plan", identified("role metadata authority", settingIdentity(entry)));
   }
 
   const schemas = expected.objects.filter(({ key: [kind] }) => kind === "schema").map(({ key: [, name], ...row }) => ({ name, ...row }));
@@ -293,7 +303,7 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
     if (extension || context.preinstalledKeys?.has(canonical(key)) || !owner || !["r", "p", "v", "m", "S", "routine", "type"].includes(kind)
       || owner === schemaOwners.get(schema) || owner === "pg_database_owner") continue;
     const row = schemas.find(({ name }) => name === schema);
-    if (!row?.explicit) throw new RestoreFailure("target", "temporary CREATE with default schema ACL");
+    if (!row?.explicit) throw new RestoreFailure("target", identified("temporary CREATE with default schema ACL", objectLabel(key)));
     temporary.set(JSON.stringify([schema, owner]), { schema, role: owner, schemaOwner: schemaOwners.get(schema) });
   }
   dbAclChanges(expected.database, catalogue.database);
@@ -328,7 +338,7 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   };
   const earlyReplay = schedule(true);
   const lateReplay = schedule(false);
-  if (remaining.length) throw new RestoreFailure("plan", "membership grant authority");
+  if (remaining.length) throw new RestoreFailure("plan", identified("membership grant authority", edgeLabel(remaining[0])));
   const laterMetadata = new Set(deferred.map(({ role }) => role));
   return {
     admin, bootstrap, cloud, expected, targetDb: catalogue.database.name, creation, oldForeignEdges, writer, tempEdges, deferred,
@@ -491,11 +501,11 @@ export async function applyTarget(session, plan, stream, options) {
 
 function targetAuthority(plan) {
   const wantedRoles = new Set(plan.expected.roles.map(({ name }) => name));
-  const wantedSettings = new Set(plan.expected.settings.map(settingIdentity));
+  const wantedSettings = new Set(plan.expected.settings.map(settingKey));
   return {
     ...plan.expected,
     roles: sortRows([...plan.expected.roles, ...plan.targetRoles.filter(({ name }) => !wantedRoles.has(name))]),
-    settings: sortRows([...plan.expected.settings, ...plan.baseSettings.filter((entry) => !wantedSettings.has(settingIdentity(entry)))]),
+    settings: sortRows([...plan.expected.settings, ...plan.baseSettings.filter((entry) => !wantedSettings.has(settingKey(entry)))]),
     memberships: sortRows([...plan.expected.memberships, ...plan.oldForeignEdges]),
   };
 }
@@ -507,8 +517,39 @@ export function expectedTarget(plan, sourceDefinitions, stability, effective) {
   };
 }
 
+// Runtime guards for provider settings the restore drops or translates.
+// A translated "$user" path keeps its meaning only while no target schema has
+// a role's name. A dropped Auth-role log_statement must not let the target
+// log Auth statements: the server value, any database-wide row and any row of
+// the role in either scope must stay none or ddl.
+export async function checkSettingGuards(session, { translated = false, logStatementRoles = [] } = {}) {
+  if (translated) {
+    const [clash] = await session.value(`SELECT pg_catalog.to_json(ARRAY(SELECT n.nspname FROM pg_catalog.pg_namespace n
+      JOIN pg_catalog.pg_roles r ON r.rolname=n.nspname ORDER BY 1 LIMIT 1))::text;`, "catalogue", "setting translation");
+    if (clash !== undefined) throw new RestoreFailure("catalogue", identified("setting translation", "schema " + clash));
+  }
+  if (!logStatementRoles.length) return;
+  const observed = await session.value(`SELECT pg_catalog.json_build_object(
+    'server',(SELECT pg_catalog.json_build_object('value',setting,'source',source) FROM pg_catalog.pg_settings WHERE name='log_statement'),
+    'rows',(SELECT coalesce(pg_catalog.json_agg(pg_catalog.json_build_array(coalesce(r.rolname,''),pg_catalog.substr(e,15))),'[]')
+      FROM pg_catalog.pg_db_role_setting s LEFT JOIN pg_catalog.pg_roles r ON r.oid=s.setrole
+      CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) e
+      WHERE pg_catalog.split_part(e,'=',1)='log_statement'
+        AND s.setdatabase IN (0,(SELECT oid FROM pg_catalog.pg_database WHERE datname=pg_catalog.current_database()))
+        AND (s.setrole=0 OR r.rolname=ANY(${"ARRAY[" + logStatementRoles.map(literal).join(",") + "]::text[]"}))))::text;`,
+  "target", "provider setting log_statement");
+  const quiet = (value) => ["none", "ddl"].includes(value);
+  const refuse = (identity) => { throw new RestoreFailure("target", identified("provider setting log_statement", identity)); };
+  // A role-level source masks the server value, which then cannot be shown to be quiet.
+  if (!quiet(observed?.server?.value) || ["user", "database user", "session", "client"].includes(observed.server.source)) refuse("server");
+  for (const [role, value] of observed.rows ?? []) if (!quiet(value)) refuse(role || "database");
+}
+
 export async function verifyTarget(session, target, expected, options) {
   const { authority } = evidence(target.catalogue);
+  // A deferred setting may be absent or exactly equal; the operator sets it after verify.
+  const deferred = expected.authority.deferredSettings ?? [];
+  authority.settings = authority.settings.filter((row) => !deferred.some((entry) => equal(entry, row)));
   for (const key of ["database", "roles", "memberships", "settings", "objects", "defaults"]) {
     if (!equal(authority[key], expected.authority[key])) throw new RestoreFailure("parity", key);
   }

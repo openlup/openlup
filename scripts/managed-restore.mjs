@@ -10,24 +10,40 @@ import {
 import { RestoreFailure, RestorePostgres } from "./managed-restore-pg.mjs";
 import {
   authorityDigest, inspectGlobals, inspectProfile, inspectRoutineBodies, orderedMemberships, projectAuthority,
-  projectRoles, proveFenceDelta, selectSchemas, triggerSignature,
+  projectRoles, proveFenceDelta, selectSchemas, settingPrefixDenylist, triggerSignature,
 } from "./managed-restore-authority.mjs";
 import {
   canonical, collectCatalogue, effectivePrivileges, equal, evidence, extensionFailure, extensionPairReceipts, hash, inspectDeclaredExtensions,
   inspectSelection, readCounters, readData, SERIALIZATION_GUCS, sortRows,
 } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, archiveToc, inspectArchiveAcl, readArchive } from "./managed-restore-stream.mjs";
-import { applyTarget, assertVerifyExpectation, compareDeclaredTarget, expectedTarget, inspectTarget, targetPlan, verifyTarget } from "./managed-restore-target.mjs";
+import {
+  applyTarget, assertVerifyExpectation, checkSettingGuards, compareDeclaredTarget, expectedTarget, inspectTarget, targetPlan, verifyTarget,
+} from "./managed-restore-target.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const HOSTED_PROFILE = "config/managed-restore/hosted-supabase-v1.json";
 const roleName = (value) => typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 63;
+const SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_.]{0,127}$/u;
+// A provider setting names a profile role (or null for a database-wide row),
+// its exact scope, its exact value (null: any) and, to translate, the exact replacement.
+const providerSetting = (entry, roles) => entry !== null && typeof entry === "object" && !Array.isArray(entry)
+  && Object.keys(entry).every((key) => ["role", "database", "name", "value", "to"].includes(key))
+  && (entry.role === null ? entry.database === true : roles.has(entry.role) && typeof entry.database === "boolean")
+  && typeof entry.name === "string" && SETTING_NAME.test(entry.name)
+  && (entry.value === null || typeof entry.value === "string")
+  && (!Object.hasOwn(entry, "to") || typeof entry.to === "string");
+const settingPrefix = (entry) => entry !== null && typeof entry === "object" && Object.keys(entry).length === 2
+  && [entry.prefix, entry.module].every((name) => typeof name === "string" && /^[a-z_][a-z0-9_]{0,62}$/u.test(name));
 export const profileShape = (value) => value?.version === 1 && value.pgMajor === 17
   && typeof value.databaseOwner === "string" && typeof value.bootstrapRole === "string"
   && [value.roles, value.providerGrantors, value.providerMemberships, value.excludedExtensions, value.excludedSchemas,
     value.eventTriggers, value.optionalSchemas, value.bypassTranslations, value.pgTrgmVersions, value.routineExceptions].every(Array.isArray)
   && value.eventTriggers.every((entry) => triggerSignature(entry) === entry.definitionSha256 && /^[a-f0-9]{64}$/u.test(entry.routineSha256))
-  && (value.extensionHostRoles === undefined || Array.isArray(value.extensionHostRoles) && value.extensionHostRoles.every(roleName));
+  && (value.extensionHostRoles === undefined || Array.isArray(value.extensionHostRoles) && value.extensionHostRoles.every(roleName))
+  && (value.providerSettings === undefined || Array.isArray(value.providerSettings)
+    && value.providerSettings.every((entry) => providerSetting(entry, new Set(value.roles.map(({ name }) => name)))))
+  && (value.settingPrefixes === undefined || Array.isArray(value.settingPrefixes) && value.settingPrefixes.every(settingPrefix));
 
 function readProfile(path) {
   return readDocument(path, profileShape, "document", "source profile");
@@ -191,7 +207,10 @@ async function admitTransport(postgres, sourceSession, source, profile, projecto
 
 const semanticDefinitions = (objects) => sortRows(objects.map(({ key, definition, comment, extension }) => ({ key, definition, comment, extension })));
 
-function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = false) {
+// One side of the set_config prefix denylist: installed extensions and preload libraries.
+const settingSide = (catalogue) => ({ extensions: catalogue.extensions.map(({ name }) => name), libraries: catalogue.libraries });
+
+function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = false, targetCatalogue = null) {
   const before = f0?.authority ?? source.authority;
   const entries = source.declared?.entries ?? [];
   const hostPins = new Set(entries.filter(({ owner, kind }) => owner === profile.bootstrapRole && kind !== "namespace")
@@ -210,10 +229,19 @@ function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = f
       extensionFailure("source", ref, "owner");
     }
   }
+  const receipts = [];
+  const facts = {};
+  // Pre-fence capture reads only the source; every phase with a target adds the target side.
+  const sides = [settingSide(source.catalogue), ...(targetCatalogue ? [settingSide(targetCatalogue)] : [])];
   inspectRoutineBodies(source.catalogue.objects, actual, profile, source.namespaces, source.declared?.keys,
-    source.catalogue.extensions);
-  const expected = projectAuthority(before, actual, profile, source.declared?.keys);
-  return { actual, expected };
+    source.catalogue.extensions, {
+      routineExceptions: inputs.roleMap.value.routineExceptions ?? [], settingPrefixes: settingPrefixDenylist(profile, sides), receipts,
+    });
+  const expected = projectAuthority(before, actual, profile, {
+    preinstalledKeys: source.declared?.keys, roleMap: inputs.roleMap.value, definitions: source.catalogue.objects,
+    receipts, facts,
+  });
+  return { actual, expected, receipts, facts };
 }
 
 function mappedEffective(f0, projector) {
@@ -314,7 +342,8 @@ export async function runFencedRestore(argv, overrides = {}) {
       throw new RestoreFailure("identity", "restored target or extension addresses");
     }
     const target = await inspectTarget(targetSession, context, { empty: !verifying });
-    const { actual, expected } = sourceProjection(source, profile.value, inputs, target.signature, f0);
+    const { actual, expected, receipts, facts } = sourceProjection(source, profile.value, inputs, target.signature, f0, false, target.catalogue);
+    await checkSettingGuards(targetSession, facts);
     await compareDeclaredTarget(targetSession, source, target, actual,
       verifying ? { addresses: inputs.restored.value.expected.extensionAddresses, parity: true } : {});
     if (f5) checkF5(await collectStability(sourceSession, source), f5.stability);
@@ -361,6 +390,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     if (options.phase === "preflight") {
       await targetSession.close(true);
       targetSession = null;
+      for (const receipt of receipts) log(receipt);
       log("restore/preflight " + JSON.stringify({
         schemas: source.schemas,
         extensions: plan.extensions,
@@ -424,7 +454,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     targetSession = null;
     publishRestoreRecord(options.captureDir, "restored.json", { version: 1, f5Sha256: inputs.f5.sha256, target: targetIdentity, expected: finalExpectation });
     log("restore/apply complete");
-    for (const receipt of extensionPairReceipts(declarations)) log(receipt);
+    for (const receipt of [...receipts, ...extensionPairReceipts(declarations)]) log(receipt);
   } catch (error) {
     if (crossedWrites) log("restore/target sealed. Discard this restore attempt.");
     if (error instanceof RestoreFailure || error instanceof RestoreInputError) throw error;

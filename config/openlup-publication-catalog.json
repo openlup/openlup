@@ -14038,6 +14038,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/excluded-setting.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/fence.sql",
       "class": "public-output"
     },
@@ -14055,6 +14059,10 @@
     },
     {
       "path": "scripts/fixtures/managed-restore/lane.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/legacy-search-path.sql",
       "class": "public-output"
     },
     {
@@ -14090,11 +14098,19 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/setting-reader.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/unknown-trigger.sql",
       "class": "public-output"
     },
     {
       "path": "scripts/fixtures/managed-restore/unlisted-role.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/upsert-routine.sql",
       "class": "public-output"
     },
     {

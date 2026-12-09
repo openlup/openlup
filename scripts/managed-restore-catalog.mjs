@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { quoteIdent } from "./public-ci-managed-services.mjs";
 import { sha256Bytes } from "./managed-restore-input.mjs";
-import { RestoreFailure } from "./managed-restore-pg.mjs";
+import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
 
 export const literal = (value) => "'" + String(value).replaceAll("'", "''") + "'";
 export const qualified = (schema, name) => quoteIdent(schema) + "." + quoteIdent(name);
@@ -214,21 +214,63 @@ const SIMPLE_SETTING = new Map([
   ["row_security", /^(?:on|off)$/u],
 ]);
 
-export function checkSettings(settings) {
-  for (const [ordinal, { name, value }] of settings.entries()) {
+// Names a setting row without its value: `role: name`, `role in database: name`
+// or `database: name` for a database-wide row.
+export const settingIdentity = ({ role, database, name }) =>
+  (role === null ? "database" : role + (database ? " in database" : "")) + ": " + name;
+
+// Only rows that will be written are checked: admitSettings calls this after
+// excluded roles' rows are discarded and provider rows are dropped or translated.
+export function checkSettings(settings, ordinals = settings.map((_row, index) => index)) {
+  for (const [index, entry] of settings.entries()) {
+    const { name, value } = entry;
     const allowed = TIMEOUT_SETTING.test(name) ? /^\d+(?:ms|s|min|h|d)?$/u : SIMPLE_SETTING.get(name);
     if (!allowed?.test(value) || name === "search_path" && value.endsWith(",")) {
-      throw new RestoreFailure("catalogue", "setting " + (ordinal + 1));
+      throw new RestoreFailure("catalogue", identified("setting " + (ordinals[index] + 1), settingIdentity(entry)));
     }
   }
 }
 
-function inspectComment(text, reference) {
-  // Operators review comments before capture. Refuse common secret carriers
-  // even when a value was inadvertently left in a comment.
-  if (text !== null && /(?:postgres(?:ql)?:\/\/|bearer\s+|-----BEGIN [^-]+KEY-----|(?:password|token|secret)\s*[:=])/iu.test(text)) {
-    throw new RestoreFailure("catalogue", reference);
-  }
+const KIND_LABELS = new Map([
+  ["r", "table"], ["p", "table"], ["v", "view"], ["m", "materialized view"], ["S", "sequence"], ["i", "index"],
+  ["I", "index"], ["c", "type"], ["f", "foreign table"], ["routine", "routine"], ["type", "type"],
+]);
+
+// A readable object label for refusals; `identified` drops it when a name falls outside the safe charset.
+export function objectLabel([kind, schema, name, signature]) {
+  if (kind === "schema") return "schema " + name;
+  if (kind === "column") return "column " + schema + "." + name + "." + signature;
+  if (kind === "routine") return "routine " + schema + "." + name + "(" + signature + ")";
+  if (["constraint", "trigger", "policy", "rule"].includes(kind)) return kind + " " + signature + " on " + schema + "." + name;
+  return (KIND_LABELS.get(kind) ?? kind) + " " + schema + "." + name;
+}
+
+// Operators review comments before capture. Refuse common secret carriers
+// even when a value was inadvertently left in a comment. Only the class is
+// named; the comment text never reaches a diagnostic.
+const COMMENT_CLASSES = [
+  ["url", /postgres(?:ql)?:\/\//iu],
+  ["bearer", /bearer\s+/iu],
+  ["pem", /-----BEGIN [^-]+KEY-----/iu],
+  ["keyword", /(?:password|token|secret)\s*[:=]/iu],
+];
+
+export function inspectComment(text, reference, identity) {
+  if (text === null) return;
+  const match = COMMENT_CLASSES.find(([, pattern]) => pattern.test(text));
+  if (match) throw new RestoreFailure("catalogue", identified(reference, identity) + " matches " + match[0]);
+}
+
+// Both lists are superuser-only. A side that cannot read both reports
+// `readable: false`, and every dotted set_config name then refuses.
+const LIBRARIES = `SELECT count(*)=2 AS readable, coalesce(pg_catalog.json_agg(setting ORDER BY name),'[]') AS names
+  FROM pg_catalog.pg_settings WHERE name IN ('shared_preload_libraries','session_preload_libraries')`;
+
+function preloadLibraries(row) {
+  if (row?.readable !== true || !Array.isArray(row.names)) return { readable: false, names: [] };
+  const names = row.names.flatMap((value) => String(value).split(","))
+    .map((entry) => entry.trim().replace(/^"(.*)"$/u, "$1").split("/").at(-1).toLowerCase()).filter(Boolean);
+  return { readable: true, names: [...new Set(names)].sort() };
 }
 
 export async function collectCatalogue(session, schemas, declaredRoots = []) {
@@ -240,18 +282,18 @@ export async function collectCatalogue(session, schemas, declaredRoots = []) {
   const eventTriggers = await session.rows(rowJson(EVENT_TRIGGERS), "catalogue", "event triggers");
   const objects = await session.rows(rowJson(objectInventory(schemas, declaredRoots)), "catalogue", "selected objects");
   const defaults = await session.rows(rowJson(defaultAcl(schemas)), "catalogue", "default ACLs");
-  checkSettings(settings);
+  const libraries = preloadLibraries(await session.value(rowJson(LIBRARIES), "catalogue", "libraries"));
   inspectComment(database.comment, "database comment");
-  extensions.forEach((entry, index) => inspectComment(entry.comment, "extension comment " + (index + 1)));
-  roles.forEach((role, index) => inspectComment(role.comment, "role comment " + (index + 1)));
-  objects.forEach((entry, index) => inspectComment(entry.comment, "object comment " + (index + 1)));
+  extensions.forEach((entry, index) => inspectComment(entry.comment, "extension comment " + (index + 1), entry.name));
+  roles.forEach((role, index) => inspectComment(role.comment, "role comment " + (index + 1), role.name));
+  objects.forEach((entry, index) => inspectComment(entry.comment, "object comment " + (index + 1), objectLabel(entry.key)));
   database.acl = sortRows(database.acl);
   for (const entry of [...objects, ...defaults]) {
     if (entry.acl) entry.acl = sortRows(entry.acl);
     if (entry.initialAcl && declaredRoots.length) entry.initialAcl = sortRows(entry.initialAcl);
     if (entry.subjects) entry.subjects = sortRows(entry.subjects);
   }
-  return { database, roles, memberships, settings, extensions, eventTriggers, objects, defaults };
+  return { database, roles, memberships, settings, extensions, eventTriggers, objects, defaults, libraries };
 }
 
 const address = ({ classid, oid, subid }) => [classid, oid, subid];
