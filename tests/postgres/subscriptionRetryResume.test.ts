@@ -133,6 +133,7 @@ describe.each(lifecycleProfiles)("retry and timed resume on %s", profile => {
     } finally { await db.query("ROLLBACK"); db.release(); }
   });
   it("dispatches the auto-resume event as the same resumed confirmation and replays its receipt", async () => {
+    await env.owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE status='active'");
     await env.owner.query(`INSERT INTO public.subscription_notice_refusals(source,source_id,reason)
       SELECT 'event',id,'notice_policy_refused' FROM public.subscription_events ON CONFLICT DO NOTHING`);
     const f = await paused(); await run();
