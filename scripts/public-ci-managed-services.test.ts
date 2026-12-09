@@ -3693,6 +3693,13 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
     }
     const adminWanted = { ...wanted, predefinedMemberships: [{ ...wanted.predefinedMemberships[0], admin: true }] };
     expect(() => withPredefined(adminWanted, [row])).toThrow("restore/target (predefined membership 1 service_role in pg_monitor)");
+    // R1A-1: a retained role must not lose a predefined membership reached through a dropped excluded role.
+    const viaExcluded = edge("dashboard_user", "anon");
+    const toPredefined = edge("pg_read_all_data", "dashboard_user");
+    const bothPinned = { ...hosted, providerMemberships: [viaExcluded, toPredefined] };
+    expect(() => projectAuthority(authority({ memberships: [viaExcluded, toPredefined] }), classify({ predefinedRoles: ["pg_read_all_data"] }), bothPinned))
+      .toThrow("restore/profile (dropped membership path 1 anon to pg_read_all_data (inherit))");
+    expect(projectAuthority(authority({ memberships: [toPredefined] }), classify({ predefinedRoles: ["pg_read_all_data"] }), bothPinned).memberships).toEqual([]);
     // Predefined roles are not added to the role mapping, so ACLs naming them still refuse.
     expect(() => project({ objects: [schemaRow("public"), table("public", "t", "postgres", [...aclDefault("r", "postgres"), grant("postgres", "pg_monitor", "SELECT")])] },
       classify({ predefinedRoles: ["pg_monitor"] }))).toThrow("restore/profile (ACL grantee table public.t grantee pg_monitor)");

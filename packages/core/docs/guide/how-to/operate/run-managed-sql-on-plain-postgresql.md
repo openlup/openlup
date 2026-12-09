@@ -674,7 +674,8 @@ classifies provider-side objects as follows; every other case refuses:
   target must already hold the same direct edge with equal admin, inherit and
   set options, or the restore refuses
   `restore/target (predefined membership N <member> in <role>)`. Dropping an
-  edge must not remove an inherit or set path between two retained roles, or
+  edge must not remove an inherit or set path from a retained role to another
+  retained role or to a predefined role, or
   the restore refuses `restore/profile (dropped membership path N <from> to
   <to> (<option>))`, where N counts the lost paths.
 

@@ -208,10 +208,10 @@ export function projectRoles(roles, profile, document, { admin, bootstrap, membe
 }
 
 // Retained-to-retained reach along inherit (USAGE) or set (SET) edges.
-function retainedPaths(edges, retained, option) {
+function retainedPaths(edges, retained, endpoints, option) {
   const paths = new Set();
   for (const from of retained) {
-    for (const to of reachable(edges, from, (edge) => edge[option])) if (retained.has(to) && to !== from) paths.add(JSON.stringify([option, from, to]));
+    for (const to of reachable(edges, from, (edge) => edge[option])) if (endpoints.has(to) && to !== from) paths.add(JSON.stringify([option, from, to]));
   }
   return paths;
 }
@@ -246,13 +246,15 @@ function projectMemberships(edges, { role, mapping, grantor, predefined = new Se
     }
     memberships.push({ ...edge, role: role(edge.role), member: role(edge.member), grantor: grantor(edge.grantor) });
   }
-  // Path-closure guard: dropping an edge must not cut a path between two retained roles.
+  // Path-closure guard: dropping an edge must not cut a path from a retained
+  // role to another retained role or to a predefined role.
   if (dropped.length) {
     const retained = new Set([...mapping].filter(([, target]) => target).map(([name]) => name));
+    const endpoints = new Set([...retained, ...predefined]);
     const kept = edges.filter((edge) => !dropped.includes(edge));
     for (const option of ["inherit", "set"]) {
-      const before = retainedPaths(edges, retained, option);
-      const after = retainedPaths(kept, retained, option);
+      const before = retainedPaths(edges, retained, endpoints, option);
+      const after = retainedPaths(kept, retained, endpoints, option);
       const lost = [...before].filter((path) => !after.has(path)).sort();
       if (lost.length) {
         const [, from, to] = JSON.parse(lost[0]);
