@@ -960,9 +960,10 @@ view defaults, additional attached objects, native routines outside the
 pinned stock inventories and metadata operations outside the writer's
 authority cause pre-write refusal. The runner pins the PostgreSQL 17 stock
 native routines of `pgcrypto` 1.3, `uuid-ossp` 1.1 and `pg_stat_statements`
-1.11 by the SHA-256 of their definitions; only the `pg_stat_statements` pins
-admit argument defaults. Any other version, routine or byte difference
-refuses.
+1.11, and the two `pgaudit` 17.0 and 17.1 event-trigger handlers, by the
+SHA-256 of their definitions; only the `pg_stat_statements` pins admit
+argument defaults, and only the `pgaudit` handler pins admit routine
+settings. Any other version, routine or byte difference refuses.
 
 Only one root per file can carry a directed version pair. Add the
 `versionPair` block to that root and keep the source version in `extversion`.

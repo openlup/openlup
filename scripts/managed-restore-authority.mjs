@@ -660,11 +660,22 @@ const PG_STAT_STATEMENTS_NATIVE_ROUTINES = new Map([
   ["pg_stat_statements_info()", "ab9170263335f750d63e98ddd40bbeb9df39344846319769f75398e8ac0794c1"],
   ["pg_stat_statements_reset(oid, oid, bigint, boolean)", "a4354626858cb8f8345defd483825f7f5598986db3ecf8b77d89e8780c2eb0eb"],
 ]);
-// pgaudit 17.1 is not in the stock image; its pins are added once read from its upstream tag.
+// pgaudit's two C event-trigger handlers ($libdir/pgaudit, symbols equal to
+// the routine names), measured on a 17.0 target. Their bytes, including
+// SECURITY DEFINER and SET search_path, equal the measured 17.1 provider
+// handlers, so both versions share the pins.
+const PGAUDIT_NATIVE_HANDLERS = new Map([
+  ["pgaudit_ddl_command_end()", "fc2aacf611384d74766c48e32bd042a253e3e584c9f2b6976a20694e51ad14e8"],
+  ["pgaudit_sql_drop()", "c8df6cf37145397527b7d6ae57321c7cc484490c013920e4116f1c5eb6c41539"],
+]);
+// `defaults` lifts the DEFAULT refusal; `handlers` admits the pinned routine
+// settings, which the hash covers, for event-trigger handlers only.
 const NATIVE_INVENTORIES = new Map([
   [JSON.stringify(["pgcrypto", PGCRYPTO_VERSION]), { routines: PGCRYPTO_NATIVE_ROUTINES }],
   [JSON.stringify(["uuid-ossp", "1.1"]), { routines: UUID_OSSP_NATIVE_ROUTINES }],
   [JSON.stringify(["pg_stat_statements", "1.11"]), { routines: PG_STAT_STATEMENTS_NATIVE_ROUTINES, defaults: true }],
+  [JSON.stringify(["pgaudit", "17.0"]), { routines: PGAUDIT_NATIVE_HANDLERS, handlers: true }],
+  [JSON.stringify(["pgaudit", "17.1"]), { routines: PGAUDIT_NATIVE_HANDLERS, handlers: true }],
 ]);
 
 const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, extensions) => {
@@ -675,7 +686,8 @@ const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, ex
   const head = /^CREATE OR REPLACE FUNCTION ([a-z_][a-z0-9_$]*|"(?:[^"]|"")+")\./u.exec(definition.sql);
   const schema = head?.[1].startsWith('"') ? head[1].slice(1, -1).replaceAll('""', '"') : head?.[1];
   return Boolean(pinned) && preinstalledKeys.has(JSON.stringify(key)) && schema === key[1]
-    && definition.language === "c" && definition.kind === "f" && definition.settings === null
+    && definition.language === "c" && definition.kind === "f"
+    && (definition.settings === null || inventory.handlers && /\n RETURNS event_trigger\n/u.test(definition.sql))
     && (inventory.defaults || !/\bDEFAULT\b/iu.test(definition.arguments ?? "DEFAULT"))
     && sha256Bytes(definition.sql.slice(head[0].length)) === pinned;
 };

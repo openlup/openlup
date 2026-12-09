@@ -3522,6 +3522,18 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
     // DEFAULT stays refused for an inventory without `defaults`.
     const defaulted = { ...nil, definition: { ...nil.definition, arguments: "x integer DEFAULT 0" } };
     expect(scan(defaulted)).toThrow(" language ");
+    // pgaudit handlers carry SECURITY DEFINER and a pinned path; both versions share the measured bytes.
+    const handlerSql = "CREATE OR REPLACE FUNCTION extensions.pgaudit_sql_drop()\n RETURNS event_trigger\n LANGUAGE c\n SECURITY DEFINER\n"
+      + " SET search_path TO 'pg_catalog, pg_temp'\nAS '$libdir/pgaudit', $function$pgaudit_sql_drop$function$\n";
+    const drop = { ...native("extensions", "pgaudit_sql_drop", "", "", handlerSql, "pgaudit"),
+      definition: { kind: "f", language: "c", parsed: false, body: "", sql: handlerSql, settings: ["search_path=pg_catalog, pg_temp"], arguments: "" } };
+    expect(scan(drop, [{ name: "pgaudit", version: "17.0" }])).not.toThrow();
+    expect(scan(drop, [{ name: "pgaudit", version: "17.1" }])).not.toThrow();
+    expect(scan(drop, [{ name: "pgaudit", version: "16.0" }])).toThrow(" language ");
+    expect(scan({ ...drop, definition: { ...drop.definition, sql: handlerSql.replace("pg_temp", "public") } }, [{ name: "pgaudit", version: "17.0" }]))
+      .toThrow(" language ");
+    // Settings stay refused for a pinned inventory without `handlers`.
+    expect(scan({ ...nil, definition: { ...nil.definition, settings: ["search_path=pg_catalog"] } })).toThrow(" language ");
   });
 
   it("classifies only pinned, uncallable, bootstrap-owned event-trigger handlers as provider-side (G1C-15)", () => {
