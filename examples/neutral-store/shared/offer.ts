@@ -145,11 +145,15 @@ export function validateCart(config: StoreConfig, input: unknown, phase: 'checko
 }
 
 /** Local display estimate only; the native binding is the executable money authority. */
-export function evaluateOffer(config: StoreConfig, input: unknown): OfferResult {
-  const selected = validateCart(config, input);
+export function evaluateOffer(
+  config: StoreConfig,
+  input: unknown,
+  products: readonly StarterCatalogueItem[] = config.offer.products,
+): OfferResult {
+  const selected = validateCart(config, input, 'checkout', products);
   if (!selected.ok) return selected;
   const { cart } = selected;
-  const quote = estimateOffer(config, cart.mode, cart.lines);
+  const quote = estimateOffer(config, cart.mode, cart.lines, products);
   if (![quote.subtotalMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.totalMinor,
     ...quote.lines.flatMap(line => [line.unitMinor, line.lineMinor])].every(Number.isSafeInteger)) return fail('amount_overflow');
   return { ok: true, cart, quote: { ...quote, mode: cart.mode, cadenceDays: cart.cadenceDays } };
