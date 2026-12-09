@@ -494,7 +494,9 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
       } else if (initial === "CREATE" || initial === "ALTER") {
         let index = 1;
         const modifier = initial === "CREATE" && ["UNIQUE", "UNLOGGED"].includes(word(tokens[index])) ? word(tokens[index++]) : null;
-        const [kind, afterKind] = kindAt(tokens, index);
+        // CREATE CONSTRAINT TRIGGER is a trigger part matched against pg_get_triggerdef (G1C-27).
+        const constraintTrigger = initial === "CREATE" && word(tokens[1]) === "CONSTRAINT" && word(tokens[2]) === "TRIGGER";
+        const [kind, afterKind] = constraintTrigger ? ["TRIGGER", 3] : kindAt(tokens, index);
         index = afterKind;
         if (modifier && (modifier === "UNIQUE" ? kind !== "INDEX" : kind !== "TABLE")) refuse();
         if (word(tokens[index]) === "ONLY" && initial === "ALTER" && kind === "TABLE") index += 1;
@@ -554,13 +556,17 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
             if (kind === "VIEW" || kind === "MATERIALIZED VIEW") {
               const view = "AS " + definition.definition.trimEnd().replace(/;$/u, "")
                 + (kind === "MATERIALIZED VIEW" ? " WITH NO DATA" : "");
-              if (!matchesSql(tail, view, reference)) refuse();
+              // A view's WITH (...) option list must equal its catalogue options (G1C-27).
+              const options = kind === "VIEW" ? viewOptions(tail) : { end: 0, entries: [] };
+              if (!options || !equal(options.entries.sort(), [...definition.options ?? []].sort())
+                || !matchesSql(tail.slice(options.end), view, reference)) refuse();
             }
             if (kind === "SEQUENCE" && !matchesSql(tail,
               (definition.sequence.type === "bigint" ? "" : "AS " + definition.sequence.type + " ")
               + sequenceOptions(definition.sequence), reference)) refuse();
-            if (kind === "TYPE" && (definition.kind !== "e"
-              || !matchesSql(tail, "AS ENUM (" + definition.labels.map(literal).join(", ") + ")", reference))) refuse();
+            if (kind === "TYPE" && !(definition.kind === "e"
+              ? matchesSql(tail, "AS ENUM (" + definition.labels.map(literal).join(", ") + ")", reference)
+              : definition.kind === "c" && compositeFields(tail, lookup("column", operand.schema, operand.name), reference))) refuse();
             if (kinds.includes("routine") && !matchesSql(tokens.slice(0, -1),
               operand.entry.definition.sql.replace(/^CREATE OR REPLACE /u, "CREATE ").replace(/;\s*$/u, ""), reference)) refuse();
           }
@@ -658,6 +664,46 @@ function closeParen(tokens, start) {
 // Expression operands (defaults, generated columns, constraints, partition keys) must equal the catalogue
 // rendering byte for byte; only whitespace at the edges of the statement frame is stripped.
 const trimFrame = (sql) => sql.replace(/^[ \t\r\n\f]+|[ \t\r\n\f]+$/gu, "");
+
+// pg_dump's WITH (name=value, ...) on a view: a value is a plain lowercase word
+// or a standard string literal. Returns the option entries and the next index.
+function viewOptions(tail) {
+  if (word(tail[0]) !== "WITH" || !symbol(tail[1], "(")) return { end: 0, entries: [] };
+  const close = closeParen(tail, 1);
+  if (close < 0 || (close - 1) % 4 !== 0) return null;
+  const entries = [];
+  for (let index = 2; index < close; index += 4) {
+    const name = identifier(tail[index]);
+    const value = tail[index + 2];
+    const text = value?.kind === "string" ? value.value : value?.kind === "word" && /^[a-z_][a-z0-9_]*$/u.test(value.value) ? value.value : null;
+    if (name === null || !symbol(tail[index + 1], "=") || text === null || !(index + 3 === close || symbol(tail[index + 3], ","))) return null;
+    entries.push(name + "=" + text);
+  }
+  return entries.length ? { end: close + 1, entries } : null;
+}
+
+// A composite type's attributes in catalogue position order, each with the
+// catalogue type and any non-default collation (G1C-27).
+function compositeFields(tail, columns, reference) {
+  if (word(tail[0]) !== "AS" || closeParen(tail, 1) !== tail.length - 1) return false;
+  const ordered = [...columns].sort((a, b) => a.definition.position - b.definition.position);
+  const fields = [];
+  let start = 2;
+  let depth = 0;
+  for (let index = 2; index < tail.length; index += 1) {
+    if (depth === 0 && (index === tail.length - 1 || symbol(tail[index], ","))) {
+      fields.push(tail.slice(start, index));
+      start = index + 1;
+    } else if (symbol(tail[index], "(") || symbol(tail[index], "[")) depth += 1;
+    else if (symbol(tail[index], ")") || symbol(tail[index], "]")) depth -= 1;
+  }
+  return fields.length === ordered.length && ordered.every(({ key, definition: column }, index) => {
+    // pg_dump schema-qualifies every collation; the catalogue omits pg_catalog, which is always on the search path.
+    const collation = column.collation && column.collation !== '"default"'
+      ? (sqlTokens(column.collation, reference, { complete: false }).flat().some((token) => symbol(token, ".")) ? "" : "pg_catalog.") + column.collation : null;
+    return identifier(fields[index][0]) === key[3] && matchesSql(fields[index].slice(1), column.type + (collation ? " COLLATE " + collation : ""), reference);
+  });
+}
 
 function admittedTable(text, statementEnd, tail, operand, part, reference) {
   const close = closeParen(tail, 0);
