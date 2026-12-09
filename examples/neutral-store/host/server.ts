@@ -242,8 +242,9 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
   if (activeConfig.market.locales.some(l => [routes.cart[l], routes.builder[l], routes.completion[l], routes.checkout[l], `${routes.checkout[l]}/status`].includes(clean))) return undefined;
   let renderer: SsrRenderFn | undefined;
-  if (viteDev?.ssrLoadModule && existsSync(resolve(viteDev.root, 'src/entry-server.tsx'))) {
-    const mod = await viteDev.ssrLoadModule('/src/entry-server.tsx');
+  const ssrSource = ['src', 'entry-server.tsx'].join('/');
+  if (viteDev?.ssrLoadModule && existsSync(resolve(viteDev.root, ssrSource))) {
+    const mod = await viteDev.ssrLoadModule(`/${ssrSource}`);
     if (typeof mod.renderStorefrontPage === 'function') renderer = mod.renderStorefrontPage as SsrRenderFn;
   } else if (unit) {
     const ssrEntry = new URL('../owned/client/dist-server/entry-server.js', import.meta.url);

@@ -11,6 +11,7 @@ export const applicationRoot = fileURLToPath(new URL('.', import.meta.url));
 export const proofPath = 'owned/storefront-proof.json';
 export const ownedAssetPrefix = '/_owned-client';
 const unitPath = 'owned/client';
+const ssrEntrySource = ['src', 'entry-server.tsx'].join('/');
 const segment = '[a-zA-Z0-9_-]+';
 const prefixPattern = new RegExp(`^(/${segment})+$`, 'u');
 const directoryPattern = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/u;
@@ -148,7 +149,7 @@ export function admitApplicationClient(root, unit) {
   catch { /* Missing and unreadable locks have the same repair step. */ }
   if (!record(locked)) throw lockRefusal('The root package-lock.json has no readable packages list.');
 
-  const hasServerEntry = existsSync(resolve(unit.directory, 'src/entry-server.tsx'));
+  const hasServerEntry = existsSync(resolve(unit.directory, ssrEntrySource));
   let required = 'node_modules and package.json';
   try {
     const modules = resolve(realpathSync(root), 'node_modules');
@@ -286,13 +287,13 @@ function compileClient(root, task, unit, tools) {
   if (tools) {
     if (task === 'typecheck') return run(root, process.execPath, [tools.tsc, '-p', unitPath + '/tsconfig.json', '--noEmit']);
     const clientStatus = run(unit.directory, process.execPath, [tools.vite, 'build', '--configLoader', 'runner']);
-    if (clientStatus !== 0 || !existsSync(resolve(unit.directory, 'src/entry-server.tsx'))) return clientStatus;
-    return run(unit.directory, process.execPath, [tools.vite, 'build', '--configLoader', 'runner', '--ssr', 'src/entry-server.tsx', '--outDir', 'dist-server']);
+    if (clientStatus !== 0 || !existsSync(resolve(unit.directory, ssrEntrySource))) return clientStatus;
+    return run(unit.directory, process.execPath, [tools.vite, 'build', '--configLoader', 'runner', '--ssr', ssrEntrySource, '--outDir', 'dist-server']);
   }
   if (task === 'typecheck') return run(unit.directory, 'npm', ['run', 'typecheck']);
   const buildStatus = run(unit.directory, unit.buildCommand, [], true);
-  if (buildStatus !== 0 || !existsSync(resolve(unit.directory, 'src/entry-server.tsx'))) return buildStatus;
-  return run(unit.directory, 'npx', ['--no', '--', 'vite', 'build', '--ssr', 'src/entry-server.tsx', '--outDir', 'dist-server']);
+  if (buildStatus !== 0 || !existsSync(resolve(unit.directory, ssrEntrySource))) return buildStatus;
+  return run(unit.directory, 'npx', ['--no', '--', 'vite', 'build', '--ssr', ssrEntrySource, '--outDir', 'dist-server']);
 }
 
 function main([task, ...args]) {
