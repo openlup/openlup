@@ -556,10 +556,15 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
             if (kind === "VIEW" || kind === "MATERIALIZED VIEW") {
               const view = "AS " + definition.definition.trimEnd().replace(/;$/u, "")
                 + (kind === "MATERIALIZED VIEW" ? " WITH NO DATA" : "");
-              // A view's WITH (...) option list must equal its catalogue options (G1C-27).
+              // pg_dump writes a view's check_option as a trailing WITH LOCAL|CASCADED CHECK OPTION
+              // and every other reloption in its WITH (...) list; both must equal the catalogue (G1C-27).
+              const catalogue = definition.options ?? [];
+              const checks = catalogue.filter((entry) => entry.startsWith("check_option="));
+              const check = checks.length === 1 && kind === "VIEW" ? { local: " WITH LOCAL CHECK OPTION", cascaded: " WITH CASCADED CHECK OPTION" }[checks[0].slice(13)] : "";
               const options = kind === "VIEW" ? viewOptions(tail) : { end: 0, entries: [] };
-              if (!options || !equal(options.entries.sort(), [...definition.options ?? []].sort())
-                || !matchesSql(tail.slice(options.end), view, reference)) refuse();
+              if (check === undefined || checks.length > 1 || !options
+                || !equal(options.entries.sort(), catalogue.filter((entry) => !checks.includes(entry)).sort())
+                || !matchesSql(tail.slice(options.end), view + check, reference)) refuse();
             }
             if (kind === "SEQUENCE" && !matchesSql(tail,
               (definition.sequence.type === "bigint" ? "" : "AS " + definition.sequence.type + " ")
@@ -683,10 +688,13 @@ function viewOptions(tail) {
 }
 
 // A composite type's attributes in catalogue position order, each with the
-// catalogue type and any non-default collation (G1C-27).
+// catalogue type and, as pg_dump writes it, a COLLATE clause exactly where the
+// attribute's collation differs from its type's collation (G1C-27).
 function compositeFields(tail, columns, reference) {
   if (word(tail[0]) !== "AS" || closeParen(tail, 1) !== tail.length - 1) return false;
   const ordered = [...columns].sort((a, b) => a.definition.position - b.definition.position);
+  // pg_dump writes an attribute-less composite as AS ().
+  if (tail.length === 3) return ordered.length === 0;
   const fields = [];
   let start = 2;
   let depth = 0;
@@ -699,7 +707,8 @@ function compositeFields(tail, columns, reference) {
   }
   return fields.length === ordered.length && ordered.every(({ key, definition: column }, index) => {
     // pg_dump schema-qualifies every collation; the catalogue omits pg_catalog, which is always on the search path.
-    const collation = column.collation && column.collation !== '"default"'
+    // A catalogue without the type's collation renders every collation and so refuses.
+    const collation = column.collation && column.collation !== column.typeCollation
       ? (sqlTokens(column.collation, reference, { complete: false }).flat().some((token) => symbol(token, ".")) ? "" : "pg_catalog.") + column.collation : null;
     return identifier(fields[index][0]) === key[3] && matchesSql(fields[index].slice(1), column.type + (collation ? " COLLATE " + collation : ""), reference);
   });

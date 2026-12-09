@@ -3891,37 +3891,69 @@ describe("managed restore BYPASSRLS translation, provider grantor and stream for
     expect(() => plan({ roles: [role("r1", { comment: "c" })], existing: [role("r1")] })).toThrow("restore/plan (role metadata authority r1)");
   });
 
-  it("admits composite types, view options and constraint triggers only in their catalogue form (G1C-27)", async () => {
+  it("admits composite types, view options and constraint triggers only in their pg_dump 17 form (G1C-27)", async () => {
+    // Catalogue rows and statements below are real PostgreSQL 17 output: the catalogue read under
+    // search_path '' and pg_dump --schema-only of the same objects.
+    const column = (type: string, name: string, definition: object) => ({ key: ["column", "public", type, name], definition });
     const objects = [
       { key: ["schema", "public", "public", ""] },
       { key: ["type", "public", "pair", ""], owner: "o", definition: { kind: "c" } },
-      { key: ["column", "public", "pair", "a"], definition: { type: "integer", collation: null, position: 1 } },
-      { key: ["column", "public", "pair", "b"], definition: { type: "text", collation: '"C"', position: 2 } },
-      { key: ["column", "public", "pair", "c"], definition: { type: "text[]", collation: '"default"', position: 3 } },
-      { key: ["v", "public", "w", ""], owner: "o", definition: { definition: " SELECT 1 AS x;", options: ["security_invoker=true", "check_option=local"] } },
+      column("pair", "a", { type: "integer", collation: null, typeCollation: null, position: 1 }),
+      column("pair", "b", { type: "text", collation: '"C"', typeCollation: '"default"', position: 2 }),
+      column("pair", "c", { type: "text[]", collation: '"default"', typeCollation: '"default"', position: 3 }),
+      column("pair", "d", { type: "name", collation: '"C"', typeCollation: '"C"', position: 4 }),
+      column("pair", "e", { type: "public.dc", collation: '"C"', typeCollation: '"C"', position: 5 }),
+      column("pair", "f", { type: "public.dc", collation: '"default"', typeCollation: '"C"', position: 6 }),
+      column("pair", "g", { type: "text", collation: "public.ci", typeCollation: '"default"', position: 7 }),
+      column("pair", "h", { type: "name", collation: '"default"', typeCollation: '"C"', position: 8 }),
+      { key: ["type", "public", "empty", ""], owner: "o", definition: { kind: "c" } },
+      { key: ["v", "public", "w", ""], owner: "o", definition: { definition: " SELECT x\n   FROM public.t\n  WHERE (x > 0);",
+        options: ["security_invoker=true", "security_barrier=true", "check_option=local"] } },
+      { key: ["v", "public", "wc", ""], owner: "o", definition: { definition: " SELECT x\n   FROM public.t;", options: ["check_option=cascaded"] } },
+      { key: ["v", "public", "wo", ""], owner: "o", definition: { definition: " SELECT x\n   FROM public.t;", options: ["security_barrier=false"] } },
       { key: ["r", "public", "t", ""], owner: "o", definition: {} },
       { key: ["trigger", "public", "t", "d"], definition: { sql: "CREATE CONSTRAINT TRIGGER d AFTER INSERT ON public.t DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.f()" } },
     ];
-    const consume = async (statement: string) => {
+    const consume = async (statement: string, catalogue: object[] = objects) => {
       const output = [];
-      for await (const chunk of frameArchive([Buffer.from(statement + NL)], archiveGrammar({ objects, extensions: new Map(),
+      for await (const chunk of frameArchive([Buffer.from(statement + NL)], archiveGrammar({ objects: catalogue, extensions: new Map(),
         projectRole: (name: string) => name, targetProfile: "stock", stripGrantor: () => false, data: true }))) output.push(chunk);
       return Buffer.concat(output).toString("utf8");
     };
-    const composite = 'CREATE TYPE public.pair AS (\n\ta integer,\n\tb text COLLATE pg_catalog."C",\n\tc text[]\n);';
-    const view = "CREATE VIEW public.w WITH (security_invoker='true', check_option='local') AS\n SELECT 1 AS x;";
+    const composite = 'CREATE TYPE public.pair AS (\n\ta integer,\n\tb text COLLATE pg_catalog."C",\n\tc text[],\n\td name,\n\te public.dc,\n'
+      + '\tf public.dc COLLATE pg_catalog."default",\n\tg text COLLATE public.ci,\n\th name COLLATE pg_catalog."default"\n);';
+    const empty = "CREATE TYPE public.empty AS (\n);";
+    const view = "CREATE VIEW public.w WITH (security_invoker='true', security_barrier='true') AS\n SELECT x\n   FROM public.t\n  WHERE (x > 0)\n  WITH LOCAL CHECK OPTION;";
+    const cascaded = "CREATE VIEW public.wc AS\n SELECT x\n   FROM public.t\n  WITH CASCADED CHECK OPTION;";
+    const plain = "CREATE VIEW public.wo WITH (security_barrier='false') AS\n SELECT x\n   FROM public.t;";
     const trigger = "CREATE CONSTRAINT TRIGGER d AFTER INSERT ON public.t DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.f();";
-    for (const exact of [composite, view, view.replace("security_invoker='true'", "security_invoker=true"), trigger]) {
+    for (const exact of [composite, empty, view, view.replace("security_invoker='true'", "security_invoker=true"), cascaded, plain, trigger]) {
       await expect(consume(exact)).resolves.toContain(exact);
     }
-    for (const variant of [composite.replace("a integer", "a bigint"), composite.replace('COLLATE pg_catalog."C"', ""),
-      composite.replace("b text", "x text"), composite.replace(",\n\tc text[]", ""), composite.replace("c text[]", "c text[] COLLATE pg_catalog.\"C\"")]) {
+    for (const variant of [composite.replace("a integer", "a bigint"), composite.replace(' COLLATE pg_catalog."C"', ""),
+      composite.replace("b text", "x text"), composite.replace(",\n\tc text[]", ""), composite.replace("c text[]", "c text[] COLLATE pg_catalog.\"C\""),
+      composite.replace("d name", 'd name COLLATE pg_catalog."C"'), composite.replace("e public.dc", 'e public.dc COLLATE pg_catalog."C"'),
+      composite.replace('f public.dc COLLATE pg_catalog."default"', "f public.dc"), composite.replace('h name COLLATE pg_catalog."default"', "h name"),
+      composite.replace("COLLATE public.ci", 'COLLATE pg_catalog."C"'), composite.replace('COLLATE pg_catalog."C"', 'COLLATE "C"'),
+      composite.replace('COLLATE pg_catalog."default"', 'COLLATE "default"')]) {
       await expect(consume(variant)).rejects.toThrow(/^restore\/stream \(statement 1 CREATE TYPE public\.pair\)/u);
     }
-    for (const variant of [view.replace("'true'", "'false'"), view.replace(", check_option='local'", ""), view.replace("WITH (security_invoker='true', check_option='local') ", ""),
-      view.replace("SELECT 1", "SELECT 2"), view.replace("security_invoker='true'", "security_invoker=True")]) {
+    // A catalogue that lacks the type's collation expects every collation and so refuses the pg_dump form.
+    const untyped = objects.map((row) => row.key[0] === "column" ? { ...row, definition: { ...(row as { definition: object }).definition, typeCollation: undefined } } : row);
+    await expect(consume(composite, untyped)).rejects.toThrow(/^restore\/stream \(statement 1 CREATE TYPE public\.pair\)/u);
+    await expect(consume("CREATE TYPE public.empty AS (\n\ta integer\n);")).rejects.toThrow(/^restore\/stream \(statement 1 CREATE TYPE public\.empty\)/u);
+    for (const variant of [view.replace("'true'", "'false'"), view.replace(", security_barrier='true'", ""),
+      view.replace("WITH (security_invoker='true', security_barrier='true') ", ""), view.replace("SELECT x", "SELECT 2 AS x"),
+      view.replace("security_invoker='true'", "security_invoker=True"), view.replace("\n  WITH LOCAL CHECK OPTION", ""),
+      view.replace("LOCAL CHECK", "CASCADED CHECK"), view.replace("security_barrier='true')", "security_barrier='true', check_option='local')"),
+      view.replace("security_barrier='true') AS", "security_barrier='true', check_option='local') AS").replace("\n  WITH LOCAL CHECK OPTION", "")]) {
       await expect(consume(variant)).rejects.toThrow(/^restore\/stream \(statement 1 CREATE VIEW public\.w\)/u);
     }
+    for (const variant of [cascaded.replace("CASCADED", "LOCAL"), cascaded.replace("\n  WITH CASCADED CHECK OPTION", "")]) {
+      await expect(consume(variant)).rejects.toThrow(/^restore\/stream \(statement 1 CREATE VIEW public\.wc\)/u);
+    }
+    await expect(consume(plain + "\n").then(() => consume(plain.replace(";", "\n  WITH LOCAL CHECK OPTION;"))))
+      .rejects.toThrow(/^restore\/stream \(statement 1 CREATE VIEW public\.wo\)/u);
     for (const variant of [trigger.replace("INITIALLY DEFERRED", "INITIALLY IMMEDIATE"), trigger.replace("CONSTRAINT TRIGGER d", "CONSTRAINT TRIGGER e")]) {
       await expect(consume(variant)).rejects.toThrow(/^restore\/stream \(statement 1 /u);
     }

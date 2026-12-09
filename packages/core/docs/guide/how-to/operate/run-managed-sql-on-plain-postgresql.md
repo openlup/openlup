@@ -691,8 +691,11 @@ bounds and `ALTER TABLE` expression bytes. Pin routine `search_path` to retained
 schemas or use SQL-standard bodies with catalogue dependencies. Bodies that
 change the path refuse. Comments and string literals in a body carry no schema
 reference. A `DO` keyword passes only as the action of an earlier
-`ON CONFLICT` in the same statement. A composite type, a view's `WITH (...)` options and a
-constraint trigger pass only in their catalogue form.
+`ON CONFLICT` in the same statement. A composite type, a view's options and a constraint
+trigger pass only in the form `pg_dump` 17 writes from the catalogue: a view's check option as
+its trailing `WITH LOCAL CHECK OPTION` or `WITH CASCADED CHECK OPTION` and every other option in
+its `WITH (...)` list, and a composite attribute's `COLLATE` exactly where its collation differs
+from its type's collation.
 
 The pinned `BYPASSRLS` translation applies only to a source `BYPASSRLS` role whose target
 role lacks `BYPASSRLS`; a role the target already holds with `BYPASSRLS` needs no policy, and
