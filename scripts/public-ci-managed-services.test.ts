@@ -10,7 +10,7 @@ import { RestorePostgres } from "./managed-restore-pg.mjs";
 import { effectivePrivileges } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, frameArchive } from "./managed-restore-stream.mjs";
 import { projectRoles, proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
-import { applyTarget, targetPlan } from "./managed-restore-target.mjs";
+import { applyTarget, inspectTarget, targetPlan } from "./managed-restore-target.mjs";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
@@ -52,10 +52,20 @@ import {
   buildTemporarySchemaCreatePlanSql, captureDataDigests, diffNormalizedStatements, extractAclRoles, extractAclTocLines,
   extractDbSettingsAndAclsFromDump, extractRoleSafetyBlock, filterGlobalsStatements, filterRestoreToc, normalizeGlobalsDump, normalizeSchemaDump,
   quoteIdent, removeSchemaEntriesByDumpId, splitSqlStatements,
+  AUTH_LEDGER_SQL, AUTH_LEGACY_PRE_SQUASH_IDS, SESSION_GUARD_REFUSAL, assertAuthLedgerCompatibility, isGuardedSession, sessionGuardSql, assertAuthReplayInventory, diffAuthLedger, parseAuthLedger, validateAuthInventory,
+  DB_PROPERTIES_SQL, assertDatabaseObservation, assertDatabaseObservationUnchanged, parseCollationVersionDelta, parseOperatorCheckArgs, runOperatorCheck,
 } from "./public-ci-managed-services.mjs";
 
 const NL = String.fromCharCode(10);
 const FENCE = "```";
+const LEDGER_CONNECTION = { database: "appdb", user: "postgres", serverAddr: "10.0.0.5/32", serverPort: 5432 };
+const AUTH_LEDGER_FIXTURE = `${JSON.stringify({ rows: [{ version: "1", digest: "0".repeat(32) }], otherSessions: 0, connection: LEDGER_CONNECTION })}\n`;
+// Operator checks take an injected environment and passfile stat; tests never read the real process environment.
+const OPERATOR_ENV = { PGPASSFILE: "/fixture/restore.pgpass", PGPASSWORD: "inherited-override", PGSERVICEFILE: "/fixture/other.conf", HOME: "/fixture" };
+const passfileStat = (mode = 0o100600, file = true) => () => ({ isFile: () => file, mode });
+const GUARD_LINE = JSON.stringify({ defaultReadOnly: "on", readOnly: "on", rowSecurity: "off" });
+const OPERATOR_DEPS = { env: OPERATOR_ENV, statFile: passfileStat() };
+const testPinWithInventory = (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test", ...(name === "managed-services-auth" ? { migrationVersions: ["1"] } : {}) });
 const runnerSource = readFileSync("scripts/public-ci-managed-services.mjs", "utf8");
 const guideMarkdown = readFileSync(GUIDE_PAGE_RELATIVE_PATH, "utf8");
 const ciChecksMarkdown = readFileSync("docs/platform/contributing/ci-checks.md", "utf8");
@@ -129,6 +139,64 @@ describe("public-ci-managed-services fenced restore input contracts", () => {
         ['--temporary-source-grants={"version":1}'], ["--temporary-source-grants", "-"],
       ]) expect(() => read(...extra)).toThrow("restore/input/arguments");
       expect(() => parseRestoreArgs([...args.slice(0, -1), '{"version":1,"roles":[]}', "--preflight-only"])).toThrow("restore/input/arguments");
+    });
+  });
+
+  describe("declared collation-version delta on the fenced restore path (A7)", () => {
+    // Hosted source ICU 153.120 restored onto a target image that ships ICU 153.112.
+    const icu = { encoding: "UTF8", datlocprovider: "i", datlocale: "und", datcollate: "C.UTF-8", datctype: "C.UTF-8", daticurules: null };
+    const srcProps = { ...icu, datcollversion: "153.120", actualcollversion: "153.120" };
+    const dstProps = { ...icu, datcollversion: "153.112", actualcollversion: "153.112" };
+    const declared = "153.120:153.112";
+    const plpgsql = { name: "plpgsql", version: "1.0", schema: "pg_catalog", owner: "postgres", config: false, oid: 13000, comment: null };
+    const signature = { name: "postgres", session: "postgres", login: true, createRole: true, createDb: true, owner: true, bootstrap: "supabase_admin", bootstrapSuper: true, super: false, replication: false, bypass: false };
+    // A catalogue-boundary stub: the target answers only the reads inspectTarget makes.
+    const targetSession = (properties: object) => ({
+      async command() {},
+      async value(sql: string, _check?: string, reference?: string) {
+        if (reference === "database") return { name: "fixture_target", owner: "postgres", properties, comment: null, explicit: false, acl: [] };
+        return sql.includes("'bootstrapSuper'") ? signature : false;
+      },
+      async rows(_sql: string, _check?: string, reference?: string) { return reference === "extensions" ? [plpgsql] : []; },
+    });
+    const admit = (phase: "preflight" | "verify", target: object, collationVersionDelta: string | null, source: object = srcProps) =>
+      inspectTarget(targetSession(target), { schemas: ["public"], databaseProperties: source, extensions: [plpgsql], targetProfile: "stock", collationVersionDelta }, { empty: phase === "preflight" });
+    const REFUSAL = "restore/target (creation properties)";
+
+    it("takes the --check declaration flag in the target phases only and validates it before any connection", () => {
+      withCapture(({ args, deltaArgs }) => {
+        const flag = `--collation-version-delta=${declared}`;
+        expect(parseRestoreArgs([...args, "--preflight-only", flag]).collationVersionDelta).toBe(declared);
+        expect(parseRestoreArgs([...args, ...deltaArgs, "--collation-version-delta", declared]).collationVersionDelta).toBe(declared);
+        expect(parseRestoreArgs([...args, "--verify-only", ...deltaArgs, flag]).collationVersionDelta).toBe(declared);
+        expect(parseRestoreArgs([...args, "--preflight-only"]).collationVersionDelta).toBeNull();
+        expect(() => parseRestoreArgs([...args, "--pre-fence-capture", flag])).toThrow("restore/input/arguments (cli)");
+        expect(() => parseRestoreArgs([...args, "--capture-fence-baseline", ...deltaArgs, flag])).toThrow("restore/input/arguments (cli)");
+        expect(() => parseRestoreArgs([...args, "--preflight-only", flag, flag])).toThrow("restore/input/arguments (cli)");
+        expect(() => parseRestoreArgs([...args, "--preflight-only", "--collation-version-delta="])).toThrow("restore/input/arguments (cli)");
+        for (const bad of ["153.120", "153.120:153.120", "153.120:", "153.*:153.112", "153.120 :153.112", "153.120:153.112:153.100", "153.120..153.112"]) {
+          expect(() => parseRestoreArgs([...args, "--preflight-only", `--collation-version-delta=${bad}`])).toThrow("restore/input/arguments (collation-version-delta)");
+        }
+      });
+      expect(readFileSync("scripts/managed-restore.mjs", "utf8")).toContain("collationVersionDelta: options.collationVersionDelta");
+    });
+
+    it.each(["preflight", "verify"] as const)("admits exactly the declared delta in %s and refuses everything else with the existing code", async (phase) => {
+      await expect(admit(phase, dstProps, declared)).resolves.toMatchObject({ signature });
+      await expect(admit(phase, { ...srcProps }, null)).resolves.toMatchObject({ signature });
+      // Undeclared delta.
+      await expect(admit(phase, dstProps, null)).rejects.toThrow(REFUSAL);
+      // A declaration that differs in either version, or reverses them.
+      for (const other of ["153.119:153.112", "153.120:153.113", "153.112:153.120"]) await expect(admit(phase, dstProps, other)).rejects.toThrow(REFUSAL);
+      // The declaration covers only the version: provider and collation fields stay exact.
+      for (const drift of [{ datlocprovider: "c" }, { datlocale: "en-US" }, { datcollate: "en_US.UTF-8" }, { datctype: "en_US.UTF-8" }, { encoding: "LATIN1" }, { daticurules: "" }]) {
+        await expect(admit(phase, { ...dstProps, ...drift }, declared)).rejects.toThrow(REFUSAL);
+      }
+      // A declaration while the stored versions are equal is stale and refuses (A7: equal-ended or stale declarations fail).
+      await expect(admit(phase, { ...srcProps }, declared)).rejects.toThrow(REFUSAL);
+      // A stale stored version refuses on either side, even when it matches the declared endpoint.
+      await expect(admit(phase, { ...dstProps, actualcollversion: "153.100" }, declared)).rejects.toThrow(REFUSAL);
+      await expect(admit(phase, dstProps, declared, { ...srcProps, actualcollversion: "153.100" })).rejects.toThrow(REFUSAL);
     });
   });
 
@@ -245,28 +313,35 @@ describe("public-ci-managed-services fenced restore input contracts", () => {
       SOURCE_PGHOST: "127.0.0.1", SOURCE_PGPORT: "5432", SOURCE_PGUSER: "source_reader", SOURCE_PGDATABASE: source.databaseName,
       SOURCE_PGSSLMODE: "disable", SOURCE_PGPASSWORD: "transport-sentinel",
     };
-    const read = async (readOnly: boolean, fail = false) => {
+    const honoured = { defaultReadOnly: "on", readOnly: "on", rowSecurity: "off" };
+    const read = async (readOnly: boolean, fail = false, guard: object = honoured, sessionOptions = { readOnly: true }) => {
       const postgres = new RestorePostgres(env, (command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
         expect(command).toBe("psql");
         expect(args).toEqual(["-X", "-w", "-qAt", "-P", "pager=off", "-v", "ON_ERROR_STOP=1"]);
         expect(options.env.PGOPTIONS).toContain("default_transaction_read_only=on");
+        // Answers each framed command in order: the session guard first, then the identity read.
         return spawn(process.execPath, ["-e", `
           let received = "";
           process.stdin.on("data", (chunk) => {
             received += chunk;
-            if (!received.includes("FROM pg_catalog.pg_control_system()") || !received.includes("d.oid::bigint")) return;
-            const marker = received.match(/restore_[a-f0-9]{48}/u)?.[0];
-            if (!marker) return;
-            if (${fail}) {
-              console.error("transport-sentinel");
-              process.exit(3);
+            for (let match; (match = received.match(/echo (restore_[a-f0-9]{48})/u));) {
+              const frame = received.slice(0, match.index);
+              received = received.slice(match.index + match[0].length);
+              if (frame.includes("SET default_transaction_read_only = on;") && frame.includes("SET row_security = off;")) {
+                console.log(${JSON.stringify(JSON.stringify(guard))});
+              } else if (frame.includes("FROM pg_catalog.pg_control_system()") && frame.includes("d.oid::bigint")) {
+                if (${fail}) {
+                  console.error("transport-sentinel");
+                  process.exit(3);
+                }
+                console.log(${JSON.stringify(JSON.stringify({ ...source, readOnly, pgMajor: 17 }))});
+              } else process.exit(4);
+              console.log(match[1]);
             }
-            console.log(${JSON.stringify(JSON.stringify({ ...source, readOnly, pgMajor: 17 }))});
-            console.log(marker);
           });
         `], options);
       });
-      const session = postgres.session("source");
+      const session = postgres.session("source", sessionOptions);
       try { return await session.identity(true); } finally { await session.close(); }
     };
     const readSource = await read(true);
@@ -277,6 +352,14 @@ describe("public-ci-managed-services fenced restore input contracts", () => {
       /^restore\/identity \(source, exit 3\)\. Arrange existing read authority for pg_control_system and use a separate PostgreSQL 17 instance\.$/u,
     );
     await expect(read(false)).rejects.toThrow("restore/identity (source)");
+    // A source session stays read-only even when a caller asks for a writable one.
+    expect(await read(true, false, honoured, { readOnly: false })).toEqual(source);
+    // A session-mode pooler that drops PGOPTIONS and does not keep the session settings refuses before any other statement.
+    for (const guard of [{ ...honoured, defaultReadOnly: "off" }, { ...honoured, readOnly: "off" }, { ...honoured, rowSecurity: "on" }, {}]) {
+      await expect(read(true, false, guard)).rejects.toThrow(
+        /^restore\/session \(source\)\. Connect directly or through a session-mode pooler that keeps session settings\.$/u,
+      );
+    }
   });
 });
 
@@ -1757,7 +1840,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
 
   it("reports the psql exit status when a supplied-mode refusal witness fails for an unexpected reason (SM11)", async () => {
     const baseDeps = {
-      readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+      readCiImage: testPinWithInventory,
       pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
       readManagedMigrationChain: () => [{ name: "0001_init.sql", sql: "SELECT 1;" }],
     };
@@ -1773,6 +1856,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
         if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
         if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
         const input = options.input ?? "";
+        if (input.includes("auth.schema_migrations")) return { status: 0, stdout: AUTH_LEDGER_FIXTURE, stderr: "" };
         if (input === EMPTY_DATABASE_CHECK_SQL || input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
           return { status: 0, stdout: "", stderr: "" };
         }
@@ -2004,7 +2088,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     // Supplied-mode drift refuses before any DB write; stock sends committed bytes and cloudsql sends derived bytes.
     const writeInputs: string[] = [];
     const suppliedBaseDeps = {
-      readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+      readCiImage: testPinWithInventory,
       pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
     };
     const makeSuppliedStub = (stopAtReplay: boolean) => (_command: string, args: string[], options: { input?: string } = {}) => {
@@ -2015,6 +2099,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
       const input = options.input ?? "";
       if (input === EMPTY_DATABASE_CHECK_SQL || input === EXISTING_MANAGED_ROLES_CHECK_SQL) return { status: 0, stdout: "", stderr: "" };
       if (input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+      if (input.includes("auth.schema_migrations")) return { status: 0, stdout: AUTH_LEDGER_FIXTURE, stderr: "" };
       writeInputs.push(input);
       if (input.includes("pg_extension")) return { status: 0, stdout: "public\n", stderr: "" };
       if (stopAtReplay && input.includes("SELECT public.similarity")) return { status: 3, stdout: "", stderr: "stop-after-capture" };
@@ -2240,7 +2325,8 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(runnerSource).not.toMatch(/\bpgIdent\b/u);
     const restoreGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## Restore a managed dump"), guideMarkdown.indexOf("## Parity checklist"));
     const cloudSqlGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## First target: Cloud SQL and Cloud Storage"));
-    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin)", 'if [[ -n "$PG_TRGM_SCHEMA" ]]; then SELECTION+=(--extension=pg_trgm); fi', 'pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$SOURCE_URL" > source.globals.sql', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$TARGET_ADMIN_URL"', "extra_float_digits = 3", "COMMENT ON DATABASE", "COMMENT ON ROLE", "Before revoking the Step 3 envelope, capture target", "NO FORCE ROW LEVEL SECURITY", "FROM ONLY", "### Supported inputs and limits", "pg_shdepend", "row_to_json", "openlup_admin.bypass_role"]) expect(restoreGuideSection).toContain(s);
+    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin)", 'if [[ -n "$PG_TRGM_SCHEMA" ]]; then SELECTION+=(--extension=pg_trgm); fi', 'pg_dump -w --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "service=$SOURCE_SERVICE" > source.dump', 'pg_dump -w --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "service=$SOURCE_SERVICE" > source.schema.sql', 'pg_dumpall -w --globals-only --no-role-passwords --encoding=UTF8 -d "service=$SOURCE_SERVICE" > source.globals.sql', 'pg_dump -w --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "service=$TARGET_SERVICE"', 'pg_dumpall -w --globals-only --no-role-passwords --encoding=UTF8 -d "service=$TARGET_SERVICE"', "extra_float_digits = 3", "COMMENT ON DATABASE", "COMMENT ON ROLE", "Before revoking the Step 3 envelope, capture target", "NO FORCE ROW LEVEL SECURITY", "FROM ONLY", "### Supported inputs and limits", "pg_shdepend", "row_to_json", "openlup_admin.bypass_role"]) expect(restoreGuideSection).toContain(s);
+    expect(restoreGuideSection).not.toMatch(/SOURCE_URL|TARGET_ADMIN_URL/u);
     expect(restoreGuideSection).not.toContain("SELECTION_FLAGS"); expect(restoreGuideSection).not.toMatch(/(?<!")\$SELECTION\b/u);
     expect(restoreGuideSection).not.toContain("SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin --extension=pg_trgm)");
     expect(restoreGuideSection).not.toContain("grant `BYPASSRLS`");
@@ -2282,14 +2368,14 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     const preflightFn = runnerSource.slice(runnerSource.indexOf("function preflightSourceDatabase"), runnerSource.indexOf("export function captureDataDigests"));
     expect(preflightFn).not.toContain("c.relowner = r.oid"); expect(preflightFn).not.toContain("p.proowner = r.oid"); expect(preflightFn).not.toContain("n.nspowner = r.oid");
 
-    const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: null, datcollversion: "153.120" };
+    const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: null, datcollversion: "153.120", actualcollversion: "153.120" };
     expect(() => assertMatchingDatabaseProperties(props, { ...props })).not.toThrow();
     expect(() => assertMatchingDatabaseProperties({ ...props, daticurules: "" }, { ...props, daticurules: "" })).not.toThrow();
-    expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "" })).toThrow(/daticurules: source=<null> vs target=/u);
+    expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "" })).toThrow(/restore_db_property_mismatch: daticurules: source=<null> vs target=$/u);
     expect(() => assertMatchingDatabaseProperties({ ...props, daticurules: "" }, props)).toThrow(/daticurules: source= vs target=<null>/u);
     expect(() => assertMatchingDatabaseProperties({ ...props, datlocale: null }, { ...props, datlocale: "" })).toThrow(/datlocale: source=<null> vs target=/u);
-    expect(() => assertMatchingDatabaseProperties({ ...props, datcollversion: null }, { ...props, datcollversion: "" })).toThrow(/datcollversion: source=<null> vs target=/u);
-    expect(() => assertMatchingDatabaseProperties(props, { ...props, datcollversion: "153.121" })).toThrow(/datcollversion/u);
+    expect(() => assertMatchingDatabaseProperties({ ...props, datcollversion: null, actualcollversion: null }, { ...props, datcollversion: "", actualcollversion: "" })).toThrow(/restore_db_property_mismatch: datcollversion: source=<null> vs target=$/u);
+    expect(() => assertMatchingDatabaseProperties(props, { ...props, datcollversion: "153.121", actualcollversion: "153.121" })).toThrow(/restore_db_property_mismatch: datcollversion: source=153\.120 vs target=153\.121/u);
     expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "&a < b" })).toThrow(/daticurules/u);
     expect(buildCreateDatabaseSql("z3", { ...props, datlocale: "", daticurules: "", datcollate: "", datctype: "" }, "postgres")).toBe(`CREATE DATABASE "z3" WITH OWNER "postgres" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE '' ICU_RULES '' LC_COLLATE '' LC_CTYPE '';`);
     expect(() => assertMatchingExtensions([{ extname: "pg_trgm", extversion: "1.5", schema: "public" }, { extname: "plpgsql", extversion: "1.0", schema: "pg_catalog" }], [{ extname: "pg_trgm", extversion: "1.5", schema: "public" }, { extname: "plpgsql", extversion: "1.0", schema: "pg_catalog" }], "ok")).not.toThrow();
@@ -2338,6 +2424,277 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
 
     const safety = extractRoleSafetyBlock(readManagedMigrationChain());
     expect(safety).toContain(DEFAULT_GUARDED_WRITER_ROLE); expect(safety).toContain("channel_purchase_writer_role_unsafe");
-    for (const frag of ["substitutes that role name in place of `openlup_channel_purchase_writer`", "already carries the `auth-host-grants` privileges", "query the source catalogues once (returning exact identifiers and `pg_namespace.oid` as JSON)", "remove only that schema's `SCHEMA` entry from `restore.list` by its dump ID", "pg_restore --exit-on-error --no-publications --no-subscriptions -L restore.list -f - source.dump", 'psql -v ON_ERROR_STOP=1 -X "$TARGET_ADMIN_URL"', "discard applies only after the first target write"]) expect(guideMarkdown).toContain(frag);
+    for (const frag of ["substitutes that role name in place of `openlup_channel_purchase_writer`", "already carries the `auth-host-grants` privileges", "query the source catalogues once (returning exact identifiers and `pg_namespace.oid` as JSON)", "remove only that schema's `SCHEMA` entry from `restore.list` by its dump ID", "pg_restore --exit-on-error --no-publications --no-subscriptions -L restore.list -f - source.dump", 'psql -v ON_ERROR_STOP=1 -X -q -w "service=$TARGET_SERVICE"', "discard applies only after the first target write"]) expect(guideMarkdown).toContain(frag);
+  });
+
+  it("admits only the declared collation version pair and refuses every other database property drift (A7.1/A7.2)", () => {
+    const src = { encoding: "UTF8", datlocprovider: "i", datlocale: "en-US", datcollate: "en_US.utf8", datctype: "en_US.utf8", daticurules: null, datcollversion: "153.120", actualcollversion: "153.120" };
+    const dst = { ...src, datcollversion: "153.121", actualcollversion: "153.121" };
+    const check = (a: object, b: object, delta: string | null = null) => () => assertMatchingDatabaseProperties(a, b, { collationVersionDelta: delta });
+    expect(check(src, dst, "153.120:153.121")).not.toThrow();
+    expect(check(src, dst)).toThrow(/^restore_db_property_mismatch: datcollversion: source=153\.120 vs target=153\.121$/u);
+    expect(check(src, dst, "153.121:153.120")).toThrow(/^restore_db_collation_delta_mismatch: declared 153\.121:153\.120 vs observed source=153\.120 target=153\.121$/u);
+    expect(check(src, dst, "153.119:153.121")).toThrow(/restore_db_collation_delta_mismatch/u);
+    expect(check(src, dst, "153.120:153.122")).toThrow(/restore_db_collation_delta_mismatch/u);
+    expect(check(src, { ...src }, "153.120:153.121")).toThrow(/restore_db_collation_delta_mismatch/u);
+    for (const bad of ["", ":", "153.120", "153.120:", ":153.121", "153.120:153.120", "153.120:153.121:153.122", "153.120 :153.121", "153.*:153.121", "153.120:153..121", "153.120-153.121:1", "153.120:>=153.121", "153.120:[153.121]"]) {
+      expect(() => parseCollationVersionDelta(bad)).toThrow(/^restore_db_collation_delta_invalid:/u);
+      expect(check(src, dst, bad)).toThrow(/^restore_db_collation_delta_invalid:/u);
+    }
+    expect(parseCollationVersionDelta(null)).toBeNull();
+    expect(parseCollationVersionDelta("153.120:153.121")).toEqual({ source: "153.120", target: "153.121" });
+    expect(check(src, { ...src })).not.toThrow();
+    const libcC = { encoding: "LATIN1", datlocprovider: "c", datlocale: null, datcollate: "C", datctype: "C", daticurules: null, datcollversion: null, actualcollversion: null };
+    expect(check(libcC, { ...libcC })).not.toThrow();
+    expect(check(libcC, { ...libcC }, "1:2")).toThrow(/restore_db_collation_delta_mismatch: declared 1:2 vs observed source=<null> target=<null>/u);
+    const plants: Array<[string, unknown]> = [["encoding", "LATIN1"], ["datlocprovider", "c"], ["datlocale", "en-GB"], ["datcollate", "C"], ["datctype", "C"], ["daticurules", "&a < b"]];
+    for (const [field, value] of plants) expect(check(src, { ...dst, [field]: value }, "153.120:153.121")).toThrow(new RegExp(`^restore_db_property_mismatch: ${field}: `, "u"));
+    expect(check({ ...src, daticurules: "" }, dst, "153.120:153.121")).toThrow(/^restore_db_property_mismatch: daticurules: source= vs target=<null>$/u);
+    for (const side of ["source", "target"] as const) {
+      const pick = (o: Record<string, unknown>) => (side === "source" ? [o, dst] : [src, o]) as [object, object];
+      const base = side === "source" ? src : dst;
+      const { actualcollversion: _omitActual, ...missingActual } = base;
+      const { daticurules: _omitRules, ...missingRules } = base;
+      expect(check(...pick(missingActual), "153.120:153.121")).toThrow(new RegExp(`^restore_db_observation_invalid: ${side} actualcollversion missing or unreadable$`, "u"));
+      expect(check(...pick(missingRules), "153.120:153.121")).toThrow(new RegExp(`^restore_db_observation_invalid: ${side} daticurules missing or unreadable$`, "u"));
+      expect(check(...pick({ ...base, actualcollversion: 153.12 }), "153.120:153.121")).toThrow(/restore_db_observation_invalid/u);
+      expect(check(...pick({ ...base, actualcollversion: "999.1" }), "153.120:153.121")).toThrow(new RegExp(`^restore_db_collation_version_mismatch: ${side} datcollversion=${base.datcollversion.replace(".", "\\.")} actual=999\\.1$`, "u"));
+      expect(check(...pick({ ...base, actualcollversion: null }), "153.120:153.121")).toThrow(new RegExp(`^restore_db_collation_version_mismatch: ${side} `, "u"));
+    }
+    expect(() => assertDatabaseObservation(null, "source")).toThrow(/^restore_db_observation_invalid: source observation missing or unreadable$/u);
+    expect(() => assertDatabaseObservationUnchanged(src, { ...src }, "source")).not.toThrow();
+    expect(() => assertDatabaseObservationUnchanged(src, { ...src, datcollversion: "900.7", actualcollversion: "900.7" }, "target")).toThrow(/^restore_db_collation_observation_changed: target datcollversion, actualcollversion$/u);
+    expect(() => assertDatabaseObservationUnchanged(src, null, "source")).toThrow(/restore_db_collation_observation_changed: source encoding/u);
+    expect(DB_PROPERTIES_SQL).toContain("pg_catalog.pg_database_collation_actual_version(d.oid) AS actualcollversion");
+    expect(DB_PROPERTIES_SQL).not.toMatch(/COALESCE/iu);
+    const restoreFn = runnerSource.slice(runnerSource.indexOf("function restoreAndVerifyDatabase"), runnerSource.indexOf("async function runRestoreLeg"));
+    expect(restoreFn.indexOf('observe(srcBoot, "source", "initial")')).toBeLessThan(restoreFn.indexOf("preflightSourceDatabase("));
+    expect(restoreFn.indexOf('observe(srcBoot, "source", "initial")')).toBeLessThan(restoreFn.indexOf("REFRESH MATERIALIZED VIEW"));
+    expect(restoreFn.indexOf("assertMatchingDatabaseProperties(srcProps, dstProps")).toBeLessThan(restoreFn.indexOf("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public"));
+    // A pre-created target passes the two-sided check over the bootstrap connection before host preparation writes to the cluster.
+    expect(restoreFn.indexOf('if (preExistingTargetDb) assertMatchingDatabaseProperties(srcProps, observe(dbExec(dstContainer, dstDb, "ci_bootstrap"')).toBeGreaterThan(-1);
+    expect(restoreFn.indexOf("if (preExistingTargetDb) assertMatchingDatabaseProperties(")).toBeLessThan(restoreFn.indexOf('dispatch("target-host-preparation")'));
+    expect(runnerSource).toContain('const preWriteSteps = ["target-host-preparation", "target-extension-role-setup", "archive-replay"];');
+    expect(runnerSource).toContain("assert(!hostPreparationRan, `[${tag}] target host preparation ran before refusal`);");
+    for (const frag of ["source.prefence.sql", "source.prefence.datacl", "never from the fenced `source.schema.sql`"]) expect(guideMarkdown).toContain(frag);
+    expect(guideMarkdown.indexOf("--collation-version-delta=$COLLATION_VERSION_DELTA\"} > source.db-observation.json")).toBeLessThan(guideMarkdown.indexOf("Now establish the writer fence."));
+    expect(guideMarkdown.indexOf("source.prefence.datacl 2>/dev/null")).toBeLessThan(guideMarkdown.indexOf("Now establish the writer fence."));
+    expect(restoreFn.indexOf("assertMatchingDatabaseProperties(srcProps, dstProps")).toBeLessThan(restoreFn.indexOf("applyManagedRolesFromGlobals("));
+    expect(restoreFn.indexOf("assertDatabaseObservationUnchanged(srcProps, srcFinal")).toBeGreaterThan(restoreFn.indexOf("assertMatchingDataDigests("));
+    expect(runnerSource).not.toMatch(/REFRESH COLLATION VERSION/u);
+    for (const frag of ["restore_db_collation_version_mismatch", "restore_db_collation_delta_mismatch", "restore_db_collation_observation_changed", "COLLATION_VERSION_DELTA", "### Rehearse a collation version change", "--check=database-properties", "--admitted=db-observations.json", "PGPASSFILE", "mode `0600`"]) expect(guideMarkdown).toContain(frag);
+  });
+
+  it("reads operator database observations through a password-free service selector with fixed diagnostics (A7.5)", () => {
+    const canaryPassword = "A7_CANARY_PASSWORD_91f3", canaryUrl = `postgresql://postgres:${canaryPassword}@db.canary.test:5432/source`;
+    const calls: Array<{ command: string; args: string[]; input?: string; env?: Record<string, string> }> = [];
+    const outputs: string[] = [];
+    const failing = (command: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}) => {
+      calls.push({ command, args, input: options.input, env: options.env });
+      return { status: 2, stdout: `password=${canaryPassword} ${canaryUrl}`, stderr: `psql: error: ${canaryUrl} password=${canaryPassword}` };
+    };
+    const messageOf = (fn: () => unknown) => { try { fn(); return ""; } catch (error) { return error instanceof Error ? error.message : String(error); } };
+    let message = messageOf(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { ...OPERATOR_DEPS, runSubprocess: failing, writeOut: (t: string) => outputs.push(t) }));
+    expect(message).toBe("restore_db_observation_invalid: source observation read failed (exit 2)");
+    expect(calls.map(({ command, args, input }) => ({ command, args, input }))).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: `${sessionGuardSql()}${DB_PROPERTIES_SQL}` }]);
+    expect(calls[0].env).toEqual({ PGPASSFILE: "/fixture/restore.pgpass", HOME: "/fixture" });
+    expect(outputs).toEqual([]);
+    for (const text of [message, ...outputs, ...calls.flatMap((c) => c.args)]) { expect(text).not.toContain(canaryPassword); expect(text).not.toContain("postgresql://"); }
+    message = messageOf(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { ...OPERATOR_DEPS, runSubprocess: () => ({ status: null, signal: "SIGKILL", stdout: canaryUrl, stderr: canaryUrl }), writeOut: (t: string) => outputs.push(t) }));
+    expect(message).toBe("restore_db_observation_invalid: source observation read failed (exit unknown)");
+    for (const [env, statFile] of [[{}, passfileStat()], [OPERATOR_ENV, passfileStat(0o100644)], [OPERATOR_ENV, passfileStat(0o100600, false)], [OPERATOR_ENV, () => { throw new Error(canaryUrl); }]] as const) {
+      const before = calls.length;
+      message = messageOf(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source"], { env, statFile, runSubprocess: failing, writeOut: () => {} }));
+      expect(message).toBe("restore_passfile_invalid: PGPASSFILE must name a regular file with mode 0600");
+      expect(calls.length).toBe(before);
+    }
+
+    const row = { encoding: "UTF8", datlocprovider: "i", datlocale: "en-US", datcollate: "en_US.utf8", datctype: "en_US.utf8", daticurules: null, datcollversion: "153.120", actualcollversion: "153.120" };
+    let rows: Record<string, unknown> = { "service=restore_source": row, "service=restore_target": { ...row, datcollversion: "153.121", actualcollversion: "153.121" } };
+    const serving = (_command: string, args: string[]) => ({ status: 0, stdout: `${GUARD_LINE}\n${JSON.stringify(rows[args[args.length - 1]])}\n`, stderr: "" });
+    const deps = { ...OPERATOR_DEPS, runSubprocess: serving, writeOut: (t: string) => outputs.push(t) };
+    const twoSided = ["--check=database-properties", "--source-service=restore_source", "--target-service", "restore_target"];
+    const evidence = runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121"], deps);
+    expect(evidence).toMatchObject({ check: "database-properties", collationVersionDelta: "153.120:153.121", verdict: "admitted" });
+    expect(JSON.parse(outputs[outputs.length - 1])).toEqual(evidence);
+    expect(() => runOperatorCheck(twoSided, deps)).toThrow(/restore_db_property_mismatch: datcollversion/u);
+    // A-1: the source-only check validates the declaration and its source endpoint before any refresh or capture.
+    let served = 0;
+    const counting = (c: string, a: string[]) => { served++; return serving(c, a); };
+    for (const bad of ["", "153.120", "153.120:153.120"]) expect(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source", `--collation-version-delta=${bad}`], { ...deps, runSubprocess: counting })).toThrow(/^restore_db_collation_delta_invalid:/u);
+    expect(served).toBe(0);
+    expect(runOperatorCheck(["--check=database-properties", "--source-service=restore_source", "--collation-version-delta=153.120:153.121"], deps).verdict).toBe("admitted");
+    expect(() => runOperatorCheck(["--check=database-properties", "--source-service=restore_source", "--collation-version-delta=153.119:153.121"], deps)).toThrow(/^restore_db_collation_delta_mismatch: declared source 153\.119 vs observed source=153\.120$/u);
+    // A-5: a requested target must yield a valid observation.
+    for (const bad of [null, {}, "not-an-object"]) {
+      rows = { ...rows, "service=restore_target": bad };
+      expect(() => runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121"], deps)).toThrow(/^restore_db_observation_invalid: target /u);
+    }
+    rows = { ...rows, "service=restore_target": { ...row, datcollversion: "153.121", actualcollversion: "153.121" } };
+    const admitted = JSON.stringify(evidence);
+    expect(runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121", "--admitted=db.json"], { ...deps, readFile: () => admitted }).verdict).toBe("admitted");
+    rows = { ...rows, "service=restore_target": { ...row, datcollversion: "153.122", actualcollversion: "153.122" } };
+    expect(() => runOperatorCheck([...twoSided, "--collation-version-delta=153.120:153.121", "--admitted=db.json"], { ...deps, readFile: () => admitted })).toThrow(/^restore_db_collation_observation_changed: target datcollversion, actualcollversion$/u);
+    expect(() => runOperatorCheck([...twoSided, "--admitted=db.json"], { ...deps, readFile: () => admitted })).toThrow(/restore_db_collation_observation_changed: admitted evidence/u);
+    expect(messageOf(() => runOperatorCheck([...twoSided, `--admitted=${canaryUrl}`], { ...deps, readFile: () => { throw new Error(`ENOENT ${canaryUrl}`); } }))).toBe("restore_db_observation_invalid: admitted evidence file unreadable");
+    expect(() => parseOperatorCheckArgs(["--check=database-properties", "--source-service=postgresql://u:p@h/db"])).toThrow("cli_invalid: invalid libpq service name");
+    expect(() => parseOperatorCheckArgs(["--check=database-properties"])).toThrow("cli_invalid: --source-service is required");
+    expect(() => parseOperatorCheckArgs(["--check=database-properties", "--source-service=s", "--admitted=x"])).toThrow("cli_invalid: --admitted needs --target-service");
+    expect(() => parseOperatorCheckArgs(["--check=other", "--source-service=s"])).toThrow("cli_invalid: unsupported --check value");
+    expect(() => parseOperatorCheckArgs(["--check=database-properties", "--source-service=s", "--database-url=x"])).toThrow("cli_invalid: unknown operator check option");
+  });
+
+  it("pins the Auth migration inventory and admits only a source ledger the digest knows without gaps (A4.1)", () => {
+    const pin = { name: "managed-services-auth", tag: "v9.9.9", digest: "sha256:pinned", migrationVersions: ["1", "2", "3"] };
+    expect(assertAuthLedgerCompatibility({ pin, sourceVersions: ["1", "2", "3"] })).toEqual({ head: "3", pending: [] });
+    expect(assertAuthLedgerCompatibility({ pin, sourceVersions: ["1", "2"] })).toEqual({ head: "2", pending: ["3"] });
+    expect(() => assertAuthLedgerCompatibility({ pin, sourceVersions: ["1", "3"] })).toThrow(/^restore_auth_migration_gap: source head 3 lacks earlier Auth v9\.9\.9@sha256:pinned migration 2$/u);
+    expect(() => assertAuthLedgerCompatibility({ pin, sourceVersions: ["2", "3"] })).toThrow(/restore_auth_migration_gap: .* migration 1$/u);
+    expect(() => assertAuthLedgerCompatibility({ pin: { ...pin, migrationVersions: ["1", "3", "5"] }, sourceVersions: ["1", "2", "3"] })).toThrow(/^restore_auth_unknown_migration: Auth v9\.9\.9@sha256:pinned does not know source migration 2 \(source head 3\)$/u);
+    expect(() => assertAuthLedgerCompatibility({ pin, sourceVersions: ["1", "2", "3", "99999999999999"] })).toThrow(/restore_auth_unknown_migration: .*sha256:pinned.* 99999999999999/u);
+    expect(() => assertAuthLedgerCompatibility({ pin, sourceVersions: ["1", "02"] })).toThrow(/restore_auth_unknown_migration: .* 02 /u);
+    const zeroPin = { ...pin, migrationVersions: ["00", "20210710035447", "20210722035447"] };
+    expect(assertAuthLedgerCompatibility({ pin: zeroPin, sourceVersions: ["00", "20210710035447"] })).toEqual({ head: "20210710035447", pending: ["20210722035447"] });
+    expect(() => assertAuthLedgerCompatibility({ pin: zeroPin, sourceVersions: ["0", "20210710035447"] })).toThrow(/restore_auth_unknown_migration: .* 0 /u);
+    expect(assertAuthLedgerCompatibility({ pin: { ...pin, migrationVersions: ["9", "10", "100000000000000000000000001"] }, sourceVersions: ["9", "10"] })).toEqual({ head: "10", pending: ["100000000000000000000000001"] });
+    // Pre-squash GoTrue IDs recorded by a long-lived hosted source are admitted only from the closed list, only below the
+    // pin's first ID after the squashed initial "00", and only when the pin starts with "00"; head, gap and pending checks hold.
+    const legacy = ["20171026211738", "20171026211808", "20171026211834", "20180103212743", "20180108183307", "20180119214651", "20180125194653"];
+    expect(AUTH_LEGACY_PRE_SQUASH_IDS).toEqual(legacy);
+    expect(Object.isFrozen(AUTH_LEGACY_PRE_SQUASH_IDS)).toBe(true);
+    const currentPin = JSON.parse(readFileSync("config/ci-images.json", "utf8")).images.find(({ name }: { name: string }) => name === "managed-services-auth");
+    expect(assertAuthLedgerCompatibility({ pin: currentPin, sourceVersions: [...legacy, ...currentPin.migrationVersions] }).pending).toEqual([]);
+    const squashed = { ...pin, migrationVersions: ["00", "20210710035447", "20210722035447", "20261116120000"] };
+    expect(assertAuthLedgerCompatibility({ pin: squashed, sourceVersions: [...legacy, ...squashed.migrationVersions] })).toEqual({ head: "20261116120000", pending: [] });
+    expect(assertAuthLedgerCompatibility({ pin: squashed, sourceVersions: [...legacy.slice(0, 3), "00", "20210710035447"] })).toEqual({ head: "20210710035447", pending: ["20210722035447", "20261116120000"] });
+    expect(() => assertAuthLedgerCompatibility({ pin: squashed, sourceVersions: [...legacy, "00", "20210722035447"] })).toThrow(/^restore_auth_migration_gap: source head 20210722035447 lacks earlier Auth .* migration 20210710035447$/u);
+    expect(() => assertAuthLedgerCompatibility({ pin: squashed, sourceVersions: [...legacy, "20210710035447"] })).toThrow(/^restore_auth_migration_gap: .* migration 00$/u);
+    // An unknown ID inside or above the pinned range, or a legacy-looking ID not on the list, still refuses.
+    for (const unknownId of ["20210715000000", "20261116120001", "99999999999999", "20180125194654", "20171026211737", "20190101000000", "0020171026211738"]) {
+      expect(() => assertAuthLedgerCompatibility({ pin: squashed, sourceVersions: [...legacy, ...squashed.migrationVersions, unknownId] })).toThrow(new RegExp(`^restore_auth_unknown_migration: Auth v9\\.9\\.9@sha256:pinned does not know source migration ${unknownId} \\(source head `, "u"));
+    }
+    // A listed ID at or above the pin's first later ID, or a pin without the squashed "00" start, gets no admission.
+    expect(() => assertAuthLedgerCompatibility({ pin: { ...squashed, migrationVersions: ["00", "20180101000000", "20261116120000"] }, sourceVersions: ["00", "20180101000000", "20180103212743", "20261116120000"] })).toThrow(/restore_auth_unknown_migration: .* 20180103212743 /u);
+    expect(() => assertAuthLedgerCompatibility({ pin: { ...squashed, migrationVersions: ["00", "20171026211738", "20261116120000"] }, sourceVersions: ["00", "20171026211738", "20261116120000"] })).not.toThrow();
+    expect(() => assertAuthLedgerCompatibility({ pin: { ...squashed, migrationVersions: ["20210710035447", "20261116120000"] }, sourceVersions: [legacy[0], "20210710035447", "20261116120000"] })).toThrow(/restore_auth_unknown_migration: .* 20171026211738 /u);
+    for (const bad of [[], ["1", "1"], ["x"], [1], null, undefined, ["1 "]]) {
+      expect(() => assertAuthLedgerCompatibility({ pin, sourceVersions: bad as never })).toThrow(/^restore_auth_ledger_unavailable:/u);
+      expect(() => validateAuthInventory({ ...pin, migrationVersions: bad })).toThrow(/^restore_auth_inventory_invalid: Auth v9\.9\.9@sha256:pinned/u);
+    }
+    expect(() => assertAuthLedgerCompatibility({ pin: { ...pin, migrationVersions: undefined }, sourceVersions: ["1"] })).toThrow(/^restore_auth_inventory_invalid:/u);
+    expect(() => assertAuthReplayInventory(pin, ["3", "1", "2"])).not.toThrow();
+    expect(() => assertAuthReplayInventory(pin, ["1", "2"])).toThrow(/^restore_auth_inventory_invalid: .*missing: 3; unexpected: <none>/u);
+    expect(() => assertAuthReplayInventory(pin, ["1", "2", "3", "4"])).toThrow(/missing: <none>; unexpected: 4/u);
+    expect(() => assertAuthReplayInventory(pin, ["01", "2", "3"])).toThrow(/missing: 1; unexpected: 01/u);
+    const ledgerJson = (rows: Array<[string, string]>, otherSessions = 0) => JSON.stringify({ rows: rows.map(([version, digest]) => ({ version, digest })), otherSessions, connection: LEDGER_CONNECTION });
+    const h = (c: string) => c.repeat(32);
+    const admitted = parseAuthLedger(ledgerJson([["1", h("a")], ["2", h("b")]]));
+    expect(admitted).toEqual({ versions: ["1", "2"], digests: { 1: h("a"), 2: h("b") }, otherSessions: 0, connection: LEDGER_CONNECTION });
+    for (const bad of ["", "not json", ledgerJson([]), ledgerJson([["1", "short"]]), ledgerJson([["x", h("a")]]), ledgerJson([["1", h("a")], ["1", h("b")]]), JSON.stringify({ rows: [{ version: "1", digest: h("a") }], otherSessions: 0 }), JSON.stringify({ rows: [{ version: "1", digest: h("a") }], connection: LEDGER_CONNECTION })]) {
+      expect(() => parseAuthLedger(bad)).toThrow(/^restore_auth_ledger_unavailable:/u);
+    }
+    expect(diffAuthLedger(admitted, admitted)).toEqual([]);
+    expect(diffAuthLedger(admitted, parseAuthLedger(ledgerJson([["1", h("a")], ["2", h("b")], ["3", h("c")]])))).toEqual(["added 3"]);
+    expect(diffAuthLedger(admitted, parseAuthLedger(ledgerJson([["1", h("a")]])))).toEqual(["removed 2"]);
+    expect(diffAuthLedger(admitted, parseAuthLedger(ledgerJson([["1", h("a")], ["2", h("c")]])))).toEqual(["changed 2"]);
+    expect(diffAuthLedger(admitted, parseAuthLedger(ledgerJson([["1", h("a")], ["2", h("b")], ["3", h("c")]])), ["3"])).toEqual([]);
+    expect(diffAuthLedger(admitted, admitted, ["3"])).toEqual(["pending 3 not applied"]);
+    expect(diffAuthLedger(admitted, parseAuthLedger(ledgerJson([["1", h("a")], ["2", h("b")], ["3", h("c")], ["4", h("d")]])), ["3"])).toEqual(["added 4"]);
+    expect(AUTH_LEDGER_SQL.startsWith("BEGIN READ ONLY;")).toBe(true);
+    expect(AUTH_LEDGER_SQL).toContain("md5(ROW(s.*)::text)");
+
+    const pinned = JSON.parse(readFileSync("config/ci-images.json", "utf8")).images.find((i: { name: string }) => i.name === "managed-services-auth");
+    expect(validateAuthInventory(pinned)).toEqual([...pinned.migrationVersions].sort());
+    expect(pinned.migrationVersions[0]).toBe("00");
+    const replayFn = runnerSource.slice(runnerSource.indexOf("async function replayChainAndVerify"), runnerSource.indexOf("async function runReplayLeg"));
+    expect(replayFn.indexOf("assertAuthReplayInventory(ctx.authPin")).toBeGreaterThan(replayFn.indexOf("runAuthMigrate("));
+    expect(replayFn.indexOf("assertAuthReplayInventory(ctx.authPin")).toBeLessThan(replayFn.indexOf("replayMigrations("));
+    const restoreFn = runnerSource.slice(runnerSource.indexOf("function restoreAndVerifyDatabase"), runnerSource.indexOf("async function runRestoreLeg"));
+    expect(restoreFn.indexOf("assertAuthLedgerCompatibility(")).toBeGreaterThan(restoreFn.indexOf("REFRESH MATERIALIZED VIEW"));
+    expect(restoreFn.indexOf("assertAuthLedgerCompatibility(")).toBeLessThan(restoreFn.indexOf('dispatch("archive-capture")'));
+    expect(restoreFn.indexOf("const recheck = readSourceLedger()")).toBeGreaterThan(restoreFn.indexOf("captureDataDigests(srcBoot"));
+    expect(restoreFn.indexOf("const recheck = readSourceLedger()")).toBeLessThan(restoreFn.indexOf('dispatch("target-host-preparation")'));
+    expect(restoreFn.indexOf('dispatch("target-host-preparation")')).toBeLessThan(restoreFn.indexOf("cat > ${stem}.dump"));
+    // A-2/B-3: stock CI refuses pending Auth migrations at source admission, before capture and any target work.
+    expect(restoreFn.indexOf("restore_auth_pending_unrehearsed")).toBeGreaterThan(restoreFn.indexOf("assertAuthLedgerCompatibility("));
+    expect(restoreFn.indexOf("restore_auth_pending_unrehearsed")).toBeLessThan(restoreFn.indexOf('dispatch("archive-capture")'));
+    expect(restoreFn.indexOf("assertSourceFenced(authLedger)")).toBeLessThan(restoreFn.indexOf('dispatch("archive-capture")'));
+    expect(runnerSource).toContain('"auth:pending-unrehearsed"');
+    for (const frag of ["restore_passfile_invalid", "set -euo pipefail", "restore_auth_pending_unrehearsed", "is not a fence", '} 2>/dev/null | psql -v ON_ERROR_STOP=1 -X -q -w "service=$TARGET_SERVICE" >/dev/null 2>&1 || fail "target archive replay"']) expect(guideMarkdown).toContain(frag);
+    expect(guideMarkdown).not.toContain("Alternatively, set `default_transaction_read_only");
+    for (const line of guideMarkdown.match(/pg_dumpall [^`\n]*/gu) ?? []) if (/--globals-only/u.test(line)) expect(line).toMatch(/^pg_dumpall -w --globals-only --no-role-passwords /u);
+    for (const frag of ["--check=auth-ledger", "migrationVersions", "restore_auth_source_changed", "restore_auth_migration_gap", "restore_auth_unknown_migration", "--allow-pending", "### Qualify an Auth image"]) expect(guideMarkdown).toContain(frag);
+    expect(ciChecksMarkdown).toContain("migrationVersions");
+  });
+
+  it("reads the operator Auth ledger through a password-free selector with fixed diagnostics and checks continuity (A4.4)", () => {
+    const canaryPassword = "A4_CANARY_PASSWORD_5c2e", canaryUrl = `postgres://supabase_auth_admin:${canaryPassword}@auth.canary.test/source`, canaryRow = "20240427152123|INSERT_CANARY_ROW_payload";
+    const pin = { name: "managed-services-auth", tag: "v9.9.9", digest: "sha256:pinned", migrationVersions: ["1", "2", "3"] };
+    const calls: Array<{ command: string; args: string[]; input?: string; env?: Record<string, string> }> = [];
+    const outputs: string[] = [];
+    const messageOf = (fn: () => unknown) => { try { fn(); return ""; } catch (error) { return error instanceof Error ? error.message : String(error); } };
+    const message = messageOf(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], {
+      ...OPERATOR_DEPS, readPin: () => pin, writeOut: (t: string) => outputs.push(t),
+      runSubprocess: (command: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}) => { calls.push({ command, args, input: options.input, env: options.env }); return { status: 3, stdout: `${canaryRow}\n${canaryUrl}`, stderr: `ERROR: password=${canaryPassword} ${canaryUrl} ${canaryRow}` }; },
+    }));
+    expect(message).toBe("restore_auth_ledger_unavailable: source ledger read failed (exit 3)");
+    expect(calls.map(({ command, args, input }) => ({ command, args, input }))).toEqual([{ command: "psql", args: ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", "service=restore_source"], input: `${sessionGuardSql()}${AUTH_LEDGER_SQL}` }]);
+    expect(calls[0].env).toEqual({ PGPASSFILE: "/fixture/restore.pgpass", HOME: "/fixture" });
+    expect(outputs).toEqual([]);
+    for (const text of [message, ...calls.flatMap((c) => c.args)]) for (const canary of [canaryPassword, "postgres://", "INSERT_CANARY_ROW"]) expect(text).not.toContain(canary);
+
+    const h = (c: string) => c.repeat(32);
+    let rows: Array<[string, string]> = [["1", h("a")], ["2", h("b")]];
+    let otherSessions = 0, connection: Record<string, unknown> = LEDGER_CONNECTION;
+    let guardLine = GUARD_LINE;
+    const serving = () => ({ status: 0, stdout: `${guardLine}\n${JSON.stringify({ rows: rows.map(([version, digest]) => ({ version, digest })), otherSessions, connection, rawRow: canaryRow })}`, stderr: "" });
+    const deps = { ...OPERATOR_DEPS, readPin: () => pin, runSubprocess: serving, writeOut: (t: string) => outputs.push(t) };
+    const evidence = runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], deps);
+    expect(evidence).toEqual({ check: "auth-ledger", pin: { tag: "v9.9.9", digest: "sha256:pinned", inventory: ["1", "2", "3"] }, sourceService: "restore_source", connection: LEDGER_CONNECTION, head: "2", pending: ["3"], ledger: { versions: ["1", "2"], digests: { 1: h("a"), 2: h("b") } }, verdict: "admitted" });
+    expect(JSON.parse(outputs[outputs.length - 1])).toEqual(evidence);
+    expect(outputs.join("")).not.toContain("INSERT_CANARY_ROW");
+    // A session-mode pooler that ignores startup options: the session guard must read back its own settings first.
+    for (const bad of ['{"defaultReadOnly":"off","readOnly":"off","rowSecurity":"on"}', '{"defaultReadOnly":"on","readOnly":"on","rowSecurity":"on"}', "", canaryRow]) {
+      guardLine = bad;
+      expect(messageOf(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], deps))).toBe(SESSION_GUARD_REFUSAL);
+    }
+    guardLine = GUARD_LINE;
+    const saved = JSON.stringify(evidence), withAdmitted = (text = saved) => ({ ...deps, readFile: () => text });
+    const source = ["--check=auth-ledger", "--source-service=restore_source", "--admitted=auth-ledger.json"], target = ["--check=auth-ledger", "--target-service=restore_target", "--admitted=auth-ledger.json"];
+    expect(runOperatorCheck(source, withAdmitted()).verdict).toBe("unchanged");
+    expect(runOperatorCheck(target, withAdmitted()).verdict).toBe("unchanged");
+    otherSessions = 1;
+    expect(() => runOperatorCheck(source, withAdmitted())).toThrow(/^restore_auth_source_changed: other sessions are connected/u);
+    otherSessions = 0;
+    // A-4: admission and recheck bind one source service and one server connection.
+    expect(() => runOperatorCheck(["--check=auth-ledger", "--source-service=other_source", "--admitted=auth-ledger.json"], withAdmitted())).toThrow(/^restore_auth_source_changed: the admitted evidence/u);
+    connection = { ...LEDGER_CONNECTION, serverAddr: "10.0.0.6/32" };
+    expect(() => runOperatorCheck(source, withAdmitted())).toThrow(/^restore_auth_source_changed: the source connection differs/u);
+    connection = LEDGER_CONNECTION;
+    rows = [["1", h("a")], ["2", h("c")]];
+    expect(() => runOperatorCheck(source, withAdmitted())).toThrow(/^restore_auth_source_changed: the source ledger changed since the admitted read \(changed 2\)/u);
+    rows = [["1", h("a")], ["2", h("b")], ["3", h("c")]];
+    expect(() => runOperatorCheck(target, withAdmitted())).toThrow(/^restore_auth_target_ledger_mismatch: added 3$/u);
+    expect(runOperatorCheck([...target, "--allow-pending"], withAdmitted()).verdict).toBe("admitted-after-auth-start");
+    // A-3/B-2: saved evidence binds the exact inventory; head and pending are recomputed; tampered evidence refuses.
+    expect(() => runOperatorCheck([...target, "--allow-pending"], { ...withAdmitted(), readPin: () => ({ ...pin, migrationVersions: ["1", "2", "4"] }) })).toThrow(/^restore_auth_source_changed: the admitted evidence/u);
+    for (const tamper of [{ pending: ["999"] }, { head: "1" }, { pin: { ...evidence.pin, digest: "sha256:other" } }, { pin: { tag: "v9.9.9", digest: "sha256:pinned" } }, { ledger: { ...evidence.ledger, versions: ["1"] } }, { sourceService: "postgresql://u:p@h/db" }, { connection: null }, { check: "database-properties" }]) {
+      expect(messageOf(() => runOperatorCheck([...target, "--allow-pending"], withAdmitted(JSON.stringify({ ...evidence, ...tamper }))))).toMatch(/^restore_auth_source_changed: the admitted evidence/u);
+    }
+    expect(messageOf(() => runOperatorCheck(source, { ...deps, readFile: () => { throw new Error(`EACCES ${canaryUrl}`); } }))).toBe("restore_auth_source_changed: admitted evidence file unreadable");
+    // A-3: the connection address is a bare IP with an optional prefix; a credential-bearing value refuses without echo.
+    for (const serverAddr of [canaryUrl, `${canaryPassword}@10.0.0.5`, "10.0.0.5:5432", "db.canary.test", "10.0.0.5/33", "10.0.0.5/32?x=1", ""]) {
+      const tampered = messageOf(() => runOperatorCheck(target, withAdmitted(JSON.stringify({ ...evidence, connection: { ...LEDGER_CONNECTION, serverAddr } }))));
+      expect(tampered).toBe("restore_auth_source_changed: the admitted evidence is inconsistent or names another Auth pin, inventory or source; take a fresh fenced read");
+      connection = { ...LEDGER_CONNECTION, serverAddr };
+      const live = messageOf(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], deps));
+      expect(live).toBe("restore_auth_ledger_unavailable: the auth.schema_migrations ledger is missing, empty, unreadable or malformed");
+      connection = LEDGER_CONNECTION;
+    }
+    for (const serverAddr of [null, "127.0.0.1", "::1/128", "fd00::5"]) expect(parseAuthLedger(JSON.stringify({ rows: [{ version: "1", digest: h("a") }], otherSessions: 0, connection: { ...LEDGER_CONNECTION, serverAddr } })).connection.serverAddr).toBe(serverAddr);
+    expect(() => runOperatorCheck(["--check=auth-ledger", "--source-service=restore_source"], { ...deps, readPin: () => ({ ...pin, migrationVersions: [] }) })).toThrow(/^restore_auth_inventory_invalid:/u);
+    expect(() => parseOperatorCheckArgs(["--check=auth-ledger", "--source-service=a", "--target-service=b"])).toThrow("cli_invalid: --check=auth-ledger takes exactly one of --source-service or --target-service");
+    expect(() => parseOperatorCheckArgs(["--check=auth-ledger", "--target-service=b"])).toThrow("cli_invalid: a target auth-ledger check needs --admitted");
+    expect(() => parseOperatorCheckArgs(["--check=auth-ledger", "--source-service=a", "--allow-pending"])).toThrow("cli_invalid: --allow-pending applies only to a target auth-ledger check");
   });
 });

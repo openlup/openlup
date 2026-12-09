@@ -1,5 +1,5 @@
 import {
-  buildEnvelopeRoleGrantsSql, buildRestoreEnvelopeRevokesSql, buildPreCreateSchemaSql,
+  assertMatchingDatabaseProperties, buildEnvelopeRoleGrantsSql, buildRestoreEnvelopeRevokesSql, buildPreCreateSchemaSql,
   buildTemporarySchemaCreateGrantSql, buildDatabaseAclSyncSql, DEFAULT_GUARDED_WRITER_ROLE,
   EMPTY_DATABASE_CHECK_SQL, quoteIdent,
 } from "./public-ci-managed-services.mjs";
@@ -39,6 +39,16 @@ async function assertPair(session, edge, expected, reference) {
   if (!equal(await pairRows(session, edge), sortRows(expected))) throw new RestoreFailure("envelope", reference);
 }
 
+// The A7 comparator owns the decision: six exact creation fields, stored equal to actual
+// collation version on each side, then equal stored versions or exactly the declared pair.
+export function admitDatabaseProperties(source, target, collationVersionDelta = null) {
+  try {
+    assertMatchingDatabaseProperties(source, target, { collationVersionDelta });
+  } catch {
+    throw new RestoreFailure("target", "creation properties");
+  }
+}
+
 export async function inspectTarget(session, context, { empty = true } = {}) {
   const signature = await session.value(TARGET_ADMIN, "target");
   if (!(signature.login && signature.createRole && signature.createDb && signature.owner && signature.bootstrapSuper)
@@ -50,9 +60,8 @@ export async function inspectTarget(session, context, { empty = true } = {}) {
     await session.command(EMPTY_DATABASE_CHECK_SQL, "target", () => { throw new RestoreFailure("target", "empty database"); });
   }
   const catalogue = await collectCatalogue(session, context.schemas);
-  if (!equal(catalogue.database.properties, context.databaseProperties) || catalogue.eventTriggers.length) {
-    throw new RestoreFailure("target", "creation properties");
-  }
+  admitDatabaseProperties(context.databaseProperties, catalogue.database.properties, context.collationVersionDelta);
+  if (catalogue.eventTriggers.length) throw new RestoreFailure("target", "creation properties");
   const plpgsql = context.extensions.find(({ name }) => name === "plpgsql");
   const targetPlpgsql = catalogue.extensions.find(({ name }) => name === "plpgsql");
   if (!plpgsql || !targetPlpgsql || plpgsql.schema !== targetPlpgsql.schema || plpgsql.version !== targetPlpgsql.version) {

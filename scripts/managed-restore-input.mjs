@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, closeSync, fstatSync, linkSync, lstatSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseStrictJson } from "./oss-strict-json.mts";
+import { parseCollationVersionDelta } from "./public-ci-managed-services.mjs";
 
 const PHASES = new Map([
   ["--preflight-only", "preflight"],
@@ -17,6 +18,7 @@ const VALUE_OPTIONS = new Map([
   ["--capture-dir", "captureDir"],
   ["--role-map", "roleMapPath"],
   ["--temporary-source-grants", "deltaPath"],
+  ["--collation-version-delta", "collationVersionDelta"],
 ]);
 const RECORD_NAMES = ["f0.json", "f5.json", "restored.json"];
 const PHASE_RECORD_COUNTS = new Map([
@@ -92,6 +94,14 @@ export function parseRestoreArgs(argv) {
   options.adopterRoles = roles.sort();
   options.schemas.sort();
   if (options.deltaPath !== undefined && !literalPath(options.deltaPath)) invalid();
+  // The A7 declaration only qualifies the two-sided target admission; source-only phases refuse it.
+  if (options.collationVersionDelta !== undefined && ["pre-fence", "baseline"].includes(options.phase)) invalid();
+  try {
+    parseCollationVersionDelta(options.collationVersionDelta);
+  } catch {
+    throw new RestoreInputError("arguments", "collation-version-delta");
+  }
+  options.collationVersionDelta ??= null;
   if (options.phase !== "preflight") {
     const needsDelta = options.phase !== "pre-fence";
     if (Boolean(options.deltaPath) !== needsDelta) invalid();

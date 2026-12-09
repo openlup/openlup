@@ -252,7 +252,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     }
     const context = {
       schemas: source.schemas, databaseProperties: source.catalogue.database.properties, extensions: source.catalogue.extensions,
-      targetProfile: options.targetProfile,
+      targetProfile: options.targetProfile, collationVersionDelta: options.collationVersionDelta,
     };
     targetSession = postgres.session("target");
     await overrides.beforeTargetAdmission?.(targetSession);
