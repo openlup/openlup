@@ -6,6 +6,7 @@ import type { SubscriptionCommand, SubscriptionCommandReceipt } from '@openlup/p
 import { admitCareCommand } from '../../examples/neutral-store/shared/renewal-config.ts';
 import { demoSubscriptionCare } from '../../examples/neutral-store/owned/renewal.config.ts';
 import { choice } from '../../examples/neutral-store/shared/policy.ts';
+import { postgresBackendPid, releasePostgresBlocker, waitForPostgresBlocker } from './postgresLockWitness.js';
 import { AT,call,failure,later,sandboxRenewal as renewal,request } from './subscriptionNativeFixture.js';
 export function registerCommandCases(h:{pool:Pool}) {
 async function fixture() {
@@ -292,20 +293,62 @@ it('locks accepted prices until edit, updates future terms atomically, never pro
  expect(await invoke(f,key,'update_bundle',{...input,acceptedQuoteHash:'b'.repeat(64)})).toMatchObject({status:'refused',reason:'subscription_command_idempotency_conflict'});
  expect((await state(f)).status).toBe('active');
 });
+it('observes only the requested PostgreSQL waiter and blocker', async () => {
+ const blocker = await h.pool.connect();
+ let waiter: PoolClient | undefined;
+ let unrelated: PoolClient | undefined;
+ let pending: Promise<unknown> | undefined;
+ try {
+  waiter = await h.pool.connect();
+  unrelated = await h.pool.connect();
+  const blockerPid = await postgresBackendPid(blocker);
+  const waiterPid = await postgresBackendPid(waiter);
+  const unrelatedPid = await postgresBackendPid(unrelated);
+  const lockSql = 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))';
+  const lockKey = randomUUID();
+  await blocker.query('BEGIN');
+  await blocker.query(lockSql, [lockKey]);
+  pending = waiter.query(lockSql, [lockKey]);
+  void pending.catch(() => undefined);
+
+  await waitForPostgresBlocker(blocker, waiterPid, blockerPid);
+  await expect(waitForPostgresBlocker(blocker, unrelatedPid, blockerPid, 250)).rejects.toThrow();
+  await expect(waitForPostgresBlocker(blocker, waiterPid, unrelatedPid, 250)).rejects.toThrow();
+  await blocker.query('COMMIT');
+  await pending;
+ } finally {
+  try {
+   await releasePostgresBlocker(blocker);
+  } finally {
+   await pending?.catch(() => undefined);
+   waiter?.release();
+   unrelated?.release();
+  }
+ }
+});
 it('serializes a future edit with claim freeze, preserves the deferred snapshot and refuses its rebuilt stale identity',async()=>{
  const f=await fixture(),input=await quote(f,'concurrent-edit');
  const snapshot={...f.snapshot,scheduledAt:later(200)};
  const identity=await call(h.pool,'subscription_renewal_identity',[f.subscription,later(200)]);
- const client=await h.pool.connect();
+ const blocker = await h.pool.connect();
+ let waiter: PoolClient | undefined;
+ let pending: ReturnType<typeof invoke> | undefined;
  try {
-  await client.query('BEGIN');
-  const op=await call(client,'subscription_claim_due_renewal',[identity,f.fingerprint,snapshot,'claim-worker',300,later(200)]);
-  let finished=false;const pending=invoke(f,'concurrent-edit','update_bundle',input).then(r=>{finished=true;return r;});
-  // pg_blocking_pids proves real lock contention rather than a timer guess.
-  let blocked=false;
-  for(let i=0;i<50&&!blocked;i++) blocked=(await h.pool.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid))>0 AND query LIKE '%subscription_command_apply%') blocked")).rows[0].blocked;
-  expect(blocked).toBe(true);expect(finished).toBe(false);
-  await client.query('COMMIT');expect(await pending).toMatchObject({status:'applied'});
+  waiter = await h.pool.connect();
+  const blockerPid = await postgresBackendPid(blocker);
+  const waiterPid = await postgresBackendPid(waiter);
+  await blocker.query('BEGIN');
+  const op=await call(blocker,'subscription_claim_due_renewal',[identity,f.fingerprint,snapshot,'claim-worker',300,later(200)]);
+  let finished = false;
+  pending = invoke(f, 'concurrent-edit', 'update_bundle', input, false, waiter).then(result => {
+   finished = true;
+   return result;
+  });
+  void pending.catch(() => undefined);
+  await waitForPostgresBlocker(blocker, waiterPid, blockerPid);
+  expect(finished).toBe(false);
+  await blocker.query('COMMIT');
+  expect(await pending).toMatchObject({status:'applied'});
   expect((await h.pool.query('SELECT cycle_snapshot FROM public.subscription_renewal_operations WHERE id=$1',[op.operationId])).rows[0].cycle_snapshot).toEqual(snapshot);
   expect(await call(h.pool,'subscription_claim_due_renewal',[identity,f.fingerprint,snapshot,'claim-worker',300,later(201)])).toMatchObject({operationId:op.operationId});
   await expect(call(h.pool,'subscription_claim_due_renewal',[identity,'b'.repeat(64),{...snapshot,totalAmountMinor:700},'claim-worker',300,later(202)])).rejects.toThrow('idempotency_conflict');
@@ -314,7 +357,14 @@ it('serializes a future edit with claim freeze, preserves the deferred snapshot 
   const prepared=await call(h.pool,'commerce_prepare_subscription_renewal',[op.operationId,token,later(201)]);
   expect((await h.pool.query('SELECT total_amount_minor FROM public.commerce_orders WHERE id=$1',[prepared.orderId])).rows[0].total_amount_minor).toBe('200');
   expect((await state(f)).status).toBe('active');
- }finally{await client.query('ROLLBACK');client.release();}
+ } finally {
+  try {
+   await releasePostgresBlocker(blocker);
+  } finally {
+   await pending?.catch(() => undefined);
+   waiter?.release();
+  }
+ }
 });
 it('persists locked-cycle, dunning, expired-quote and stale-version refusals without changing business state',async()=>{
  for(const mode of ['locked','dunning','expired','stale'] as const) {
