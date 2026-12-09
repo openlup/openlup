@@ -14006,6 +14006,18 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/adopter-path.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/auth-schema-owner.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/bootstrap-default-acl.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/bypass-drift.sql",
       "class": "public-output"
     },
@@ -14074,7 +14086,19 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/predefined-edge.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/profile.json",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/provider-attributes.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/provider-grantee.sql",
       "class": "public-output"
     },
     {
@@ -14095,6 +14119,10 @@
     },
     {
       "path": "scripts/fixtures/managed-restore/setting-reader.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/trigram-member-grant.sql",
       "class": "public-output"
     },
     {

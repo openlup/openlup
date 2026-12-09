@@ -3,7 +3,7 @@ import {
   buildTemporarySchemaCreateGrantSql, buildDatabaseAclSyncSql, DEFAULT_GUARDED_WRITER_ROLE,
   declaredEmptyDatabaseCheckSql, EMPTY_DATABASE_CHECK_SQL, quoteIdent,
 } from "./public-ci-managed-services.mjs";
-import { canonical, equal, evidence, collectCatalogue, effectivePrivileges, extensionFailure, inspectDeclaredExtensions,
+import { canonical, equal, evidence, collectCatalogue, effectiveAuthority, extensionFailure, inspectDeclaredExtensions,
   inspectSelection, literal, objectLabel, readData, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
 import { edgeLabel, membershipKey, projectAcl, renderSetting, roleGrantSql, roleRevokeSql, createRoleSql } from "./managed-restore-authority.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
@@ -196,12 +196,26 @@ function inspectionEdges(expected, { name: admin, bootstrap }, projector, cloud,
   })) };
 }
 
+// A retained member's predefined-role edge is a target precondition, never
+// replayed (G1C-20): the target must already hold a direct edge with the same
+// admin, inherit and set options. The matched rows join the expected memberships.
+export function withPredefined(expected, targetMemberships) {
+  const { predefinedMemberships: wanted = [], ...rest } = expected;
+  const matched = wanted.map((edge, index) => {
+    const row = targetMemberships.find((existing) => existing.role === edge.role && existing.member === edge.member
+      && existing.admin === edge.admin && existing.inherit === edge.inherit && existing.set === edge.set);
+    if (!row) throw new RestoreFailure("target", identified("predefined membership " + (index + 1), edge.member + " in " + edge.role));
+    return row;
+  });
+  return { expected: { ...rest, memberships: sortRows([...rest.memberships, ...matched]) }, predefined: matched };
+}
+
 export function assertVerifyExpectation(record, projected, target, definitions, sourceProfile, projector, context, effective, data) {
   if (!equal(record.authority?.deferredSettings ?? [], projected.deferredSettings ?? [])) {
     throw new RestoreFailure("parity", "restored role binding");
   }
   const existing = new Map(target.catalogue.roles.map((row) => [row.name, row]));
-  const wanted = reproduceBypass(projected, existing, sourceProfile, projector, definitions);
+  const { expected: wanted } = withPredefined(reproduceBypass(projected, existing, sourceProfile, projector, definitions), target.catalogue.memberships);
   const cloud = context.targetProfile === "cloudsql";
   const { name: admin, bootstrap } = target.signature;
   const { tempEdges } = inspectionEdges(wanted, target.signature, projector, cloud, context.preinstalledKeys);
@@ -226,8 +240,9 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const { targetProfile } = context;
   const cloud = targetProfile === "cloudsql";
   const existing = new Map(catalogue.roles.map((row) => [row.name, row]));
-  const expected = reproduceBypass(projected, existing, sourceProfile, projector, definitions);
+  const { expected, predefined } = withPredefined(reproduceBypass(projected, existing, sourceProfile, projector, definitions), catalogue.memberships);
   const persistent = expected.memberships;
+  const replayed = persistent.filter((edge) => !predefined.includes(edge));
   const unrelated = (edge) => !expected.roles.some(({ name }) => name === edge.role || name === edge.member);
   const oldForeignEdges = catalogue.memberships.filter(unrelated);
   const preexisting = catalogue.memberships.find((edge) => !unrelated(edge) && !persistent.some((wanted) => equal(wanted, edge)));
@@ -308,10 +323,10 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   }
   dbAclChanges(expected.database, catalogue.database);
   if (!expected.database.explicit && catalogue.database.explicit) throw new RestoreFailure("target", "database ACL state");
-  const bySourceKey = new Map(persistent.map((edge) => [membershipKey(edge), edge]));
+  const bySourceKey = new Map(replayed.map((edge) => [membershipKey(edge), edge]));
   const replay = ordered.map(({ role, member, grantor }) =>
     bySourceKey.get(membershipKey({ role: projector.role(role), member: projector.role(member), grantor: projector.grantor(grantor) })));
-  if (replay.some((edge) => !edge) || new Set(replay.map(membershipKey)).size !== persistent.length || replay.length !== persistent.length) {
+  if (replay.some((edge) => !edge) || new Set(replay.map(membershipKey)).size !== replayed.length || replay.length !== replayed.length) {
     throw new RestoreFailure("authority", "membership replay order");
   }
   // Scratch SET/INHERIT does not authorize role grants. A user grantor
@@ -545,6 +560,22 @@ export async function checkSettingGuards(session, { translated = false, logState
   for (const [role, value] of observed.rows ?? []) if (!quiet(value)) refuse(role || "database");
 }
 
+// A translated schema's cells must equal the F0 cells, except the provider
+// owner and the roles frozen in F0 as inheriting it, which hold every right (G1C-19).
+export function checkTranslatedCells(observed, translated) {
+  for (const { key, cells } of translated?.cells ?? []) {
+    const actual = observed.find((row) => equal(row.key, key));
+    if (!actual || actual.cells.length !== cells.length) throw new RestoreFailure("parity", "effective privileges");
+    for (const [index, [principal, bits]] of cells.entries()) {
+      const [name, seen] = actual.cells[index];
+      const wanted = principal !== null && translated.owners.includes(principal) ? bits.replace(/0/gu, "1") : bits;
+      if (name !== principal || seen !== wanted) {
+        throw new RestoreFailure("parity", identified("translated schema privileges", key[1] + " " + (principal ?? "PUBLIC")));
+      }
+    }
+  }
+}
+
 export async function verifyTarget(session, target, expected, options) {
   const { authority } = evidence(target.catalogue);
   // A deferred setting may be absent or exactly equal; the operator sets it after verify.
@@ -565,9 +596,11 @@ export async function verifyTarget(session, target, expected, options) {
       throw new RestoreFailure("parity", "definition " + (ordinal + 1) + " " + (detail ?? field));
     }
   }
-  if (await effectivePrivileges(session, target.catalogue.objects, expected.effective.roles) !== expected.effective.digest) {
-    throw new RestoreFailure("parity", "effective privileges");
-  }
+  const translated = expected.effective.translated;
+  const keys = new Set((translated?.cells ?? []).map(({ key }) => canonical(key)));
+  const observed = await effectiveAuthority(session, target.catalogue.objects, expected.effective.roles, keys);
+  if (observed.digest !== expected.effective.digest) throw new RestoreFailure("parity", "effective privileges");
+  checkTranslatedCells(observed.translated, translated);
   const { inspection } = expected;
   await session.command("SAVEPOINT restore_inspection;", "parity");
   for (const edge of inspection.tempEdges) {

@@ -1,5 +1,5 @@
 import { quoteIdent } from "./public-ci-managed-services.mjs";
-import { checkSettings, equal, hash, literal, objectLabel, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
+import { aclDefault, canonical, checkSettings, equal, hash, literal, objectLabel, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
 import { sha256Bytes } from "./managed-restore-input.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
 import { decodeEscapeString, frameArchive, identifier, literalValue, readSettingTokens, sqlTokens, word } from "./managed-restore-stream.mjs";
@@ -64,13 +64,26 @@ export function selectSchemas(schemas, requested, profile, extensions) {
 
 export function inspectProfile(catalogue, profile, declarations) {
   const declared = new Set(declarations.targetProvidedExtensions.map(({ extname }) => extname));
-  const excludedExtensions = new Map(profile.excludedExtensions.map((entry) => [entry.name, entry.schemas]));
+  const excludedExtensions = new Map(profile.excludedExtensions.map((entry) => [entry.name, entry]));
   for (const [ordinal, { name, schema, owner, config, version }] of catalogue.extensions.entries()) {
     const excluded = excludedExtensions.get(name);
-    if (excluded?.includes(schema) || declared.has(name)) continue;
+    // An excluded root may sit in its pinned root namespace; every member must
+    // still lie in the excluded member schemas, which selection never reaches.
+    if (excluded && (excluded.schemas.includes(schema) || schema === excluded.rootSchema)) {
+      const members = (catalogue.extensionMembers ?? []).filter(({ extension }) => extension === name);
+      // A cast has no namespace and lies in no schema; any other namespace-less member refuses.
+      const outside = members.findIndex((member) => !excluded.schemas.includes(member.schema) && !(member.schema === null && member.type === "cast"));
+      if (outside >= 0) {
+        throw new RestoreFailure("profile", identified("excluded extension member " + (outside + 1), name + ": " + members[outside].type + " " + members[outside].identity));
+      }
+      continue;
+    }
+    if (declared.has(name)) continue;
+    // A trusted pg_trgm root is owned by the role that created it: the database owner or the provider bootstrap.
     if (config || !(
       name === "plpgsql" && schema === "pg_catalog" ||
-      name === "pg_trgm" && profile.pgTrgmVersions.includes(version) && ["public", "extensions"].includes(schema) && owner === profile.databaseOwner
+      name === "pg_trgm" && profile.pgTrgmVersions.includes(version) && ["public", "extensions"].includes(schema)
+        && [profile.databaseOwner, profile.bootstrapRole].includes(owner)
     )) throw new RestoreFailure("profile", identified("extension " + (ordinal + 1), name));
   }
   for (const [ordinal, entry] of catalogue.eventTriggers.entries()) {
@@ -91,11 +104,45 @@ export function inspectProfile(catalogue, profile, declarations) {
   }
 }
 
-export function projectRoles(roles, profile, document, { admin, bootstrap }) {
+// Provider event-trigger handlers that are never restored: the handler of a
+// trigger matched to a profile pin in this run, returning event_trigger (so no
+// SQL can call it), owned by the bootstrap role and matching the pinned digest.
+export function providerSideKeys(catalogue, profile) {
+  const keys = new Map();
+  for (const trigger of catalogue.eventTriggers) {
+    if (trigger.extension || trigger.returnsEventTrigger !== true) continue;
+    const fingerprint = triggerSignature(trigger);
+    const pin = profile.eventTriggers.find((entry) => entry.definitionSha256 === fingerprint
+      && entry.routineSha256 === sha256Bytes(trigger.routineDefinition));
+    const handler = pin && catalogue.objects.find(({ key, oid }) => key[0] === "routine" && oid === trigger.handlerOid);
+    if (!handler || handler.owner !== profile.bootstrapRole || handler.extension || sha256Bytes(handler.definition?.sql ?? "") !== pin.routineSha256) continue;
+    keys.set(canonical(handler.key), handler);
+  }
+  return keys;
+}
+
+// Role-path reach on a membership graph: for each role, the roles it reaches
+// through edges whose every step passes `follows` (member -> role).
+function reachable(edges, from, follows = () => true) {
+  const seen = new Set();
+  const queue = [from];
+  while (queue.length) {
+    const current = queue.shift();
+    for (const edge of edges) {
+      if (edge.member !== current || !follows(edge) || seen.has(edge.role)) continue;
+      seen.add(edge.role);
+      queue.push(edge.role);
+    }
+  }
+  return seen;
+}
+
+export function projectRoles(roles, profile, document, { admin, bootstrap, memberships = [], adopterRoles = [], predefinedRoles = [], receipts = [] }) {
   const profileRoles = new Map(profile.roles.map(({ name, action }) => [name, action]));
   const explicit = new Map(document.roles.map((row) => [row.source, row]));
   const mapping = new Map([["pg_database_owner", "pg_database_owner"]]);
   const values = new Set(mapping.values());
+  const adopterExcluded = new Set();
   for (const [ordinal, role] of roles.entries()) {
     const { name } = role;
     const entry = explicit.get(name);
@@ -110,7 +157,16 @@ export function projectRoles(roles, profile, document, { admin, bootstrap }) {
       continue;
     }
     if (disposition === "exclude") {
-      if (profileRoles.get(name) !== "exclude") throw new RestoreFailure("profile", identified("role exclusion " + (ordinal + 1), name));
+      // The role map may exclude a role the profile does not list, unless the
+      // operator listed it as an adopter role (G1C-16). Profile roles keep their disposition.
+      const adopterExclusion = !profileRoles.has(name) && !adopterRoles.includes(name) && !predefinedRoles.includes(name);
+      if (profileRoles.get(name) !== "exclude" && !adopterExclusion) {
+        throw new RestoreFailure("profile", identified("role exclusion " + (ordinal + 1), name));
+      }
+      if (adopterExclusion) {
+        adopterExcluded.add(name);
+        receipts.push("restore/adopter-exclusion " + JSON.stringify({ role: name }));
+      }
       mapping.set(name, null);
       continue;
     }
@@ -131,22 +187,68 @@ export function projectRoles(roles, profile, document, { admin, bootstrap }) {
     return target;
   };
   const extensionRole = (name, reference, identity) => name === profile.bootstrapRole ? bootstrap : role(name, reference, identity);
-  return { mapping, role, extensionRole, bootstrap, roleNames: new Set(mapping.keys()), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor") };
+  // A grant to a profile-excluded provider role is dropped only while no
+  // retained role reaches that role through any membership edge (G1C-17).
+  const dropGrantee = (name) => name !== null && name !== profile.bootstrapRole && profileRoles.get(name) === "exclude"
+    && ![...mapping.keys()].some((member) => mapping.get(member) && reachable(memberships, member).has(name));
+  return {
+    mapping, role, extensionRole, bootstrap, roleNames: new Set(mapping.keys()), adopterExcluded, dropGrantee,
+    predefined: new Set(predefinedRoles), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor"),
+  };
 }
 
-function projectMemberships(edges, { role, mapping, grantor }, profile) {
+// Retained-to-retained reach along inherit (USAGE) or set (SET) edges.
+function retainedPaths(edges, retained, option) {
+  const paths = new Set();
+  for (const from of retained) {
+    for (const to of reachable(edges, from, (edge) => edge[option])) if (retained.has(to) && to !== from) paths.add(JSON.stringify([option, from, to]));
+  }
+  return paths;
+}
+
+function projectMemberships(edges, { role, mapping, grantor, predefined = new Set(), adopterExcluded = new Set() }, profile, preconditions = []) {
   const memberships = [];
+  const dropped = [];
   for (const edge of edges) {
+    if (predefined.has(edge.role) && mapping.has(edge.member) && mapping.has(edge.grantor)) {
+      if (mapping.get(edge.member)) {
+        // A predefined role is never replayed: the target must already hold the same direct edge (G1C-20).
+        preconditions.push({ role: edge.role, member: role(edge.member), admin: edge.admin, inherit: edge.inherit, set: edge.set });
+        continue;
+      }
+      if (!profile.providerMemberships.some((entry) => equal(entry, edge))) {
+        throw new RestoreFailure("profile", identified("excluded membership", edgeLabel(edge)));
+      }
+      dropped.push(edge);
+      continue;
+    }
     if (![edge.role, edge.member, edge.grantor].every((principal) => mapping.has(principal))) {
       throw new RestoreFailure("profile", identified("membership authority", edgeLabel(edge)));
     }
     if (!mapping.get(edge.role) || !mapping.get(edge.member)) {
-      if (!profile.providerMemberships.some((entry) => equal(entry, edge))) {
+      // An adopter-excluded endpoint drops its edges without a pin (G1C-16); provider edges need an exact pin (G1C-21).
+      const adopter = adopterExcluded.has(edge.role) || adopterExcluded.has(edge.member);
+      if (!adopter && !profile.providerMemberships.some((entry) => equal(entry, edge))) {
         throw new RestoreFailure("profile", identified("excluded membership", edgeLabel(edge)));
       }
+      dropped.push(edge);
       continue;
     }
     memberships.push({ ...edge, role: role(edge.role), member: role(edge.member), grantor: grantor(edge.grantor) });
+  }
+  // Path-closure guard: dropping an edge must not cut a path between two retained roles.
+  if (dropped.length) {
+    const retained = new Set([...mapping].filter(([, target]) => target).map(([name]) => name));
+    const kept = edges.filter((edge) => !dropped.includes(edge));
+    for (const option of ["inherit", "set"]) {
+      const before = retainedPaths(edges, retained, option);
+      const after = retainedPaths(kept, retained, option);
+      const lost = [...before].filter((path) => !after.has(path)).sort();
+      if (lost.length) {
+        const [, from, to] = JSON.parse(lost[0]);
+        throw new RestoreFailure("profile", identified("dropped membership path " + lost.length, from + " to " + to + " (" + option + ")"));
+      }
+    }
   }
   return memberships;
 }
@@ -262,11 +364,49 @@ function checkTranslationNames(authority, projector, existingRoles = []) {
   if (clash !== undefined) throw new RestoreFailure("catalogue", identified("setting translation", "schema " + clash));
 }
 
+// The ACL ALTER ... OWNER TO produces: entries of the old owner move to the new one and merge.
+function reownedAcl(acl, from, to) {
+  const merged = new Map();
+  for (const row of acl ?? []) {
+    const moved = { ...row, grantor: row.grantor === from ? to : row.grantor, grantee: row.grantee === from ? to : row.grantee };
+    const key = JSON.stringify([moved.grantor, moved.grantee, moved.privilege]);
+    const prior = merged.get(key);
+    merged.set(key, prior ? { ...prior, grantOption: prior.grantOption || moved.grantOption } : moved);
+  }
+  return sortRows([...merged.values()]);
+}
+
+// Schemas owned by the bootstrap role that translate to the profile's provider owner (G1C-19).
+export function providerOwnerSchemas(objects, profile) {
+  const providerOwner = profile.roles.find((role) => role.providerOwner)?.name;
+  const schemas = objects.filter(({ key: [kind], owner }) => kind === "schema" && owner === profile.bootstrapRole);
+  if (!providerOwner) return new Map();
+  const translated = new Map();
+  for (const [ordinal, { key: [, name] }] of schemas.entries()) {
+    const foreign = objects.find(({ key: [kind, schema], owner }) => kind !== "schema" && schema === name && owner && owner !== providerOwner);
+    if (foreign) throw new RestoreFailure("profile", identified("provider owner translation " + (ordinal + 1), name + ": " + objectLabel(foreign.key)));
+    translated.set(name, providerOwner);
+  }
+  return translated;
+}
+
 export function projectAuthority(authority, projector, profile,
   { preinstalledKeys = new Set(), roleMap = {}, definitions = [], receipts = [], facts = {}, existingRoles = [] } = {}) {
-  const { role, mapping } = projector;
-  const mapAcl = (acl, principal, label) => projectAcl(acl, principal, label);
-  const memberships = projectMemberships(authority.memberships, projector, profile);
+  const { role, mapping, dropGrantee = () => false } = projector;
+  const dropped = new Map();
+  // Grants to a dropped provider grantee vanish (G1C-17); `explicit` follows what remains.
+  const keepAcl = (acl) => acl && acl.filter((entry) => {
+    if (!dropGrantee(entry.grantee)) return true;
+    dropped.set(entry.grantee, (dropped.get(entry.grantee) ?? 0) + 1);
+    return false;
+  });
+  const settle = (row, kind, owner, fallback) => {
+    const acl = keepAcl(row.acl);
+    if (!acl || acl.length === (row.acl ?? []).length) return { explicit: row.explicit, acl: row.acl };
+    return { explicit: !equal(sortRows(acl), fallback ?? aclDefault(kind, owner)), acl };
+  };
+  const preconditions = [];
+  const memberships = projectMemberships(authority.memberships, projector, profile, preconditions);
   const settings = admitSettings(authority.settings, projector, profile, roleMap, receipts);
   if (settings.translated) checkTranslationNames(authority, projector, existingRoles);
   // Target-side guards for the runtime effect of a drop or translation.
@@ -274,28 +414,56 @@ export function projectAuthority(authority, projector, profile,
   facts.logStatementRoles = settings.droppedRows.filter(({ role: name, name: setting }) => name !== null && setting === "log_statement")
     .map(({ role: name }) => name);
   settingReaders(definitions, settings.dropped);
+  const translatedSchemas = providerOwnerSchemas(authority.objects, profile);
+  facts.translatedSchemas = translatedSchemas;
+  for (const schema of [...translatedSchemas.keys()].sort()) receipts.push("restore/provider-owner " + JSON.stringify({ schema }));
+  // Provider attributes the restore does not reproduce (G1C-30).
+  const stripped = new Map(profile.roles.filter(({ providerAttributes }) => providerAttributes).map(({ name, providerAttributes }) => [name, providerAttributes]));
+  const roles = authority.roles.filter(({ name }) => mapping.get(name)).map((entry) => {
+    const strip = stripped.get(entry.name) ?? [];
+    for (const attribute of strip.filter((name) => entry[name])) receipts.push("restore/provider-attribute " + JSON.stringify({ role: entry.name, attribute }));
+    return { ...entry, ...Object.fromEntries(strip.map((name) => [name, false])), name: role(entry.name) };
+  });
+  const database = settle(authority.database, "database", authority.database.owner);
+  const objects = authority.objects.map((entry) => {
+    const label = objectLabel(entry.key) + (entry.extension ? " [member of " + entry.extension + "]" : "");
+    if (entry.extension === "pg_trgm" && (entry.owner !== profile.bootstrapRole || entry.explicit)) {
+      throw new RestoreFailure("profile", identified("trusted extension member authority", label));
+    }
+    const providerOwner = entry.key[0] === "schema" && translatedSchemas.get(entry.key[1]);
+    if (providerOwner) entry = { ...entry, owner: providerOwner, acl: reownedAcl(entry.acl, profile.bootstrapRole, providerOwner) };
+    const owner = entry.extension === "pg_trgm"
+      ? (name, ref, identity) => name === profile.bootstrapRole ? projector.bootstrap : role(name, ref, identity)
+      : preinstalledKeys.has(JSON.stringify(entry.key)) ? projector.extensionRole : role;
+    const { explicit, acl } = settle(entry, entry.key[0], entry.owner);
+    return { ...entry, explicit, owner: owner(entry.owner, "retained object owner", label + " owner " + entry.owner), acl: projectAcl(acl, owner, label),
+      subjects: entry.subjects && sortRows(entry.subjects.map((principal) => role(principal, "policy subject", label + " subject " + principal))) };
+  });
+  // Default ACLs the bootstrap role owns only shape objects it would create on the source (G1C-18).
+  const bootstrapDefaults = authority.defaults.filter(({ owner }) => owner === profile.bootstrapRole);
+  if (bootstrapDefaults.length) receipts.push("restore/bootstrap-default-acl " + JSON.stringify({ rows: bootstrapDefaults.length }));
+  const defaults = authority.defaults.filter(({ owner }) => owner !== profile.bootstrapRole).flatMap((entry) => {
+    const label = "default ACL " + (entry.schema ?? "global") + " " + entry.kind;
+    const fallback = entry.schema === null ? aclDefault(entry.kind, entry.owner) : [];
+    const { explicit, acl } = settle({ ...entry, explicit: true }, entry.kind, entry.owner, fallback);
+    // A row whose remainder is the default would not exist on the target.
+    if (!explicit) return [];
+    return [{ ...entry, owner: role(entry.owner, "default ACL owner", label + " owner " + entry.owner), acl: projectAcl(acl, role, label) }];
+  });
+  for (const [grantee, count] of [...dropped].sort(([a], [b]) => a.localeCompare(b))) {
+    receipts.push("restore/dropped-grantee " + JSON.stringify({ role: grantee, entries: count }));
+  }
   return {
-    database: { ...authority.database, owner: role(authority.database.owner, "database owner"), acl: mapAcl(authority.database.acl, role, "database") },
-    roles: sortRows(authority.roles.filter(({ name }) => mapping.get(name)).map((entry) => ({ ...entry, name: role(entry.name) }))),
+    database: { ...authority.database, ...database, owner: role(authority.database.owner, "database owner"), acl: projectAcl(database.acl, role, "database") },
+    roles: sortRows(roles),
     memberships: sortRows(memberships),
     settings: settings.settings,
-    objects: sortRows(authority.objects.map((entry) => {
-      const label = objectLabel(entry.key) + (entry.extension ? " [member of " + entry.extension + "]" : "");
-      if (entry.extension === "pg_trgm" && (entry.owner !== profile.bootstrapRole || entry.explicit)) {
-        throw new RestoreFailure("profile", identified("trusted extension member authority", label));
-      }
-      const owner = entry.extension === "pg_trgm"
-        ? (name, ref, identity) => name === profile.bootstrapRole ? projector.bootstrap : role(name, ref, identity)
-        : preinstalledKeys.has(JSON.stringify(entry.key)) ? projector.extensionRole : role;
-      return { ...entry, owner: owner(entry.owner, "retained object owner", label + " owner " + entry.owner), acl: mapAcl(entry.acl, owner, label),
-        subjects: entry.subjects && sortRows(entry.subjects.map((principal) => role(principal, "policy subject", label + " subject " + principal))) };
-    })),
-    defaults: sortRows(authority.defaults.map((entry) => {
-      const label = "default ACL " + (entry.schema ?? "global") + " " + entry.kind;
-      return { ...entry, owner: role(entry.owner, "default ACL owner", label + " owner " + entry.owner), acl: mapAcl(entry.acl, role, label) };
-    })),
+    objects: sortRows(objects),
+    defaults: sortRows(defaults),
     // Projected rows the operator applies after verify; not part of the authority digest.
     ...(settings.deferred.length ? { deferredSettings: settings.deferred } : {}),
+    // Target preconditions for retained predefined-role edges (G1C-20); never replayed.
+    ...(preconditions.length ? { predefinedMemberships: sortRows(preconditions) } : {}),
   };
 }
 
@@ -309,7 +477,7 @@ const ROLE_OPTIONS = [
 ];
 const ALLOWED_MEMBERSHIP_OPTIONS = new Map([["ADMIN", "admin"], ["INHERIT", "inherit"], ["SET", "set"]]);
 
-function globalsParser() {
+function globalsParser(predefined = new Set()) {
   const roles = new Map();
   const attributes = new Set();
   const settings = [];
@@ -366,9 +534,10 @@ function globalsParser() {
       } else if (at(0) === "GRANT" && at(2) === "TO") {
         const roleName = nameAt(1);
         const role = roles.get(roleName);
-        if (!role) bad();
+        // A predefined role has no CREATE ROLE row; its grants are admitted by name (G1C-20).
+        if (!role && !predefined.has(roleName)) bad();
         const member = nameAt(3);
-        const edge = { role: roleName, member, admin: false, inherit: roles.get(member)?.inherit ?? role.inherit, set: true };
+        const edge = { role: roleName, member, admin: false, inherit: roles.get(member)?.inherit ?? role?.inherit ?? bad(), set: true };
         let index = 4;
         if (at(index) === "WITH") {
           index += 1;
@@ -395,9 +564,9 @@ function globalsParser() {
   };
 }
 
-export async function inspectGlobals(postgres, authority, mapping) {
+export async function inspectGlobals(postgres, authority, mapping, predefined = new Set()) {
   const { process, completion } = postgres.child("pg_dumpall", ["-w", "--globals-only", "--no-role-passwords", "--encoding=UTF8"], "source", ["ignore", "pipe", "ignore"]);
-  const grammar = globalsParser();
+  const grammar = globalsParser(predefined);
   try {
     for await (const _frame of frameArchive(process.stdout, grammar)) { /* admission only */ }
   } catch {
@@ -471,15 +640,43 @@ const PGCRYPTO_NATIVE_ROUTINES = new Map([
   ["pgp_armor_headers(text)", "1315596bc7c89ba7333b940c1bda94b35a47a68bd96d550d82ed4fb97e458082"],
 ]);
 
+// Stock native inventories of other declared extensions on PostgreSQL 17,
+// computed by the same rule from the pinned postgres:17 image (17.11).
+// `defaults` lifts the DEFAULT refusal for that pinned entry only.
+const UUID_OSSP_NATIVE_ROUTINES = new Map([
+  ["uuid_generate_v1()", "bd47d00c7d02f4363d179f3d7a4851647e136ec4740b1e76f7aa1ad35b16926c"],
+  ["uuid_generate_v1mc()", "a1c47f63c410aa15fc5c759556b705f9d708fdfa17a6c779404ca656919696df"],
+  ["uuid_generate_v3(uuid, text)", "8a844c40cc0a4b64d05b54c2939f4323d83bc0d195680cf9fe1b86b09ea762ce"],
+  ["uuid_generate_v4()", "11c0727987084697b1451267d0ad68c2b19ff2a39a600c0a980a4acdae4cc7bd"],
+  ["uuid_generate_v5(uuid, text)", "effebbcf6d91b7d7c2aded47f0f22b8cd76423cafff0310a19b6b0208b93b13c"],
+  ["uuid_nil()", "454d47dda4418e5bc20fe16049d10e2f1d36732a76f60b9a1809dc7379d7120c"],
+  ["uuid_ns_dns()", "a314bff7047a5025ac98644a2709d545fa57d087612276f6f3e6860cefaeded6"],
+  ["uuid_ns_oid()", "8c1f864ea3f95ad405fca5013756b374c23d7875e5b5f12ca602016be3337b84"],
+  ["uuid_ns_url()", "7ad6bd172e1a913a430d56b4f86e0b4d628428cefe94d5fcc02b29b5dd1a20de"],
+  ["uuid_ns_x500()", "226fa47aa88fb67af8466725bd5ce9e1b54d38e7f4c86dc5e6dfb7555dcfffb3"],
+]);
+const PG_STAT_STATEMENTS_NATIVE_ROUTINES = new Map([
+  ["pg_stat_statements(boolean)", "49497b4017a91dde9a5c776f8d17e47d9953d7ad9b8ad3e04791574aa8af66f9"],
+  ["pg_stat_statements_info()", "ab9170263335f750d63e98ddd40bbeb9df39344846319769f75398e8ac0794c1"],
+  ["pg_stat_statements_reset(oid, oid, bigint, boolean)", "a4354626858cb8f8345defd483825f7f5598986db3ecf8b77d89e8780c2eb0eb"],
+]);
+// pgaudit 17.1 is not in the stock image; its pins are added once read from its upstream tag.
+const NATIVE_INVENTORIES = new Map([
+  [JSON.stringify(["pgcrypto", PGCRYPTO_VERSION]), { routines: PGCRYPTO_NATIVE_ROUTINES }],
+  [JSON.stringify(["uuid-ossp", "1.1"]), { routines: UUID_OSSP_NATIVE_ROUTINES }],
+  [JSON.stringify(["pg_stat_statements", "1.11"]), { routines: PG_STAT_STATEMENTS_NATIVE_ROUTINES, defaults: true }],
+]);
+
 const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, extensions) => {
-  const pinned = extension === "pgcrypto" && PGCRYPTO_NATIVE_ROUTINES.get(key[2] + "(" + key[3] + ")");
+  const installed = extensions.find(({ name }) => name === extension);
+  const inventory = installed && NATIVE_INVENTORIES.get(JSON.stringify([installed.name, installed.version]));
+  const pinned = inventory?.routines.get(key[2] + "(" + key[3] + ")");
   // pg_get_functiondef renders the schema bare or double-quoted; the pinned hash covers the rest.
   const head = /^CREATE OR REPLACE FUNCTION ([a-z_][a-z0-9_$]*|"(?:[^"]|"")+")\./u.exec(definition.sql);
   const schema = head?.[1].startsWith('"') ? head[1].slice(1, -1).replaceAll('""', '"') : head?.[1];
   return Boolean(pinned) && preinstalledKeys.has(JSON.stringify(key)) && schema === key[1]
-    && extensions.some(({ name, version }) => name === "pgcrypto" && version === PGCRYPTO_VERSION)
     && definition.language === "c" && definition.kind === "f" && definition.settings === null
-    && !/\bDEFAULT\b/iu.test(definition.arguments ?? "DEFAULT")
+    && (inventory.defaults || !/\bDEFAULT\b/iu.test(definition.arguments ?? "DEFAULT"))
     && sha256Bytes(definition.sql.slice(head[0].length)) === pinned;
 };
 

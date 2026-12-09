@@ -8,13 +8,13 @@ import { credentialsScoped, fingerprint } from "./fixtures/managed-restore/clien
 import { archiveEnvironment, assertDistinctRestoreClusters, extensionDeclarationShape, parseRestoreArgs, readRestoreInputs, restoreConnectionEnvironment, roleMapShape, sha256Bytes } from "./managed-restore-input.mjs";
 import { RestorePostgres } from "./managed-restore-pg.mjs";
 import { checkDeclarationExclusions, profileShape } from "./managed-restore.mjs";
-import { checkExtensionInventory, checkExtensionRoot, checkSettings, effectivePrivileges, extensionPairReceipts, inspectComment } from "./managed-restore-catalog.mjs";
+import { aclDefault, checkExtensionInventory, checkExtensionRoot, checkSettings, effectivePrivileges, extensionPairReceipts, inspectComment } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, archiveToc, frameArchive, inspectArchiveAcl, readSettingTokens, sqlTokens } from "./managed-restore-stream.mjs";
 import {
-  admitSettings, inspectProfile, inspectRoutineBodies, projectAuthority, projectRoles, proveFenceDelta, roleGrantSql, roleRevokeSql,
-  settingPrefixDenylist, settingReaders, triggerSignature,
+  admitSettings, inspectProfile, inspectRoutineBodies, projectAuthority, projectRoles, proveFenceDelta, providerOwnerSchemas, providerSideKeys,
+  roleGrantSql, roleRevokeSql, selectSchemas, settingPrefixDenylist, settingReaders, triggerSignature,
 } from "./managed-restore-authority.mjs";
-import { applyTarget, checkSettingGuards, compareDeclaredTarget, inspectTarget, targetPlan } from "./managed-restore-target.mjs";
+import { applyTarget, checkSettingGuards, checkTranslatedCells, compareDeclaredTarget, inspectTarget, targetPlan, withPredefined } from "./managed-restore-target.mjs";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
@@ -3293,7 +3293,7 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
 
     const catalogue = (overrides: object) => ({ extensions: [], eventTriggers: [], roles: [], ...overrides });
     const declarations = { targetProvidedExtensions: [] };
-    expect(() => inspectProfile(catalogue({ extensions: [{ name: "pg_cron", schema: "pg_catalog", owner: "supabase_admin", config: true, version: "1.6" }] }), hosted, declarations))
+    expect(() => inspectProfile(catalogue({ extensions: [{ name: "pg_cron", schema: "public", owner: "supabase_admin", config: true, version: "1.6" }] }), hosted, declarations))
       .toThrow("restore/profile (extension 1 pg_cron)");
     expect(() => inspectProfile(catalogue({ roles: [{ name: "rogue_admin", super: true }] }), hosted, declarations)).toThrow("restore/profile (superuser role 1 rogue_admin)");
     const trigger = { name: "fixture_watch", owner: "supabase_admin", event: "ddl_command_end", enabled: "O", tags: null, routine: "extensions.w()", extension: null, routineDefinition: "body" };
@@ -3307,8 +3307,9 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     const project = (objects: object[]) => () => projectAuthority(authority([], objects), projectorFor(), hosted);
     expect(project([owned(["routine", "extensions", "audit_handler", "text[]"], "supabase_admin", "audit_ext")]))
       .toThrow("restore/profile (retained object owner routine extensions.audit_handler(text[]) [member of audit_ext] owner supabase_admin)");
-    expect(project([owned(["r", "public", "t", ""], "postgres", null, [{ grantor: "postgres", grantee: "dashboard_user", privilege: "SELECT", grantOption: false }])]))
-      .toThrow("restore/profile (ACL grantee table public.t grantee dashboard_user)");
+    // A grant to the bootstrap role is never dropped (G1C-17).
+    expect(project([owned(["r", "public", "t", ""], "postgres", null, [{ grantor: "postgres", grantee: "supabase_admin", privilege: "SELECT", grantOption: false }])]))
+      .toThrow("restore/profile (ACL grantee table public.t grantee supabase_admin)");
     expect(project([{ ...owned(["policy", "public", "t", "p"], "postgres"), owner: null, subjects: ["dashboard_user"] }]))
       .toThrow("restore/profile (policy subject policy p on public.t subject dashboard_user)");
   });
@@ -3416,5 +3417,277 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     for (const literal of [String.raw`'app.settings.jwt\x5gexp'`, String.raw`'C:\path'`, String.raw`'\u12'`]) {
       expect(() => settingReaders([view(literal)], ["app.settings.jwt_exp"])).not.toThrow();
     }
+  });
+});
+
+describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, G1C-30)", () => {
+  const hosted = JSON.parse(readFileSync("config/managed-restore/hosted-supabase-v1.json", "utf8"));
+  const providerRoles = ["supabase_admin", "postgres", "authenticator", "supabase_auth_admin", "dashboard_user", "service_role", "anon"];
+  const roleRows = providerRoles.map((name) => ({ name, bootstrap: name === "supabase_admin", super: name === "supabase_admin" }));
+  const map = (roles: object[] = []) => ({ version: 1, roles: [{ source: "app_role", action: "preserve" }, ...roles] });
+  const edge = (role: string, member: string, options: Partial<{ grantor: string; admin: boolean; inherit: boolean; set: boolean }> = {}) =>
+    ({ role, member, grantor: "supabase_admin", admin: false, inherit: true, set: true, ...options });
+  const classify = ({ extra = [] as string[], roles = [] as object[], memberships = [] as object[], adopterRoles = [] as string[],
+    predefinedRoles = [] as string[], receipts = [] as string[] } = {}) => projectRoles(
+    [...roleRows, ...["app_role", ...extra].map((name) => ({ name }))], hosted, map(roles),
+    { admin: "after_admin", bootstrap: "restore_bootstrap", memberships, adopterRoles, predefinedRoles, receipts });
+  const schemaRow = (name: string, owner = "postgres", acl: object[] | null = null) =>
+    ({ key: ["schema", name, name, ""], owner, explicit: Boolean(acl), acl, subjects: null, extension: null });
+  const table = (schema: string, name: string, owner = "postgres", acl: object[] | null = null) =>
+    ({ key: ["r", schema, name, ""], owner, explicit: Boolean(acl), acl, subjects: null, extension: null });
+  const grant = (grantor: string, grantee: string | null, privilege: string, grantOption = false) => ({ grantor, grantee, privilege, grantOption });
+  const authority = ({ objects = [schemaRow("public")] as object[], memberships = [] as object[], defaults = [] as object[],
+    roles = roleRows.map(({ name }) => ({ name })) as object[], database = { owner: "postgres", comment: null, explicit: false, acl: [] } as object } = {}) =>
+    ({ database, roles: [...roles, { name: "app_role" }], memberships, settings: [], objects, defaults });
+  const project = (input: object, projector = classify(), receipts: string[] = [], facts: Record<string, unknown> = {}) =>
+    projectAuthority(authority(input), projector, hosted, { receipts, facts });
+
+  it("pins the Auth helper routines without a role-map entry (G1C-10)", () => {
+    const helpers = hosted.routineExceptions.map(({ key }: { key: string[] }) => key[2]).sort();
+    expect(helpers).toEqual(["email", "jwt", "role", "uid"]);
+    for (const entry of hosted.routineExceptions) {
+      expect(entry).toMatchObject({ searchPath: null, authMigration: "20261116120000" });
+      expect(entry.definitionSha256).toMatch(/^[a-f0-9]{64}$/u);
+    }
+    // Same body, unpinned: the path rule refuses; the profile pin admits it with no role-map exception.
+    const body = "\n  select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid\n";
+    const sql = "CREATE OR REPLACE FUNCTION auth.uid()\n RETURNS uuid\n LANGUAGE sql\n STABLE\nAS $function$" + body + "$function$\n";
+    const object = { key: ["routine", "auth", "uid", ""], extension: null, definition: { kind: "f", language: "sql", parsed: false, body, sql, settings: null } };
+    const scan = (profile: object) => () => inspectRoutineBodies([schemaRow("auth"), object], classify(), profile, [], new Set(), [], { settingPrefixes: null });
+    expect(scan({ ...hosted, routineExceptions: [] })).toThrow(" unpinned search_path ");
+    expect(scan({ ...hosted, routineExceptions: [{ key: object.key, searchPath: null, definitionSha256: sha256Bytes(sql) }] })).not.toThrow();
+    expect(scan({ ...hosted, routineExceptions: [{ key: object.key, searchPath: null, definitionSha256: sha256Bytes(sql + " ") }] })).toThrow(" unpinned search_path ");
+  });
+
+  it("excludes pg_cron and pg_net roots in their pinned root namespace and refuses a member outside the excluded schemas (G1C-12)", () => {
+    const declarations = { targetProvidedExtensions: [] };
+    const cron = { name: "pg_cron", schema: "pg_catalog", owner: "supabase_admin", config: true, version: "1.6" };
+    const net = { name: "pg_net", schema: "extensions", owner: "supabase_admin", config: false, version: "0.14" };
+    const member = (extension: string, schema: string | null, identity: string) => ({ extension, type: "function", identity, schema });
+    const inspect = (extensions: object[], extensionMembers: object[]) => () =>
+      inspectProfile({ extensions, eventTriggers: [], roles: [], objects: [], extensionMembers }, hosted, declarations);
+    expect(inspect([cron, net], [member("pg_cron", "cron", "cron.schedule(text,text)"), member("pg_net", "net", "net.http_get(text)")])).not.toThrow();
+    expect(inspect([{ ...cron, schema: "public" }], [])).toThrow("restore/profile (extension 1 pg_cron)");
+    expect(inspect([cron], [member("pg_cron", "cron", "cron.job"), member("pg_cron", "pg_catalog", "pg_catalog.cron_x()")]))
+      .toThrow("restore/profile (excluded extension member 2 pg_cron: function pg_catalog.cron_x())");
+    expect(inspect([net], [member("pg_net", "extensions", "extensions.http_get(text)")]))
+      .toThrow("restore/profile (excluded extension member 1 pg_net: function extensions.http_get(text))");
+    expect(inspect([net], [{ extension: "pg_net", type: "event trigger", identity: "x", schema: null }])).toThrow("restore/profile (excluded extension member 1 pg_net: event trigger x)");
+    expect(inspect([net], [{ extension: "pg_net", type: "cast", identity: "(net.t AS json)", schema: null }])).not.toThrow();
+    // Selection is unchanged: the root namespace stays selectable, a member schema does not.
+    expect(profileShape({ ...hosted, excludedExtensions: [{ name: "pg_net", schemas: ["net"], rootSchema: "net" }] })).toBe(false);
+    const namespaces = ["public", "private", "auth", "supabase_migrations", "openlup_admin", "extensions", "cron"];
+    expect(selectSchemas(namespaces, ["extensions"], hosted, [])).toContain("extensions");
+    expect(() => selectSchemas(namespaces, ["cron"], hosted, [])).toThrow("restore/selection (requested schema)");
+    // A routine that references cron. still refuses.
+    const sql = "CREATE OR REPLACE FUNCTION public.f()\n RETURNS void\n LANGUAGE plpgsql\n SET search_path TO 'pg_catalog'\nAS $function$BEGIN PERFORM cron.schedule('x', 'y'); END$function$\n";
+    const routine = { key: ["routine", "public", "f", ""], extension: null, definition: { kind: "f", language: "plpgsql", parsed: false, body: "BEGIN PERFORM cron.schedule('x', 'y'); END", sql, settings: ["search_path=pg_catalog"] } };
+    expect(() => inspectRoutineBodies([schemaRow("public"), routine], classify(), hosted, [], new Set(), [], { settingPrefixes: null })).toThrow(" excluded schema cron ");
+  });
+
+  it("admits a trigram root owned by the bootstrap role; member ACLs stay default (G1C-13)", () => {
+    const declarations = { targetProvidedExtensions: [] };
+    const trgm = (owner: string) => ({ name: "pg_trgm", schema: "public", owner, config: false, version: hosted.pgTrgmVersions[0] });
+    const inspect = (owner: string) => () => inspectProfile({ extensions: [trgm(owner)], eventTriggers: [], roles: [], objects: [], extensionMembers: [] }, hosted, declarations);
+    expect(inspect("postgres")).not.toThrow();
+    expect(inspect("supabase_admin")).not.toThrow();
+    expect(inspect("app_role")).toThrow("restore/profile (extension 1 pg_trgm)");
+    // The member half is not admitted: hosted members carry grant-option entries (Q4), so any explicit member ACL refuses.
+    const base = aclDefault("routine", "supabase_admin");
+    const fn = { key: ["routine", "public", "similarity", "text, text"], owner: "supabase_admin", explicit: true,
+      acl: [...base, grant("supabase_admin", "app_role", "EXECUTE")], subjects: null, extension: "pg_trgm" };
+    expect(() => project({ objects: [schemaRow("public"), fn] }))
+      .toThrow("restore/profile (trusted extension member authority routine public.similarity(text, text) [member of pg_trgm])");
+  });
+
+  it("admits stock native routines of pinned declared extension versions only (G1C-14)", () => {
+    const native = (schema: string, name: string, args: string, signature: string, sql: string, extension: string) => ({
+      key: ["routine", schema, name, signature], extension,
+      definition: { kind: "f", language: "c", parsed: false, body: "", sql, settings: null, arguments: args },
+    });
+    const nil = native("extensions", "uuid_nil", "", "", "CREATE OR REPLACE FUNCTION extensions.uuid_nil()\n RETURNS uuid\n LANGUAGE c\n IMMUTABLE PARALLEL SAFE STRICT\nAS '$libdir/uuid-ossp', $function$uuid_nil$function$\n", "uuid-ossp");
+    const resetArgs = "userid oid DEFAULT 0, dbid oid DEFAULT 0, queryid bigint DEFAULT 0, minmax_only boolean DEFAULT false";
+    const reset = native("extensions", "pg_stat_statements_reset", resetArgs, "oid, oid, bigint, boolean",
+      "CREATE OR REPLACE FUNCTION extensions.pg_stat_statements_reset(" + resetArgs + ")\n RETURNS timestamp with time zone\n LANGUAGE c\n PARALLEL SAFE STRICT\nAS '$libdir/pg_stat_statements', $function$pg_stat_statements_reset_1_11$function$\n", "pg_stat_statements");
+    const extensions = [{ name: "uuid-ossp", version: "1.1" }, { name: "pg_stat_statements", version: "1.11" }];
+    const scan = (object: { key: string[] }, versions = extensions) => () => inspectRoutineBodies([schemaRow("extensions"), object], classify(), hosted, [],
+      new Set([JSON.stringify(object.key)]), versions, { settingPrefixes: null });
+    expect(scan(nil)).not.toThrow();
+    expect(scan(reset)).not.toThrow();
+    expect(scan({ ...nil, definition: { ...nil.definition, sql: nil.definition.sql.replace("STRICT", "STRICT ") } })).toThrow(" language ");
+    expect(scan({ ...nil, key: ["routine", "extensions", "uuid_rogue", ""], definition: { ...nil.definition, sql: nil.definition.sql.replaceAll("uuid_nil", "uuid_rogue") } }))
+      .toThrow(" language ");
+    expect(scan(nil, [{ name: "uuid-ossp", version: "1.0" }])).toThrow(" language ");
+    expect(scan(reset, [{ name: "pg_stat_statements", version: "1.10" }])).toThrow(" language ");
+    // DEFAULT stays refused for an inventory without `defaults`.
+    const defaulted = { ...nil, definition: { ...nil.definition, arguments: "x integer DEFAULT 0" } };
+    expect(scan(defaulted)).toThrow(" language ");
+  });
+
+  it("classifies only pinned, uncallable, bootstrap-owned event-trigger handlers as provider-side (G1C-15)", () => {
+    const routineDefinition = "CREATE OR REPLACE FUNCTION extensions.watch()\n RETURNS event_trigger\n LANGUAGE plpgsql\nAS $function$BEGIN END$function$\n";
+    const trigger = { name: "watch", owner: "supabase_admin", event: "ddl_command_end", enabled: "O", tags: null, routine: "extensions.watch()",
+      extension: null, routineDefinition, returnsEventTrigger: true, handlerOid: 9001 };
+    const handler = { key: ["routine", "extensions", "watch", ""], oid: 9001, owner: "supabase_admin", extension: null, definition: { sql: routineDefinition } };
+    const profile = { ...hosted, eventTriggers: [{ ...trigger, definitionSha256: triggerSignature(trigger), routineSha256: sha256Bytes(routineDefinition) }] };
+    const keys = (catalogue: object, pins = profile) => [...providerSideKeys({ eventTriggers: [trigger], objects: [handler], ...catalogue }, pins).keys()];
+    expect(keys({})).toEqual([JSON.stringify(handler.key)]);
+    expect(keys({ eventTriggers: [{ ...trigger, returnsEventTrigger: false }] })).toEqual([]);
+    expect(keys({ objects: [{ ...handler, owner: "postgres" }] })).toEqual([]);
+    expect(keys({ objects: [{ ...handler, definition: { sql: routineDefinition + " " } }] })).toEqual([]);
+    expect(keys({}, hosted)).toEqual([]);
+    expect(keys({ eventTriggers: [{ ...trigger, enabled: "D" }] })).toEqual([]);
+    // Drift still refuses at the profile check.
+    expect(() => inspectProfile({ extensions: [], roles: [], objects: [], eventTriggers: [{ ...trigger, routineDefinition: routineDefinition + " " }] }, profile,
+      { targetProvidedExtensions: [] })).toThrow("restore/profile (event trigger 1 watch ");
+    // The archive drops the handler's FUNCTION, ACL and COMMENT entries and nothing else.
+    const toc = ["1; 1255 9001 FUNCTION extensions watch() supabase_admin", "2; 0 0 ACL extensions FUNCTION watch() supabase_admin",
+      "3; 0 0 COMMENT extensions FUNCTION watch() supabase_admin", "4; 1255 9002 FUNCTION extensions other() supabase_admin"].join("\n");
+    expect(archiveToc(toc, new Set(["supabase_admin"]), hosted, [], null, [handler]).keep).toEqual(["4; 1255 9002 FUNCTION extensions other() supabase_admin"]);
+    expect(archiveToc(toc, new Set(["supabase_admin"]), hosted, [], null, []).keep).toHaveLength(4);
+  });
+
+  it("excludes an adopter-declared unlisted role with a path-closure guard (G1C-16)", () => {
+    const receipts: string[] = [];
+    const exclude = [{ source: "legacy_role", action: "exclude" }];
+    const projector = classify({ extra: ["legacy_role"], roles: exclude, receipts });
+    expect(projector.mapping.get("legacy_role")).toBeNull();
+    expect(receipts).toEqual(['restore/adopter-exclusion {"role":"legacy_role"}']);
+    expect(() => classify({ extra: ["legacy_role"] })).toThrow("restore/profile (role 9 legacy_role)");
+    expect(() => classify({ extra: ["legacy_role"], roles: exclude, adopterRoles: ["legacy_role"] })).toThrow("restore/profile (role exclusion 9 legacy_role)");
+    expect(() => classify({ roles: [{ source: "authenticator", action: "exclude" }] })).toThrow("restore/profile (role exclusion 3 authenticator)");
+    const legacy = (memberships: object[], objects: object[] = [schemaRow("public")]) => () =>
+      project({ memberships, objects }, classify({ extra: ["legacy_role"], roles: exclude, memberships }));
+    expect(legacy([edge("legacy_role", "app_role", { grantor: "postgres" })])).not.toThrow();
+    // A -> R -> B: the retained path from app_role to authenticator runs through the excluded role.
+    expect(legacy([edge("legacy_role", "app_role", { grantor: "postgres" }), edge("authenticator", "legacy_role", { grantor: "postgres" })]))
+      .toThrow("restore/profile (dropped membership path 1 app_role to authenticator (inherit))");
+    expect(legacy([edge("legacy_role", "app_role", { grantor: "postgres", inherit: false }), edge("authenticator", "legacy_role", { grantor: "postgres", inherit: false })]))
+      .toThrow("restore/profile (dropped membership path 1 app_role to authenticator (set))");
+    // A reference from a selected object still refuses; the grantee is not dropped.
+    expect(legacy([], [table("public", "t", "postgres", [...aclDefault("r", "postgres"), grant("postgres", "legacy_role", "SELECT")])]))
+      .toThrow("restore/profile (ACL grantee table public.t grantee legacy_role)");
+  });
+
+  it("drops grants to profile-excluded provider roles no retained role reaches (G1C-17)", () => {
+    const receipts: string[] = [];
+    const acl = [...aclDefault("r", "postgres"), grant("postgres", "dashboard_user", "SELECT")];
+    const projected = project({ objects: [schemaRow("public"), table("public", "t", "postgres", acl)],
+      defaults: [{ schema: "public", owner: "postgres", kind: "r", acl: [grant("postgres", "dashboard_user", "SELECT")] }],
+      database: { owner: "postgres", comment: null, explicit: true, acl: [...aclDefault("database", "postgres"), grant("postgres", "dashboard_user", "CONNECT")] } }, classify(), receipts);
+    expect(projected.objects.find(({ key }: { key: string[] }) => key[0] === "r")).toMatchObject({ explicit: false });
+    expect(projected.defaults).toEqual([]);
+    expect(projected.database.explicit).toBe(false);
+    expect(receipts).toContain('restore/dropped-grantee {"role":"dashboard_user","entries":3}');
+    // A remainder that differs from the default keeps the object explicit.
+    const kept = project({ objects: [schemaRow("public"), table("public", "t", "postgres", [...acl, grant("postgres", "anon", "SELECT")])] });
+    expect(kept.objects.find(({ key }: { key: string[] }) => key[0] === "r")).toMatchObject({ explicit: true });
+    // Reachable through any edge, including an admin-only one: refuses.
+    for (const options of [{}, { inherit: false, set: false, admin: true }]) {
+      const memberships = [edge("dashboard_user", "anon", { grantor: "supabase_admin", ...options })];
+      expect(() => project({ objects: [schemaRow("public"), table("public", "t", "postgres", acl)], memberships: [] }, classify({ memberships })))
+        .toThrow("restore/profile (ACL grantee table public.t grantee dashboard_user)");
+    }
+    // The archive renders a grant to dropped grantees as empty and refuses a mixed list.
+    const statement = (sql: string) => archiveGrammar({
+      objects: [{ ...table("public", "t", "postgres", [...acl, grant("postgres", "anon", "SELECT")]), definition: {}, initialAcl: [] }],
+      extensions: new Map(), projectRole: (name: string) => ({ anon: "anon", postgres: "after_admin" } as Record<string, string>)[name],
+      targetProfile: "stock", stripGrantor: () => false, data: false, admin: "after_admin",
+      dropGrantee: classify().dropGrantee, bootstrapRole: "supabase_admin",
+    }).statement(sql, "statement 1");
+    expect(statement("GRANT SELECT ON TABLE public.t TO dashboard_user;").sql).toBe("");
+    expect(() => statement("GRANT SELECT ON TABLE public.t TO dashboard_user,anon;")).toThrow("restore/stream (statement 1");
+    expect(statement("GRANT SELECT ON TABLE public.t TO anon;").sql).toContain("anon");
+  });
+
+  it("drops bootstrap-owned default ACL rows only (G1C-18)", () => {
+    const receipts: string[] = [];
+    const rows = [{ schema: "public", owner: "supabase_admin", kind: "r", acl: [grant("supabase_admin", "anon", "SELECT")] },
+      { schema: "public", owner: "postgres", kind: "r", acl: [grant("postgres", "anon", "SELECT")] }];
+    expect(project({ defaults: rows }, classify(), receipts).defaults).toEqual([{ ...rows[1], owner: "after_admin", acl: [grant("after_admin", "anon", "SELECT")] }]);
+    expect(receipts).toContain('restore/bootstrap-default-acl {"rows":1}');
+    expect(() => project({ defaults: [{ ...rows[0], owner: "dashboard_user", acl: [grant("dashboard_user", "anon", "SELECT")] }] }))
+      .toThrow("restore/profile (default ACL owner default ACL public r owner dashboard_user)");
+    const statement = (sql: string) => archiveGrammar({
+      objects: [schemaRow("public")], defaults: rows, extensions: new Map(),
+      projectRole: (name: string) => ({ anon: "anon", postgres: "after_admin" } as Record<string, string>)[name],
+      targetProfile: "stock", stripGrantor: () => false, data: false, admin: "after_admin", bootstrapRole: "supabase_admin",
+    }).statement(sql, "statement 1");
+    expect(statement("ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT SELECT ON TABLES TO anon;").sql).toBe("");
+    expect(() => statement("ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT INSERT ON TABLES TO anon;")).toThrow("restore/stream");
+    expect(statement("ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO anon;").sql).toContain("after_admin");
+  });
+
+  it("translates a bootstrap-owned schema to the provider owner only when it owns every object (G1C-19)", () => {
+    const receipts: string[] = [];
+    const facts: Record<string, unknown> = {};
+    const authAcl = [...aclDefault("n", "supabase_admin"), grant("supabase_admin", "supabase_auth_admin", "USAGE"), grant("supabase_admin", "anon", "USAGE")];
+    const objects = [schemaRow("public"), schemaRow("auth", "supabase_admin", authAcl), table("auth", "users", "supabase_auth_admin")];
+    const projected = project({ objects }, classify(), receipts, facts);
+    expect(receipts).toContain('restore/provider-owner {"schema":"auth"}');
+    const auth = projected.objects.find(({ key }: { key: string[] }) => key[1] === "auth" && key[0] === "schema");
+    expect(auth.owner).toBe("supabase_auth_admin");
+    expect(auth.acl).toEqual([grant("supabase_auth_admin", "anon", "USAGE"), ...aclDefault("n", "supabase_auth_admin")].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+    expect([...(facts.translatedSchemas as Map<string, string>)]).toEqual([["auth", "supabase_auth_admin"]]);
+    expect(() => providerOwnerSchemas([...objects, table("auth", "audit", "app_role")], hosted))
+      .toThrow("restore/profile (provider owner translation 1 auth: table auth.audit)");
+    expect(providerOwnerSchemas(objects, { ...hosted, roles: hosted.roles.map(({ providerOwner: _owner, ...role }: { providerOwner?: boolean }) => role) }).size).toBe(0);
+    expect(profileShape({ ...hosted, roles: hosted.roles.map((role: { name: string }) => role.name === "anon" ? { ...role, providerOwner: true } : role) })).toBe(false);
+    expect(profileShape({ ...hosted, roles: hosted.roles.map((role: { name: string }) => role.name === "dashboard_user" ? { ...role, providerOwner: true } : role) })).toBe(false);
+    // Cell rule: owners and frozen heirs hold every right; every other role equals F0.
+    const key = ["schema", "auth", "auth", ""];
+    const translated = { owners: ["supabase_auth_admin"], cells: [{ key, cells: [["anon", "0100"], ["supabase_auth_admin", "0000"], [null, "0000"]] }] };
+    expect(() => checkTranslatedCells([{ key, cells: [["anon", "0100"], ["supabase_auth_admin", "1111"], [null, "0000"]] }], translated)).not.toThrow();
+    expect(() => checkTranslatedCells([{ key, cells: [["anon", "1111"], ["supabase_auth_admin", "1111"], [null, "0000"]] }], translated))
+      .toThrow("restore/parity (translated schema privileges auth anon)");
+    expect(() => checkTranslatedCells([{ key, cells: [["anon", "0100"], ["supabase_auth_admin", "0111"], [null, "0000"]] }], translated))
+      .toThrow("restore/parity (translated schema privileges auth supabase_auth_admin)");
+  });
+
+  it("admits predefined-role edges as target preconditions or exact pins, never replays (G1C-20, G1C-21)", () => {
+    const monitor = edge("pg_monitor", "service_role", { grantor: "supabase_admin", inherit: true, set: true });
+    const projected = project({ memberships: [monitor] }, classify({ predefinedRoles: ["pg_monitor"], memberships: [monitor] }));
+    expect(projected.memberships).toEqual([]);
+    expect(projected.predefinedMemberships).toEqual([{ role: "pg_monitor", member: "service_role", admin: false, inherit: true, set: true }]);
+    expect(() => project({ memberships: [monitor] }, classify({ memberships: [monitor] }))).toThrow("restore/profile (membership authority service_role in pg_monitor (grantor supabase_admin))");
+    const excluded = edge("pg_monitor", "dashboard_user");
+    expect(() => project({ memberships: [excluded] }, classify({ predefinedRoles: ["pg_monitor"] }))).toThrow("restore/profile (excluded membership dashboard_user in pg_monitor (grantor supabase_admin))");
+    const pinned = { ...hosted, providerMemberships: [excluded] };
+    expect(projectAuthority(authority({ memberships: [excluded] }), classify({ predefinedRoles: ["pg_monitor"] }), pinned).memberships).toEqual([]);
+    expect(() => projectAuthority(authority({ memberships: [{ ...excluded, admin: true }] }), classify({ predefinedRoles: ["pg_monitor"] }), pinned))
+      .toThrow("restore/profile (excluded membership dashboard_user in pg_monitor");
+    // Provider edge with an excluded endpoint (G1C-21): exact pin only.
+    const provider = edge("authenticator", "dashboard_user");
+    expect(projectAuthority(authority({ memberships: [provider] }), classify(), { ...hosted, providerMemberships: [provider] }).memberships).toEqual([]);
+    expect(() => projectAuthority(authority({ memberships: [{ ...provider, set: false }] }), classify(), { ...hosted, providerMemberships: [provider] }))
+      .toThrow("restore/profile (excluded membership dashboard_user in authenticator");
+    // Target precondition: a direct edge with equal options.
+    const wanted = { roles: [], memberships: [], predefinedMemberships: projected.predefinedMemberships };
+    const row = { role: "pg_monitor", member: "service_role", grantor: "target_admin", admin: false, inherit: true, set: true };
+    expect(withPredefined(wanted, [row]).expected.memberships).toEqual([row]);
+    for (const rows of [[], [{ ...row, admin: true }], [{ ...row, inherit: false }], [{ ...row, role: "pg_read_all_data" }]]) {
+      expect(() => withPredefined(wanted, rows)).toThrow("restore/target (predefined membership 1 service_role in pg_monitor)");
+    }
+    const adminWanted = { ...wanted, predefinedMemberships: [{ ...wanted.predefinedMemberships[0], admin: true }] };
+    expect(() => withPredefined(adminWanted, [row])).toThrow("restore/target (predefined membership 1 service_role in pg_monitor)");
+    // Predefined roles are not added to the role mapping, so ACLs naming them still refuse.
+    expect(() => project({ objects: [schemaRow("public"), table("public", "t", "postgres", [...aclDefault("r", "postgres"), grant("postgres", "pg_monitor", "SELECT")])] },
+      classify({ predefinedRoles: ["pg_monitor"] }))).toThrow("restore/profile (ACL grantee table public.t grantee pg_monitor)");
+  });
+
+  it("strips only listed provider role attributes (G1C-30)", () => {
+    const receipts: string[] = [];
+    const roles = roleRows.map(({ name }) => ({ name, createRole: name === "supabase_auth_admin", replication: name === "postgres", createDb: name === "authenticator" }));
+    const projected = project({ roles }, classify(), receipts);
+    const byName = (name: string) => projected.roles.find((role: { name: string }) => role.name === name);
+    expect(byName("supabase_auth_admin")).toMatchObject({ createRole: false });
+    expect(byName("after_admin")).toMatchObject({ replication: false });
+    expect(byName("authenticator")).toMatchObject({ createDb: true });
+    expect(receipts).toEqual(expect.arrayContaining(['restore/provider-attribute {"role":"supabase_auth_admin","attribute":"createRole"}',
+      'restore/provider-attribute {"role":"postgres","attribute":"replication"}']));
+    const withAttributes = (name: string, providerAttributes: unknown) => profileShape({ ...hosted,
+      roles: hosted.roles.map((role: { name: string }) => role.name === name ? { ...role, providerAttributes } : role) });
+    expect(withAttributes("anon", ["createDb"])).toBe(true);
+    for (const value of [["super"], ["bypass"], [], ["createDb", "createDb"], "createDb"]) expect(withAttributes("anon", value)).toBe(false);
   });
 });

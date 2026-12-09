@@ -10,10 +10,10 @@ import {
 import { RestoreFailure, RestorePostgres } from "./managed-restore-pg.mjs";
 import {
   authorityDigest, inspectGlobals, inspectProfile, inspectRoutineBodies, orderedMemberships, projectAuthority,
-  projectRoles, proveFenceDelta, selectSchemas, settingPrefixDenylist, triggerSignature,
+  projectRoles, proveFenceDelta, providerSideKeys, selectSchemas, settingPrefixDenylist, triggerSignature,
 } from "./managed-restore-authority.mjs";
 import {
-  canonical, collectCatalogue, effectivePrivileges, equal, evidence, extensionFailure, extensionPairReceipts, hash, inspectDeclaredExtensions,
+  canonical, collectCatalogue, effectiveAuthority, equal, evidence, extensionFailure, extensionPairReceipts, hash, inspectDeclaredExtensions,
   inspectSelection, readCounters, readData, SERIALIZATION_GUCS, sortRows,
 } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, archiveToc, inspectArchiveAcl, readArchive } from "./managed-restore-stream.mjs";
@@ -35,11 +35,23 @@ const providerSetting = (entry, roles) => entry !== null && typeof entry === "ob
   && (!Object.hasOwn(entry, "to") || typeof entry.to === "string");
 const settingPrefix = (entry) => entry !== null && typeof entry === "object" && Object.keys(entry).length === 2
   && [entry.prefix, entry.module].every((name) => typeof name === "string" && /^[a-z_][a-z0-9_]{0,62}$/u.test(name));
+const PROVIDER_ATTRIBUTES = new Set(["createRole", "createDb", "replication"]);
+// Optional role fields: providerAttributes (G1C-30) and one preserved providerOwner (G1C-19).
+const profileRole = (entry) => entry !== null && typeof entry === "object" && roleName(entry.name)
+  && (entry.providerAttributes === undefined || Array.isArray(entry.providerAttributes) && entry.providerAttributes.length > 0
+    && new Set(entry.providerAttributes).size === entry.providerAttributes.length
+    && entry.providerAttributes.every((name) => PROVIDER_ATTRIBUTES.has(name)))
+  && (entry.providerOwner === undefined || entry.providerOwner === true && entry.action === "preserve");
+const excludedExtension = (entry) => entry !== null && typeof entry === "object" && typeof entry.name === "string"
+  && Array.isArray(entry.schemas) && entry.schemas.every((name) => typeof name === "string")
+  && (entry.rootSchema === undefined || typeof entry.rootSchema === "string" && !entry.schemas.includes(entry.rootSchema));
 export const profileShape = (value) => value?.version === 1 && value.pgMajor === 17
   && typeof value.databaseOwner === "string" && typeof value.bootstrapRole === "string"
   && [value.roles, value.providerGrantors, value.providerMemberships, value.excludedExtensions, value.excludedSchemas,
     value.eventTriggers, value.optionalSchemas, value.bypassTranslations, value.pgTrgmVersions, value.routineExceptions].every(Array.isArray)
   && value.eventTriggers.every((entry) => triggerSignature(entry) === entry.definitionSha256 && /^[a-f0-9]{64}$/u.test(entry.routineSha256))
+  && value.roles.every(profileRole) && value.roles.filter(({ providerOwner }) => providerOwner).length <= 1
+  && value.excludedExtensions.every(excludedExtension)
   && (value.extensionHostRoles === undefined || Array.isArray(value.extensionHostRoles) && value.extensionHostRoles.every(roleName))
   && (value.providerSettings === undefined || Array.isArray(value.providerSettings)
     && value.providerSettings.every((entry) => providerSetting(entry, new Set(value.roles.map(({ name }) => name)))))
@@ -85,13 +97,22 @@ async function captureSource(session, options, profile, declarations) {
   const catalogue = await collectCatalogue(session, schemas, names);
   const declared = await inspectDeclaredExtensions(session, catalogue, declarations, "source");
   inspectProfile(catalogue, profile, declarations);
+  // Pinned, uncallable provider event-trigger handlers are never restored (G1C-15).
+  const providerSide = providerSideKeys(catalogue, profile);
+  catalogue.objects = catalogue.objects.filter(({ key }) => !providerSide.has(canonical(key)));
   await inspectSelection(session, schemas, profile.excludedExtensions.map(({ name }) => name), names);
   const { authority, definitionSha256: catalogueDigest } = evidence(catalogue);
   const definitionSha256 = declared ? hash([catalogueDigest, declared.entries, sortRows(catalogue.objects
     .filter(({ key }) => declared.keys.has(canonical(key)))
     .map(({ key, initialAcl, initialPrivilegeType }) => [key, initialAcl, initialPrivilegeType]))]) : catalogueDigest;
-  return { identity, schemas, namespaces, catalogue, authority, definitionSha256, declared };
+  return { identity, schemas, namespaces, catalogue, authority, definitionSha256, declared, providerSide: [...providerSide.values()] };
 }
+
+// Classifies roles for one phase: adopter exclusions, predefined roles and reach for dropped grantees.
+const classify = (source, profile, inputs, options, signature, receipts = []) => projectRoles(source.authority.roles, profile, inputs.roleMap.value, {
+  ...signature, memberships: source.authority.memberships, adopterRoles: options.adopterRoles ?? [],
+  predefinedRoles: source.catalogue.predefinedRoles ?? [], receipts,
+});
 
 function planInputs(options, source, profile, { roleMap, declarations }) {
   return {
@@ -180,7 +201,7 @@ async function admitTransport(postgres, sourceSession, source, profile, projecto
     await postgres.spool("pg_restore", ["--exit-on-error", "-L", aclList, "-f", "-", archive], null, aclSql);
     inspectArchiveAcl(readFileSync(aclSql, "utf8"), projector.roleNames);
   }
-  const inventory = archiveToc(tocText, projector.roleNames, profile, source.catalogue.objects, source.declared);
+  const inventory = archiveToc(tocText, projector.roleNames, profile, source.catalogue.objects, source.declared, source.providerSide);
   writePrivate(selected, inventory.keep.join("\n") + "\n");
   await postgres.spool("pg_restore", ["--exit-on-error", "--no-publications", "--no-subscriptions", "-L", selected, "-f", "-", archive], null, spool);
   await hook?.("archive-rendered", { spool });
@@ -188,6 +209,7 @@ async function admitTransport(postgres, sourceSession, source, profile, projecto
     objects: source.catalogue.objects, defaults: source.catalogue.defaults, extensions, projectRole: (name) => projector.mapping.get(name),
     data, targetProfile: target.plan.targetProfile,
     preinstalledKeys: source.declared?.keys, declaredNames, admin: target.signature.name,
+    dropGrantee: projector.dropGrantee, bootstrapRole: profile.bootstrapRole, translated: target.translatedSchemas ?? new Map(),
     stripGrantor: (from, to, context) => {
       if (!profile.providerGrantors.includes(from)) return false;
       if ((context ?? target.signature.name) !== to) throw new RestoreFailure("envelope", "implicit ACL grantor");
@@ -219,9 +241,8 @@ function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = f
   const bootstrap = sourceOnly ? [...hostPins][0] ?? signature.bootstrap : signature.bootstrap;
   // Classify the live F5 inventory as well. F0 cannot authorize an unknown
   // principal merely because the fence later removes or excludes its edge.
-  const actual = projectRoles(source.authority.roles, profile, inputs.roleMap.value, {
-    admin: signature.name, bootstrap,
-  });
+  const receipts = [];
+  const actual = classify(source, profile, inputs, { adopterRoles: inputs.adopterRoles }, { admin: signature.name, bootstrap }, receipts);
   for (const { owner, targetOwner, kind, ref } of entries) {
     if (kind !== "namespace" && owner === profile.bootstrapRole) {
       if (targetOwner !== bootstrap) extensionFailure("target", ref, "bootstrap identity");
@@ -229,7 +250,6 @@ function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = f
       extensionFailure("source", ref, "owner");
     }
   }
-  const receipts = [];
   const facts = {};
   // Pre-fence capture reads only the source; every phase with a target adds the target side.
   const sides = [settingSide(source.catalogue), ...(targetCatalogue ? [settingSide(targetCatalogue)] : [])];
@@ -244,17 +264,54 @@ function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = f
   return { actual, expected, receipts, facts };
 }
 
-function mappedEffective(f0, projector) {
-  const { roles, digest } = f0.authority.effective ?? {};
+// Retained source roles that inherit the provider owner: their cells on a
+// translated schema gain the owner's rights on the target (G1C-19).
+function providerOwnerHeirs(memberships, owner, roles) {
+  const heirs = new Set();
+  for (const role of roles) {
+    const seen = new Set([role]);
+    for (const queue = [role]; queue.length;) {
+      const current = queue.shift();
+      for (const edge of memberships) {
+        if (edge.member !== current || !edge.inherit || seen.has(edge.role)) continue;
+        seen.add(edge.role);
+        queue.push(edge.role);
+      }
+    }
+    if (seen.has(owner) && role !== owner) heirs.add(role);
+  }
+  return [...heirs].sort();
+}
+
+async function capturedEffective(session, source, roles, translatedSchemas) {
+  const keys = new Set([...translatedSchemas.keys()].map((name) => canonical(["schema", name, name, ""])));
+  const { digest, translated } = await effectiveAuthority(session, source.catalogue.objects, roles, keys);
+  if (!keys.size) return { roles, digest };
+  const owner = [...translatedSchemas.values()][0];
+  return { roles, digest, translated: { owner, inheriting: providerOwnerHeirs(source.authority.memberships, owner, roles), cells: translated } };
+}
+
+function mappedEffective(f0, projector, translatedSchemas = new Map()) {
+  const { roles, digest, translated } = f0.authority.effective ?? {};
   if (!Array.isArray(roles) || typeof digest !== "string" || !/^[a-f0-9]{64}$/u.test(digest)) {
     throw new RestoreFailure("authority", "F0 effective privileges");
   }
-  return { roles: roles.map((name) => projector.role(name)), digest };
+  const keys = [...translatedSchemas.keys()].map((name) => ["schema", name, name, ""]);
+  if (!equal(sortRows(keys), sortRows((translated?.cells ?? []).map(({ key }) => key)))) {
+    throw new RestoreFailure("authority", "F0 effective privileges");
+  }
+  const mapped = { roles: roles.map((name) => projector.role(name)), digest };
+  if (!translated) return mapped;
+  const principal = (name) => name === null ? null : projector.role(name);
+  return { ...mapped, translated: {
+    owners: [translated.owner, ...translated.inheriting].map(principal).sort(),
+    cells: translated.cells.map(({ key, cells }) => ({ key, cells: cells.map(([name, bits]) => [principal(name), bits]) })),
+  } };
 }
 
 export async function runFencedRestore(argv, overrides = {}) {
   const options = parseRestoreArgs(argv);
-  const inputs = readRestoreInputs(options);
+  const inputs = { ...readRestoreInputs(options), adopterRoles: options.adopterRoles };
   const profile = readProfile(overrides.profilePath ?? join(ROOT, HOSTED_PROFILE));
   const declarations = inputs.declarations.value;
   checkDeclarationExclusions(profile.value, declarations);
@@ -296,9 +353,9 @@ export async function runFencedRestore(argv, overrides = {}) {
     if (options.phase === "pre-fence") {
       const { actual } = fenceProjection;
       const roles = source.authority.roles.map(({ name }) => name).filter((name) => actual.mapping.get(name)).sort();
-      const effective = { roles, digest: await effectivePrivileges(sourceSession, source.catalogue.objects, roles) };
+      const effective = await capturedEffective(sourceSession, source, roles, fenceProjection.facts.translatedSchemas);
       await checkpoint?.("f0-snapshot", { session: sourceSession });
-      const { globals } = await inspectGlobals(postgres, source.authority, actual.mapping);
+      const { globals } = await inspectGlobals(postgres, source.authority, actual.mapping, actual.predefined);
       await sourceSession.close(true);
       sourceSession = null;
       publishRestoreRecord(options.captureDir, "f0.json", {
@@ -309,9 +366,7 @@ export async function runFencedRestore(argv, overrides = {}) {
       return;
     }
     if (inputs.delta) {
-      const classifier = projectRoles(source.authority.roles, profile.value, inputs.roleMap.value, {
-        admin: captureSignature.name, bootstrap: captureSignature.bootstrap,
-      });
+      const classifier = classify(source, profile.value, inputs, options, { admin: captureSignature.name, bootstrap: captureSignature.bootstrap });
       proveFenceDelta(f0.authority, source.authority, inputs.delta.value, source.identity.databaseName, classifier, profile.value);
     } else if (f0) {
       const { effective: _effective, ...before } = f0.authority;
@@ -352,7 +407,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     if (verifying) {
       const restore = inputs.restored.value;
       assertVerifyExpectation(restore.expected, expected, target, source.catalogue.objects, profile.value, actual,
-        context, mappedEffective(f0, actual), f5.stability.data);
+        context, mappedEffective(f0, actual, facts.translatedSchemas), f5.stability.data);
       await targetSession.close(true);
       // Inspection may require temporary SET or FORCE changes. This connection
       // is independently identified and its transaction is always rolled back.
@@ -373,16 +428,17 @@ export async function runFencedRestore(argv, overrides = {}) {
       return;
     }
 
-    const globals = f0 ? f0.globals : (await inspectGlobals(postgres, source.authority, actual.mapping)).globals;
+    const globals = f0 ? f0.globals : (await inspectGlobals(postgres, source.authority, actual.mapping, actual.predefined)).globals;
     const ordered = orderedMemberships(globals, f0?.authority.memberships ?? source.authority.memberships);
     const targetAdmission = targetPlan(target, expected, ordered, profile.value, actual, context, source.catalogue.objects);
-    const effective = f0 && mappedEffective(f0, actual);
+    const effective = f0 && mappedEffective(f0, actual, facts.translatedSchemas);
     runDirectory = storagePath(options.captureDir);
     if (f5) {
       await checkpoint?.("before-transport", {});
       await checkFresh(postgres, options, profile.value, declarations, source, f5.stability);
     }
-    const stream = await admitTransport(postgres, sourceSession, source, profile.value, actual, runDirectory, { signature: target.signature, plan }, options.phase, checkpoint);
+    const stream = await admitTransport(postgres, sourceSession, source, profile.value, actual, runDirectory,
+      { signature: target.signature, plan, translatedSchemas: facts.translatedSchemas }, options.phase, checkpoint);
     await sourceSession.close(true);
     sourceSession = null;
     await checkpoint?.("archive-closed", {});
