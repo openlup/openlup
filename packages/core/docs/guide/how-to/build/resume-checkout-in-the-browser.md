@@ -453,8 +453,8 @@ In each group every value equals its name, and a name is never renamed.
 
 | Attribute | Group | Names |
 | --- | --- | --- |
-| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `submit_payment`, `reload_payment_form`, `refresh_quote`, `sign_in`, `choose_purchase_mode`, `edit_selection` |
-| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_form_unavailable`, `payment_form_loading`, `payment_form_ready`, `payment_form_failed`, `quote_expired`, `quote_price_changed`, `quote_unavailable`, `quote_ready`, `consent_required`, `sign_in_required`, `selection_empty`, `selection_unsellable`, `mode_switch_conflict` |
+| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `submit_payment`, `reload_payment_form`, `refresh_quote`, `sign_in`, `choose_purchase_mode`, `edit_selection`, `pause_subscription`, `resume_subscription`, `skip_delivery`, `reschedule_delivery`, `cancel_subscription`, `accept_save_offer`, `complete_order_payment`, `repair_payment` |
+| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_form_unavailable`, `payment_form_loading`, `payment_form_ready`, `payment_form_failed`, `quote_expired`, `quote_price_changed`, `quote_unavailable`, `quote_ready`, `consent_required`, `sign_in_required`, `selection_empty`, `selection_unsellable`, `mode_switch_conflict`, `subscription_active`, `subscription_paused`, `subscription_cancelled`, `subscription_payment_blocked`, `delivery_protected`, `save_offer_shown` |
 | `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `address_region`, `terms_accepted` |
 | `data-openlup-value` | Displayed values (`storefrontAnchor.value`) | `payable_total`, `recurring_total`, `delivery_amount`, `tax_amount`, `first_order_total`, `cadence`, `terms_revision` |
 
@@ -479,6 +479,14 @@ export const actionLabels = {
   sign_in: "Sign in",
   choose_purchase_mode: "Choose purchase mode",
   edit_selection: "Edit selection",
+  pause_subscription: "Pause subscription",
+  resume_subscription: "Resume subscription",
+  skip_delivery: "Skip next delivery",
+  reschedule_delivery: "Reschedule delivery",
+  cancel_subscription: "Cancel subscription",
+  accept_save_offer: "Accept offer",
+  complete_order_payment: "Complete payment",
+  repair_payment: "Update payment method",
 } satisfies Labels<typeof storefrontAnchor.action>;
 
 export const stateLabels = {
@@ -501,6 +509,12 @@ export const stateLabels = {
   selection_empty: "Your cart is empty",
   selection_unsellable: "A selected item cannot be sold in this configuration",
   mode_switch_conflict: "Choose one purchase mode before continuing",
+  subscription_active: "Subscription active",
+  subscription_paused: "Subscription paused",
+  subscription_cancelled: "Subscription cancelled",
+  subscription_payment_blocked: "Payment update required",
+  delivery_protected: "Next delivery protected",
+  save_offer_shown: "Retention offer available",
 } satisfies Labels<typeof storefrontAnchor.state>;
 
 export const fieldLabels = {
