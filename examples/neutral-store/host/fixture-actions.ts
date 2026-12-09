@@ -25,7 +25,7 @@ const selectionKey = (cart: Cart) => JSON.stringify({
 });
 
 export function fixtureActions(script: Script, sessionId: string, config: StoreConfig, clock: number, resumesHandoff: boolean,
-  elementSelection?: string) {
+  elementSelection?: string, timeline = 'active') {
   const cardRetry = elementSelection === 'state:checkout.declined_retry_same_attempt';
   const commands = new Map<string, { subject: string; selection?: string }>();
   type Total = { amountMinor: number; currency: string };
@@ -113,6 +113,21 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   if (elementSelection === 'state:account.signed_in') {
     // The host chooses these bindings only after resolving an origin-scoped fixture session cookie.
     bindings.authenticate = async () => ({ customerRef: sessionId, principalRef: sessionId, operatorRef: null });
+    const evId = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, '0')}`;
+    const iso = (offsetDays: number) => new Date(clock + offsetDays * 86_400_000).toISOString();
+    const saveGen = digest(`offer:${sessionId}`);
+    let localStatus: string | undefined, localNextCycleAt: string | null | undefined, pauseDetail: Record<string, unknown> | null = null;
+    const lifecycleReply = (originalState: string, nextCycleAt: string | null, revision: string, evNum: number) => success({
+      outcome: 'applied', actorId: '11111111-1111-4111-8111-111111111111', idempotencyKey: 'fixture', commandFingerprint: saveGen,
+      subscriptionId: '11111111-1111-4111-8111-111111111111', originalState, nextCycleAt, revision, eventId: evId(evNum),
+    });
+    const buildEvents = (subId: string) => [
+      { eventId: evId(1), eventType: 'subscription_activated', entityType: 'subscription', entityId: subId, occurredAt: iso(-14) },
+      ...(timeline === 'renewal_upcoming' ? [{ eventId: evId(2), eventType: 'renewal_upcoming', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }] : []),
+      ...(timeline === 'renewal_refused' || timeline === 'repaired' ? [{ eventId: evId(2), eventType: 'renewal_upcoming', entityType: 'subscription', entityId: subId, occurredAt: iso(-4) }, { eventId: evId(3), eventType: 'renewal_refused', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }] : []),
+      ...(timeline === 'repaired' ? [{ eventId: evId(4), eventType: 'payment_repaired', entityType: 'subscription', entityId: subId, occurredAt: iso(-1) }] : []),
+      ...(timeline === 'delivery_late' ? [{ eventId: evId(2), eventType: 'delivery_late', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }, { eventId: evId(3), eventType: 'cycle_aligned', entityType: 'subscription', entityId: subId, occurredAt: iso(-1) }] : []),
+    ];
     actions['account.read'] = async input => {
       const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'));
       if (!product) return { ok: false, code: 'starter_fixture_subscription_product_required',
@@ -120,26 +135,59 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       const account = script.readAccount({ sku: product.sku, title: product.name[config.market.defaultLocale],
         cadenceDays: config.offer.defaultCadenceDays });
       if (!account) return refused('customer_session_required');
-      const { subscriptionId, status, nextCycleAt, cadenceDays, line } = account;
+      const { subscriptionId, cadenceDays, line } = account;
       const parsed = accountSchemas.accountReadInput.safeParse(input);
       if (!parsed.success) return refused('starter_input_invalid');
       const { saveOfferFor } = parsed.data;
       if (saveOfferFor !== undefined && saveOfferFor !== subscriptionId) return refused('starter_subscription_not_found');
-      const subscription = { subscriptionId, status, nextCycleAt, editCutoffAt: null };
+      const status = localStatus ?? account.status;
+      const nextCycleAt = localNextCycleAt !== undefined ? localNextCycleAt
+        : timeline === 'delivery_late' ? iso(cadenceDays + 4) : account.nextCycleAt;
+      const subscription = { subscriptionId, status, nextCycleAt, editCutoffAt: iso(cadenceDays - 3) };
+      const refusedRenewal = timeline === 'renewal_refused';
       return success({
-        profile: { clientId: 'fixture-customer', email: 'buyer@example.test', firstName: null, lastName: null, lifecycleStage: 'customer' },
+        profile: { clientId: 'fixture-customer', email: 'buyer@example.test', firstName: 'Jan', lastName: 'Kowalski', lifecycleStage: 'customer' },
         subscriptionControl: null,
-        renewal: { subscriptions: [{ ...subscription, shippingSavedAddressId: null, blocker: null, pause: null,
-          winback: null, chargeAt: null, nextCharge: null, promisedArrival: { available: false }, action: null, payment: null,
-          deliveryAlignment: null, effectiveAddress: null, saveOfferGeneration: null }] },
-        ...(input.saveOfferFor !== undefined ? { saveOffer: null } : {}),
-        subscriptionEditors: [{ ...subscription, cadenceDays, templateVersion: 1, recurringTotal: null,
-          compositionConstraint: null, offerVersion: 'classic', canEditUpcomingPackage: false, editBlockedReason: null,
+        renewal: { subscriptions: [{ ...subscription, shippingSavedAddressId: null, blocker: null, pause: pauseDetail,
+          winback: null, chargeAt: nextCycleAt, nextCharge: nextCycleAt ? { ...product.unitPrice, source: 'subscription_schedule', chargeAt: nextCycleAt } : null,
+          promisedArrival: { available: false },
+          action: refusedRenewal ? { subscriptionId: '11111111-1111-4111-8111-111111111111', orderId: null,
+            blockedReason: 'payment_blocked', failureCause: 'method_dead', recoveryEligible: true, dueAt: iso(0), nextRetryAt: iso(1) } : null,
+          payment: { healthState: refusedRenewal ? 'blocked' : 'healthy', unattendedChargeAuthorizedAt: iso(-14), stockWaitState: null },
+          deliveryAlignment: timeline === 'delivery_late' ? { state: 'protected' } : { state: 'aligned' },
+          effectiveAddress: null, saveOfferGeneration: status === 'cancelled' ? null : saveGen }] },
+        ...(saveOfferFor !== undefined ? { saveOffer: status === 'cancelled' ? null : {
+          subscriptionRef: subscriptionId, generation: saveGen, kind: 'pause', preselectedPausePreset: '1_month',
+          pausePresets: [{ pausePreset: '2_weeks', duration: { unit: 'days', value: 14 } },
+            { pausePreset: '1_month', duration: { unit: 'months', value: 1 } }, { pausePreset: 'indefinite', duration: { unit: 'indefinite' } }],
+        } } : {}),
+        subscriptionEditors: [{ ...subscription, cadenceDays, templateVersion: 1, recurringTotal: product.unitPrice,
+          compositionConstraint: null, offerVersion: 'classic', canEditUpcomingPackage: !refusedRenewal && status === 'active',
+          editBlockedReason: refusedRenewal ? 'payment_blocked' : null,
           lines: [{ lineId: `${subscriptionId}-line`, variantId: line.sku, sku: line.sku, title: line.title,
-            qty: line.quantity, isAddon: false, sortOrder: 0, unitPrice: null, lineSubtotal: null }] }],
-        accountEvents: [], fullProjection: { ok: false, code: 'starter_account_projection_binding_required' },
+            qty: line.quantity, isAddon: false, sortOrder: 0, unitPrice: product.unitPrice, lineSubtotal: product.unitPrice }] }],
+        accountEvents: buildEvents(subscriptionId), fullProjection: { ok: false, code: 'starter_account_projection_binding_required' },
       } satisfies OperationValue<'account.read'>);
     };
+    actions['account.orders'] = async () => {
+      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription')) ?? config.offer.products[0]!;
+      return success({ orders: [{ orderId: '33333333-3333-4333-8333-333333333333',
+        status: timeline === 'renewal_refused' ? 'pending_payment' : 'paid',
+        total: product.unitPrice, createdAt: iso(-14), recoverableCheckout: false }] });
+    };
+    actions['subscription.command'] = async input => {
+      if (input.action === 'pause') { localStatus = 'paused'; pauseDetail = { pausePreset: input.pausePreset ?? '1_month', pauseStartedAt: iso(0), pauseEndsAt: iso(30) }; }
+      else if (input.action === 'resume') { localStatus = 'active'; pauseDetail = null; }
+      else if (input.action === 'skip') localNextCycleAt = iso(config.offer.defaultCadenceDays * 2);
+      else if (input.action === 'slide' && typeof input.newNextCycleAt === 'string') localNextCycleAt = input.newNextCycleAt;
+      return lifecycleReply(localStatus ?? 'active', localNextCycleAt ?? iso(config.offer.defaultCadenceDays), '1', 9);
+    };
+    actions['subscription.cancelDirect'] = async () => { localStatus = 'cancelled'; return lifecycleReply('cancelled', null, '2', 10); };
+    actions['subscription.acceptSaveOffer'] = async input => {
+      localStatus = input.kind === 'pause' ? 'paused' : 'active';
+      return lifecycleReply(localStatus, iso(config.offer.defaultCadenceDays), '2', 11);
+    };
+    actions['subscription.cancelFeedback'] = async () => success({ status: 'recorded' });
   }
   actions['checkout.create'] = async (input, { commandKey, checkoutScope: reviewedScope }) => {
     if (reviewedScope !== undefined && reviewedScope !== checkoutScope) return refused('starter_checkout_review_session_changed');

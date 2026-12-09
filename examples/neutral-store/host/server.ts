@@ -240,7 +240,10 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   bindings: ApplicationBindings, viteDev?: ViteDevHandle): Promise<{ status: number; html: string } | undefined> {
   const route = resolveRoute(path, activeConfig.market);
   const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
-  if (activeConfig.market.locales.some(l => [routes.cart[l], routes.builder[l], routes.completion[l], routes.checkout[l], `${routes.checkout[l]}/status`].includes(clean))) return undefined;
+  if (activeConfig.market.locales.some(l => [
+    routes.cart[l], routes.builder[l], routes.completion[l], routes.checkout[l], `${routes.checkout[l]}/status`,
+    routes.account[l], routes.auth[l], routes.callback[l], routes.repair[l],
+  ].includes(clean))) return undefined;
   let renderer: SsrRenderFn | undefined;
   const ssrSource = ['src', 'entry-server.tsx'].join('/');
   if (viteDev?.ssrLoadModule && existsSync(resolve(viteDev.root, ssrSource))) {

@@ -1,6 +1,7 @@
 {
   "files": [
     "index.html",
+    "src/account.tsx",
     "src/bindings.ts",
     "src/cart.tsx",
     "src/checkout.tsx",
@@ -34,7 +35,17 @@
         "/checkout",
         "/zamowienie",
         "/account/complete-payment",
-        "/konto/dokoncz-platnosc"
+        "/konto/dokoncz-platnosc",
+        "/account",
+        "/konto",
+        "/auth/sign-in",
+        "/pl/auth/sign-in",
+        "/auth/callback",
+        "/pl/auth/callback",
+        "/account/payment/recover",
+        "/konto/platnosc/napraw",
+        "/terms",
+        "/regulamin"
       ],
       "development": {
         "origin": "http://127.0.0.1:4321",
@@ -44,7 +55,8 @@
     "surfaceClients": {
       "product": "owned",
       "cart": "owned",
-      "checkout": "owned"
+      "checkout": "owned",
+      "account": "owned"
     }
   },
   "proofDefaults": {
@@ -114,6 +126,7 @@
       ],
       "files": [
         "index.html",
+        "src/account.tsx",
         "src/bindings.ts",
         "src/cart.tsx",
         "src/checkout.tsx",
@@ -143,6 +156,7 @@
       ],
       "files": [
         "index.html",
+        "src/account.tsx",
         "src/bindings.ts",
         "src/cart.tsx",
         "src/checkout.tsx",
@@ -200,6 +214,7 @@
       ],
       "files": [
         "index.html",
+        "src/account.tsx",
         "src/bindings.ts",
         "src/cart.tsx",
         "src/checkout.tsx",
@@ -239,6 +254,7 @@
       ],
       "files": [
         "index.html",
+        "src/account.tsx",
         "src/bindings.ts",
         "src/cart.tsx",
         "src/checkout.tsx",
@@ -278,6 +294,32 @@
       ],
       "files": [
         "index.html",
+        "src/account.tsx",
+        "src/bindings.ts",
+        "src/cart.tsx",
+        "src/checkout.tsx",
+        "src/configurator.tsx",
+        "src/entry-server.tsx",
+        "src/env.d.ts",
+        "src/main.tsx",
+        "src/payment-status.tsx",
+        "src/recovery.tsx",
+        "src/storefront-views.tsx",
+        "src/style.css",
+        "src/use-snapshot.ts",
+        "tsconfig.json",
+        "vite.config.mjs"
+      ]
+    },
+    {
+      "id": "account",
+      "anchors": {},
+      "fixtureStates": [
+        "account.signed_in"
+      ],
+      "files": [
+        "index.html",
+        "src/account.tsx",
         "src/bindings.ts",
         "src/cart.tsx",
         "src/checkout.tsx",

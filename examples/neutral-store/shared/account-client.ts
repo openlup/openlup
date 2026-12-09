@@ -1,0 +1,152 @@
+import { evaluateSubscriptionActionAvailability, type SubscriptionActionAvailability, type SubscriptionActionPolicy, type SubscriptionFacts } from '@openlup/platform/storefront';
+import type { ActionInput, ActionResult } from './api.ts';
+import { documentCredentials, handoffToCompletion } from './checkout-credentials.ts';
+import type { StoreConfig } from './config.ts';
+import type { Locale } from './locales.ts';
+import { isRecord } from './offer.ts';
+import type { OperationValue } from './operation-types.ts';
+import { demoRecoveryConfiguration, type RecoveryState } from './recovery-config.ts';
+import type { CareAction, PortalSubscription } from './renewal-config.ts';
+import { resolveRoute, routes } from './routes.ts';
+import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './transport.ts';
+
+export type AccountReadValue = OperationValue<'account.read'>;
+export type AccountOrderItem = NonNullable<OperationValue<'account.orders'>['orders']>[number];
+export type CareWriteOp = 'subscription.cancelDirect' | 'subscription.cancelFeedback' | 'subscription.acceptSaveOffer';
+export type AccountTimelineEvent = { eventId: string; eventType: string; entityType: string; entityId: string | null; occurredAt: string };
+
+const repairTokenRe = /^(?:rcv_)?[A-Za-z0-9_-]{43}$/u, repairStorageKey = 'neutral-store:subscription-recovery:v1';
+let recoveryToken: string | null = null;
+const pick = (pair: readonly [string, string], locale: Locale) => pair[locale === 'pl' ? 1 : 0];
+export function captureRecoveryEntry(): void {
+  if (resolveRoute(location.pathname).key !== 'repair') return;
+  const query = new URLSearchParams(location.search), value = query.get('token');
+  if (value === null) return;
+  recoveryToken = repairTokenRe.test(value) ? value : null;
+  try { if (recoveryToken) sessionStorage.setItem(repairStorageKey, recoveryToken); else sessionStorage.removeItem(repairStorageKey); } catch { /* memory holds token */ }
+  query.delete('token');
+  history.replaceState(null, '', location.pathname + (query.size ? `?${query}` : '') + location.hash);
+}
+export function currentRecoveryToken(): string | null {
+  if (recoveryToken) return recoveryToken;
+  try { const s = sessionStorage.getItem(repairStorageKey); return s && repairTokenRe.test(s) ? s : null; } catch { return null; }
+}
+export function safeAccountReturn(locale: Locale, search = ''): string {
+  const q = new URLSearchParams(search), kept = new URLSearchParams();
+  for (const k of ['sub', 'sekcja']) { const v = q.get(k); if (v) kept.set(k, v); }
+  return `${routes.account[locale]}${kept.size ? `?${kept}` : ''}`;
+}
+export function resolvePostAuthDestination(locale: Locale, returnTo: string | null, token = currentRecoveryToken()): string {
+  if (token) return routes.repair[locale];
+  const account = routes.account[locale];
+  if (!returnTo || !returnTo.startsWith('/') || returnTo.startsWith('//') || returnTo.includes('\\')) return account;
+  const parsed = URL.parse(returnTo, 'http://localhost');
+  return parsed?.origin === 'http://localhost' && parsed.pathname === account ? `${parsed.pathname}${parsed.search}` : account;
+}
+export const requiresChargeTimingConfirmation = (sub: Pick<PortalSubscription, 'action'>, action: CareAction): boolean =>
+  action === 'order_now' || action === 'reactivate' || (action === 'resume' && sub.action?.blockedReason === 'payment_expired');
+
+export function evaluateStarterSubscriptionAction(
+  sub: PortalSubscription, editor: AccountReadValue['subscriptionEditors'][number] | undefined,
+  action: CareAction, config: StoreConfig, now?: string,
+): SubscriptionActionAvailability {
+  const care = config.renewal.subscriptionCare, blocked = sub.action?.blockedReason;
+  const alignment = (sub as { deliveryAlignment?: { state?: unknown } | null }).deliveryAlignment?.state;
+  const facts: SubscriptionFacts = {
+    status: sub.status, cadenceDays: editor?.cadenceDays ?? config.offer.defaultCadenceDays,
+    nextCycleAt: sub.nextCycleAt ?? null, editCutoffAt: sub.editCutoffAt ?? null, canEditUpcomingCycle: editor?.canEditUpcomingPackage ?? false,
+    editBlockedReason: editor?.editBlockedReason ?? sub.blocker ?? null, paymentMethodChargeable: sub.payment?.healthState === 'healthy',
+    paymentState: blocked === 'payment_expired' ? 'payment_expired' : blocked === 'payment_blocked' ? 'payment_blocked' : 'ok',
+    ...(alignment === 'aligned' || alignment === 'protected' ? { deliveryAlignment: alignment } : {}),
+  };
+  const policy: SubscriptionActionPolicy = {
+    actionsByStatus: { active: care.actions.active, paused: care.actions.paused, cancelled: care.actions.cancelled },
+    whilePaymentBlocked: care.actions.whilePaymentBlocked, whilePaymentExpired: care.actions.whilePaymentExpired, visibleWhenInactive: ['pause', 'resume', 'cancel', 'reactivate'],
+  };
+  return evaluateSubscriptionActionAvailability(facts, action, { policy, ...(now ? { now } : {}) });
+}
+export const shouldInvalidateSaveOffer = (prevGen: string | null | undefined, nextGen: string | null | undefined, nextStatus: string) =>
+  prevGen !== nextGen || !['active', 'paused'].includes(nextStatus);
+export const normalizeOptionalFields = (values: Record<string, unknown>, required: readonly string[]) =>
+  Object.fromEntries(Object.entries(values).map(([k, v]) => [k, v === '' && !required.includes(k) ? null : v]));
+export const needsUSAddressRegion = (config: StoreConfig) => config.market.country === 'US' || config.purchase.taxBasis === 'tax_exclusive';
+export function createCareWriteTracker(
+  send: (op: CareWriteOp, input: ActionInput, key: string) => Promise<ActionResult> = act as (op: CareWriteOp, input: ActionInput, key: string) => Promise<ActionResult>,
+  makeKey: () => string | undefined = createBrowserIdentifier,
+) {
+  const pending = new Map<CareWriteOp, { op: CareWriteOp; input: ActionInput; key: string; running: boolean }>();
+  const run = async (entry: { op: CareWriteOp; input: ActionInput; key: string; running: boolean }) => {
+    if (entry.running) return { ok: false as const, busy: true as const };
+    entry.running = true;
+    const result = await send(entry.op, entry.input, entry.key);
+    entry.running = false;
+    const uncertain = uncertainAction(result);
+    if (!uncertain) pending.delete(entry.op);
+    return { ok: true as const, uncertain, key: entry.key, result };
+  };
+  return {
+    pending: () => [...pending.values()].map(({ op, key, running, input }) => ({ op, key, running, input })),
+    has: (op: CareWriteOp) => pending.has(op),
+    async submit(op: CareWriteOp, input: ActionInput) {
+      if (pending.has(op)) return { ok: false as const, busy: true as const };
+      const key = makeKey();
+      if (!key) return { ok: false as const, busy: false as const, result: { ok: false as const, code: browserIdentifierUnavailable } };
+      const entry = { op, input, key, running: false };
+      pending.set(op, entry);
+      return run(entry);
+    },
+    retry: (op: CareWriteOp) => { const entry = pending.get(op); return entry ? run(entry) : undefined; },
+  };
+}
+export async function startOrderRecovery(orderRef: string, configId: string, completionPath: string, assign: (path: string) => void,
+  send: (op: 'checkout.recoveryStart', input: ActionInput) => Promise<ActionResult> = actWithNewKey as (op: 'checkout.recoveryStart', input: ActionInput) => Promise<ActionResult>) {
+  const result = await send('checkout.recoveryStart', { orderRef });
+  if (!result.ok) return { handedOff: false, errorCode: result.code };
+  if (isRecord(result.value) && result.value.recoverable === true && typeof result.value.token === 'string') {
+    handoffToCompletion(documentCredentials, configId, { orderRef, token: result.value.token }, completionPath, assign);
+    return { handedOff: true };
+  }
+  return { handedOff: false, fallbackRoute: (isRecord(result.value) && result.value.fallback === 'fresh_checkout' ? 'builder' : 'account') as 'builder' | 'account' };
+}
+export async function submitCareCommand(sub: Pick<PortalSubscription, 'action'>, action: CareAction, input: ActionInput, confirmedTiming: boolean,
+  send: (op: 'subscription.command', input: ActionInput) => Promise<ActionResult> = actWithNewKey as (op: 'subscription.command', input: ActionInput) => Promise<ActionResult>): Promise<ActionResult> {
+  if (requiresChargeTimingConfirmation(sub, action) && !confirmedTiming) return { ok: false, code: 'subscription_command_charge_timing_not_confirmed' };
+  return send('subscription.command', { ...input, ...(requiresChargeTimingConfirmation(sub, action) ? { confirmedChargeTiming: true } : {}) });
+}
+export async function recoverSubscriptionPayment(action: 'read' | 'authorize', locale: Locale, config: StoreConfig): Promise<RecoveryState> {
+  const token = currentRecoveryToken();
+  if (!token) return 'unavailable';
+  const result = await actWithNewKey('payment.recover', { token, action, locale });
+  if (!result.ok) return result.code === 'customer_session_required' ? 'login_required' : 'unavailable';
+  const value = isRecord(result.value) ? result.value.state : null;
+  return typeof value === 'string' && Object.hasOwn((config.recovery ?? demoRecoveryConfiguration).states, value) ? (value as RecoveryState) : 'unavailable';
+}
+const errorPairs: Record<string, readonly [string, string]> = {
+  host_binding_required: ['This action requires a live store connection.', 'Ta akcja wymaga połączenia z bazą sklepu.'],
+  customer_session_required: ['Sign in to manage your account and subscriptions.', 'Zaloguj się, aby zarządzać kontem i subskrypcjami.'],
+  subscription_command_charge_timing_not_confirmed: ['Confirm the upcoming charge timing before continuing.', 'Potwierdź termin obciążenia przed kontynuowaniem.'],
+  payment_blocked: ['Update or repair your payment method before changing this delivery.', 'Zaktualizuj metodę płatności przed zmianą tej dostawy.'],
+  payment_expired: ['Renew your saved payment method before continuing.', 'Odnów zapisaną metodę płatności przed wznowieniem.'],
+  edit_window_closed: ['The edit cutoff for this delivery has passed.', 'Okno zmian dla tej dostawy zostało już zamknięte.'],
+  starter_auth_invalid: ['Enter the sign-in code sent to your email address.', 'Sprawdź kod logowania wysłany na Twój adres e-mail.'],
+  starter_email_invalid: ['Enter a valid email address.', 'Podaj poprawny adres e-mail.'], starter_input_invalid: ['Check the entered details and try again.', 'Sprawdź wprowadzone dane i spróbuj ponownie.'],
+  starter_save_offer_unavailable: ['Reload your subscription to view current options.', 'Odśwież kartę subskrypcji, aby sprawdzić dostępne opcje.'],
+  starter_cancel_feedback_invalid_reason: ['Select one of the listed reasons or skip feedback.', 'Wybierz jeden z dostępnych powodów lub pomiń opinię.'],
+  default: ['We could not complete this request right now. Please try again.', 'Nie udało się teraz wykonać operacji. Spróbuj ponownie.'],
+};
+const eventPairs: Record<string, readonly [string, string]> = {
+  subscription_activated: ['Subscription activated', 'Subskrypcja aktywowana'], renewal_upcoming: ['Upcoming renewal scheduled', 'Zaplanowano kolejne odnowienie'],
+  renewal_refused: ['Renewal payment declined', 'Odnowienie płatności odrzucone'], payment_repaired: ['Payment method repaired', 'Metoda płatności naprawiona'],
+  delivery_late: ['Shipment delayed', 'Opóźnienie dostawy'], cycle_aligned: ['Next cycle adjusted forward', 'Kolejny cykl przesunięty do przodu'],
+};
+export const friendlyAccountError = (c: string | null | undefined, l: Locale) => pick((c && errorPairs[c]) || errorPairs.default!, l);
+export const timelineEventLabel = (e: string, l: Locale) => eventPairs[e] ? pick(eventPairs[e], l) : e.replaceAll('_', ' ');
+export const recoveryStateText = (cfg: StoreConfig, s: RecoveryState, l: Locale) => (cfg.recovery ?? demoRecoveryConfiguration).states[s][l];
+export const readAccountData = (saveOfferFor?: string) => actWithNewKey('account.read', saveOfferFor ? { saveOfferFor } : {});
+export const readOrderHistory = () => actWithNewKey('account.orders', {});
+export const requestAuthCode = (email: string, locale: Locale) => actWithNewKey('auth.request', { email, locale });
+export const verifyAuthCode = (token: string, locale: Locale) => actWithNewKey('auth.verify', { token, locale });
+export const verifyAuthCallback = (token: string, state: string, locale: Locale) => actWithNewKey('auth.callback', { token, state, locale });
+export const signOutSession = () => actWithNewKey('auth.signOut', {});
+export const updateSubscriptionAddress = (subscriptionRef: string, values: Record<string, unknown>, config: StoreConfig) =>
+  actWithNewKey('subscription.address', { ...normalizeOptionalFields(values, ['recipientName', 'line1', 'postalCode', 'city', 'phone']), subscriptionRef, countryCode: config.market.country });

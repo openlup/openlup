@@ -6,6 +6,7 @@ import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
 import { productPath, resolveRoute } from '@starter/shared/routes';
 import { CatalogView, HomeView, NotFoundView, ProductView, selectProduct, StoreHeader } from './storefront-views';
+import { TermsView } from './account';
 
 export interface StorefrontSsrInput {
   readonly url: string; readonly origin: string; readonly config: StoreConfig;
@@ -52,6 +53,9 @@ export function renderStorefrontPage(input: StorefrontSsrInput): StorefrontSsrRe
       }
     }
     page = <ProductView config={config} locale={locale} products={catalogueProducts} slug={route.slug ?? ''} selections={selections} catalogueError={catalogueError} />;
+  } else if (route.key === 'terms') {
+    title = `${locale === 'pl' ? 'Regulamin' : 'Terms'} — ${config.brand.name}`;
+    page = <TermsView locale={locale} returnsDays={config.legal.returnsDays} />;
   } else {
     status = 404; canonicalUrl = null; title = notFoundTitle;
     page = <NotFoundView locale={locale} />;

@@ -1,9 +1,11 @@
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
+import { captureRecoveryEntry } from '@starter/shared/account-client';
 import { captureCompletionEntry } from '@starter/shared/checkout-browser';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import { resolveRoute, routes } from '@starter/shared/routes';
 import { configuration } from '@starter/shared/transport';
 import './style.css';
+import { AccountView, AuthView, PaymentRepairView, TermsView } from './account';
 import { CartView } from './cart';
 import { CheckoutView } from './checkout';
 import { ConfiguratorView } from './configurator';
@@ -20,6 +22,7 @@ function readSsrState(): { catalogueProducts?: StarterCatalogueItem[]; catalogue
 }
 
 captureCompletionEntry();
+captureRecoveryEntry();
 const mountNode = document.getElementById('root')!;
 const initialSsr = readSsrState();
 const cleanPath = (path = location.pathname) => (path.length > 1 ? path.replace(/\/+$/u, '') : path);
@@ -30,7 +33,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   const catalogueError = initialSsr?.catalogueError ?? null;
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
-    if (route.key === 'home' || route.key === 'catalog' || route.key === 'product') return true;
+    if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'terms'].includes(route.key)) return true;
     return config.market.locales.some(item =>
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
       || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`);
@@ -74,6 +77,15 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
         title={path === routes.completion[locale] ? 'Complete payment' : 'Payment status'} />;
     } else if (path === routes.checkout[locale]) {
       body = <CheckoutView key={path} config={config} locale={locale} sandboxPayments={sandbox} />;
+    } else if (route.key === 'account') {
+      body = <AccountView key={path} config={config} locale={locale} onNavigate={navigate} />;
+    } else if (route.key === 'auth' || route.key === 'callback') {
+      body = <AuthView key={path} config={config} locale={locale} isCallback={route.key === 'callback'} onNavigate={navigate} />;
+    } else if (route.key === 'repair') {
+      body = <PaymentRepairView key={path} config={config} locale={locale} />;
+    } else if (route.key === 'terms') {
+      isSsr = true;
+      body = <TermsView locale={locale} returnsDays={config.legal.returnsDays} />;
     } else {
       isSsr = initialSsr !== null;
       body = <NotFoundView locale={locale} />;
@@ -88,6 +100,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     }
     history.pushState(null, '', url.pathname + url.search + url.hash);
     captureCompletionEntry();
+    captureRecoveryEntry();
     render(false);
     window.scrollTo(0, 0);
   }

@@ -101,7 +101,8 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       assert.equal(proxyRe.test('/'), false);
       assert.equal(proxyRe.test('/pl'), false);
       assert.equal(proxyRe.test('/pl/admin'), true);
-      assert.equal(proxyRe.test('/pl/auth/sign-in'), true);
+      assert.equal(proxyRe.test('/pl/auth/sign-in'), false);
+      assert.equal(proxyRe.test('/pl/unsubscribe'), true);
     } finally {
       if (prevHost === undefined) delete env.OPENLUP_DEV_HOST;
       else env.OPENLUP_DEV_HOST = prevHost;

@@ -482,6 +482,11 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
         ...checkoutPaths,
         ...checkoutPaths.map(path => `${path}/status`),
         ...Object.values(routes.completion),
+        ...Object.values(routes.account),
+        ...Object.values(routes.auth),
+        ...Object.values(routes.callback),
+        ...Object.values(routes.repair),
+        ...Object.values(routes.terms),
       ],
     };
     for (const [client, paths] of Object.entries(pathsByClient)) {
@@ -493,6 +498,17 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
         expect((await response.text()).match(/data-openlup-fixture-banner/gu), path).toHaveLength(1);
       }
     }
+    const signedInAddress = fixtureStateList().find(item => item.id === 'account.signed_in')!.address;
+    const accountRes = await page.goto(`${baseURL}${signedInAddress}?timeline=delivery_late`);
+    expect(accountRes?.headers()[clientBuildHeader]).toContain('owned:');
+    await expect(page.locator('[data-care-state="active"]')).toHaveCount(1);
+    await expect(page.locator('[data-subscription-timeline] li')).toHaveCount(3);
+    const { config: cfg } = await (await page.request.get(`${baseURL}/api/config`)).json() as { config: (typeof configurations)[keyof typeof configurations] };
+    const subProduct = cfg.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'))!;
+    await expect(page.locator('[data-testid="subscription-editor-entries"]')).toContainText(subProduct.name[cfg.market.defaultLocale]);
+    const accountText = (await page.locator('main').innerText()) ?? '';
+    expect(accountText).not.toContain(subProduct.sku);
+    expect(accountText).not.toMatch(/\b(?:starter|host|customer)_[a-z_]+\b/u);
     const selection = await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
     const ownedClient = identity.build.clients.find(client => client.name === 'owned');
     expect(selection?.headers()[clientBuildHeader]).toBe(`owned:${ownedClient?.digest}`);
@@ -1132,7 +1148,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       const retry = `[${attribute.action}="${action.retry_payment}"]`;
       await expect(page.locator(retry)).toBeVisible();
       await tabToLocator(page, retry);
-      await tabToLocator(page, `a[href="${routes.account[locale]}"]`);
+      await tabToLocator(page, `main a[href="${routes.account[locale]}"]`);
 
       // Journey C: saved-order status polls keep focus on unchanged read, move to h1 on disappear, and preserve external link focus.
       const orderRef = 'a'.repeat(64);
@@ -1153,7 +1169,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
           total: { amountMinor: 5723, currency: config.market.currency } } },
       }));
       await page.goto(`${baseURL}${routes.checkout[locale]}/status`);
-      const accountLink = `a[href="${routes.account[locale]}"]`;
+      const accountLink = `main a[href="${routes.account[locale]}"]`;
       const settleBtn = `[${sandboxOutcomeAttribute}="captured"]`;
       await expect(page.locator(settleBtn)).toBeVisible();
       await tabToLocator(page, settleBtn);
