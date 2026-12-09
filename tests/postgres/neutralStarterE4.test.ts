@@ -434,18 +434,31 @@ it('admits an active distributor session but refuses admin-only OMS, shipment an
 
 it('admits operator order reads on isolated managed admin routes with noindex', async () => {
   const paidOrderId = await purchase(true);
-  const denied = await action('operator.orders', {}, customerCookie);
-  expect(denied.body.code).toBe('operator_required');
+  for (const op of ['operator.orders', 'operator.customerSearch', 'operator.partners', 'operator.reviews', 'operator.bundles', 'operator.catalogDrafts']) {
+    for (const cookie of ['', customerCookie]) {
+      expect((await action(op, {}, cookie)).body.code).toBe('operator_required');
+    }
+  }
   const listed = await action('operator.orders', {}, operatorCookie);
   expect(listed.body.ok).toBe(true);
   expect(listed.body.value.orders.some((row: { orderId: string }) => row.orderId === paidOrderId)).toBe(true);
   const detail = await action('operator.order', { orderRef: paidOrderId }, operatorCookie);
   expect(detail.body).toMatchObject({ ok: true, value: { order: { orderId: paidOrderId } } });
+  const customers = await action('operator.customerSearch', { query: customerEmail }, operatorCookie);
+  expect(customers.body.code).toBe('customer_support_read_failed');
+  const held = await action('operator.hold', { orderRef: paidOrderId, reason: 'manual_support' }, operatorCookie);
+  expect(held.body.ok).toBe(true);
+  const holdId = held.body.value.hold.id;
+  expect((await action('operator.release', { holdRef: holdId }, operatorCookie)).body.ok).toBe(true);
+  expect((await action('operator.partners', {}, operatorCookie)).body.ok).toBe(true);
+  expect((await action('operator.reviews', {}, operatorCookie)).body.ok).toBe(true);
+  expect((await action('operator.bundles', {}, operatorCookie)).body.ok).toBe(true);
   for (const path of ['/admin', '/pl/admin']) {
     const page = await fetch(`${hosts[0]!.baseURL}${path}`);
     expect(page.status).toBe(200);
     expect(page.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(page.headers.get('x-openlup-client-build')).toMatch(/^managed:/u);
+    expect(await page.text()).not.toContain('data-openlup-ssr');
   }
 });
 

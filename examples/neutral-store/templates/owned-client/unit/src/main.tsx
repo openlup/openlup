@@ -1,4 +1,5 @@
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
+import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { captureRecoveryEntry } from '@starter/shared/account-client';
 import { captureCompletionEntry } from '@starter/shared/checkout-browser';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
@@ -13,12 +14,20 @@ import { CartView } from './cart';
 import { CheckoutView } from './checkout';
 import { ConfiguratorView } from './configurator';
 import { CompletionView } from './recovery';
-import { CatalogView, HomeView, NotFoundView, ProductView, StoreHeader } from './storefront-views';
+import { CatalogView, HomeView, NotFoundView, ProductView, selectProduct, StoreHeader } from './storefront-views';
 
-function readSsrState(): { catalogueProducts?: StarterCatalogueItem[]; catalogueError?: string | null } | null {
+function readSsrState(): {
+  catalogueProducts?: StarterCatalogueItem[];
+  catalogueError?: string | null;
+  offersBySku?: Readonly<Record<string, readonly ProductOfferFacts[]>>;
+} | null {
   try {
     const raw = document.querySelector('script[data-openlup-ssr]')?.textContent;
-    return raw ? JSON.parse(raw) as { catalogueProducts?: StarterCatalogueItem[]; catalogueError?: string | null } : null;
+    return raw ? JSON.parse(raw) as {
+      catalogueProducts?: StarterCatalogueItem[];
+      catalogueError?: string | null;
+      offersBySku?: Readonly<Record<string, readonly ProductOfferFacts[]>>;
+    } : null;
   } catch {
     return null;
   }
@@ -34,6 +43,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   const sandbox = sandboxPayments === true;
   const products = initialSsr?.catalogueProducts ?? config.offer.products;
   const catalogueError = initialSsr?.catalogueError ?? null;
+  const offersBySku = initialSsr?.offersBySku;
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
     if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'terms'].includes(route.key)) return true;
@@ -69,8 +79,11 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       body = <CatalogView config={config} locale={locale} products={products} catalogueError={catalogueError} />;
     } else if (route.key === 'product') {
       isSsr = true;
-      body = <ProductView key={`${route.slug ?? ''}:${location.search}`} config={config} locale={locale} products={products} slug={route.slug ?? ''}
-        selections={new URLSearchParams(location.search).getAll('sku')} catalogueError={catalogueError} />;
+      const slug = route.slug ?? '';
+      const skuSelection = new URLSearchParams(location.search).getAll('sku');
+      const matched = skuSelection.length <= 1 ? selectProduct(products, slug, skuSelection[0] ?? null) : undefined;
+      body = <ProductView key={`${slug}:${location.search}`} config={config} locale={locale} products={products} slug={slug}
+        selections={skuSelection} catalogueError={catalogueError} offers={matched ? offersBySku?.[matched.sku] : undefined} />;
     } else if (path === routes.cart[locale]) {
       body = <CartView key={`${path}${location.search}`} config={config} locale={locale} onNavigate={navigate} />;
     } else if (path === routes.builder[locale]) {
