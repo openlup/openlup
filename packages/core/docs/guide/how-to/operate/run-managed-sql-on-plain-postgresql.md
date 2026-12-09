@@ -735,6 +735,8 @@ WHERE e.extname = 'empty_probe'
   AND d.refobjsubid = 0 AND d.deptype = 'e';
 ```
 
+- Members can be functions, procedures, views and event triggers. Any other
+  member kind refuses with `unsupported member kind`.
 - Each member pins `type`, `identity`, `schema` (JSON null for objects without
   a namespace) and `targetOwner`. Use the catalogue's exact identity, including
   case and routine signature. Add top-level `namespaces` entries with `schema`
@@ -768,6 +770,11 @@ match the admitted owner, comments and member privileges,
 including the underlying extension ACL and effective privileges after replay.
 A privileged source bootstrap owner can bind to the target's provisioned
 bootstrap identity. The restricted writer receives no role grant for it.
+When the restore administrator does not own a root, the target must already
+carry the source extension comment, and the runner skips the archive's comment
+for that root. It also skips member privilege statements whose source grantor
+does not map to the restore administrator, because member privileges must
+already match.
 Stored-data members, extension configuration relations, security labels,
 view defaults, additional attached objects, native routines other than stock
 `pgcrypto` and metadata operations outside the writer's authority cause

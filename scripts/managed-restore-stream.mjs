@@ -214,6 +214,7 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
       if (grantContext && !acl) refuse();
       let copy = false;
       let implicitAcl = null;
+      let skip = false;
       if (acl) {
         const op = defaultGrant ? seekTopLevel(tokens, 3, ["GRANT", "REVOKE"]) : 0;
         if (op < 0) refuse();
@@ -264,7 +265,9 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
         if (explicit) end += 3;
         if (end !== tokens.length - 1 || !sourceGrantor) refuse();
         const targetGrantor = explicit ? role(by + 2) : null;
-        if (!defaultGrant && preinstalledKeys.has(JSON.stringify(entry.key)) && projectRole(sourceGrantor) !== admin) refuse();
+        // compareDeclaredTarget requires a preinstalled member's target ACL to equal the projected
+        // source ACL before writes, so a statement only its host grantor could replay changes nothing.
+        if (!defaultGrant && preinstalledKeys.has(JSON.stringify(entry.key)) && projectRole(sourceGrantor) !== admin) skip = true;
         const strip = explicit && targetProfile === "cloudsql" && stripGrantor(sourceGrantor, targetGrantor, grantContext?.role);
         if (grantContext && grantContext.source !== sourceGrantor) refuse();
         let privilegeCount = 0;
@@ -434,12 +437,18 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
           entry = operand.entry;
         }
         if (!entry || entry.comment !== (isString(tokens[is + 1]) ? tokens[is + 1].value : null)) refuse();
-        if ((declaredNames.has(entry.name) || entry.key && preinstalledKeys.has(JSON.stringify(entry.key)))
-          && projectRole(entry.owner) !== admin) refuse();
+        const declaredRoot = kind === "EXTENSION" && declaredNames.has(entry.name);
+        if ((declaredRoot || entry.key && preinstalledKeys.has(JSON.stringify(entry.key))) && projectRole(entry.owner) !== admin) {
+          // A root the administrator does not own must already carry the source comment on the
+          // target (compareDeclaredTarget), so its control-file comment entry is skipped, not replayed.
+          if (!declaredRoot) refuse();
+          skip = true;
+        }
       } else if (initial === "REFRESH" && word(tokens[1]) === "MATERIALIZED" && word(tokens[2]) === "VIEW") {
         if (!data || tokens.length !== object(["m"], 3).end + 1) refuse();
       } else refuse();
 
+      if (skip) return { sql: text.slice(0, tokens[0].start) };
       let sql = text;
       for (const [start, end, replacement] of edits.sort(([a], [b]) => b - a)) sql = sql.slice(0, start) + replacement + sql.slice(end);
       if (implicitAcl) {

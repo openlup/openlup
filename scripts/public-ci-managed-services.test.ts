@@ -7,11 +7,11 @@ import { describe, expect, it } from "vitest";
 import { credentialsScoped, fingerprint } from "./fixtures/managed-restore/clients.mjs";
 import { archiveEnvironment, assertDistinctRestoreClusters, extensionDeclarationShape, parseRestoreArgs, readRestoreInputs, restoreConnectionEnvironment, sha256Bytes } from "./managed-restore-input.mjs";
 import { RestorePostgres } from "./managed-restore-pg.mjs";
-import { checkDeclarationExclusions } from "./managed-restore.mjs";
+import { checkDeclarationExclusions, profileShape } from "./managed-restore.mjs";
 import { checkExtensionInventory, checkExtensionRoot, effectivePrivileges, extensionPairReceipts } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, archiveToc, frameArchive, inspectArchiveAcl } from "./managed-restore-stream.mjs";
 import { inspectRoutineBodies, projectRoles, proveFenceDelta, roleGrantSql, roleRevokeSql, triggerSignature } from "./managed-restore-authority.mjs";
-import { applyTarget, inspectTarget, targetPlan } from "./managed-restore-target.mjs";
+import { applyTarget, compareDeclaredTarget, inspectTarget, targetPlan } from "./managed-restore-target.mjs";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
@@ -130,6 +130,61 @@ describe("target-provided extension declarations", () => {
     expect(() => filter(root)).toThrow("missing creation entry");
     expect(() => filter(root, schema, root.replace("11;", "21;"))).toThrow("unexpected entry");
     expect(() => inspectArchiveAcl("GRANT USAGE ON SCHEMA probe_schema TO unlisted;", new Set(["fixture_owner"]))).toThrow("archive ACL");
+  });
+
+  it("skips archive comment and member ACL entries of a host-owned declared root instead of replaying them (R1B-1)", () => {
+    const comment = "cryptographic functions";
+    const pgcrypto = { name: "pgcrypto", schema: "extensions", owner: "host_admin", comment };
+    const digest = { key: ["routine", "extensions", "digest", "text, text"], owner: "host_admin",
+      definition: { kind: "f", arguments: "text, text", identityArguments: "text, text" },
+      acl: [{ grantor: "host_admin", grantee: "reader", privilege: "EXECUTE", grantOption: false }], initialAcl: [] };
+    const statement = (sql: string, owner = "host_admin", declared = ["pgcrypto"]) => archiveGrammar({
+      objects: [{ ...digest, owner, acl: digest.acl.map((row) => ({ ...row, grantor: owner })) }],
+      // As in admitTransport, the map holds only pg_trgm and declared roots.
+      extensions: new Map(declared.map((name) => [name, { ...pgcrypto, name, owner }])),
+      projectRole: (name: string) => new Map([["before_owner", "after_owner"], ["reader", "reader"]]).get(name),
+      targetProfile: "stock", stripGrantor: () => false, data: false,
+      preinstalledKeys: new Set([JSON.stringify(digest.key)]), declaredNames: new Set(declared), admin: "after_owner",
+    }).statement(sql, "statement 1");
+    const rootComment = "COMMENT ON EXTENSION pgcrypto IS 'cryptographic functions';";
+    const memberGrant = "GRANT EXECUTE ON FUNCTION extensions.digest(text, text) TO reader;";
+    expect(statement(rootComment).sql).toBe("");
+    expect(statement(memberGrant).sql).toBe("");
+    // An administrator-owned root keeps replaying its comment and member ACLs.
+    expect(statement(rootComment, "before_owner").sql).toBe(rootComment);
+    expect(statement(memberGrant, "before_owner").sql).toBe(memberGrant);
+    for (const sql of [
+      "COMMENT ON EXTENSION other IS 'cryptographic functions';",
+      "COMMENT ON EXTENSION pgcrypto IS 'altered';",
+      "SECURITY LABEL FOR fixture ON EXTENSION pgcrypto IS 'label';",
+      "GRANT EXECUTE ON FUNCTION extensions.digest(text, text) TO unlisted;",
+    ]) expect(() => statement(sql)).toThrow("restore/stream (statement 1)");
+    expect(() => statement(rootComment, "host_admin", [])).toThrow("restore/stream (statement 1)");
+  });
+
+  it("refuses a host-owned declared root whose target comment differs before writes (R1B-1)", async () => {
+    const root = { address: [3079, 18000, 0], kind: "root", name: "pgcrypto", ref: "extension 1", owner: "host_admin", targetOwner: "target_host", shape: "s" };
+    const side = (comment: string | null, owner = "fixture_owner") => ({
+      declared: { entries: [root], keys: new Map(), addresses: [root.address] },
+      catalogue: { database: { owner: "after_owner" }, objects: [], extensions: [{ name: "pgcrypto", owner, comment }] },
+    });
+    const session = { value: async () => true, rows: async () => [] };
+    const projector = { role: () => "after_owner", mapping: new Map(), extensionRole: (name: string) => name };
+    const target = (comment: string | null) => ({ ...side(comment, "target_host"), signature: { name: "after_owner", bootstrap: "target_host" } });
+    await expect(compareDeclaredTarget(session, side("cryptographic functions"), target("cryptographic functions"), projector)).resolves.toBeUndefined();
+    for (const comment of [null, "altered"]) {
+      await expect(compareDeclaredTarget(session, side("cryptographic functions"), target(comment), projector))
+        .rejects.toThrow("target extension 1 comment");
+    }
+  });
+
+  it("validates the optional extension host roles as role-name strings (R1A-1)", () => {
+    const profile = JSON.parse(readFileSync("config/managed-restore/hosted-supabase-v1.json", "utf8"));
+    expect(profileShape(profile)).toBe(true);
+    expect(profileShape({ ...profile, extensionHostRoles: ["supabase_admin"] })).toBe(true);
+    for (const extensionHostRoles of ["supabase_admin", [1], [""], ["x".repeat(64)], [["supabase_admin"]], { 0: "supabase_admin" }, null]) {
+      expect(profileShape({ ...profile, extensionHostRoles })).toBe(false);
+    }
   });
 
   const member = { type: "function", identity: "public.probe()", schema: "public", targetOwner: "fixture_owner", definitionSha256: sha256Bytes("original") };

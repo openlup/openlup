@@ -21,11 +21,13 @@ import { applyTarget, assertVerifyExpectation, compareDeclaredTarget, expectedTa
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const HOSTED_PROFILE = "config/managed-restore/hosted-supabase-v1.json";
-const profileShape = (value) => value?.version === 1 && value.pgMajor === 17
+const roleName = (value) => typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 63;
+export const profileShape = (value) => value?.version === 1 && value.pgMajor === 17
   && typeof value.databaseOwner === "string" && typeof value.bootstrapRole === "string"
   && [value.roles, value.providerGrantors, value.providerMemberships, value.excludedExtensions, value.excludedSchemas,
     value.eventTriggers, value.optionalSchemas, value.bypassTranslations, value.pgTrgmVersions, value.routineExceptions].every(Array.isArray)
-  && value.eventTriggers.every((entry) => triggerSignature(entry) === entry.definitionSha256 && /^[a-f0-9]{64}$/u.test(entry.routineSha256));
+  && value.eventTriggers.every((entry) => triggerSignature(entry) === entry.definitionSha256 && /^[a-f0-9]{64}$/u.test(entry.routineSha256))
+  && (value.extensionHostRoles === undefined || Array.isArray(value.extensionHostRoles) && value.extensionHostRoles.every(roleName));
 
 function readProfile(path) {
   return readDocument(path, profileShape, "document", "source profile");

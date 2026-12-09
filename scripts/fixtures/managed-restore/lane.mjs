@@ -396,6 +396,24 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
   onSource("DROP VIEW public.digest_view; DROP TABLE public.digest_seed; DROP EXTENSION pgcrypto; DROP SCHEMA a3;");
   await resetTarget();
 
+  // A bootstrap-owned root keeps its control-file comment and a member ACL change in the
+  // archive. Both already match on the target, so they are skipped rather than replayed.
+  const installHostCrypto = extensionSchemas + "CREATE EXTENSION pgcrypto WITH SCHEMA a3; REVOKE ALL ON FUNCTION a3.digest(text,text) FROM PUBLIC;";
+  onSource(installHostCrypto);
+  onTarget(installHostCrypto);
+  const hostCrypto = await bind(fixtureDeclaration(onSource, "pgcrypto"));
+  await run(hostCrypto, ["--preflight-only", ...delta]);
+  onTarget("COMMENT ON EXTENSION pgcrypto IS 'Altered target comment';");
+  await refuse(hostCrypto, "target extension 1 comment");
+  onTarget("COMMENT ON EXTENSION pgcrypto IS 'cryptographic functions';");
+  await run(hostCrypto, delta);
+  requireFixture(onTarget(`SELECT pg_get_userbyid(extowner) || ':' || obj_description(oid,'pg_extension') FROM pg_extension WHERE extname='pgcrypto';
+    SELECT has_function_privilege('public','a3.digest(text,text)','EXECUTE');`) === "ci_bootstrap:cryptographic functions\nf",
+  "bootstrap-owned pgcrypto comment and member ACL");
+  log("target-provided:bootstrap-owned-comment passed");
+  onSource("DROP EXTENSION pgcrypto; DROP SCHEMA a3;");
+  await resetTarget();
+
   installProbe(onSource, "2.1");
   installProbe(onTarget, "2.1");
   const probe = fixtureDeclaration(onSource, "restore_ddl_probe");
