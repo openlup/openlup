@@ -29,7 +29,7 @@ in the source repository.
   restore treats provider settings and routine bodies: the source profile pins
   provider settings by role, scope, name and value, and a pinned row is dropped
   or translated to an exact replacement (including the legacy `"$user"`
-  search path); a restored setting the target cannot hold refuses unless the
+  search path); a restored setting outside the setting value grammar refuses unless the
   adopter role map lists it in `deferredSettings`, which are applied after
   verify and checked with an acceptance query; `routineExceptions` waive named
   rules for one routine pinned by its definition digest; the routine scanner
@@ -46,10 +46,10 @@ in the source repository.
   `noindex` header on account sub-routes, scopes fixture save-offer and timeline
   events to the timeline query, treats home and account paths as exact across
   locales, aligns the scaffold's auth and order hooks with support for
-  multiple subscriptions, renders localized subscription offer prices in the
-  server-rendered home, catalogue and product routes and in the browser product
-  view consistently with `evaluateOffer`, and hardens the `#root` hydration
-  injection. `how-to/build/own-the-client.md` now lists the scaffolded
+  multiple subscriptions, renders localized subscription offer prices on the
+  server-rendered product page and in the browser product view consistently with
+  `evaluateOffer` (the home and catalogue server renders carry the same offers
+  in the hydration state), and hardens the `#root` hydration injection. `how-to/build/own-the-client.md` now lists the scaffolded
   storefront modules and which routes are server-rendered.
 
 Migration: None for installed packages. An operator following the restore

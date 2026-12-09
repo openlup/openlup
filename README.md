@@ -35,7 +35,8 @@ the experimental `formatDecimalAmount` on `@openlup/platform/storefront`,
 documents the managed-SQL restore runbook's service-name, Auth ledger,
 collation-version, extension, provider-setting and routine-body admission steps,
 and serves owned account, sign-in, repair and terms views and consistent
-subscription offer prices in the starter (shipping no SQL migration).
+subscription offer prices on the product page in the starter (shipping no SQL
+migration).
 See the [1.11.0 upgrade notes](packages/core/docs/guide/upgrade/v1-11-0.md).
 
 The prepared 1.10.0 set adds the experimental `@openlup/platform/blob/gcs`

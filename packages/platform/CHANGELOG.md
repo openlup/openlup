@@ -50,9 +50,8 @@ quarantine). No SQL migration.
 
 ### Internal refactors
 
-- Internal refactors share the PostgreSQL transaction lifecycle, reuse the hosted
-  delivery admission in renewal batches, and break internal import cycles between
-  subscription entry modules. They change no export: the API snapshots differ
+- Internal refactors share the PostgreSQL transaction lifecycle and break internal
+  import cycles between subscription entry modules. They change no export: the API snapshots differ
   only by the additions listed in the upgrade page.
 
 ## [1.10.0]

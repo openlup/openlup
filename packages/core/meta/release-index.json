@@ -37,7 +37,7 @@
         {
           "kind": "fix",
           "audience": "npm",
-          "summary": "Internal refactors share the PostgreSQL transaction lifecycle, reuse the hosted delivery admission in renewal batches, and break internal import cycles between subscription entry modules. They..."
+          "summary": "Internal refactors share the PostgreSQL transaction lifecycle and break internal import cycles between subscription entry modules. They..."
         },
         {
           "kind": "fix",
