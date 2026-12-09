@@ -133,19 +133,10 @@ describe.each(lifecycleProfiles)("retry and timed resume on %s", profile => {
     } finally { await db.query("ROLLBACK"); db.release(); }
   });
   it("dispatches the auto-resume event as the same resumed confirmation and replays its receipt", async () => {
-    await env.owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE status='active'");
-    await env.owner.query(`INSERT INTO public.subscription_notice_refusals(source,source_id,reason)
-      SELECT 'event',id,'notice_policy_refused' FROM public.subscription_events ON CONFLICT DO NOTHING`);
-    const f = await paused(); await run();
     const sent: string[] = [], receipts = new Map<string, { state: "accepted"; deliveryReference: string }>();
-    const notices = createPostgresLifecycleMessages({
+    const messages = (bind: Parameters<typeof createPostgresLifecycleMessages>[0]["bind"]) => createPostgresLifecycleMessages({
       async withSession(work) { const db = await env.runtime.connect(); try { return await work(db); } finally { db.release(); } },
-      async bind(notice) {
-        expect(notice.kind).toBe("subscription.resumed");
-        expect(notice.templateSlug).toBe("subscription-resumed");
-        expect(notice.subscriptionId).toBe(f.subscription);
-        return { recipientReference: f.client, templateReference: notice.templateSlug };
-      },
+      bind,
       delivery: {
         readReceipt: async key => receipts.get(key) ?? null,
         async send(command) {
@@ -154,6 +145,18 @@ describe.each(lifecycleProfiles)("retry and timed resume on %s", profile => {
           receipts.set(command.idempotencyKey, receipt); return receipt;
         },
       },
+    });
+    // Earlier tests leave fixture-dated subscriptions; wall-clock reminder windows (now()) may select them on some real dates.
+    // Drain every notice that exists before this subject so the assertions below cover only its own confirmation.
+    const drain = messages(async notice => ({ recipientReference: notice.clientId, templateReference: notice.templateSlug }));
+    let drained; do drained = await drain.run(100); while (drained.sent > 0);
+    expect(drained).toMatchObject({ failed: 0, busy: 0 });
+    const f = await paused(); await run(); sent.length = 0;
+    const notices = messages(async notice => {
+      expect(notice.kind).toBe("subscription.resumed");
+      expect(notice.templateSlug).toBe("subscription-resumed");
+      expect(notice.subscriptionId).toBe(f.subscription);
+      return { recipientReference: f.client, templateReference: notice.templateSlug };
     });
     expect(await notices.run(100)).toMatchObject({ sent: 1, failed: 0 });
     expect(await notices.run(100)).toMatchObject({ sent: 0, failed: 0 });
