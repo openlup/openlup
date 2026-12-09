@@ -2998,13 +2998,20 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     expect(shape({ role: "unlisted_role", database: false, name: "work_mem", value: null })).toBe(false);
     expect(profileShape(hosted)).toBe(true);
 
-    // "$user" resolves to current_user: no schema may carry the name of a role.
+    // "$user" resolves to current_user: no restored schema may carry the name
+    // of a restored source role or a target role. Unselected source schemas
+    // never reach the target, so they are not compared.
+    const schema = (name: string) => ({ key: ["schema", name, name, ""], owner: "postgres", explicit: false, acl: null, subjects: null, extension: null });
     const translate = (namespaces: string[], extra: object[] = [], map: object = baseMap) => () => projectAuthority(
       authority([legacy], [...authority([]).objects, ...extra]), projectorFor(map), hosted, { namespaces, roleMap: map });
     expect(translate(["public", "extensions"])).not.toThrow();
-    expect(translate(["public", "postgres"])).toThrow("restore/catalogue (setting translation schema postgres)");
+    // An unselected provider schema named like a provider role, and a selected one named like an excluded role.
+    expect(translate(["public", "dashboard_user", "authenticator"])).not.toThrow();
+    expect(translate(["public", "dashboard_user"], [schema("dashboard_user")])).not.toThrow();
+    expect(translate(["public", "postgres"], [schema("postgres")])).toThrow("restore/catalogue (setting translation schema postgres)");
+    expect(translate(["public", "app_role"], [schema("app_role")])).toThrow("restore/catalogue (setting translation schema app_role)");
     const mapped = { version: 1, roles: [{ source: "app_role", action: "map", target: "app_target" }] };
-    expect(translate(["public", "app_target"], [{ key: ["schema", "app_target", "app_target", ""], owner: "postgres", explicit: false, acl: null, subjects: null, extension: null }], mapped))
+    expect(translate(["public", "app_target"], [schema("app_target")], mapped))
       .toThrow("restore/catalogue (setting translation schema app_target)");
     expect(translate(["public", "app_target"], [], mapped)).not.toThrow();
     const facts: { logStatementRoles?: string[] } = {};
@@ -3027,6 +3034,21 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     expect(() => settingReaders([atomic], ["app.settings.jwt_exp"])).toThrow("restore/dependency (dropped setting reader 1 routine public.expiry_sql())");
     expect(() => settingReaders([policy], ["app.settings.jwt_exp"])).toThrow("restore/dependency (dropped setting reader 1 policy expiring on public.fixture)");
     expect(() => settingReaders([view], ["app.settings.jwt_exp"])).toThrow("restore/dependency (dropped setting reader 1 view public.expiring)");
+    // Escape and Unicode-escape literals compare after PostgreSQL's decoding.
+    const reader = (literal: string) => ({ ...view, definition: { definition: " SELECT current_setting(" + literal + ") AS value;" } });
+    for (const literal of [String.raw`E'app.settings.jwt\x5fexp'`, String.raw`E'app.settings.jwt\137exp'`, String.raw`e'APP.settings.jwt\u005Fexp'`,
+      String.raw`E'app.settings.jwt\U0000005fexp'`, String.raw`E'app.settings.jwt\_exp'`, "E'app.settings.' \n 'jwt_exp'",
+      String.raw`U&'app.settings.jwt\005Fexp'`, String.raw`U&'app.settings.jwt\+00005Fexp'`, String.raw`U&'app.settings.jwt!005Fexp' UESCAPE '!'`]) {
+      expect(() => settingReaders([reader(literal)], ["app.settings.jwt_exp"])).toThrow("restore/dependency (dropped setting reader 1 view public.expiring)");
+    }
+    for (const literal of [String.raw`E'app.settings.jwt\x5gexp'`, String.raw`U&'app.settings.jwt!005Fexp'`, String.raw`E'app.settings.jwt\x5f'`]) {
+      expect(() => settingReaders([reader(literal)], ["app.settings.jwt_exp"])).not.toThrow();
+    }
+    // An escape PostgreSQL rejects refuses rather than compare.
+    for (const literal of [String.raw`E'\u12'`, String.raw`E'\uD800'`, String.raw`E'\0'`, String.raw`E'\xff'`, String.raw`U&'\12'`, String.raw`U&'\0000'`,
+      String.raw`U&'\DC00'`, String.raw`U&'x' UESCAPE '+'`, String.raw`U&'x' UESCAPE 'ab'`]) {
+      expect(() => settingReaders([reader(literal)], ["app.settings.jwt_exp"])).toThrow("restore/dependency (dropped setting reader 1 view public.expiring undecodable literal)");
+    }
     // projectAuthority scans the dropped names only; the translated path is not scanned.
     const pathReader = { ...view, definition: { definition: " SELECT current_setting('search_path') AS value;" } };
     expect(() => projectAuthority(authority([row("postgres", "search_path", LEGACY_PATH)]), projectorFor(), hosted, { definitions: [pathReader], namespaces: ["public"] })).not.toThrow();
@@ -3145,6 +3167,73 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     expect(unreadable).toBeNull();
     expect(scan(routine("BEGIN PERFORM set_config('app.actor', v, true); END"), { settingPrefixes: unreadable })).toThrow(" set_config ");
     expect(scan(routine("BEGIN PERFORM set_config('app.actor', v, true); END"), {})).toThrow(" set_config ");
+  });
+
+  it("prints a receipt for each upsert and placeholder admission, names only (I-2)", () => {
+    const receipts: string[] = [];
+    const upsert = routine("BEGIN INSERT INTO public.t (k) VALUES (1) ON CONFLICT DO NOTHING; END", { name: "u" });
+    const claims = routine("BEGIN PERFORM set_config('App.Actor', v, true); SET LOCAL request.jwt.claims = 'x'; PERFORM set_config('app.actor', v, true); END", { name: "c" });
+    expect(() => inspectRoutineBodies([schemaRow, upsert, claims, routine("BEGIN RETURN; END", { name: "q" })], scanner, hosted, [], new Set(), [],
+      { settingPrefixes: readable, receipts })).not.toThrow();
+    expect(receipts).toEqual([
+      'restore/routine-on-conflict {"key":["routine","public","u",""]}',
+      'restore/routine-placeholder {"key":["routine","public","c",""],"names":["app.actor","request.jwt.claims"]}',
+    ]);
+  });
+
+  it("applies the set_config name rule to SET, RESET, ALTER SYSTEM and pg_settings writes, without waiver (G1C-10)", () => {
+    const exception = (object: { key: string[]; definition: { sql: string } }) =>
+      ({ key: object.key, definitionSha256: sha256Bytes(object.definition.sql), waive: ["EXECUTE", "set_config"], reviewRef: "RV-1" });
+    for (const [statement, rule] of [
+      ["SET LOCAL session_replication_role = replica", "setting change session_replication_role"],
+      ["SET session_replication_role TO replica", "setting change session_replication_role"],
+      ["SET SESSION row_security TO off", "setting change row_security"], ["SET row_security = off", "setting change row_security"],
+      ['SET LOCAL "row_security" = off', "setting change row_security"], ["RESET row_security", "setting change row_security"],
+      ["SET LOCAL log_statement = 'none'", "setting change log_statement"], ["SET LOCAL pgaudit.log = 'none'", "setting change pgaudit.log"],
+      ["SET LOCAL Cron.x = 1", "setting change cron.x"], ["SET LOCAL hstorex.x = 1", "setting change hstorex.x"],
+      ["SET LOCAL app..x = 1", "setting change"], [String.raw`SET LOCAL U&"row\005Fsecurity" = off`, "setting change"],
+      ["SET LOCAL row_security FROM CURRENT", "setting change row_security"], ["ALTER SYSTEM SET log_min_messages = panic", "setting change log_min_messages"],
+      ["ALTER ROLE app_role SET row_security TO off", "setting change row_security"],
+      ["SET LOCAL ROLE app_role", "role change"], ["SET SESSION AUTHORIZATION DEFAULT", "role change"], ["RESET SESSION AUTHORIZATION", "role change"],
+      ["SET LOCAL session_authorization = 'app_role'", "role change"], ["SET SCHEMA 'public'", "search_path change"],
+      ["UPDATE pg_settings SET setting = 'off' WHERE name = 'row_security'", "setting change row_security"],
+      ["UPDATE ONLY pg_catalog.pg_settings SET setting = 'replica' WHERE name = 'session_replication_role'", "setting change session_replication_role"],
+      ["UPDATE pg_settings SET setting = 'off' WHERE name = 'work_mem' OR true", "pg_settings write"],
+      ["UPDATE pg_settings s SET setting = 'off' WHERE name = 'work_mem'", "pg_settings write"],
+      ["INSERT INTO pg_catalog.pg_settings (name, setting) VALUES ('row_security', 'off')", "pg_settings write"],
+      ["IF update THEN SET row_security = off; END IF", "setting change row_security"],
+    ] as const) {
+      const object = routine("BEGIN " + statement + "; END");
+      const refusal = "restore/dependency (routine 2 public.f() " + rule + " " + sha256Bytes(object.definition.sql) + ")";
+      expect(scan(object)).toThrow(refusal);
+      expect(scan(object, { settingPrefixes: readable, routineExceptions: [exception(object)] })).toThrow(refusal);
+    }
+    for (const statement of ["SET LOCAL app.actor = 'x'", "SET request.jwt.claims TO 'x'", "SET LOCAL statement_timeout = '5s'", "RESET statement_timeout",
+      "SET TIME ZONE 'UTC'", "SET CONSTRAINTS ALL DEFERRED", "UPDATE public.t SET log_level = 1, row_security = 2",
+      "UPDATE ONLY public.t AS x SET row_security = 2", "INSERT INTO public.t VALUES (1) ON CONFLICT (k) DO UPDATE SET log_level = EXCLUDED.log_level",
+      "UPDATE pg_settings SET setting = '5s' WHERE name = 'statement_timeout'", "UPDATE pg_settings SET setting = 'x' WHERE name = 'app.actor';",
+      "PERFORM setting FROM pg_settings WHERE name = 'row_security'", "UPDATE public.t SET v = (SELECT setting FROM pg_settings WHERE name = 'row_security')",
+      "ALTER TABLE public.t SET SCHEMA app", "ALTER TABLE public.t ALTER COLUMN c SET DEFAULT 1", "ALTER TABLE public.t SET (fillfactor = 70)",
+      "ALTER TABLE public.t RESET (fillfactor)"]) {
+      expect(scan(routine("BEGIN " + statement + "; END"))).not.toThrow();
+    }
+    // Unreadable preload libraries refuse every dotted name, as for set_config.
+    const unreadable = settingPrefixDenylist(hosted, [{ extensions: [], libraries: { readable: false, names: [] } }]);
+    expect(scan(routine("BEGIN SET LOCAL app.actor = 'x'; END"), { settingPrefixes: unreadable })).toThrow(" setting change app.actor ");
+  });
+
+  it("treats CR, FF and VT as whitespace and prints an excluded schema only by safe name (G1C-11)", () => {
+    expect(sqlTokens("SET\rLOCAL\fROLE\vx; -- c\rSELECT 1", "fixture", { complete: false }).map((tokens) => tokens.map(({ value }) => value)))
+      .toEqual([["SET", "LOCAL", "ROLE", "x", ";"], ["SELECT", "1"]]);
+    for (const [body, rule] of [["BEGIN SET\rROLE app_role; END", "role change"], ["BEGIN RESET\fROLE; END", "role change"],
+      ["BEGIN SET\vSESSION\rAUTHORIZATION DEFAULT; END", "role change"], ["BEGIN PERFORM cron\r.schedule('x', 'y'); END", "excluded schema cron"],
+      ["BEGIN PERFORM net\f.http_post('x'); END", "excluded schema net"], ["BEGIN SET\fsearch_path\rTO public; END", "search_path change"],
+      ["BEGIN SET\rLOCAL\fsession_replication_role = replica; END", "setting change session_replication_role"]]) {
+      expect(scan(routine(body))).toThrow("routine 2 public.f() " + rule + " ");
+    }
+    const odd = routine(`BEGIN PERFORM "we'ird".f(); END`);
+    const run = () => inspectRoutineBodies([schemaRow, odd], scanner, hosted, ["we'ird"], new Set(), [], { settingPrefixes: readable });
+    expect(run).toThrow("restore/dependency (routine 2 public.f() excluded schema " + sha256Bytes(odd.definition.sql) + ")");
   });
 
   it("waives only listed rules for the exact reviewed routine body (G1C-10)", () => {

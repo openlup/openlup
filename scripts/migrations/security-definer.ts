@@ -20,6 +20,8 @@ export type SecurityDefinerToken = {
   value: string;
   start: number;
   end: number;
+  /** Escape and Unicode-escape tokens: the quoted text with doubled quotes collapsed and segments joined; escapes stay undecoded. */
+  raw?: string;
 };
 
 const secWord = (tokens: readonly SecurityDefinerToken[], index: number, expected: string): boolean =>
@@ -33,23 +35,32 @@ function secQualified(tokens: readonly SecurityDefinerToken[], start: number): {
   return schema !== null && name !== null && secSymbol(tokens, start + 1, ".") && !secSymbol(tokens, start + 3, ".") ? { name: `${schema}.${name}`, next: start + 3 } : null;
 }
 
+// PostgreSQL `scan.l`: space [ \t\n\r\f\v], newline [\n\r], horiz_space [ \t\f].
+const isSqlSpace = (ch: string | undefined): boolean =>
+  ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
+const isSqlNewline = (ch: string | undefined): boolean => ch === "\n" || ch === "\r";
+const lineCommentEnd = (source: string, index: number): number => {
+  let cursor = index;
+  while (cursor < source.length && !isSqlNewline(source[cursor])) cursor++;
+  return cursor;
+};
+
 /**
  * Advances past PostgreSQL `quotecontinue` whitespace/comments after a closing single quote.
- * Matches PostgreSQL `scan.l`: a string literal continues only across spaces/tabs/`\n` and
- * `--...\n` line comments containing at least one newline, immediately followed by `'`.
+ * Matches PostgreSQL `scan.l`: horizontal space (` `, `\t`, `\f`) and `--` comments, one
+ * newline (`\n` or `\r`), then any space or newline-terminated comments, immediately followed by `'`.
  */
 function readQuoteContinue(source: string, index: number): number | null {
   let cursor = index;
   let sawNewline = false;
   while (cursor < source.length) {
     const ch = source[cursor]!;
-    if (ch === " " || ch === "\t") { cursor++; continue; }
-    if (ch === "\n") { sawNewline = true; cursor++; continue; }
+    if (isSqlNewline(ch)) { sawNewline = true; cursor++; continue; }
+    if (sawNewline ? isSqlSpace(ch) : ch === " " || ch === "\t" || ch === "\f") { cursor++; continue; }
     if (source.startsWith("--", cursor)) {
-      const end = source.indexOf("\n", cursor);
-      if (end < 0) return null;
-      sawNewline = true;
-      cursor = end + 1;
+      const end = lineCommentEnd(source, cursor);
+      if (end >= source.length) return null;
+      cursor = end;
       continue;
     }
     break;
@@ -62,9 +73,10 @@ function readSingleQuotedLiteral(
   firstQuoteIndex: number,
   mode: "standard" | "escape" | "unicode",
   ctx: string,
-): { value: string; end: number } {
+): { value: string; raw: string; end: number } {
   const label = mode === "escape" ? "escape string" : mode === "unicode" ? "Unicode escape literal" : "string literal";
   let value = "";
+  let raw = "";
   let index = firstQuoteIndex;
   for (;;) {
     index++; // consume opening single quote
@@ -73,18 +85,20 @@ function readSingleQuotedLiteral(
       if (mode === "escape" && source[index] === "\\") {
         if (index + 1 >= source.length) throw new Error(`SECURITY DEFINER check found unterminated ${label}${ctx}`);
         value += source[index + 1]!;
+        raw += source.slice(index, index + 2);
         index += 2;
         continue;
       }
       if (source[index] === "'") {
-        if (source[index + 1] === "'") { value += "'"; index += 2; continue; }
+        if (source[index + 1] === "'") { value += "'"; raw += "'"; index += 2; continue; }
         index++; closed = true; break;
       }
+      raw += source[index];
       value += source[index++];
     }
     if (!closed) throw new Error(`SECURITY DEFINER check found unterminated ${label}${ctx}`);
     const continued = readQuoteContinue(source, index);
-    if (continued === null) return { value, end: index };
+    if (continued === null) return { value, raw, end: index };
     index = continued;
   }
 }
@@ -137,10 +151,9 @@ export function tokenizeSecurityDefinerStatements(source: string, path?: string,
   const identCharPattern = /^[A-Za-z0-9_$\u{80}-\u{10ffff}]$/u;
   for (let index = 0; index < source.length;) {
     const start = index, ch = source[index]!;
-    if (ch === " " || ch === "\t" || ch === "\n") { index++; continue; }
+    if (isSqlSpace(ch)) { index++; continue; }
     if (source.startsWith("--", index)) {
-      const end = source.indexOf("\n", index);
-      index = end < 0 ? source.length : end;
+      index = lineCommentEnd(source, index);
       continue;
     }
     if (source.startsWith("/*", index)) {
@@ -163,7 +176,7 @@ export function tokenizeSecurityDefinerStatements(source: string, path?: string,
       if (quote === "'") {
         const literal = readSingleQuotedLiteral(source, index + 2, "unicode", ctx);
         index = literal.end;
-        tokens.push({ kind: "unicode-escape", value: literal.value, start, end: index });
+        tokens.push({ kind: "unicode-escape", value: literal.value, raw: literal.raw, start, end: index });
         continue;
       }
       let value = "", closed = false;
@@ -176,13 +189,13 @@ export function tokenizeSecurityDefinerStatements(source: string, path?: string,
         value += source[index++];
       }
       if (!closed) throw new Error(`SECURITY DEFINER check found unterminated Unicode escape literal${ctx}`);
-      tokens.push({ kind: "unicode-escape", value, start, end: index });
+      tokens.push({ kind: "unicode-escape", value, raw: value, start, end: index });
       continue;
     }
     if (!prevIdent && (ch === "E" || ch === "e") && source[index + 1] === "'") {
       const literal = readSingleQuotedLiteral(source, index + 1, "escape", ctx);
       index = literal.end;
-      tokens.push({ kind: "escape-string", value: literal.value, start, end: index });
+      tokens.push({ kind: "escape-string", value: literal.value, raw: literal.raw, start, end: index });
       continue;
     }
     if (ch === "'") {

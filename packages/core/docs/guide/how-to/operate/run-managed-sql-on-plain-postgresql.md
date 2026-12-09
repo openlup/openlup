@@ -607,7 +607,7 @@ This recipe supports PostgreSQL 17-to-17 restores of OpenLup managed schemas plu
 - **Roles and memberships:** refuses any unlisted non-`pg_*` role referenced via `pg_shdepend` (owner, ACL, policy, initial privilege, any `deptype`), any unlisted non-superuser role, any unlisted archive owner/ACL grantee, any `pg_auth_members` edge linking a listed role to an unlisted non-`pg_*` role, any non-bootstrap membership involving `postgres`, and any role inheriting `postgres`/`service_role` bypass.
 - **Database ACLs and policies:** refuses any source `datacl` entry whose grantor is not `datdba` or whose grantor/non-`PUBLIC` grantee is unlisted, and any `RESTRICTIVE` RLS policy on `public`/`auth` targeting `PUBLIC`, `postgres`, or `service_role`.
 - **Extensions, triggers, and selection boundaries:** refuses extensions outside `{plpgsql, pg_trgm}`, `pg_trgm` outside `public`/`extensions` or not owned by `postgres`, any source `pg_trgm` `VERSION` unavailable on target, any event trigger, any `pg_inherits` edge crossing the selected-schema boundary, and logical replication publications/subscriptions (`--no-publications --no-subscriptions`).
-- **Settings and routine bodies (fenced restore):** the tool checks only the role settings it restores; rows of excluded roles are discarded unread. It drops or translates only the provider settings the source profile pins exactly, and refuses a restored setting outside its value grammar unless the role map defers it. Routine bodies refuse dynamic SQL, `DO` blocks other than an `ON CONFLICT ... DO` action, and `set_config` on any name outside the custom-placeholder rule, unless the role map lists a reviewed exception for that exact body. See [Settings, routine exceptions and refusals](#settings-routine-exceptions-and-refusals).
+- **Settings and routine bodies (fenced restore):** the tool checks only the role settings it restores; rows of excluded roles are discarded unread. It drops or translates only the provider settings the source profile pins exactly, and refuses a restored setting outside its value grammar unless the role map defers it. Routine bodies always refuse `DO` blocks other than an `ON CONFLICT ... DO` action and any `SET`, `RESET` or `pg_settings` write of a denied setting. They refuse dynamic SQL and `set_config` on a name outside the custom-placeholder rule unless the role map lists a reviewed exception for that exact body. See [Settings, routine exceptions and refusals](#settings-routine-exceptions-and-refusals).
 - **Large tables and external cluster state:** tables near ~33M rows require chunked per-key-range hashing instead of single-query `string_agg`; cluster objects outside the selected schemas and listed roles (other databases, tablespaces, passwords) are out of scope.
 
 ### Fenced restore from a checkout
@@ -714,18 +714,26 @@ The source profile pins provider settings by role, scope, name and value in
 `providerSettings`. A pinned row is dropped, or replaced by exactly its `to`
 value, and prints one `restore/provider-setting` receipt line. A row with a
 pinned role and name but another scope or value refuses as
-`restore/profile (provider setting N)`. The hosted profile drops the API login
+`restore/profile (provider setting N <role>: <name>)`. A role-scoped row in
+one database prints `<role> in database: <name>`, and a database-wide row
+prints `database: <name>`. The hosted profile drops the API login
 role's preload libraries, the legacy database-wide JWT expiry and the Auth
 role's `log_statement`, and translates the database owner's legacy
 `search_path` to `public, extensions`.
 
 - **Readers of dropped settings:** a selected routine, view, default, policy or
   constraint that names a dropped setting in a string literal refuses as
-  `restore/dependency (dropped setting reader N <object>)`. Move the value
+  `restore/dependency (dropped setting reader N <object>)`. Escape (`E'...'`)
+  and Unicode-escape (`U&'...'`) literals are compared after PostgreSQL decodes
+  them; one PostgreSQL would reject refuses with `undecodable literal`. Move the value
   into a table or configuration your application owns before capture.
 - **Translated path:** the legacy path names `"$user"`. The translation holds
-  only while no schema has the name of a role, so preflight and verify refuse
-  `restore/catalogue (setting translation schema <name>)` on either side.
+  only while no restored schema has the name of a role that can be the
+  current user on the target. Preflight refuses
+  `restore/catalogue (setting translation schema <name>)` when a selected
+  source schema has the name of a restored source role or a target role, and
+  preflight and verify refuse when any target schema has the name of a target
+  role. Unselected source schemas are not compared.
 - **`log_statement`:** without the dropped Auth role row, Auth statements use
   the target's server and database values. Preflight, apply and verify refuse
   `restore/target (provider setting log_statement <scope>)` unless the server
@@ -742,7 +750,7 @@ audit setting whose extension the target provides, go in the role map's
 `deferredSettings`. A deferred row is withheld from apply and prints one
 `restore/deferred-setting` receipt line. Every entry must match one restored
 source row exactly by role, scope, name and value, or it refuses as
-`restore/profile (deferred setting N)`. Routine exceptions in
+`restore/profile (deferred setting N <role>: <name>)`. Routine exceptions in
 `routineExceptions` waive only the listed rules for one routine whose
 `pg_get_functiondef` text has the given SHA-256 digest, as printed by the
 routine's refusal. The rules are `EXECUTE`, `set_config` for a name outside
@@ -765,7 +773,15 @@ A routine may call `set_config` without an exception only with a custom
 placeholder name: one string literal of dotted identifiers whose prefix is not
 reserved by PostgreSQL modules, the source profile's provider modules, or any
 extension or preloaded library on either side. When either side's preload
-library list is unreadable, every name refuses.
+library list is unreadable, every name refuses. The same name rule applies to
+`SET`, `SET LOCAL`, `SET SESSION`, `RESET` and `ALTER SYSTEM` in a routine
+body, and to `UPDATE pg_settings SET setting = ... WHERE name = '<name>'`; any
+other `pg_settings` write refuses. A denied name, such as a role, row security,
+replication role, `search_path`, `log_*` or a reserved prefix, refuses and is
+never waived. Each routine admitted with an `ON CONFLICT ... DO` action prints
+one `restore/routine-on-conflict` receipt line, and each routine that sets a
+custom placeholder prints one `restore/routine-placeholder` line with the
+placeholder names, never their values.
 
 After verify passes, apply each deferred setting with the audit extension
 active, for example `ALTER ROLE app_owner SET pgaudit.log = 'all';` (add

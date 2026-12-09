@@ -2,7 +2,7 @@ import { quoteIdent } from "./public-ci-managed-services.mjs";
 import { checkSettings, equal, hash, literal, objectLabel, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
 import { sha256Bytes } from "./managed-restore-input.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
-import { frameArchive, identifier, readSettingTokens, sqlTokens, word } from "./managed-restore-stream.mjs";
+import { frameArchive, identifier, literalValue, readSettingTokens, sqlTokens, word } from "./managed-restore-stream.mjs";
 
 export const edgeLabel = ({ role, member, grantor }) => member + " in " + role + " (grantor " + grantor + ")";
 export const membershipKey = ({ role, member, grantor }) => JSON.stringify([role, member, grantor]);
@@ -220,11 +220,11 @@ export function admitSettings(settings, projector, profile, roleMap = {}, receip
   };
 }
 
-const READER_LITERALS = new Set(["string", "escape-string", "dollar-string", "unicode-escape"]);
-
 // Refuses when a selected definition reads a dropped setting through a string
-// literal. Routine bodies are tokenized on their own: pg_get_functiondef keeps a
-// quoted body in one dollar-quoted token. Table data is never scanned.
+// literal. Escape and Unicode-escape literals are compared after PostgreSQL's
+// decoding; one that cannot be decoded refuses. Routine bodies are tokenized on
+// their own: pg_get_functiondef keeps a quoted body in one dollar-quoted token.
+// Table data is never scanned.
 export function settingReaders(objects, names) {
   const wanted = new Set(names.map((name) => name.toLowerCase()));
   if (!wanted.size) return;
@@ -235,32 +235,36 @@ export function settingReaders(objects, names) {
     if (key[0] === "routine" && !definition.parsed) texts.push(definition.body);
     for (const text of texts) {
       if (typeof text !== "string") continue;
-      if (sqlTokens(text, reference, { complete: false, check: "dependency" }).flat()
-        .some((token) => READER_LITERALS.has(token.kind) && wanted.has(token.value.toLowerCase()))) {
-        throw new RestoreFailure("dependency", reference);
+      const tokens = sqlTokens(text, reference, { complete: false, check: "dependency" }).flat();
+      for (const index of tokens.keys()) {
+        const value = literalValue(tokens, index);
+        if (value === undefined) throw new RestoreFailure("dependency", reference + " undecodable literal");
+        if (value !== null && wanted.has(value.toLowerCase())) throw new RestoreFailure("dependency", reference);
       }
     }
   }
 }
 
 // PostgreSQL replaces "$user" with current_user, so a translated path keeps
-// its meaning only while no schema carries the name of a role on that side.
-function checkTranslationNames(authority, projector, namespaces) {
+// its meaning only while no restored schema carries the name of a role that
+// can be current_user on the target: a restored source role or a target role.
+// Unselected source schemas never reach the target; checkSettingGuards checks
+// every target schema against every target role.
+function checkTranslationNames(authority, projector) {
   const selected = authority.objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1]);
-  const sourceRoles = new Set(authority.roles.map(({ name }) => name));
+  const restoredRoles = new Set(authority.roles.map(({ name }) => name).filter((name) => projector.mapping.get(name)));
   const targetRoles = new Set([...projector.mapping.values()].filter(Boolean));
-  const clash = [...new Set([...namespaces, ...selected])].find((name) => sourceRoles.has(name))
-    ?? selected.find((name) => targetRoles.has(name));
+  const clash = selected.find((name) => restoredRoles.has(name) || targetRoles.has(name));
   if (clash !== undefined) throw new RestoreFailure("catalogue", identified("setting translation", "schema " + clash));
 }
 
 export function projectAuthority(authority, projector, profile,
-  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], namespaces = [], receipts = [], facts = {} } = {}) {
+  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], receipts = [], facts = {} } = {}) {
   const { role, mapping } = projector;
   const mapAcl = (acl, principal, label) => projectAcl(acl, principal, label);
   const memberships = projectMemberships(authority.memberships, projector, profile);
   const settings = admitSettings(authority.settings, projector, profile, roleMap, receipts);
-  if (settings.translated) checkTranslationNames(authority, projector, namespaces);
+  if (settings.translated) checkTranslationNames(authority, projector);
   // Target-side guards for the runtime effect of a drop or translation.
   facts.translated = settings.translated;
   facts.logStatementRoles = settings.droppedRows.filter(({ role: name, name: setting }) => name !== null && setting === "log_statement")
@@ -354,7 +358,7 @@ function globalsParser() {
         && tokens.length === 6 && ["string", "escape-string"].includes(tokens[5].kind)) {
         const role = roles.get(nameAt(3));
         if (!role || role.comment !== null) bad();
-        role.comment = tokens[5].value;
+        role.comment = literalValue(tokens, 5) ?? bad();
       } else if (at(0) === "GRANT" && at(2) === "TO") {
         const roleName = nameAt(1);
         const role = roles.get(roleName);
@@ -495,18 +499,120 @@ export function settingPrefixDenylist(profile, sides) {
   ].map((name) => name.toLowerCase()));
 }
 
-// `admit`: a custom placeholder literal outside every refused prefix.
-// `waivable`: a plain literal a role-map set_config waiver may admit.
-// `refuse`: anything else, including non-literal and non-standard literals.
-function setConfigCall(tokens, index, reserved) {
-  if (isSymbol(tokens[index - 1], ".") && identifier(tokens[index - 2]) !== "pg_catalog") return "refuse";
-  const argument = tokens[index + 2];
-  if (!isSymbol(tokens[index + 1], "(") || argument?.kind !== "string" || !isSymbol(tokens[index + 3], ",")
-    || !PLAIN_SETTING.test(argument.value)) return "refuse";
-  const name = argument.value.toLowerCase();
+// `admit`: a custom placeholder name outside every refused prefix.
+// `waivable`: a plain name a role-map set_config waiver may admit.
+// `refuse`: a denied name or anything that is not a plain name.
+function settingVerdict(value, reserved) {
+  if (typeof value !== "string" || !PLAIN_SETTING.test(value)) return "refuse";
+  const name = value.toLowerCase();
   if (DOTTED_SETTING.test(name)) return reserved && !reserved.has(name.split(".")[0]) ? "admit" : "refuse";
   return name.includes(".") || SET_CONFIG_DENYLIST.has(name) || name.startsWith("log_") ? "refuse" : "waivable";
 }
+
+// set_config takes the name rule only for a standard literal; any other
+// literal kind or a non-literal argument refuses.
+function setConfigCall(tokens, index, reserved) {
+  if (isSymbol(tokens[index - 1], ".") && identifier(tokens[index - 2]) !== "pg_catalog") return { verdict: "refuse" };
+  const argument = tokens[index + 2];
+  if (!isSymbol(tokens[index + 1], "(") || argument?.kind !== "string" || !isSymbol(tokens[index + 3], ",")) return { verdict: "refuse" };
+  return { verdict: settingVerdict(argument.value, reserved), name: argument.value };
+}
+
+// Words that cannot name an unquoted UPDATE target or alias: PostgreSQL
+// reserved keywords and PL/pgSQL statement keywords.
+const NOT_A_TARGET = new Set(("ALL ANALYSE ANALYZE AND ANY ARRAY AS ASC ASYMMETRIC BEGIN BOTH BY CASE CAST CHECK COLLATE COLUMN "
+  + "CONSTRAINT CREATE CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DECLARE DEFAULT "
+  + "DEFERRABLE DESC DISTINCT DO ELSE ELSIF END EXCEPT EXCEPTION EXECUTE FALSE FETCH FOR FOREACH FOREIGN FROM GRANT GROUP HAVING "
+  + "IF IN INITIALLY INTERSECT INTO LATERAL LEADING LIMIT LOCALTIME LOCALTIMESTAMP LOOP NOT NULL OFFSET ON ONLY OR ORDER PLACING "
+  + "PRIMARY REFERENCES RETURN RETURNING SELECT SESSION_USER SOME STRICT SYMMETRIC SYSTEM_USER TABLE THEN TO TRAILING TRUE UNION "
+  + "UNIQUE USER USING VARIADIC WHEN WHERE WHILE WINDOW WITH").split(" "));
+const targetName = (token) => identifier(token) !== null && !NOT_A_TARGET.has(word(token));
+
+// True when the SET at tokens[index] opens the assignment list of an UPDATE:
+// `UPDATE [ONLY] name [*] [[AS] alias] SET` or `DO UPDATE SET`.
+function updateAssignment(tokens, index) {
+  if (word(tokens[index - 1]) === "UPDATE") return true;
+  for (let start = index - 2; start >= Math.max(0, index - 8); start -= 1) {
+    if (word(tokens[start]) !== "UPDATE") continue;
+    let at = start + 1;
+    if (word(tokens[at]) === "ONLY") at += 1;
+    if (!targetName(tokens[at])) return false;
+    at += 1;
+    if (isSymbol(tokens[at], ".")) {
+      if (!targetName(tokens[at + 1])) return false;
+      at += 2;
+    }
+    if (isSymbol(tokens[at], "*")) at += 1;
+    if (word(tokens[at]) === "AS") at += 1;
+    if (at < index && targetName(tokens[at])) at += 1;
+    return at === index;
+  }
+  return false;
+}
+
+// The setting a SET or RESET statement at tokens[index] names: SET [LOCAL |
+// SESSION] name {TO | = | FROM CURRENT}, the keyword forms ROLE, SESSION
+// AUTHORIZATION and SCHEMA '<path>', and RESET name. Returns null for any
+// other SET, such as an ALTER TABLE ... SET DEFAULT or SET (option) clause,
+// and "" for a name the scanner cannot read.
+function statementSetting(tokens, index) {
+  const reset = word(tokens[index]) === "RESET";
+  let at = index + 1;
+  let scoped = false;
+  if (["LOCAL", "SESSION"].includes(word(tokens[at])) && word(tokens[at + 1]) !== "AUTHORIZATION"
+    && ["word", "quoted", "unicode-escape"].includes(tokens[at + 1]?.kind)) {
+    at += 1;
+    scoped = true;
+  }
+  if (word(tokens[at]) === "SESSION" && word(tokens[at + 1]) === "AUTHORIZATION") return "session_authorization";
+  if (word(tokens[at]) === "ROLE") return "role";
+  if (word(tokens[at]) === "SCHEMA" && literalValue(tokens, at + 1) !== null) return "search_path";
+  if (tokens[at]?.kind === "unicode-escape") return "";
+  const parts = [];
+  for (;;) {
+    const part = identifier(tokens[at]);
+    if (part === null) {
+      if (parts.length) return "";
+      break;
+    }
+    parts.push(part);
+    at += 1;
+    if (!isSymbol(tokens[at], ".")) break;
+    at += 1;
+  }
+  if (!parts.length) return scoped ? "" : null;
+  const operator = word(tokens[at]) === "TO" || isSymbol(tokens[at], "=") || word(tokens[at]) === "FROM" && word(tokens[at + 1]) === "CURRENT";
+  return reset || scoped || operator ? parts.join(".") : null;
+}
+
+// A write to pg_settings is set_config under another name. Only
+// UPDATE [pg_catalog.]pg_settings SET setting = ... WHERE name = '<literal>'
+// names its setting; every other write returns "". Null when tokens[index]
+// is not the target of an UPDATE, INSERT or MERGE.
+function settingsTableWrite(tokens, index) {
+  if (identifier(tokens[index]) !== "pg_settings") return null;
+  const qualified = isSymbol(tokens[index - 1], ".");
+  if (qualified && identifier(tokens[index - 2]) !== "pg_catalog") return null;
+  let before = qualified ? index - 3 : index - 1;
+  if (word(tokens[before]) === "ONLY") before -= 1;
+  const verb = word(tokens[before]);
+  if (verb === "INTO") return "";
+  if (verb !== "UPDATE") return null;
+  if (word(tokens[index + 1]) !== "SET" || identifier(tokens[index + 2]) !== "setting" || !isSymbol(tokens[index + 3], "=")) return "";
+  let depth = 0;
+  let where = -1;
+  for (let at = index + 4; at < tokens.length && where < 0; at += 1) {
+    if (isSymbol(tokens[at], "(")) depth += 1;
+    else if (isSymbol(tokens[at], ")")) depth -= 1;
+    else if (depth === 0 && word(tokens[at]) === "WHERE") where = at;
+  }
+  const rest = where < 0 ? [] : tokens.slice(where + 1).filter((token, at, all) => !(at === all.length - 1 && isSymbol(token, ";")));
+  return rest.length === 3 && identifier(rest[0]) === "name" && isSymbol(rest[1], "=") && rest[2].kind === "string" ? rest[2].value : "";
+}
+
+// The rule a denied setting change refuses with; changes of role or path keep their own rules.
+const settingRule = (name) => ["role", "session_authorization"].includes(name.toLowerCase()) ? "role change"
+  : name.toLowerCase() === "search_path" ? "search_path change" : identified("setting change", name);
 
 // `DO` passes only as the action of an INSERT ... ON CONFLICT clause.
 const conflictAction = (tokens, index) => ["NOTHING", "UPDATE"].includes(word(tokens[index + 1]))
@@ -528,8 +634,14 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
     const exception = routineExceptions.findIndex((entry) => equal(entry.key, key) && entry.definitionSha256 === digest);
     const waived = new Set(exception >= 0 ? routineExceptions[exception].waive : []);
     if (exception >= 0) used.add(exception);
-    const mappedLiteral = (token) => ["string", "escape-string", "dollar-string"].includes(token.kind)
-      && projector.mapping.has(token.value) && projector.mapping.get(token.value) !== token.value;
+    // Escape and Unicode-escape literals are compared after PostgreSQL's decoding.
+    const mappedLiteral = (tokens, index) => {
+      const value = literalValue(tokens, index);
+      if (value === undefined) refuse("undecodable literal");
+      return value !== null && projector.mapping.has(value) && projector.mapping.get(value) !== value;
+    };
+    let upsert = false;
+    const placeholders = new Set();
     if (!["sql", "plpgsql"].includes(definition.language) || definition.kind === "a") refuse("language");
     const settings = definition.settings ?? [];
     const searchPath = settings[0]?.startsWith("search_path=") ? settings[0].slice("search_path=".length) : null;
@@ -557,22 +669,39 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
         const name = identifier(token);
         const keyword = word(token);
         const previous = word(tokens[index - 1]);
-        if (excludedSchemas.has(name) && isSymbol(tokens[index + 1], ".")) refuse("excluded schema " + name);
-        if (keyword === "DO" && !conflictAction(tokens, index)) refuse("DO");
+        if (excludedSchemas.has(name) && isSymbol(tokens[index + 1], ".")) refuse(identified("excluded schema", name));
+        if (keyword === "DO") {
+          if (!conflictAction(tokens, index)) refuse("DO");
+          upsert = true;
+        }
         if (keyword === "EXECUTE" && !waived.has("EXECUTE")) refuse("EXECUTE");
         if (["CALL", "PREPARE", "CREATE"].includes(keyword)) refuse(keyword);
         if (name === "set_config") {
-          const verdict = setConfigCall(tokens, index, settingPrefixes);
-          if (verdict === "refuse" || verdict === "waivable" && !waived.has("set_config")) refuse("set_config");
+          const call = setConfigCall(tokens, index, settingPrefixes);
+          if (call.verdict === "refuse" || call.verdict === "waivable" && !waived.has("set_config")) refuse("set_config");
+          if (call.verdict === "admit") placeholders.add(call.name.toLowerCase());
+        }
+        // SET, RESET, ALTER SYSTEM and pg_settings writes take the set_config
+        // name rule: a denied name refuses and no waiver applies.
+        const changed = keyword === "RESET" || keyword === "SET" && !updateAssignment(tokens, index)
+          ? statementSetting(tokens, index) : settingsTableWrite(tokens, index);
+        if (changed === "") refuse(keyword === "SET" || keyword === "RESET" ? "setting change" : "pg_settings write");
+        if (changed !== null) {
+          const verdict = settingVerdict(changed, settingPrefixes);
+          if (verdict === "refuse") refuse(settingRule(changed));
+          if (verdict === "admit") placeholders.add(changed.toLowerCase());
         }
         if (["role", "authorization"].includes(name) && ["SET", "RESET"].includes(previous)) refuse("role change");
         if (name?.toLowerCase() === "search_path" && (["SET", "RESET"].includes(previous)
             || ["LOCAL", "SESSION"].includes(previous) && word(tokens[index - 2]) === "SET")
           || name === "all" && ["RESET", "DISCARD"].includes(previous)) refuse("search_path change");
-        if (mappedLiteral(token)) refuse("mapped role literal");
+        if (mappedLiteral(tokens, index)) refuse("mapped role literal");
       }
     }
-    if (header.some(mappedLiteral)) refuse("mapped role literal");
+    if (header.some((_token, index) => mappedLiteral(header, index))) refuse("mapped role literal");
+    // Admissions without a waiver still print what they let through: names only, never values.
+    if (upsert) receipts.push("restore/routine-on-conflict " + JSON.stringify({ key }));
+    if (placeholders.size) receipts.push("restore/routine-placeholder " + JSON.stringify({ key, names: [...placeholders].sort() }));
   }
   for (const [index, entry] of routineExceptions.entries()) {
     if (!used.has(index)) {

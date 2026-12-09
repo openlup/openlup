@@ -14,6 +14,112 @@ const cleanTokens = (tokens) => tokens.map(({ kind, value }) =>
 const matchesSql = (tokens, sql, ref) => typeof sql === "string"
   && equal(cleanTokens(tokens), cleanTokens(sqlTokens(sql, ref, { complete: false }).flat()));
 
+// PostgreSQL decodes escape (E'') and Unicode-escape (U&'') literals before
+// any comparison sees them. Each decoder returns undefined for an escape
+// PostgreSQL rejects: a malformed or out-of-range code point, an unpaired
+// surrogate, a NUL character or bytes that are not valid UTF-8.
+const ESCAPES = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
+const validCodePoint = (value) => value > 0 && value <= 0x10ffff && (value < 0xd800 || value > 0xdfff);
+const charAt = (text, index) => String.fromCodePoint(text.codePointAt(index));
+const surrogatePair = (high, low) => 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
+
+export function decodeEscapeString(raw) {
+  if (typeof raw !== "string") return undefined;
+  const bytes = [];
+  const append = (text) => bytes.push(...Buffer.from(text, "utf8"));
+  for (let index = 0; index < raw.length;) {
+    if (raw[index] !== "\\") {
+      const ch = charAt(raw, index);
+      append(ch);
+      index += ch.length;
+      continue;
+    }
+    const rest = raw.slice(index + 1);
+    const octal = /^[0-7]{1,3}/u.exec(rest)?.[0];
+    const hex = /^x([0-9A-Fa-f]{1,2})/u.exec(rest);
+    const unicode = /^(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))/u.exec(rest);
+    if (octal) {
+      bytes.push(Number.parseInt(octal, 8) & 0xff);
+      index += 1 + octal.length;
+    } else if (hex) {
+      bytes.push(Number.parseInt(hex[1], 16));
+      index += 1 + hex[0].length;
+    } else if (unicode) {
+      let value = Number.parseInt(unicode[1] ?? unicode[2], 16);
+      index += 1 + unicode[0].length;
+      if (value >= 0xd800 && value <= 0xdbff) {
+        const low = /^\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))/u.exec(raw.slice(index));
+        const second = low ? Number.parseInt(low[1] ?? low[2], 16) : -1;
+        if (second < 0xdc00 || second > 0xdfff) return undefined;
+        value = surrogatePair(value, second);
+        index += low[0].length;
+      }
+      if (!validCodePoint(value)) return undefined;
+      append(String.fromCodePoint(value));
+    } else if (!rest.length || rest[0] === "u" || rest[0] === "U") {
+      return undefined;
+    } else {
+      const ch = charAt(rest, 0);
+      append(ESCAPES[ch] ?? ch);
+      index += 1 + ch.length;
+    }
+  }
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes));
+    return text.includes("\0") ? undefined : text;
+  } catch {
+    return undefined;
+  }
+}
+
+export function decodeUnicodeEscape(raw, escape = "\\") {
+  if (typeof raw !== "string") return undefined;
+  let text = "";
+  let high = null;
+  for (let index = 0; index < raw.length;) {
+    const ch = charAt(raw, index);
+    if (ch !== escape || raw[index + 1] === escape) {
+      if (high !== null) return undefined;
+      text += ch;
+      index += ch === escape ? 2 : ch.length;
+      continue;
+    }
+    const code = /^(?:\+([0-9A-Fa-f]{6})|([0-9A-Fa-f]{4}))/u.exec(raw.slice(index + 1));
+    if (!code) return undefined;
+    const value = Number.parseInt(code[1] ?? code[2], 16);
+    index += 1 + code[0].length;
+    if (high !== null) {
+      if (value < 0xdc00 || value > 0xdfff) return undefined;
+      text += String.fromCodePoint(surrogatePair(high, value));
+      high = null;
+    } else if (value >= 0xd800 && value <= 0xdbff) {
+      high = value;
+    } else if (validCodePoint(value)) {
+      text += String.fromCodePoint(value);
+    } else {
+      return undefined;
+    }
+  }
+  return high === null ? text : undefined;
+}
+
+// The value PostgreSQL gives the literal at tokens[index]: null when the token
+// is not a literal, undefined when its escapes cannot be decoded.
+export function literalValue(tokens, index) {
+  const token = tokens[index];
+  if (token?.kind === "string" || token?.kind === "dollar-string") return token.value;
+  if (token?.kind === "escape-string") return decodeEscapeString(token.raw);
+  if (token?.kind !== "unicode-escape") return null;
+  let escape = "\\";
+  if (word(tokens[index + 1]) === "UESCAPE") {
+    const marker = tokens[index + 2];
+    // PostgreSQL requires one byte that is not a hex digit, +, a quote or whitespace.
+    if (marker?.kind !== "string" || !/^[\x21-\x7e]$/u.test(marker.value) || /^[0-9A-Fa-f+'"]$/u.test(marker.value)) return undefined;
+    escape = marker.value;
+  }
+  return decodeUnicodeEscape(token.raw, escape);
+}
+
 export function sqlTokens(text, reference, { complete = true, check = "stream" } = {}) {
   try {
     return tokenizeSecurityDefinerStatements(text, undefined, { requireComplete: complete });
@@ -60,11 +166,12 @@ const COLUMN_IDENTIFIER = /^[a-z_][a-z0-9_$]*$/u;
 // PostgreSQL stores it, so the catalogue overlap comparison stays exact.
 export function readSettingTokens(name, tokens, reference, check) {
   if (!tokens.length || !isString(tokens[0])) throw new RestoreFailure(check, reference);
-  if (name !== "search_path" && tokens.length === 1) return tokens[0].value;
+  const decoded = (index) => literalValue(tokens, index) ?? (() => { throw new RestoreFailure(check, reference); })();
+  if (name !== "search_path" && tokens.length === 1) return decoded(0);
   const values = [];
   for (let index = 0; index < tokens.length; index += 2) {
     if (!isString(tokens[index]) || index > 0 && !symbol(tokens[index - 1], ",")) throw new RestoreFailure(check, reference);
-    const value = tokens[index].value;
+    const value = decoded(index);
     values.push(COLUMN_IDENTIFIER.test(value) ? value : quoteIdent(value));
   }
   if (tokens.length % 2 !== 1) throw new RestoreFailure(check, reference);
@@ -437,7 +544,8 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
           if (operand.end !== is) refuse();
           entry = operand.entry;
         }
-        if (!entry || entry.comment !== (isString(tokens[is + 1]) ? tokens[is + 1].value : null)) refuse();
+        const comment = isString(tokens[is + 1]) ? literalValue(tokens, is + 1) ?? refuse() : null;
+        if (!entry || entry.comment !== comment) refuse();
         const declaredRoot = kind === "EXTENSION" && declaredNames.has(entry.name);
         if ((declaredRoot || entry.key && preinstalledKeys.has(JSON.stringify(entry.key))) && projectRole(entry.owner) !== admin) {
           // A root the administrator does not own must already carry the source comment on the

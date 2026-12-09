@@ -239,7 +239,7 @@ function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = f
     });
   const expected = projectAuthority(before, actual, profile, {
     preinstalledKeys: source.declared?.keys, roleMap: inputs.roleMap.value, definitions: source.catalogue.objects,
-    namespaces: source.namespaces, receipts, facts,
+    receipts, facts,
   });
   return { actual, expected, receipts, facts };
 }
