@@ -321,7 +321,10 @@ volumes, and network on exit, and does not feed any required check aggregate.
 The job sets `OPENLUP_TEST_FENCED_RESTORE=1` to exercise the checkout-only
 fenced restore against disposable PostgreSQL 17 pairs. The stock and restricted
 Cloud SQL stand-in use the pinned Auth image and confirm database parity after
-health. The added live fixture is opt-in on a local checkout. Run the targeted
+health. The stock extension fixtures exercise exact-version `pgcrypto`,
+a directed version pair through Auth health, inventory and authority refusals,
+view structure and writer-local rollback. The live fixtures are opt-in on a
+local checkout. Run the targeted
 unit and wiring tests without Docker using
 `node scripts/run-vitest.mjs run scripts/public-ci-managed-services.test.ts scripts/ci-test-scope.test.ts scripts/oss-published-tree-check.test.ts`.
 

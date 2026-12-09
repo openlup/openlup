@@ -19,6 +19,7 @@ const VALUE_OPTIONS = new Map([
   ["--role-map", "roleMapPath"],
   ["--temporary-source-grants", "deltaPath"],
   ["--collation-version-delta", "collationVersionDelta"],
+  ["--target-extension-declarations", "extensionDeclarationsPath"],
 ]);
 const RECORD_NAMES = ["f0.json", "f5.json", "restored.json"];
 const PHASE_RECORD_COUNTS = new Map([
@@ -102,6 +103,7 @@ export function parseRestoreArgs(argv) {
     throw new RestoreInputError("arguments", "collation-version-delta");
   }
   options.collationVersionDelta ??= null;
+  if (options.extensionDeclarationsPath !== undefined && !literalPath(options.extensionDeclarationsPath)) invalid();
   if (options.phase !== "preflight") {
     const needsDelta = options.phase !== "pre-fence";
     if (Boolean(options.deltaPath) !== needsDelta) invalid();
@@ -179,6 +181,69 @@ const deltaShape = (value) => exactFields(value, ["version", "memberships", "dat
   && uniqueEntries(value.databaseAcl, databaseAclEdit, (row) => [row.database, row.grantor, row.grantee, row.privilege]);
 
 const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+const fields = (value, required, optional = []) => object(value)
+  && required.every((key) => Object.hasOwn(value, key))
+  && Object.keys(value).every((key) => required.includes(key) || optional.includes(key));
+const textPin = (value, limit) => typeof value === "string" && value.length > 0
+  && value.isWellFormed() && Buffer.byteLength(value) <= limit && !hasControlCharacters(value);
+const objectPin = (pin) => textPin(pin.type, 80) && textPin(pin.identity, 2048)
+  && (pin.schema === null || identifier(pin.schema));
+const pinKey = (pin) => [pin.type, pin.identity];
+const namespacePin = (pin) => exactFields(pin, ["schema", "targetOwner"]) && identifier(pin.schema) && identifier(pin.targetOwner)
+  && pin.schema !== "public" && pin.schema !== "information_schema" && !pin.schema.startsWith("pg_");
+
+function memberPin(pin) {
+  const keys = ["type", "identity", "schema", "targetOwner"];
+  if (!object(pin) || !objectPin(pin) || !identifier(pin.targetOwner)) return false;
+  if (pin.type === "event trigger") {
+    return exactFields(pin, [...keys, "name", "event", "enabled", "tags", "handler"])
+      && pin.schema === null && identifier(pin.name) && textPin(pin.handler, 2048)
+      && ["ddl_command_start", "ddl_command_end", "sql_drop", "table_rewrite", "login"].includes(pin.event)
+      && ["O", "D", "R", "A"].includes(pin.enabled)
+      && (pin.tags === null || Array.isArray(pin.tags) && pin.tags.every((tag, index) =>
+        typeof tag === "string" && /^[A-Z ]{1,80}$/u.test(tag) && (index === 0 || pin.tags[index - 1] < tag)));
+  }
+  if (["function", "procedure", "view"].includes(pin.type)) {
+    return exactFields(pin, [...keys, "definitionSha256"]) && pin.schema !== null && digest(pin.definitionSha256);
+  }
+  // Let catalogue admission name the unsupported kind, including empty tables.
+  return exactFields(pin, keys);
+}
+
+function companionPin(pin) {
+  return fields(pin, ["type", "identity", "schema", "dependsOn", "dependencyType"], ["targetOwner", "extensionMember"])
+    && objectPin(pin) && (!Object.hasOwn(pin, "targetOwner") || identifier(pin.targetOwner))
+    && (!Object.hasOwn(pin, "extensionMember") || pin.extensionMember === true)
+    && exactFields(pin.dependsOn, ["type", "identity"]) && textPin(pin.dependsOn.type, 80) && textPin(pin.dependsOn.identity, 2048)
+    && ["i", "a"].includes(pin.dependencyType);
+}
+
+function extensionPin(pin) {
+  return fields(pin, ["extname", "schema", "extversion", "targetOwner", "members"], ["versionPair", "companions"])
+    && identifier(pin.extname) && !["pg_trgm", "plpgsql"].includes(pin.extname)
+    && identifier(pin.schema) && textPin(pin.extversion, 128) && identifier(pin.targetOwner)
+    && uniqueEntries(pin.members, memberPin, pinKey)
+    && (!Object.hasOwn(pin, "companions") || uniqueEntries(pin.companions, companionPin, pinKey))
+    && (!Object.hasOwn(pin, "versionPair") || exactFields(pin.versionPair, ["targetExtversion", "ownerDecisionRef"])
+      && textPin(pin.versionPair.targetExtversion, 128) && pin.versionPair.targetExtversion !== pin.extversion
+      && typeof pin.versionPair.ownerDecisionRef === "string" && /^[A-Za-z0-9._-]{1,80}$/u.test(pin.versionPair.ownerDecisionRef));
+}
+
+export function extensionDeclarationShape(value) {
+  if (!fields(value, ["version", "targetProvidedExtensions"], ["namespaces"]) || value.version !== 1
+    || !uniqueEntries(value.targetProvidedExtensions, extensionPin, (root) => root.extname)
+    || Object.hasOwn(value, "namespaces") && !uniqueEntries(value.namespaces, namespacePin, (pin) => pin.schema)) return false;
+  const { targetProvidedExtensions: roots, namespaces = [] } = value;
+  const pins = roots.flatMap(({ members, companions = [] }) => [...members, ...companions]);
+  const referenced = new Set([...roots, ...pins].map(({ schema }) => schema).filter((schema) => schema !== null && schema !== "public"));
+  return roots.filter(({ versionPair }) => versionPair).length <= 1
+    && uniqueEntries(pins, () => true, pinKey)
+    && referenced.size === namespaces.length && namespaces.every(({ schema }) => referenced.has(schema))
+    && roots.every(({ members, companions = [] }) => companions.every(({ dependsOn }) =>
+      members.some((member) => JSON.stringify(pinKey(member)) === JSON.stringify(pinKey(dependsOn)))));
+}
+
+const noExtensions = { sha256: null, value: { version: 1, targetProvidedExtensions: [] } };
 export const isRestoreIdentity = (value) => exactFields(value, ["systemIdentifier", "databaseOid", "databaseName"])
   && typeof value.systemIdentifier === "string" && /^[0-9]+$/u.test(value.systemIdentifier)
   && Number.isInteger(value.databaseOid) && value.databaseOid > 0 && value.databaseOid < 2 ** 32
@@ -217,12 +282,19 @@ function captureRecordCount({ captureDir, phase, deltaPath }) {
 export function readRestoreInputs(options) {
   const count = captureRecordCount(options);
   const roleMap = readDocument(options.roleMapPath, roleMapShape, "document", "role-map");
+  const declarations = options.extensionDeclarationsPath
+    ? readDocument(options.extensionDeclarationsPath, extensionDeclarationShape, "document", "target-extension-declarations")
+    : noExtensions;
   const delta = options.deltaPath && readDocument(options.deltaPath, deltaShape, "document", "temporary-source-grants");
   const [f0, f5, restored] = RECORD_NAMES.slice(0, count).map((name, index) =>
     readDocument(join(options.captureDir, name), RECORD_SHAPES[index], "lineage", name, { privateRecord: true }));
   if (f5 && (f5.value.f0Sha256 !== f0.sha256 || f5.value.deltaSha256 !== delta?.sha256)) throw new RestoreInputError("lineage", "f5.json");
   if (restored && restored.value.f5Sha256 !== f5.sha256) throw new RestoreInputError("lineage", "restored.json");
-  return { roleMap, delta, f0, f5, restored };
+  if (f0 && (f0.value.plan.extensionDeclarationsSha256 ?? null) !== declarations.sha256
+    || restored && (restored.value.expected.extensionDeclarationsSha256 ?? null) !== declarations.sha256) {
+    throw new RestoreInputError("lineage", "target-extension-declarations");
+  }
+  return { roleMap, delta, f0, f5, restored, declarations };
 }
 
 export function publishRestoreRecord(directory, name, value) {

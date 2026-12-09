@@ -580,6 +580,7 @@ describe("complete public CI", () => {
     expect(job).toContain("package-manager-cache: false");
     expect(job).not.toMatch(/npm ci|actions\/cache|install-supabase|setup-cli|supabase /u);
     expect(job).toContain("run: node scripts/public-ci-managed-services.mjs");
+    expect(job).toContain("          OPENLUP_TEST_FENCED_RESTORE: '1'\n        run: node scripts/public-ci-managed-services.mjs");
     expect(workflowJob("test")).not.toContain("managed-services");
   });
   it("limits registry authentication to non-reused image-pull jobs with read permissions", () => {
