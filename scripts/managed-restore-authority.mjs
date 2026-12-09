@@ -395,8 +395,11 @@ export function providerOwnerSchemas(objects, profile) {
   if (!providerOwner) return new Map();
   const translated = new Map();
   for (const [ordinal, { key: [, name] }] of schemas.entries()) {
-    const foreign = objects.find(({ key: [kind, schema], owner }) => kind !== "schema" && schema === name && owner && owner !== providerOwner);
+    const owned = objects.filter(({ key: [kind, schema], owner }) => kind !== "schema" && schema === name && owner);
+    const foreign = owned.find(({ owner }) => owner !== providerOwner);
     if (foreign) throw new RestoreFailure("profile", identified("provider owner translation " + (ordinal + 1), name + ": " + objectLabel(foreign.key)));
+    // An empty schema shows no provider ownership to translate.
+    if (!owned.length) throw new RestoreFailure("profile", identified("provider owner translation " + (ordinal + 1), name + ": empty schema"));
     translated.set(name, providerOwner);
   }
   return translated;

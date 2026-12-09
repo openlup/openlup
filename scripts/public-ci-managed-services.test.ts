@@ -3654,6 +3654,9 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
     expect([...(facts.translatedSchemas as Map<string, string>)]).toEqual([["auth", "supabase_auth_admin"]]);
     expect(() => providerOwnerSchemas([...objects, table("auth", "audit", "app_role")], hosted))
       .toThrow("restore/profile (provider owner translation 1 auth: table auth.audit)");
+    // R1A-2: an empty bootstrap-owned schema shows no provider ownership and refuses.
+    expect(() => providerOwnerSchemas([schemaRow("public"), schemaRow("graphql_public", "supabase_admin")], hosted))
+      .toThrow("restore/profile (provider owner translation 1 graphql_public: empty schema)");
     expect(providerOwnerSchemas(objects, { ...hosted, roles: hosted.roles.map(({ providerOwner: _owner, ...role }: { providerOwner?: boolean }) => role) }).size).toBe(0);
     expect(profileShape({ ...hosted, roles: hosted.roles.map((role: { name: string }) => role.name === "anon" ? { ...role, providerOwner: true } : role) })).toBe(false);
     expect(profileShape({ ...hosted, roles: hosted.roles.map((role: { name: string }) => role.name === "dashboard_user" ? { ...role, providerOwner: true } : role) })).toBe(false);

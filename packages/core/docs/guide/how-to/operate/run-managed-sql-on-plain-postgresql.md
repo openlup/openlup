@@ -656,8 +656,9 @@ classifies provider-side objects as follows; every other case refuses:
   `restore/bootstrap-default-acl` line.
 - **Provider owner:** a selected schema owned by the bootstrap role is restored
   as owned by the profile's `providerOwner` role when that role owns every
-  owned object in the schema; otherwise it refuses
-  `restore/profile (provider owner translation N <schema>: <object>)`. Its ACL
+  owned object in the schema and at least one exists; otherwise it refuses
+  `restore/profile (provider owner translation N <schema>: <object>)`, or
+  `... <schema>: empty schema)`. Its ACL
   is what `ALTER SCHEMA ... OWNER TO` produces. Effective privileges on that
   schema must equal the pre-fence capture for every role except the provider
   owner and the retained roles that inherited it at capture, which must hold
