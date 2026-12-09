@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import { resolveRoute, routes } from '../shared/routes.ts';
+import { nonSsrOwnedPaths, resolveRoute } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
 import { clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
@@ -244,10 +244,7 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   bindings: ApplicationBindings, viteDev?: ViteDevHandle): Promise<{ status: number; html: string } | undefined> {
   const route = resolveRoute(path, activeConfig.market);
   const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
-  if (activeConfig.market.locales.some(l => [
-    routes.cart[l], routes.builder[l], routes.completion[l], routes.checkout[l], `${routes.checkout[l]}/status`,
-    routes.account[l], routes.auth[l], routes.callback[l], routes.repair[l],
-  ].includes(clean))) return undefined;
+  if (nonSsrOwnedPaths(activeConfig.market).includes(clean)) return undefined;
   let renderer: SsrRenderFn | undefined;
   const ssrSource = ['src', 'entry-server.tsx'].join('/');
   if (viteDev?.ssrLoadModule && existsSync(resolve(viteDev.root, ssrSource))) {

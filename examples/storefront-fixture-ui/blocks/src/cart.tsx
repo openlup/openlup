@@ -199,12 +199,25 @@ export function CartView({
     if (cartRef.current.lines.length > 0) await session.refresh(cartRef.current, { force: true });
   }
 
+  function inFixtureMode(): boolean {
+    return typeof document !== 'undefined' && Boolean(document.querySelector('[data-openlup-fixture-banner]'));
+  }
+
   async function handleSignIn(): Promise<void> {
+    if (!inFixtureMode()) {
+      const returnTo = `${routes.cart[locale]}${typeof window !== 'undefined' ? window.location.search : ''}`;
+      onNavigate(`${routes.auth[locale]}?returnTo=${encodeURIComponent(returnTo)}`);
+      return;
+    }
     await resolveFixtureQuoteAction('sign_in');
     if (cartRef.current.lines.length > 0) await session.refresh(cartRef.current, { force: true });
   }
 
   async function handleEditSelection(): Promise<void> {
+    if (!inFixtureMode()) {
+      onNavigate(routes.builder[locale]);
+      return;
+    }
     await resolveFixtureQuoteAction('edit_selection');
     const next = !localValidation.ok || cartRef.current.lines.length === 0
       ? defaultSellableCart(config, cartRef.current.mode, cartRef.current.cadenceDays)

@@ -57,6 +57,7 @@ export function isWithin(root, path) {
   return local !== '..' && !local.startsWith('..' + sep) && !isAbsolute(local);
 }
 
+// Keep self-contained: pre-install lifecycle and isolated test-discovery copy client-unit.mjs without shared/. Keep aligned with shared/routes.ts exactClientPrefixes().
 const exactClientPaths = new Set(['/', '/pl', '/account', '/konto']);
 export function matchesClientPrefix(path, prefix) {
   const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;

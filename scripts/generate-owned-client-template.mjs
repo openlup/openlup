@@ -9,8 +9,10 @@ const source = 'examples/storefront-fixture-ui/blocks';
 const starter = 'examples/neutral-store';
 const target = `${starter}/templates/owned-client`;
 const fixture = ['index.html', 'tsconfig.json', 'vite.config.mjs'];
-const files = [...fixture, 'src/account.tsx', 'src/bindings.ts', 'src/cart.tsx', 'src/checkout.tsx', 'src/configurator.tsx', 'src/entry-server.tsx',
-  'src/env.d.ts', 'src/main.tsx', 'src/payment-status.tsx', 'src/recovery.tsx', 'src/storefront-views.tsx', 'src/style.css', 'src/use-snapshot.ts'].sort();
+const files = [...fixture, 'src/account.tsx', 'src/auth.tsx', 'src/bindings.ts', 'src/cart.tsx', 'src/checkout.tsx',
+  'src/configurator.tsx', 'src/entry-server.tsx', 'src/env.d.ts', 'src/main.tsx', 'src/payment-repair.tsx',
+  'src/payment-status.tsx', 'src/recovery.tsx', 'src/storefront-views.tsx', 'src/style.css', 'src/terms.tsx',
+  'src/use-snapshot.ts'].sort();
 const blocks = [
   { id: 'cart', anchors: {
     action: ['proceed_to_checkout', 'refresh_quote', 'sign_in', 'choose_purchase_mode', 'edit_selection'],
@@ -32,7 +34,14 @@ const blocks = [
   { id: 'recovery', anchors: {
     action: ['continue_payment', 'retry_payment'], state: ['awaiting_payment', 'awaiting_authority', 'declined', 'paid', 'paid_pending_activation'],
   }, fixtureStates: ['checkout.declined', 'checkout.awaiting_authority', 'checkout.recovery_link_expired', 'checkout.paid_pending_activation'] },
-  { id: 'account', anchors: {}, fixtureStates: ['account.signed_in'] },
+  { id: 'account', anchors: {
+    action: ['sign_in', 'pause_subscription', 'resume_subscription', 'skip_delivery', 'reschedule_delivery',
+      'cancel_subscription', 'accept_save_offer', 'complete_order_payment', 'repair_payment'],
+    state: ['sign_in_required', 'subscription_active', 'subscription_paused', 'subscription_cancelled',
+      'subscription_payment_blocked', 'delivery_protected', 'save_offer_shown'],
+    field: ['email', 'address_line1', 'city', 'postal_code', 'address_region', 'phone'],
+    value: ['recurring_total', 'cadence'],
+  }, fixtureStates: ['account.signed_in', 'account.renewal_upcoming', 'account.renewal_refused', 'account.repaired', 'account.delivery_late'] },
 ];
 
 export async function generateOwnedClientTemplate(directory = root, { check = false } = {}) {

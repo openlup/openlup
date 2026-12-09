@@ -2,7 +2,8 @@ import { market } from '../owned/market.config.ts';
 import { copyKeys } from '../shared/copy-keys.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { messageDestinations, resolveRoute, routes } from '../shared/routes.ts';
+import { matchesClientPrefix } from '../client-unit.mjs';
+import { exactClientPrefixes, matchesOwnedClientPrefix, messageDestinations, nonSsrOwnedPaths, resolveRoute, routes } from '../shared/routes.ts';
 import { nativeLimits } from '../shared/limits.ts';
 import { operations, isOperation } from '../shared/api.ts';
 import { copy } from '../owned/copy.ts';
@@ -90,4 +91,20 @@ test('editor routes and named limits distinguish API levers, absent demand polic
   assert.equal(nativeLimits.find(limit => limit.id === 'N8')!.code,'starter_subscription_resize_unconfigured');
   assert.equal(nativeLimits.find(limit => limit.id === 'N11')!.code,'starter_sized_acquisition_unavailable');
   assert.equal(nativeLimits.find(limit => limit.id === 'N12')!.code,'starter_sized_publication_fence_unavailable');
+});
+
+test('owned client route prefix and non-SSR path helpers preserve exact root and account matching across locales', () => {
+  const allHomeAndAccount = [...new Set([...Object.values(routes.home), ...Object.values(routes.account)])];
+  assert.deepEqual(exactClientPrefixes(), allHomeAndAccount);
+  for (const prefix of exactClientPrefixes()) {
+    assert.equal(matchesOwnedClientPrefix(prefix, prefix), true);
+    assert.equal(matchesOwnedClientPrefix(`${prefix}/orders`, prefix), false);
+    assert.equal(matchesClientPrefix(`${prefix}/orders`, prefix), false);
+    assert.equal(matchesClientPrefix(prefix, prefix), true);
+  }
+  const locale = market.defaultLocale;
+  assert.equal(matchesOwnedClientPrefix(`${routes.catalog[locale]}/starter-item/`, routes.catalog[locale]), true);
+  assert.equal(nonSsrOwnedPaths(market).includes(`${routes.checkout[locale]}/status`), true);
+  assert.equal(nonSsrOwnedPaths(market).includes(routes.account[locale]), true);
+  assert.equal(nonSsrOwnedPaths(market).includes(routes.terms[locale]), false);
 });

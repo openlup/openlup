@@ -4,7 +4,7 @@ import { captureCompletionEntry } from './purchase.ts';
 import { copy, type CopyKey } from '../owned/copy.ts';
 import { fragments } from '../owned/fragments.ts';
 import { assertConfig } from '../shared/config.ts';
-import { productPath, resolveRoute, routes, type RouteKey } from '../shared/routes.ts';
+import { matchesOwnedClientPrefix, productPath, resolveRoute, routes, type RouteKey } from '../shared/routes.ts';
 import { configuration, storefrontCatalogue } from './api.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { settleCatalogueRequest } from '../shared/selection-entry.ts';
@@ -77,8 +77,8 @@ async function start(): Promise<void> {
   function navigate(path: string, options: { replace?: boolean } = {}): void {
     if (!path.startsWith('/') || path.startsWith('//')) throw new Error('starter_navigation_not_local');
     const destination = new URL(path, location.origin);
-    const target = destination.pathname.length > 1 ? destination.pathname.replace(/\/+$/u, '') : destination.pathname;
-    if (response.ownedClientPaths?.some(prefix => ['/', '/pl', '/account', '/konto'].includes(prefix) ? target === prefix : target === prefix || target.startsWith(prefix + '/'))) {
+    const target = destination.pathname;
+    if (response.ownedClientPaths?.some(prefix => matchesOwnedClientPrefix(target, prefix))) {
       if (options.replace) location.replace(path);
       else location.assign(path);
       return;

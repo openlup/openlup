@@ -2634,6 +2634,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/auth.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/bindings.ts",
       "class": "public-output"
     },
@@ -2662,6 +2666,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/payment-repair.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/payment-status.tsx",
       "class": "public-output"
     },
@@ -2675,6 +2683,10 @@
     },
     {
       "path": "examples/neutral-store/templates/owned-client/unit/src/style.css",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/terms.tsx",
       "class": "public-output"
     },
     {
@@ -3066,6 +3078,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/storefront-fixture-ui/blocks/src/auth.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/storefront-fixture-ui/blocks/src/bindings.ts",
       "class": "public-output"
     },
@@ -3094,6 +3110,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/storefront-fixture-ui/blocks/src/payment-repair.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/storefront-fixture-ui/blocks/src/payment-status.tsx",
       "class": "public-output"
     },
@@ -3107,6 +3127,10 @@
     },
     {
       "path": "examples/storefront-fixture-ui/blocks/src/style.css",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/terms.tsx",
       "class": "public-output"
     },
     {
