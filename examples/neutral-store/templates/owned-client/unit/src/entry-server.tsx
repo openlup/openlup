@@ -6,7 +6,7 @@ import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
 import { productPath, resolveRoute } from '@starter/shared/routes';
 import { CatalogView, HomeView, NotFoundView, ProductView, selectProduct, StoreHeader } from './storefront-views';
-import { TermsView } from './account';
+import { TermsView } from './terms';
 
 export interface StorefrontSsrInput {
   readonly url: string; readonly origin: string; readonly config: StoreConfig;

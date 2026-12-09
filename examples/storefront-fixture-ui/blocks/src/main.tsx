@@ -2,10 +2,13 @@ import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import { captureRecoveryEntry } from '@starter/shared/account-client';
 import { captureCompletionEntry } from '@starter/shared/checkout-browser';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
-import { resolveRoute, routes } from '@starter/shared/routes';
+import { matchesOwnedClientPrefix, resolveRoute, routes } from '@starter/shared/routes';
 import { configuration } from '@starter/shared/transport';
 import './style.css';
-import { AccountView, AuthView, PaymentRepairView, TermsView } from './account';
+import { AccountView } from './account';
+import { AuthView } from './auth';
+import { PaymentRepairView } from './payment-repair';
+import { TermsView } from './terms';
 import { CartView } from './cart';
 import { CheckoutView } from './checkout';
 import { ConfiguratorView } from './configurator';
@@ -39,7 +42,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`);
   };
   const owned = (path: string) => knownOwned(path) && (ownedClientPaths === undefined
-    || ownedClientPaths.some(prefix => ['/', '/pl', '/account', '/konto'].includes(prefix) ? path === prefix : path === prefix || path.startsWith(`${prefix}/`)));
+    || ownedClientPaths.some(prefix => matchesOwnedClientPrefix(path, prefix, config.market)));
   let root: Root | undefined;
   const mount = (node: React.ReactElement, hydrate: boolean) => {
     if (!root) {

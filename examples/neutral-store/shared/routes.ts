@@ -62,6 +62,24 @@ export function productPath(slug: string, locale: Locale): string {
   return `${routes.catalog[locale]}/${encodeURIComponent(slug)}`;
 }
 
+export function exactClientPrefixes(market: LocaleMarket = defaultMarket): readonly string[] {
+  return [...new Set(market.locales.flatMap(locale => [routes.home[locale], routes.account[locale]]))];
+}
+
+export function matchesOwnedClientPrefix(path: string, prefix: string, market: LocaleMarket = defaultMarket): boolean {
+  const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
+  if (exactClientPrefixes(market).includes(prefix)) return clean === prefix;
+  return clean === prefix || clean.startsWith(`${prefix}/`);
+}
+
+export function nonSsrOwnedPaths(market: LocaleMarket = defaultMarket): readonly string[] {
+  return [...new Set(market.locales.flatMap(locale => [
+    routes.cart[locale], routes.builder[locale], routes.completion[locale],
+    routes.checkout[locale], `${routes.checkout[locale]}/status`,
+    routes.account[locale], routes.auth[locale], routes.callback[locale], routes.repair[locale],
+  ]))];
+}
+
 export function checkoutCompletionUrl(origin: string, locale: Locale, token: string): URL {
   const url = new URL(routes.completion[locale], origin);
   url.searchParams.set('token', token);
