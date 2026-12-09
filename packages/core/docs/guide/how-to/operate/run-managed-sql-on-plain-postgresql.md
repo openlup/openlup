@@ -662,8 +662,8 @@ classifies provider-side objects as follows; every other case refuses:
   is what `ALTER SCHEMA ... OWNER TO` produces. Effective privileges on that
   schema must equal the pre-fence capture for every role except the provider
   owner and the retained roles that inherited it at capture, which must hold
-  every right. A pre-fence capture without those cells refuses
-  `restore/authority (F0 effective privileges)`. Each translation prints one
+  every right. A pre-fence capture without those cells refuses as a
+  `restore/authority` effective-privileges failure. Each translation prints one
   `restore/provider-owner` line.
 - **Provider attributes:** `providerAttributes` on a profile role lists
   attributes the restore does not reproduce (`createRole`, `createDb` or
