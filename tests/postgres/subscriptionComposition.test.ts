@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createNativeRetryDriver, createPostgresRetryStore } from "@openlup/platform/subscriptions";
-import * as subscriptions from "@openlup/platform/subscriptions";
+// eslint-disable-next-line no-restricted-imports -- mutate the private module instance used by the compiled native binding
+import * as renewalExecution from "../../packages/platform/dist/subscriptions/automaticRenewalExecution.js";
 import type { AutomaticRenewalRunResult } from "@openlup/platform/subscriptions";
 import { createPostgresCustomerSubscriptionControlPort } from "../../server/adapters/postgres/customerSubscriptionControl.js";
 import { PLATFORM_DEFAULT_CURRENCY } from "../../src/lib/currency/settlementProfile.js";
@@ -307,7 +308,7 @@ async function provePopulationIsolation(population: "normal" | "stock") {
 }
 it.each(["normal", "stock"] as const)("isolates an earlier ambiguous %s row across consecutive population runs", provePopulationIsolation);
 it.each(["normal", "stock"] as const)("the %s population witness rejects the no-isolation mutant", async population => {
-  const mutant = vi.spyOn(subscriptions, "runRenewalBatchRows").mockImplementation(async (rows, run) => {
+  const mutant = vi.spyOn(renewalExecution, "runRenewalBatchRows").mockImplementation(async (rows, run) => {
     const results: AutomaticRenewalRunResult[] = [];
     for (const row of rows) results.push(await run(row));
     return results;
