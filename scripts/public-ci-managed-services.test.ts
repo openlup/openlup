@@ -3484,6 +3484,14 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
       schemaMember("pg_net", "net"), member("pg_net", "net", "net.http_get(text)")])).not.toThrow();
     expect(inspect([net], [schemaMember("pg_net", "extensions")])).toThrow("restore/profile (excluded extension member 1 pg_net: schema extensions)");
     expect(inspect([net], [schemaMember("pg_net", '"net"x')])).toThrow("restore/profile (excluded extension member 1 pg_net: schema");
+    // PostgreSQL's quote_ident quotes a name containing $, so pg_identify_object reports "net$x" quoted.
+    const dollar = { ...hosted, excludedExtensions: hosted.excludedExtensions.map((entry: { name: string }) =>
+      entry.name === "pg_net" ? { ...entry, schemas: ["net$x"] } : entry) };
+    const inspectDollar = (identity: string) => () => inspectProfile({ extensions: [net], eventTriggers: [], roles: [], objects: [],
+      extensionMembers: [schemaMember("pg_net", identity)] }, dollar, declarations);
+    expect(inspectDollar('"net$x"')).not.toThrow();
+    // The unquoted form is not the excluded schema; its refusal withholds the unsafe identity.
+    expect(inspectDollar("net$x")).toThrow("restore/profile (excluded extension member 1)");
     // Every other namespace-less member kind PostgreSQL 17 records for an extension refuses.
     for (const [type, identity] of [["event trigger", "x"], ["language", "x"], ["foreign-data wrapper", "x"], ["server", "x"],
       ["access method", "x"], ["transform", "for net.t language plpgsql"]]) {

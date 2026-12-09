@@ -63,8 +63,9 @@ export function selectSchemas(schemas, requested, profile, extensions) {
 }
 
 // pg_identify_object quotes a name unless it is a plain lower-case
-// identifier; a keyword name stays quoted here and so refuses.
-const identityName = (name) => /^[a-z_][a-z0-9_$]*$/u.test(name) ? name : quoteIdent(name);
+// identifier; like PostgreSQL's quote_ident it quotes a name containing $.
+// A keyword name stays quoted here and so refuses.
+const identityName = (name) => /^[a-z_][a-z0-9_]*$/u.test(name) ? name : quoteIdent(name);
 
 export function inspectProfile(catalogue, profile, declarations) {
   const declared = new Set(declarations.targetProvidedExtensions.map(({ extname }) => extname));
@@ -207,7 +208,8 @@ export function projectRoles(roles, profile, document, { admin, bootstrap, membe
   };
 }
 
-// Retained-to-retained reach along inherit (USAGE) or set (SET) edges.
+// Reach from a retained role to another retained role or a predefined role
+// along inherit (USAGE) or set (SET) edges.
 function retainedPaths(edges, retained, endpoints, option) {
   const paths = new Set();
   for (const from of retained) {
