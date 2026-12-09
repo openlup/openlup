@@ -1,9 +1,10 @@
 import { quoteIdent } from "./public-ci-managed-services.mjs";
-import { equal, hash, literal, sortRows } from "./managed-restore-catalog.mjs";
+import { checkSettings, equal, hash, literal, objectLabel, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
 import { sha256Bytes } from "./managed-restore-input.mjs";
-import { RestoreFailure } from "./managed-restore-pg.mjs";
+import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
 import { frameArchive, identifier, readSettingTokens, sqlTokens, word } from "./managed-restore-stream.mjs";
 
+export const edgeLabel = ({ role, member, grantor }) => member + " in " + role + " (grantor " + grantor + ")";
 export const membershipKey = ({ role, member, grantor }) => JSON.stringify([role, member, grantor]);
 const aclKey = ({ grantor, grantee, privilege }) => JSON.stringify([grantor, grantee, privilege]);
 const membershipOptions = ({ admin, inherit, set }) => ({ admin, inherit, set });
@@ -70,20 +71,22 @@ export function inspectProfile(catalogue, profile, declarations) {
     if (config || !(
       name === "plpgsql" && schema === "pg_catalog" ||
       name === "pg_trgm" && profile.pgTrgmVersions.includes(version) && ["public", "extensions"].includes(schema) && owner === profile.databaseOwner
-    )) throw new RestoreFailure("profile", "extension " + (ordinal + 1));
+    )) throw new RestoreFailure("profile", identified("extension " + (ordinal + 1), name));
   }
   for (const [ordinal, entry] of catalogue.eventTriggers.entries()) {
     if (declared.has(entry.extension)) continue;
     const fingerprint = triggerSignature(entry);
-    if (!profile.eventTriggers.some((pin) => pin.definitionSha256 === fingerprint && pin.routineSha256 === sha256Bytes(entry.routineDefinition))) {
-      throw new RestoreFailure("profile", "event trigger " + (ordinal + 1));
+    const routine = sha256Bytes(entry.routineDefinition);
+    if (!profile.eventTriggers.some((pin) => pin.definitionSha256 === fingerprint && pin.routineSha256 === routine)) {
+      // The observed digests let an operator compare signature and body drift with the pins.
+      throw new RestoreFailure("profile", identified("event trigger " + (ordinal + 1), entry.name) + " " + fingerprint + " " + routine);
     }
   }
   for (const [ordinal, role] of catalogue.roles.entries()) {
     if (role.super && role.name !== profile.bootstrapRole
       && !(profile.extensionHostRoles?.includes(role.name) && !role.login
         && profile.roles.some(({ name, action }) => name === role.name && action === "exclude"))) {
-      throw new RestoreFailure("profile", "superuser role " + (ordinal + 1));
+      throw new RestoreFailure("profile", identified("superuser role " + (ordinal + 1), role.name));
     }
   }
 }
@@ -98,7 +101,7 @@ export function projectRoles(roles, profile, document, { admin, bootstrap }) {
     const entry = explicit.get(name);
     const disposition = entry?.action ?? profileRoles.get(name);
     explicit.delete(name);
-    if (!disposition) throw new RestoreFailure("profile", "role " + (ordinal + 1));
+    if (!disposition) throw new RestoreFailure("profile", identified("role " + (ordinal + 1), name));
     if (name === profile.bootstrapRole) {
       if (!role.bootstrap || !role.super || entry && entry.action !== "exclude") {
         throw new RestoreFailure("profile", "bootstrap role");
@@ -107,27 +110,27 @@ export function projectRoles(roles, profile, document, { admin, bootstrap }) {
       continue;
     }
     if (disposition === "exclude") {
-      if (profileRoles.get(name) !== "exclude") throw new RestoreFailure("profile", "role exclusion " + (ordinal + 1));
+      if (profileRoles.get(name) !== "exclude") throw new RestoreFailure("profile", identified("role exclusion " + (ordinal + 1), name));
       mapping.set(name, null);
       continue;
     }
     const target = disposition === "map" ? entry.target : name === profile.databaseOwner ? admin : name;
     if (values.has(target) || target === bootstrap || target.startsWith("pg_") || (name === profile.databaseOwner) !== (target === admin)) {
-      throw new RestoreFailure("profile", "role mapping " + (ordinal + 1));
+      throw new RestoreFailure("profile", identified("role mapping " + (ordinal + 1), name));
     }
     mapping.set(name, target);
     values.add(target);
   }
   if (explicit.size || !mapping.has(profile.bootstrapRole) || mapping.get(profile.databaseOwner) !== admin) {
-    throw new RestoreFailure("profile", "role mapping inventory");
+    throw new RestoreFailure("profile", identified("role mapping inventory", [...explicit.keys()][0]));
   }
-  const role = (name, reference = "retained role reference") => {
+  const role = (name, reference = "retained role reference", identity = name) => {
     if (name === null) return null;
     const target = mapping.get(name);
-    if (!target) throw new RestoreFailure("profile", reference);
+    if (!target) throw new RestoreFailure("profile", identified(reference, identity));
     return target;
   };
-  const extensionRole = (name, reference) => name === profile.bootstrapRole ? bootstrap : role(name, reference);
+  const extensionRole = (name, reference, identity) => name === profile.bootstrapRole ? bootstrap : role(name, reference, identity);
   return { mapping, role, extensionRole, bootstrap, roleNames: new Set(mapping.keys()), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor") };
 }
 
@@ -135,10 +138,12 @@ function projectMemberships(edges, { role, mapping, grantor }, profile) {
   const memberships = [];
   for (const edge of edges) {
     if (![edge.role, edge.member, edge.grantor].every((principal) => mapping.has(principal))) {
-      throw new RestoreFailure("profile", "membership authority");
+      throw new RestoreFailure("profile", identified("membership authority", edgeLabel(edge)));
     }
     if (!mapping.get(edge.role) || !mapping.get(edge.member)) {
-      if (!profile.providerMemberships.some((entry) => equal(entry, edge))) throw new RestoreFailure("profile", "excluded membership");
+      if (!profile.providerMemberships.some((entry) => equal(entry, edge))) {
+        throw new RestoreFailure("profile", identified("excluded membership", edgeLabel(edge)));
+      }
       continue;
     }
     memberships.push({ ...edge, role: role(edge.role), member: role(edge.member), grantor: grantor(edge.grantor) });
@@ -146,31 +151,143 @@ function projectMemberships(edges, { role, mapping, grantor }, profile) {
   return memberships;
 }
 
-export const projectAcl = (acl, principal) => acl && sortRows(acl.map((entry) => ({
-  ...entry, grantor: principal(entry.grantor, "ACL grantor"), grantee: principal(entry.grantee, "ACL grantee"),
+export const projectAcl = (acl, principal, label = "object") => acl && sortRows(acl.map((entry) => ({
+  ...entry, grantor: principal(entry.grantor, "ACL grantor", label + " grantor " + entry.grantor),
+  grantee: principal(entry.grantee, "ACL grantee", label + " grantee " + entry.grantee),
 })));
 
-export function projectAuthority(authority, projector, profile, preinstalledKeys = new Set()) {
-  const { role, mapping } = projector;
-  const mapAcl = (acl, principal = role) => projectAcl(acl, principal);
-  const memberships = projectMemberships(authority.memberships, projector, profile);
+const SETTING_RECEIPT = (kind, value) => "restore/" + kind + " " + JSON.stringify(value);
+
+// The single owner of which setting rows are restored. Rows of excluded roles
+// are never written and are discarded unparsed. Profile provider settings are
+// dropped or replaced by their exact translation, role-map deferred settings
+// are withheld for the operator's post-restore step, and every remaining row
+// passes the unchanged value grammar of checkSettings.
+export function admitSettings(settings, projector, profile, roleMap = {}, receipts = []) {
+  const { mapping, role } = projector;
+  const provider = profile.providerSettings ?? [];
+  const deferredEntries = roleMap.deferredSettings ?? [];
+  const deferredRef = (index) => identified("deferred setting " + (index + 1), settingIdentity(deferredEntries[index]));
+  for (const [index, entry] of deferredEntries.entries()) {
+    if (!mapping.get(entry.role)) throw new RestoreFailure("profile", deferredRef(index));
+  }
+  const kept = [];
+  const ordinals = [];
+  const dropped = new Set();
+  const droppedRows = [];
+  const deferred = [];
+  const usedDeferred = new Set();
+  let translated = false;
+  for (const [ordinal, row] of settings.entries()) {
+    if (row.role !== null && !mapping.get(row.role)) continue;
+    const sameName = ({ role: owner, name }) => owner === row.role && name === row.name;
+    const pin = provider.find((entry) => sameName(entry) && entry.database === row.database
+      && (entry.value === null || entry.value === row.value));
+    if (pin) {
+      const action = Object.hasOwn(pin, "to") ? "translate" : "drop";
+      receipts.push(SETTING_RECEIPT("provider-setting", { role: row.role, name: row.name, action }));
+      if (action === "drop") {
+        dropped.add(row.name);
+        droppedRows.push({ ...row, role: role(row.role) });
+        continue;
+      }
+      translated = true;
+      kept.push({ ...row, value: pin.to });
+      ordinals.push(ordinal);
+      continue;
+    }
+    if (provider.some(sameName)) {
+      throw new RestoreFailure("profile", identified("provider setting " + (ordinal + 1), settingIdentity(row)));
+    }
+    const index = deferredEntries.findIndex((entry) => sameName(entry) && entry.database === row.database);
+    if (index >= 0) {
+      if (deferredEntries[index].value !== row.value) throw new RestoreFailure("profile", deferredRef(index));
+      usedDeferred.add(index);
+      receipts.push(SETTING_RECEIPT("deferred-setting", { role: row.role, name: row.name }));
+      deferred.push({ ...row, role: role(row.role) });
+      continue;
+    }
+    kept.push(row);
+    ordinals.push(ordinal);
+  }
+  for (const index of deferredEntries.keys()) {
+    if (!usedDeferred.has(index)) throw new RestoreFailure("profile", deferredRef(index));
+  }
+  checkSettings(kept, ordinals);
   return {
-    database: { ...authority.database, owner: role(authority.database.owner, "database owner"), acl: mapAcl(authority.database.acl) },
+    settings: sortRows(kept.map((entry) => ({ ...entry, role: role(entry.role) }))),
+    deferred: sortRows(deferred), dropped: [...dropped].sort(), droppedRows: sortRows(droppedRows), translated,
+  };
+}
+
+const READER_LITERALS = new Set(["string", "escape-string", "dollar-string", "unicode-escape"]);
+
+// Refuses when a selected definition reads a dropped setting through a string
+// literal. Routine bodies are tokenized on their own: pg_get_functiondef keeps a
+// quoted body in one dollar-quoted token. Table data is never scanned.
+export function settingReaders(objects, names) {
+  const wanted = new Set(names.map((name) => name.toLowerCase()));
+  if (!wanted.size) return;
+  for (const [ordinal, { key, definition }] of objects.entries()) {
+    if (!definition) continue;
+    const reference = identified("dropped setting reader " + (ordinal + 1), objectLabel(key));
+    const texts = ["sql", "definition", "default", "using", "check", "partition", "partitionKey"].map((field) => definition[field]);
+    if (key[0] === "routine" && !definition.parsed) texts.push(definition.body);
+    for (const text of texts) {
+      if (typeof text !== "string") continue;
+      if (sqlTokens(text, reference, { complete: false, check: "dependency" }).flat()
+        .some((token) => READER_LITERALS.has(token.kind) && wanted.has(token.value.toLowerCase()))) {
+        throw new RestoreFailure("dependency", reference);
+      }
+    }
+  }
+}
+
+// PostgreSQL replaces "$user" with current_user, so a translated path keeps
+// its meaning only while no schema carries the name of a role on that side.
+function checkTranslationNames(authority, projector, namespaces) {
+  const selected = authority.objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1]);
+  const sourceRoles = new Set(authority.roles.map(({ name }) => name));
+  const targetRoles = new Set([...projector.mapping.values()].filter(Boolean));
+  const clash = [...new Set([...namespaces, ...selected])].find((name) => sourceRoles.has(name))
+    ?? selected.find((name) => targetRoles.has(name));
+  if (clash !== undefined) throw new RestoreFailure("catalogue", identified("setting translation", "schema " + clash));
+}
+
+export function projectAuthority(authority, projector, profile,
+  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], namespaces = [], receipts = [], facts = {} } = {}) {
+  const { role, mapping } = projector;
+  const mapAcl = (acl, principal, label) => projectAcl(acl, principal, label);
+  const memberships = projectMemberships(authority.memberships, projector, profile);
+  const settings = admitSettings(authority.settings, projector, profile, roleMap, receipts);
+  if (settings.translated) checkTranslationNames(authority, projector, namespaces);
+  // Target-side guards for the runtime effect of a drop or translation.
+  facts.translated = settings.translated;
+  facts.logStatementRoles = settings.droppedRows.filter(({ role: name, name: setting }) => name !== null && setting === "log_statement")
+    .map(({ role: name }) => name);
+  settingReaders(definitions, settings.dropped);
+  return {
+    database: { ...authority.database, owner: role(authority.database.owner, "database owner"), acl: mapAcl(authority.database.acl, role, "database") },
     roles: sortRows(authority.roles.filter(({ name }) => mapping.get(name)).map((entry) => ({ ...entry, name: role(entry.name) }))),
     memberships: sortRows(memberships),
-    settings: sortRows(authority.settings.filter((entry) => entry.role === null || mapping.get(entry.role))
-      .map((entry) => ({ ...entry, role: role(entry.role) }))),
+    settings: settings.settings,
     objects: sortRows(authority.objects.map((entry) => {
+      const label = objectLabel(entry.key) + (entry.extension ? " [member of " + entry.extension + "]" : "");
       if (entry.extension === "pg_trgm" && (entry.owner !== profile.bootstrapRole || entry.explicit)) {
-        throw new RestoreFailure("profile", "trusted extension member authority");
+        throw new RestoreFailure("profile", identified("trusted extension member authority", label));
       }
       const owner = entry.extension === "pg_trgm"
-        ? (name, ref) => name === profile.bootstrapRole ? projector.bootstrap : role(name, ref)
+        ? (name, ref, identity) => name === profile.bootstrapRole ? projector.bootstrap : role(name, ref, identity)
         : preinstalledKeys.has(JSON.stringify(entry.key)) ? projector.extensionRole : role;
-      return { ...entry, owner: owner(entry.owner, "retained object owner"), acl: mapAcl(entry.acl, owner),
-        subjects: entry.subjects && sortRows(entry.subjects.map((principal) => role(principal, "policy subject"))) };
+      return { ...entry, owner: owner(entry.owner, "retained object owner", label + " owner " + entry.owner), acl: mapAcl(entry.acl, owner, label),
+        subjects: entry.subjects && sortRows(entry.subjects.map((principal) => role(principal, "policy subject", label + " subject " + principal))) };
     })),
-    defaults: sortRows(authority.defaults.map((entry) => ({ ...entry, owner: role(entry.owner, "default ACL owner"), acl: mapAcl(entry.acl) }))),
+    defaults: sortRows(authority.defaults.map((entry) => {
+      const label = "default ACL " + (entry.schema ?? "global") + " " + entry.kind;
+      return { ...entry, owner: role(entry.owner, "default ACL owner", label + " owner " + entry.owner), acl: mapAcl(entry.acl, role, label) };
+    })),
+    // Projected rows the operator applies after verify; not part of the authority digest.
+    ...(settings.deferred.length ? { deferredSettings: settings.deferred } : {}),
   };
 }
 
@@ -358,50 +475,110 @@ const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, ex
     && sha256Bytes(definition.sql.slice(head[0].length)) === pinned;
 };
 
-export function inspectRoutineBodies(objects, projector, profile, namespaces = [], preinstalledKeys = new Set(), extensions = []) {
+// Setting prefixes a routine may never set without review: PostgreSQL and
+// target modules whose configuration a placeholder name could otherwise reach.
+const RESERVED_SETTING_PREFIXES = ["plpgsql", "pgaudit", "pg_stat_statements", "auto_explain", "cloudsql"];
+// Settings that change identity or switch off triggers, row security or auditing.
+const SET_CONFIG_DENYLIST = new Set(["role", "session_authorization", "search_path", "session_replication_role", "row_security"]);
+const PLAIN_SETTING = /^[A-Za-z_][A-Za-z0-9_.]*$/u;
+const DOTTED_SETTING = /^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$/iu;
+const isSymbol = (token, value) => token?.kind === "symbol" && token.value === value;
+
+// Returns the refused prefixes, or null when either side cannot read its
+// preload libraries, in which case every dotted name refuses.
+export function settingPrefixDenylist(profile, sides) {
+  if (!sides.length || sides.some(({ libraries }) => libraries?.readable !== true)) return null;
+  return new Set([
+    ...RESERVED_SETTING_PREFIXES,
+    ...(profile.settingPrefixes ?? []).flatMap(({ prefix, module }) => [prefix, module]),
+    ...sides.flatMap(({ extensions, libraries }) => [...extensions, ...libraries.names]),
+  ].map((name) => name.toLowerCase()));
+}
+
+// `admit`: a custom placeholder literal outside every refused prefix.
+// `waivable`: a plain literal a role-map set_config waiver may admit.
+// `refuse`: anything else, including non-literal and non-standard literals.
+function setConfigCall(tokens, index, reserved) {
+  if (isSymbol(tokens[index - 1], ".") && identifier(tokens[index - 2]) !== "pg_catalog") return "refuse";
+  const argument = tokens[index + 2];
+  if (!isSymbol(tokens[index + 1], "(") || argument?.kind !== "string" || !isSymbol(tokens[index + 3], ",")
+    || !PLAIN_SETTING.test(argument.value)) return "refuse";
+  const name = argument.value.toLowerCase();
+  if (DOTTED_SETTING.test(name)) return reserved && !reserved.has(name.split(".")[0]) ? "admit" : "refuse";
+  return name.includes(".") || SET_CONFIG_DENYLIST.has(name) || name.startsWith("log_") ? "refuse" : "waivable";
+}
+
+// `DO` passes only as the action of an INSERT ... ON CONFLICT clause.
+const conflictAction = (tokens, index) => ["NOTHING", "UPDATE"].includes(word(tokens[index + 1]))
+  && tokens.slice(0, index).some((token, at) => word(token) === "ON" && word(tokens[at + 1]) === "CONFLICT");
+
+export function inspectRoutineBodies(objects, projector, profile, namespaces = [], preinstalledKeys = new Set(), extensions = [],
+  { routineExceptions = [], settingPrefixes = null, receipts = [] } = {}) {
   const excludedSchemas = new Set([...profile.excludedSchemas, ...profile.excludedExtensions.flatMap(({ schemas }) => schemas)]);
   const retained = new Set(["pg_catalog", ...objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1])]);
   for (const name of namespaces) if (!retained.has(name)) excludedSchemas.add(name);
+  const used = new Set();
   for (const [ordinal, object] of objects.entries()) {
     const { key, definition, extension } = object;
     if (key[0] !== "routine" || extension === "pg_trgm" || stockNativeRoutine(object, preinstalledKeys, extensions)) continue;
-    const reference = "routine " + (ordinal + 1);
-    const refuse = () => { throw new RestoreFailure("dependency", reference); };
+    const digest = typeof definition.sql === "string" ? sha256Bytes(definition.sql) : null;
+    const reference = identified("routine " + (ordinal + 1), key[1] + "." + key[2] + "(" + key[3] + ")");
+    // The rule and body digest let an operator write a reviewed exception without another query.
+    const refuse = (rule) => { throw new RestoreFailure("dependency", reference + " " + rule + (digest ? " " + digest : "")); };
+    const exception = routineExceptions.findIndex((entry) => equal(entry.key, key) && entry.definitionSha256 === digest);
+    const waived = new Set(exception >= 0 ? routineExceptions[exception].waive : []);
+    if (exception >= 0) used.add(exception);
     const mappedLiteral = (token) => ["string", "escape-string", "dollar-string"].includes(token.kind)
       && projector.mapping.has(token.value) && projector.mapping.get(token.value) !== token.value;
-    if (!["sql", "plpgsql"].includes(definition.language) || definition.kind === "a") refuse();
+    if (!["sql", "plpgsql"].includes(definition.language) || definition.kind === "a") refuse("language");
     const settings = definition.settings ?? [];
     const searchPath = settings[0]?.startsWith("search_path=") ? settings[0].slice("search_path=".length) : null;
-    if (settings.length > 1 || settings.length && searchPath === null) refuse();
-    const pinnedPath = searchPath !== null && (searchPath === "" || searchPath === '""'
-      || searchPath.split(",").every((name) => retained.has(name.trim()) && /^[a-z_][a-z0-9_]*$/u.test(name.trim())));
-    if (!pinnedPath && (searchPath !== null || !definition.parsed) && !profile.routineExceptions.some((entry) =>
-      equal(key, entry.key) && searchPath === entry.searchPath && sha256Bytes(definition.sql) === entry.definitionSha256)) refuse();
-
+    if (settings.length > 1 || settings.length && searchPath === null) refuse("settings");
     // pg_get_functiondef renders a SQL-standard body at the start of its own
     // line, after any routine-level SET clauses.
     const body = definition.parsed ? /^(?:BEGIN ATOMIC|RETURN)\b[\s\S]*/mu.exec(definition.sql)?.[0] : definition.body;
-    if (body === undefined) refuse();
-    if (SEARCH_PATH_MUTATION.test(body)) refuse();
+    if (body === undefined) refuse("syntax");
+    // Argument defaults live in the rendered header, outside the body. A
+    // SQL-standard body is the suffix of the rendering; a quoted body is one token.
+    const header = sqlTokens(definition.parsed ? definition.sql.slice(0, definition.sql.length - body.length) : definition.sql,
+      reference, { complete: false, check: "dependency" }).flat();
+    const definer = header.some((token, index) => word(token) === "SECURITY" && word(header[index + 1]) === "DEFINER");
+    const pinnedPath = searchPath !== null && (searchPath === "" || searchPath === '""'
+      || searchPath.split(",").every((name) => retained.has(name.trim()) && /^[a-z_][a-z0-9_]*$/u.test(name.trim())));
+    if (!pinnedPath && (searchPath !== null || !definition.parsed) && !profile.routineExceptions.some((entry) =>
+      equal(key, entry.key) && searchPath === entry.searchPath && sha256Bytes(definition.sql) === entry.definitionSha256)
+      // A definer routine without a pinned path keeps its path-hijack exposure.
+      && !(searchPath === null && !definer && waived.has("unpinned-search-path"))) refuse("unpinned search_path");
+
+    if (SEARCH_PATH_MUTATION.test(body)) refuse("search_path change");
     const statements = sqlTokens(body, reference, { complete: false, check: "dependency" });
     for (const tokens of statements) {
       for (const [index, token] of tokens.entries()) {
         const name = identifier(token);
+        const keyword = word(token);
         const previous = word(tokens[index - 1]);
-        if (excludedSchemas.has(name) && tokens[index + 1]?.value === "."
-          || ["DO", "EXECUTE", "CALL", "PREPARE"].includes(word(token)) || name === "set_config"
-          || word(token) === "CREATE"
-          || ["role", "authorization"].includes(name) && ["SET", "RESET"].includes(previous)
-          || name?.toLowerCase() === "search_path" && (["SET", "RESET"].includes(previous)
+        if (excludedSchemas.has(name) && isSymbol(tokens[index + 1], ".")) refuse("excluded schema " + name);
+        if (keyword === "DO" && !conflictAction(tokens, index)) refuse("DO");
+        if (keyword === "EXECUTE" && !waived.has("EXECUTE")) refuse("EXECUTE");
+        if (["CALL", "PREPARE", "CREATE"].includes(keyword)) refuse(keyword);
+        if (name === "set_config") {
+          const verdict = setConfigCall(tokens, index, settingPrefixes);
+          if (verdict === "refuse" || verdict === "waivable" && !waived.has("set_config")) refuse("set_config");
+        }
+        if (["role", "authorization"].includes(name) && ["SET", "RESET"].includes(previous)) refuse("role change");
+        if (name?.toLowerCase() === "search_path" && (["SET", "RESET"].includes(previous)
             || ["LOCAL", "SESSION"].includes(previous) && word(tokens[index - 2]) === "SET")
-          || name === "all" && ["RESET", "DISCARD"].includes(previous)) refuse();
-        if (mappedLiteral(token)) refuse();
+          || name === "all" && ["RESET", "DISCARD"].includes(previous)) refuse("search_path change");
+        if (mappedLiteral(token)) refuse("mapped role literal");
       }
     }
-    // Argument defaults live in the rendered header, outside the body. A
-    // SQL-standard body is the suffix of the rendering; a quoted body is one token.
-    const header = definition.parsed ? definition.sql.slice(0, definition.sql.length - body.length) : definition.sql;
-    if (sqlTokens(header, reference, { complete: false, check: "dependency" }).flat().some(mappedLiteral)) refuse();
+    if (header.some(mappedLiteral)) refuse("mapped role literal");
+  }
+  for (const [index, entry] of routineExceptions.entries()) {
+    if (!used.has(index)) {
+      throw new RestoreFailure("dependency", identified("unused routine exception " + (index + 1), entry.key[1] + "." + entry.key[2] + "(" + entry.key[3] + ")"));
+    }
+    receipts.push("restore/routine-exception " + JSON.stringify({ key: entry.key, waive: entry.waive, reviewRef: entry.reviewRef }));
   }
 }
 

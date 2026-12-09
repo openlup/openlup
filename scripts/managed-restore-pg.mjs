@@ -28,6 +28,14 @@ const REMEDIES = {
   filesystem: "Check the private capture directory and local spool space.",
 };
 
+// A refusal names its object only when the identity passes this charset, so
+// no value, literal or comment text can reach a diagnostic. Brackets print
+// array types and extension-member labels; the colon separates a role from a
+// setting name.
+const SAFE_IDENTITY = /^[A-Za-z0-9_." (),:[\]-]{1,160}$/u;
+export const identified = (reference, identity) =>
+  typeof identity === "string" && SAFE_IDENTITY.test(identity) ? reference + " " + identity : reference;
+
 export class RestoreFailure extends Error {
   constructor(check, reference, status) {
     super(`restore/${check} (${reference}${status ? `, ${status}` : ""}). ${REMEDIES[check]}`);

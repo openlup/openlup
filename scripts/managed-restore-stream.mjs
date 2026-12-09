@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs";
 import { tokenizeSecurityDefinerStatements } from "./migrations/security-definer.ts";
 import { extractAclRoles, quoteIdent } from "./public-ci-managed-services.mjs";
-import { RestoreFailure } from "./managed-restore-pg.mjs";
+import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
 import { equal, literal, PRIVILEGES, qualified } from "./managed-restore-catalog.mjs";
 
 const MAX_STATEMENT = 8 * 1024 * 1024;
@@ -55,12 +55,12 @@ const KINDS = new Map([
 ]);
 const COLUMN_IDENTIFIER = /^[a-z_][a-z0-9_$]*$/u;
 
+// A single literal is the value itself, except for search_path. A literal
+// list (pg_dumpall's form for any list-valued setting) is rendered the way
+// PostgreSQL stores it, so the catalogue overlap comparison stays exact.
 export function readSettingTokens(name, tokens, reference, check) {
   if (!tokens.length || !isString(tokens[0])) throw new RestoreFailure(check, reference);
-  if (name !== "search_path") {
-    if (tokens.length !== 1) throw new RestoreFailure(check, reference);
-    return tokens[0].value;
-  }
+  if (name !== "search_path" && tokens.length === 1) return tokens[0].value;
   const values = [];
   for (let index = 0; index < tokens.length; index += 2) {
     if (!isString(tokens[index]) || index > 0 && !symbol(tokens[index - 1], ",")) throw new RestoreFailure(check, reference);
@@ -141,10 +141,11 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
   return {
     finish(refuse) { if (grantContext !== null) refuse(); },
     statement(text, reference) {
-      const refuse = () => { throw new RestoreFailure("stream", reference); };
       const statements = sqlTokens(text, reference);
+      const tokens = statements[0] ?? [];
+      // The statement kind and operand name the refusal; values never do.
+      const refuse = () => { throw new RestoreFailure("stream", identified(reference, statementIdentity(tokens))); };
       if (statements.length !== 1 || !symbol(statements[0].at(-1), ";")) refuse();
-      const tokens = statements[0];
       checkClientTokens(tokens, refuse);
       const exact = text.slice(tokens[0].start, tokens.at(-1).end);
       const initial = word(tokens[0]);
@@ -458,6 +459,37 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
       return { sql, copy };
     },
   };
+}
+
+const IDENTITY_MODIFIERS = new Set(["UNIQUE", "UNLOGGED", "OR", "REPLACE", "CONSTRAINT", "ONLY", "IF", "NOT", "EXISTS"]);
+
+export function statementIdentity(tokens) {
+  const initial = word(tokens[0]);
+  if (!initial) return null;
+  let kind = initial;
+  let index = 1;
+  if (["GRANT", "REVOKE"].includes(initial) || initial === "ALTER" && word(tokens[1]) === "DEFAULT") {
+    if (initial === "ALTER") kind = "ALTER DEFAULT PRIVILEGES";
+    const on = seekTopLevel(tokens, 1, ["ON"]);
+    if (on < 0) return kind;
+    const [onKind, after] = kindAt(tokens, on + 1);
+    if (DEFAULT_FAMILIES.has(onKind)) return kind + " ON " + onKind;
+    kind += " ON " + (ACL_KINDS.has(onKind) ? onKind : "TABLE");
+    index = ACL_KINDS.has(onKind) ? after : on + 1;
+  } else if (initial === "COMMENT" && word(tokens[1]) === "ON") {
+    const [onKind, after] = kindAt(tokens, 2);
+    kind += " ON " + onKind;
+    index = after;
+  } else if (initial === "CREATE" || initial === "ALTER") {
+    const words = [];
+    while (IDENTITY_MODIFIERS.has(word(tokens[index])) && !["IF", "NOT", "EXISTS", "ONLY"].includes(word(tokens[index]))) words.push(word(tokens[index++]));
+    const [objectKind, after] = kindAt(tokens, index);
+    kind = [initial, ...words, objectKind].join(" ");
+    index = after;
+  } else if (initial !== "COPY") return kind;
+  while (IDENTITY_MODIFIERS.has(word(tokens[index]))) index += 1;
+  const operand = nameAt(tokens, index);
+  return operand ? kind + " " + (operand.schema === null ? "" : operand.schema + ".") + operand.name : kind;
 }
 
 function closeParen(tokens, start) {
