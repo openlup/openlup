@@ -38,22 +38,7 @@ export function createPostgresTransactionRunner(pool: Pool): PostgresTransaction
     async withTransaction<T>(work: (client: SqlExecutor) => Promise<T>): Promise<T> {
       const client = await pool.connect();
       const executor = asPostgresSqlExecutor(client);
-      let discard = false;
-      try {
-        await client.query("BEGIN");
-        const result = await work(executor);
-        await client.query("COMMIT");
-        return result;
-      } catch (error) {
-        try {
-          await client.query("ROLLBACK");
-        } catch {
-          discard = true;
-        }
-        throw error;
-      } finally {
-        client.release(discard);
-      }
+      return runPostgresTransaction(client, () => work(executor));
     },
   };
 }
@@ -188,23 +173,10 @@ function createPooledPostgresTransactions(
   ): Promise<T> {
     const activePool = await getPool();
     const client = await activePool.connect();
-    let discard = false;
-    try {
-      await client.query("BEGIN");
+    return runPostgresTransaction(client, async () => {
       await setup(client);
-      const result = await work(new PgGatewayClient(client));
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      try {
-        await client.query("ROLLBACK");
-      } catch {
-        discard = true;
-      }
-      throw error;
-    } finally {
-      client.release(discard);
-    }
+      return work(new PgGatewayClient(client));
+    });
   }
 
   return {
@@ -215,6 +187,25 @@ function createPooledPostgresTransactions(
       if (pending) await (await pending).end();
     },
   };
+}
+
+async function runPostgresTransaction<T>(client: PoolClient, work: () => Promise<T>): Promise<T> {
+  let discard = false;
+  try {
+    await client.query("BEGIN");
+    const result = await work();
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      discard = true;
+    }
+    throw error;
+  } finally {
+    client.release(discard);
+  }
 }
 
 /**
