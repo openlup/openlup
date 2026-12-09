@@ -217,6 +217,10 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
 const escapeHtmlText = (v: string) => v.replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;');
 const escapeHtmlAttr = (v: string) => escapeHtmlText(v).replace(/"/gu, '&quot;');
 const noindexPrefixes = ['/account', '/konto', '/admin', '/pl/admin', '/operator'] as const;
+const matchesSubtreePrefix = (path: string, prefix: string) => {
+  const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
+  return clean === prefix || clean.startsWith(`${prefix}/`);
+};
 
 type SsrRenderFn = (input: { url: string; origin: string; config: StoreConfig; catalogueProducts: readonly StarterCatalogueItem[]; catalogueError: string | null; offersBySku: Readonly<Record<string, readonly ProductOfferFacts[]>> }) =>
   { status: 200 | 404; lang: string; title: string; canonicalUrl: string | null; appHtml: string; jsonLd: string | null; stateJson: string };
@@ -240,7 +244,10 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   bindings: ApplicationBindings, viteDev?: ViteDevHandle): Promise<{ status: number; html: string } | undefined> {
   const route = resolveRoute(path, activeConfig.market);
   const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
-  if (activeConfig.market.locales.some(l => [routes.cart[l], routes.builder[l], routes.completion[l], routes.checkout[l], `${routes.checkout[l]}/status`].includes(clean))) return undefined;
+  if (activeConfig.market.locales.some(l => [
+    routes.cart[l], routes.builder[l], routes.completion[l], routes.checkout[l], `${routes.checkout[l]}/status`,
+    routes.account[l], routes.auth[l], routes.callback[l], routes.repair[l],
+  ].includes(clean))) return undefined;
   let renderer: SsrRenderFn | undefined;
   const ssrSource = ['src', 'entry-server.tsx'].join('/');
   if (viteDev?.ssrLoadModule && existsSync(resolve(viteDev.root, ssrSource))) {
@@ -455,7 +462,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
 
   const isFixtureAsset = path.toLowerCase() === fixturePaymentElement;
-  if (noindexPrefixes.some(prefix => matchesClientPrefix(path, prefix))) {
+  if (noindexPrefixes.some(prefix => matchesSubtreePrefix(path, prefix))) {
     response.setHeader('X-Robots-Tag', 'noindex, nofollow');
   }
   const name = modulePath === path && !isFixtureAsset && unit ? 'managed' : clientForPath(unit, path);

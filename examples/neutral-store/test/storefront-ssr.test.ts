@@ -27,6 +27,11 @@ test('exact root prefix matches / without capturing localized /pl/* managed rout
   assert.equal(matchesClientPrefix('/pl/', '/pl'), true);
   assert.equal(matchesClientPrefix('/pl/admin', '/pl'), false);
   assert.equal(matchesClientPrefix('/products/item', '/products'), true);
+  assert.equal(matchesClientPrefix('/account', '/account'), true);
+  assert.equal(matchesClientPrefix('/account/orders', '/account'), false);
+  assert.equal(matchesClientPrefix('/account/edit-package', '/account'), false);
+  assert.equal(matchesClientPrefix('/konto', '/konto'), true);
+  assert.equal(matchesClientPrefix('/konto/zamowienia', '/konto'), false);
 });
 
 test('inspectClientBuild permits application/json and application/ld+json inline scripts while blocking JS inline scripts', async () => {
@@ -100,8 +105,18 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       const proxyRe = new RegExp(proxyPattern);
       assert.equal(proxyRe.test('/'), false);
       assert.equal(proxyRe.test('/pl'), false);
+      assert.equal(proxyRe.test('/pl/'), false);
       assert.equal(proxyRe.test('/pl/admin'), true);
-      assert.equal(proxyRe.test('/pl/auth/sign-in'), true);
+      assert.equal(proxyRe.test('/pl/auth/sign-in'), false);
+      assert.equal(proxyRe.test('/account'), false);
+      assert.equal(proxyRe.test('/account/'), false);
+      assert.equal(proxyRe.test('/account/orders'), true);
+      assert.equal(proxyRe.test('/account/edit-package'), true);
+      assert.equal(proxyRe.test('/account/edit-sizes'), true);
+      assert.equal(proxyRe.test('/konto'), false);
+      assert.equal(proxyRe.test('/konto/'), false);
+      assert.equal(proxyRe.test('/konto/zamowienia'), true);
+      assert.equal(proxyRe.test('/pl/unsubscribe'), true);
     } finally {
       if (prevHost === undefined) delete env.OPENLUP_DEV_HOST;
       else env.OPENLUP_DEV_HOST = prevHost;
@@ -166,6 +181,10 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
 
     const account = await fetch(`${origin}${routes.account[locale]}`);
     assert.match(account.headers.get('x-robots-tag') ?? '', /noindex/u);
+    const accountOrders = await fetch(`${origin}${routes.invoices[locale]}`);
+    assert.match(accountOrders.headers.get('x-robots-tag') ?? '', /noindex/u);
+    const accountRepair = await fetch(`${origin}${routes.repair[locale]}`);
+    assert.match(accountRepair.headers.get('x-robots-tag') ?? '', /noindex/u);
     const trailingCart = await fetch(`${origin}${routes.cart[locale]}/`);
     assert.equal(trailingCart.status, 200);
     assert.doesNotMatch(await trailingCart.text(), /data-openlup-ssr/u);
@@ -173,6 +192,8 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       const plHome = await fetch(`${origin}${routes.home.pl}`);
       assert.equal(plHome.status, 200);
       assert.match(await plHome.text(), /<html[^>]*\blang="pl"/u);
+      const plOrders = await fetch(`${origin}${routes.invoices.pl}`);
+      assert.match(plOrders.headers.get('x-robots-tag') ?? '', /noindex/u);
     }
   } finally {
     child?.kill('SIGTERM');

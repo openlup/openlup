@@ -57,9 +57,10 @@ export function isWithin(root, path) {
   return local !== '..' && !local.startsWith('..' + sep) && !isAbsolute(local);
 }
 
+const exactClientPaths = new Set(['/', '/pl', '/account', '/konto']);
 export function matchesClientPrefix(path, prefix) {
   const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
-  if (prefix === '/' || prefix === '/pl') return clean === prefix;
+  if (exactClientPaths.has(prefix)) return clean === prefix;
   return clean === prefix || clean.startsWith(prefix + '/');
 }
 

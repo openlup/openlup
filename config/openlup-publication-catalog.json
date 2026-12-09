@@ -2458,6 +2458,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/account-client.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/account-operation-schemas.ts",
       "class": "public-output"
     },
@@ -2626,6 +2630,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/account.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/bindings.ts",
       "class": "public-output"
     },
@@ -2679,6 +2687,10 @@
     },
     {
       "path": "examples/neutral-store/templates/owned-client/unit/vite.config.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/account-client.test.ts",
       "class": "public-output"
     },
     {
@@ -3047,6 +3059,10 @@
     },
     {
       "path": "examples/storefront-fixture-ui/blocks/index.html",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/account.tsx",
       "class": "public-output"
     },
     {
