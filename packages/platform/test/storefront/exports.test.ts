@@ -56,6 +56,7 @@ const STOREFRONT_EXPORTS = {
   toDisplayAmount: { kind: "value", experimental: true },
   displayAmountSchema: { kind: "value", experimental: true },
   formatAmount: { kind: "value", experimental: true },
+  formatDecimalAmount: { kind: "value", experimental: true },
   toReportingNumber: { kind: "value", experimental: true },
   QuoteDisclosureKind: { kind: "type", experimental: true },
   QuoteNotAcceptableReason: { kind: "type", experimental: true },
@@ -67,6 +68,8 @@ const STOREFRONT_EXPORTS = {
   QuoteSessionBindings: { kind: "type", experimental: true },
   QuoteSession: { kind: "type", experimental: true },
   createQuoteSession: { kind: "value", experimental: true },
+  SubscriptionLifecycleStatus: { kind: "type", experimental: true },
+  SubscriptionActionName: { kind: "type", experimental: true },
   SubscriptionFacts: { kind: "type", experimental: true },
   SubscriptionActionPolicy: { kind: "type", experimental: true },
   SubscriptionActionAvailability: { kind: "type", experimental: true },
@@ -152,12 +155,16 @@ it("holds the anchor names as frozen strings", async () => {
   expect(Object.keys(storefrontAnchor.action)).toEqual([
     "proceed_to_checkout", "place_order", "continue_payment", "retry_payment", "start_over", "submit_payment", "reload_payment_form",
     "refresh_quote", "sign_in", "choose_purchase_mode", "edit_selection",
+    "pause_subscription", "resume_subscription", "skip_delivery", "reschedule_delivery",
+    "cancel_subscription", "accept_save_offer", "complete_order_payment", "repair_payment",
   ]);
   expect(Object.keys(storefrontAnchor.state)).toEqual([
     "awaiting_payment", "details_changed", "awaiting_authority", "declined", "paid", "paid_pending_activation",
     "payment_form_unavailable", "payment_form_loading", "payment_form_ready", "payment_form_failed",
     "quote_expired", "quote_price_changed", "quote_unavailable", "quote_ready", "consent_required",
     "sign_in_required", "selection_empty", "selection_unsellable", "mode_switch_conflict",
+    "subscription_active", "subscription_paused", "subscription_cancelled",
+    "subscription_payment_blocked", "delivery_protected", "save_offer_shown",
   ]);
   expect(Object.keys(storefrontAnchor.field)).toEqual(["email", "first_name", "last_name", "phone", "address_line1", "address_line2", "city", "postal_code", "address_region", "terms_accepted"]);
   expect(Object.keys(storefrontAnchor.value)).toEqual(["payable_total", "recurring_total", "delivery_amount", "tax_amount", "first_order_total", "cadence", "terms_revision"]);

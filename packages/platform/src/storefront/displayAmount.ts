@@ -100,6 +100,25 @@ export function formatAmount(amount: DisplayAmount, options?: { readonly locale?
 }
 
 /**
+ * Formats an opaque `DisplayAmount` as an unlocalized dot-decimal major-unit string
+ * suitable for structured-data `Offer` prices without browser floating-point arithmetic.
+ *
+ * @experimental
+ */
+export function formatDecimalAmount(amount: DisplayAmount): string {
+  const { amountMinor, currency } = readAmount(amount);
+  let digits = 2;
+  try {
+    digits = new Intl.NumberFormat("en-US", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch { /* fallback to 2 decimal digits */ }
+  const sign = amountMinor < 0 ? "-" : "";
+  const abs = Math.abs(amountMinor);
+  if (digits === 0) return `${sign}${abs}`;
+  const scale = 10 ** digits;
+  return `${sign}${Math.trunc(abs / scale)}.${String(abs % scale).padStart(digits, "0")}`;
+}
+
+/**
  * Explicit numeric escape returning integer minor units for reporting or protocol boundaries.
  *
  * @experimental

@@ -258,4 +258,10 @@ export const checkoutStateCopy = Object.freeze({
   selection_empty: { en: 'Your selection is empty', pl: 'Twój koszyk jest pusty' },
   selection_unsellable: { en: 'This selection is unavailable for purchase', pl: 'Ten wybór jest niedostępny do zakupu' },
   mode_switch_conflict: { en: 'Choose a purchase mode to continue', pl: 'Wybierz tryb zakupu, aby kontynuować' },
+  subscription_active: { en: 'Subscription active', pl: 'Subskrypcja aktywna' },
+  subscription_paused: { en: 'Subscription paused', pl: 'Subskrypcja wstrzymana' },
+  subscription_cancelled: { en: 'Subscription cancelled', pl: 'Subskrypcja anulowana' },
+  subscription_payment_blocked: { en: 'Payment blocked — update method to continue', pl: 'Płatność zablokowana — zaktualizuj metodę płatności' },
+  delivery_protected: { en: 'Next delivery schedule protected', pl: 'Termin kolejnej dostawy chroniony' },
+  save_offer_shown: { en: 'Retention offer available', pl: 'Dostępna oferta utrzymania subskrypcji' },
 } satisfies Record<string, Localized>);

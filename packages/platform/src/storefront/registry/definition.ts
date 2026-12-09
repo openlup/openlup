@@ -504,6 +504,14 @@ export const storefrontRegistryDefinition: StorefrontRegistryDefinition = {
       "The buyer can reload the payment form after a load failure.", ["reload_payment_form"], "payment"),
     fixture("account.signed_in", "account", null, "address", [],
       "A signed-in buyer has one active subscription containing a product from the store's catalogue.", [], "account"),
+    fixture("account.renewal_upcoming", "account", null, "address", [],
+      "A signed-in buyer has an upcoming renewal event recorded on the active subscription timeline.", [], "account"),
+    fixture("account.renewal_refused", "account", null, "address", [],
+      "A signed-in buyer has a refused renewal payment requiring payment recovery.", [], "account"),
+    fixture("account.repaired", "account", null, "address", [],
+      "A signed-in buyer completed payment recovery after a renewal decline.", [], "account"),
+    fixture("account.delivery_late", "account", null, "address", [],
+      "A signed-in buyer has a delayed shipment with monotonic forward cycle alignment protection.", [], "account"),
   ],
   capabilities: [
     {
