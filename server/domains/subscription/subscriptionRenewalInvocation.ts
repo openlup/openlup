@@ -1,4 +1,5 @@
 import type { PaymentProviderCapabilityRegistry } from "@openlup/core/payment";
+import { checkRenewalDeliveryAdmission } from "@openlup/platform/subscriptions";
 import type { VercelRequest } from "../../_lib/types/vercel.js";
 import type { PaymentExecutionPort } from "../../../src/domains/payment/ports.js";
 import type { SubscriptionRuntimeClock } from "../../../src/domains/subscription/ports.js";
@@ -8,7 +9,6 @@ import { chargeSubscriptionCycleOffSession, type ChargeDeps, type DueSubscriptio
 import { RENEWAL_DUNNING_PROPAGATION_FAILED_KEY } from "./propagateSubscriptionCycleChargeFailure.js";
 import { isOperatorConfigPreflightReason, isOperatorOnlyPreflightReason,
   isPaymentMethodIntegrityPreflightReason, recordSubscriptionRenewalPreflightBlock } from "./recordSubscriptionRenewalPreflightBlock.js";
-import { checkSubscriptionDeliveryAlignmentAdmission } from "./callSubscriptionDeliveryAlignmentAdmission.js";
 
 export const SUBSCRIPTION_RENEWAL_JOB_DRIVER = "vercel_cron";
 
@@ -163,7 +163,7 @@ export async function runSubscriptionRenewalBatch(
 
     let deliveryAdmission;
     try {
-      const alignment = await checkSubscriptionDeliveryAlignmentAdmission(deps.deliveryAlignment, due, rowStartedAt.toISOString());
+      const alignment = await checkRenewalDeliveryAdmission(deps.deliveryAlignment, due, rowStartedAt.toISOString());
       if (alignment.blocked) {
         results.push(alignment.blocked);
         await noteRowOutcome(due, stuckRowKey(alignment.blocked));

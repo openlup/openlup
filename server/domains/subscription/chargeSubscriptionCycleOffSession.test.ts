@@ -9,6 +9,8 @@ import type { PaymentExecutionResult } from "../../../src/domains/payment/types.
 import type { PreparedProviderAttemptRuntimePort } from "../../../src/domains/commerce/ports.js";
 import type { PaymentProviderCapabilityDescriptor } from "@openlup/core/payment";
 import { parseDeliveryAlignmentAdmissionResponse } from "./callSubscriptionDeliveryAlignmentAdmission.js";
+import { createDeliveryAlignmentAdmissionClient } from "../../adapters/subscriptionDeliveryAlignmentGateway.js";
+import { runSubscriptionRenewalBatch } from "./subscriptionRenewalInvocation.js";
 import { createSupabaseCycleChargeFailurePropagationPort } from "../../adapters/supabase/subscription/cycleChargeFailurePropagation.js";
 import { createManagedSubscriptionRenewalPersistencePort } from "../../adapters/managed/subscription/subscriptionRenewalDuePort.js";
 
@@ -133,16 +135,22 @@ interface MakeClientOpts {
 function makeClient(opts: MakeClientOpts = {}) {
   const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const admissionCalls: Array<{ subscriptionId: string; scheduledAt: string; asOf: string }> = [];
+  const alignmentResponse = opts.alignmentAdmissionResponse ?? {
+    data: { allowed: true, state: "none", reason: "no_delay_evidence" }, error: null,
+  };
   const client = {
     admitDeliveryAlignment: vi.fn().mockImplementation(async (input) => {
       admissionCalls.push(input);
-      const response = opts.alignmentAdmissionResponse ?? {
-        data: { allowed: true, state: "none", reason: "no_delay_evidence" }, error: null,
-      };
-      return parseDeliveryAlignmentAdmissionResponse(response.data, response.error);
+      return parseDeliveryAlignmentAdmissionResponse(alignmentResponse.data, alignmentResponse.error);
     }),
     rpc: vi.fn().mockImplementation((name: string, args: Record<string, unknown>) => {
       rpcCalls.push({ name, args });
+      if (name === "subscription_delivery_alignment_admit_renewal") {
+        return Promise.resolve(alignmentResponse);
+      }
+      if (name === "subscription_renewal_note_row_outcome") {
+        return Promise.resolve({ data: null, error: null });
+      }
       if (name === "subscription_current_template_snapshot") {
         return Promise.resolve({ data: templateData(), error: null });
       }
@@ -443,23 +451,47 @@ describe("chargeSubscriptionCycleOffSession", () => {
     );
   });
 
-  it("reuses the batch admission baton without a second admission call", async () => {
-    const { client, admissionCalls } = makeClient();
+  it("runs a hosted batch through admission and charge with one admission RPC", async () => {
+    const { client, rpcCalls } = makeClient();
     const paymentPort = makePaymentPort();
     const port = mockExecutionPort({ attemptStatus: "processing" });
+    const row = due();
+    const rowStartedAt = new Date("2026-06-09T00:00:02.000Z");
 
-    const result = await chargeSubscriptionCycleOffSession({
+    const result = await runSubscriptionRenewalBatch({
       persistence: createManagedSubscriptionRenewalPersistencePort(client),
-      deliveryAlignment: client,
+      deliveryAlignment: createDeliveryAlignmentAdmissionClient(client),
       chargeFailurePropagation: propagationOver(client),
       paymentPort,
-      executionPort: port,
-      capability: cardRail,
-      deliveryAlignmentAdmission: { allowed: true, state: "none", reason: "on_time" },
-    }, due());
+      duePort: { listDue: async () => [row] },
+      resolveExecutionPort: () => ({ port, reason: null }),
+      capabilities: { get: () => cardRail, kinds: () => [row.providerKind] },
+      clock: { now: () => rowStartedAt },
+      startedAt: new Date("2026-06-09T00:00:00.000Z"),
+    });
 
-    expect(result.outcome).toBe("charged");
-    expect(admissionCalls).toEqual([]);
+    expect(result).toMatchObject({
+      kind: "completed",
+      errors: [],
+      results: [{
+        subscriptionId: row.subscriptionId,
+        outcome: "charged",
+        cycleId: CYCLE_ID,
+        orderId: ORDER_UUID,
+        paymentIntentId: INTENT_ID,
+      }],
+    });
+    const admission = { name: "subscription_delivery_alignment_admit_renewal", args: {
+      p_subscription_id: row.subscriptionId,
+      p_scheduled_at: row.nextCycleAt,
+      p_as_of: rowStartedAt.toISOString(),
+    } };
+    expect(rpcCalls[0]).toEqual(admission);
+    expect(rpcCalls.filter((call) => call.name === admission.name)).toEqual([admission]);
+    expect(rpcCalls.at(-1)).toEqual({
+      name: "subscription_renewal_note_row_outcome",
+      args: { p_subscription_id: row.subscriptionId, p_scheduled_at: row.nextCycleAt, p_error_key: null },
+    });
     expect(paymentPort.createIntent).toHaveBeenCalledTimes(1);
     expect(port.execute).toHaveBeenCalledTimes(1);
   });
