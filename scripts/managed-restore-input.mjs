@@ -174,8 +174,26 @@ function databaseAclEdit(row) {
     && row.privilege === "CONNECT" && changedOptions(row, ["grantOption"]);
 }
 
-const roleMapShape = (value) => exactFields(value, ["version", "roles"]) && value.version === 1
-  && uniqueEntries(value.roles, roleMapping, (row) => row.source);
+const SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_.]{0,127}$/u;
+const ROUTINE_WAIVERS = ["EXECUTE", "set_config", "unpinned-search-path"];
+// A deferred setting is withheld from the restore and applied by the operator after verify.
+const deferredSetting = (row) => exactFields(row, ["role", "database", "name", "value"]) && identifier(row.role)
+  && typeof row.database === "boolean" && typeof row.name === "string" && SETTING_NAME.test(row.name)
+  && typeof row.value === "string" && row.value.isWellFormed() && Buffer.byteLength(row.value) <= 4096 && !hasControlCharacters(row.value);
+// A reviewed routine waives only its listed rules, for its exact key and pg_get_functiondef digest.
+const routineException = (row) => exactFields(row, ["key", "definitionSha256", "waive", "reviewRef"])
+  && Array.isArray(row.key) && row.key.length === 4 && row.key[0] === "routine"
+  && row.key.slice(1).every((part, index) => typeof part === "string" && (index === 2 || part.length > 0)
+    && part.isWellFormed() && Buffer.byteLength(part) <= 2048 && !hasControlCharacters(part))
+  && typeof row.definitionSha256 === "string" && /^[a-f0-9]{64}$/u.test(row.definitionSha256)
+  && Array.isArray(row.waive) && row.waive.length > 0 && new Set(row.waive).size === row.waive.length
+  && row.waive.every((rule) => ROUTINE_WAIVERS.includes(rule))
+  && typeof row.reviewRef === "string" && /^[A-Za-z0-9._-]{1,80}$/u.test(row.reviewRef);
+export const roleMapShape = (value) => object(value) && value.version === 1
+  && Object.keys(value).every((key) => ["version", "roles", "deferredSettings", "routineExceptions"].includes(key))
+  && uniqueEntries(value.roles, roleMapping, (row) => row.source)
+  && (!Object.hasOwn(value, "deferredSettings") || uniqueEntries(value.deferredSettings, deferredSetting, (row) => [row.role, row.database, row.name]))
+  && (!Object.hasOwn(value, "routineExceptions") || uniqueEntries(value.routineExceptions, routineException, (row) => row.key));
 const deltaShape = (value) => exactFields(value, ["version", "memberships", "databaseAcl"]) && value.version === 1
   && uniqueEntries(value.memberships, membershipEdit, (row) => [row.role, row.member, row.grantor])
   && uniqueEntries(value.databaseAcl, databaseAclEdit, (row) => [row.database, row.grantor, row.grantee, row.privilege]);
