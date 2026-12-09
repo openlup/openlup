@@ -52,6 +52,13 @@ to `buildHeadDescriptor` performs graph assembly and serialization for you;
 without nodes its `jsonLd` is null. The helpers return data and strings; your
 renderer owns inserting the structured-data script into the document.
 
+For quoted storefront product pages rendered on the server (for example `renderStorefrontPage`
+in `examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx`), call `productWithOffersLd` with server-formatted
+`ProductOfferFacts` entries (`one_time` and optional `subscription` offers linking to the
+cart selection entry) and emit the result via `serializeJsonLd` inside
+`<script type="application/ld+json">` alongside `<script type="application/json" data-openlup-ssr>`.
+Both non-executable script blocks satisfy strict `script-src 'self'` CSP with no inline JavaScript.
+
 ## Supply contact and legal content
 
 Pass `ContactContent` to `contactContent`. The result contains `supportEmail`

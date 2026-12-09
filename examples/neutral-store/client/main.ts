@@ -77,7 +77,8 @@ async function start(): Promise<void> {
   function navigate(path: string, options: { replace?: boolean } = {}): void {
     if (!path.startsWith('/') || path.startsWith('//')) throw new Error('starter_navigation_not_local');
     const destination = new URL(path, location.origin);
-    if (response.ownedClientPaths?.some(prefix => destination.pathname === prefix || destination.pathname.startsWith(prefix + '/'))) {
+    const target = destination.pathname.length > 1 ? destination.pathname.replace(/\/+$/u, '') : destination.pathname;
+    if (response.ownedClientPaths?.some(prefix => (prefix === '/' || prefix === '/pl') ? target === prefix : target === prefix || target.startsWith(prefix + '/'))) {
       if (options.replace) location.replace(path);
       else location.assign(path);
       return;

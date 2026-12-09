@@ -2642,6 +2642,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/env.d.ts",
       "class": "public-output"
     },
@@ -2655,6 +2659,10 @@
     },
     {
       "path": "examples/neutral-store/templates/owned-client/unit/src/recovery.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/storefront-views.tsx",
       "class": "public-output"
     },
     {
@@ -2958,6 +2966,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/storefront-ssr.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/subscription-creation.test.ts",
       "class": "public-output"
     },
@@ -3054,6 +3066,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/storefront-fixture-ui/blocks/src/entry-server.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "examples/storefront-fixture-ui/blocks/src/env.d.ts",
       "class": "public-output"
     },
@@ -3067,6 +3083,10 @@
     },
     {
       "path": "examples/storefront-fixture-ui/blocks/src/recovery.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/storefront-views.tsx",
       "class": "public-output"
     },
     {

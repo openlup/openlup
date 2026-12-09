@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { env } from 'node:process';
+import { createInterface } from 'node:readline';
+import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build as viteBuild } from 'vite';
+import { checkStorefrontProductDocument } from '@openlup/platform/storefront/testing';
+import { clientForPath, fixtureBuildInputDigest, inspectClientBuild, inspectClientBuilds } from '../host/client-builds.ts';
+import { matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
+import { configurations, defaultConfigurationId } from '../owned/store.config.ts';
+import { market } from '../owned/market.config.ts';
+import { productPath, routes } from '../shared/routes.ts';
+import { selectionEntryPath } from '../shared/selection-entry.ts';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+
+test('exact root prefix matches / without capturing localized /pl/* managed routes', () => {
+  assert.equal(matchesClientPrefix('/', '/'), true);
+  assert.equal(matchesClientPrefix('/pl', '/'), false);
+  assert.equal(matchesClientPrefix('/pl/admin', '/'), false);
+  assert.equal(matchesClientPrefix('/pl', '/pl'), true);
+  assert.equal(matchesClientPrefix('/pl/', '/pl'), true);
+  assert.equal(matchesClientPrefix('/pl/admin', '/pl'), false);
+  assert.equal(matchesClientPrefix('/products/item', '/products'), true);
+});
+
+test('inspectClientBuild permits application/json and application/ld+json inline scripts while blocking JS inline scripts', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ssr-csp-'));
+  try {
+    await writeFile(join(dir, 'index.html'), '<!doctype html><html><head><script type="application/ld+json">{}</script><script type="application/json" data-openlup-ssr>{}</script></head><body><div id="root"></div></body></html>');
+    const built = await inspectClientBuild(dir, 'owned', true);
+    assert.ok(built?.digest.startsWith('sha256:'));
+    for (const bad of [
+      '<script>1</script>',
+      '<script type="text/javascript">1</script>',
+      '<script type="module">1</script>',
+      '<script type="application/json">{"x":"<!--"}</script><script>alert(1)</script>',
+    ]) {
+      await writeFile(join(dir, 'index.html'), `<!doctype html><html><body>${bad}</body></html>`);
+      await assert.rejects(() => inspectClientBuild(dir, 'owned', true), /starter_client_inline_script/u);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('scaffolded owned client builds dist + dist-server, registers ownedServer digest, and serves SSR / /products and 404 without JS', { timeout: 120_000 }, async () => {
+  const ownership = JSON.parse(await readFile(join(root, 'ownership.json'), 'utf8')) as {
+    owned: string[]; managed: string[]; sourceMappings?: Record<string, string>;
+  };
+  await mkdir(join(root, '.context'), { recursive: true });
+  const target = await realpath(await mkdtemp(join(root, '.context/starter-ssr-host-')));
+  let child: ReturnType<typeof spawn> | undefined;
+  try {
+    const ownedSet = new Set(ownership.owned);
+    for (const file of [...ownership.owned, ...ownership.managed]) {
+      const mapped = ownership.sourceMappings?.[file];
+      const src = mapped && !existsSync(join(root, file)) ? mapped : file;
+      if (ownedSet.has(file) && !existsSync(join(root, src))) continue;
+      await mkdir(dirname(join(target, file)), { recursive: true });
+      copyFileSync(join(root, src), join(target, file));
+    }
+    await rm(join(target, 'owned/storefront-proof.json'), { force: true });
+    const scaffold = spawnSync(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
+    assert.equal(scaffold.status, 0, scaffold.stderr);
+    const unitDir = join(target, 'owned/client');
+    const sharedDir = join(target, 'shared');
+    await viteBuild({ root: target, logLevel: 'silent' });
+    await viteBuild({ root: unitDir, base: '/_owned-client/', resolve: { alias: { '@starter/shared': sharedDir } }, logLevel: 'silent' });
+    await viteBuild({
+      root: unitDir,
+      resolve: { alias: { '@starter/shared': sharedDir } },
+      build: { ssr: 'src/entry-server.tsx', outDir: 'dist-server' },
+      logLevel: 'silent',
+    });
+
+    const locale = market.defaultLocale;
+    const homePath = routes.home[locale];
+    const catalogPath = routes.catalog[locale];
+    const unit = readClientUnit(target)!;
+    assert.equal(clientForPath(unit, homePath), 'owned');
+    assert.equal(clientForPath(unit, routes.admin[locale]), 'managed');
+    const builds = await inspectClientBuilds(join(target, 'dist'), unit);
+    assert.deepEqual(builds.map(b => b.name).sort(), ['managed', 'owned', 'ownedServer']);
+    const beforeDistServerEdit = fixtureBuildInputDigest(target);
+    await writeFile(join(target, 'owned/client/dist-server/extra.js'), '// changed output');
+    assert.equal(fixtureBuildInputDigest(target), beforeDistServerEdit);
+    const viteConfigFn = (await import(pathToFileURL(join(target, 'owned/client/vite.config.mjs')).href)).default;
+    const prevHost = env.OPENLUP_DEV_HOST;
+    env.OPENLUP_DEV_HOST = 'http://127.0.0.1:4000';
+    try {
+      const cfg = viteConfigFn({ command: 'serve', mode: 'development' });
+      const proxyPattern = Object.keys(cfg.server?.proxy ?? {}).find(k => k !== '/api');
+      assert.ok(proxyPattern);
+      const proxyRe = new RegExp(proxyPattern);
+      assert.equal(proxyRe.test('/'), false);
+      assert.equal(proxyRe.test('/pl'), false);
+      assert.equal(proxyRe.test('/pl/admin'), true);
+      assert.equal(proxyRe.test('/pl/auth/sign-in'), true);
+    } finally {
+      if (prevHost === undefined) delete env.OPENLUP_DEV_HOST;
+      else env.OPENLUP_DEV_HOST = prevHost;
+    }
+
+    child = spawn(process.execPath, ['host/server.ts', '--port', '0'], {
+      cwd: target, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const rl = createInterface({ input: child.stdout! });
+    let origin = '';
+    for await (const line of rl) {
+      const m = /(http:\/\/127\.0\.0\.1:\d+)/u.exec(line);
+      if (m) { origin = m[1]!; break; }
+    }
+    assert.ok(origin, 'host did not print listening origin');
+
+    const config = configurations[defaultConfigurationId] ?? Object.values(configurations)[0]!;
+    const product = config.offer.products[0]!;
+    const home = await fetch(`${origin}${homePath}`);
+    assert.equal(home.status, 200);
+    assert.equal(home.headers.get('x-robots-tag'), null);
+    const homeHtml = await home.text();
+    assert.match(homeHtml, /class="store-header"/u);
+    assert.match(homeHtml, /data-openlup-ssr/u);
+    assert.match(homeHtml, /data-openlup-action="proceed_to_checkout"/u);
+
+    const catalog = await fetch(`${origin}${catalogPath}`);
+    assert.equal(catalog.status, 200);
+    const catalogHtml = await catalog.text();
+    assert.match(catalogHtml, /data-openlup-value="unit_price"/u);
+
+    const canonicalProductPath = productPath(product.slug, locale);
+    const pdp = await fetch(`${origin}${canonicalProductPath}`);
+    assert.equal(pdp.status, 200);
+    const pdpHtml = await pdp.text();
+    const digits = new Intl.NumberFormat('en-US', { style: 'currency', currency: config.market.currency }).resolvedOptions().maximumFractionDigits ?? 2;
+    const price = (product.unitPrice.amountMinor / 10 ** digits).toFixed(digits);
+    const docCheck = checkStorefrontProductDocument({
+      status: pdp.status,
+      html: pdpHtml,
+      canonicalUrl: `${origin}${canonicalProductPath}`,
+      requiredValueAnchors: ['unit_price'],
+      expectedOffers: product.permittedPurchaseModes.map(mode => ({
+        mode,
+        price,
+        priceCurrency: config.market.currency,
+        availability: 'InStock',
+        url: new URL(selectionEntryPath(locale, {
+          mode,
+          ...(mode === 'subscription' ? { cadenceDays: config.offer.defaultCadenceDays } : {}),
+          lines: [{ sku: product.sku, quantity: 1 }],
+        }), origin).href,
+        ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: config.offer.defaultCadenceDays } : {}),
+      })),
+    });
+    assert.deepEqual(docCheck.findings, []);
+    assert.equal(docCheck.ok, true);
+
+    const missing = await fetch(`${origin}${productPath('missing-product-slug', locale)}`);
+    assert.equal(missing.status, 404);
+    assert.match(await missing.text(), /404|not found|nie znaleziono/iu);
+
+    const account = await fetch(`${origin}${routes.account[locale]}`);
+    assert.match(account.headers.get('x-robots-tag') ?? '', /noindex/u);
+    const trailingCart = await fetch(`${origin}${routes.cart[locale]}/`);
+    assert.equal(trailingCart.status, 200);
+    assert.doesNotMatch(await trailingCart.text(), /data-openlup-ssr/u);
+    if (market.locales.includes('pl')) {
+      const plHome = await fetch(`${origin}${routes.home.pl}`);
+      assert.equal(plHome.status, 200);
+      assert.match(await plHome.text(), /<html[^>]*\blang="pl"/u);
+    }
+  } finally {
+    child?.kill('SIGTERM');
+    await rm(target, { recursive: true, force: true });
+  }
+});

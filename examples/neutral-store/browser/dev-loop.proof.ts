@@ -238,8 +238,8 @@ test('scaffold preview serves live owned checkout with the fixture label', {
         await until(() => stripVTControlCharacters(output).includes(origin), 'printed owned development origin', 30_000);
         await until(() => request(Number(new URL(origin).port), '/api/config'), 'proxied host', 30_000);
         if (fixture) {
-          const catalog = await page.goto(origin + declaration.routes.surfaces.product);
-          assert.match(catalog?.headers()['x-openlup-client-build'] ?? '', /^managed:sha256:/u, 'Preview proxies the managed catalog');
+          const managedRoute = await page.goto(origin + '/admin');
+          assert.match(managedRoute?.headers()['x-openlup-client-build'] ?? '', /^managed:sha256:/u, 'Preview proxies the managed operator route');
           await page.goto(origin + '/api/fixtures/state/cart.with_selection');
           await expect(page, 'Owned cart stays on the preview origin').toHaveURL(new RegExp(`^${origin}${declaration.routes.surfaces.cart}(?:\\?|$)`, 'u'));
           const quantity = page.locator('input[name="ASTER-DAWN-60"]');
