@@ -970,6 +970,7 @@
     "tests/postgres/subscriptionExactEditor.test.ts": [],
     "tests/postgres/subscriptionLifecycleClosure.test.ts": [
       "@starter",
+      "tests/postgres/postgresLockWitness.ts",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
@@ -1049,6 +1050,7 @@
     "tests/postgres/subscriptionRenewalLifecycle.test.ts": [
       "@src",
       "@starter",
+      "tests/postgres/postgresLockWitness.ts",
       "tests/postgres/subscriptionAlignmentRollbackCases.ts",
       "tests/postgres/subscriptionCommandLifecycleCases.ts",
       "tests/postgres/subscriptionNativeFixture.ts",
