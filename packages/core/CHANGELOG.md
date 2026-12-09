@@ -10,6 +10,39 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.11.0]
+
+- Publishable on the npm `latest` dist-tag as `1.11.0`, from tag
+  `openlup-core-v1.11.0`.
+
+- The reader guide's managed-SQL restore runbook
+  (`how-to/operate/run-managed-sql-on-plain-postgresql.md`) now drives the
+  restore through libpq service names (`SOURCE_SERVICE`, `TARGET_SERVICE`)
+  instead of connection URLs, runs as one fail-closed Bash script, and adds a
+  pre-fence database property check, a writer fence, a source Auth ledger
+  admission checked against the pinned Auth image's `migrationVersions`, a
+  discard rule for failures after the first target write, and the procedures
+  "Qualify an Auth image" and "Rehearse a collation version change". A restore
+  may declare one ordered `COLLATION_VERSION_DELTA` and target-provided
+  extensions; both are admitted by the repository's restore checks, which are
+  not shipped in the npm packages.
+- The reader guide documents the account timeline anchors and fixture states
+  (`reference/storefront-scenarios.md`, anchor label tables in
+  `how-to/build/resume-checkout-in-the-browser.md`) and lists the new
+  experimental storefront symbols in `reference/maturity.md`.
+- Starter application (`examples/neutral-store`): serves owned account, sign-in,
+  repair and terms views, keeps managed account sub-routes intact, preserves the
+  `noindex` header on account sub-routes, scopes fixture save-offer and timeline
+  events to the timeline query, treats home and account paths as exact across
+  locales, and aligns the scaffold's auth and order hooks with support for
+  multiple subscriptions.
+
+Migration: None for installed packages. An operator following the restore
+runbook should create `pg_service.conf` entries for the source and the target
+and follow the updated steps; the earlier URL-based commands are replaced. A
+starter application takes the changed files through the usual managed-file
+upgrade described in the starter ownership guide.
+
 ## [1.10.0]
 
 - Publishable on the npm `latest` dist-tag as `1.10.0`, from tag
@@ -42,12 +75,3 @@ guard regardless of `methodKey`), honor all `paidStatuses` (`paid`,
 add the default buyer UI stylesheet (`src/style.css`) with review terms/subscription
 disclosure and `SafeOrder` totals across payment status and recovery views,
 and move maintainer source-extraction notes out of the extracted starter README.
-
-## [1.8.0]
-
-- Publishable on the npm `latest` dist-tag as `1.8.0`, from tag
-  `openlup-core-v1.8.0`.
-
-### Starter application (examples/neutral-store)
-
-The starter validates the input and serialized success contracts for all managed actions at their existing authority, policy and replay boundaries. Existing store mounts can keep `parseInput`. A store can also define a mount with synchronous Zod `input` and `result` schemas. The upgrade installs the managed schema files and preserves the owned mount, operation type declarations and client files. A partial schema pair or a pair combined with `parseInput` refuses startup until the mount uses one complete form.

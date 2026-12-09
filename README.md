@@ -27,6 +27,16 @@ The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
+The prepared 1.11.0 set adds the optional `retryAttempt` on `HostedRenewalDue`
+so the hosted renewal mechanism refuses a stale due selection
+(`renewal_selection_stale`) before any write instead of preparing the next
+dunning retry rung early, adds account timeline states, storefront anchors and
+the experimental `formatDecimalAmount` on `@openlup/platform/storefront`,
+documents the managed-SQL restore runbook's service-name, Auth ledger,
+collation-version and extension admission steps, and serves owned account,
+sign-in, repair and terms views in the starter (shipping no SQL migration).
+See the [1.11.0 upgrade notes](packages/core/docs/guide/upgrade/v1-11-0.md).
+
 The prepared 1.10.0 set adds the experimental `@openlup/platform/blob/gcs`
 entry for create-only, exact-length or capped signed Cloud Storage uploads,
 adds experimental quote sessions, quote views and display amounts on
