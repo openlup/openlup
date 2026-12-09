@@ -604,8 +604,8 @@ This recipe supports PostgreSQL 17-to-17 restores of OpenLup managed schemas plu
 
 - **Major version and target state:** refuses any source or target major version other than `17`, any non-empty target database (`oid >= 16384`), any target `postgres` role holding `SUPERUSER`, `REPLICATION`, or `BYPASSRLS`, any `pg_database` creation-property mismatch (`row_to_json` without `COALESCE`), a stored collation version that differs from its actual version on either side, and any stored version difference other than the one declared `COLLATION_VERSION_DELTA`.
 - **Source connection:** a non-superuser `BYPASSRLS` source role must be able to `SET ROLE` to the owner of every selected ordinary table (including leaf partitions) with `FORCE ROW LEVEL SECURITY` (for example `postgres` for tables in `private`; partitioned parent tables hold no rows and are not digested, so they need no assumable owner); otherwise the restore refuses before writing to the target.
-- **Roles and memberships:** refuses any unlisted non-`pg_*` role referenced via `pg_shdepend` (owner, ACL, policy, initial privilege, any `deptype`), any unlisted non-superuser role, any unlisted archive owner/ACL grantee, any `pg_auth_members` edge linking a listed role to an unlisted non-`pg_*` role, any non-bootstrap membership involving `postgres`, and any role inheriting `postgres`/`service_role` bypass.
-- **Database ACLs and policies:** refuses any source `datacl` entry whose grantor is not `datdba` or whose grantor/non-`PUBLIC` grantee is unlisted, and any `RESTRICTIVE` RLS policy on `public`/`auth` targeting `PUBLIC`, `postgres`, or `service_role`.
+- **Roles and memberships:** refuses any unlisted non-`pg_*` role referenced via `pg_shdepend` (owner, ACL, policy, initial privilege, any `deptype`), any unlisted non-superuser role, any unlisted archive owner/ACL grantee, any `pg_auth_members` edge linking a listed role to an unlisted non-`pg_*` role, any non-bootstrap membership involving `postgres`, and any role inheriting a translated `BYPASSRLS` role unless that member is itself translated.
+- **Database ACLs and policies:** refuses any source `datacl` entry whose grantor is not `datdba` or whose grantor/non-`PUBLIC` grantee is unlisted, and, on any selected row-security table, a `RESTRICTIVE` policy targeting `PUBLIC`, a translated `BYPASSRLS` role, or a role it inherits on the target.
 - **Extensions, triggers, and selection boundaries:** refuses extensions outside `{plpgsql, pg_trgm}`, `pg_trgm` outside `public`/`extensions` or not owned by `postgres`, any source `pg_trgm` `VERSION` unavailable on target, any event trigger, any `pg_inherits` edge crossing the selected-schema boundary, and logical replication publications/subscriptions (`--no-publications --no-subscriptions`).
 - **Settings and routine bodies (fenced restore):** the tool checks only the role settings it restores; rows of excluded roles are discarded unread. It drops or translates only the provider settings the source profile pins exactly, and refuses a restored setting outside its value grammar unless the role map defers it. Routine bodies always refuse `DO` blocks other than an `ON CONFLICT ... DO` action and any `SET`, `RESET` or `pg_settings` write of a denied setting. They refuse dynamic SQL and `set_config` on a name outside the custom-placeholder rule unless the role map lists a reviewed exception for that exact body. See [Settings, routine exceptions and refusals](#settings-routine-exceptions-and-refusals).
 - **Provider-side objects (fenced restore):** the source profile alone admits excluded extension roots in a pinned root namespace, bootstrap-owned `pg_trgm` roots with default member ACLs, pinned event-trigger handlers, grants to unreachable excluded provider roles, bootstrap-owned default ACLs, a bootstrap-owned schema owned entirely by the provider owner, listed provider role attributes, exact provider membership pins and predefined-role edges the target already holds; the role map may exclude an unlisted application role. See [Fenced restore from a checkout](#fenced-restore-from-a-checkout).
@@ -687,13 +687,23 @@ bounds and `ALTER TABLE` expression bytes. Pin routine `search_path` to retained
 schemas or use SQL-standard bodies with catalogue dependencies. Bodies that
 change the path refuse. Comments and string literals in a body carry no schema
 reference. A `DO` keyword passes only as the action of an earlier
-`ON CONFLICT` in the same statement. The pinned `BYPASSRLS` translation refuses FORCE RLS and
-`row_security=off`.
+`ON CONFLICT` in the same statement. A composite type, a view's `WITH (...)` options and a
+constraint trigger pass only in their catalogue form.
+
+The pinned `BYPASSRLS` translation refuses FORCE RLS and `row_security=off`. In every
+selected schema each row-security table needs an exact `openlup_bypass_<role>` policy unless
+the translated role owns it. A role that inherits a translated role refuses unless it is
+translated too. For a source table owned by the profile's provider owner the restore creates
+the missing policy itself, after the archive and before it drops the temporary owner edge, and
+prints `restore/bypass-policies`; verify demands those policies. Creating a policy needs the
+owner's privileges, so that edge carries `INHERIT`.
 
 Stock role creation needs a pre-fence bootstrap grant to the admin with
 `ADMIN TRUE, INHERIT FALSE, SET FALSE`. Temporary schema `CREATE` needs an
 explicit source ACL. With `--provider-profile cloudsql` check SET authority and
-grantor role scopes with direct ADMIN edges.
+grantor role scopes with direct ADMIN edges. On that profile an edge the administrator
+grants is expected with `cloudsqladmin` as grantor and needs a role the restore creates or a
+direct ADMIN edge. The administrator writes the comment and settings of a role it creates.
 
 Keep the role map and fence delta files outside the capture directory. A null side means absence.
 A null grantee is `PUBLIC`. Use empty arrays for no edits.
@@ -1081,7 +1091,12 @@ under the [install support policy](https://github.com/openlup/openlup/blob/openl
   PostgreSQL 17 Enterprise instances, `cloudsqladmin` is OID 10, `CREATE ROLE`
   by `postgres` leaves no creator `ADMIN` row in `pg_auth_members`, explicit
   `GRANT ... GRANTED BY postgres` fails (`42501`), and plain `GRANT`/`REVOKE`
-  without `GRANTED BY` succeed with `cloudsqladmin` (OID 10) as grantor. Pass
+  without `GRANTED BY` succeed with `cloudsqladmin` (OID 10) as grantor, in the
+  same and in a later transaction. `postgres` may run `ALTER ROLE ... SET`,
+  including `IN DATABASE`, on a role it created, except for `log_statement`.
+  `CREATE POLICY` and `ENABLE ROW LEVEL SECURITY` on a table another role owns
+  need a membership in that owner with `INHERIT`; a `NOINHERIT` or creator-only
+  membership is refused with "must be owner". Pass
   `--provider-profile cloudsql` together with `--database-url <admin-url>` to
   `scripts/public-ci-managed-services.mjs` (refused without `--database-url`;
   default `stock` sends committed SQL unchanged without Cloud SQL digest
