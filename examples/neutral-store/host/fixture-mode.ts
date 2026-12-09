@@ -118,7 +118,8 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
       changedPayloadPolicy: proof.changedPayloadPolicy === 'update_in_place' ? 'update_in_place' : 'refuse_changed',
     });
     const selection = scenario ? `scenario:${scenario.id}` : `state:${state.id}`;
-    const actions = fixtureActions(script, sessionId, config, state.clock, state.id === 'checkout.handoff_resumed', selection);
+    const timeline = !scenario && state.id === 'account.signed_in' ? url.searchParams.get('timeline') ?? undefined : undefined;
+    const actions = fixtureActions(script, sessionId, config, state.clock, state.id === 'checkout.handoff_resumed', selection, timeline);
     let target = new URL(state.surface === 'account' ? routes.account[config.market.defaultLocale] : surfaces![state.surface]!, url.origin);
     if (state.reach === 'selection') {
       target = new URL(entry!, url.origin);

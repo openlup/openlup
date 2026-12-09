@@ -607,6 +607,7 @@ export { attachPaymentElement } from "./paymentElement.js";
 export { displayAmountSchema, formatAmount, toDisplayAmount, toReportingNumber, type DisplayAmount, } from "./displayAmount.js";
 export { projectQuoteView, quoteViewSchema, type QuoteDisclosure, type QuoteDisclosureKind, type QuoteNotAcceptableReason, type QuoteView, } from "./quoteView.js";
 export { createQuoteSession, type QuoteSession, type QuoteSessionBindings, type QuoteSessionSnapshot, } from "./quoteSession.js";
+export { evaluateSubscriptionActionAvailability, subscriptionFactsSchema, type SubscriptionActionAvailability, type SubscriptionActionPolicy, type SubscriptionFacts, } from "./subscriptionAvailability.js";
 ```
 ## dist/storefront/paymentElement.d.ts
 
@@ -1200,4 +1201,71 @@ export declare function projectQuoteView(input: {
         readonly metadata?: Readonly<Record<string, unknown>>;
     }[];
 }): QuoteView;
+```
+## dist/storefront/subscriptionAvailability.d.ts
+
+```ts
+import { type DisplayAmount } from "./displayAmount.js";
+/**
+ * Subscription facts projected on the host/server before evaluating UI action availability.
+ *
+ * @experimental
+ */
+export interface SubscriptionFacts {
+    readonly status: string;
+    readonly cadenceDays: number;
+    readonly nextCycleAt: string | null;
+    readonly editCutoffAt: string | null;
+    readonly canEditUpcomingCycle: boolean;
+    readonly editBlockedReason: string | null;
+    readonly paymentMethodChargeable: boolean;
+    readonly paymentState: "ok" | "payment_blocked" | "payment_expired";
+    readonly deliveryAlignment?: "aligned" | "protected";
+    readonly recurringTotal?: DisplayAmount | null;
+    readonly nextChargeTotal?: DisplayAmount | null;
+}
+/**
+ * Host-declared subscription action policy defining permitted actions per lifecycle status,
+ * blocked/expired payment exceptions, edit-window actions, and optional actor authorities.
+ *
+ * @experimental
+ */
+export interface SubscriptionActionPolicy {
+    readonly actionsByStatus: Readonly<Record<string, readonly string[]>>;
+    readonly whilePaymentBlocked: readonly string[];
+    readonly whilePaymentExpired: readonly string[];
+    readonly editWindowActions?: readonly string[];
+    readonly visibleWhenInactive?: readonly string[];
+    readonly requiredAuthority?: Readonly<Record<string, readonly string[]>>;
+}
+/**
+ * Evaluated availability for one subscription UI action.
+ *
+ * @experimental
+ */
+export interface SubscriptionActionAvailability {
+    readonly visible: boolean;
+    readonly enabled: boolean;
+    readonly reason: string | null;
+    readonly repairRouteApplies: boolean;
+}
+/**
+ * Schema validating host-projected subscription facts into a frozen `SubscriptionFacts` record.
+ *
+ * @experimental
+ */
+export declare const subscriptionFactsSchema: Readonly<{
+    parse(input: unknown): SubscriptionFacts;
+}>;
+/**
+ * Evaluate visibility, enabled state, open refusal reason, and repair-route applicability
+ * for a single self-service subscription action against host policy and optional actor authority.
+ *
+ * @experimental
+ */
+export declare function evaluateSubscriptionActionAvailability(facts: SubscriptionFacts, action: string, options: {
+    readonly policy: SubscriptionActionPolicy;
+    readonly actorAuthority?: readonly string[];
+    readonly now?: string;
+}): SubscriptionActionAvailability;
 ```

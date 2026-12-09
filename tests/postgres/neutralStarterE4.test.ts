@@ -432,6 +432,23 @@ it('admits an active distributor session but refuses admin-only OMS, shipment an
   expect(await snapshot()).toEqual(before);
 }, adminReadRefusalTimeoutMs);
 
+it('admits operator order reads on isolated managed admin routes with noindex', async () => {
+  const paidOrderId = await purchase(true);
+  const denied = await action('operator.orders', {}, customerCookie);
+  expect(denied.body.code).toBe('operator_required');
+  const listed = await action('operator.orders', {}, operatorCookie);
+  expect(listed.body.ok).toBe(true);
+  expect(listed.body.value.orders.some((row: { orderId: string }) => row.orderId === paidOrderId)).toBe(true);
+  const detail = await action('operator.order', { orderRef: paidOrderId }, operatorCookie);
+  expect(detail.body).toMatchObject({ ok: true, value: { order: { orderId: paidOrderId } } });
+  for (const path of ['/admin', '/pl/admin']) {
+    const page = await fetch(`${hosts[0]!.baseURL}${path}`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    expect(page.headers.get('x-openlup-client-build')).toMatch(/^managed:/u);
+  }
+});
+
 it('all three operation limits preserve the complete effect snapshot over replay and forgery', async () => {
   const orderRef = await purchase(false);
   const paid = await purchase(true);

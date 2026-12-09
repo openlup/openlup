@@ -6,9 +6,21 @@ import {
 export type { PageHandle, StorefrontAdapter, StorefrontCommandMatcher, StorefrontObserver, StorefrontScenario } from "./contracts.js";
 export { createPageHandle } from "./pageHandle.js";
 export { createPostgresStorefrontObserver } from "./postgresObserver.js";
+export {
+  agePostgresSubjectRecords,
+  type AgePostgresSubjectOptions,
+  type AgePostgresSubjectResult,
+} from "./ageSubjectRecords.js";
 export { runStorefrontScenario } from "./runner.js";
 export { storefrontScenarios } from "./scenarios.js";
 export { serializeStorefrontVerdict } from "./serialize.js";
+export {
+  checkStorefrontProductDocument,
+  type StorefrontDocumentCheckResult,
+  type StorefrontDocumentFinding,
+  type StorefrontDocumentInput,
+  type StorefrontExpectedOffer,
+} from "./ssrDocumentCheck.js";
 export { createFixtureBindings } from "./fixtureBindings.js";
 export { storefrontFixtureStates } from "./fixtureStates.js";
 export type { StorefrontFixtureState } from "./fixtureStates.js";

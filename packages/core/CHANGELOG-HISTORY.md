@@ -4,6 +4,25 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.7.0]
+
+- Publishable on the npm `latest` dist-tag as `1.7.0`, from tag
+  `openlup-core-v1.7.0`.
+
+### Starter application (examples/neutral-store)
+
+The starter validates account, subscription, return and catalogue action contracts declared in `shared/operation-types.ts`. If a binding returns an invalid success, keep the command key and reread the affected state before repeating an action that can write.
+
+- A manually declared React/Vite starter client can build, type-check and run from the single npm installation at the application root. Set `host.client.dependencyMode` to `"application"` and use the Vite commands documented in the starter guide.
+
+Migration: Upgrade replaces pristine managed client dispatch, development scripts and the application package manifest. Reconcile customized copies with the target files and install the new root lock with `npm ci`. Keep existing owned declarations, source and isolated npm files. Application mode refuses local npm recipes or installs, missing root lock entries or installed packages, and unsupported build or development commands. Run `npm install` at the application root and commit the lockfile if a required lock entry is missing. No installed-policy step.
+
+The starter documents quote, checkout, payment and sign-in contracts in `shared/operation-types.ts`. If an installed binding returns an invalid success, the action answers `starter_response_invalid` and the purchase client can reread authoritative state with the original command identity.
+
+- Copy checkout, payment status and recovery with `./lifecycle scaffold client` after the application root install. The command activates the copied client for an absent or byte-pristine proof declaration. Live fixture preview labels owned checkout with the same simulated-order message as built preview.
+
+Migration: Upgrade replaces the pristine managed scaffold, template, host and development files and removes the managed template’s npm recipe. Reconcile customized managed files with the target and retain existing owned proof, client source and isolated npm files. New copies use the root install. For edited proof files merge the printed host declaration. If activation stops after copying, follow the reported recovery paths and run fixture proof before removing them. No installed-policy step.
+
 ## [1.6.0]
 
 - Publishable on the npm `latest` dist-tag as `1.6.0`, from tag

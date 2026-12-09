@@ -67,6 +67,11 @@ const STOREFRONT_EXPORTS = {
   QuoteSessionBindings: { kind: "type", experimental: true },
   QuoteSession: { kind: "type", experimental: true },
   createQuoteSession: { kind: "value", experimental: true },
+  SubscriptionFacts: { kind: "type", experimental: true },
+  SubscriptionActionPolicy: { kind: "type", experimental: true },
+  SubscriptionActionAvailability: { kind: "type", experimental: true },
+  subscriptionFactsSchema: { kind: "value", experimental: true },
+  evaluateSubscriptionActionAvailability: { kind: "value", experimental: true },
 } as const satisfies Record<string, { kind: "type" | "value"; experimental: boolean }>;
 
 const entryFile = fileURLToPath(new URL("../../src/storefront/index.ts", import.meta.url));

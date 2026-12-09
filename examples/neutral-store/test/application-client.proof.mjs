@@ -21,7 +21,7 @@ const unit = within('owned/client');
 const modules = within('node_modules');
 const lock = within('package-lock.json');
 const manifest = within('templates/owned-client/manifest.json');
-const unexpected = ['dist', '.context/client-types', '.context/fixture-browser', 'owned/client/dist'];
+const unexpected = ['dist', '.context/client-types', '.context/fixture-browser', 'owned/client/dist', 'owned/client/dist-server'];
 const logicalModules = ['react', 'react-dom', '@types/react', '@types/react-dom', 'typescript', 'vite'];
 const tasks = ['install', 'build', 'build:fixture', 'typecheck', 'dev'];
 const args = (task, extra = []) => task === 'dev' ? ['dev.mjs', ...extra] : ['client-unit.mjs', task, ...extra];
