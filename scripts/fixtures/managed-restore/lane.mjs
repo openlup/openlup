@@ -899,6 +899,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       for (const [file, refusal] of [
         ["unknown-trigger", "restore/profile (event trigger"], ["unlisted-role", "restore/profile (role "],
         ["provider-owner", "restore/profile (retained object owner"], ["dynamic-sql", "restore/dependency (routine"],
+        // An excluded role's settings are never written, so a list-valued or unlisted GUC there passes (G1C-1, G1C-4).
+        ["excluded-setting"], ["upsert-routine"],
       ]) {
         const { changes: [change], undo } = fault(file);
         onSource(change, file + " overlay");
@@ -906,6 +908,23 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         onSource(undo, file + " undo");
         await unchangedPhase(["--preflight-only"]);
       }
+      // A reviewed EXECUTE waiver in the role map admits exactly the pinned dynamic-SQL body (G1C-10).
+      const dynamic = fault("dynamic-sql");
+      onSource(dynamic.changes[0] + "\nALTER FUNCTION private.opaque() OWNER TO postgres;", "dynamic-sql waiver overlay");
+      const reviewed = JSON.parse(fixture("role-map.json"));
+      reviewed.routineExceptions = [{ key: ["routine", "private", "opaque", ""], waive: ["EXECUTE"], reviewRef: "fixture-review-1",
+        definitionSha256: onSource("SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.pg_get_functiondef('private.opaque()'::regprocedure),'UTF8')),'hex');") }];
+      const reviewedMap = join(dir, "reviewed-map.json");
+      writeFileSync(reviewedMap, JSON.stringify(reviewed), { mode: 0o600 });
+      const reviewedArgs = args.map((value) => value === roleMapPath ? reviewedMap : value);
+      await unchangedPhase(["--preflight-only"], undefined, {}, reviewedArgs);
+      onSource(dynamic.undo, "dynamic-sql waiver undo");
+      await unchangedPhase(["--preflight-only"], "restore/dependency (unused routine exception 1 private.opaque())", {}, reviewedArgs);
+      // A target-only role's settings are never restored and need no value grammar (G1C-1).
+      onTarget("ALTER ROLE " + targetBootstrap + " SET pgrst.db_schemas TO 'public';", "target provider-role setting");
+      await invoke(["--preflight-only"]);
+      onTarget("ALTER ROLE " + targetBootstrap + " RESET pgrst.db_schemas;", "undo target provider-role setting");
+      assertTargetUntouched();
       const emptyMap = join(dir, "empty-map.json");
       writeFileSync(emptyMap, '{"version":1,"roles":[]}', { mode: 0o600 });
       await unchangedPhase(["--preflight-only"], "restore/profile (role ",
@@ -967,6 +986,32 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       await invoke(["--pre-fence-capture"], "restore/catalogue (setting", {}, args, true);
       requireFixture(!existsSync(join(captures, "f0.json")), "withheld F0 for opaque setting");
       onSource("ALTER ROLE fixture_metadata RESET fixture.secret;", "undo opaque setting");
+    }
+    const settingsMap = join(dir, "settings-map.json");
+    if (extended && !cloud) {
+      // The hosted profile drops the provider rows and translates the legacy owner path; the role map defers one setting (G1C-2, G1C-5).
+      onSource(fixture("legacy-search-path.sql"), "provider and deferred settings");
+      // Without the role-map entry the adopter row is restored and refused by the value grammar.
+      await unchangedPhase(["--preflight-only"], "fixture_metadata: pgaudit.log)");
+      const deferredMap = JSON.parse(fixture("role-map.json"));
+      deferredMap.deferredSettings = [{ role: "fixture_metadata", database: false, name: "pgaudit.log", value: "all" }];
+      writeFileSync(settingsMap, JSON.stringify(deferredMap), { mode: 0o600 });
+      args[args.indexOf(roleMapPath)] = settingsMap;
+      await unchangedPhase(["--preflight-only"]);
+      const readers = fault("setting-reader");
+      for (const change of readers.changes) {
+        onSource(change, "dropped setting reader overlay");
+        await unchangedPhase(["--preflight-only"], "restore/dependency (dropped setting reader");
+        onSource(readers.undo, "dropped setting reader undo");
+      }
+      const logStatement = (value) => {
+        onTarget((value ? "ALTER SYSTEM SET log_statement = '" + value + "';" : "ALTER SYSTEM RESET log_statement;") + "\nSELECT pg_catalog.pg_reload_conf();", "target log_statement");
+        const expected = value ?? "none";
+        for (let attempt = 0; onTarget("SHOW log_statement;") !== expected; attempt += 1) requireFixture(attempt < 50, "target log_statement reload");
+      };
+      logStatement("mod");
+      await unchangedPhase(["--preflight-only"], "restore/target (provider setting log_statement server)");
+      logStatement(null);
     }
     await invoke(["--pre-fence-capture"]);
     sql(source, "supabase_admin", "fixture_source", fixture("fence.sql"), "fence delta");
@@ -1121,6 +1166,12 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       await discardTarget();
     }
     await invoke(delta, undefined, {}, applyArgs);
+    if (extended && !cloud) {
+      requireFixture(onTarget(`SELECT pg_catalog.array_to_string(setconfig, '|') FROM pg_catalog.pg_db_role_setting
+        WHERE setdatabase=0 AND setrole='postgres'::regrole;`) === "search_path=public, extensions", "translated owner search_path");
+      requireFixture(onTarget(`SELECT count(*) FROM pg_catalog.pg_db_role_setting s CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) e
+        WHERE pg_catalog.split_part(e,'=',1) IN ('app.settings.jwt_exp','log_statement','pgaudit.log');`) === "0", "dropped and deferred settings absent");
+    }
     if (cloud) {
       requireFixture(onTarget(`SELECT count(*) FROM pg_catalog.pg_auth_members
         WHERE roleid='after_owner'::regrole AND member='fixture_loader'::regrole AND grantor='postgres'::regrole
@@ -1147,6 +1198,12 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
     }
     await invoke(["--verify-only", ...delta], undefined, {}, applyArgs);
     if (extended && !cloud) {
+      // The deferred setting may be absent or exactly equal at verify; any other value fails parity (G1C-5).
+      onTarget("ALTER ROLE fixture_metadata SET pgaudit.log TO 'all';", "post-restore deferred setting");
+      await invoke(["--verify-only", ...delta], undefined, {}, applyArgs);
+      onTarget("ALTER ROLE fixture_metadata SET pgaudit.log TO 'none';", "different deferred setting");
+      await invoke(["--verify-only", ...delta], "restore/parity (settings)", {}, applyArgs);
+      onTarget("ALTER ROLE fixture_metadata RESET pgaudit.log;", "undo deferred setting");
       onSource(reparent("partitioned", "alternate"));
       await invoke(["--verify-only", ...delta], "restore/definition (F0 fingerprint)", {}, applyArgs, true);
       onSource(reparent("alternate", "partitioned"));
