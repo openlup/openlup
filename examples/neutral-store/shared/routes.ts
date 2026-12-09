@@ -62,13 +62,17 @@ export function productPath(slug: string, locale: Locale): string {
   return `${routes.catalog[locale]}/${encodeURIComponent(slug)}`;
 }
 
-export function exactClientPrefixes(market: LocaleMarket = defaultMarket): readonly string[] {
-  return [...new Set(market.locales.flatMap(locale => [routes.home[locale], routes.account[locale]]))];
+const allExactClientPrefixes: readonly string[] = [
+  ...new Set([...Object.values(routes.home), ...Object.values(routes.account)]),
+];
+
+export function exactClientPrefixes(): readonly string[] {
+  return allExactClientPrefixes;
 }
 
-export function matchesOwnedClientPrefix(path: string, prefix: string, market: LocaleMarket = defaultMarket): boolean {
+export function matchesOwnedClientPrefix(path: string, prefix: string): boolean {
   const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
-  if (exactClientPrefixes(market).includes(prefix)) return clean === prefix;
+  if (allExactClientPrefixes.includes(prefix)) return clean === prefix;
   return clean === prefix || clean.startsWith(`${prefix}/`);
 }
 
