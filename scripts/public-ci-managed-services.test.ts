@@ -3818,19 +3818,49 @@ describe("managed restore BYPASSRLS translation, provider grantor and stream for
     expect(restoreBypassPolicies({ objects, roles }, profile, new Map([["service", "svc"]]))).toEqual([]);
     // The plan admits each record only through a temporary INHERIT edge on the table owner, without FORCE,
     // malformed openlup_bypass_* policies or a restrictive policy reaching the subject.
-    const record = { key: ["policy", "auth", "a", "openlup_bypass_service"], subjects: ["svc"], tableOwner: "owner_role" };
-    const definitions = [{ key: ["r", "auth", "a", ""], definition: { rls: true, force: false } }];
-    const owned = { roles: [role("svc")], existing: [role("owner_role")], bypassPolicies: [record], definitions,
-      objects: [{ key: ["schema", "auth", "auth", ""], owner: "owner_role", explicit: true, acl: [] }, { key: ["r", "auth", "a", ""], owner: "owner_role" }] };
+    const record = { key: ["policy", "auth", "a", "openlup_bypass_service"], subjects: ["svc"], tableOwner: "owner_role", definition: bypassPolicy };
+    const definitions = [{ key: ["r", "auth", "a", ""], definition: { rls: true, force: false } }, record];
+    const owned = { roles: [role("svc", { bypass: true })], existing: [role("owner_role")], bypassPolicies: [record], definitions,
+      translations: ["service"], mapping: new Map([["service", "svc"]]),
+      objects: [{ key: ["schema", "auth", "auth", ""], owner: "owner_role", explicit: true, acl: [] }, { key: ["r", "auth", "a", ""], owner: "owner_role" },
+        subjects("auth", "a", "openlup_bypass_service", ["svc"])] };
     expect(plan(owned).bypassPolicies).toEqual([record]);
     expect(plan(owned).tempEdges).toEqual([expect.objectContaining({ role: "owner_role", inherit: true })]);
     const refused = "restore/plan (bypass policy authority svc on table auth.a)";
-    expect(() => plan({ ...owned, objects: [] })).toThrow(refused);
-    expect(() => plan({ ...owned, definitions: [{ ...definitions[0], definition: { rls: true, force: true } }] })).toThrow(refused);
+    expect(() => plan({ ...owned, objects: owned.objects.filter(({ key }) => key[0] === "policy") })).toThrow(refused);
+    expect(() => plan({ ...owned, definitions: [{ ...definitions[0], definition: { rls: true, force: true } }, record] }))
+      .toThrow("restore/target (BYPASSRLS attributes svc: FORCE RLS on table auth.a)");
     expect(() => plan({ ...owned, definitions: [...definitions, policy("auth", "a", "openlup_bypass_other", { ...bypassPolicy, using: "false" })],
       objects: [...owned.objects, subjects("auth", "a", "openlup_bypass_other", ["svc"])] })).toThrow(refused);
     expect(() => plan({ ...owned, definitions: [...definitions, policy("auth", "a", "narrow", { ...bypassPolicy, permissive: false })],
-      objects: [...owned.objects, subjects("auth", "a", "narrow", [null])] })).toThrow(refused);
+      objects: [...owned.objects, subjects("auth", "a", "narrow", [null])] })).toThrow("restore/target (BYPASSRLS behavior svc on table auth.a)");
+  });
+
+  it("creates bypass policies only for a role the plan translates, never for a target-held BYPASSRLS role (G1C-23, G1C-25)", () => {
+    const profile = { roles: [{ name: "owner_role", providerOwner: true }], bypassTranslations: ["service"] };
+    const mapping = new Map([["owner_role", "owner_role"], ["service", "svc"], ["m1", "m1"]]);
+    const source = [{ key: ["r", "auth", "a", ""], owner: "owner_role", definition: { rls: true, force: false }, extension: null }];
+    const roles = [{ name: "service", bypass: true }];
+    const inherits = edge("svc", "m1", "postgres");
+    const objects = [{ key: ["schema", "auth", "auth", ""], owner: "owner_role", explicit: true, acl: [] }, { key: ["r", "auth", "a", ""], owner: "owner_role" }];
+    // On Cloud SQL a preexisting svc needs the administrator's direct ADMIN edge to grant m1.
+    const adminEdge = edge("svc", "postgres", "cloudsqladmin", { admin: true, inherit: false });
+    const base = { roles: [role("svc", { bypass: true }), role("m1")], memberships: [adminEdge, inherits], targetEdges: [adminEdge],
+      translations: ["service"], mapping };
+    // The target already holds svc with BYPASSRLS: svc is not translated, so no policy reaches its inheriting member m1.
+    expect(restoreBypassPolicies({ objects: source, roles }, profile, mapping, new Set(["svc"]))).toEqual([]);
+    const held = plan({ ...base, existing: [role("owner_role"), role("m1"), role("svc", { bypass: true })], definitions: source, objects });
+    expect(held.bypassPolicies).toEqual([]);
+    expect(held.expected.roles).toEqual(expect.arrayContaining([expect.objectContaining({ name: "svc", bypass: true })]));
+    // A record for an untranslated subject never reaches the schedule.
+    const [record] = restoreBypassPolicies({ objects: source, roles }, profile, mapping);
+    expect(() => plan({ ...base, existing: [role("owner_role"), role("m1"), role("svc", { bypass: true })], bypassPolicies: [record],
+      definitions: [...source, record], objects: [...objects, subjects("auth", "a", "openlup_bypass_service", ["svc"])] }))
+      .toThrow("restore/plan (bypass policy authority svc on table auth.a)");
+    // A translated svc still refuses its inheriting member, with or without a restore-created policy on its path.
+    expect(() => plan({ ...base, existing: [role("owner_role"), role("m1")], targetEdges: [], bypassPolicies: [record], definitions: [...source, record],
+      objects: [...objects, subjects("auth", "a", "openlup_bypass_service", ["svc"])] })).toThrow("restore/target (BYPASSRLS attributes svc: inheriting member m1)");
+    expect(() => plan({ ...base, existing: [role("m1")], targetEdges: [] })).toThrow("restore/target (BYPASSRLS attributes svc: inheriting member m1)");
   });
 
   it("expects the bootstrap as grantor of an edge the Cloud SQL administrator grants (G1C-28)", () => {

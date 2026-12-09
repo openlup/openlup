@@ -260,6 +260,8 @@ function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = f
   const expected = projectAuthority(before, actual, profile, {
     preinstalledKeys: source.declared?.keys, roleMap: inputs.roleMap.value, definitions: source.catalogue.objects,
     receipts, facts, existingRoles: targetCatalogue?.roles.map(({ name }) => name) ?? [],
+    // Only a role the target does not already hold with BYPASSRLS is translated (G1C-25).
+    targetBypass: new Set(targetCatalogue?.roles.filter(({ bypass }) => bypass).map(({ name }) => name) ?? []),
   });
   // Source definitions plus the restore-created bypass policies (G1C-25): the
   // one list F0 binding, the target plan, apply and verify read.

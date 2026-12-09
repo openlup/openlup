@@ -227,7 +227,7 @@ function reproduceBypass(expected, existing, sourceProfile, projector, definitio
     if (inheriting) throw attributes(role, "inheriting member " + inheriting.member);
     return { ...role, bypass: false };
   });
-  return { ...expected, roles: sortRows(roles) };
+  return { expected: { ...expected, roles: sortRows(roles) }, translated: new Set(candidates.map(({ name }) => name)) };
 }
 
 function inspectionEdges(expected, { name: admin, bootstrap }, projector, cloud, preinstalledKeys = new Set()) {
@@ -283,8 +283,8 @@ export function providerRecorded(projected, { name: admin, bootstrap }, cloud) {
 function expectedOnTarget(projected, target, sourceProfile, projector, definitions, cloud) {
   const { projected: recorded, granted } = providerRecorded(projected, target.signature, cloud);
   const existing = new Map(target.catalogue.roles.map((row) => [row.name, row]));
-  const bypass = reproduceBypass(recorded, existing, sourceProfile, projector, definitions, target.catalogue.memberships);
-  return { ...withPredefined(bypass, target.catalogue.memberships), existing, granted };
+  const { expected: bypass, translated } = reproduceBypass(recorded, existing, sourceProfile, projector, definitions, target.catalogue.memberships);
+  return { ...withPredefined(bypass, target.catalogue.memberships), existing, granted, translated };
 }
 
 export function assertVerifyExpectation(record, projected, target, definitions, sourceProfile, projector, context, effective, data) {
@@ -314,9 +314,10 @@ export function assertVerifyExpectation(record, projected, target, definitions, 
 // Restore-created bypass policies are created as the table owner through the
 // temporary INHERIT edge: CREATE POLICY needs the owner's privileges, which a
 // NOINHERIT or creator-only membership does not give (measured on PostgreSQL 17).
-// Each table must have no FORCE, no malformed openlup_bypass_* policy and no
-// restrictive policy that reaches the subject (G1C-25).
-function scheduleBypassPolicies(records, expected, definitions, tempEdges, targetEdges) {
+// Each subject must be a role this plan translates, whose inheriting members
+// were checked (G1C-23); each table must have no FORCE, no malformed
+// openlup_bypass_* policy and no restrictive policy that reaches the subject (G1C-25).
+function scheduleBypassPolicies(records, expected, definitions, tempEdges, targetEdges, translated) {
   const subjects = new Map(expected.objects.map(({ key, subjects }) => [canonical(key), subjects]));
   const graph = [...expected.memberships, ...targetEdges];
   for (const record of records) {
@@ -324,7 +325,8 @@ function scheduleBypassPolicies(records, expected, definitions, tempEdges, targe
     const label = record.subjects[0] + " on " + objectLabel(table);
     const relation = definitions.find(({ key }) => equal(key, table)) ?? definitions.find(({ key }) => equal(key, ["p", ...table.slice(1)]));
     const policies = policiesOn(definitions, table);
-    if (!tempEdges.some(({ role, inherit }) => role === record.tableOwner && inherit)
+    if (!translated.has(record.subjects[0])
+      || !tempEdges.some(({ role, inherit }) => role === record.tableOwner && inherit)
       || relation?.definition?.force
       || policies.some(({ key, definition }) => key[3].startsWith("openlup_bypass_")
         && !(equal(definition, BYPASS_POLICY) && subjects.get(canonical(key))?.length === 1))
@@ -339,7 +341,7 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const { signature: { name: admin, bootstrap }, catalogue } = target;
   const { targetProfile } = context;
   const cloud = targetProfile === "cloudsql";
-  const { expected, predefined, existing, granted } = expectedOnTarget(projected, target, sourceProfile, projector, definitions, cloud);
+  const { expected, predefined, existing, granted, translated } = expectedOnTarget(projected, target, sourceProfile, projector, definitions, cloud);
   const persistent = expected.memberships;
   const replayed = persistent.filter((edge) => !predefined.includes(edge));
   const unrelated = (edge) => !expected.roles.some(({ name }) => name === edge.role || name === edge.member);
@@ -462,7 +464,7 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const lateReplay = schedule(false);
   if (remaining.length) throw new RestoreFailure("plan", identified("membership grant authority", edgeLabel(granted.get(remaining[0]) ?? remaining[0])));
   const laterMetadata = new Set(deferred.map(({ role }) => role));
-  const bypassPolicies = scheduleBypassPolicies(projected.bypassPolicies ?? [], expected, definitions, tempEdges, catalogue.memberships);
+  const bypassPolicies = scheduleBypassPolicies(projected.bypassPolicies ?? [], expected, definitions, tempEdges, catalogue.memberships, translated);
   return {
     admin, bootstrap, cloud, expected, targetDb: catalogue.database.name, creation, oldForeignEdges, writer, tempEdges, deferred,
     schemas, preinstalledSchemas, temporary: [...temporary.values()], dbBefore: catalogue.database, targetRoles: catalogue.roles,

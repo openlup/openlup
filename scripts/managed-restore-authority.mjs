@@ -409,16 +409,18 @@ export function providerOwnerSchemas(objects, profile) {
 
 export const BYPASS_POLICY = { command: "*", permissive: true, using: "true", check: "true" };
 
-// The single record of restore-created bypass policies (G1C-25): from source
-// facts only, the exact permissive policy for each selected row-security table
-// owned by the profile's provider owner that lacks openlup_bypass_<source> for
-// a source BYPASSRLS role the profile translates. The restore creates them
-// while it holds the temporary owner membership; F0 binding, apply and verify
-// read them from here, and the archive never carries them.
-export function restoreBypassPolicies({ objects, roles }, profile, mapping) {
+// The single record of restore-created bypass policies (G1C-25): the exact
+// permissive policy for each selected row-security table owned by the
+// profile's provider owner that lacks openlup_bypass_<source> for a source
+// BYPASSRLS role the restore translates. A role whose target counterpart
+// already holds BYPASSRLS is not translated and gets no policy: its
+// inheriting members would gain rows they cannot see on the source.
+// The restore creates them while it holds the temporary owner membership;
+// F0 binding, apply and verify read them from here, and the archive never carries them.
+export function restoreBypassPolicies({ objects, roles }, profile, mapping, targetBypass = new Set()) {
   const owner = profile.roles.find((entry) => entry.providerOwner)?.name;
   if (!owner || !mapping.get(owner)) return [];
-  const sources = profile.bypassTranslations.filter((name) => mapping.get(name)
+  const sources = profile.bypassTranslations.filter((name) => mapping.get(name) && !targetBypass.has(mapping.get(name))
     && roles.some((row) => row.name === name && row.bypass));
   const policies = [];
   for (const { key: [kind, schema, table], owner: tableOwner, definition, extension } of objects) {
@@ -434,7 +436,7 @@ export function restoreBypassPolicies({ objects, roles }, profile, mapping) {
 }
 
 export function projectAuthority(authority, projector, profile,
-  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], receipts = [], facts = {}, existingRoles = [] } = {}) {
+  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], receipts = [], facts = {}, existingRoles = [], targetBypass = new Set() } = {}) {
   const { role, mapping, dropGrantee = () => false } = projector;
   const dropped = new Map();
   // Grants to a dropped provider grantee vanish (G1C-17); `explicit` follows what remains.
@@ -496,7 +498,7 @@ export function projectAuthority(authority, projector, profile,
   for (const [grantee, count] of [...dropped].sort(([a], [b]) => a.localeCompare(b))) {
     receipts.push("restore/dropped-grantee " + JSON.stringify({ role: grantee, entries: count }));
   }
-  const created = restoreBypassPolicies({ objects: definitions, roles: authority.roles }, profile, mapping);
+  const created = restoreBypassPolicies({ objects: definitions, roles: authority.roles }, profile, mapping, targetBypass);
   if (created.length) {
     receipts.push("restore/bypass-policies " + JSON.stringify({ owner: created[0].tableOwner, count: created.length }));
     for (const { key, owner, explicit, acl, subjects, extension } of created) objects.push({ key, owner, explicit, acl, subjects, extension });
