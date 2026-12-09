@@ -123,6 +123,7 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
   let disposed = false;
   let activeController: AbortController | undefined;
   let reviewedFingerprint: string | null = null;
+  let expiredProjection: { readonly base: QuoteSessionSnapshot; readonly view: QuoteSessionSnapshot } | null = null;
   let snapshot: QuoteSessionSnapshot = Object.freeze({
     status: "idle",
     requestKey: null,
@@ -378,11 +379,33 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     };
   };
 
-  return {
-    getSnapshot: () => {
-      expireInPlace();
+  const projectSnapshot = (): QuoteSessionSnapshot => {
+    if (
+      disposed
+      || !snapshot.quote
+      || snapshot.status === "expired"
+      || snapshot.status === "unavailable"
+      || !isExpired(snapshot.quote, bindings.clock.now())
+    ) {
+      expiredProjection = null;
       return snapshot;
-    },
+    }
+    if (expiredProjection?.base === snapshot) return expiredProjection.view;
+    const view = Object.freeze({
+      status: "expired" as const,
+      requestKey: snapshot.requestKey,
+      quote: null,
+      consentAccepted: false,
+      acceptable: false,
+      canSubmit: false,
+      errorCode: snapshot.errorCode,
+    });
+    expiredProjection = { base: snapshot, view };
+    return view;
+  };
+
+  return {
+    getSnapshot: projectSnapshot,
     subscribe(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

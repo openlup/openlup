@@ -680,13 +680,16 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./storefront` | `StorefrontAnchor` | experimental | no |
 | `./storefront` | `StorefrontValueName` | experimental | no |
 | `./storefront` | `SubscriptionActionAvailability` | experimental | no |
+| `./storefront` | `SubscriptionActionName` | experimental | no |
 | `./storefront` | `SubscriptionActionPolicy` | experimental | no |
 | `./storefront` | `SubscriptionFacts` | experimental | no |
+| `./storefront` | `SubscriptionLifecycleStatus` | experimental | no |
 | `./storefront` | `attachPaymentElement` | experimental | no |
 | `./storefront` | `createQuoteSession` | experimental | no |
 | `./storefront` | `displayAmountSchema` | experimental | no |
 | `./storefront` | `evaluateSubscriptionActionAvailability` | experimental | no |
 | `./storefront` | `formatAmount` | experimental | no |
+| `./storefront` | `formatDecimalAmount` | experimental | no |
 | `./storefront` | `projectQuoteView` | experimental | no |
 | `./storefront` | `quoteViewSchema` | experimental | no |
 | `./storefront` | `storefrontAnchor` | experimental | no |

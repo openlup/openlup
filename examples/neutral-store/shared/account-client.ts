@@ -1,4 +1,4 @@
-import { evaluateSubscriptionActionAvailability, type SubscriptionActionAvailability, type SubscriptionActionPolicy, type SubscriptionFacts } from '@openlup/platform/storefront';
+import { evaluateSubscriptionActionAvailability, storefrontAnchor, type SubscriptionActionAvailability, type SubscriptionActionPolicy, type SubscriptionFacts } from '@openlup/platform/storefront';
 import type { ActionInput, ActionResult } from './api.ts';
 import { documentCredentials, handoffToCompletion } from './checkout-credentials.ts';
 import type { StoreConfig } from './config.ts';
@@ -9,6 +9,15 @@ import { demoRecoveryConfiguration, type RecoveryState } from './recovery-config
 import type { CareAction, PortalSubscription } from './renewal-config.ts';
 import { resolveRoute, routes } from './routes.ts';
 import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './transport.ts';
+
+export const accountStateAnchors = Object.freeze({
+  subscription_active: storefrontAnchor.state.subscription_active,
+  subscription_paused: storefrontAnchor.state.subscription_paused,
+  subscription_cancelled: storefrontAnchor.state.subscription_cancelled,
+  subscription_payment_blocked: storefrontAnchor.state.subscription_payment_blocked,
+  delivery_protected: storefrontAnchor.state.delivery_protected,
+  save_offer_shown: storefrontAnchor.state.save_offer_shown,
+} as const);
 
 export type AccountReadValue = OperationValue<'account.read'>;
 export type AccountOrderItem = NonNullable<OperationValue<'account.orders'>['orders']>[number];

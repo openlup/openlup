@@ -2,12 +2,28 @@ import { displayAmountSchema, type DisplayAmount } from "./displayAmount.js";
 import { parseIsoInstantMs } from "./quoteView.js";
 
 /**
+ * Open lifecycle status union accepted by subscription action availability evaluation.
+ *
+ * @experimental
+ */
+export type SubscriptionLifecycleStatus = "active" | "paused" | "cancelled" | (string & {});
+
+/**
+ * Open self-service action union accepted by subscription action availability evaluation.
+ *
+ * @experimental
+ */
+export type SubscriptionActionName =
+  | "pause" | "resume" | "skip" | "slide" | "reschedule" | "order_now"
+  | "cancel" | "reactivate" | "edit" | "manage_addons" | (string & {});
+
+/**
  * Subscription facts projected on the host/server before evaluating UI action availability.
  *
  * @experimental
  */
 export interface SubscriptionFacts {
-  readonly status: string;
+  readonly status: SubscriptionLifecycleStatus;
   readonly cadenceDays: number;
   readonly nextCycleAt: string | null;
   readonly editCutoffAt: string | null;
@@ -111,6 +127,13 @@ export const subscriptionFactsSchema = Object.freeze({
       ...(nextChargeTotal !== undefined ? { nextChargeTotal } : {}),
     });
   },
+  safeParse(input: unknown): { readonly success: true; readonly data: SubscriptionFacts } | { readonly success: false; readonly error: TypeError } {
+    try {
+      return { success: true, data: this.parse(input) };
+    } catch (error) {
+      return { success: false, error: error instanceof TypeError ? error : new TypeError(String(error)) };
+    }
+  },
 });
 
 const DEFAULT_EDIT_WINDOW_ACTIONS: readonly string[] = [
@@ -133,7 +156,7 @@ function ownEntry<T>(record: Readonly<Record<string, T>> | undefined, key: strin
  */
 export function evaluateSubscriptionActionAvailability(
   facts: SubscriptionFacts,
-  action: string,
+  action: SubscriptionActionName,
   options: {
     readonly policy: SubscriptionActionPolicy;
     readonly actorAuthority?: readonly string[];

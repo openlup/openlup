@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { checkoutFieldAnchors, checkoutStateAnchors, paymentElementAnchors, paymentAttemptAnchor, paymentStatusView } from '../client/pages/checkout.ts';
+import { accountStateAnchors } from '../shared/account-client.ts';
 import { quoteStateAnchors } from '../shared/checkout-flow.ts';
 
 const root = new URL('..', import.meta.url).pathname;
@@ -109,6 +110,7 @@ test('the checkout and element status maps name every storefront state anchor', 
     ...Object.values(checkoutStateAnchors),
     ...Object.values(paymentElementAnchors),
     ...Object.values(quoteStateAnchors),
+    ...Object.values(accountStateAnchors),
   ].filter(value => value !== null);
   assert.deepEqual([...new Set(values)].sort(), Object.values(storefrontAnchor.state).sort());
   assert.equal(checkoutStateAnchors.idle, null);
