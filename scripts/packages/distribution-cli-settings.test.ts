@@ -1054,29 +1054,41 @@ it("reaps settings-mcp-tool grandchild processes when proveSettingsMcp times out
   const { directory, write } = fixture();
   rmSync(join(directory, "node_modules"), { recursive: true, force: true });
   symlinkSync(join(packedSettingsDirectory, "node_modules"), join(directory, "node_modules"), "dir");
+  const parentPidFile = join(directory, "parent.pid");
   const pidFile = join(directory, "grandchild.pid");
-  write(starterSettingsHost, `import { appendFileSync } from "node:fs";
+  write(starterSettingsHost, `import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 export async function createSettingsBindings() {
-  appendFileSync(${JSON.stringify(pidFile)}, String(process.pid) + "\\n");
-  await new Promise(resolveWait => setTimeout(resolveWait, 30_000));
+  if (!existsSync(${JSON.stringify(parentPidFile)})) {
+    writeFileSync(${JSON.stringify(parentPidFile)}, String(process.pid));
+    return { file: { configuration: "supplements", validate() {}, entries: {} } };
+  }
+  if (Number(readFileSync(${JSON.stringify(parentPidFile)}, "utf8").trim()) !== process.pid) {
+    appendFileSync(${JSON.stringify(pidFile)}, String(process.pid) + "\\n");
+    await new Promise(resolveWait => setTimeout(resolveWait, 30_000));
+  }
   return { file: { configuration: "supplements", validate() {}, entries: {} } };
 }
 `);
-  expect(() => proveSettingsMcp(directory, undefined, { timeoutMs: 800 })).toThrow(
-    /exceeded the shared 800 ms subprocess deadline/u,
+  expect(() => proveSettingsMcp(directory, undefined, { timeoutMs: 1_800 })).toThrow(
+    /exceeded the shared 1800 ms subprocess deadline/u,
   );
+  const parentPid = Number(readFileSync(parentPidFile, "utf8").trim());
+  expect(Number.isInteger(parentPid) && parentPid > 0).toBe(true);
   const pids = readFileSync(pidFile, "utf8").trim().split("\n").filter(Boolean).map(Number);
   expect(pids.length).toBeGreaterThan(0);
   const grandchildPid = pids[0]!;
-  const deadline = performance.now() + 1_000;
-  let alive = true;
-  while (performance.now() < deadline) {
-    try {
-      process.kill(grandchildPid, 0);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") { alive = false; break; }
+  expect(grandchildPid).not.toBe(parentPid);
+  for (const pid of [parentPid, grandchildPid]) {
+    const deadline = performance.now() + 1_000;
+    let alive = true;
+    while (performance.now() < deadline) {
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") { alive = false; break; }
+      }
+      await new Promise(resolveWait => setTimeout(resolveWait, 20));
     }
-    await new Promise(resolveWait => setTimeout(resolveWait, 20));
+    expect(alive).toBe(false);
   }
-  expect(alive).toBe(false);
-}, 10_000);
+}, 15_000);

@@ -304,7 +304,7 @@ PostgreSQL URL, the built-in readers can show the installed row or rows (or fall
 absent state) for `account_support_operator_slide_max_days`, `commerce.returnReasons`,
 `inventory_renewal_protection`, `payment_method_expiry_warning_days`,
 `payments.declineNoticeTiming`, `promotion_claim_hold_hours`,
-`shipping.paymentMethodPreferences`, `subscription_edit_quote_ttl_minutes`,
+`shipping.paymentMethodPreferences`, `subscriber_winback_policy`, `subscription_edit_quote_ttl_minutes`,
 `subscription_minimum_base_units`, `subscription_sized_intro_phase`,
 `subscriptions.rescheduleTimeZone`, `subscriptions.retrySchedule`, `shipping_flat_minor`,
 `pricing.subscriptionPricePolicy`, and `communications.nativeDeliveryControls`

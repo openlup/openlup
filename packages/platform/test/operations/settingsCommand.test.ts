@@ -1175,7 +1175,7 @@ async function settingsParity() {
   }
   // Current package output includes the winback policy's optional exclusion list, refusal details, pricing.mixedTaxRates, updated cap reasons, catalog.optionalGtin search terms, and market.minimumProductPayableMinor.
   expect(createHash("sha256").update(JSON.stringify(liveBytes)).digest("hex"))
-    .toBe("c3cf88b4906fa867f054ce14ab90a58b6e93247dd509e6987ccb7e3c489e9a78");
+    .toBe("c29e9d9d2877e78f70861d366476044c2f9cf47ca44d0a321dd7c600d65886db");
   const checkKeys = liveData.entries.filter(({ kind }) => kind === "code" || kind === "installed").map(({ key }) => key);
   const representatives = bound.filter(({ args, fixture }) => fixture !== undefined &&
     (args[0] === "check" || args[1] === key || args[1] === "checkout_recovery_reminders" && args[0] === "show" ||
