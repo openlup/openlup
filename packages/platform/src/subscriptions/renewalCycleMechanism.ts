@@ -11,7 +11,7 @@ import type {
   RenewalDeliveryClient, RenewalAllowedAdmission, RenewalDeliveryAdmission,
 } from "./contracts/renewal.js";
 import {
-  recordRenewalPreflightBlock, replayRenewalAttempt, declinedRenewalOutcome, requiresActionRenewalOutcome,
+  recordRenewalPreflightBlock, refuseStaleRenewalSelection, replayRenewalAttempt, declinedRenewalOutcome, requiresActionRenewalOutcome,
   defaultFailedRenewalResult, defaultReadRenewalTotalGrossMinor, defaultRenewalCycleKey, defaultRenewalExecutionKey,
   type RenewalPreflightPolicy, type RenewalReplayPolicy, type RenewalOutcomePolicy,
 } from "./renewalCycleRefusalMechanism.js";
@@ -152,6 +152,8 @@ export async function executeRenewalCycle<D extends HostedRenewalDue, CI, IR ext
     subscriptionId: due.subscriptionId,
     scheduledAt: due.nextCycleAt,
   });
+  const stale = refuseStaleRenewalSelection(due, snapshots);
+  if (stale) return stale;
   const totalGrossMinor = policy.readTotal(snapshots.orderSnapshot);
   if (totalGrossMinor === null) {
     return policy.failed(due, null, snapshots.cycleNumber, null, null, policy.invalidTotalsReason);

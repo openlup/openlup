@@ -39,12 +39,12 @@ export function renderStorefrontPage(input: StorefrontSsrInput): StorefrontSsrRe
     title = `${locale === 'pl' ? 'Katalog' : 'Catalog'} — ${config.brand.name}`;
   } else if (route.key === 'product') {
     const product = selections.length <= 1 ? selectProduct(catalogueProducts, route.slug ?? '', selections[0] ?? null) : undefined;
+    const offers = product ? input.offersBySku?.[product.sku] : undefined;
     if (!product) {
       status = 404; canonicalUrl = null; title = notFoundTitle;
     } else {
       canonicalUrl = new URL(productPath(product.slug, locale), input.origin).href;
       title = `${product.name[locale]} — ${config.brand.name}`;
-      const offers = input.offersBySku?.[product.sku];
       if (offers?.length) {
         const images = product.media ? [new URL(product.media, input.origin).href] : [];
         jsonLd = serializeJsonLd(productWithOffersLd(input.origin, {
@@ -52,7 +52,7 @@ export function renderStorefrontPage(input: StorefrontSsrInput): StorefrontSsrRe
         }, offers));
       }
     }
-    page = <ProductView config={config} locale={locale} products={catalogueProducts} slug={route.slug ?? ''} selections={selections} catalogueError={catalogueError} />;
+    page = <ProductView config={config} locale={locale} products={catalogueProducts} slug={route.slug ?? ''} selections={selections} catalogueError={catalogueError} offers={offers} />;
   } else if (route.key === 'terms') {
     title = `${locale === 'pl' ? 'Regulamin' : 'Terms'} — ${config.brand.name}`;
     page = <TermsView locale={locale} returnsDays={config.legal.returnsDays} />;
@@ -63,6 +63,6 @@ export function renderStorefrontPage(input: StorefrontSsrInput): StorefrontSsrRe
   return {
     status, lang: locale, title, canonicalUrl, jsonLd,
     appHtml: renderToString(<><StoreHeader config={config} locale={locale} />{page}</>),
-    stateJson: escapeJsonScript({ catalogueProducts, catalogueError }),
+    stateJson: escapeJsonScript({ catalogueProducts, catalogueError, ...(input.offersBySku ? { offersBySku: input.offersBySku } : {}) }),
   };
 }

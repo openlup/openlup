@@ -5,8 +5,10 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
+import { formatDecimalAmount, toDisplayAmount } from '@openlup/platform/storefront';
 import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
+import { evaluateOffer, isRecord } from '../shared/offer.ts';
 import { nonSsrOwnedPaths, resolveRoute } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
@@ -16,7 +18,6 @@ import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
 import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import type { ActionResult } from '../shared/api.ts';
-import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
@@ -227,15 +228,37 @@ type SsrRenderFn = (input: { url: string; origin: string; config: StoreConfig; c
 
 function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[]) {
   const locale = resolveRoute(path, activeConfig.market).locale;
-  const digits = new Intl.NumberFormat('en-US', { style: 'currency', currency: activeConfig.market.currency }).resolvedOptions().maximumFractionDigits ?? 2;
   const offersBySku: Record<string, readonly ProductOfferFacts[]> = {};
+  const subMin = Math.max(
+    activeConfig.offer.minUnits,
+    activeConfig.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? activeConfig.subscriptionOffers.classic.minimumBaseUnits,
+  );
   for (const product of products) {
-    const price = (product.unitPrice.amountMinor / 10 ** digits).toFixed(digits);
-    offersBySku[product.sku] = product.permittedPurchaseModes.map((mode): ProductOfferFacts => ({
-      mode, price, priceCurrency: product.unitPrice.currency, availability: 'InStock',
-      url: new URL(selectionEntryPath(locale, { mode, ...(mode === 'subscription' ? { cadenceDays: activeConfig.offer.defaultCadenceDays } : {}), lines: [{ sku: product.sku, quantity: product.minQuantity ?? 1 }] }), origin).href,
-      ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: activeConfig.offer.defaultCadenceDays } : {}),
-    }));
+    offersBySku[product.sku] = product.permittedPurchaseModes.map((mode): ProductOfferFacts => {
+      const minOrderQty = mode === 'subscription' ? subMin : activeConfig.offer.minUnits;
+      const quantity = Math.max(product.minQuantity ?? 1, minOrderQty);
+      const evaluated = evaluateOffer(activeConfig, {
+        schemaVersion: 1,
+        configuration: activeConfig.id,
+        mode,
+        cadenceDays: mode === 'subscription' ? activeConfig.offer.defaultCadenceDays : null,
+        lines: [{ sku: product.sku, quantity }],
+      }, products);
+      const unitMinor = evaluated.ok
+        ? (evaluated.quote.lines[0]?.unitMinor ?? product.unitPrice.amountMinor)
+        : product.unitPrice.amountMinor;
+      const price = formatDecimalAmount(toDisplayAmount(unitMinor, product.unitPrice.currency));
+      const entryQty = product.minQuantity ?? 1;
+      return {
+        mode, price, priceCurrency: product.unitPrice.currency, availability: 'InStock',
+        url: new URL(selectionEntryPath(locale, {
+          mode,
+          ...(mode === 'subscription' ? { cadenceDays: activeConfig.offer.defaultCadenceDays } : {}),
+          lines: [{ sku: product.sku, quantity: entryQty }],
+        }), origin).href,
+        ...(mode === 'subscription' ? { recurringPrice: price, billingDurationDays: activeConfig.offer.defaultCadenceDays } : {}),
+      };
+    });
   }
   return offersBySku;
 }
@@ -263,14 +286,15 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
     const resolved = await bindings.resolveCatalogue(activeConfig);
     if (resolved.ok) catalogueProducts = resolved.value.products; else catalogueError = 'applicationUnavailable';
   }
-  const offersBySku = route.key === 'product' ? buildSsrOffersBySku(activeConfig, origin, path, catalogueProducts) : {};
+  const offersBySku = route.key === 'home' || route.key === 'catalog' || route.key === 'product'
+    ? buildSsrOffersBySku(activeConfig, origin, path, catalogueProducts) : {};
   const rendered = renderer({ url: `${url.pathname}${url.search}`, origin, config: activeConfig, catalogueProducts, catalogueError, offersBySku });
   const headTags = `${rendered.canonicalUrl ? `<link rel="canonical" href="${escapeHtmlAttr(rendered.canonicalUrl)}">` : ''}${rendered.jsonLd ? `<script type="application/ld+json">${rendered.jsonLd}</script>` : ''}<script type="application/json" data-openlup-ssr>${rendered.stateJson}</script>`;
   const doc = html
     .replace(/<html\b([^>]*)>/iu, (_, attrs: string) => `<html${/\blang=/iu.test(attrs) ? attrs.replace(/\blang=(?:"[^"]*"|'[^']*'|[^\s>]+)/iu, `lang="${rendered.lang}"`) : ` lang="${rendered.lang}"${attrs}`}>`)
     .replace(/<title>[\s\S]*?<\/title>/iu, () => `<title>${escapeHtmlText(rendered.title)}</title>`)
     .replace(/<\/head>/iu, () => `${headTags}</head>`)
-    .replace(/<div\s+id=["']root["']\s*><\/div>/iu, () => `<div id="root">${rendered.appHtml}</div>`);
+    .replace(/<div\b([^>]*\s+id\s*=\s*(?:"root"|'root'|root(?=[\s>]))[^>]*)>\s*<\/div>/iu, (_, attrs: string) => `<div${attrs}>${rendered.appHtml}</div>`);
   return { status: rendered.status, html: doc };
 }
 

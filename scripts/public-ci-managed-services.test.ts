@@ -3372,7 +3372,11 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     for (const call of ["query_to_xml('SELECT 1', true, false, '')", "pg_catalog.query_to_xml_and_xmlschema(q, true, false, '')",
       "query_to_xmlschema(q, true, false, '')", "cursor_to_xml(c, 1, true, false, '')", "cursor_to_xmlschema(c, true, false, '')",
       "ts_stat('SELECT v FROM public.t')", "ts_rewrite('a'::tsquery, 'SELECT t, s FROM public.aliases')", "QUERY_TO_XML (q, true, false, '')",
-      String.raw`U&"ts\005Fstat"('SELECT 1')`]) {
+      String.raw`U&"ts\005Fstat"('SELECT 1')`,
+      // R1B-3: these run a query over a table, schema or database chosen by a runtime name.
+      "schema_to_xml('cron', true, false, '')", "schema_to_xmlschema(n, true, false, '')", "schema_to_xml_and_xmlschema(n, true, false, '')",
+      "table_to_xml('public.t'::regclass, true, false, '')", "table_to_xmlschema(r, true, false, '')", "table_to_xml_and_xmlschema(r, true, false, '')",
+      "database_to_xml(true, false, '')", "database_to_xmlschema(true, false, '')", "database_to_xml_and_xmlschema(true, false, '')"]) {
       const object = routine("BEGIN PERFORM " + call + "; END");
       expect(scan(object)).toThrow(/routine 2 public\.f\(\) dynamic SQL [a-z_]+ [a-f0-9]{64}\)/u);
       const waiver = { key: object.key, definitionSha256: sha256Bytes(object.definition.sql), waive: ["EXECUTE", "set_config", "unpinned-search-path"], reviewRef: "RV-2" };
@@ -3474,6 +3478,17 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
       .toThrow("restore/profile (excluded extension member 1 pg_net: function extensions.http_get(text))");
     expect(inspect([net], [{ extension: "pg_net", type: "event trigger", identity: "x", schema: null }])).toThrow("restore/profile (excluded extension member 1 pg_net: event trigger x)");
     expect(inspect([net], [{ extension: "pg_net", type: "cast", identity: "(net.t AS json)", schema: null }])).not.toThrow();
+    // R1B-1: the schema an install script creates is a member whose schema column is NULL (measured on PostgreSQL 17).
+    const schemaMember = (extension: string, identity: string) => ({ extension, type: "schema", identity, schema: null });
+    expect(inspect([cron, net], [schemaMember("pg_cron", "cron"), member("pg_cron", "cron", "cron.job"),
+      schemaMember("pg_net", "net"), member("pg_net", "net", "net.http_get(text)")])).not.toThrow();
+    expect(inspect([net], [schemaMember("pg_net", "extensions")])).toThrow("restore/profile (excluded extension member 1 pg_net: schema extensions)");
+    expect(inspect([net], [schemaMember("pg_net", '"net"x')])).toThrow("restore/profile (excluded extension member 1 pg_net: schema");
+    // Every other namespace-less member kind PostgreSQL 17 records for an extension refuses.
+    for (const [type, identity] of [["event trigger", "x"], ["language", "x"], ["foreign-data wrapper", "x"], ["server", "x"],
+      ["access method", "x"], ["transform", "for net.t language plpgsql"]]) {
+      expect(inspect([net], [{ extension: "pg_net", type, identity, schema: null }])).toThrow("restore/profile (excluded extension member 1 pg_net: " + type + " ");
+    }
     // Selection is unchanged: the root namespace stays selectable, a member schema does not.
     expect(profileShape({ ...hosted, excludedExtensions: [{ name: "pg_net", schemas: ["net"], rootSchema: "net" }] })).toBe(false);
     const namespaces = ["public", "private", "auth", "supabase_migrations", "openlup_admin", "extensions", "cron"];
@@ -3522,9 +3537,23 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
     // DEFAULT stays refused for an inventory without `defaults`.
     const defaulted = { ...nil, definition: { ...nil.definition, arguments: "x integer DEFAULT 0" } };
     expect(scan(defaulted)).toThrow(" language ");
+    // pgaudit handlers carry SECURITY DEFINER and a pinned path; both versions share the measured bytes.
+    const handlerSql = "CREATE OR REPLACE FUNCTION extensions.pgaudit_sql_drop()\n RETURNS event_trigger\n LANGUAGE c\n SECURITY DEFINER\n"
+      + " SET search_path TO 'pg_catalog, pg_temp'\nAS '$libdir/pgaudit', $function$pgaudit_sql_drop$function$\n";
+    const drop = { ...native("extensions", "pgaudit_sql_drop", "", "", handlerSql, "pgaudit"),
+      definition: { kind: "f", language: "c", parsed: false, body: "", sql: handlerSql, settings: ["search_path=pg_catalog, pg_temp"], arguments: "" } };
+    expect(scan(drop, [{ name: "pgaudit", version: "17.0" }])).not.toThrow();
+    expect(scan(drop, [{ name: "pgaudit", version: "17.1" }])).not.toThrow();
+    expect(scan(drop, [{ name: "pgaudit", version: "16.0" }])).toThrow(" language ");
+    expect(scan({ ...drop, definition: { ...drop.definition, sql: handlerSql.replace("pg_temp", "public") } }, [{ name: "pgaudit", version: "17.0" }]))
+      .toThrow(" language ");
+    // Settings stay refused for a pinned inventory without `handlers`.
+    expect(scan({ ...nil, definition: { ...nil.definition, settings: ["search_path=pg_catalog"] } })).toThrow(" language ");
   });
 
   it("classifies only pinned, uncallable, bootstrap-owned event-trigger handlers as provider-side (G1C-15)", () => {
+    // R1B-6: an extension member trigger is skipped when declared and its root refuses first when not, so no pin names one.
+    expect(hosted.eventTriggers.filter(({ extension }: { extension: string | null }) => extension !== null)).toEqual([]);
     const routineDefinition = "CREATE OR REPLACE FUNCTION extensions.watch()\n RETURNS event_trigger\n LANGUAGE plpgsql\nAS $function$BEGIN END$function$\n";
     const trigger = { name: "watch", owner: "supabase_admin", event: "ddl_command_end", enabled: "O", tags: null, routine: "extensions.watch()",
       extension: null, routineDefinition, returnsEventTrigger: true, handlerOid: 9001 };
@@ -3631,6 +3660,9 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
     expect([...(facts.translatedSchemas as Map<string, string>)]).toEqual([["auth", "supabase_auth_admin"]]);
     expect(() => providerOwnerSchemas([...objects, table("auth", "audit", "app_role")], hosted))
       .toThrow("restore/profile (provider owner translation 1 auth: table auth.audit)");
+    // R1A-2: an empty bootstrap-owned schema shows no provider ownership and refuses.
+    expect(() => providerOwnerSchemas([schemaRow("public"), schemaRow("graphql_public", "supabase_admin")], hosted))
+      .toThrow("restore/profile (provider owner translation 1 graphql_public: empty schema)");
     expect(providerOwnerSchemas(objects, { ...hosted, roles: hosted.roles.map(({ providerOwner: _owner, ...role }: { providerOwner?: boolean }) => role) }).size).toBe(0);
     expect(profileShape({ ...hosted, roles: hosted.roles.map((role: { name: string }) => role.name === "anon" ? { ...role, providerOwner: true } : role) })).toBe(false);
     expect(profileShape({ ...hosted, roles: hosted.roles.map((role: { name: string }) => role.name === "dashboard_user" ? { ...role, providerOwner: true } : role) })).toBe(false);
@@ -3670,6 +3702,13 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
     }
     const adminWanted = { ...wanted, predefinedMemberships: [{ ...wanted.predefinedMemberships[0], admin: true }] };
     expect(() => withPredefined(adminWanted, [row])).toThrow("restore/target (predefined membership 1 service_role in pg_monitor)");
+    // R1A-1: a retained role must not lose a predefined membership reached through a dropped excluded role.
+    const viaExcluded = edge("dashboard_user", "anon");
+    const toPredefined = edge("pg_read_all_data", "dashboard_user");
+    const bothPinned = { ...hosted, providerMemberships: [viaExcluded, toPredefined] };
+    expect(() => projectAuthority(authority({ memberships: [viaExcluded, toPredefined] }), classify({ predefinedRoles: ["pg_read_all_data"] }), bothPinned))
+      .toThrow("restore/profile (dropped membership path 1 anon to pg_read_all_data (inherit))");
+    expect(projectAuthority(authority({ memberships: [toPredefined] }), classify({ predefinedRoles: ["pg_read_all_data"] }), bothPinned).memberships).toEqual([]);
     // Predefined roles are not added to the role mapping, so ACLs naming them still refuse.
     expect(() => project({ objects: [schemaRow("public"), table("public", "t", "postgres", [...aclDefault("r", "postgres"), grant("postgres", "pg_monitor", "SELECT")])] },
       classify({ predefinedRoles: ["pg_monitor"] }))).toThrow("restore/profile (ACL grantee table public.t grantee pg_monitor)");

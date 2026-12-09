@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
 import { createBrowserCart } from '@starter/shared/cart-draft';
 import type { StoreConfig } from '@starter/shared/config';
@@ -15,8 +16,8 @@ export function selectProduct(products: readonly StarterCatalogueItem[], slug: s
 }
 
 const uiCopy = {
-  en: { nav: 'Storefront navigation', catalog: 'Catalog', builder: 'Build your box', cart: 'Cart', account: 'Account', details: 'View product', preview: 'Store preview', sandboxOnly: 'Simulated preview environment. Live provider credentials require explicit host composition.', limits: 'View storefront limits', offerCta: 'Configure & checkout', packContents: 'Pack contents', quantity: 'Quantity', addToCart: 'Add to cart', added: 'Saved to your cart.', qtyInvalid: 'Enter a valid quantity within the product minimum and store limit.', maxUnits: 'Total cart units exceed the store maximum.', unavailable: 'Catalogue temporarily unavailable. Please try again later.', notFound: 'Page not found (404)', notFoundBody: 'The requested storefront route does not exist.', goHome: 'Store home' },
-  pl: { nav: 'Nawigacja sklepu', catalog: 'Katalog', builder: 'Konfigurator', cart: 'Koszyk', account: 'Konto', details: 'Zobacz produkt', preview: 'Podgląd sklepu', sandboxOnly: 'Środowisko podglądu testowego. Dostawcy produkcyjni wymagają jawnej konfiguracji hosta.', limits: 'Zobacz ograniczenia', offerCta: 'Konfiguruj i zamów', packContents: 'Zawartość opakowania', quantity: 'Ilość', addToCart: 'Dodaj do koszyka', added: 'Zapisano w koszyku.', qtyInvalid: 'Podaj poprawną liczbę sztuk w zakresie limitu sklepu.', maxUnits: 'Łączna liczba sztuk przekracza limit zamówienia.', unavailable: 'Katalog jest chwilowo niedostępny. Spróbuj ponownie później.', notFound: 'Nie znaleziono strony (404)', notFoundBody: 'Podany adres sklepu nie istnieje.', goHome: 'Strona główna' },
+  en: { nav: 'Storefront navigation', catalog: 'Catalog', builder: 'Build your box', cart: 'Cart', account: 'Account', details: 'View product', preview: 'Store preview', sandboxOnly: 'Simulated preview environment. Live provider credentials require explicit host composition.', limits: 'View storefront limits', offerCta: 'Configure & checkout', packContents: 'Pack contents', quantity: 'Quantity', addToCart: 'Add to cart', added: 'Saved to your cart.', qtyInvalid: 'Enter a valid quantity within the product minimum and store limit.', maxUnits: 'Total cart units exceed the store maximum.', unavailable: 'Catalogue temporarily unavailable. Please try again later.', notFound: 'Page not found (404)', notFoundBody: 'The requested storefront route does not exist.', goHome: 'Store home', subscribeOption: 'Subscription offer', days: 'days' },
+  pl: { nav: 'Nawigacja sklepu', catalog: 'Katalog', builder: 'Konfigurator', cart: 'Koszyk', account: 'Konto', details: 'Zobacz produkt', preview: 'Podgląd sklepu', sandboxOnly: 'Środowisko podglądu testowego. Dostawcy produkcyjni wymagają jawnej konfiguracji hosta.', limits: 'Zobacz ograniczenia', offerCta: 'Konfiguruj i zamów', packContents: 'Zawartość opakowania', quantity: 'Ilość', addToCart: 'Dodaj do koszyka', added: 'Zapisano w koszyku.', qtyInvalid: 'Podaj poprawną liczbę sztuk w zakresie limitu sklepu.', maxUnits: 'Łączna liczba sztuk przekracza limit zamówienia.', unavailable: 'Katalog jest chwilowo niedostępny. Spróbuj ponownie później.', notFound: 'Nie znaleziono strony (404)', notFoundBody: 'Podany adres sklepu nie istnieje.', goHome: 'Strona główna', subscribeOption: 'Oferta subskrypcyjna', days: 'dni' },
 } as const;
 
 function defaultSelectionHref(config: StoreConfig, locale: Locale, products: readonly StarterCatalogueItem[]): string {
@@ -112,7 +113,10 @@ function prop65WarningText(product: StarterCatalogueItem, locale: Locale): strin
   return typeof localized === 'string' && localized.trim() ? localized.trim() : null;
 }
 
-export function ProductView({ config, locale, products, slug, selections, catalogueError }: { config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; slug: string; selections: readonly string[]; catalogueError: string | null }) {
+export function ProductView({ config, locale, products, slug, selections, catalogueError, offers }: {
+  config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; slug: string; selections: readonly string[];
+  catalogueError: string | null; offers?: readonly ProductOfferFacts[] | undefined;
+}) {
   const t = uiCopy[locale];
   const product = selections.length <= 1 ? selectProduct(products, slug, selections[0] ?? null) : undefined;
   const [qtyText, setQtyText] = useState(() => String(product?.minQuantity ?? 1));
@@ -120,6 +124,7 @@ export function ProductView({ config, locale, products, slug, selections, catalo
   if (!product) return <NotFoundView locale={locale} alert={Boolean(catalogueError)} />;
   const minimum = product.minQuantity ?? 1, warning = prop65WarningText(product, locale);
   const siblings = products.filter(item => item.slug === slug && item.sku !== product.sku);
+  const subOffer = offers?.find(o => o.mode === 'subscription');
   const add = () => {
     const count = Number(qtyText);
     if (!Number.isSafeInteger(count) || count < minimum || count > config.offer.maxUnits) { setFeedback('qty_invalid'); return; }
@@ -144,6 +149,13 @@ export function ProductView({ config, locale, products, slug, selections, catalo
         {product.contents ? <p className="small">{t.packContents}: {product.contents}</p> : null}
         {warning ? <aside className="prop65-warning" role="note" data-prop65="true">{warning}</aside> : null}
         <p className="price" {...{ [attribute.value]: 'unit_price' }}>{formatAmount(toDisplayAmount(product.unitPrice.amountMinor, product.unitPrice.currency), { locale })}</p>
+        {subOffer && (
+          <p className="small">
+            {t.subscribeOption}: <span {...{ [attribute.value]: 'recurring_total' }}>
+              {new Intl.NumberFormat(locale, { style: 'currency', currency: subOffer.priceCurrency }).format(Number(subOffer.recurringPrice ?? subOffer.price))}
+            </span> / {subOffer.billingDurationDays ?? config.offer.defaultCadenceDays} {t.days}
+          </p>
+        )}
         <div className="field"><label htmlFor="product-quantity">{t.quantity}</label><input id="product-quantity" type="number" min={minimum} max={config.offer.maxUnits} value={qtyText} onChange={e => setQtyText(e.target.value)} /></div>
         <div className="actions"><button type="button" onClick={add}>{t.addToCart}</button><a className="button-link secondary" href={routes.cart[locale]} {...{ [attribute.action]: action.proceed_to_checkout }}>{t.cart}</a></div>
         <div aria-live="polite">{feedback === 'added' ? <p className="notice">{t.added} <a href={routes.cart[locale]}>{t.cart}</a></p> : feedback === 'qty_invalid' ? <p className="refusal">{t.qtyInvalid}</p> : feedback === 'max_units' ? <p className="refusal">{t.maxUnits}</p> : null}</div>

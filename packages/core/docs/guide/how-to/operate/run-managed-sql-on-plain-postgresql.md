@@ -604,11 +604,11 @@ This recipe supports PostgreSQL 17-to-17 restores of OpenLup managed schemas plu
 
 - **Major version and target state:** refuses any source or target major version other than `17`, any non-empty target database (`oid >= 16384`), any target `postgres` role holding `SUPERUSER`, `REPLICATION`, or `BYPASSRLS`, any `pg_database` creation-property mismatch (`row_to_json` without `COALESCE`), a stored collation version that differs from its actual version on either side, and any stored version difference other than the one declared `COLLATION_VERSION_DELTA`.
 - **Source connection:** a non-superuser `BYPASSRLS` source role must be able to `SET ROLE` to the owner of every selected ordinary table (including leaf partitions) with `FORCE ROW LEVEL SECURITY` (for example `postgres` for tables in `private`; partitioned parent tables hold no rows and are not digested, so they need no assumable owner); otherwise the restore refuses before writing to the target.
-- **Roles and memberships:** refuses any unlisted non-`pg_*` role referenced via `pg_shdepend` (owner, ACL, policy, initial privilege, any `deptype`), any unlisted non-superuser role, any unlisted archive owner/ACL grantee, any `pg_auth_members` edge linking a listed role to an unlisted non-`pg_*` role, any non-bootstrap membership involving `postgres`, and any role inheriting a translated `BYPASSRLS` role unless that member is itself translated.
-- **Database ACLs and policies:** refuses any source `datacl` entry whose grantor is not `datdba` or whose grantor/non-`PUBLIC` grantee is unlisted, and, on any selected row-security table, a `RESTRICTIVE` policy targeting `PUBLIC`, a translated `BYPASSRLS` role, or a role it inherits on the target.
-- **Extensions, triggers, and selection boundaries:** refuses extensions outside `{plpgsql, pg_trgm}`, `pg_trgm` outside `public`/`extensions` or not owned by `postgres`, any source `pg_trgm` `VERSION` unavailable on target, any event trigger, any `pg_inherits` edge crossing the selected-schema boundary, and logical replication publications/subscriptions (`--no-publications --no-subscriptions`).
+- **Roles and memberships:** refuses any unlisted non-`pg_*` role referenced via `pg_shdepend` (owner, ACL, policy, initial privilege, any `deptype`), any unlisted non-superuser role, any unlisted archive owner/ACL grantee, any `pg_auth_members` edge linking a listed role to an unlisted non-`pg_*` role (the fenced restore drops such an edge when the role map excludes that role and no inherit or set path from a retained role to another retained role or to a predefined role is lost), any non-bootstrap membership involving `postgres`, any source `BYPASSRLS` role that lacks `BYPASSRLS` on the target unless the source profile translates it, and any role inheriting a translated `BYPASSRLS` role unless that member is itself translated. With `--provider-profile cloudsql`, an edge the administrator grants needs a role the restore creates or a direct `ADMIN` edge.
+- **Database ACLs and policies:** refuses any source `datacl` entry whose grantor is not `datdba` or whose grantor/non-`PUBLIC` grantee is unlisted. A `BYPASSRLS` translation refuses `FORCE ROW LEVEL SECURITY` on any selected table, a restored `row_security = off` setting, and, on any selected row-security table the translated role does not own, a `RESTRICTIVE` policy targeting `PUBLIC`, that role, or a role it inherits on the target, or a missing exact `openlup_bypass_<role>` policy; the restore creates that policy itself only on a table the profile's provider owner owns.
+- **Extensions, triggers, and selection boundaries:** refuses extensions outside `{plpgsql, pg_trgm}`, `pg_trgm` outside `public`/`extensions` or not owned by `postgres`, any source `pg_trgm` `VERSION` unavailable on target, any event trigger, any `pg_inherits` edge crossing the selected-schema boundary, and logical replication publications/subscriptions (`--no-publications --no-subscriptions`). The fenced restore also admits the profile's excluded extensions, declared target-provided extensions, a `pg_trgm` root owned by the bootstrap role, and event triggers that match a profile pin or belong to a declared extension.
 - **Settings and routine bodies (fenced restore):** the tool checks only the role settings it restores; rows of excluded roles are discarded unread. It drops or translates only the provider settings the source profile pins exactly, and refuses a restored setting outside its value grammar unless the role map defers it. Routine bodies always refuse `DO` blocks other than an `ON CONFLICT ... DO` action and any `SET`, `RESET` or `pg_settings` write of a denied setting. They refuse dynamic SQL and `set_config` on a name outside the custom-placeholder rule unless the role map lists a reviewed exception for that exact body. See [Settings, routine exceptions and refusals](#settings-routine-exceptions-and-refusals).
-- **Provider-side objects (fenced restore):** the source profile alone admits excluded extension roots in a pinned root namespace, bootstrap-owned `pg_trgm` roots with default member ACLs, pinned event-trigger handlers, grants to unreachable excluded provider roles, bootstrap-owned default ACLs, a bootstrap-owned schema owned entirely by the provider owner, listed provider role attributes, exact provider membership pins and predefined-role edges the target already holds; the role map may exclude an unlisted application role. See [Fenced restore from a checkout](#fenced-restore-from-a-checkout).
+- **Provider-side objects (fenced restore):** the source profile alone admits excluded extension roots in a pinned root namespace, bootstrap-owned `pg_trgm` roots with default member ACLs, pinned event-trigger handlers, grants to unreachable excluded provider roles, bootstrap-owned default ACLs, a non-empty bootstrap-owned schema owned entirely by the provider owner, listed provider role attributes, exact provider membership pins and predefined-role edges the target already holds; the role map may exclude an unlisted application role. See [Fenced restore from a checkout](#fenced-restore-from-a-checkout).
 - **Large tables and external cluster state:** tables near ~33M rows require chunked per-key-range hashing instead of single-query `string_agg`; cluster objects outside the selected schemas and listed roles (other databases, tablespaces, passwords) are out of scope.
 
 ### Fenced restore from a checkout
@@ -637,8 +637,10 @@ checks the pinned provider triggers and their routines. Use `plpgsql`, optional
 classifies provider-side objects as follows; every other case refuses:
 
 - **Excluded extensions:** a root may sit in one of its excluded schemas or in
-  its pinned `rootSchema`, but every member must lie in the excluded schemas
-  (a cast, which has no schema, passes). Otherwise the restore refuses
+  its pinned `rootSchema`, but every member must lie in the excluded schemas.
+  Of the members without a schema, a cast passes, and so does an excluded
+  schema the install script created; an event trigger, language,
+  foreign-data wrapper, server, access method or transform refuses. Otherwise the restore refuses
   `restore/profile (excluded extension member N <extension>: <member>)`.
 - **`pg_trgm`:** the root may be owned by the database owner or the bootstrap
   role. Members must keep default ACLs; any explicit member ACL refuses as
@@ -654,8 +656,9 @@ classifies provider-side objects as follows; every other case refuses:
   `restore/bootstrap-default-acl` line.
 - **Provider owner:** a selected schema owned by the bootstrap role is restored
   as owned by the profile's `providerOwner` role when that role owns every
-  owned object in the schema; otherwise it refuses
-  `restore/profile (provider owner translation N <schema>: <object>)`. Its ACL
+  owned object in the schema and at least one exists; otherwise it refuses
+  `restore/profile (provider owner translation N <schema>: <object>)`, or
+  `... <schema>: empty schema)`. Its ACL
   is what `ALTER SCHEMA ... OWNER TO` produces. Effective privileges on that
   schema must equal the pre-fence capture for every role except the provider
   owner and the retained roles that inherited it at capture, which must hold
@@ -672,7 +675,8 @@ classifies provider-side objects as follows; every other case refuses:
   target must already hold the same direct edge with equal admin, inherit and
   set options, or the restore refuses
   `restore/target (predefined membership N <member> in <role>)`. Dropping an
-  edge must not remove an inherit or set path between two retained roles, or
+  edge must not remove an inherit or set path from a retained role to another
+  retained role or to a predefined role, or
   the restore refuses `restore/profile (dropped membership path N <from> to
   <to> (<option>))`, where N counts the lost paths.
 
@@ -813,7 +817,8 @@ audit setting whose extension the target provides, go in the role map's
 `deferredSettings`. A deferred row is withheld from apply and prints one
 `restore/deferred-setting` receipt line. Every entry must match one restored
 source row exactly by role, scope, name and value, or it refuses as
-`restore/profile (deferred setting N <role>: <name>)`. Routine exceptions in
+`restore/profile (deferred setting N <role>: <name>)`.
+
 The source profile pins the Auth helper routines `auth.uid()`, `auth.role()`,
 `auth.email()` and `auth.jwt()`, which have no configured path, by the SHA-256
 of their `pg_get_functiondef` text for each supported Auth release, so they need
@@ -852,9 +857,11 @@ without an exception. Any other `UPDATE`, `INSERT` or `MERGE` on
 `pg_settings` refuses. The scanner reads
 a Unicode-escaped identifier (`U&"..."`, with or without `UESCAPE`) by its
 decoded name for every rule, and refuses one PostgreSQL would reject as
-`undecodable identifier`. Functions that run a query given as text or a cursor,
-`query_to_xml`, `query_to_xml_and_xmlschema`, `query_to_xmlschema`,
-`cursor_to_xml`, `cursor_to_xmlschema`, `ts_stat` and `ts_rewrite`, refuse as
+`undecodable identifier`. Functions that run a query given as text, a cursor, or a table, schema or
+database name, `query_to_xml`, `query_to_xml_and_xmlschema`,
+`query_to_xmlschema`, `cursor_to_xml`, `cursor_to_xmlschema`, `ts_stat`,
+`ts_rewrite`, and the `table_to_xml*`, `schema_to_xml*` and
+`database_to_xml*` families, refuse as
 `dynamic SQL <name>` in a body or argument default and are never waived. A
 denied name, such as a role, row security, replication role, `search_path`,
 `standard_conforming_strings`, `escape_string_warning`, `backslash_quote`,
@@ -970,9 +977,10 @@ view defaults, additional attached objects, native routines outside the
 pinned stock inventories and metadata operations outside the writer's
 authority cause pre-write refusal. The runner pins the PostgreSQL 17 stock
 native routines of `pgcrypto` 1.3, `uuid-ossp` 1.1 and `pg_stat_statements`
-1.11 by the SHA-256 of their definitions; only the `pg_stat_statements` pins
-admit argument defaults. Any other version, routine or byte difference
-refuses.
+1.11, and the two `pgaudit` 17.0 and 17.1 event-trigger handlers, by the
+SHA-256 of their definitions; only the `pg_stat_statements` pins admit
+argument defaults, and only the `pgaudit` handler pins admit routine
+settings. Any other version, routine or byte difference refuses.
 
 Only one root per file can carry a directed version pair. Add the
 `versionPair` block to that root and keep the source version in `extversion`.

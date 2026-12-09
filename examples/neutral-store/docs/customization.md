@@ -4,12 +4,18 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 
 `dev.mjs` owns the source build/watch and host restart loop.
 
-Run `./lifecycle scaffold client` to copy the React checkout, payment status
-and recovery views plus default `src/style.css` into `owned/client/` after
-running `npm ci` at the application root. The command adds `host` to an absent or byte-pristine
-`owned/storefront-proof.json`. If you edited the proof file, merge the printed
-`host` entries before building or running proof. Use
-`./lifecycle scaffold client --list --json` to inspect the available blocks.
+Run `./lifecycle scaffold client` to copy the React storefront views (`main.tsx`,
+`entry-server.tsx`, `storefront-views.tsx`, `cart.tsx`, `configurator.tsx`,
+`checkout.tsx`, `payment-status.tsx`, `recovery.tsx`, `account.tsx`, `auth.tsx`,
+`payment-repair.tsx`, `terms.tsx`) plus default `src/style.css` into `owned/client/` after
+running `npm ci` at the application root. `host/server.ts` serves server-rendered
+HTML on `/`, `/products`, `/products/:slug`, `/terms`, and `404` with JSON-LD `Offer`
+structured data evaluated via `evaluateOffer`, while keeping interactive cart,
+builder, checkout, account, auth, recovery, and managed `/admin` routes isolated.
+The command adds `host` to an absent or byte-pristine `owned/storefront-proof.json`.
+If you edited the proof file, merge the printed `host` entries before building or
+running proof. Use `./lifecycle scaffold client --list --json` to inspect the
+available blocks.
 
 Run `npm run dev -- --data-mode fixture` and open
 `/api/fixtures/state/cart.with_selection` on the printed development origin.

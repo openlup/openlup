@@ -62,6 +62,10 @@ export function selectSchemas(schemas, requested, profile, extensions) {
   return [...new Set([...defaults.filter((name) => selected.has(name)), ...requested, ...(trgmSchema ? [trgmSchema] : [])])].sort();
 }
 
+// pg_identify_object quotes a name unless it is a plain lower-case
+// identifier; a keyword name stays quoted here and so refuses.
+const identityName = (name) => /^[a-z_][a-z0-9_$]*$/u.test(name) ? name : quoteIdent(name);
+
 export function inspectProfile(catalogue, profile, declarations) {
   const declared = new Set(declarations.targetProvidedExtensions.map(({ extname }) => extname));
   const excludedExtensions = new Map(profile.excludedExtensions.map((entry) => [entry.name, entry]));
@@ -71,8 +75,14 @@ export function inspectProfile(catalogue, profile, declarations) {
     // still lie in the excluded member schemas, which selection never reaches.
     if (excluded && (excluded.schemas.includes(schema) || schema === excluded.rootSchema)) {
       const members = (catalogue.extensionMembers ?? []).filter(({ extension }) => extension === name);
-      // A cast has no namespace and lies in no schema; any other namespace-less member refuses.
-      const outside = members.findIndex((member) => !excluded.schemas.includes(member.schema) && !(member.schema === null && member.type === "cast"));
+      // A namespace-less member passes only as a cast or as one of the excluded
+      // schemas, which the extension script itself created. Every other one
+      // (event trigger, language, foreign-data wrapper, server, access method,
+      // transform) refuses.
+      const inside = (member) => member.schema === null
+        ? member.type === "cast" || member.type === "schema" && excluded.schemas.some((name) => identityName(name) === member.identity)
+        : excluded.schemas.includes(member.schema);
+      const outside = members.findIndex((member) => !inside(member));
       if (outside >= 0) {
         throw new RestoreFailure("profile", identified("excluded extension member " + (outside + 1), name + ": " + members[outside].type + " " + members[outside].identity));
       }
@@ -198,10 +208,10 @@ export function projectRoles(roles, profile, document, { admin, bootstrap, membe
 }
 
 // Retained-to-retained reach along inherit (USAGE) or set (SET) edges.
-function retainedPaths(edges, retained, option) {
+function retainedPaths(edges, retained, endpoints, option) {
   const paths = new Set();
   for (const from of retained) {
-    for (const to of reachable(edges, from, (edge) => edge[option])) if (retained.has(to) && to !== from) paths.add(JSON.stringify([option, from, to]));
+    for (const to of reachable(edges, from, (edge) => edge[option])) if (endpoints.has(to) && to !== from) paths.add(JSON.stringify([option, from, to]));
   }
   return paths;
 }
@@ -236,13 +246,15 @@ function projectMemberships(edges, { role, mapping, grantor, predefined = new Se
     }
     memberships.push({ ...edge, role: role(edge.role), member: role(edge.member), grantor: grantor(edge.grantor) });
   }
-  // Path-closure guard: dropping an edge must not cut a path between two retained roles.
+  // Path-closure guard: dropping an edge must not cut a path from a retained
+  // role to another retained role or to a predefined role.
   if (dropped.length) {
     const retained = new Set([...mapping].filter(([, target]) => target).map(([name]) => name));
+    const endpoints = new Set([...retained, ...predefined]);
     const kept = edges.filter((edge) => !dropped.includes(edge));
     for (const option of ["inherit", "set"]) {
-      const before = retainedPaths(edges, retained, option);
-      const after = retainedPaths(kept, retained, option);
+      const before = retainedPaths(edges, retained, endpoints, option);
+      const after = retainedPaths(kept, retained, endpoints, option);
       const lost = [...before].filter((path) => !after.has(path)).sort();
       if (lost.length) {
         const [, from, to] = JSON.parse(lost[0]);
@@ -383,8 +395,11 @@ export function providerOwnerSchemas(objects, profile) {
   if (!providerOwner) return new Map();
   const translated = new Map();
   for (const [ordinal, { key: [, name] }] of schemas.entries()) {
-    const foreign = objects.find(({ key: [kind, schema], owner }) => kind !== "schema" && schema === name && owner && owner !== providerOwner);
+    const owned = objects.filter(({ key: [kind, schema], owner }) => kind !== "schema" && schema === name && owner);
+    const foreign = owned.find(({ owner }) => owner !== providerOwner);
     if (foreign) throw new RestoreFailure("profile", identified("provider owner translation " + (ordinal + 1), name + ": " + objectLabel(foreign.key)));
+    // An empty schema shows no provider ownership to translate.
+    if (!owned.length) throw new RestoreFailure("profile", identified("provider owner translation " + (ordinal + 1), name + ": empty schema"));
     translated.set(name, providerOwner);
   }
   return translated;
@@ -693,11 +708,22 @@ const PG_STAT_STATEMENTS_NATIVE_ROUTINES = new Map([
   ["pg_stat_statements_info()", "ab9170263335f750d63e98ddd40bbeb9df39344846319769f75398e8ac0794c1"],
   ["pg_stat_statements_reset(oid, oid, bigint, boolean)", "a4354626858cb8f8345defd483825f7f5598986db3ecf8b77d89e8780c2eb0eb"],
 ]);
-// pgaudit 17.1 is not in the stock image; its pins are added once read from its upstream tag.
+// pgaudit's two C event-trigger handlers ($libdir/pgaudit, symbols equal to
+// the routine names), measured on a 17.0 target. Their bytes, including
+// SECURITY DEFINER and SET search_path, equal the measured 17.1 provider
+// handlers, so both versions share the pins.
+const PGAUDIT_NATIVE_HANDLERS = new Map([
+  ["pgaudit_ddl_command_end()", "fc2aacf611384d74766c48e32bd042a253e3e584c9f2b6976a20694e51ad14e8"],
+  ["pgaudit_sql_drop()", "c8df6cf37145397527b7d6ae57321c7cc484490c013920e4116f1c5eb6c41539"],
+]);
+// `defaults` lifts the DEFAULT refusal; `handlers` admits the pinned routine
+// settings, which the hash covers, for event-trigger handlers only.
 const NATIVE_INVENTORIES = new Map([
   [JSON.stringify(["pgcrypto", PGCRYPTO_VERSION]), { routines: PGCRYPTO_NATIVE_ROUTINES }],
   [JSON.stringify(["uuid-ossp", "1.1"]), { routines: UUID_OSSP_NATIVE_ROUTINES }],
   [JSON.stringify(["pg_stat_statements", "1.11"]), { routines: PG_STAT_STATEMENTS_NATIVE_ROUTINES, defaults: true }],
+  [JSON.stringify(["pgaudit", "17.0"]), { routines: PGAUDIT_NATIVE_HANDLERS, handlers: true }],
+  [JSON.stringify(["pgaudit", "17.1"]), { routines: PGAUDIT_NATIVE_HANDLERS, handlers: true }],
 ]);
 
 const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, extensions) => {
@@ -708,7 +734,8 @@ const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, ex
   const head = /^CREATE OR REPLACE FUNCTION ([a-z_][a-z0-9_$]*|"(?:[^"]|"")+")\./u.exec(definition.sql);
   const schema = head?.[1].startsWith('"') ? head[1].slice(1, -1).replaceAll('""', '"') : head?.[1];
   return Boolean(pinned) && preinstalledKeys.has(JSON.stringify(key)) && schema === key[1]
-    && definition.language === "c" && definition.kind === "f" && definition.settings === null
+    && definition.language === "c" && definition.kind === "f"
+    && (definition.settings === null || inventory.handlers && /\n RETURNS event_trigger\n/u.test(definition.sql))
     && (inventory.defaults || !/\bDEFAULT\b/iu.test(definition.arguments ?? "DEFAULT"))
     && sha256Bytes(definition.sql.slice(head[0].length)) === pinned;
 };
@@ -852,8 +879,12 @@ const settingRule = (name) => ["role", "session_authorization"].includes(name.to
 
 // Functions that run a query given as text or a cursor: dynamic SQL without an
 // EXECUTE token. Never waivable, unlike EXECUTE.
+// PostgreSQL 17 core functions that run a query given as text or chosen by a
+// runtime cursor, table, schema or database name.
 const DYNAMIC_SQL_FUNCTIONS = new Set([
   "query_to_xml", "query_to_xml_and_xmlschema", "query_to_xmlschema", "cursor_to_xml", "cursor_to_xmlschema", "ts_stat", "ts_rewrite",
+  "table_to_xml", "table_to_xml_and_xmlschema", "table_to_xmlschema", "schema_to_xml", "schema_to_xml_and_xmlschema", "schema_to_xmlschema",
+  "database_to_xml", "database_to_xml_and_xmlschema", "database_to_xmlschema",
 ]);
 const dynamicCall = (tokens, index) => DYNAMIC_SQL_FUNCTIONS.has(identifier(tokens[index])) && isSymbol(tokens[index + 1], "(");
 
