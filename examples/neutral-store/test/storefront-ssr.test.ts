@@ -4,6 +4,7 @@ import { copyFileSync, existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { env } from 'node:process';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -90,8 +91,8 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     await writeFile(join(target, 'owned/client/dist-server/extra.js'), '// changed output');
     assert.equal(fixtureBuildInputDigest(target), beforeDistServerEdit);
     const viteConfigFn = (await import(pathToFileURL(join(target, 'owned/client/vite.config.mjs')).href)).default;
-    const prevHost = process.env.OPENLUP_DEV_HOST;
-    process.env.OPENLUP_DEV_HOST = 'http://127.0.0.1:4000';
+    const prevHost = env.OPENLUP_DEV_HOST;
+    env.OPENLUP_DEV_HOST = 'http://127.0.0.1:4000';
     try {
       const cfg = viteConfigFn({ command: 'serve', mode: 'development' });
       const proxyPattern = Object.keys(cfg.server?.proxy ?? {}).find(k => k !== '/api');
@@ -102,8 +103,8 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       assert.equal(proxyRe.test('/pl/admin'), true);
       assert.equal(proxyRe.test('/pl/auth/sign-in'), true);
     } finally {
-      if (prevHost === undefined) delete process.env.OPENLUP_DEV_HOST;
-      else process.env.OPENLUP_DEV_HOST = prevHost;
+      if (prevHost === undefined) delete env.OPENLUP_DEV_HOST;
+      else env.OPENLUP_DEV_HOST = prevHost;
     }
 
     child = spawn(process.execPath, ['host/server.ts', '--port', '0'], {
