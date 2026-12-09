@@ -10,10 +10,14 @@
         "@openlup/platform/blob/gcs"
       ],
       "symbolsAdded": [
+        "AgePostgresSubjectOptions",
+        "AgePostgresSubjectResult",
         "DisplayAmount",
         "GcsBlobOptions",
         "GcsBlobStorage",
         "GcsSignedUploadOptions",
+        "ProductOfferFacts",
+        "ProductOfferLd",
         "QuoteDisclosure",
         "QuoteDisclosureKind",
         "QuoteNotAcceptableReason",
@@ -21,16 +25,29 @@
         "QuoteSessionBindings",
         "QuoteSessionSnapshot",
         "QuoteView",
+        "StorefrontDocumentCheckResult",
+        "StorefrontDocumentFinding",
+        "StorefrontDocumentInput",
+        "StorefrontExpectedOffer",
+        "SubscriptionActionAvailability",
+        "SubscriptionActionPolicy",
         "SubscriptionCommandRefusalCode",
+        "SubscriptionFacts",
+        "UnitPriceSpecificationLd",
+        "agePostgresSubjectRecords",
+        "checkStorefrontProductDocument",
         "createGcsBlobStorage",
         "createQuoteSession",
         "displayAmountCurrency",
         "displayAmountSchema",
+        "evaluateSubscriptionActionAvailability",
         "formatAmount",
         "parseIsoInstantMs",
+        "productWithOffersLd",
         "projectQuoteView",
         "quoteSessionFlow",
         "quoteViewSchema",
+        "subscriptionFactsSchema",
         "toDisplayAmount",
         "toReportingNumber"
       ],
@@ -66,8 +83,21 @@
         {
           "kind": "feature",
           "audience": "npm",
+          "subpath": "@openlup/platform/marketing",
+          "summary": "Product Offer JSON-LD and zero-script document checks"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
           "subpath": "@openlup/platform/storefront",
           "summary": "Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront",
+          "summary": "Subscription action availability and quote session guards",
+          "migration": "The additive exports need no change. A store whose quote endpoint returns subscription-mode quotes without `cadenceDays`, `recurringTotal` or disclosures must supply them before `createQuoteSession` allows submission."
         },
         {
           "kind": "feature",
@@ -80,7 +110,20 @@
           "kind": "feature",
           "audience": "npm",
           "subpath": "@openlup/platform/storefront/testing",
+          "summary": "Product Offer JSON-LD and zero-script document checks"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront/testing",
           "summary": "Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront/testing",
+          "summary": "Subscription action availability and quote session guards",
+          "migration": "The additive exports need no change. A store whose quote endpoint returns subscription-mode quotes without `cadenceDays`, `recurringTotal` or disclosures must supply them before `createQuoteSession` allows submission."
         },
         {
           "kind": "fix",
