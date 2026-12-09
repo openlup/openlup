@@ -645,7 +645,7 @@ async function targetProvidedFixtures({ dir, args, captures, invoke, onSource, o
 }
 
 // Provider-side classification witnesses at preflight (G1C-12 .. G1C-21, G1C-30).
-async function providerSideWitnesses({ dir, args, roleMapPath, profilePath, fault, onSource, onTarget, unchangedPhase, invoke }) {
+async function providerSideWitnesses({ dir, args, roleMapPath, profilePath, fault, onSource, onTarget, unchangedPhase, invoke, stageSource }) {
   const writeJson = (name, value) => {
     const path = join(dir, name);
     writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
@@ -672,6 +672,18 @@ async function providerSideWitnesses({ dir, args, roleMapPath, profilePath, faul
   rooted.excludedExtensions.push({ name: "hstore", rootSchema: "extensions", schemas: ["hstore_members"] });
   await unchangedPhase(["--preflight-only"], "restore/profile (excluded extension member ", { profilePath: writeJson("rooted-profile.json", rooted) });
   onSource("DROP EXTENSION hstore;", "excluded root namespace undo");
+
+  // R1B-1: a schema the install script creates is a namespace-less member; it passes when it is an excluded schema.
+  stageSource("restore_schema_member", "relocatable = false\nsuperuser = true\ndefault_version = '1'\n",
+    "CREATE SCHEMA restore_members;\nCREATE FUNCTION restore_members.probe() RETURNS integer LANGUAGE sql AS 'SELECT 1';\n");
+  onSource("CREATE EXTENSION restore_schema_member WITH SCHEMA extensions;", "schema-creating excluded extension");
+  const schemaMember = hosted();
+  schemaMember.excludedExtensions.push({ name: "restore_schema_member", rootSchema: "extensions", schemas: ["restore_members"] });
+  await unchangedPhase(["--preflight-only"], undefined, { profilePath: writeJson("schema-member-profile.json", schemaMember) });
+  schemaMember.excludedExtensions.at(-1).schemas = ["restore_other"];
+  await unchangedPhase(["--preflight-only"], "restore/profile (excluded extension member 1 restore_schema_member: function restore_members.probe()",
+    { profilePath: writeJson("schema-member-wrong-profile.json", schemaMember) });
+  onSource("DROP EXTENSION restore_schema_member;", "schema-creating excluded extension undo");
 
   // G1C-16: an adopter-declared exclusion of an unlisted role; never for a listed adopter role; never across a retained path.
   const excluded = JSON.parse(readFileSync(roleMapPath, "utf8"));
@@ -1031,7 +1043,12 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       await unchangedPhase(["--pre-fence-capture"], "restore/profile (event trigger", { profilePath: eventProfile });
       requireFixture(!existsSync(join(captures, "f0.json")), "body-only event trigger drift refused at first capture");
       onSource("DROP EVENT TRIGGER pgrst_ddl_watch;");
-      await providerSideWitnesses({ dir, args, roleMapPath, profilePath, fault, onSource, onTarget, unchangedPhase, invoke });
+      const stageSource = (name, control, body) => {
+        for (const [file, content] of [[name + ".control", control], [name + "--1.sql", body]]) {
+          docker(["exec", "-i", "-u", "root", source, "sh", "-c", 'cat > "$(pg_config --sharedir)/extension/$1"', "extension-fixture", file], { input: content });
+        }
+      };
+      await providerSideWitnesses({ dir, args, roleMapPath, profilePath, fault, onSource, onTarget, unchangedPhase, invoke, stageSource });
 
       for (const [seed, undo, refusal] of [
         ["CREATE TABLE public.child () INHERITS (public.fixture_access);", "DROP TABLE public.child;", "restore/selection (inheritance)"],

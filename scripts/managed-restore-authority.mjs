@@ -62,6 +62,10 @@ export function selectSchemas(schemas, requested, profile, extensions) {
   return [...new Set([...defaults.filter((name) => selected.has(name)), ...requested, ...(trgmSchema ? [trgmSchema] : [])])].sort();
 }
 
+// pg_identify_object quotes a name unless it is a plain lower-case
+// identifier; a keyword name stays quoted here and so refuses.
+const identityName = (name) => /^[a-z_][a-z0-9_$]*$/u.test(name) ? name : quoteIdent(name);
+
 export function inspectProfile(catalogue, profile, declarations) {
   const declared = new Set(declarations.targetProvidedExtensions.map(({ extname }) => extname));
   const excludedExtensions = new Map(profile.excludedExtensions.map((entry) => [entry.name, entry]));
@@ -71,8 +75,14 @@ export function inspectProfile(catalogue, profile, declarations) {
     // still lie in the excluded member schemas, which selection never reaches.
     if (excluded && (excluded.schemas.includes(schema) || schema === excluded.rootSchema)) {
       const members = (catalogue.extensionMembers ?? []).filter(({ extension }) => extension === name);
-      // A cast has no namespace and lies in no schema; any other namespace-less member refuses.
-      const outside = members.findIndex((member) => !excluded.schemas.includes(member.schema) && !(member.schema === null && member.type === "cast"));
+      // A namespace-less member passes only as a cast or as one of the excluded
+      // schemas, which the extension script itself created. Every other one
+      // (event trigger, language, foreign-data wrapper, server, access method,
+      // transform) refuses.
+      const inside = (member) => member.schema === null
+        ? member.type === "cast" || member.type === "schema" && excluded.schemas.some((name) => identityName(name) === member.identity)
+        : excluded.schemas.includes(member.schema);
+      const outside = members.findIndex((member) => !inside(member));
       if (outside >= 0) {
         throw new RestoreFailure("profile", identified("excluded extension member " + (outside + 1), name + ": " + members[outside].type + " " + members[outside].identity));
       }

@@ -637,8 +637,10 @@ checks the pinned provider triggers and their routines. Use `plpgsql`, optional
 classifies provider-side objects as follows; every other case refuses:
 
 - **Excluded extensions:** a root may sit in one of its excluded schemas or in
-  its pinned `rootSchema`, but every member must lie in the excluded schemas
-  (a cast, which has no schema, passes). Otherwise the restore refuses
+  its pinned `rootSchema`, but every member must lie in the excluded schemas.
+  Of the members without a schema, a cast passes, and so does an excluded
+  schema the install script created; an event trigger, language,
+  foreign-data wrapper, server, access method or transform refuses. Otherwise the restore refuses
   `restore/profile (excluded extension member N <extension>: <member>)`.
 - **`pg_trgm`:** the root may be owned by the database owner or the bootstrap
   role. Members must keep default ACLs; any explicit member ACL refuses as

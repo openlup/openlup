@@ -3474,6 +3474,17 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
       .toThrow("restore/profile (excluded extension member 1 pg_net: function extensions.http_get(text))");
     expect(inspect([net], [{ extension: "pg_net", type: "event trigger", identity: "x", schema: null }])).toThrow("restore/profile (excluded extension member 1 pg_net: event trigger x)");
     expect(inspect([net], [{ extension: "pg_net", type: "cast", identity: "(net.t AS json)", schema: null }])).not.toThrow();
+    // R1B-1: the schema an install script creates is a member whose schema column is NULL (measured on PostgreSQL 17).
+    const schemaMember = (extension: string, identity: string) => ({ extension, type: "schema", identity, schema: null });
+    expect(inspect([cron, net], [schemaMember("pg_cron", "cron"), member("pg_cron", "cron", "cron.job"),
+      schemaMember("pg_net", "net"), member("pg_net", "net", "net.http_get(text)")])).not.toThrow();
+    expect(inspect([net], [schemaMember("pg_net", "extensions")])).toThrow("restore/profile (excluded extension member 1 pg_net: schema extensions)");
+    expect(inspect([net], [schemaMember("pg_net", '"net"x')])).toThrow("restore/profile (excluded extension member 1 pg_net: schema");
+    // Every other namespace-less member kind PostgreSQL 17 records for an extension refuses.
+    for (const [type, identity] of [["event trigger", "x"], ["language", "x"], ["foreign-data wrapper", "x"], ["server", "x"],
+      ["access method", "x"], ["transform", "for net.t language plpgsql"]]) {
+      expect(inspect([net], [{ extension: "pg_net", type, identity, schema: null }])).toThrow("restore/profile (excluded extension member 1 pg_net: " + type + " ");
+    }
     // Selection is unchanged: the root namespace stays selectable, a member schema does not.
     expect(profileShape({ ...hosted, excludedExtensions: [{ name: "pg_net", schemas: ["net"], rootSchema: "net" }] })).toBe(false);
     const namespaces = ["public", "private", "auth", "supabase_migrations", "openlup_admin", "extensions", "cron"];
