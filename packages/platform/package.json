@@ -566,11 +566,11 @@
       "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b"
     },
     "1.10.0": {
-      "snapshot": "d017ead49a3031039fed4b63925e35baf2c348a66b3d0031142fdaed4595075d",
+      "snapshot": "81a1957453b09ec9d61aca7a79c1b31f4f67f1727c35d777c6a5531a14a1b8d5",
       "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12"
     },
     "1.11.0": {
-      "snapshot": "351edc4431539fbe90b3e965145ed2dcb1fe7ddc1a8c3e42e667a2e3f191cc81",
+      "snapshot": "77b17e9f047fc52982d9b4d6446aa39e1af2119f31a418c4ff06a8b0bd547817",
       "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12"
     },
     "1.2.0": {
