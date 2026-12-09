@@ -3,7 +3,7 @@ import type { SubscriptionCommand, SubscriptionCommandAdmission, SubscriptionCom
 import { MAX_CADENCE_DAYS } from "@openlup/core/subscription";
 import { lifecycleTerms, retentionFields } from "./lifecycleTerms.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { NATIVE_SUBSCRIPTION_CAPABILITIES } from "./index.js";
+import { NATIVE_SUBSCRIPTION_CAPABILITIES } from "./services.js";
 
 export interface NativeSubscriptionCommand {
   actorId: string; clientId: string; idempotencyKey: string; subscriptionId: string;
