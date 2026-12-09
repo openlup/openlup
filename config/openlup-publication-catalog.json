@@ -32634,6 +32634,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/postgresLockWitness.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/privacyErasureReplay.test.ts",
       "class": "public-output"
     },
