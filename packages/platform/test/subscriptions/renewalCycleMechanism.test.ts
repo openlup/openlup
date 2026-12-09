@@ -574,4 +574,29 @@ describe("hosted selection generation guard", () => {
     for (const write of WRITES) expect(f.trace).not.toContain(write);
     expect(f.trace.at(-1)).toBe("snapshots");
   });
+
+  it.each([Number.NaN, -1, null as unknown as number])("refuses a non-matching selected value %s before any write", async selected => {
+    const f = fixture(); f.due.retryAttempt = selected;
+    expect(await executeRenewalCycle(f.deps, f.due, f.policy)).toMatchObject({ outcome: "skipped", reason: RENEWAL_SELECTION_STALE_REASON });
+    for (const write of WRITES) expect(f.trace).not.toContain(write);
+  });
+
+  it("refuses a stale selection on the preflight-block path before order, intent or failure propagation", async () => {
+    const direct = fixture(); direct.due.retryAttempt = 1; direct.snapshots.retryAttempt = 2;
+    expect(await recordRenewalPreflightBlock(direct.deps, direct.due, "repair", direct.policy.preflight))
+      .toMatchObject({ outcome: "skipped", reason: RENEWAL_SELECTION_STALE_REASON, retryAttempt: 2, cycleId: null, orderId: null });
+    expect(direct.trace).toEqual(["snapshots"]);
+    const viaCycle = fixture(); viaCycle.due.retryAttempt = 1; viaCycle.snapshots.retryAttempt = 2;
+    viaCycle.policy.validateProvider = () => "repair";
+    expect(await executeRenewalCycle(viaCycle.deps, viaCycle.due, viaCycle.policy))
+      .toMatchObject({ outcome: "skipped", reason: RENEWAL_SELECTION_STALE_REASON });
+    for (const write of WRITES) expect(viaCycle.trace).not.toContain(write);
+    expect(viaCycle.trace.at(-1)).toBe("snapshots");
+  });
+
+  it("still records the preflight block when the selected generation matches or is omitted", async () => {
+    const matching = fixture(); matching.due.retryAttempt = 0;
+    await recordRenewalPreflightBlock(matching.deps, matching.due, "repair", matching.policy.preflight);
+    expect(matching.trace).toEqual(["snapshots", "order", "intent", "clock", "blocked", "durable", "apply", "retry", "dunning"]);
+  });
 });
