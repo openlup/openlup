@@ -3552,6 +3552,8 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
   });
 
   it("classifies only pinned, uncallable, bootstrap-owned event-trigger handlers as provider-side (G1C-15)", () => {
+    // R1B-6: an extension member trigger is skipped when declared and its root refuses first when not, so no pin names one.
+    expect(hosted.eventTriggers.filter(({ extension }: { extension: string | null }) => extension !== null)).toEqual([]);
     const routineDefinition = "CREATE OR REPLACE FUNCTION extensions.watch()\n RETURNS event_trigger\n LANGUAGE plpgsql\nAS $function$BEGIN END$function$\n";
     const trigger = { name: "watch", owner: "supabase_admin", event: "ddl_command_end", enabled: "O", tags: null, routine: "extensions.watch()",
       extension: null, routineDefinition, returnsEventTrigger: true, handlerOid: 9001 };
