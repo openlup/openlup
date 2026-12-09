@@ -36,7 +36,7 @@ const pairs = {
   invariantNote: ['If a shipment arrives late, the next subscription renewal shifts forward — renewals never stack earlier.', 'W razie opóźnionej dostawy kolejny cykl subskrypcji przesuwa się do przodu i nigdy nie przyspiesza.'],
   active: ['Active', 'Aktywna'], paused: ['Paused', 'Wstrzymana'], cancelled: ['Cancelled', 'Anulowana'], paid: ['Paid', 'Opłacone'], pending_payment: ['Payment pending', 'Oczekuje na płatność'],
 } as const;
-const tr = (locale: Locale, key: string) => ((pairs as Record<string, readonly [string, string]>)[key]?.[locale === 'pl' ? 1 : 0]) ?? key;
+const tr = (locale: Locale, key: string) => ((pairs as Record<string, readonly [string, string]>)[key]?.[(locale as string) === 'pl' ? 1 : 0]) ?? key;
 const fmtDate = (iso: string | null | undefined, locale: Locale) => iso ? new Date(iso).toLocaleDateString(locale) : '—';
 
 export function AccountView({ config, locale, onNavigate }: { config: StoreConfig; locale: Locale; onNavigate: (p: string) => void }) {
@@ -103,12 +103,12 @@ export function AccountView({ config, locale, onNavigate }: { config: StoreConfi
             {['active', 'paused'].includes(sub.status) && !tracker.has('subscription.cancelDirect') && <button type="button" className="secondary" onClick={() => { if (offerStep === 'none' && sub.saveOfferGeneration) setOfferStep('ask'); else void dispatchWrite('subscription.cancelDirect', { subscriptionRef: sub.subscriptionId }); }}>{tr(locale, 'cancel')}</button>}
           </div>
           {confirmTiming && <div className="panel"><label className="consent"><input type="checkbox" checked={timingOk} onChange={e => setTimingOk(e.target.checked)} />
-            <span>{tr(locale, 'confirmTiming')}</span></label><button type="button" onClick={() => void runCare(confirmTiming as (typeof care.actions.active)[number])}>{tr(locale, confirmTiming)}</button></div>}
-          {offerStep === 'ask' && <div className="panel"><p>{tr(locale, 'offerPrompt')}</p><div className="actions">
-            <button type="button" onClick={async () => { const gen = sub.saveOfferGeneration, r = await readAccountData(sub.subscriptionId), so = r.ok ? (r.value as AccountReadValue).saveOffer : null; if (so && so.subscriptionRef === sub.subscriptionId && so.generation === gen) { if (so.kind === 'pause') setPreset(so.preselectedPausePreset); setSaveOffer(so); setOfferStep('offer'); } else setOfferStep('ready'); }}>{tr(locale, 'showOffer')}</button>
+            <span>{tr(locale, 'confirmTiming')} ({confirmTiming === 'order_now' ? `${care.terms.orderNowDelayMinutes} min` : fmtDate(new Date(Date.now() + care.terms.reactivateDelayDays * 86_400_000).toISOString(), locale)})</span></label><button type="button" onClick={() => void runCare(confirmTiming as (typeof care.actions.active)[number])}>{tr(locale, confirmTiming)}</button></div>}
+          {offerStep === 'ask' && ['active', 'paused'].includes(sub.status) && <div className="panel"><p>{tr(locale, 'offerPrompt')}</p><div className="actions">
+            <button type="button" onClick={async () => { const seq = seqRef.current, gen = sub.saveOfferGeneration, r = await readAccountData(sub.subscriptionId), so = r.ok ? (r.value as AccountReadValue).saveOffer : null; if (seq !== seqRef.current) return; if (so && so.subscriptionRef === sub.subscriptionId && so.generation === gen) { if (so.kind === 'pause') setPreset(so.preselectedPausePreset); setSaveOffer(so); setOfferStep('offer'); } else setOfferStep('ready'); }}>{tr(locale, 'showOffer')}</button>
             <button type="button" className="secondary" onClick={() => void dispatchWrite('subscription.cancelDirect', { subscriptionRef: sub.subscriptionId })}>{tr(locale, 'keepCancel')}</button>
           </div></div>}
-          {offerStep === 'offer' && saveOffer && <div className="panel">
+          {offerStep === 'offer' && saveOffer && ['active', 'paused'].includes(sub.status) && <div className="panel">
             {saveOffer.kind === 'pause' && <select aria-label={tr(locale, 'pause')} disabled={tracker.has('subscription.acceptSaveOffer')} value={preset} onChange={e => setPreset(e.target.value)}>{saveOffer.pausePresets.map(o => <option key={o.pausePreset} value={o.pausePreset}>{o.pausePreset.replaceAll('_', ' ')}</option>)}</select>}
             <p data-save-offer="">{tr(locale, saveOffer.kind === 'reschedule' ? 'slide' : saveOffer.kind)}</p>
             <button type="button" onClick={() => { const terms = saveOffer.kind === 'pause' ? saveOffer.pausePresets.find(o => o.pausePreset === preset) : saveOffer.kind === 'reschedule' ? { newNextCycleAt: saveOffer.newNextCycleAt } : {}; if (terms) void dispatchWrite('subscription.acceptSaveOffer', { subscriptionRef: sub.subscriptionId, generation: saveOffer.generation, kind: saveOffer.kind, ...terms }); }}>{tr(locale, 'acceptOffer')}</button>
@@ -124,7 +124,7 @@ export function AccountView({ config, locale, onNavigate }: { config: StoreConfi
       </section>
       <section className="panel" data-account-orders=""><h2>{tr(locale, 'orders')}</h2>
         {orders.length ? <ul>{orders.map(o => <li key={o.orderId}><span>{fmtDate(o.createdAt, locale)} — {tr(locale, o.status)} — {formatAmount(toDisplayAmount(o.total.amountMinor, o.total.currency), { locale })}</span>
-          {o.recoverableCheckout && <button type="button" onClick={async () => { const out = await startOrderRecovery(o.orderId, config.id, routes.completion[locale], p => location.assign(p)); if (!out.handedOff && out.fallbackRoute) onNavigate(out.fallbackRoute === 'builder' ? routes.builder[locale] : routes.account[locale]); }}>{tr(locale, 'completePayment')}</button>}</li>)}</ul> : <p className="small">{tr(locale, 'noOrders')}</p>}
+          {o.recoverableCheckout && <button type="button" onClick={async () => { const out = await startOrderRecovery(o.orderId, config.id, routes.completion[locale], p => location.assign(p)); if (!out.handedOff && out.errorCode) setMsg(friendlyAccountError(out.errorCode, locale)); if (!out.handedOff && out.fallbackRoute) onNavigate(out.fallbackRoute === 'builder' ? routes.builder[locale] : routes.account[locale]); }}>{tr(locale, 'completePayment')}</button>}</li>)}</ul> : <p className="small">{tr(locale, 'noOrders')}</p>}
       </section></main>
   );
 }
@@ -163,6 +163,6 @@ export function PaymentRepairView({ config, locale }: { config: StoreConfig; loc
 export function TermsView({ locale, returnsDays }: { locale: Locale; returnsDays: number }) {
   return <main className="checkout-layout"><article className="panel prose"><h1>{tr(locale, 'termsTitle')}</h1><p>{tr(locale, 'termsIntro')}</p>
     <p className="notice">{tr(locale, 'invariantNote')}</p><h2>{tr(locale, 'privacyTitle')}</h2><p>{tr(locale, 'privacyBody')}</p>
-    <p>{locale === 'pl' ? `Termin zwrotu: ${returnsDays} dni.` : `Returns window: ${returnsDays} days.`}</p>
+    <p>{(locale as string) === 'pl' ? `Termin zwrotu: ${returnsDays} dni.` : `Returns window: ${returnsDays} days.`}</p>
     <div className="actions"><a href={routes.returns[locale]}>{tr(locale, 'returnsLink')}</a><a href={routes.limits[locale]}>{tr(locale, 'limitsLink')}</a></div></article></main>;
 }

@@ -17,7 +17,7 @@ export type AccountTimelineEvent = { eventId: string; eventType: string; entityT
 
 const repairTokenRe = /^(?:rcv_)?[A-Za-z0-9_-]{43}$/u, repairStorageKey = 'neutral-store:subscription-recovery:v1';
 let recoveryToken: string | null = null;
-const pick = (pair: readonly [string, string], locale: Locale) => pair[locale === 'pl' ? 1 : 0];
+const pick = (pair: readonly [string, string], locale: Locale) => pair[(locale as string) === 'pl' ? 1 : 0];
 export function captureRecoveryEntry(): void {
   if (resolveRoute(location.pathname).key !== 'repair') return;
   const query = new URLSearchParams(location.search), value = query.get('token');

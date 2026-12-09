@@ -39,7 +39,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`);
   };
   const owned = (path: string) => knownOwned(path) && (ownedClientPaths === undefined
-    || ownedClientPaths.some(prefix => (prefix === '/' || prefix === '/pl') ? path === prefix : path === prefix || path.startsWith(`${prefix}/`)));
+    || ownedClientPaths.some(prefix => ['/', '/pl', '/account', '/konto'].includes(prefix) ? path === prefix : path === prefix || path.startsWith(`${prefix}/`)));
   let root: Root | undefined;
   const mount = (node: React.ReactElement, hydrate: boolean) => {
     if (!root) {

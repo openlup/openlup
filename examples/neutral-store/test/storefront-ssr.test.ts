@@ -27,6 +27,11 @@ test('exact root prefix matches / without capturing localized /pl/* managed rout
   assert.equal(matchesClientPrefix('/pl/', '/pl'), true);
   assert.equal(matchesClientPrefix('/pl/admin', '/pl'), false);
   assert.equal(matchesClientPrefix('/products/item', '/products'), true);
+  assert.equal(matchesClientPrefix('/account', '/account'), true);
+  assert.equal(matchesClientPrefix('/account/orders', '/account'), false);
+  assert.equal(matchesClientPrefix('/account/edit-package', '/account'), false);
+  assert.equal(matchesClientPrefix('/konto', '/konto'), true);
+  assert.equal(matchesClientPrefix('/konto/zamowienia', '/konto'), false);
 });
 
 test('inspectClientBuild permits application/json and application/ld+json inline scripts while blocking JS inline scripts', async () => {
@@ -102,6 +107,12 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
       assert.equal(proxyRe.test('/pl'), false);
       assert.equal(proxyRe.test('/pl/admin'), true);
       assert.equal(proxyRe.test('/pl/auth/sign-in'), false);
+      assert.equal(proxyRe.test('/account'), false);
+      assert.equal(proxyRe.test('/account/orders'), true);
+      assert.equal(proxyRe.test('/account/edit-package'), true);
+      assert.equal(proxyRe.test('/account/edit-sizes'), true);
+      assert.equal(proxyRe.test('/konto'), false);
+      assert.equal(proxyRe.test('/konto/zamowienia'), true);
       assert.equal(proxyRe.test('/pl/unsubscribe'), true);
     } finally {
       if (prevHost === undefined) delete env.OPENLUP_DEV_HOST;
