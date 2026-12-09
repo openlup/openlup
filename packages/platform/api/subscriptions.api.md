@@ -795,7 +795,7 @@ export { selectCatalogProfileCadence, type CatalogProfileCadenceInput, type Cata
 export { NATIVE_SUBSCRIPTION_CAPABILITIES } from "./services.js";
 export { executeRenewalCycle, prepareRenewalAttempt, checkRenewalDeliveryAdmission, createDefaultRenewalCyclePolicy, classifyManagedRenewalPayment } from "./renewalCycleMechanism.js";
 export type { RenewalCyclePolicy, ManagedRenewalPaymentEvidence, ManagedRenewalPaymentClassification } from "./renewalCycleMechanism.js";
-export { recordRenewalPreflightBlock, replayRenewalAttempt, declinedRenewalOutcome, requiresActionRenewalOutcome, createDefaultRenewalPreflightPolicy } from "./renewalCycleRefusalMechanism.js";
+export { recordRenewalPreflightBlock, RENEWAL_SELECTION_STALE_REASON, replayRenewalAttempt, declinedRenewalOutcome, requiresActionRenewalOutcome, createDefaultRenewalPreflightPolicy } from "./renewalCycleRefusalMechanism.js";
 export type { RenewalPreflightPolicy, RenewalReplayPolicy, RenewalOutcomePolicy } from "./renewalCycleRefusalMechanism.js";
 export { propagateRenewalFailure, createDefaultRenewalFailurePolicy } from "./renewalCycleFailureMechanism.js";
 export type { RenewalFailurePolicy } from "./renewalCycleFailureMechanism.js";
@@ -2165,6 +2165,19 @@ export declare function defaultRenewalExecutionKey(cycleOrderIdempotencyKey: str
 export declare function defaultFailedRenewalResult<D extends HostedRenewalDue>(due: D, cycleId: string | null, cycleNumber: number | null, orderId: string | null, paymentIntentId: string | null, reason: string, propagation?: FailurePropagationResult): SubscriptionRenewalChargeResult;
 /** Build a RenewalPreflightPolicy with canonical keys, total reader, and overridable hooks. */
 export declare function createDefaultRenewalPreflightPolicy<D extends HostedRenewalDue, CI, IR extends RenewalIntentResult>(overrides: Pick<RenewalPreflightPolicy<D, CI, IR>, "intentInput" | "identity" | "failure"> & Partial<RenewalPreflightPolicy<D, CI, IR>>): RenewalPreflightPolicy<D, CI, IR>;
+/**
+ * Reason of the `skipped` result returned when the cycle snapshot's retry
+ * generation differs from the generation the due reader selected
+ * (`HostedRenewalDue.retryAttempt`). Nothing was written; the next due
+ * selection re-reads the cycle at its current generation.
+ */
+export declare const RENEWAL_SELECTION_STALE_REASON = "renewal_selection_stale";
+/**
+ * A decline applied after selection advances the generation: refuse before any
+ * write. An omitted `due.retryAttempt` performs no check; omit it rather than
+ * passing `null`, which never equals a generation and always refuses.
+ */
+export declare function refuseStaleRenewalSelection(due: Pick<HostedRenewalDue, "subscriptionId" | "retryAttempt">, snapshots: Pick<SubscriptionCycleSnapshotResult, "cycleNumber" | "retryAttempt">): SubscriptionRenewalChargeResult | null;
 /** Alternate preflight owns its full order/intent/failure chain, without reservation or dispatch. */
 export declare function recordRenewalPreflightBlock<D extends HostedRenewalDue, CI, IR extends RenewalIntentResult, M extends string | null | undefined>(deps: RenewalPreflightDeps<CI, IR, M>, due: D, reason: string, policy: RenewalPreflightPolicy<D, CI, IR>): Promise<SubscriptionRenewalChargeResult>;
 export declare function declinedRenewalOutcome<D extends HostedRenewalDue>(deps: RenewalFailureDeps, due: D, context: RenewalOutcomeContext & {

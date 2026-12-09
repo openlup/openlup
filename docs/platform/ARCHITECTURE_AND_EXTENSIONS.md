@@ -2505,6 +2505,15 @@ records the unchanged contribution and type-only M07 projection.
 [Characterization](../../packages/platform/test/subscriptions/renewalCycleMechanism.test.ts) preserves
 order, replay, receivers, raw errors and stored-null retry behavior.
 
+A hosted due reader that selects retry-lane cycles supplies the selected
+generation as `HostedRenewalDue.retryAttempt` (`0` for a first attempt).
+Right after the snapshot read and before any write, `executeRenewalCycle` and
+`recordRenewalPreflightBlock` return `skipped` with `renewal_selection_stale`
+when the snapshot's `retryAttempt` differs, so a decline applied after selection
+can neither start nor fail the next rung before its `next_retry_at`. An omitted
+value performs no check; a `null` never matches and always refuses. The
+native retry driver keeps its own `nextRetryAt` re-read.
+
 Preserve original schedule text and all host-generated key bytes. A due listing
 is not a lease. Logical cycle numbers require evidence-bound correlation with
 activation and the native counter; legacy ambiguity stays explicit. Native

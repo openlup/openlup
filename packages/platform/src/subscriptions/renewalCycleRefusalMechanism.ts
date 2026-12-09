@@ -104,6 +104,38 @@ export function createDefaultRenewalPreflightPolicy<
   };
 }
 
+/**
+ * Reason of the `skipped` result returned when the cycle snapshot's retry
+ * generation differs from the generation the due reader selected
+ * (`HostedRenewalDue.retryAttempt`). Nothing was written; the next due
+ * selection re-reads the cycle at its current generation.
+ */
+export const RENEWAL_SELECTION_STALE_REASON = "renewal_selection_stale";
+
+/**
+ * A decline applied after selection advances the generation: refuse before any
+ * write. An omitted `due.retryAttempt` performs no check; omit it rather than
+ * passing `null`, which never equals a generation and always refuses.
+ */
+export function refuseStaleRenewalSelection(
+  due: Pick<HostedRenewalDue, "subscriptionId" | "retryAttempt">,
+  snapshots: Pick<SubscriptionCycleSnapshotResult, "cycleNumber" | "retryAttempt">,
+): SubscriptionRenewalChargeResult | null {
+  if (due.retryAttempt === undefined || due.retryAttempt === snapshots.retryAttempt) return null;
+  return {
+    subscriptionId: due.subscriptionId,
+    outcome: "skipped",
+    cycleId: null,
+    cycleNumber: snapshots.cycleNumber,
+    orderId: null,
+    paymentIntentId: null,
+    attemptStatus: null,
+    replayed: false,
+    retryAttempt: snapshots.retryAttempt,
+    reason: RENEWAL_SELECTION_STALE_REASON,
+  };
+}
+
 /** Alternate preflight owns its full order/intent/failure chain, without reservation or dispatch. */
 export async function recordRenewalPreflightBlock<D extends HostedRenewalDue, CI,
   IR extends RenewalIntentResult, M extends string | null | undefined>(
@@ -118,6 +150,8 @@ export async function recordRenewalPreflightBlock<D extends HostedRenewalDue, CI
     subscriptionId: due.subscriptionId,
     scheduledAt: due.nextCycleAt,
   });
+  const stale = refuseStaleRenewalSelection(due, snapshots);
+  if (stale) return stale;
   const totalGrossMinor = policy.readTotal(snapshots.orderSnapshot);
   if (totalGrossMinor === null) {
     return policy.failed(due, null, snapshots.cycleNumber, null, null, policy.invalidTotalsReason);
