@@ -95,6 +95,30 @@ describe('direct browser identity on the complete selected PostgreSQL catalogue'
       expect(error).toBeNull(); expect(data).toBeNull();
     });
   });
+  it('isolates claims and roles across commit and rollback on one reused session', async () => {
+    const { Pool: PoolCtor } = await import('pg');
+    const single = new PoolCtor({ connectionString: container!.connectionString, max: 1 });
+    const runtime = createPostgresDataGateway({ connectionString: container!.connectionString }, { pool: single });
+    const readActor = async (raw: unknown) => (await (raw as PgGatewayClient).query(`
+      SELECT pg_backend_pid() AS pid, current_user AS role,
+             nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub' AS subject
+    `)).rows[0];
+    try {
+      const actorA = await runtime.asActor({ sub: PA }, readActor);
+      expect(actorA).toMatchObject({ pid: expect.any(Number), role: 'authenticated', subject: PA });
+      const anonymous = { pid: actorA.pid, role: 'anon', subject: null };
+      expect(await runtime.asActor(null, readActor)).toEqual(anonymous);
+      const expectedRollback = new Error('proof rollback');
+      await expect(runtime.asActor({ sub: PA }, async raw => {
+        expect(await readActor(raw)).toEqual(actorA);
+        throw expectedRollback;
+      })).rejects.toBe(expectedRollback);
+      expect(await runtime.asActor(null, readActor)).toEqual(anonymous);
+      expect(await runtime.asActor({ sub: PB }, readActor)).toEqual({ ...actorA, subject: PB });
+    } finally {
+      await single.end();
+    }
+  });
   it('failed verification preserves client and subscription identity', async () => {
     expect(await binding.verifyChallenge('invalid_synthetic_challenge')).toBeNull();
     expect(await identityRows()).toEqual(identities);
