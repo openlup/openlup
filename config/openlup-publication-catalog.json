@@ -14030,6 +14030,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/composite-type.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/constraint-trigger.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/definition-after-snapshot.sql",
       "class": "public-output"
     },
@@ -14090,6 +14098,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/private-bypass.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/profile.json",
       "class": "public-output"
     },
@@ -14131,6 +14143,10 @@
     },
     {
       "path": "scripts/fixtures/managed-restore/upsert-routine.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/view-options.sql",
       "class": "public-output"
     },
     {
