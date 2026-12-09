@@ -40,8 +40,11 @@ export function resolvePostAuthDestination(locale: Locale, returnTo: string | nu
   if (token) return routes.repair[locale];
   const account = routes.account[locale];
   if (!returnTo || !returnTo.startsWith('/') || returnTo.startsWith('//') || returnTo.includes('\\')) return account;
-  const parsed = URL.parse(returnTo, 'http://localhost');
-  return parsed?.origin === 'http://localhost' && parsed.pathname === account ? `${parsed.pathname}${parsed.search}` : account;
+  try {
+    const parsed = new URL(returnTo, 'http://localhost');
+    const allowed: readonly string[] = [routes.account[locale], routes.cart[locale], routes.checkout[locale], routes.builder[locale], routes.completion[locale]];
+    return parsed.origin === 'http://localhost' && allowed.includes(parsed.pathname) ? `${parsed.pathname}${parsed.search}` : account;
+  } catch { return account; }
 }
 export const requiresChargeTimingConfirmation = (sub: Pick<PortalSubscription, 'action'>, action: CareAction): boolean =>
   action === 'order_now' || action === 'reactivate' || (action === 'resume' && sub.action?.blockedReason === 'payment_expired');
@@ -73,29 +76,37 @@ export const needsUSAddressRegion = (config: StoreConfig) => config.market.count
 export function createCareWriteTracker(
   send: (op: CareWriteOp, input: ActionInput, key: string) => Promise<ActionResult> = act as (op: CareWriteOp, input: ActionInput, key: string) => Promise<ActionResult>,
   makeKey: () => string | undefined = createBrowserIdentifier,
+  onChange?: () => void,
 ) {
-  const pending = new Map<CareWriteOp, { op: CareWriteOp; input: ActionInput; key: string; running: boolean }>();
-  const run = async (entry: { op: CareWriteOp; input: ActionInput; key: string; running: boolean }) => {
+  const pending = new Map<string, { mapKey: string; op: CareWriteOp; input: ActionInput; key: string; running: boolean }>();
+  const kOf = (op: CareWriteOp, subRef?: unknown) => typeof subRef === 'string' && subRef ? `${op}:${subRef}` : op;
+  const run = async (entry: { mapKey: string; op: CareWriteOp; input: ActionInput; key: string; running: boolean }) => {
     if (entry.running) return { ok: false as const, busy: true as const };
     entry.running = true;
+    onChange?.();
     const result = await send(entry.op, entry.input, entry.key);
     entry.running = false;
     const uncertain = uncertainAction(result);
-    if (!uncertain) pending.delete(entry.op);
+    if (!uncertain) pending.delete(entry.mapKey);
+    onChange?.();
     return { ok: true as const, uncertain, key: entry.key, result };
   };
   return {
     pending: () => [...pending.values()].map(({ op, key, running, input }) => ({ op, key, running, input })),
-    has: (op: CareWriteOp) => pending.has(op),
+    has: (op: CareWriteOp, subRef?: string) => subRef ? pending.has(kOf(op, subRef)) : [...pending.values()].some(e => e.op === op),
     async submit(op: CareWriteOp, input: ActionInput) {
-      if (pending.has(op)) return { ok: false as const, busy: true as const };
+      const mapKey = kOf(op, (input as { subscriptionRef?: unknown }).subscriptionRef);
+      if (pending.has(mapKey)) return { ok: false as const, busy: true as const };
       const key = makeKey();
       if (!key) return { ok: false as const, busy: false as const, result: { ok: false as const, code: browserIdentifierUnavailable } };
-      const entry = { op, input, key, running: false };
-      pending.set(op, entry);
+      const entry = { mapKey, op, input, key, running: false };
+      pending.set(mapKey, entry);
       return run(entry);
     },
-    retry: (op: CareWriteOp) => { const entry = pending.get(op); return entry ? run(entry) : undefined; },
+    retry: (op: CareWriteOp, subRef?: string) => {
+      const entry = subRef ? pending.get(kOf(op, subRef)) : [...pending.values()].find(e => e.op === op);
+      return entry ? run(entry) : undefined;
+    },
   };
 }
 export async function startOrderRecovery(orderRef: string, configId: string, completionPath: string, assign: (path: string) => void,

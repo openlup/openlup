@@ -24,11 +24,11 @@ test('save-offer invalidates on generation drift or non-cancellable status', () 
 test('single-flight care write tracker reuses identical idempotency key on uncertain outcome retry', async () => {
   const keys = ['k-1111111111111111', 'k-2222222222222222'];
   const dispatched: { key: string; op: string }[] = [];
-  let failNext = true;
+  let failNext = true, changes = 0;
   const tracker = createCareWriteTracker(async (op, _input, key) => {
     dispatched.push({ op, key });
     return failNext ? { ok: false, code: 'starter_transport_unavailable', status: 503 } : { ok: true, value: {} };
-  }, () => keys.shift());
+  }, () => keys.shift(), () => { changes += 1; });
   const first = await tracker.submit('subscription.cancelDirect', { subscriptionRef: 'sub-1' });
   assert.equal(first.ok, true);
   assert.equal(first.ok && first.uncertain, true);
@@ -42,15 +42,18 @@ test('single-flight care write tracker reuses identical idempotency key on uncer
   assert.equal(retry?.ok && retry.uncertain, false);
   assert.deepEqual(dispatched.map(d => d.key), ['k-1111111111111111', 'k-1111111111111111']);
   assert.equal(tracker.has('subscription.cancelDirect'), false);
+  assert.equal(changes, 4);
 });
 
 test('post-auth destination rejects external or non-account redirects and prioritizes recovery token', () => {
   const locale = Object.values(configurations)[0]!.market.defaultLocale;
   const account = routes.account[locale];
+  const cart = routes.cart[locale];
   assert.equal(resolvePostAuthDestination(locale, 'https://evil.example/account', null), account);
   assert.equal(resolvePostAuthDestination(locale, '//evil.example', null), account);
   assert.equal(resolvePostAuthDestination(locale, '/admin', null), account);
   assert.equal(resolvePostAuthDestination(locale, `${account}?sub=s1`, null), `${account}?sub=s1`);
+  assert.equal(resolvePostAuthDestination(locale, `${cart}?mode=subscription`, null), `${cart}?mode=subscription`);
   assert.equal(resolvePostAuthDestination(locale, `${account}?sub=s1`, 'A'.repeat(43)), routes.repair[locale]);
   assert.equal(safeAccountReturn(locale, '?sub=s1&other=drop'), `${account}?sub=s1`);
 });

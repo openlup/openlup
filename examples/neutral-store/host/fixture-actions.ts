@@ -110,7 +110,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     const result = await quote(input.cart);
     return result.ok && input.checkoutScope === true ? success({ ...result.value, checkoutScope }) : result;
   };
-  if (elementSelection === 'state:account.signed_in') {
+  if (elementSelection?.startsWith('state:account.')) {
+    const effectiveTimeline = elementSelection === 'state:account.signed_in' ? timeline : elementSelection.slice('state:account.'.length);
     // The host chooses these bindings only after resolving an origin-scoped fixture session cookie.
     bindings.authenticate = async () => ({ customerRef: sessionId, principalRef: sessionId, operatorRef: null });
     const evId = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, '0')}`;
@@ -121,12 +122,12 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       outcome: 'applied', actorId: '11111111-1111-4111-8111-111111111111', idempotencyKey: 'fixture', commandFingerprint: saveGen,
       subscriptionId: '11111111-1111-4111-8111-111111111111', originalState, nextCycleAt, revision, eventId: evId(evNum),
     });
-    const buildEvents = (subId: string) => !timeline ? [] : [
+    const buildEvents = (subId: string) => !effectiveTimeline ? [] : [
       { eventId: evId(1), eventType: 'subscription_activated', entityType: 'subscription', entityId: subId, occurredAt: iso(-14) },
-      ...(timeline === 'renewal_upcoming' ? [{ eventId: evId(2), eventType: 'renewal_upcoming', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }] : []),
-      ...(timeline === 'renewal_refused' || timeline === 'repaired' ? [{ eventId: evId(2), eventType: 'renewal_upcoming', entityType: 'subscription', entityId: subId, occurredAt: iso(-4) }, { eventId: evId(3), eventType: 'renewal_refused', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }] : []),
-      ...(timeline === 'repaired' ? [{ eventId: evId(4), eventType: 'payment_repaired', entityType: 'subscription', entityId: subId, occurredAt: iso(-1) }] : []),
-      ...(timeline === 'delivery_late' ? [{ eventId: evId(2), eventType: 'delivery_late', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }, { eventId: evId(3), eventType: 'cycle_aligned', entityType: 'subscription', entityId: subId, occurredAt: iso(-1) }] : []),
+      ...(effectiveTimeline === 'renewal_upcoming' ? [{ eventId: evId(2), eventType: 'renewal_upcoming', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }] : []),
+      ...(effectiveTimeline === 'renewal_refused' || effectiveTimeline === 'repaired' ? [{ eventId: evId(2), eventType: 'renewal_upcoming', entityType: 'subscription', entityId: subId, occurredAt: iso(-4) }, { eventId: evId(3), eventType: 'renewal_refused', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }] : []),
+      ...(effectiveTimeline === 'repaired' ? [{ eventId: evId(4), eventType: 'payment_repaired', entityType: 'subscription', entityId: subId, occurredAt: iso(-1) }] : []),
+      ...(effectiveTimeline === 'delivery_late' ? [{ eventId: evId(2), eventType: 'delivery_late', entityType: 'subscription', entityId: subId, occurredAt: iso(-2) }, { eventId: evId(3), eventType: 'cycle_aligned', entityType: 'subscription', entityId: subId, occurredAt: iso(-1) }] : []),
     ];
     actions['account.read'] = async input => {
       const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'));
@@ -142,10 +143,10 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       if (saveOfferFor !== undefined && saveOfferFor !== subscriptionId) return refused('starter_subscription_not_found');
       const status = localStatus ?? account.status;
       const nextCycleAt = localNextCycleAt !== undefined ? localNextCycleAt
-        : timeline === 'delivery_late' ? iso(cadenceDays + 4) : account.nextCycleAt;
+        : effectiveTimeline === 'delivery_late' ? iso(cadenceDays + 4) : account.nextCycleAt;
       const subscription = { subscriptionId, status, nextCycleAt, editCutoffAt: iso(cadenceDays - 3) };
-      const refusedRenewal = timeline === 'renewal_refused';
-      const hasSaveOffer = Boolean(timeline) && status !== 'cancelled';
+      const refusedRenewal = effectiveTimeline === 'renewal_refused';
+      const hasSaveOffer = Boolean(effectiveTimeline) && status !== 'cancelled';
       return success({
         profile: { clientId: 'fixture-customer', email: 'buyer@example.test', firstName: 'Jan', lastName: 'Kowalski', lifecycleStage: 'customer' },
         subscriptionControl: null,
@@ -155,7 +156,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
           action: refusedRenewal ? { subscriptionId: '11111111-1111-4111-8111-111111111111', orderId: null,
             blockedReason: 'payment_blocked', failureCause: 'method_dead', recoveryEligible: true, dueAt: iso(0), nextRetryAt: iso(1) } : null,
           payment: { healthState: refusedRenewal ? 'blocked' : 'healthy', unattendedChargeAuthorizedAt: iso(-14), stockWaitState: null },
-          deliveryAlignment: timeline === 'delivery_late' ? { state: 'protected' } : { state: 'aligned' },
+          deliveryAlignment: effectiveTimeline === 'delivery_late' ? { state: 'protected' } : { state: 'aligned' },
           effectiveAddress: null, saveOfferGeneration: hasSaveOffer ? saveGen : null }] },
         ...(saveOfferFor !== undefined ? { saveOffer: !hasSaveOffer ? null : {
           subscriptionRef: subscriptionId, generation: saveGen, kind: 'pause', preselectedPausePreset: '1_month',
@@ -173,7 +174,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     actions['account.orders'] = async () => {
       const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription')) ?? config.offer.products[0]!;
       return success({ orders: [{ orderId: '33333333-3333-4333-8333-333333333333',
-        status: timeline === 'renewal_refused' ? 'pending_payment' : 'paid',
+        status: effectiveTimeline === 'renewal_refused' ? 'pending_payment' : 'paid',
         total: product.unitPrice, createdAt: iso(-14), recoverableCheckout: false }] });
     };
     actions['subscription.command'] = async input => {
