@@ -14122,10 +14122,6 @@
       "class": "public-output"
     },
     {
-      "path": "scripts/fixtures/managed-restore/trigram-member-grant.sql",
-      "class": "public-output"
-    },
-    {
       "path": "scripts/fixtures/managed-restore/unknown-trigger.sql",
       "class": "public-output"
     },

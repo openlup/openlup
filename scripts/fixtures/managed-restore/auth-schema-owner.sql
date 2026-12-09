@@ -7,3 +7,4 @@ ALTER FUNCTION auth.adopter_fn() OWNER TO postgres;
 DROP FUNCTION IF EXISTS auth.adopter_fn();
 REVOKE USAGE ON SCHEMA auth FROM fixture_reader;
 ALTER SCHEMA auth OWNER TO supabase_auth_admin;
+UPDATE pg_catalog.pg_namespace SET nspacl = NULL WHERE nspname = 'auth';
