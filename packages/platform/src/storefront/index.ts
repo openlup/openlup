@@ -54,3 +54,10 @@ export {
   type QuoteSessionBindings,
   type QuoteSessionSnapshot,
 } from "./quoteSession.js";
+export {
+  evaluateSubscriptionActionAvailability,
+  subscriptionFactsSchema,
+  type SubscriptionActionAvailability,
+  type SubscriptionActionPolicy,
+  type SubscriptionFacts,
+} from "./subscriptionAvailability.js";
