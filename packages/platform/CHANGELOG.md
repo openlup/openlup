@@ -10,6 +10,14 @@ in the source repository.
 
 ## [Unreleased]
 
+### Account timeline states, storefront anchors and decimal offer formatting
+
+- Added canonical account `action` and `state` members to `storefrontAnchor` and registered `account.renewal_upcoming`, `account.renewal_refused`, `account.repaired`, and `account.delivery_late` fixture states in `@openlup/platform/storefront/testing`.
+- Extended `createFixtureBindings().readAccount(...)` to cover all `account.*` fixture states.
+- Added `@experimental` `formatDecimalAmount(amount)` to `@openlup/platform/storefront`, added `SubscriptionLifecycleStatus` and `SubscriptionActionName` open union types plus `subscriptionFactsSchema.safeParse`, and kept `createQuoteSession().getSnapshot()` pure without suppressing `checkExpiry()` emissions.
+
+Migration: All additions and open unions are backward-compatible. Consumers switching exhaustively over `storefrontAnchor.action` / `storefrontAnchor.state` should cover the added account members, and callers replacing explicit `string` annotations on `SubscriptionFacts.status` or `evaluateSubscriptionActionAvailability` may widen from `string` to `SubscriptionLifecycleStatus` / `SubscriptionActionName` (`"..." | (string & {})`). Before: `readonly status: string` and `action: string`; after: `readonly status: SubscriptionLifecycleStatus` and `action: SubscriptionActionName`.
+
 ## [1.10.0]
 
 - Publishable on the npm `latest` dist-tag as `1.10.0`, from tag

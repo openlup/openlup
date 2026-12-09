@@ -36,6 +36,7 @@ describe("scripted fixture bindings", () => {
       nextCycleAt: new Date(options.clock.now() + 28 * 86_400_000).toISOString(),
       cadenceDays: 28, line: { sku: product.sku, title: product.title, quantity: 1 },
     });
+    expect(createFixtureBindings({ state: "account.delivery_late", identifierSeed: options.identifierSeed, clock: options.clock }).readAccount(product)?.status).toBe("active");
     expect(createFixtureBindings(options).readAccount(product)).toBeNull();
   });
 

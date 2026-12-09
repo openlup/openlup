@@ -56,6 +56,10 @@ describe("evaluateSubscriptionActionAvailability", () => {
     expect(facts.cadenceDays).toBe(28);
     expect(() => subscriptionFactsSchema.parse({ ...facts, cadenceDays: 0 })).toThrow(/cadenceDays/u);
     expect(() => subscriptionFactsSchema.parse({ ...facts, paymentState: "bad" })).toThrow(/paymentState/u);
+    expect(subscriptionFactsSchema.safeParse({ ...facts, cadenceDays: 0 }).success).toBe(false);
+    const ok = subscriptionFactsSchema.safeParse(facts);
+    expect(ok.success).toBe(true);
+    if (ok.success) expect(ok.data.status).toBe("active");
   });
 
   it("evaluates every status, edit-window fence, and order_now visibility uniformly", () => {

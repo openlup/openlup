@@ -696,3 +696,63 @@ Sell status: unsupported none declared | bindings unconfirmed none declared | pr
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
 | A signed-in buyer has one active subscription containing a product from the store's catalogue. | None | `account` |
+
+### `account.renewal_upcoming`
+
+| Part | Value |
+| --- | --- |
+| Surface | `account` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `account-renewal_upcoming` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| A signed-in buyer has an upcoming renewal event recorded on the active subscription timeline. | None | `account` |
+
+### `account.renewal_refused`
+
+| Part | Value |
+| --- | --- |
+| Surface | `account` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `account-renewal_refused` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| A signed-in buyer has a refused renewal payment requiring payment recovery. | None | `account` |
+
+### `account.repaired`
+
+| Part | Value |
+| --- | --- |
+| Surface | `account` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `account-repaired` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| A signed-in buyer completed payment recovery after a renewal decline. | None | `account` |
+
+### `account.delivery_late`
+
+| Part | Value |
+| --- | --- |
+| Surface | `account` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `account-delivery_late` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| A signed-in buyer has a delayed shipment with monotonic forward cycle alignment protection. | None | `account` |

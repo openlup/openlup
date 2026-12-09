@@ -7,6 +7,7 @@ import {
   runSubscriptionRenewalBatch,
   type SubscriptionRenewalBatchDependencies,
 } from "./subscriptionRenewalInvocation.js";
+import { createDeliveryAlignmentAdmissionClient } from "../../adapters/subscriptionDeliveryAlignmentGateway.js";
 import { PLATFORM_DEFAULT_CURRENCY } from "../../../src/lib/currency/platformCurrency.js";
 const mockCharge = vi.hoisted(() => vi.fn());
 vi.mock("./chargeSubscriptionCycleOffSession.js", () => ({
@@ -81,6 +82,7 @@ describe("runSubscriptionRenewalBatch", () => {
     });
     expect(duePort.listDue).toHaveBeenCalledWith(50, asOf);
     expect(admitDeliveryAlignment).toHaveBeenCalledTimes(1);
+    expect(admitDeliveryAlignment.mock.contexts[0]).toBe(deps.deliveryAlignment);
   });
 
   it("honors a past-shifted injected clock when evaluating payment-method expiry", async () => {
@@ -252,29 +254,46 @@ describe("runSubscriptionRenewalBatch", () => {
 
       expect(result).toMatchObject({
         kind: "completed",
-        results: [expect.objectContaining({ outcome: "skipped", reason: "delivery_alignment_protected" })],
+        errors: [],
       });
-      expect(admitDeliveryAlignment).toHaveBeenCalledWith({
+      expect(result).toHaveProperty("results", [{
+        subscriptionId: blockedDue.subscriptionId,
+        outcome: "skipped",
+        cycleId: null,
+        cycleNumber: null,
+        orderId: null,
+        paymentIntentId: null,
+        attemptStatus: null,
+        replayed: false,
+        reason: "delivery_alignment_protected",
+      }]);
+      expect(admitDeliveryAlignment).toHaveBeenCalledExactlyOnceWith({
         subscriptionId: blockedDue.subscriptionId,
         scheduledAt: blockedDue.nextCycleAt,
         asOf: asOf.toISOString(),
       });
       expect(resolveExecutionPort).not.toHaveBeenCalled();
       expect(mockCharge).not.toHaveBeenCalled();
-      expect(rpc.mock.calls.some(([name]) => name === "subscription_create_cycle_order_with_outbox")).toBe(false);
+      expect(rpc.mock.calls).toEqual([["subscription_renewal_note_row_outcome", {
+        p_subscription_id: blockedDue.subscriptionId,
+        p_scheduled_at: blockedDue.nextCycleAt,
+        p_error_key: null,
+      }]]);
     });
 
-    it("fails the row closed when delivery admission cannot be parsed", async () => {
+    it.each([
+      ["fails", { data: null, error: { message: "db unavailable" } },
+        "subscription_delivery_alignment_admission_failed: db unavailable", "db_unavailable"],
+      ["returns a malformed response", { data: { allowed: true }, error: null },
+        "subscription_delivery_alignment_admission_invalid_response", "subscription_delivery_alignment_admission_invalid_response"],
+    ])("fails the row closed when the delivery admission RPC %s", async (_label, reply, reason, reasonKey) => {
       const asOf = new Date("2026-08-01T10:00:00.000Z");
       const rpc = vi.fn(async (_name: string, _args: Record<string, unknown>) => ({ data: null, error: null }));
       const resolveExecutionPort = vi.fn(() => ({ port: { execute: vi.fn() }, reason: null }));
+      const admissionRpc = vi.fn().mockResolvedValue(reply);
       const deps = {
         persistence: persistenceWithNote(rpc),
-        deliveryAlignment: {
-          admitDeliveryAlignment: vi.fn().mockRejectedValue(
-            new Error("subscription_delivery_alignment_admission_invalid_response"),
-          ),
-        },
+        deliveryAlignment: createDeliveryAlignmentAdmissionClient({ rpc: admissionRpc }),
         paymentPort: {},
         duePort: { listDue: vi.fn(async () => [due]) },
         resolveExecutionPort,
@@ -288,11 +307,21 @@ describe("runSubscriptionRenewalBatch", () => {
       expect(result).toMatchObject({
         kind: "completed",
         results: [],
-        errors: [expect.objectContaining({ reason: "subscription_delivery_alignment_admission_invalid_response" })],
+        errors: [{ subscription_id: due.subscriptionId, reason }],
+        rowErrorCounts: { [reasonKey]: 1 },
       });
       expect(resolveExecutionPort).not.toHaveBeenCalled();
       expect(mockCharge).not.toHaveBeenCalled();
-      expect(rpc.mock.calls.some(([name]) => name === "subscription_create_cycle_order_with_outbox")).toBe(false);
+      expect(admissionRpc).toHaveBeenCalledExactlyOnceWith("subscription_delivery_alignment_admit_renewal", {
+        p_subscription_id: due.subscriptionId,
+        p_scheduled_at: due.nextCycleAt,
+        p_as_of: asOf.toISOString(),
+      });
+      expect(rpc.mock.calls).toEqual([["subscription_renewal_note_row_outcome", {
+        p_subscription_id: due.subscriptionId,
+        p_scheduled_at: due.nextCycleAt,
+        p_error_key: reasonKey,
+      }]]);
     });
 
     it("reports the normalized error key so a repeated failure can be recognised", async () => {

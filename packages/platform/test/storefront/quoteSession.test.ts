@@ -450,6 +450,8 @@ describe("createQuoteSession characterization (6 lifecycle states & 7 quote inva
     expect(expired1.consentAccepted).toBe(false);
     expect(expired1).toBe(expired2);
     expect(listener.mock.calls.length).toBe(emitsBeforeExpiry);
+    expect(session.checkExpiry().status).toBe("expired");
+    expect(listener.mock.calls.length).toBe(emitsBeforeExpiry + 1);
   });
 
   it("incomplete subscription quotes missing cadenceDays, recurringTotal, or disclosures cannot capture consent or submit", async () => {

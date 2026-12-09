@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { displayAmountSchema, formatAmount, toDisplayAmount, toReportingNumber } from "../../src/storefront/index.js";
+import { displayAmountSchema, formatAmount, formatDecimalAmount, toDisplayAmount, toReportingNumber } from "../../src/storefront/index.js";
 
 describe("DisplayAmount", () => {
   it("constructs opaque minor-unit values and supports explicit numeric reporting escape", () => {
@@ -8,6 +8,9 @@ describe("DisplayAmount", () => {
     expect(formatAmount(amount, { locale: "en-US" })).toContain("42.99");
     const jpy = toDisplayAmount(500, "jpy");
     expect(formatAmount(jpy, { locale: "en-US" })).not.toContain("5.00");
+    expect(formatDecimalAmount(amount)).toBe("42.99");
+    expect(formatDecimalAmount(jpy)).toBe("500");
+    expect(formatDecimalAmount(toDisplayAmount(-1505, "USD"))).toBe("-15.05");
     expect(toReportingNumber(jpy)).toBe(500);
   });
 
