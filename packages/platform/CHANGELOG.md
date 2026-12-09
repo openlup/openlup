@@ -19,9 +19,11 @@ in the source repository.
 
 - Added canonical account `action` and `state` members to `storefrontAnchor` and registered `account.renewal_upcoming`, `account.renewal_refused`, `account.repaired`, and `account.delivery_late` fixture states in `@openlup/platform/storefront/testing`.
 - Extended `createFixtureBindings().readAccount(...)` to cover all `account.*` fixture states.
-- Added `@experimental` `formatDecimalAmount(amount)` to `@openlup/platform/storefront`, added `SubscriptionLifecycleStatus` and `SubscriptionActionName` open union types plus `subscriptionFactsSchema.safeParse`, and kept `createQuoteSession().getSnapshot()` pure without suppressing `checkExpiry()` emissions.
+- Added `@experimental` `formatDecimalAmount(amount)` to `@openlup/platform/storefront`, added `SubscriptionLifecycleStatus` and `SubscriptionActionName` open union types plus `subscriptionFactsSchema.safeParse`, and changed `createQuoteSession().getSnapshot()` from applying expiry in place to returning a pure projection: for an expired quote it returns the expired view without evicting the cached quote, clearing the reviewed fingerprint or changing the session's state, while `checkExpiry()` (and the accept and submit paths that call it) still applies expiry.
 
-Migration: All additions and open unions are backward-compatible. Consumers switching exhaustively over `storefrontAnchor.action` / `storefrontAnchor.state` should cover the added account members, and callers replacing explicit `string` annotations on `SubscriptionFacts.status` or `evaluateSubscriptionActionAvailability` may widen from `string` to `SubscriptionLifecycleStatus` / `SubscriptionActionName` (`"..." | (string & {})`). Before: `readonly status: string` and `action: string`; after: `readonly status: SubscriptionLifecycleStatus` and `action: SubscriptionActionName`.
+Migration: All additions and open unions are backward-compatible. Consumers switching exhaustively over `storefrontAnchor.action` / `storefrontAnchor.state` should cover the added account members, and callers replacing explicit `string` annotations on `SubscriptionFacts.status` or `evaluateSubscriptionActionAvailability` may widen from `string` to `SubscriptionLifecycleStatus` / `SubscriptionActionName` (`"..." | (string & {})`). Before: `readonly status: string` and `action: string`; after: `readonly status: SubscriptionLifecycleStatus` and `action: SubscriptionActionName`. `getSnapshot()` on `createQuoteSession` is experimental; callers that relied on it to expire the session (the 1.10.0 behaviour) should call `checkExpiry()` explicitly.
+
+### Hosted renewal refuses a stale due selection
 
 - Refuse a stale hosted renewal selection before any write. `HostedRenewalDue`
   gains the optional `retryAttempt`: the retry generation the due reader
@@ -45,6 +47,8 @@ that selects `retry_scheduled` cycles should set `retryAttempt` to the cycle's
 than passing `null`, which always refuses), and treat
 `renewal_selection_stale` as an expected non-error skip (no failure record, no
 quarantine). No SQL migration.
+
+### Internal refactors
 
 - Internal refactors share the PostgreSQL transaction lifecycle, reuse the hosted
   delivery admission in renewal batches, and break internal import cycles between

@@ -25,6 +25,12 @@
       "changes": [
         {
           "kind": "feature",
+          "summary": "Account timeline states, storefront anchors and decimal offer formatting: canonical account `action` and `state` members on `storefrontAnchor`, `account.*` fixture states, experimental `formatDecimalAmount`, the open unions `SubscriptionLifecycleStatus` and `SubscriptionActionName`, and a pure `createQuoteSession().getSnapshot()` projection (call `checkExpiry()` to apply expiry).",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront"
+        },
+        {
+          "kind": "feature",
           "audience": "npm",
           "summary": "The reader guide's managed-SQL restore runbook (`how-to/operate/run-managed-sql-on-plain-postgresql.md`) now drives the restore through libpq service names (`SOURCE_SERVICE`, `TARGET_SERVICE`)..."
         },
