@@ -128,6 +128,14 @@ export function createDefaultRenewalCyclePolicy<
   };
 }
 
+/**
+ * Reason of the `skipped` result returned when the cycle snapshot's retry
+ * generation differs from the generation the due reader selected
+ * (`HostedRenewalDue.retryAttempt`). Nothing was written; the next due
+ * selection re-reads the cycle at its current generation.
+ */
+export const RENEWAL_SELECTION_STALE_REASON = "renewal_selection_stale";
+
 /** One hosted cycle: admission and stock precede one prepare/execute/finalize. */
 export async function executeRenewalCycle<D extends HostedRenewalDue, CI, IR extends RenewalIntentResult,
   P extends string, N extends string, I extends PaymentExecutionBaseInput,
@@ -152,6 +160,21 @@ export async function executeRenewalCycle<D extends HostedRenewalDue, CI, IR ext
     subscriptionId: due.subscriptionId,
     scheduledAt: due.nextCycleAt,
   });
+  // A decline applied after selection advances the generation: refuse before any write.
+  if (due.retryAttempt !== undefined && due.retryAttempt !== snapshots.retryAttempt) {
+    return {
+      subscriptionId: due.subscriptionId,
+      outcome: "skipped",
+      cycleId: null,
+      cycleNumber: snapshots.cycleNumber,
+      orderId: null,
+      paymentIntentId: null,
+      attemptStatus: null,
+      replayed: false,
+      retryAttempt: snapshots.retryAttempt,
+      reason: RENEWAL_SELECTION_STALE_REASON,
+    };
+  }
   const totalGrossMinor = policy.readTotal(snapshots.orderSnapshot);
   if (totalGrossMinor === null) {
     return policy.failed(due, null, snapshots.cycleNumber, null, null, policy.invalidTotalsReason);

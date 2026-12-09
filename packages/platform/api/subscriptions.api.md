@@ -793,7 +793,7 @@ export declare function assertActiveSubscriptionRepriceAllowed(input: {
 export { renewalIdentity } from "./renewalIdentity.js";
 export { selectCatalogProfileCadence, type CatalogProfileCadenceInput, type CatalogProfileCadenceResult } from "./catalogProfileBinding.js";
 export { NATIVE_SUBSCRIPTION_CAPABILITIES } from "./services.js";
-export { executeRenewalCycle, prepareRenewalAttempt, checkRenewalDeliveryAdmission, createDefaultRenewalCyclePolicy, classifyManagedRenewalPayment } from "./renewalCycleMechanism.js";
+export { executeRenewalCycle, RENEWAL_SELECTION_STALE_REASON, prepareRenewalAttempt, checkRenewalDeliveryAdmission, createDefaultRenewalCyclePolicy, classifyManagedRenewalPayment } from "./renewalCycleMechanism.js";
 export type { RenewalCyclePolicy, ManagedRenewalPaymentEvidence, ManagedRenewalPaymentClassification } from "./renewalCycleMechanism.js";
 export { recordRenewalPreflightBlock, replayRenewalAttempt, declinedRenewalOutcome, requiresActionRenewalOutcome, createDefaultRenewalPreflightPolicy } from "./renewalCycleRefusalMechanism.js";
 export type { RenewalPreflightPolicy, RenewalReplayPolicy, RenewalOutcomePolicy } from "./renewalCycleRefusalMechanism.js";
@@ -2109,6 +2109,13 @@ export interface RenewalCyclePolicy<D extends HostedRenewalDue, CI, IR extends R
 export declare function createDefaultRenewalCyclePolicy<D extends HostedRenewalDue, CI, IR extends RenewalIntentResult, P extends string, I extends PaymentExecutionBaseInput, M extends string | null | undefined, F extends string>(overrides: Pick<RenewalCyclePolicy<D, CI, IR, P, I, M, F>, "validateProvider" | "intentInput" | "identity" | "providerFlow" | "prepareInput" | "executionInput" | "isNotChargeable" | "mandateBlockReason" | "preflight" | "outcome"> & Partial<Omit<RenewalCyclePolicy<D, CI, IR, P, I, M, F>, "replay">> & {
     replay?: Partial<RenewalReplayPolicy>;
 }): RenewalCyclePolicy<D, CI, IR, P, I, M, F>;
+/**
+ * Reason of the `skipped` result returned when the cycle snapshot's retry
+ * generation differs from the generation the due reader selected
+ * (`HostedRenewalDue.retryAttempt`). Nothing was written; the next due
+ * selection re-reads the cycle at its current generation.
+ */
+export declare const RENEWAL_SELECTION_STALE_REASON = "renewal_selection_stale";
 /** One hosted cycle: admission and stock precede one prepare/execute/finalize. */
 export declare function executeRenewalCycle<D extends HostedRenewalDue, CI, IR extends RenewalIntentResult, P extends string, N extends string, I extends PaymentExecutionBaseInput, R extends PaymentExecutionBaseResult & {
     nextActionKind: N | null;
