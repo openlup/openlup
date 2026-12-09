@@ -37,6 +37,21 @@ Migration: Existing `@openlup/platform/storefront` and `@openlup/platform/lifecy
 
 Migration: None; additive exports, non-payment outcome classification, and experimental-to-stable promotion on `@openlup/platform/storefront` and `@openlup/platform/storefront/testing` require no SQL migration or consumer import changes.
 
+### Product Offer JSON-LD and zero-script document checks
+
+- Added `@experimental` `productWithOffersLd` (`ProductOfferFacts`, `ProductOfferLd`, `UnitPriceSpecificationLd`) on `@openlup/platform/marketing`. It builds a Schema.org `Product` node with one `Offer` per purchase mode from server-formatted quote strings, rejects malformed prices, currencies and empty offer lists, and adds a `UnitPriceSpecification` with the billing duration in days to subscription offers.
+- Added `@experimental` `checkStorefrontProductDocument` (`StorefrontDocumentInput`, `StorefrontDocumentCheckResult`, `StorefrontDocumentFinding`, `StorefrontExpectedOffer`) on `@openlup/platform/storefront/testing`. It checks an initial server-rendered HTML response without running client scripts: status, non-empty body, no inline executable scripts, the canonical link, required `data-openlup-value` anchors, and `Offer` JSON-LD that matches the quoted values.
+
+Migration: None; additive experimental exports on `@openlup/platform/marketing` and `@openlup/platform/storefront/testing`.
+
+### Subscription action availability and quote session guards
+
+- Added `@experimental` `evaluateSubscriptionActionAvailability` (`subscriptionFactsSchema`, `SubscriptionFacts`, `SubscriptionActionPolicy`, `SubscriptionActionAvailability`) on `@openlup/platform/storefront`. It evaluates whether one self-service subscription action is visible and enabled, its refusal reason and whether a payment repair route applies, from host-projected facts, a host-declared policy and optional actor authority.
+- Changed experimental `createQuoteSession`: a non-finite clock reading counts as expired, `getSnapshot()` applies expiry in place before it returns, and a subscription-mode quote without `cadenceDays`, `recurringTotal` or at least one disclosure is never acceptable or submittable.
+- Added `@experimental` `agePostgresSubjectRecords` (`AgePostgresSubjectOptions`, `AgePostgresSubjectResult`) on `@openlup/platform/storefront/testing`. It shifts one subject's subscription, cycle, occurrence, dunning and mutable order timestamps backward in one transaction on a disposable test database, and requires `confirmDisposable: true`.
+
+Migration: The additive exports need no change. A store whose quote endpoint returns subscription-mode quotes without `cadenceDays`, `recurringTotal` or disclosures must supply them before `createQuoteSession` allows submission.
+
 ### Stale request clocks in subscription pause writes
 
 - Refuse stale subscription pause lifecycle requests before they can put a
