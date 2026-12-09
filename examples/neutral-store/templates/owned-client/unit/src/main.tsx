@@ -55,7 +55,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     const header = <StoreHeader config={config} locale={locale} />;
     let body: React.ReactElement;
     let isSsr = false;
-    if (route.key === 'home' && path === '/') {
+    if (route.key === 'home') {
       isSsr = true;
       body = <HomeView config={config} locale={locale} products={products} catalogueError={catalogueError} />;
     } else if (route.key === 'catalog') {

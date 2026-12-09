@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build as viteBuild } from 'vite';
 import { checkStorefrontProductDocument } from '@openlup/platform/storefront/testing';
-import { clientForPath, inspectClientBuild, inspectClientBuilds } from '../host/client-builds.ts';
+import { clientForPath, fixtureBuildInputDigest, inspectClientBuild, inspectClientBuilds } from '../host/client-builds.ts';
 import { matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
 import { configurations, defaultConfigurationId } from '../owned/store.config.ts';
 import { market } from '../owned/market.config.ts';
@@ -34,7 +34,12 @@ test('inspectClientBuild permits application/json and application/ld+json inline
     await writeFile(join(dir, 'index.html'), '<!doctype html><html><head><script type="application/ld+json">{}</script><script type="application/json" data-openlup-ssr>{}</script></head><body><div id="root"></div></body></html>');
     const built = await inspectClientBuild(dir, 'owned', true);
     assert.ok(built?.digest.startsWith('sha256:'));
-    for (const bad of ['<script>1</script>', '<script type="text/javascript">1</script>', '<script type="module">1</script>']) {
+    for (const bad of [
+      '<script>1</script>',
+      '<script type="text/javascript">1</script>',
+      '<script type="module">1</script>',
+      '<script type="application/json">{"x":"<!--"}</script><script>alert(1)</script>',
+    ]) {
       await writeFile(join(dir, 'index.html'), `<!doctype html><html><body>${bad}</body></html>`);
       await assert.rejects(() => inspectClientBuild(dir, 'owned', true), /starter_client_inline_script/u);
     }
@@ -81,6 +86,25 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     assert.equal(clientForPath(unit, routes.admin[locale]), 'managed');
     const builds = await inspectClientBuilds(join(target, 'dist'), unit);
     assert.deepEqual(builds.map(b => b.name).sort(), ['managed', 'owned', 'ownedServer']);
+    const beforeDistServerEdit = fixtureBuildInputDigest(target);
+    await writeFile(join(target, 'owned/client/dist-server/extra.js'), '// changed output');
+    assert.equal(fixtureBuildInputDigest(target), beforeDistServerEdit);
+    const viteConfigFn = (await import(pathToFileURL(join(target, 'owned/client/vite.config.mjs')).href)).default;
+    const prevHost = process.env.OPENLUP_DEV_HOST;
+    process.env.OPENLUP_DEV_HOST = 'http://127.0.0.1:4000';
+    try {
+      const cfg = viteConfigFn({ command: 'serve', mode: 'development' });
+      const proxyPattern = Object.keys(cfg.server?.proxy ?? {}).find(k => k !== '/api');
+      assert.ok(proxyPattern);
+      const proxyRe = new RegExp(proxyPattern);
+      assert.equal(proxyRe.test('/'), false);
+      assert.equal(proxyRe.test('/pl'), false);
+      assert.equal(proxyRe.test('/pl/admin'), true);
+      assert.equal(proxyRe.test('/pl/auth/sign-in'), true);
+    } finally {
+      if (prevHost === undefined) delete process.env.OPENLUP_DEV_HOST;
+      else process.env.OPENLUP_DEV_HOST = prevHost;
+    }
 
     child = spawn(process.execPath, ['host/server.ts', '--port', '0'], {
       cwd: target, stdio: ['ignore', 'pipe', 'pipe'],
@@ -141,6 +165,14 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
 
     const account = await fetch(`${origin}${routes.account[locale]}`);
     assert.match(account.headers.get('x-robots-tag') ?? '', /noindex/u);
+    const trailingCart = await fetch(`${origin}${routes.cart[locale]}/`);
+    assert.equal(trailingCart.status, 200);
+    assert.doesNotMatch(await trailingCart.text(), /data-openlup-ssr/u);
+    if (market.locales.includes('pl')) {
+      const plHome = await fetch(`${origin}${routes.home.pl}`);
+      assert.equal(plHome.status, 200);
+      assert.match(await plHome.text(), /<html[^>]*\blang="pl"/u);
+    }
   } finally {
     child?.kill('SIGTERM');
     await rm(target, { recursive: true, force: true });

@@ -49,11 +49,12 @@ function unsupportedSource(file: string): string {
 }
 
 function* htmlScriptPaths(file: string, source: string): Iterable<string> {
-  const tags = /<!--[\s\S]*?(?:-->|$)|<([a-z][^\s/>]*)(?:[^"'<>]|"[^"]*"|'[^']*')*>/giu;
+  const tags = /<!--[\s\S]*?(?:-->|$)|(<script\b(?:[^"'<>]|"[^"]*"|'[^']*')*>)[\s\S]*?(?:<\/script\b[^>]*>|$)/giu;
   const attributes = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gu;
   for (const tag of source.matchAll(tags)) {
-    if (tag[1]?.toLowerCase() !== 'script') continue;
-    const tagAttrs = [...tag[0].slice(7, -1).matchAll(attributes)];
+    const open = tag[1];
+    if (!open) continue;
+    const tagAttrs = [...open.slice(7, -1).matchAll(attributes)];
     const src = tagAttrs.find(([, key]) => key?.toLowerCase() === 'src');
     const path = (src?.[2] ?? src?.[3] ?? src?.[4] ?? '').trim().split(/[?#]/u, 1)[0]!;
     if (path === '') {
@@ -616,6 +617,7 @@ test('htmlScriptPaths allows only non-executable json and ld+json inline scripts
     '<script>window.x=1</script>',
     '<script type="module">console.log(1)</script>',
     '<script type="text/javascript">alert(1)</script>',
+    '<script type="application/json">{"x":"<!--"}</script><script>alert(1)</script>',
   ]) {
     assert.throws(() => [...htmlScriptPaths('owned/client/index.html', unsafe)], /starter_client_inline_script/u);
   }

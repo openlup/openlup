@@ -100,11 +100,12 @@ export async function inspectClientBuild(root: string, name: ClientBuild['name']
   }
   const html = await readFile(target, 'utf8');
   // Quoted values and comments cannot supply a script tag or a src attribute.
-  const tags = /<!--[\s\S]*?(?:-->|$)|<([a-z][^\s/>]*)(?:[^"'<>]|"[^"]*"|'[^']*')*>/giu;
+  const tags = /<!--[\s\S]*?(?:-->|$)|(<script\b(?:[^"'<>]|"[^"]*"|'[^']*')*>)[\s\S]*?(?:<\/script\b[^>]*>|$)/giu;
   const attrs = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gu;
   for (const tag of html.matchAll(tags)) {
-    if (tag[1]?.toLowerCase() !== 'script') continue;
-    const tagAttrs = [...tag[0].slice(7, -1).matchAll(attrs)];
+    const open = tag[1];
+    if (!open) continue;
+    const tagAttrs = [...open.slice(7, -1).matchAll(attrs)];
     const external = tagAttrs.some(([, key, quoted, single, bare]) =>
       key?.toLowerCase() === 'src' && Boolean((quoted ?? single ?? bare)?.trim()));
     const scriptType = tagAttrs.find(([, key]) => key?.toLowerCase() === 'type');

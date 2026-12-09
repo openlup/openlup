@@ -239,7 +239,8 @@ function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: st
 async function renderOwnedSsrDocument(url: URL, path: string, html: string, origin: string, activeConfig: StoreConfig,
   bindings: ApplicationBindings, viteDev?: ViteDevHandle): Promise<{ status: number; html: string } | undefined> {
   const route = resolveRoute(path, activeConfig.market);
-  if (activeConfig.market.locales.some(l => [routes.cart[l], routes.builder[l], routes.completion[l], routes.checkout[l], `${routes.checkout[l]}/status`].includes(path))) return undefined;
+  const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
+  if (activeConfig.market.locales.some(l => [routes.cart[l], routes.builder[l], routes.completion[l], routes.checkout[l], `${routes.checkout[l]}/status`].includes(clean))) return undefined;
   let renderer: SsrRenderFn | undefined;
   if (viteDev?.ssrLoadModule && existsSync(resolve(viteDev.root, 'src/entry-server.tsx'))) {
     const mod = await viteDev.ssrLoadModule('/src/entry-server.tsx');
@@ -262,9 +263,9 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   const headTags = `${rendered.canonicalUrl ? `<link rel="canonical" href="${escapeHtmlAttr(rendered.canonicalUrl)}">` : ''}${rendered.jsonLd ? `<script type="application/ld+json">${rendered.jsonLd}</script>` : ''}<script type="application/json" data-openlup-ssr>${rendered.stateJson}</script>`;
   const doc = html
     .replace(/<html\b([^>]*)>/iu, (_, attrs: string) => `<html${/\blang=/iu.test(attrs) ? attrs.replace(/\blang=(?:"[^"]*"|'[^']*'|[^\s>]+)/iu, `lang="${rendered.lang}"`) : ` lang="${rendered.lang}"${attrs}`}>`)
-    .replace(/<title>[\s\S]*?<\/title>/iu, `<title>${escapeHtmlText(rendered.title)}</title>`)
-    .replace(/<\/head>/iu, `${headTags}</head>`)
-    .replace(/<div\s+id=["']root["']\s*><\/div>/iu, `<div id="root">${rendered.appHtml}</div>`);
+    .replace(/<title>[\s\S]*?<\/title>/iu, () => `<title>${escapeHtmlText(rendered.title)}</title>`)
+    .replace(/<\/head>/iu, () => `${headTags}</head>`)
+    .replace(/<div\s+id=["']root["']\s*><\/div>/iu, () => `<div id="root">${rendered.appHtml}</div>`);
   return { status: rendered.status, html: doc };
 }
 
