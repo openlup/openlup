@@ -1,7 +1,95 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.9.0",
+  "currentVersion": "1.10.0",
   "releases": [
+    {
+      "version": "1.10.0",
+      "previousVersion": "1.9.0",
+      "actionRequired": true,
+      "subpathsAdded": [
+        "@openlup/platform/blob/gcs"
+      ],
+      "symbolsAdded": [
+        "DisplayAmount",
+        "GcsBlobOptions",
+        "GcsBlobStorage",
+        "GcsSignedUploadOptions",
+        "QuoteDisclosure",
+        "QuoteDisclosureKind",
+        "QuoteNotAcceptableReason",
+        "QuoteSession",
+        "QuoteSessionBindings",
+        "QuoteSessionSnapshot",
+        "QuoteView",
+        "SubscriptionCommandRefusalCode",
+        "createGcsBlobStorage",
+        "createQuoteSession",
+        "displayAmountCurrency",
+        "displayAmountSchema",
+        "formatAmount",
+        "parseIsoInstantMs",
+        "projectQuoteView",
+        "quoteSessionFlow",
+        "quoteViewSchema",
+        "toDisplayAmount",
+        "toReportingNumber"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "`openlup-context repo` locates current repository code, tests, SQL and documentation in an OpenLup source checkout"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/blob/gcs",
+          "summary": "Constrained signed PUTs for Cloud Storage"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/lifecycle",
+          "summary": "Added `quoteSessionFlow` to `@openlup/platform/lifecycle`, extended `storefrontAnchor` with pre-checkout quote and selection actions (`refresh_quote`, `sign_in`, `choose_purchase_mode`,...",
+          "migration": "Existing `@openlup/platform/storefront` and `@openlup/platform/lifecycle` consumers require no changes. Stores using `storefrontAnchor` exhaustively should add labels for the new `action` and `state` members (`refresh_quote`, `sign_in`,..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront",
+          "summary": "Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront/testing",
+          "summary": "Added `quoteSessionFlow` to `@openlup/platform/lifecycle`, extended `storefrontAnchor` with pre-checkout quote and selection actions (`refresh_quote`, `sign_in`, `choose_purchase_mode`,...",
+          "migration": "Existing `@openlup/platform/storefront` and `@openlup/platform/lifecycle` consumers require no changes. Stores using `storefrontAnchor` exhaustively should add labels for the new `action` and `state` members (`refresh_quote`, `sign_in`,..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront/testing",
+          "summary": "Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Refuse stale subscription pause lifecycle requests before they can put a newer transition behind pause history. The clock check runs after locking and replay and before recovery cleanup or...",
+          "migration": "Update exhaustive refusal handlers and custom response mappings for the widened unions. The declaration excerpts below show the changed members. - In `@openlup/platform/subscriptions/contracts`, `SubscriptionCommandRefusal` previously..."
+        }
+      ]
+    },
     {
       "version": "1.9.0",
       "previousVersion": "1.8.0",
@@ -94,8 +182,8 @@
       "changes": [
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Fixed `VercelBlobStorage.listDetailed(prefix)` to return blobs and their upload timestamps from every page in provider order. Invalid pagination rejects with `blob_list_pagination_invalid`."
+          "summary": "Fixed `VercelBlobStorage.listDetailed(prefix)` to return blobs and their upload timestamps from every page in provider order. Invalid pagination rejects with `blob_list_pagination_invalid`.",
+          "audience": "npm"
         }
       ]
     },
