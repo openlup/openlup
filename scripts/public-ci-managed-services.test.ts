@@ -3014,6 +3014,11 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     expect(translate(["public", "app_target"], [schema("app_target")], mapped))
       .toThrow("restore/catalogue (setting translation schema app_target)");
     expect(translate(["public", "app_target"], [], mapped)).not.toThrow();
+    // A selected schema named after a role that already exists on the target refuses at preflight (R2A-4).
+    const existing = (roles: string[]) => () => projectAuthority(authority([legacy], [...authority([]).objects, schema("target_only")]),
+      projectorFor(baseMap), hosted, { namespaces: ["public", "target_only"], roleMap: baseMap, existingRoles: roles });
+    expect(existing(["other_role"])).not.toThrow();
+    expect(existing(["other_role", "target_only"])).toThrow("restore/catalogue (setting translation schema target_only)");
     const facts: { logStatementRoles?: string[] } = {};
     projectAuthority(authority([auth]), projectorFor(), hosted, { facts });
     expect(facts.logStatementRoles).toEqual(["supabase_auth_admin"]);
@@ -3191,7 +3196,7 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
       ['SET LOCAL "row_security" = off', "setting change row_security"], ["RESET row_security", "setting change row_security"],
       ["SET LOCAL log_statement = 'none'", "setting change log_statement"], ["SET LOCAL pgaudit.log = 'none'", "setting change pgaudit.log"],
       ["SET LOCAL Cron.x = 1", "setting change cron.x"], ["SET LOCAL hstorex.x = 1", "setting change hstorex.x"],
-      ["SET LOCAL app..x = 1", "setting change"], [String.raw`SET LOCAL U&"row\005Fsecurity" = off`, "setting change"],
+      ["SET LOCAL app..x = 1", "setting change"], [String.raw`SET LOCAL U&"row\005Fsecurity" = off`, "setting change row_security"],
       ["SET LOCAL row_security FROM CURRENT", "setting change row_security"], ["ALTER SYSTEM SET log_min_messages = panic", "setting change log_min_messages"],
       ["ALTER ROLE app_role SET row_security TO off", "setting change row_security"],
       ["SET LOCAL ROLE app_role", "role change"], ["SET SESSION AUTHORIZATION DEFAULT", "role change"], ["RESET SESSION AUTHORIZATION", "role change"],
@@ -3343,5 +3348,73 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
       .toThrow("restore/plan (role setting authority r1 in database: lock_timeout)");
     expect(plan({ objects: [{ key: ["schema", "private", "private", ""], owner: "postgres", explicit: false, acl: [] }, { key: ["r", "private", "t", ""], owner: "r2" }] }))
       .toThrow("restore/target (temporary CREATE with default schema ACL table private.t)");
+  });
+  it("reads Unicode-escaped quoted identifiers by their decoded names (R2B-1)", () => {
+    for (const [body, rule] of [
+      [String.raw`BEGIN PERFORM U&"set\005Fconfig"('role', 'x', true); END`, " set_config "],
+      [String.raw`BEGIN PERFORM pg_catalog.U&"set!005Fconfig" UESCAPE '!'('pgaudit.log', 'x', true); END`, " set_config "],
+      [String.raw`BEGIN UPDATE U&"pg\005Fsettings" SET setting = 'off' WHERE name = 'row_security'; END`, " setting change row_security "],
+      [String.raw`BEGIN INSERT INTO pg_catalog.U&"pg\+00005Fsettings" (name, setting) VALUES ('x', 'y'); END`, " pg_settings write "],
+      [String.raw`BEGIN PERFORM U&"n\0065t".http_post('x'); END`, " excluded schema net "],
+      [String.raw`BEGIN PERFORM U&"\0063ron".schedule('x', 'y'); END`, " excluded schema cron "],
+    ] as const) expect(scan(routine(body))).toThrow("routine 2 public.f()" + rule);
+    // An identifier PostgreSQL would reject refuses rather than read as something else.
+    for (const body of [String.raw`BEGIN PERFORM U&"\12".f(); END`, String.raw`BEGIN PERFORM U&"x" UESCAPE '+'.f(); END`, String.raw`BEGIN PERFORM U&"\D800".f(); END`]) {
+      expect(scan(routine(body))).toThrow("restore/dependency (routine 2 public.f() undecodable identifier)");
+    }
+    // A decoded identifier is no longer a literal: it neither carries a mapped role name nor refuses as one.
+    expect(scan(routine(String.raw`BEGIN PERFORM U&"app\005Fs".x; END`))).not.toThrow();
+    expect(scan(routine(String.raw`BEGIN PERFORM U&"before\005Fowner"; END`))).not.toThrow();
+  });
+
+  it("refuses dynamic SQL functions that run a text query without EXECUTE, without waiver (R2B-2)", () => {
+    for (const call of ["query_to_xml('SELECT 1', true, false, '')", "pg_catalog.query_to_xml_and_xmlschema(q, true, false, '')",
+      "query_to_xmlschema(q, true, false, '')", "cursor_to_xml(c, 1, true, false, '')", "cursor_to_xmlschema(c, true, false, '')",
+      "ts_stat('SELECT v FROM public.t')", "ts_rewrite('a'::tsquery, 'SELECT t, s FROM public.aliases')", "QUERY_TO_XML (q, true, false, '')",
+      String.raw`U&"ts\005Fstat"('SELECT 1')`]) {
+      const object = routine("BEGIN PERFORM " + call + "; END");
+      expect(scan(object)).toThrow(/routine 2 public\.f\(\) dynamic SQL [a-z_]+ [a-f0-9]{64}\)/u);
+      const waiver = { key: object.key, definitionSha256: sha256Bytes(object.definition.sql), waive: ["EXECUTE", "set_config", "unpinned-search-path"], reviewRef: "RV-2" };
+      expect(scan(object, { settingPrefixes: readable, routineExceptions: [waiver] })).toThrow(" dynamic SQL ");
+    }
+    // An argument default runs at call time, so the rendered header is scanned too; the routine's own name is not a call.
+    const header = routine("BEGIN RETURN; END");
+    header.definition.sql = header.definition.sql.replace("public.f()", "public.f(q text DEFAULT query_to_xml('SELECT 1', true, false, ''))");
+    expect(scan(header)).toThrow(" dynamic SQL query_to_xml ");
+    expect(scan(routine("BEGIN RETURN; END", { name: "ts_stat" }))).not.toThrow();
+    for (const body of ["BEGIN UPDATE public.t SET ts_stat = 1; END", "BEGIN PERFORM public.t.query_to_xml; END", "BEGIN PERFORM 'query_to_xml(q)'; END"]) {
+      expect(scan(routine(body))).not.toThrow();
+    }
+  });
+
+  it("joins literal continuation across a newline after vertical tab, as PostgreSQL 17 does (R2A-1)", () => {
+    const view = (literal: string) => ({ key: ["v", "public", "expiring", ""], definition: { definition: " SELECT current_setting(" + literal + ") AS value;" } });
+    for (const gap of ["\v\n", " \t\f\v\r", "\v-- c\n\v"]) {
+      expect(() => settingReaders([view("'app.settings.'" + gap + "'jwt_exp'")], ["app.settings.jwt_exp"]))
+        .toThrow("restore/dependency (dropped setting reader 1 view public.expiring)");
+    }
+    // Without a newline the two literals are not joined, as in PostgreSQL.
+    expect(() => settingReaders([view("'app.settings.'\v'jwt_exp'")], ["app.settings.jwt_exp"])).not.toThrow();
+  });
+
+  it("refuses settings that change how literals are read, without waiver (R2A-2)", () => {
+    for (const name of ["standard_conforming_strings", "escape_string_warning", "Backslash_Quote"]) {
+      for (const statement of ["PERFORM set_config('" + name + "', 'off', true)", "SET LOCAL " + name + " = off"]) {
+        const object = routine("BEGIN " + statement + "; END");
+        const waiver = { key: object.key, definitionSha256: sha256Bytes(object.definition.sql), waive: ["EXECUTE", "set_config"], reviewRef: "RV-3" };
+        expect(scan(object)).toThrow(/ (set_config|setting change [a-z_]+) [a-f0-9]{64}\)/u);
+        expect(scan(object, { settingPrefixes: readable, routineExceptions: [waiver] })).toThrow(/ (set_config|setting change [a-z_]+) [a-f0-9]{64}\)/u);
+      }
+    }
+  });
+
+  it("compares a backslash-decoded plain literal under standard_conforming_strings off (R2B-3)", () => {
+    const view = (literal: string) => ({ key: ["v", "public", "expiring", ""], definition: { definition: " SELECT current_setting(" + literal + ") AS value;" } });
+    for (const literal of [String.raw`'app.settings.jwt\x5fexp'`, String.raw`'app.settings.jwt\137exp'`, String.raw`'APP.settings.jwt\_exp'`]) {
+      expect(() => settingReaders([view(literal)], ["app.settings.jwt_exp"])).toThrow("restore/dependency (dropped setting reader 1 view public.expiring)");
+    }
+    for (const literal of [String.raw`'app.settings.jwt\x5gexp'`, String.raw`'C:\path'`, String.raw`'\u12'`]) {
+      expect(() => settingReaders([view(literal)], ["app.settings.jwt_exp"])).not.toThrow();
+    }
   });
 });

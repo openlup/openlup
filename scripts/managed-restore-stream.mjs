@@ -112,20 +112,50 @@ export function literalValue(tokens, index) {
   if (token?.kind !== "unicode-escape") return null;
   let escape = "\\";
   if (word(tokens[index + 1]) === "UESCAPE") {
-    const marker = tokens[index + 2];
-    // PostgreSQL requires one byte that is not a hex digit, +, a quote or whitespace.
-    if (marker?.kind !== "string" || !/^[\x21-\x7e]$/u.test(marker.value) || /^[0-9A-Fa-f+'"]$/u.test(marker.value)) return undefined;
-    escape = marker.value;
+    if (!uescapeMarker(tokens[index + 2])) return undefined;
+    escape = tokens[index + 2].value;
   }
   return decodeUnicodeEscape(token.raw, escape);
 }
 
+// PostgreSQL's UESCAPE marker: one printable byte that is not a hex digit, +, a quote or whitespace.
+const uescapeMarker = (marker) => marker?.kind === "string" && /^[\x21-\x7e]$/u.test(marker.value)
+  && !/^[0-9A-Fa-f+'"]$/u.test(marker.value);
+
+// A Unicode-escaped quoted identifier (U&"...", optionally with UESCAPE) names
+// the same object as its decoded quoted form, so it is folded into one quoted
+// token before any rule reads it. One PostgreSQL would reject refuses.
+function foldUnicodeIdentifiers(tokens, check, reference) {
+  const folded = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.kind !== "unicode-escape" || !token.identifier) {
+      folded.push(token);
+      continue;
+    }
+    let escape = "\\";
+    let end = token.end;
+    if (word(tokens[index + 1]) === "UESCAPE") {
+      if (!uescapeMarker(tokens[index + 2])) throw new RestoreFailure(check, reference + " undecodable identifier");
+      escape = tokens[index + 2].value;
+      end = tokens[index + 2].end;
+      index += 2;
+    }
+    const value = decodeUnicodeEscape(token.raw, escape);
+    if (!value) throw new RestoreFailure(check, reference + " undecodable identifier");
+    folded.push({ kind: "quoted", value, start: token.start, end });
+  }
+  return folded;
+}
+
 export function sqlTokens(text, reference, { complete = true, check = "stream" } = {}) {
+  let statements;
   try {
-    return tokenizeSecurityDefinerStatements(text, undefined, { requireComplete: complete });
+    statements = tokenizeSecurityDefinerStatements(text, undefined, { requireComplete: complete });
   } catch {
     throw new RestoreFailure(check, reference);
   }
+  return statements.map((tokens) => foldUnicodeIdentifiers(tokens, check, reference));
 }
 
 function nameAt(tokens, index) {

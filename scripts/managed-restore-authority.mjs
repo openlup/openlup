@@ -2,7 +2,7 @@ import { quoteIdent } from "./public-ci-managed-services.mjs";
 import { checkSettings, equal, hash, literal, objectLabel, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
 import { sha256Bytes } from "./managed-restore-input.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
-import { frameArchive, identifier, literalValue, readSettingTokens, sqlTokens, word } from "./managed-restore-stream.mjs";
+import { decodeEscapeString, frameArchive, identifier, literalValue, readSettingTokens, sqlTokens, word } from "./managed-restore-stream.mjs";
 
 export const edgeLabel = ({ role, member, grantor }) => member + " in " + role + " (grantor " + grantor + ")";
 export const membershipKey = ({ role, member, grantor }) => JSON.stringify([role, member, grantor]);
@@ -240,6 +240,9 @@ export function settingReaders(objects, names) {
         const value = literalValue(tokens, index);
         if (value === undefined) throw new RestoreFailure("dependency", reference + " undecodable literal");
         if (value !== null && wanted.has(value.toLowerCase())) throw new RestoreFailure("dependency", reference);
+        // Under standard_conforming_strings = off a plain literal takes backslash escapes too.
+        const legacy = tokens[index].kind === "string" && value.includes("\\") ? decodeEscapeString(value) : undefined;
+        if (legacy !== undefined && wanted.has(legacy.toLowerCase())) throw new RestoreFailure("dependency", reference);
       }
     }
   }
@@ -250,21 +253,22 @@ export function settingReaders(objects, names) {
 // can be current_user on the target: a restored source role or a target role.
 // Unselected source schemas never reach the target; checkSettingGuards checks
 // every target schema against every target role.
-function checkTranslationNames(authority, projector) {
+function checkTranslationNames(authority, projector, existingRoles = []) {
   const selected = authority.objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1]);
   const restoredRoles = new Set(authority.roles.map(({ name }) => name).filter((name) => projector.mapping.get(name)));
-  const targetRoles = new Set([...projector.mapping.values()].filter(Boolean));
+  // Mapped and projected roles, plus every role that already exists on the target.
+  const targetRoles = new Set([...[...projector.mapping.values()].filter(Boolean), ...existingRoles]);
   const clash = selected.find((name) => restoredRoles.has(name) || targetRoles.has(name));
   if (clash !== undefined) throw new RestoreFailure("catalogue", identified("setting translation", "schema " + clash));
 }
 
 export function projectAuthority(authority, projector, profile,
-  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], receipts = [], facts = {} } = {}) {
+  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], receipts = [], facts = {}, existingRoles = [] } = {}) {
   const { role, mapping } = projector;
   const mapAcl = (acl, principal, label) => projectAcl(acl, principal, label);
   const memberships = projectMemberships(authority.memberships, projector, profile);
   const settings = admitSettings(authority.settings, projector, profile, roleMap, receipts);
-  if (settings.translated) checkTranslationNames(authority, projector);
+  if (settings.translated) checkTranslationNames(authority, projector, existingRoles);
   // Target-side guards for the runtime effect of a drop or translation.
   facts.translated = settings.translated;
   facts.logStatementRoles = settings.droppedRows.filter(({ role: name, name: setting }) => name !== null && setting === "log_statement")
@@ -482,8 +486,10 @@ const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, ex
 // Setting prefixes a routine may never set without review: PostgreSQL and
 // target modules whose configuration a placeholder name could otherwise reach.
 const RESERVED_SETTING_PREFIXES = ["plpgsql", "pgaudit", "pg_stat_statements", "auto_explain", "cloudsql"];
-// Settings that change identity or switch off triggers, row security or auditing.
-const SET_CONFIG_DENYLIST = new Set(["role", "session_authorization", "search_path", "session_replication_role", "row_security"]);
+// Settings that change identity, switch off triggers, row security or auditing,
+// or change how later string literals are read.
+const SET_CONFIG_DENYLIST = new Set(["role", "session_authorization", "search_path", "session_replication_role", "row_security",
+  "standard_conforming_strings", "escape_string_warning", "backslash_quote"]);
 const PLAIN_SETTING = /^[A-Za-z_][A-Za-z0-9_.]*$/u;
 const DOTTED_SETTING = /^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$/iu;
 const isSymbol = (token, value) => token?.kind === "symbol" && token.value === value;
@@ -614,6 +620,13 @@ function settingsTableWrite(tokens, index) {
 const settingRule = (name) => ["role", "session_authorization"].includes(name.toLowerCase()) ? "role change"
   : name.toLowerCase() === "search_path" ? "search_path change" : identified("setting change", name);
 
+// Functions that run a query given as text or a cursor: dynamic SQL without an
+// EXECUTE token. Never waivable, unlike EXECUTE.
+const DYNAMIC_SQL_FUNCTIONS = new Set([
+  "query_to_xml", "query_to_xml_and_xmlschema", "query_to_xmlschema", "cursor_to_xml", "cursor_to_xmlschema", "ts_stat", "ts_rewrite",
+]);
+const dynamicCall = (tokens, index) => DYNAMIC_SQL_FUNCTIONS.has(identifier(tokens[index])) && isSymbol(tokens[index + 1], "(");
+
 // `DO` passes only as the action of an INSERT ... ON CONFLICT clause.
 const conflictAction = (tokens, index) => ["NOTHING", "UPDATE"].includes(word(tokens[index + 1]))
   && tokens.slice(0, index).some((token, at) => word(token) === "ON" && word(tokens[at + 1]) === "CONFLICT");
@@ -675,6 +688,7 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
           upsert = true;
         }
         if (keyword === "EXECUTE" && !waived.has("EXECUTE")) refuse("EXECUTE");
+        if (dynamicCall(tokens, index)) refuse("dynamic SQL " + name);
         if (["CALL", "PREPARE", "CREATE"].includes(keyword)) refuse(keyword);
         if (name === "set_config") {
           const call = setConfigCall(tokens, index, settingPrefixes);
@@ -698,6 +712,10 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
         if (mappedLiteral(tokens, index)) refuse("mapped role literal");
       }
     }
+    // The routine's own name precedes the first parenthesis of the rendered header.
+    const open = header.findIndex((token) => isSymbol(token, "("));
+    const headerCall = header.findIndex((_token, index) => index > open && dynamicCall(header, index));
+    if (headerCall >= 0) refuse("dynamic SQL " + identifier(header[headerCall]));
     if (header.some((_token, index) => mappedLiteral(header, index))) refuse("mapped role literal");
     // Admissions without a waiver still print what they let through: names only, never values.
     if (upsert) receipts.push("restore/routine-on-conflict " + JSON.stringify({ key }));

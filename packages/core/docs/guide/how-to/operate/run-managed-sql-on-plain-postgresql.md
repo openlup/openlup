@@ -725,13 +725,17 @@ role's `log_statement`, and translates the database owner's legacy
   constraint that names a dropped setting in a string literal refuses as
   `restore/dependency (dropped setting reader N <object>)`. Escape (`E'...'`)
   and Unicode-escape (`U&'...'`) literals are compared after PostgreSQL decodes
-  them; one PostgreSQL would reject refuses with `undecodable literal`. Move the value
+  them; one PostgreSQL would reject refuses with `undecodable literal`. A plain
+  literal containing a backslash is also compared as it reads with
+  `standard_conforming_strings = off`. Literals separated by whitespace that
+  includes a newline are joined, as PostgreSQL 17 joins them. Move the value
   into a table or configuration your application owns before capture.
 - **Translated path:** the legacy path names `"$user"`. The translation holds
   only while no restored schema has the name of a role that can be the
   current user on the target. Preflight refuses
   `restore/catalogue (setting translation schema <name>)` when a selected
-  source schema has the name of a restored source role or a target role, and
+  source schema has the name of a restored source role, a mapped target role
+  or a role that already exists on the target, and
   preflight and verify refuse when any target schema has the name of a target
   role. Unselected source schemas are not compared.
 - **`log_statement`:** without the dropped Auth role row, Auth statements use
@@ -756,7 +760,8 @@ source row exactly by role, scope, name and value, or it refuses as
 routine's refusal. The rules are `EXECUTE`, `set_config` for a name outside
 the denied list, and `unpinned-search-path` for a non-`SECURITY DEFINER`
 routine with no configured path. Changing roles, row security, replication
-role, `search_path` or any `log_*` setting is never waived. An entry that
+role, `search_path`, string-literal settings or any `log_*` setting is never
+waived. An entry that
 matches no routine refuses, and each used entry prints one
 `restore/routine-exception` receipt line. The role map is bound into `f0.json`,
 so edit it before the pre-fence capture.
@@ -773,12 +778,24 @@ A routine may call `set_config` without an exception only with a custom
 placeholder name: one string literal of dotted identifiers whose prefix is not
 reserved by PostgreSQL modules, the source profile's provider modules, or any
 extension or preloaded library on either side. When either side's preload
-library list is unreadable, every name refuses. The same name rule applies to
+library list is unreadable, every name refuses. A `set_config` call with any
+other plain name, such as `statement_timeout`, needs a `set_config` exception.
+
 `SET`, `SET LOCAL`, `SET SESSION`, `RESET` and `ALTER SYSTEM` in a routine
-body, and to `UPDATE pg_settings SET setting = ... WHERE name = '<name>'`; any
-other `pg_settings` write refuses. A denied name, such as a role, row security,
-replication role, `search_path`, `log_*` or a reserved prefix, refuses and is
-never waived. Each routine admitted with an `ON CONFLICT ... DO` action prints
+body, and `UPDATE pg_settings SET setting = ... WHERE name = '<name>'`, take
+only the refusing half of that rule: a denied name or a dotted name with a
+reserved prefix refuses and is never waived, and any other name passes
+without an exception. Any other `UPDATE`, `INSERT` or `MERGE` on
+`pg_settings` refuses. The scanner reads
+a Unicode-escaped identifier (`U&"..."`, with or without `UESCAPE`) by its
+decoded name for every rule, and refuses one PostgreSQL would reject as
+`undecodable identifier`. Functions that run a query given as text or a cursor,
+`query_to_xml`, `query_to_xml_and_xmlschema`, `query_to_xmlschema`,
+`cursor_to_xml`, `cursor_to_xmlschema`, `ts_stat` and `ts_rewrite`, refuse as
+`dynamic SQL <name>` in a body or argument default and are never waived. A
+denied name, such as a role, row security, replication role, `search_path`,
+`standard_conforming_strings`, `escape_string_warning`, `backslash_quote`,
+`log_*` or a reserved prefix, refuses and is never waived. Each routine admitted with an `ON CONFLICT ... DO` action prints
 one `restore/routine-on-conflict` receipt line, and each routine that sets a
 custom placeholder prints one `restore/routine-placeholder` line with the
 placeholder names, never their values.
