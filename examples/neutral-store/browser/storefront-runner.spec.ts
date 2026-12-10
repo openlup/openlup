@@ -1490,15 +1490,16 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       submitSelector: `[${attribute.action}="${action.place_order}"]`,
     };
     await assertQuoteTermsPresented(page, termsOptions);
+    const boundedTerms = { ...termsOptions, timeoutMs: 1_500 };
     for (const hiddenSelector of ['[data-quote-shipping]', '[data-openlup-value="tax_amount"]', '[data-openlup-value="payable_total"]']) {
       const styleTag = await page.addStyleTag({ content: `${hiddenSelector} { display: none !important; }` });
-      await assertRejectsControl(() => assertQuoteTermsPresented(page, termsOptions));
+      await assertRejectsControl(() => assertQuoteTermsPresented(page, boundedTerms));
       await styleTag.evaluate(node => { if (node instanceof Element) node.remove(); });
     }
     await page.evaluate(() => {
       document.querySelector('[data-openlup-value="payable_total"]')?.remove();
     });
-    await assertRejectsControl(() => assertQuoteTermsPresented(page, termsOptions));
+    await assertRejectsControl(() => assertQuoteTermsPresented(page, boundedTerms));
 
     let patchedSub = false;
     const patchSubQuote: Parameters<Page['route']>[1] = async route => {
@@ -1529,7 +1530,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       };
       await assertQuoteTermsPresented(page, subTermsOptions);
       await page.addStyleTag({ content: '[data-openlup-value="recurring_total"] { display: none !important; }' });
-      await assertRejectsControl(() => assertQuoteTermsPresented(page, subTermsOptions));
+      await assertRejectsControl(() => assertQuoteTermsPresented(page, { ...subTermsOptions, timeoutMs: 1_500 }));
     } finally {
       await page.unroute(`**${actionPath('offer.validate')}`, patchSubQuote);
     }

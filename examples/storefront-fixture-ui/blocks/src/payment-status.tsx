@@ -48,6 +48,10 @@ function refusalMessage(code: string, text?: string | undefined): string {
   }
 }
 
+export function formatOrderStatus(rawStatus: string): string {
+  return orderStatusLabels[rawStatus] ?? rawStatus.replaceAll('_', ' ');
+}
+
 /** Buyer-facing summary extracted from payment or action result details without raw JSON or internal tokens. */
 function Details({ value }: { value: unknown }) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -55,7 +59,7 @@ function Details({ value }: { value: unknown }) {
   const orderRef = isNonEmptyString(record.orderRef) ? record.orderRef : undefined;
   const rawStatus = isNonEmptyString(record.status) ? record.status
     : isNonEmptyString(record.state) ? record.state : undefined;
-  const statusLabel = rawStatus ? (orderStatusLabels[rawStatus] ?? rawStatus.replaceAll('_', ' ')) : undefined;
+  const statusLabel = rawStatus ? formatOrderStatus(rawStatus) : undefined;
   if (!orderRef && !statusLabel) return null;
   return <div className="details" data-payment-details="">
     {orderRef && <p>Order reference: <span data-order-ref="">{orderRef}</span></p>}
@@ -207,7 +211,7 @@ function ActionForm({ label, anchor, outcome, methods, state: output, locale, se
 }
 
 /** The controls of one payment action descriptor. */
-export function ActionControls({ flow, item, locale = 'en' }: { flow: CheckoutFlow; item: PaymentAction; locale?: Locale }) {
+export function ActionControls({ flow, item, locale }: { flow: CheckoutFlow; item: PaymentAction; locale: Locale }) {
   switch (item.kind) {
     case 'retry_inline_unavailable': return <Refusal code={item.code} />;
     case 'buyer_link':

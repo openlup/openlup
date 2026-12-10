@@ -209,6 +209,14 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     assert.match(hardenedHtml, /<div data-shell="1" class="app" id='root' data-after="2"><header class="store-header">/u);
     await writeFile(ownedIndex, origIndex);
 
+    const termsResponse = await fetch(`${origin}${routes.terms[locale]}`);
+    assert.equal(termsResponse.status, 200);
+    const termsHtml = await termsResponse.text();
+    const ssrStateMatch = termsHtml.match(/<script type="application\/json" data-openlup-ssr>([\s\S]*?)<\/script>/u);
+    assert.ok(ssrStateMatch?.[1], 'terms SSR includes state JSON');
+    const termsState = JSON.parse(ssrStateMatch[1]) as { offersBySku?: Record<string, unknown[]> };
+    assert.ok(termsState.offersBySku?.[product.sku]?.length, 'terms SSR populates offersBySku for SPA navigation');
+
     const missing = await fetch(`${origin}${productPath('missing-product-slug', locale)}`);
     assert.equal(missing.status, 404);
     assert.match(await missing.text(), /404|not found|nie znaleziono/iu);
