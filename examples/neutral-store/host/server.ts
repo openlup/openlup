@@ -638,7 +638,9 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
     if (connectionString) {
       const { composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
-      const configuredTaxAdapter = await loadOwnedTaxQuoteAdapter();
+      const configuredTaxAdapter = typeof loadOwnedTaxQuoteAdapter === 'function'
+        ? await loadOwnedTaxQuoteAdapter()
+        : undefined;
       const taxBindingOption = configuredTaxAdapter
         ? config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
           ? { taxLifecycle: (await import('./us-exclusive-tax.ts')).createUsTaxLifecycleBridge({ config, adapter: configuredTaxAdapter }) }
