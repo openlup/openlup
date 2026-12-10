@@ -234,13 +234,17 @@ const SIMPLE_SETTING = new Map([
 export const settingIdentity = ({ role, database, name }) =>
   (role === null ? "database" : role + (database ? " in database" : "")) + ": " + name;
 
+// The value grammar of a setting name; unknown names have none.
+export const settingValueAllowed = (name, value) => {
+  const allowed = TIMEOUT_SETTING.test(name) ? /^\d+(?:ms|s|min|h|d)?$/u : SIMPLE_SETTING.get(name);
+  return Boolean(allowed?.test(value)) && !(name === "search_path" && value.endsWith(","));
+};
+
 // Only rows that will be written are checked: admitSettings calls this after
 // excluded roles' rows are discarded and provider rows are dropped or translated.
 export function checkSettings(settings, ordinals = settings.map((_row, index) => index)) {
   for (const [index, entry] of settings.entries()) {
-    const { name, value } = entry;
-    const allowed = TIMEOUT_SETTING.test(name) ? /^\d+(?:ms|s|min|h|d)?$/u : SIMPLE_SETTING.get(name);
-    if (!allowed?.test(value) || name === "search_path" && value.endsWith(",")) {
+    if (!settingValueAllowed(entry.name, entry.value)) {
       throw new RestoreFailure("catalogue", identified("setting " + (ordinals[index] + 1), settingIdentity(entry)));
     }
   }

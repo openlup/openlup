@@ -1,5 +1,5 @@
 import { quoteIdent } from "./public-ci-managed-services.mjs";
-import { aclDefault, canonical, checkSettings, equal, hash, literal, objectLabel, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
+import { aclDefault, canonical, checkSettings, equal, hash, literal, objectLabel, settingIdentity, settingValueAllowed, sortRows } from "./managed-restore-catalog.mjs";
 import { sha256Bytes } from "./managed-restore-input.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
 import { decodeEscapeString, frameArchive, identifier, literalValue, readSettingTokens, sqlTokens, word } from "./managed-restore-stream.mjs";
@@ -892,6 +892,17 @@ const DYNAMIC_SQL_FUNCTIONS = new Set([
 ]);
 const dynamicCall = (tokens, index) => DYNAMIC_SQL_FUNCTIONS.has(identifier(tokens[index])) && isSymbol(tokens[index + 1], "(");
 
+// Routine-level settings besides search_path, by stored name (TimeZone in its
+// canonical case). Built-in names take the role-setting value grammar; the
+// trigram threshold is a number in [0, 1] and passes only while pg_trgm is
+// installed on the source, so the restored target has it too (G1C-33).
+const ROUTINE_SETTINGS = new Map([
+  ...["statement_timeout", "lock_timeout", "idle_in_transaction_session_timeout", "TimeZone"]
+    .map((name) => [name, (value) => settingValueAllowed(name, value)]),
+  ["pg_trgm.similarity_threshold", (value, extensions) => /^(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)$/u.test(value)
+    && extensions.some(({ name }) => name === "pg_trgm")],
+]);
+
 // `DO` passes only as the action of an INSERT ... ON CONFLICT clause.
 const conflictAction = (tokens, index) => ["NOTHING", "UPDATE"].includes(word(tokens[index + 1]))
   && tokens.slice(0, index).some((token, at) => word(token) === "ON" && word(tokens[at + 1]) === "CONFLICT");
@@ -921,9 +932,15 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
     let upsert = false;
     const placeholders = new Set();
     if (!["sql", "plpgsql"].includes(definition.language) || definition.kind === "a") refuse("language");
-    const settings = definition.settings ?? [];
-    const searchPath = settings[0]?.startsWith("search_path=") ? settings[0].slice("search_path=".length) : null;
-    if (settings.length > 1 || settings.length && searchPath === null) refuse("settings");
+    // Routine-level SET clauses: one search_path plus the closed list of ROUTINE_SETTINGS (G1C-33).
+    let searchPath = null;
+    const routineSettings = [];
+    for (const entry of definition.settings ?? []) {
+      const [name, value] = [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)];
+      if (name === "search_path" && searchPath === null) searchPath = value;
+      else if (ROUTINE_SETTINGS.get(name)?.(value, extensions)) routineSettings.push(name);
+      else refuse("settings");
+    }
     // pg_get_functiondef renders a SQL-standard body at the start of its own
     // line, after any routine-level SET clauses.
     const body = definition.parsed ? /^(?:BEGIN ATOMIC|RETURN)\b[\s\S]*/mu.exec(definition.sql)?.[0] : definition.body;
@@ -989,6 +1006,7 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
     // Admissions without a waiver still print what they let through: names only, never values.
     if (upsert) receipts.push("restore/routine-on-conflict " + JSON.stringify({ key }));
     if (placeholders.size) receipts.push("restore/routine-placeholder " + JSON.stringify({ key, names: [...placeholders].sort() }));
+    if (routineSettings.length) receipts.push("restore/routine-setting " + JSON.stringify({ key, names: routineSettings.sort() }));
   }
   for (const [index, entry] of routineExceptions.entries()) {
     if (!used.has(index)) {

@@ -3304,6 +3304,34 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     }
   });
 
+  it("admits routine-level SET only for the closed list with valid values (G1C-33)", () => {
+    const withSettings = (settings: string[]) => {
+      const object = routine("BEGIN RETURN; END");
+      return { ...object, definition: { ...object.definition, settings } };
+    };
+    const trgm = [{ name: "pg_trgm", version: "1.6" }];
+    const run = (settings: string[], extensions: object[] = trgm, receipts: string[] = []) => () =>
+      inspectRoutineBodies([schemaRow, withSettings(settings)], scanner, hosted, [], new Set(), extensions, { settingPrefixes: readable, receipts });
+    const receipts: string[] = [];
+    expect(run(["search_path=public, pg_temp", "lock_timeout=5s", "statement_timeout=30000", "idle_in_transaction_session_timeout=1min",
+      "TimeZone=Europe/Warsaw", "pg_trgm.similarity_threshold=0.2"], trgm, receipts)).not.toThrow();
+    expect(receipts).toEqual(['restore/routine-setting {"key":["routine","public","f",""],"names":["TimeZone","idle_in_transaction_session_timeout",'
+      + '"lock_timeout","pg_trgm.similarity_threshold","statement_timeout"]}']);
+    // The path may follow another setting; the threshold takes the closed interval.
+    for (const settings of [["TimeZone=UTC", "search_path=pg_catalog"], ["search_path=pg_catalog", "pg_trgm.similarity_threshold=1"],
+      ["search_path=pg_catalog", "pg_trgm.similarity_threshold=0"]]) {
+      expect(run(settings)).not.toThrow();
+    }
+    for (const [settings, extensions] of [
+      [["search_path=pg_catalog", "work_mem=64MB"]], [["search_path=pg_catalog", "role=app_role"]], [["search_path=pg_catalog", "row_security=off"]],
+      [["search_path=pg_catalog", "log_statement=none"]], [["search_path=pg_catalog", "app.unknown=x"]], [["search_path=pg_catalog", "lock_timeout=soon"]],
+      [["search_path=pg_catalog", "timezone=UTC"]], [["search_path=pg_catalog", "TimeZone=UTC; x"]], [["search_path=pg_catalog", "pg_trgm.similarity_threshold=2"]],
+      [["search_path=pg_catalog", "pg_trgm.similarity_threshold=0.2"], []], [["search_path=pg_catalog", "search_path=public"]],
+    ] as const) {
+      expect(run([...settings], extensions ? [...extensions] : trgm)).toThrow("routine 2 public.f() settings ");
+    }
+  });
+
   it("names the refused routine's rule and digest, and profile, authority and target refusals' identities (G1C-11)", () => {
     const digest = (object: { definition: { sql: string } }) => sha256Bytes(object.definition.sql);
     for (const [body, rule] of [["BEGIN CALL public.p(); END", "CALL"], ["BEGIN PREPARE q AS SELECT 1; END", "PREPARE"],

@@ -7,8 +7,12 @@ CREATE FUNCTION public.fixture_set_member_role(key integer, value text) RETURNS 
 BEGIN
   UPDATE public.fixture_members SET role = value WHERE k = key;
 END $$;
+-- Routine-level settings from the closed list.
+CREATE FUNCTION public.fixture_bounded() RETURNS integer LANGUAGE sql SET search_path = pg_catalog SET lock_timeout = '5s'
+  SET statement_timeout = 30000 SET TimeZone = 'UTC' SET pg_trgm.similarity_threshold = 0.2 AS 'SELECT 1';
 RESET ROLE;
 -- undo
+DROP FUNCTION public.fixture_bounded();
 DROP FUNCTION public.fixture_set_member_role(integer, text);
 DROP TABLE public.fixture_members;
 DROP FUNCTION public.fixture_temp_path();

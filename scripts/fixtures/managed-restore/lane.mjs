@@ -1118,7 +1118,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         ["excluded-setting"], ["upsert-routine"],
         // Composite types, view options and constraint triggers match their catalogue rendering (G1C-27).
         ["composite-type"], ["view-options"], ["constraint-trigger"],
-        // A pinned path may end with pg_temp (G1C-31); an UPDATE may assign a column named role (G1C-32).
+        // A pinned path may end with pg_temp (G1C-31); an UPDATE may assign a column named role (G1C-32);
+        // a routine may set the closed list of settings (G1C-33).
         ["routine-settings"],
       ]) {
         const { changes: [change], undo } = fault(file);
