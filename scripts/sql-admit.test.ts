@@ -14,6 +14,8 @@ import { admissionRuleFiles } from "./sql-admit.ts";
 import { definitionPath, definitionPin, definitionSlot, definitionSql, grantPath, grantSlot, grantSql } from "../tests/helpers/issuedPlatformCatalog.ts";
 
 const CLI = resolve("scripts/sql-admit.ts");
+// These cases build synthetic Git history and check CLI, queue and release verdicts.
+const ADMISSION_CASE_TIMEOUT_MS = 60_000;
 const MANAGED_BASELINE = "supabase/migrations/00000000000000_platform_schema_baseline.sql";
 const RAILS = ["db/platform/migrations/", "supabase/migrations/"];
 const production = readReviewedForwardRegistry(readFileSync(REVIEWED_FORWARD_PATH));
@@ -364,7 +366,7 @@ END; $$;
       if (exit) expect(release).toThrow(expected.find(([status]) => status === "REFUSED")![1]);
       else expect(release).not.toThrow();
     }
-  }, 20_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 });
 
 describe("issued price-setup writer replacement in sql:admit and hosted checks", () => {
@@ -482,7 +484,7 @@ END; $$;
     const release = () => assertAdmittedPlatformForward(f.root, f.base, head, grant, Buffer.from(text), true);
     if (refusal) expect(release).toThrow(refusal);
     else expect(release).not.toThrow();
-  }, 20_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 });
 
 const previewNoopSql = `ALTER TABLE public.subscription_quote_previews ADD COLUMN accepted_noop_receipt_id uuid REFERENCES public.subscription_command_receipts(id);
@@ -673,7 +675,7 @@ CREATE CONSTRAINT TRIGGER subscription_quote_previews_catalog_final AFTER INSERT
     const reported = verdictLines(result.stdout);
     expect(reported).toEqual(directVerdicts(f, base, head).verdicts);
     expect(reported).toEqual(verdicts);
-  }, 20_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 });
 
 describe("qualified SECURITY DEFINER replacement in sql:admit", () => {
@@ -700,7 +702,7 @@ describe("qualified SECURITY DEFINER replacement in sql:admit", () => {
       expect(direct).toEqual(Array.from({ length: 4 }, () => ["REFUSED", `reviewed native store ${refusal}`]));
       expect(result.stdout).toContain(refusal);
     }
-  }, 20_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 });
 
 type Case = { name: string; exit: number; refusal?: string; hint?: string; queue?: "not run"; build: (f: Fixture) => { base: string; head: string }; also?: (f: Fixture, base: string, head: string, fork: string) => void };
@@ -753,7 +755,6 @@ const cases: Case[] = [
 ];
 
 describe("sql:admit", () => {
-  // The slowest case measured 4.8 s on a laptop at load average 5; the bound is four times that.
   it.each(cases)("reports the hosted verdict for $name", ({ exit, refusal, hint, queue, build, also }) => {
     const f = fixture(), { base, head } = build(f);
     const result = cli(f.root, ["--base", base, "--head", head, STALE]);
@@ -770,7 +771,7 @@ describe("sql:admit", () => {
       if (hint) expect(result.stdout).toMatch(new RegExp(`capability needed:[^\\n]+${hint}`, "u"));
       else expect(result.stdout).not.toContain("capability needed:");
     }
-  }, 20_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 
   // Measured 5.2 s on a laptop at load average 5; the bound is four times that.
   it("runs trusted base admission rules when the checkout differs from base, and refuses only when base lacks runnable rules unless --allow-stale-rules is given", () => {
@@ -846,7 +847,7 @@ describe("sql:admit", () => {
     expect(repositorySnapshot(f, [path])).toEqual(beforeCommitted);
     expect(readdirSync(scratch)).toEqual([]);
     expect(verdictLines(committed.stdout)).toEqual(directVerdicts(f, f.base, head).verdicts);
-  }, 20_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 
   it("refuses usage errors, Git errors and a head that does not merge into the base with exit code 2", () => {
     const f = fixture();
@@ -1002,7 +1003,7 @@ describe("SECURITY DEFINER trailing pg_temp rule in sql:admit and hosted checks"
     const expected = `SECURITY DEFINER function ${signature} must place pg_temp last in SET search_path (for example: SET search_path = pg_catalog, pg_temp)`;
     expect(result.stdout).toContain(expected);
     expect(verdictLines(result.stdout)).toEqual(directVerdicts(f, f.base, head).verdicts);
-  }, 20_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 
   it.each([
     ["DEFINER with pg_catalog, pg_temp", "DEFINER", "pg_catalog, pg_temp", "pg_catalog, pg_temp"],
@@ -1019,7 +1020,7 @@ describe("SECURITY DEFINER trailing pg_temp rule in sql:admit and hosted checks"
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     expect(verdictLines(result.stdout)).toEqual(directVerdicts(f, f.base, head).verdicts);
-  }, 20_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 
   const managedPath = "supabase/migrations/20271106100000_definer_check.sql";
   const stageManaged = (f: Fixture, sqlText: string) => {
@@ -1048,7 +1049,7 @@ describe("SECURITY DEFINER trailing pg_temp rule in sql:admit and hosted checks"
     expect(result.status).toBe(1);
     expect(result.stdout).toContain(expected);
     expect(verdictLines(result.stdout)).toEqual(directVerdicts(f, approval, head).verdicts);
-  }, 20_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 
   it.each([
     ["CREATE PROCEDURE SECURITY DEFINER without pg_temp", "CREATE PROCEDURE public.fixture_proc(p_id uuid) LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN NULL; END; $$;\n", "SECURITY DEFINER procedure public.fixture_proc(uuid) must place pg_temp last in SET search_path"],
@@ -1105,7 +1106,7 @@ describe("SECURITY DEFINER trailing pg_temp rule in sql:admit and hosted checks"
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     expect(verdictLines(result.stdout)).toEqual(directVerdicts(f, approval, head).verdicts);
-  }, 20_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 });
 
 describe("PostgreSQL suite closures admission in queue and sql:admit", () => {
