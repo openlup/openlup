@@ -2957,6 +2957,8 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     roles: roleRows.map(({ name }) => ({ name })), memberships: [], settings, objects, defaults: [],
   });
   const LEGACY_PATH = '"$user", public, extensions';
+  // The hosted database owner's path as stored: a quoted element with a literal backslash.
+  const STORED_PATH = String.raw`"\$user", public, extensions`;
 
   it("checks only the settings rows the restore writes (G1C-1)", () => {
     const excluded = row("dashboard_user", "pgrst.db_schemas", "public, graphql_public");
@@ -2970,12 +2972,12 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     }
   });
 
-  it("drops or translates only exactly pinned provider settings and guards their runtime effect (G1C-2)", () => {
+  it("drops or translates only exactly pinned provider settings and guards their runtime effect (G1C-2, G1C-34)", () => {
     const receipts: string[] = [];
     const preload = row("authenticator", "session_preload_libraries", "supautils, safeupdate");
     const jwt = row(null, "app.settings.jwt_exp", "3600");
     const auth = row("supabase_auth_admin", "log_statement", "none");
-    const legacy = row("postgres", "search_path", LEGACY_PATH);
+    const legacy = row("postgres", "search_path", STORED_PATH);
     const admitted = admit([preload, jwt, auth, legacy], baseMap, receipts);
     expect(admitted.settings).toEqual([row("after_admin", "search_path", "public, extensions")]);
     expect(admitted.dropped).toEqual(["app.settings.jwt_exp", "log_statement", "session_preload_libraries"]);
@@ -2991,6 +2993,9 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
       [row("authenticator", "session_preload_libraries", "supautils, safeupdate", true), "restore/profile (provider setting 1 authenticator in database: session_preload_libraries)"],
       [row("supabase_auth_admin", "log_statement", "all"), "restore/profile (provider setting 1 supabase_auth_admin: log_statement)"],
       [row("postgres", "search_path", '"$user", public,extensions'), "restore/profile (provider setting 1 postgres: search_path)"],
+      // The pin compares the stored bytes exactly: the form without the backslash refuses (G1C-34).
+      [row("postgres", "search_path", LEGACY_PATH), "restore/profile (provider setting 1 postgres: search_path)"],
+      [row("postgres", "search_path", String.raw`"\\$user", public, extensions`), "restore/profile (provider setting 1 postgres: search_path)"],
     ] as const) expect(() => admit([variant])).toThrow(refusal);
     const shape = (entry: object) => profileShape({ ...hosted, providerSettings: [entry] });
     expect(shape({ role: null, database: true, name: "app.settings.jwt_exp", value: null })).toBe(true);
@@ -3056,7 +3061,7 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     }
     // projectAuthority scans the dropped names only; the translated path is not scanned.
     const pathReader = { ...view, definition: { definition: " SELECT current_setting('search_path') AS value;" } };
-    expect(() => projectAuthority(authority([row("postgres", "search_path", LEGACY_PATH)]), projectorFor(), hosted, { definitions: [pathReader], namespaces: ["public"] })).not.toThrow();
+    expect(() => projectAuthority(authority([row("postgres", "search_path", STORED_PATH)]), projectorFor(), hosted, { definitions: [pathReader], namespaces: ["public"] })).not.toThrow();
     expect(() => projectAuthority(authority([row(null, "app.settings.jwt_exp", "60")]), projectorFor(), hosted, { definitions: [policy] }))
       .toThrow("restore/dependency (dropped setting reader 1 policy expiring on public.fixture)");
   });
