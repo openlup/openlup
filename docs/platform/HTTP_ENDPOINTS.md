@@ -7,7 +7,7 @@ and the [source map](SOURCE_MAP.md).
 
 | Host or source family | Where to start | What the listing tells you |
 | --- | --- | --- |
-| Public reference OCI | [Dockerfile](../../Dockerfile) and [static host](../../server/runtime/public-reference/serve-static.ts) | The default image mounts the static host and `GET` and `HEAD /healthz`. |
+| Public reference OCI | [Dockerfile](../../Dockerfile) and [static host](../../server/runtime/public-reference/serve-static.ts) | The default image serves the reference pages and runtime health. |
 | Optional reference profiles | [Reference host](../../server/runtime/public-reference/serve.ts) | The subscription, identity and operations compositions select different routes. Communications takes routes from its admitted module. |
 | Neutral starter | [Starter host](../../examples/neutral-store/host/server.ts) and [PostgreSQL composition](../../examples/neutral-store/host/native-composition.ts) | Preview, database and fixture select different bindings for the same action names. |
 | General Node runtime | [Runtime routing order](../../packages/platform/src/http/runtime.ts) | Application-owned entrypoints, BFF dispatch and schedules are opt-in. |
@@ -38,7 +38,7 @@ installed package version.
 
 ## Find the owner
 
-- `/healthz` goes to the static reference host. The starter uses `GET /api/config`
+- The static reference host owns runtime health. The starter uses `GET /api/config`
   for its HTTP health probe.
 - `/api/cron/subscription-sweep` goes to its source handler and adjacent test.
   The public reference and neutral starter do not register that HTTP job.
@@ -53,11 +53,15 @@ installed package version.
 <!-- http-endpoints:start -->
 ## Public reference and optional profiles
 
-The standard public reference has `GET /healthz` and `HEAD /healthz`. The [static-host tests](../../server/runtime/public-reference/serve.test.ts) exercise health and excluded API paths.
+The public OCI rows come from the [capability manifest](../../config/public-reference-capability-manifest.json) and [site route manifest](../../config/public-reference-site-routes.json). The [static-host tests](../../server/runtime/public-reference/serve.test.ts) exercise HTML, health and excluded API paths.
 The BFF rows below are opt-in. For the disposable subscription and identity hosts, selection uses `OPENLUP_REFERENCE_PROFILE` and the profile's startup admission. Operations takes host-supplied bindings. Communications takes routes from its supplied admission object.
 
 | HTTP route | Purpose and conditions | Profile and witness |
 | --- | --- | --- |
+| `GET /` | Serve the built HTML page | Public OCI [source](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/serve.test.ts) |
+| `HEAD /` | Serve the built HTML page with headers only | Public OCI [source](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/serve.test.ts) |
+| `GET /items/field-notes` | Serve the built HTML page | Public OCI [source](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/serve.test.ts) |
+| `HEAD /items/field-notes` | Serve the built HTML page with headers only | Public OCI [source](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/serve.test.ts) |
 | `GET /healthz` | Report liveness with a JSON body | Public OCI [source](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/serve.test.ts) |
 | `HEAD /healthz` | Report liveness with headers only | Public OCI [source](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/serve.test.ts) |
 | `GET /api/bff/catalog/items` | Read the reference catalogue | Subscription [source](../../server/runtime/public-reference/subscriptionProfile.ts) · [test](../../server/runtime/public-reference/subscriptionProfile.test.ts) |
@@ -171,9 +175,11 @@ Use POST for the starter paths below. The general admission class comes from the
 
 | Method and path | Purpose | Availability | Host |
 | --- | --- | --- | --- |
+| `POST /api/actions/<operation>` | Dispatch an adopter-supplied `store.*` operation | Declared in the adopter's `owned/host-mount.ts`. The mount selects public, customer or operator admission. | [dispatch](../../examples/neutral-store/host/server.ts) · [mount guide](../../examples/neutral-store/docs/customization.md#add-a-store-operation) · [mount and admission](../../examples/neutral-store/host/store-operations.ts) · [test](../../examples/neutral-store/test/store-operations.test.ts) |
 | `GET /api/config` | Read browser configuration and probe the starter HTTP listener | Standard starter | [source](../../examples/neutral-store/host/server.ts) |
 | `GET /api/payment-element.js` | Load the browser payment form binding, or an empty export in sandbox | Standard starter | [source](../../examples/neutral-store/host/server.ts) |
 | `POST /api/webhooks/{provider}` | Receive payment events | Requires a selected provider adapter | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `GET /` | Redirect a visitor without a fixture session into the initial fixture state | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) · [test](../../examples/neutral-store/test/fixture-host.test.ts) |
 | `GET /api/fixtures/states` | List test states | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
 | `POST /api/fixtures/state` | Select a test state for the browser session | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
 | `POST /api/fixtures/outcome` | Supply a scripted outcome | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
@@ -181,8 +187,6 @@ Use POST for the starter paths below. The general admission class comes from the
 | `GET /api/fixtures/state/{id}` | Open a test state | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
 | `GET /api/fixtures/scenario/{id}` | Open a complete test scenario | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
 | `GET /api/fixtures/observer` | Read fixture evidence for a test subject | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
-
-Fixture mode can also redirect `GET /` into an initial test session. Its route witness is the fixture host test linked above.
 
 Examples with their own listeners include `POST /drafts` in [own-stack](../../examples/own-stack/app.mjs) ([witness](../../examples/own-stack/verify.test.mjs)) and temporary `GET /{id}/start`, `GET /{id}/return` and `GET /{id}/done` in the [payment qualification tool](../../examples/neutral-store/host/provider-qualification.ts). These listeners belong to the examples.
 
@@ -215,7 +219,7 @@ These paths identify source entrypoints. The default OCI does not mount them. Re
 | `/api/cron/reorder-reminder` | GET, POST | Process reorder reminders | [source](../../api/cron/reorder-reminder.ts) · [test](../../api/cron/reorder-reminder.test.ts) |
 | `/api/cron/review-request` | GET, POST | Queue requests for order reviews | [source](../../api/cron/review-request.ts) · [test](../../api/cron/review-request.test.ts) |
 | `/api/cron/subscription-auto-resume` | GET, POST | Resume eligible subscriptions after a scheduled pause | [source](../../api/cron/subscription-auto-resume.ts) · [test](../../api/cron/subscription-auto-resume.test.ts) |
-| `/api/cron/subscription-sweep` | GET, POST | Close stale provisional subscriptions and release associated resources | [source](../../api/cron/subscription-sweep.ts) · [test](../../api/cron/subscription-sweep.test.ts) |
+| `/api/cron/subscription-sweep` | GET, POST | Close stale provisional subscriptions and release associated resources. Requires host registration, cron bearer authorization and `COMMERCE_SUBSCRIPTION_SWEEP_ENABLED` before sweep work. | [source](../../api/cron/subscription-sweep.ts) · [test](../../api/cron/subscription-sweep.test.ts) |
 | `/api/csp-report` | POST | Receive content security policy violation reports | [source](../../api/csp-report.ts) · [test](../../api/csp-report.test.ts) |
 | `/api/ops/cron-audit` | GET | Read cron execution history | [source](../../api/ops/cron-audit.ts) |
 | `/api/ops/platform-watchdog` | GET, POST | Evaluate platform alerts and optionally record or notify | [source](../../api/ops/platform-watchdog.ts) · [test](../../api/ops/platform-watchdog.test.ts) |

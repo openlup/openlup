@@ -10,10 +10,13 @@ const starterFixture = `${starter}/host/fixture-mode.ts`;
 const native = `${starter}/host/native-composition.ts`;
 const reference = "server/runtime/public-reference";
 const referenceHost = `${reference}/serve.ts`;
+const staticHost = `${reference}/serve-static.ts`;
+const capabilities = "config/public-reference-capability-manifest.json";
+const siteRoutes = "config/public-reference-site-routes.json";
 const identityPolicy = "server/runtime/auth/referenceIdentityPolicy.ts";
 
 type Note = { purpose: string; condition?: string };
-type Route = { address: string; method: string; source: string };
+type Route = { address: string; method: string; source: string; witness?: string };
 
 function notes(text: string): Map<string, Note> {
   const result = new Map<string, Note>();
@@ -152,7 +155,7 @@ const entryNotes = notes(`
 /api/cron/reorder-reminder | Process reorder reminders
 /api/cron/review-request | Queue requests for order reviews
 /api/cron/subscription-auto-resume | Resume eligible subscriptions after a scheduled pause
-/api/cron/subscription-sweep | Close stale provisional subscriptions and release associated resources
+/api/cron/subscription-sweep | Close stale provisional subscriptions and release associated resources | Requires host registration, cron bearer authorization and \`COMMERCE_SUBSCRIPTION_SWEEP_ENABLED\` before sweep work
 /api/csp-report | Receive content security policy violation reports
 /api/ops/cron-audit | Read cron execution history
 /api/ops/platform-watchdog | Evaluate platform alerts and optionally record or notify
@@ -161,6 +164,7 @@ const entryNotes = notes(`
 `);
 
 const starterExtras = notes(`
+GET / | Redirect a visitor without a fixture session into the initial fixture state | Fixture
 GET /api/config | Read browser configuration and probe the starter HTTP listener
 GET /api/payment-element.js | Load the browser payment form binding, or an empty export in sandbox
 POST /api/webhooks/{provider} | Receive payment events | Requires a selected provider adapter
@@ -176,6 +180,7 @@ GET /api/fixtures/observer | Read fixture evidence for a test subject | Fixture
 const relativeLink = (path: string) => posix.relative(posix.dirname(HTTP_ENDPOINTS_PATH), path) + (path.endsWith("/") ? "/" : "");
 const link = (path: string, label = "source") => `[${label}](${relativeLink(path)})`;
 const read = (root: string, path: string) => readFileSync(join(root, path), "utf8");
+const methodLiterals = (expression: string) => [...expression.matchAll(/"([A-Z]+)"/gu)].map(([, method]) => method!);
 
 function inventoryRows<T>(entries: T[], key: (entry: T) => string, metadata: Map<string, Note>, render: (entry: T, note: Note) => string): string[] {
   const seen = new Set<string>();
@@ -189,6 +194,33 @@ function inventoryRows<T>(entries: T[], key: (entry: T) => string, metadata: Map
   const missing = [...metadata.keys()].filter((name) => !seen.has(name));
   if (missing.length) throw new Error(`Stale HTTP catalogue notes: ${missing.join(", ")}`);
   return rows;
+}
+
+function staticReferenceRows(root: string): string[] {
+  const { capabilities: declared } = JSON.parse(read(root, capabilities)) as {
+    capabilities: { id: string; methods: string[]; routes: string[] }[];
+  };
+  const site = JSON.parse(read(root, siteRoutes)) as { routes: { path: string }[] };
+  const source = read(root, staticHost);
+  const healthPath = /if \(pathname === "([^"]+)"\) \{\s+const body = health\(current\.env\)/u.exec(source)?.[1];
+  const gate = /if \(((?:request\.method === "[A-Z]+"(?:\s*\|\|\s*)?)+)\) return true;/u.exec(source)?.[1];
+  const methods = methodLiterals(gate ?? "");
+  const witness = `${link(staticHost)} · ${link(`${reference}/serve.test.ts`, "test")}`;
+  return inventoryRows(declared, (entry) => entry.id, notes(`
+reference-catalog | Serve the built HTML page
+runtime-health | Report liveness
+`), (entry, note) => {
+    const addresses = entry.id === "runtime-health" ? [healthPath] : site.routes.map((route) => route.path);
+    if (!methods.length || !addresses.every(Boolean)
+      || JSON.stringify([...entry.routes].sort()) !== JSON.stringify(addresses.sort())
+      || JSON.stringify([...entry.methods].sort()) !== JSON.stringify([...methods].sort())) {
+      throw new Error(`Public reference capability ${entry.id} disagrees with ${staticHost} or ${siteRoutes}`);
+    }
+    return entry.routes.flatMap((address) => entry.methods.map((method) => {
+      const body = method === "HEAD" ? " with headers only" : entry.id === "runtime-health" ? " with a JSON body" : "";
+      return `| \`${method} ${address}\` | ${note.purpose}${body} | Public OCI ${witness} |`;
+    })).join("\n");
+  });
 }
 
 function referenceRows(root: string): string[] {
@@ -238,18 +270,24 @@ function starterExtraRows(root: string): string[] {
   const hostSource = read(root, starterHost);
   const fixtureSource = read(root, starterFixture);
   const entries: Route[] = [];
-  for (const [, address, method] of hostSource.matchAll(/url\.pathname === '(\/api\/[^']+)' && request\.method === '(\w+)'/gu)) {
-    entries.push({ address: address!, method: method!, source: starterHost });
+  const apiPaths = new Map([...hostSource.matchAll(/^const (\w+) = ['"](\/api\/[^'"]+)['"];/gmu)]
+    .map(([, name, path]) => [name!, path!]));
+  const methodAndPath = /url\.pathname === (?:['"](\/api\/[^'"]+)['"]|(\w+))\s*&&\s*request\.method === ['"]([A-Z]+)['"]|request\.method === ['"]([A-Z]+)['"]\s*&&\s*url\.pathname === (?:['"](\/api\/[^'"]+)['"]|(\w+))/gu;
+  for (const branch of hostSource.matchAll(methodAndPath)) {
+    const [, literal, name, method, reversedMethod, reversedLiteral, reversedName] = branch;
+    const address = literal ?? reversedLiteral ?? apiPaths.get((name ?? reversedName)!);
+    if (address) entries.push({ address, method: (method ?? reversedMethod)!, source: starterHost });
   }
-  for (const [, identifier, method] of hostSource.matchAll(/url\.pathname === (\w+) && request\.method === '(\w+)'/gu)) {
-    const path = new RegExp(`^const ${identifier} = '(/api/[^']+)';`, "mu").exec(hostSource)?.[1];
-    if (path) entries.push({ address: path, method: method!, source: starterHost });
-  }
+  entries.sort((left, right) => left.address.localeCompare(right.address, "en"));
   for (const [, path] of read(root, native).matchAll(/path: `(\/api\/webhooks\/\$\{[^}]+\})`/gu)) {
     entries.push({ address: path!.replace(/\$\{[^}]+\}/u, "{provider}"), method: "POST", source: native });
   }
   const prefix = /^const prefix = '([^']+)';/mu.exec(fixtureSource)?.[1];
   if (!prefix) throw new Error("Missing fixture route prefix in HTTP catalogue");
+  const initial = /if \(request\.method === '([A-Z]+)' && url\.pathname === '([^']+)' && !readSession\(/u.exec(fixtureSource);
+  if (initial) {
+    entries.push({ address: initial[2]!, method: initial[1]!, source: starterFixture, witness: `${starter}/test/fixture-host.test.ts` });
+  }
   for (const [, path, method] of fixtureSource.matchAll(/if \(url\.pathname === `\$\{prefix\}([\w-]+)`\) \{\s+if \(request\.method !== '(\w+)'\)/gu)) {
     entries.push({ address: prefix + path, method: method!, source: starterFixture });
   }
@@ -258,19 +296,52 @@ function starterExtraRows(root: string): string[] {
   }
   const observer = /export const fixtureObserverAddress = `\$\{prefix\}([^`]+)`/u.exec(fixtureSource)?.[1];
   if (observer) entries.push({ address: prefix + observer, method: "GET", source: starterFixture });
-  return inventoryRows(entries, (entry) => `${entry.method} ${entry.address}`, starterExtras, (entry, note) =>
-    `| \`${entry.method} ${entry.address}\` | ${note.purpose} | ${note.condition ?? "Standard starter"} | ${link(entry.source)} |`);
+  return inventoryRows(entries, (entry) => `${entry.method} ${entry.address}`, starterExtras, (entry, note) => {
+    const witness = entry.witness ? ` · ${link(entry.witness, "test")}` : "";
+    return `| \`${entry.method} ${entry.address}\` | ${note.purpose} | ${note.condition ?? "Standard starter"} | ${link(entry.source)}${witness} |`;
+  });
 }
 
-const standaloneMethods = new Map([
-  ["/api/auth-send-email", "POST"],
-  ["/api/csp-report", "POST"],
-  ["/api/cron/accounting-ksef-status", "GET"],
-  ["/api/cron/commerce-reservation-sweep", "POST"],
-  ["/api/ops/cron-audit", "GET"],
-  ["/api/ops/platform-watchdog", "GET, POST"],
-  ["/api/unsubscribe", "GET"],
+const delegatedMethodGuards = new Map([
+  ["/api/auth-send-email", "packages/platform/src/communications/authSendEmailHook.ts"],
+  ["/api/ops/cron-audit", "server/ops/cronAudit.ts"],
+  ["/api/ops/platform-watchdog", "server/ops/platformWatchdog.ts"],
 ]);
+
+const deniedMethodGuard = /\bif \(((?:req\.method !== "[A-Z]+"\s*&&\s*)*req\.method !== "[A-Z]+")\)/u;
+
+function standaloneMethods(root: string, address: string, sourcePath: string): string {
+  const owner = delegatedMethodGuards.get(address) ?? sourcePath;
+  const source = read(root, owner);
+  const guard = deniedMethodGuard.exec(source)?.[1];
+  if (guard) return methodLiterals(guard).join(", ");
+  if (owner !== sourcePath || ["/api/csp-report", "/api/unsubscribe", "/api/cron/promotion-claim-sweep"].includes(address)) {
+    throw new Error(`Missing HTTP catalogue method guard in ${owner}`);
+  }
+  if (!address.startsWith("/api/cron/")) return "Host-defined";
+  if (source.includes("runManagedSweepCron")) {
+    const runner = "api/_cron/managedSweepCron.ts";
+    const allowed = /allowedMethods:\s*\[([^\]]+)\]/u.exec(source)?.[1]
+      ?? /const allowedMethods = options\.allowedMethods \?\? \[([^\]]+)\]/u.exec(read(root, runner))?.[1];
+    const methods = methodLiterals(allowed ?? "");
+    if (methods.length) return methods.join(", ");
+    throw new Error(`Missing HTTP catalogue method list in ${sourcePath} or ${runner}`);
+  }
+  if (source.includes("runAccountingCron")) {
+    const runner = "api/_cron/accountingJobRunner.ts";
+    const kind = /runAccountingCron\(req, "([^"]+)"\)/u.exec(source)?.[1];
+    const policy = /const methodAllowed = kind === "([^"]+)"\s*\? ([^\n]+)\s*:\s*([^;]+);/u.exec(read(root, runner));
+    if (kind && policy) {
+      const methods = methodLiterals((kind === policy[1] ? policy[2] : policy[3])!);
+      if (methods.length) return methods.join(", ");
+    }
+    throw new Error(`Missing HTTP catalogue accounting method policy in ${sourcePath} or ${runner}`);
+  }
+  const cronGuard = "packages/platform/src/scheduler/cronGuard.ts";
+  const cronMethods = deniedMethodGuard.exec(read(root, cronGuard))?.[1];
+  if (!cronMethods) throw new Error(`Missing HTTP catalogue method guard in ${cronGuard}`);
+  return methodLiterals(cronMethods).join(", ");
+}
 
 // Keep adapter-specific names in their owning source files. The documentation
 // describes those entrypoints by purpose, and checkout search can open the file
@@ -296,8 +367,8 @@ function sourceInventory(root: string) {
   const direct = entries.filter((entry) => entryNotes.has(entry.address));
   const sourceRows = inventoryRows(direct, (entry) => entry.address, entryNotes, (entry, note) => {
     const evidence = filesByPath.has(entry.witness) ? ` · ${link(entry.witness, "test")}` : "";
-    const methods = standaloneMethods.get(entry.address) ?? (entry.address.startsWith("/api/cron/") ? "GET, POST" : "Host-defined");
-    return `| \`${entry.address}\` | ${methods} | ${note.purpose} | ${link(entry.source)}${evidence} |`;
+    const methods = standaloneMethods(root, entry.address, entry.source);
+    return `| \`${entry.address}\` | ${methods} | ${note.purpose}${note.condition ? `. ${note.condition}.` : ""} | ${link(entry.source)}${evidence} |`;
   });
   const adapterEntries = entries.filter((entry) => !entryNotes.has(entry.address)).map(({ address }) => {
     const suffix = [...adapterEntryNotes.keys()].filter((name) => address.endsWith(`-${name}`))
@@ -322,11 +393,10 @@ export function renderHttpEndpointCatalogue(root: string): string {
   const { sourceRows, adapterRows } = sourceInventory(root);
   const lines = [
     "## Public reference and optional profiles", "",
-    `The standard public reference has \`GET /healthz\` and \`HEAD /healthz\`. The ${link(`${reference}/serve.test.ts`, "static-host tests")} exercise health and excluded API paths.`,
+    `The public OCI rows come from the ${link(capabilities, "capability manifest")} and ${link(siteRoutes, "site route manifest")}. The ${link(`${reference}/serve.test.ts`, "static-host tests")} exercise HTML, health and excluded API paths.`,
     "The BFF rows below are opt-in. For the disposable subscription and identity hosts, selection uses `OPENLUP_REFERENCE_PROFILE` and the profile's startup admission. Operations takes host-supplied bindings. Communications takes routes from its supplied admission object.", "",
     "| HTTP route | Purpose and conditions | Profile and witness |", "| --- | --- | --- |",
-    `| \`GET /healthz\` | Report liveness with a JSON body | Public OCI ${link(`${reference}/serve-static.ts`)} · ${link(`${reference}/serve.test.ts`, "test")} |`,
-    `| \`HEAD /healthz\` | Report liveness with headers only | Public OCI ${link(`${reference}/serve-static.ts`)} · ${link(`${reference}/serve.test.ts`, "test")} |`,
+    ...staticReferenceRows(root),
     ...referenceRows(root), "",
     "## Starter actions", "",
     `The registry declares **${actions.length}** managed actions.`, "",
@@ -335,8 +405,8 @@ export function renderHttpEndpointCatalogue(root: string): string {
     ...actions, "",
     "### Other starter routes", "",
     "| Method and path | Purpose | Availability | Host |", "| --- | --- | --- | --- |",
+    `| \`POST /api/actions/<operation>\` | Dispatch an adopter-supplied \`store.*\` operation | Declared in the adopter's \`owned/host-mount.ts\`. The mount selects public, customer or operator admission. | ${link(starterHost, "dispatch")} · ${link(`${starter}/docs/customization.md#add-a-store-operation`, "mount guide")} · ${link(`${starter}/host/store-operations.ts`, "mount and admission")} · ${link(`${starter}/test/store-operations.test.ts`, "test")} |`,
     ...starterExtraRows(root), "",
-    "Fixture mode can also redirect `GET /` into an initial test session. Its route witness is the fixture host test linked above.", "",
     `Examples with their own listeners include \`POST /drafts\` in ${link("examples/own-stack/app.mjs", "own-stack")} (${link("examples/own-stack/verify.test.mjs", "witness")}) and temporary \`GET /{id}/start\`, \`GET /{id}/return\` and \`GET /{id}/done\` in the ${link(`${starter}/host/provider-qualification.ts`, "payment qualification tool")}. These listeners belong to the examples.`, "",
     "## Standalone source entrypoints", "",
     "These paths identify source entrypoints. The default OCI does not mount them. Read the handler for its allowed methods, job gates and authorization. Cron schedule selection belongs to the host.", "",

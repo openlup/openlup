@@ -1,7 +1,7 @@
 import { createSourceReleaseContract } from "./oss-source-release-contract.ts";
 import { execFileSync, spawnSync, type ExecFileSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -558,31 +558,90 @@ describe("strict documentation base attribution", () => {
 });
 
 describe("HTTP endpoint catalogue", () => {
+  const starterHost = "examples/neutral-store/host/server.ts";
+  const staticHost = "server/runtime/public-reference/serve-static.ts";
+  const capabilityManifest = "config/public-reference-capability-manifest.json";
+  const siteManifest = "config/public-reference-site-routes.json";
+  const unsubscribe = "api/unsubscribe.ts";
+  const roots: string[] = [];
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true });
+  });
+
+  function catalogueFixture(): string {
+    const root = mkdtempSync(join(tmpdir(), "openlup-http-catalogue-"));
+    roots.push(root);
+    for (const file of [
+      HTTP_ENDPOINTS_PATH, "examples/neutral-store/shared/operation-types.ts",
+      "examples/neutral-store/host", "server/runtime/public-reference",
+      "server/runtime/auth/referenceIdentityPolicy.ts", "server/ops/cronAudit.ts", "server/ops/platformWatchdog.ts",
+      capabilityManifest, siteManifest, "api",
+      "packages/platform/src/communications/authSendEmailHook.ts", "packages/platform/src/scheduler/cronGuard.ts",
+    ]) {
+      cpSync(join(ROOT, file), join(root, file), { recursive: true });
+    }
+    return root;
+  }
+
+  function replace(root: string, file: string, before: string, after: string): void {
+    const source = readFileSync(join(root, file), "utf8");
+    expect(source).toContain(before);
+    write(root, file, source.replaceAll(before, after));
+  }
+
   it("keeps literal search targets and the authored page around the generated inventory", () => {
     const catalogue = renderHttpEndpointCatalogue(ROOT);
     expect(catalogue).toBe(readFileSync(join(ROOT, HTTP_ENDPOINTS_PATH), "utf8"));
     for (const address of [
-      "GET /healthz", "/api/cron/subscription-sweep", "/api/actions/operator.hold",
+      "GET /healthz", "HEAD /healthz", "GET /", "HEAD /", "GET /items/field-notes", "HEAD /items/field-notes",
+      "POST /api/actions/<operation>", "/api/cron/subscription-sweep", "/api/actions/operator.hold",
       "/api/actions/offer.validate", "/api/actions/tracking.read", "GET /api/bff/admin/platform/pipeline",
     ]) {
       expect(catalogue).toContain(`\`${address}\``);
     }
+    expect(catalogue).toContain("Requires host registration, cron bearer authorization and `COMMERCE_SUBSCRIPTION_SWEEP_ENABLED` before sweep work");
+    expect(catalogue).toMatch(/\| `GET \/` \| Redirect [^\n]+fixture-mode\.ts[^\n]+fixture-host\.test\.ts/u);
+    expect(catalogue).toMatch(/\| `POST \/api\/actions\/<operation>` [^\n]+store-operations\.ts[^\n]+store-operations\.test\.ts/u);
   });
 
   it("requires a purpose note when a declaration changes", () => {
-    const root = mkdtempSync(join(tmpdir(), "openlup-http-catalogue-"));
-    try {
-      for (const file of [
-        HTTP_ENDPOINTS_PATH, "examples/neutral-store/shared/operation-types.ts",
-        "examples/neutral-store/host",
-      ]) {
-        cpSync(join(ROOT, file), join(root, file), { recursive: true });
-      }
-      const contracts = join(root, "examples/neutral-store/shared/operation-types.ts");
-      writeFileSync(contracts, readFileSync(contracts, "utf8").replace("['operator.hold',", "['operator.holdNew',"));
-      expect(() => renderHttpEndpointCatalogue(root)).toThrow("Missing or duplicate HTTP catalogue entry: operator.holdNew");
-    } finally {
-      rmSync(root, { force: true, recursive: true });
-    }
+    const root = catalogueFixture();
+    replace(root, "examples/neutral-store/shared/operation-types.ts", "['operator.hold',", "['operator.holdNew',");
+    expect(() => renderHttpEndpointCatalogue(root)).toThrow("Missing or duplicate HTTP catalogue entry: operator.holdNew");
+  });
+
+  it.each([
+    [staticHost, 'pathname === "/healthz"', 'pathname === "/ready"', "Public reference capability runtime-health disagrees"],
+    [staticHost, 'request.method === "HEAD"', 'request.method === "POST"', "Public reference capability reference-catalog disagrees"],
+    [siteManifest, '"/items/field-notes"', '"/items/handbook"', "Public reference capability reference-catalog disagrees"],
+    [starterHost, "url.pathname === '/api/config' && request.method === 'GET'",
+      "request.method === 'POST' && url.pathname === '/api/config-v2'", "Missing or duplicate HTTP catalogue entry: POST /api/config-v2"],
+  ])("detects source drift in %s", (file, before, after, diagnostic) => {
+    const root = catalogueFixture();
+    replace(root, file, before, after);
+    expect(() => renderHttpEndpointCatalogue(root)).toThrow(diagnostic);
+  });
+
+  it("uses changed public routes when the manifests and the static host agree", () => {
+    const root = catalogueFixture();
+    replace(root, staticHost, 'pathname === "/healthz"', 'pathname === "/ready"');
+    replace(root, capabilityManifest, '"/healthz"', '"/ready"');
+    for (const manifest of [capabilityManifest, siteManifest]) replace(root, manifest, '"/items/field-notes"', '"/items/handbook"');
+    const catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue).toContain("| `GET /ready` |");
+    expect(catalogue).toContain("| `HEAD /items/handbook` |");
+    expect(catalogue).not.toContain("| `GET /healthz` |");
+  });
+
+  it("derives standalone methods and requires a note for a renamed neutral entrypoint", () => {
+    const root = catalogueFixture();
+    replace(root, unsubscribe, 'req.method !== "GET"', 'req.method !== "POST"');
+    replace(root, "api/_cron/managedSweepCron.ts", 'options.allowedMethods ?? ["GET", "POST"]', 'options.allowedMethods ?? ["POST"]');
+    const catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue).toContain("| `/api/unsubscribe` | POST |");
+    expect(catalogue).toContain("| `/api/cron/subscription-sweep` | POST |");
+    renameSync(join(root, unsubscribe), join(root, "api/opt-out.ts"));
+    expect(() => renderHttpEndpointCatalogue(root)).toThrow("Stale HTTP catalogue notes: /api/unsubscribe");
   });
 });
