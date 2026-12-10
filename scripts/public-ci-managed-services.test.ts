@@ -12,9 +12,9 @@ import { aclDefault, checkExtensionInventory, checkExtensionRoot, checkSettings,
 import { archiveGrammar, archiveToc, frameArchive, inspectArchiveAcl, readSettingTokens, sqlTokens } from "./managed-restore-stream.mjs";
 import {
   admitSettings, inspectProfile, inspectRoutineBodies, projectAuthority, projectRoles, proveFenceDelta, providerOwnerSchemas, providerSideKeys,
-  roleGrantSql, roleRevokeSql, selectSchemas, settingPrefixDenylist, settingReaders, triggerSignature,
+  restoreBypassPolicies, roleGrantSql, roleRevokeSql, selectSchemas, settingPrefixDenylist, settingReaders, triggerSignature,
 } from "./managed-restore-authority.mjs";
-import { applyTarget, checkSettingGuards, checkTranslatedCells, compareDeclaredTarget, inspectTarget, targetPlan, withPredefined } from "./managed-restore-target.mjs";
+import { applyTarget, checkSettingGuards, checkTranslatedCells, compareDeclaredTarget, inspectTarget, providerRecorded, targetPlan, withPredefined } from "./managed-restore-target.mjs";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
@@ -3484,6 +3484,14 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
       schemaMember("pg_net", "net"), member("pg_net", "net", "net.http_get(text)")])).not.toThrow();
     expect(inspect([net], [schemaMember("pg_net", "extensions")])).toThrow("restore/profile (excluded extension member 1 pg_net: schema extensions)");
     expect(inspect([net], [schemaMember("pg_net", '"net"x')])).toThrow("restore/profile (excluded extension member 1 pg_net: schema");
+    // PostgreSQL's quote_ident quotes a name containing $, so pg_identify_object reports "net$x" quoted.
+    const dollar = { ...hosted, excludedExtensions: hosted.excludedExtensions.map((entry: { name: string }) =>
+      entry.name === "pg_net" ? { ...entry, schemas: ["net$x"] } : entry) };
+    const inspectDollar = (identity: string) => () => inspectProfile({ extensions: [net], eventTriggers: [], roles: [], objects: [],
+      extensionMembers: [schemaMember("pg_net", identity)] }, dollar, declarations);
+    expect(inspectDollar('"net$x"')).not.toThrow();
+    // The unquoted form is not the excluded schema; its refusal withholds the unsafe identity.
+    expect(inspectDollar("net$x")).toThrow("restore/profile (excluded extension member 1)");
     // Every other namespace-less member kind PostgreSQL 17 records for an extension refuses.
     for (const [type, identity] of [["event trigger", "x"], ["language", "x"], ["foreign-data wrapper", "x"], ["server", "x"],
       ["access method", "x"], ["transform", "for net.t language plpgsql"]]) {
@@ -3728,5 +3736,226 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
       roles: hosted.roles.map((role: { name: string }) => role.name === name ? { ...role, providerAttributes } : role) });
     expect(withAttributes("anon", ["createDb"])).toBe(true);
     for (const value of [["super"], ["bypass"], [], ["createDb", "createDb"], "createDb"]) expect(withAttributes("anon", value)).toBe(false);
+  });
+});
+
+describe("managed restore BYPASSRLS translation, provider grantor and stream forms (G1C-22..G1C-29)", () => {
+  const database = { owner: "postgres", comment: null, explicit: false, acl: [] };
+  const role = (name: string, overrides: object = {}) => ({ name, bootstrap: false, super: false, inherit: true, createRole: false, createDb: false,
+    login: false, replication: false, bypass: false, connectionLimit: -1, validUntil: null, comment: null, ...overrides });
+  const bypassPolicy = { command: "*", permissive: true, using: "true", check: "true" };
+  const edge = (roleName: string, member: string, grantor: string, overrides: object = {}) => ({
+    role: roleName, member, grantor, admin: false, inherit: true, set: false, ...overrides });
+  const plan = ({ roles = [] as object[], existing = [] as object[], memberships = [] as object[], targetEdges = [] as object[], objects = [] as object[],
+    settings = [] as object[], definitions = [] as object[], translations = [] as string[], mapping = new Map<string, string>(), ordered = memberships,
+    bypassPolicies = undefined as object[] | undefined, targetProfile = "cloudsql" } = {}) => targetPlan(
+    { signature: { name: "postgres", bootstrap: "cloudsqladmin" }, settings: ["work_mem"],
+      catalogue: { roles: existing, memberships: targetEdges, settings: [], objects: [], database } },
+    { roles, memberships, objects, defaults: [], database, settings, ...(bypassPolicies ? { bypassPolicies } : {}) }, ordered,
+    { bypassTranslations: translations }, { mapping, role: (name: string) => name, grantor: (name: string) => name }, { targetProfile }, definitions);
+  const table = (schema: string, name: string, definition: object = { rls: true, force: false }) => ({ key: ["r", schema, name, ""], definition });
+  const policy = (schema: string, tableName: string, name: string, definition: object = bypassPolicy) => ({ key: ["policy", schema, tableName, name], definition });
+  const subjects = (schema: string, tableName: string, name: string, names: (string | null)[]) => ({ key: ["policy", schema, tableName, name], owner: null, subjects: names });
+  const schemaRow = (name: string) => ({ key: ["schema", name, name, ""], owner: "postgres", explicit: true, acl: [] });
+  const bypass = { roles: [role("r1", { bypass: true })], translations: ["source_role"], mapping: new Map([["source_role", "r1"]]) };
+
+  it("translates BYPASSRLS through exact bypass policies in any schema (G1C-22)", () => {
+    const definitions = [table("private", "t"), policy("private", "t", "openlup_bypass_source_role")];
+    const objects = [schemaRow("private"), { key: ["r", "private", "t", ""], owner: "postgres" }, subjects("private", "t", "openlup_bypass_source_role", ["r1"])];
+    expect(plan({ ...bypass, definitions, objects }).expected.roles).toEqual([expect.objectContaining({ name: "r1", bypass: false })]);
+    expect(() => plan({ ...bypass, definitions: [table("private", "t")], objects })).toThrow("restore/target (BYPASSRLS behavior r1 on table private.t)");
+  });
+
+  it("admits an inheriting member only while it is itself a translated role (G1C-23)", () => {
+    const roles = [role("r1", { bypass: true }), role("r2", { bypass: true })];
+    const mapping = new Map([["source_role", "r1"], ["other_role", "r2"]]);
+    const inherited = [edge("r1", "r2", "postgres")];
+    expect(plan({ roles, mapping, translations: ["source_role", "other_role"], memberships: inherited }).expected.roles.map(({ bypass: flag }) => flag))
+      .toEqual([false, false]);
+    // r2's own translation fails, so r1's inheriting member is not translated; r2's own failure comes first.
+    expect(() => plan({ roles, mapping, translations: ["source_role"], memberships: inherited })).toThrow("restore/target (BYPASSRLS attributes r2: not translated)");
+    expect(() => plan({ ...bypass, memberships: [edge("r1", "m1", "postgres")] })).toThrow("restore/target (BYPASSRLS attributes r1: inheriting member m1)");
+    expect(() => plan({ ...bypass, memberships: [edge("r1", "m1", "postgres", { inherit: false })] })).not.toThrow();
+    // Chains collapse: r3 inherits r2, which is not translated.
+    const chain = [role("r1", { bypass: true }), role("r3", { bypass: true })];
+    expect(() => plan({ roles: chain, mapping: new Map([["source_role", "r1"], ["third", "r3"]]), translations: ["source_role", "third"],
+      memberships: [edge("r1", "r3", "postgres"), edge("r3", "r2", "postgres")] })).toThrow("restore/target (BYPASSRLS attributes r1: inheriting member r3)");
+  });
+
+  it("refuses a restrictive policy only when it reaches the translated role (G1C-24)", () => {
+    const restrictive = { command: "*", permissive: false, using: "false", check: null };
+    const base = [table("app", "t"), policy("app", "t", "openlup_bypass_source_role"), policy("app", "t", "narrow", restrictive)];
+    const objects = (names: (string | null)[]) => [schemaRow("app"), { key: ["r", "app", "t", ""], owner: "postgres" },
+      subjects("app", "t", "openlup_bypass_source_role", ["r1"]), subjects("app", "t", "narrow", names)];
+    expect(() => plan({ ...bypass, definitions: base, objects: objects(["other"]) })).not.toThrow();
+    for (const names of [[null], ["r1"], ["other", "r1"]]) {
+      expect(() => plan({ ...bypass, definitions: base, objects: objects(names) })).toThrow("restore/target (BYPASSRLS behavior r1 on table app.t)");
+    }
+    // A role r1 inherits on the planned graph, from the source or on the target.
+    const withParent = { ...bypass, roles: [...bypass.roles, role("parent")] };
+    expect(() => plan({ ...withParent, definitions: base, objects: objects(["parent"]), memberships: [edge("parent", "r1", "postgres")] }))
+      .toThrow("restore/target (BYPASSRLS behavior r1 on table app.t)");
+    expect(() => plan({ ...withParent, definitions: base, objects: objects(["parent"]), memberships: [edge("parent", "r1", "postgres", { inherit: false })] }))
+      .not.toThrow();
+    expect(() => plan({ ...bypass, definitions: base, objects: objects(["parent"]), existing: [role("parent")],
+      targetEdges: [edge("parent", "r1", "cloudsqladmin")] })).toThrow("restore/target (BYPASSRLS behavior r1 on table app.t)");
+  });
+
+  it("records the exact bypass policy for each provider-owned row-security table from source facts (G1C-25)", () => {
+    const profile = { roles: [{ name: "owner_role", providerOwner: true }], bypassTranslations: ["service", "unused"] };
+    const mapping = new Map([["owner_role", "owner_role"], ["service", "svc"], ["unused", "u"]]);
+    const objects = [
+      { key: ["r", "auth", "a", ""], owner: "owner_role", definition: { rls: true }, extension: null },
+      { key: ["r", "auth", "b", ""], owner: "owner_role", definition: { rls: true }, extension: null },
+      { key: ["policy", "auth", "b", "openlup_bypass_service"], definition: bypassPolicy },
+      { key: ["r", "auth", "c", ""], owner: "owner_role", definition: { rls: false }, extension: null },
+      { key: ["r", "auth", "d", ""], owner: "adopter", definition: { rls: true }, extension: null },
+      { key: ["r", "auth", "e", ""], owner: "owner_role", definition: { rls: true }, extension: "ext" },
+    ];
+    const roles = [{ name: "service", bypass: true }, { name: "unused", bypass: false }];
+    expect(restoreBypassPolicies({ objects, roles }, profile, mapping)).toEqual([{ key: ["policy", "auth", "a", "openlup_bypass_service"], owner: null,
+      explicit: false, acl: null, subjects: ["svc"], extension: null, definition: bypassPolicy, comment: null, tableOwner: "owner_role" }]);
+    expect(restoreBypassPolicies({ objects, roles }, profile, new Map([["service", "svc"]]))).toEqual([]);
+    // The plan admits each record only through a temporary INHERIT edge on the table owner, without FORCE,
+    // malformed openlup_bypass_* policies or a restrictive policy reaching the subject.
+    const record = { key: ["policy", "auth", "a", "openlup_bypass_service"], subjects: ["svc"], tableOwner: "owner_role", definition: bypassPolicy };
+    const definitions = [{ key: ["r", "auth", "a", ""], definition: { rls: true, force: false } }, record];
+    const owned = { roles: [role("svc", { bypass: true })], existing: [role("owner_role")], bypassPolicies: [record], definitions,
+      translations: ["service"], mapping: new Map([["service", "svc"]]),
+      objects: [{ key: ["schema", "auth", "auth", ""], owner: "owner_role", explicit: true, acl: [] }, { key: ["r", "auth", "a", ""], owner: "owner_role" },
+        subjects("auth", "a", "openlup_bypass_service", ["svc"])] };
+    expect(plan(owned).bypassPolicies).toEqual([record]);
+    expect(plan(owned).tempEdges).toEqual([expect.objectContaining({ role: "owner_role", inherit: true })]);
+    const refused = "restore/plan (bypass policy authority svc on table auth.a)";
+    expect(() => plan({ ...owned, objects: owned.objects.filter(({ key }) => key[0] === "policy") })).toThrow(refused);
+    expect(() => plan({ ...owned, definitions: [{ ...definitions[0], definition: { rls: true, force: true } }, record] }))
+      .toThrow("restore/target (BYPASSRLS attributes svc: FORCE RLS on table auth.a)");
+    expect(() => plan({ ...owned, definitions: [...definitions, policy("auth", "a", "openlup_bypass_other", { ...bypassPolicy, using: "false" })],
+      objects: [...owned.objects, subjects("auth", "a", "openlup_bypass_other", ["svc"])] })).toThrow(refused);
+    expect(() => plan({ ...owned, definitions: [...definitions, policy("auth", "a", "narrow", { ...bypassPolicy, permissive: false })],
+      objects: [...owned.objects, subjects("auth", "a", "narrow", [null])] })).toThrow("restore/target (BYPASSRLS behavior svc on table auth.a)");
+  });
+
+  it("creates bypass policies only for a role the plan translates, never for a target-held BYPASSRLS role (G1C-23, G1C-25)", () => {
+    const profile = { roles: [{ name: "owner_role", providerOwner: true }], bypassTranslations: ["service"] };
+    const mapping = new Map([["owner_role", "owner_role"], ["service", "svc"], ["m1", "m1"]]);
+    const source = [{ key: ["r", "auth", "a", ""], owner: "owner_role", definition: { rls: true, force: false }, extension: null }];
+    const roles = [{ name: "service", bypass: true }];
+    const inherits = edge("svc", "m1", "postgres");
+    const objects = [{ key: ["schema", "auth", "auth", ""], owner: "owner_role", explicit: true, acl: [] }, { key: ["r", "auth", "a", ""], owner: "owner_role" }];
+    // On Cloud SQL a preexisting svc needs the administrator's direct ADMIN edge to grant m1.
+    const adminEdge = edge("svc", "postgres", "cloudsqladmin", { admin: true, inherit: false });
+    const base = { roles: [role("svc", { bypass: true }), role("m1")], memberships: [adminEdge, inherits], targetEdges: [adminEdge],
+      translations: ["service"], mapping };
+    // The target already holds svc with BYPASSRLS: svc is not translated, so no policy reaches its inheriting member m1.
+    expect(restoreBypassPolicies({ objects: source, roles }, profile, mapping, new Set(["svc"]))).toEqual([]);
+    const held = plan({ ...base, existing: [role("owner_role"), role("m1"), role("svc", { bypass: true })], definitions: source, objects });
+    expect(held.bypassPolicies).toEqual([]);
+    expect(held.expected.roles).toEqual(expect.arrayContaining([expect.objectContaining({ name: "svc", bypass: true })]));
+    // A record for an untranslated subject never reaches the schedule.
+    const [record] = restoreBypassPolicies({ objects: source, roles }, profile, mapping);
+    expect(() => plan({ ...base, existing: [role("owner_role"), role("m1"), role("svc", { bypass: true })], bypassPolicies: [record],
+      definitions: [...source, record], objects: [...objects, subjects("auth", "a", "openlup_bypass_service", ["svc"])] }))
+      .toThrow("restore/plan (bypass policy authority svc on table auth.a)");
+    // A translated svc still refuses its inheriting member, with or without a restore-created policy on its path.
+    expect(() => plan({ ...base, existing: [role("owner_role"), role("m1")], targetEdges: [], bypassPolicies: [record], definitions: [...source, record],
+      objects: [...objects, subjects("auth", "a", "openlup_bypass_service", ["svc"])] })).toThrow("restore/target (BYPASSRLS attributes svc: inheriting member m1)");
+    expect(() => plan({ ...base, existing: [role("m1")], targetEdges: [] })).toThrow("restore/target (BYPASSRLS attributes svc: inheriting member m1)");
+  });
+
+  it("expects the bootstrap as grantor of an edge the Cloud SQL administrator grants (G1C-28)", () => {
+    const projected = { memberships: [edge("r1", "m1", "postgres"), edge("r1", "m2", "g1")] };
+    const { projected: recorded, granted } = providerRecorded(projected, { name: "postgres", bootstrap: "cloudsqladmin" }, true);
+    expect(recorded.memberships).toEqual([edge("r1", "m1", "cloudsqladmin"), edge("r1", "m2", "g1")]);
+    expect([...granted.values()]).toEqual([edge("r1", "m1", "postgres")]);
+    expect(providerRecorded(projected, { name: "postgres", bootstrap: "cloudsqladmin" }, false).projected).toBe(projected);
+    expect(() => providerRecorded({ memberships: [edge("r1", "m1", "postgres"), edge("r1", "m1", "cloudsqladmin")] },
+      { name: "postgres", bootstrap: "cloudsqladmin" }, true)).toThrow("restore/plan (membership grantor collision m1 in r1 (grantor postgres))");
+    // A created role is granted by the administrator early, recorded under the bootstrap.
+    const granting = edge("r1", "m1", "postgres");
+    const created = plan({ roles: [role("r1"), role("m1")], memberships: [granting], ordered: [granting] });
+    expect(created.earlyReplay).toEqual([edge("r1", "m1", "cloudsqladmin")]);
+    expect(created.expected.memberships).toEqual([edge("r1", "m1", "cloudsqladmin")]);
+    // A preexisting role needs the administrator's direct ADMIN edge; the refusal names the source grantor.
+    expect(() => plan({ roles: [role("r1"), role("m1")], existing: [role("r1")], memberships: [granting], ordered: [granting] }))
+      .toThrow("restore/plan (membership grant authority m1 in r1 (grantor postgres))");
+    const adminEdge = edge("r1", "postgres", "cloudsqladmin", { admin: true, inherit: false });
+    expect(plan({ roles: [role("r1"), role("m1")], existing: [role("r1")], memberships: [adminEdge, granting], ordered: [adminEdge, granting],
+      targetEdges: [adminEdge] }).earlyReplay).toEqual([edge("r1", "m1", "cloudsqladmin")]);
+  });
+
+  it("writes role metadata on Cloud SQL for a role the administrator creates (G1C-29)", () => {
+    const settings = [{ role: "r1", database: false, name: "work_mem", value: "1MB" }];
+    const created = plan({ roles: [role("r1", { comment: "c" })], settings });
+    expect([...created.creationMetadata]).toEqual(["r1"]);
+    expect(() => plan({ roles: [role("r1", { comment: "c" })], existing: [role("r1")] })).toThrow("restore/plan (role metadata authority r1)");
+  });
+
+  it("admits composite types, view options and constraint triggers only in their pg_dump 17 form (G1C-27)", async () => {
+    // Catalogue rows and statements below are real PostgreSQL 17 output: the catalogue read under
+    // search_path '' and pg_dump --schema-only of the same objects.
+    const column = (type: string, name: string, definition: object) => ({ key: ["column", "public", type, name], definition });
+    const objects = [
+      { key: ["schema", "public", "public", ""] },
+      { key: ["type", "public", "pair", ""], owner: "o", definition: { kind: "c" } },
+      column("pair", "a", { type: "integer", collation: null, typeCollation: null, position: 1 }),
+      column("pair", "b", { type: "text", collation: '"C"', typeCollation: '"default"', position: 2 }),
+      column("pair", "c", { type: "text[]", collation: '"default"', typeCollation: '"default"', position: 3 }),
+      column("pair", "d", { type: "name", collation: '"C"', typeCollation: '"C"', position: 4 }),
+      column("pair", "e", { type: "public.dc", collation: '"C"', typeCollation: '"C"', position: 5 }),
+      column("pair", "f", { type: "public.dc", collation: '"default"', typeCollation: '"C"', position: 6 }),
+      column("pair", "g", { type: "text", collation: "public.ci", typeCollation: '"default"', position: 7 }),
+      column("pair", "h", { type: "name", collation: '"default"', typeCollation: '"C"', position: 8 }),
+      { key: ["type", "public", "empty", ""], owner: "o", definition: { kind: "c" } },
+      { key: ["v", "public", "w", ""], owner: "o", definition: { definition: " SELECT x\n   FROM public.t\n  WHERE (x > 0);",
+        options: ["security_invoker=true", "security_barrier=true", "check_option=local"] } },
+      { key: ["v", "public", "wc", ""], owner: "o", definition: { definition: " SELECT x\n   FROM public.t;", options: ["check_option=cascaded"] } },
+      { key: ["v", "public", "wo", ""], owner: "o", definition: { definition: " SELECT x\n   FROM public.t;", options: ["security_barrier=false"] } },
+      { key: ["r", "public", "t", ""], owner: "o", definition: {} },
+      { key: ["trigger", "public", "t", "d"], definition: { sql: "CREATE CONSTRAINT TRIGGER d AFTER INSERT ON public.t DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.f()" } },
+    ];
+    const consume = async (statement: string, catalogue: object[] = objects) => {
+      const output = [];
+      for await (const chunk of frameArchive([Buffer.from(statement + NL)], archiveGrammar({ objects: catalogue, extensions: new Map(),
+        projectRole: (name: string) => name, targetProfile: "stock", stripGrantor: () => false, data: true }))) output.push(chunk);
+      return Buffer.concat(output).toString("utf8");
+    };
+    const composite = 'CREATE TYPE public.pair AS (\n\ta integer,\n\tb text COLLATE pg_catalog."C",\n\tc text[],\n\td name,\n\te public.dc,\n'
+      + '\tf public.dc COLLATE pg_catalog."default",\n\tg text COLLATE public.ci,\n\th name COLLATE pg_catalog."default"\n);';
+    const empty = "CREATE TYPE public.empty AS (\n);";
+    const view = "CREATE VIEW public.w WITH (security_invoker='true', security_barrier='true') AS\n SELECT x\n   FROM public.t\n  WHERE (x > 0)\n  WITH LOCAL CHECK OPTION;";
+    const cascaded = "CREATE VIEW public.wc AS\n SELECT x\n   FROM public.t\n  WITH CASCADED CHECK OPTION;";
+    const plain = "CREATE VIEW public.wo WITH (security_barrier='false') AS\n SELECT x\n   FROM public.t;";
+    const trigger = "CREATE CONSTRAINT TRIGGER d AFTER INSERT ON public.t DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.f();";
+    for (const exact of [composite, empty, view, view.replace("security_invoker='true'", "security_invoker=true"), cascaded, plain, trigger]) {
+      await expect(consume(exact)).resolves.toContain(exact);
+    }
+    for (const variant of [composite.replace("a integer", "a bigint"), composite.replace(' COLLATE pg_catalog."C"', ""),
+      composite.replace("b text", "x text"), composite.replace(",\n\tc text[]", ""), composite.replace("c text[]", "c text[] COLLATE pg_catalog.\"C\""),
+      composite.replace("d name", 'd name COLLATE pg_catalog."C"'), composite.replace("e public.dc", 'e public.dc COLLATE pg_catalog."C"'),
+      composite.replace('f public.dc COLLATE pg_catalog."default"', "f public.dc"), composite.replace('h name COLLATE pg_catalog."default"', "h name"),
+      composite.replace("COLLATE public.ci", 'COLLATE pg_catalog."C"'), composite.replace('COLLATE pg_catalog."C"', 'COLLATE "C"'),
+      composite.replace('COLLATE pg_catalog."default"', 'COLLATE "default"')]) {
+      await expect(consume(variant)).rejects.toThrow(/^restore\/stream \(statement 1 CREATE TYPE public\.pair\)/u);
+    }
+    // A catalogue that lacks the type's collation expects every collation and so refuses the pg_dump form.
+    const untyped = objects.map((row) => row.key[0] === "column" ? { ...row, definition: { ...(row as { definition: object }).definition, typeCollation: undefined } } : row);
+    await expect(consume(composite, untyped)).rejects.toThrow(/^restore\/stream \(statement 1 CREATE TYPE public\.pair\)/u);
+    await expect(consume("CREATE TYPE public.empty AS (\n\ta integer\n);")).rejects.toThrow(/^restore\/stream \(statement 1 CREATE TYPE public\.empty\)/u);
+    for (const variant of [view.replace("'true'", "'false'"), view.replace(", security_barrier='true'", ""),
+      view.replace("WITH (security_invoker='true', security_barrier='true') ", ""), view.replace("SELECT x", "SELECT 2 AS x"),
+      view.replace("security_invoker='true'", "security_invoker=True"), view.replace("\n  WITH LOCAL CHECK OPTION", ""),
+      view.replace("LOCAL CHECK", "CASCADED CHECK"), view.replace("security_barrier='true')", "security_barrier='true', check_option='local')"),
+      view.replace("security_barrier='true') AS", "security_barrier='true', check_option='local') AS").replace("\n  WITH LOCAL CHECK OPTION", "")]) {
+      await expect(consume(variant)).rejects.toThrow(/^restore\/stream \(statement 1 CREATE VIEW public\.w\)/u);
+    }
+    for (const variant of [cascaded.replace("CASCADED", "LOCAL"), cascaded.replace("\n  WITH CASCADED CHECK OPTION", "")]) {
+      await expect(consume(variant)).rejects.toThrow(/^restore\/stream \(statement 1 CREATE VIEW public\.wc\)/u);
+    }
+    await expect(consume(plain + "\n").then(() => consume(plain.replace(";", "\n  WITH LOCAL CHECK OPTION;"))))
+      .rejects.toThrow(/^restore\/stream \(statement 1 CREATE VIEW public\.wo\)/u);
+    for (const variant of [trigger.replace("INITIALLY DEFERRED", "INITIALLY IMMEDIATE"), trigger.replace("CONSTRAINT TRIGGER d", "CONSTRAINT TRIGGER e")]) {
+      await expect(consume(variant)).rejects.toThrow(/^restore\/stream \(statement 1 /u);
+    }
   });
 });

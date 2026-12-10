@@ -5,7 +5,7 @@ import {
 } from "./public-ci-managed-services.mjs";
 import { canonical, equal, evidence, collectCatalogue, effectiveAuthority, extensionFailure, inspectDeclaredExtensions,
   inspectSelection, literal, objectLabel, readData, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
-import { edgeLabel, membershipKey, projectAcl, renderSetting, roleGrantSql, roleRevokeSql, createRoleSql } from "./managed-restore-authority.mjs";
+import { BYPASS_POLICY, edgeLabel, membershipKey, projectAcl, renderSetting, roleGrantSql, roleRevokeSql, createRoleSql } from "./managed-restore-authority.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
 
 const TARGET_ADMIN = `SELECT pg_catalog.json_build_object(
@@ -153,33 +153,81 @@ function dbAclChanges(expected, current) {
   return [normalize(expected.acl), normalize(current.acl)];
 }
 
-function reproduceBypass(expected, existing, sourceProfile, projector, definitions) {
+// Roles `from` reaches through inherit edges on a membership graph.
+function inheritReach(edges, from) {
+  const seen = new Set([from]);
+  for (const queue = [from]; queue.length;) {
+    const current = queue.shift();
+    for (const edge of edges) {
+      if (edge.member !== current || !edge.inherit || seen.has(edge.role)) continue;
+      seen.add(edge.role);
+      queue.push(edge.role);
+    }
+  }
+  return seen;
+}
+
+const policiesOn = (definitions, [, schema, table]) =>
+  definitions.filter(({ key: [kind, policySchema, policyTable] }) => kind === "policy" && policySchema === schema && policyTable === table);
+
+// A restrictive policy narrows a role only when one of its subjects is PUBLIC,
+// the role itself or a role it inherits on the planned target graph (G1C-24).
+function restrictiveReach(policies, subjects, reach) {
+  return policies.find(({ key, definition }) => !definition.permissive
+    && (subjects.get(canonical(key)) ?? [null]).some((name) => name === null || reach.has(name)));
+}
+
+// Translates a source BYPASSRLS role to exact bypass policies. The planned
+// target graph is the expected memberships plus the edges the target holds.
+function reproduceBypass(expected, existing, sourceProfile, projector, definitions, targetEdges = []) {
   const rls = definitions.filter(({ key: [kind], definition }) => ["r", "p"].includes(kind) && definition.rls);
   const owners = new Map(expected.objects.map(({ key, owner }) => [canonical(key), owner]));
   const subjects = new Map(expected.objects.map(({ key, subjects }) => [canonical(key), subjects]));
-  const roles = expected.roles.map((role) => {
-    if (!role.bypass || existing.get(role.name)?.bypass) return role;
+  const graph = [...expected.memberships, ...targetEdges];
+  const candidates = expected.roles.filter((role) => role.bypass && !existing.get(role.name)?.bypass);
+  const attributes = (role, identity) => new RestoreFailure("target", identified("BYPASSRLS attributes", role.name + ": " + identity));
+  const own = (role) => {
     const source = sourceProfile.bypassTranslations.find((name) => projector.mapping.get(name) === role.name);
-    const attributes = (identity) => { throw new RestoreFailure("target", identified("BYPASSRLS attributes", role.name + ": " + identity)); };
-    if (!source) attributes("not translated");
+    if (!source) return attributes(role, "not translated");
     const forced = definitions.find(({ definition }) => definition?.force);
-    if (forced) attributes("FORCE RLS on " + objectLabel(forced.key));
-    if (expected.settings.some(({ name, value }) => name === "row_security" && value === "off")) attributes("row_security off");
-    const inheriting = expected.memberships.find((edge) => edge.role === role.name && edge.inherit);
-    if (inheriting) attributes("inheriting member " + inheriting.member);
+    if (forced) return attributes(role, "FORCE RLS on " + objectLabel(forced.key));
+    if (expected.settings.some(({ name, value }) => name === "row_security" && value === "off")) return attributes(role, "row_security off");
+    const reach = inheritReach(graph, role.name);
     for (const { key } of rls) {
       if (owners.get(canonical(key)) === role.name) continue;
-      const policies = definitions.filter(({ key: [kind, schema, table] }) => kind === "policy" && schema === key[1] && table === key[2]);
-      if (!["public", "auth"].includes(key[1]) || policies.some(({ definition }) => !definition.permissive)
+      const policies = policiesOn(definitions, key);
+      if (restrictiveReach(policies, subjects, reach)
         || !policies.some(({ key: policy, definition }) => policy[3] === "openlup_bypass_" + source
-          && equal(subjects.get(canonical(policy)), [role.name])
-          && equal(definition, { command: "*", permissive: true, using: "true", check: "true" }))) {
-        throw new RestoreFailure("target", identified("BYPASSRLS behavior", role.name + " on " + objectLabel(key)));
+          && equal(subjects.get(canonical(policy)), [role.name]) && equal(definition, BYPASS_POLICY))) {
+        return new RestoreFailure("target", identified("BYPASSRLS behavior", role.name + " on " + objectLabel(key)));
       }
     }
+    return null;
+  };
+  const failures = new Map(candidates.map((role) => [role.name, own(role)]));
+  // An inheriting member passes only while it is itself a translated role
+  // whose own translation succeeds in this plan (G1C-23).
+  const translated = new Set(candidates.filter(({ name }) => !failures.get(name)).map(({ name }) => name));
+  const heir = (name) => expected.memberships.find((edge) => edge.role === name && edge.inherit && !translated.has(edge.member));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const name of [...translated]) {
+      if (heir(name)) {
+        translated.delete(name);
+        changed = true;
+      }
+    }
+  }
+  // A role's own failure is the root cause, so it is named before any inheriting member.
+  const failure = [...failures.values()].find(Boolean);
+  if (failure) throw failure;
+  const roles = expected.roles.map((role) => {
+    if (!candidates.includes(role)) return role;
+    const inheriting = heir(role.name);
+    if (inheriting) throw attributes(role, "inheriting member " + inheriting.member);
     return { ...role, bypass: false };
   });
-  return { ...expected, roles: sortRows(roles) };
+  return { expected: { ...expected, roles: sortRows(roles) }, translated: new Set(candidates.map(({ name }) => name)) };
 }
 
 function inspectionEdges(expected, { name: admin, bootstrap }, projector, cloud, preinstalledKeys = new Set()) {
@@ -200,7 +248,7 @@ function inspectionEdges(expected, { name: admin, bootstrap }, projector, cloud,
 // replayed (G1C-20): the target must already hold a direct edge with the same
 // admin, inherit and set options. The matched rows join the expected memberships.
 export function withPredefined(expected, targetMemberships) {
-  const { predefinedMemberships: wanted = [], ...rest } = expected;
+  const { predefinedMemberships: wanted = [], bypassPolicies: _created, ...rest } = expected;
   const matched = wanted.map((edge, index) => {
     const row = targetMemberships.find((existing) => existing.role === edge.role && existing.member === edge.member
       && existing.admin === edge.admin && existing.inherit === edge.inherit && existing.set === edge.set);
@@ -210,13 +258,41 @@ export function withPredefined(expected, targetMemberships) {
   return { expected: { ...rest, memberships: sortRows([...rest.memberships, ...matched]) }, predefined: matched };
 }
 
+// On Cloud SQL the administrator cannot name itself as grantor, and a plain
+// GRANT it issues is recorded with the target bootstrap as grantor, in the same
+// and in a later transaction (measured on PostgreSQL 17, G1C-28). An expected
+// edge the administrator grants therefore carries that recorded grantor;
+// `granted` keeps the projected edge for authority and diagnostics.
+export function providerRecorded(projected, { name: admin, bootstrap }, cloud) {
+  const granted = new Map();
+  if (!cloud) return { projected, granted };
+  const memberships = projected.memberships.map((edge) => {
+    if (edge.grantor !== admin) return edge;
+    const recorded = { ...edge, grantor: bootstrap };
+    granted.set(recorded, edge);
+    return recorded;
+  });
+  for (const [recorded, edge] of granted) {
+    if (memberships.some((other) => other !== recorded && membershipKey(other) === membershipKey(recorded))) {
+      throw new RestoreFailure("plan", identified("membership grantor collision", edgeLabel(edge)));
+    }
+  }
+  return { projected: { ...projected, memberships: sortRows(memberships) }, granted };
+}
+
+function expectedOnTarget(projected, target, sourceProfile, projector, definitions, cloud) {
+  const { projected: recorded, granted } = providerRecorded(projected, target.signature, cloud);
+  const existing = new Map(target.catalogue.roles.map((row) => [row.name, row]));
+  const { expected: bypass, translated } = reproduceBypass(recorded, existing, sourceProfile, projector, definitions, target.catalogue.memberships);
+  return { ...withPredefined(bypass, target.catalogue.memberships), existing, granted, translated };
+}
+
 export function assertVerifyExpectation(record, projected, target, definitions, sourceProfile, projector, context, effective, data) {
   if (!equal(record.authority?.deferredSettings ?? [], projected.deferredSettings ?? [])) {
     throw new RestoreFailure("parity", "restored role binding");
   }
-  const existing = new Map(target.catalogue.roles.map((row) => [row.name, row]));
-  const { expected: wanted } = withPredefined(reproduceBypass(projected, existing, sourceProfile, projector, definitions), target.catalogue.memberships);
   const cloud = context.targetProfile === "cloudsql";
+  const { expected: wanted } = expectedOnTarget(projected, target, sourceProfile, projector, definitions, cloud);
   const { name: admin, bootstrap } = target.signature;
   const { tempEdges } = inspectionEdges(wanted, target.signature, projector, cloud, context.preinstalledKeys);
   if (!equal(record.sourceDefinitions, sortRows(definitions.filter(({ key }) => !context.preinstalledKeys?.has(canonical(key)))
@@ -235,12 +311,37 @@ export function assertVerifyExpectation(record, projected, target, definitions, 
   }
 }
 
+// Restore-created bypass policies are created as the table owner through the
+// temporary INHERIT edge: CREATE POLICY needs the owner's privileges, which a
+// NOINHERIT or creator-only membership does not give (measured on PostgreSQL 17).
+// Each subject must be a role this plan translates, whose inheriting members
+// were checked (G1C-23); each table must have no FORCE, no malformed
+// openlup_bypass_* policy and no restrictive policy that reaches the subject (G1C-25).
+function scheduleBypassPolicies(records, expected, definitions, tempEdges, targetEdges, translated) {
+  const subjects = new Map(expected.objects.map(({ key, subjects }) => [canonical(key), subjects]));
+  const graph = [...expected.memberships, ...targetEdges];
+  for (const record of records) {
+    const table = ["r", record.key[1], record.key[2], ""];
+    const label = record.subjects[0] + " on " + objectLabel(table);
+    const relation = definitions.find(({ key }) => equal(key, table)) ?? definitions.find(({ key }) => equal(key, ["p", ...table.slice(1)]));
+    const policies = policiesOn(definitions, table);
+    if (!translated.has(record.subjects[0])
+      || !tempEdges.some(({ role, inherit }) => role === record.tableOwner && inherit)
+      || relation?.definition?.force
+      || policies.some(({ key, definition }) => key[3].startsWith("openlup_bypass_")
+        && !(equal(definition, BYPASS_POLICY) && subjects.get(canonical(key))?.length === 1))
+      || restrictiveReach(policies, subjects, inheritReach(graph, record.subjects[0]))) {
+      throw new RestoreFailure("plan", identified("bypass policy authority", label));
+    }
+  }
+  return records;
+}
+
 export function targetPlan(target, projected, ordered, sourceProfile, projector, context, definitions) {
   const { signature: { name: admin, bootstrap }, catalogue } = target;
   const { targetProfile } = context;
   const cloud = targetProfile === "cloudsql";
-  const existing = new Map(catalogue.roles.map((row) => [row.name, row]));
-  const { expected, predefined } = withPredefined(reproduceBypass(projected, existing, sourceProfile, projector, definitions), catalogue.memberships);
+  const { expected, predefined, existing, granted, translated } = expectedOnTarget(projected, target, sourceProfile, projector, definitions, cloud);
   const persistent = expected.memberships;
   const replayed = persistent.filter((edge) => !predefined.includes(edge));
   const unrelated = (edge) => !expected.roles.some(({ name }) => name === edge.role || name === edge.member);
@@ -290,8 +391,13 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const retainedSettings = new Set(settings.map(settingKey));
   const unexpected = catalogue.settings.find((entry) => (entry.database || retainedRoles.has(entry.role)) && !retainedSettings.has(settingKey(entry)));
   if (unexpected) throw new RestoreFailure("target", identified("unexpected retained setting", settingIdentity(unexpected)));
-  const canWriteMetadata = (name) => name === admin
+  const adminEdge = (name) => name === admin
     || persistent.some((edge) => edge.role === name && edge.member === admin && edge.grantor === bootstrap && isAdminOnly(edge));
+  // On Cloud SQL the administrator sets role settings on a role it created, in
+  // the same and in a later transaction (measured on PostgreSQL 17, G1C-29);
+  // log_statement stays refused through the settable-parameter check above.
+  const creationMetadata = new Set(cloud ? creation.map(({ name }) => name).filter((name) => !adminEdge(name)) : []);
+  const canWriteMetadata = (name) => adminEdge(name) || creationMetadata.has(name);
   for (const { name } of expected.roles.filter(({ comment }) => comment !== null)) {
     if (!canWriteMetadata(name)) throw new RestoreFailure("plan", identified("role metadata authority", name));
   }
@@ -323,9 +429,10 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   }
   dbAclChanges(expected.database, catalogue.database);
   if (!expected.database.explicit && catalogue.database.explicit) throw new RestoreFailure("target", "database ACL state");
+  const recordedGrantor = (grantor) => cloud && grantor === admin ? bootstrap : grantor;
   const bySourceKey = new Map(replayed.map((edge) => [membershipKey(edge), edge]));
   const replay = ordered.map(({ role, member, grantor }) =>
-    bySourceKey.get(membershipKey({ role: projector.role(role), member: projector.role(member), grantor: projector.grantor(grantor) })));
+    bySourceKey.get(membershipKey({ role: projector.role(role), member: projector.role(member), grantor: recordedGrantor(projector.grantor(grantor)) })));
   if (replay.some((edge) => !edge) || new Set(replay.map(membershipKey)).size !== replayed.length || replay.length !== replayed.length) {
     throw new RestoreFailure("authority", "membership replay order");
   }
@@ -334,8 +441,10 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const scheduled = catalogue.memberships.concat(persistent.filter((edge) => !cloud && edge.grantor === bootstrap
     && creation.some(({ name }) => name === edge.role) && edge.member === admin && isAdminOnly(edge)));
   const remaining = replay.filter((edge) => !scheduled.some((row) => equal(row, edge)));
-  const hasAuthority = (edge) => edge.grantor === bootstrap || scheduled.some((row) =>
-    row.role === edge.role && row.member === edge.grantor && row.admin);
+  const holdsAdmin = (role, member) => scheduled.some((row) => row.role === role && row.member === member && row.admin);
+  // An edge the administrator grants on Cloud SQL needs a role it created or a direct ADMIN edge (G1C-28).
+  const hasAuthority = (edge) => granted.has(edge) ? creation.some(({ name }) => name === edge.role) || holdsAdmin(edge.role, admin)
+    : edge.grantor === bootstrap || holdsAdmin(edge.role, edge.grantor);
   const canSetGrantor = (edge) => edge.grantor === admin || edge.grantor === bootstrap
     || scheduled.some((row) => row.role === edge.grantor && row.member === admin && row.set);
   const schedule = (early) => {
@@ -353,12 +462,14 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   };
   const earlyReplay = schedule(true);
   const lateReplay = schedule(false);
-  if (remaining.length) throw new RestoreFailure("plan", identified("membership grant authority", edgeLabel(remaining[0])));
+  if (remaining.length) throw new RestoreFailure("plan", identified("membership grant authority", edgeLabel(granted.get(remaining[0]) ?? remaining[0])));
   const laterMetadata = new Set(deferred.map(({ role }) => role));
+  const bypassPolicies = scheduleBypassPolicies(projected.bypassPolicies ?? [], expected, definitions, tempEdges, catalogue.memberships, translated);
   return {
     admin, bootstrap, cloud, expected, targetDb: catalogue.database.name, creation, oldForeignEdges, writer, tempEdges, deferred,
     schemas, preinstalledSchemas, temporary: [...temporary.values()], dbBefore: catalogue.database, targetRoles: catalogue.roles,
-    baseSettings: catalogue.settings, laterMetadata, earlyReplay, lateReplay, initial: catalogue, trgm: target.trgm, sourceProfile,
+    baseSettings: catalogue.settings, laterMetadata, creationMetadata, earlyReplay, lateReplay, initial: catalogue, trgm: target.trgm,
+    sourceProfile, bypassPolicies,
   };
 }
 
@@ -409,14 +520,24 @@ async function replayRoleEdges(session, plan, options, edges, present) {
   }
 }
 
-async function roleMetadata(session, plan, deferred) {
+// Metadata of a role the administrator created on Cloud SQL is written as the
+// administrator under the provider's authority over that role (G1C-29).
+async function roleMetadata(session, plan, options, deferred) {
+  const write = (role, sql) => plan.creationMetadata?.has(role) ? roleOperation(session, plan, options, sql, "metadata") : session.command(sql, "envelope");
   for (const row of plan.expected.roles) {
     if (row.comment === null || plan.laterMetadata.has(row.name) !== deferred) continue;
-    await session.command("COMMENT ON ROLE " + quoteIdent(row.name) + " IS " + literal(row.comment) + ";", "envelope");
+    await write(row.name, "COMMENT ON ROLE " + quoteIdent(row.name) + " IS " + literal(row.comment) + ";");
   }
   for (const entry of plan.expected.settings) {
     if (plan.laterMetadata.has(entry.role) !== deferred) continue;
-    await session.command(renderSetting(entry, plan.targetDb), "envelope");
+    await write(entry.role, renderSetting(entry, plan.targetDb));
+  }
+}
+
+async function createBypassPolicies(session, plan) {
+  for (const { key: [, schema, table, name], subjects: [role] } of plan.bypassPolicies ?? []) {
+    await session.command("CREATE POLICY " + quoteIdent(name) + " ON " + quoteIdent(schema) + "." + quoteIdent(table)
+      + " AS PERMISSIVE FOR ALL TO " + quoteIdent(role) + " USING (true) WITH CHECK (true);", "envelope", undefined, "bypass policy");
   }
 }
 
@@ -502,16 +623,19 @@ export async function applyTarget(session, plan, stream, options) {
   await setupTemporary(session, plan, options, present);
   await replayRoleEdges(session, plan, options, plan.earlyReplay, present);
   await options.checkpoint?.("before-role-metadata", { session, plan });
-  await roleMetadata(session, plan, false);
+  await roleMetadata(session, plan, options, false);
   await options.checkpoint?.("after-role-metadata", { session, plan });
   await databaseAuthority(session, plan);
   const activeCreates = await schemaSetup(session, plan);
   await options.checkpoint?.("schema-create-readback", { session, plan, activeCreates });
   await session.command(stream, "stream");
   await options.checkpoint?.("archive-applied", { session, plan });
+  // Restore-created bypass policies need the temporary owner edge (G1C-25).
+  await options.checkpoint?.("before-bypass-policies", { session, plan });
+  await createBypassPolicies(session, plan);
   await closeTemporary(session, plan, options, activeCreates);
   await replayRoleEdges(session, plan, options, plan.lateReplay, present);
-  await roleMetadata(session, plan, true);
+  await roleMetadata(session, plan, options, true);
 }
 
 function targetAuthority(plan) {

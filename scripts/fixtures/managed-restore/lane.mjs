@@ -57,13 +57,25 @@ function requireFixture(ok, reference) {
   if (!ok) throw new Error("fenced restore fixture assertion failed (" + reference + ")");
 }
 
+// Measured on Cloud SQL for PostgreSQL 17: the administrator cannot name itself
+// as grantor; a plain GRANT it issues is recorded with the bootstrap as grantor
+// (G1C-28); it sets role settings, except log_statement, and comments on roles
+// it created (G1C-29). The stand-in runs those provider operations as the
+// bootstrap and refuses the explicit administrator grantor the way the provider does.
+const ADMIN_GRANTOR = /^GRANT [^;]+ TO [^;]+ GRANTED BY "?postgres"?;$/u;
+const ROLE_SUBJECT = /^(?:CREATE|ALTER|COMMENT ON) ROLE ("(?:[^"]|"")+"|[a-z_][a-z0-9_$]*) /u;
+
 export function cloudStandIn() {
   const readbacks = new WeakMap();
+  const created = new WeakMap();
   return {
     async beforeTargetAdmission(session) {
       await session.command("SET SESSION AUTHORIZATION postgres;", "target");
       const command = session.command.bind(session);
       session.command = async (input, check, ...args) => {
+        if (typeof input === "string" && ADMIN_GRANTOR.test(input)) {
+          return command("DO $$BEGIN RAISE EXCEPTION 'permission denied to grant privileges as role'; END$$;", check, ...args);
+        }
         if (typeof input === "string" || check !== "stream") return command(input, check, ...args);
         let pending = [];
         const observed = [];
@@ -89,8 +101,16 @@ export function cloudStandIn() {
       };
     },
     oid10: async (session, rendered, operation) => {
-      const pattern = { create: /^CREATE ROLE /u, grant: /^GRANT [^;]+ TO /u, revoke: /^REVOKE [^;]+ FROM /u }[operation];
+      const pattern = { create: /^CREATE ROLE /u, grant: /^GRANT [^;]+ TO /u, revoke: /^REVOKE [^;]+ FROM /u,
+        metadata: /^(?:ALTER ROLE [^;]+ SET |COMMENT ON ROLE [^;]+ IS )/u }[operation];
       requireFixture(pattern?.test(rendered) && !rendered.includes("GRANTED BY") && /^[^;]+;$/u.test(rendered), "exact OID-10 operation");
+      const roles = created.get(session) ?? new Set();
+      created.set(session, roles);
+      const [, subject] = ROLE_SUBJECT.exec(rendered) ?? [];
+      if (operation === "create") roles.add(subject);
+      if (operation === "metadata") {
+        requireFixture(roles.has(subject) && !/ SET "?log_statement"? /u.test(rendered), "metadata only on a role the administrator created");
+      }
       await session.command("RESET SESSION AUTHORIZATION;\n" + rendered + "\nSET SESSION AUTHORIZATION postgres;", "envelope");
     },
     async checkpoint(name, { session, plan, spool }) {
@@ -115,19 +135,28 @@ export function cloudStandIn() {
           'metadataAdmin',(SELECT admin_option AND NOT inherit_option AND NOT set_option FROM pg_catalog.pg_auth_members WHERE roleid='fixture_metadata'::regrole AND member='postgres'::regrole AND grantor=10),
           'login',(SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname='fixture_metadata'),
           'comment',pg_catalog.shobj_description('fixture_metadata'::regrole,'pg_authid'),
-          'settings',(SELECT ARRAY['statement_timeout=5s','TimeZone=UTC'] <@ setconfig FROM pg_catalog.pg_db_role_setting
+          'settings',(SELECT pg_catalog.to_json(setconfig) FROM pg_catalog.pg_db_role_setting
             WHERE setdatabase=0 AND setrole='fixture_metadata'::regrole)
         )::text;`);
-        requireFixture(row.actor === plan.admin && row.session === plan.admin && row.scratchAdmin === false && row.metadataAdmin && row.login === false, "restricted role metadata context");
-        if (name === "after-role-metadata") requireFixture(row.comment === "Neutral fixture metadata" && row.settings, "role metadata replay");
+        // Without a replayed ADMIN edge the administrator writes the metadata of a role it created (G1C-29).
+        const byCreation = plan.creationMetadata.has("fixture_metadata");
+        requireFixture(row.actor === plan.admin && row.session === plan.admin && row.scratchAdmin === false
+          && (row.metadataAdmin ?? false) === !byCreation && row.login === false, "restricted role metadata context");
+        const settings = plan.expected.settings.filter(({ role, database }) => role === "fixture_metadata" && !database)
+          .map(({ name: setting, value }) => setting + "=" + value).sort();
+        if (name === "after-role-metadata") {
+          requireFixture(row.comment === "Neutral fixture metadata" && JSON.stringify([...row.settings].sort()) === JSON.stringify(settings)
+            && settings.length > 0, "role metadata replay");
+        }
       }
       if (name === "archive-applied") {
         requireFixture(readbacks.get(session) === 4, "archive ACL readbacks");
       }
       if (name === "schema-create-readback") {
-        requireFixture(await session.value(`SELECT pg_catalog.to_json(NOT EXISTS (
-          SELECT FROM pg_catalog.pg_auth_members WHERE roleid='after_owner'::regrole AND member='fixture_loader'::regrole
-        ))::text;`), "dependent grant waits for baseline ADMIN authority");
+        // The administrator grants a role it created with a plain GRANT the provider records under the bootstrap (G1C-28).
+        requireFixture(await session.value(`SELECT pg_catalog.to_json(EXISTS (
+          SELECT FROM pg_catalog.pg_auth_members WHERE roleid='after_owner'::regrole AND member='fixture_loader'::regrole AND grantor=10
+        ))::text;`), "administrator grant of a created role recorded under the bootstrap");
       }
     },
   };
@@ -714,7 +743,14 @@ async function providerSideWitnesses({ dir, args, roleMapPath, profilePath, faul
   // G1C-18: a bootstrap-owned default ACL row is not restored.
   await overlay("bootstrap-default-acl", [[0, undefined]]);
   // G1C-19: a bootstrap-owned Auth schema translates to the provider owner unless another role owns an object in it.
-  await overlay("auth-schema-owner", [[0, undefined], [1, "restore/profile (provider owner translation 1 auth"]]);
+  // G1C-26 (characterization): its objects then share the schema owner, so the plan schedules no temporary CREATE there.
+  let planned = false;
+  await overlay("auth-schema-owner", [[0, undefined, { checkpoint(name, { plan }) {
+    if (name !== "target-plan") return;
+    requireFixture(!plan.temporary.some(({ schema }) => schema === "auth"), "no temporary CREATE in the translated schema");
+    planned = true;
+  } }], [1, "restore/profile (provider owner translation 1 auth"]]);
+  requireFixture(planned, "translated schema plan observed");
   // G1C-30: listed provider attributes are not reproduced; any other difference refuses.
   await overlay("provider-attributes", [[0, undefined], [1, "restore/target (role attributes supabase_auth_admin (createDb))"]]);
 
@@ -742,6 +778,89 @@ async function providerSideWitnesses({ dir, args, roleMapPath, profilePath, faul
     onTarget("REVOKE pg_monitor FROM service_role;", "target predefined edge undo");
   }
   await unchangedPhase(["--preflight-only"]);
+}
+
+// BYPASSRLS translation witnesses at preflight (G1C-22, G1C-23, G1C-25). The target
+// service role lacks BYPASSRLS, so the source role translates to exact bypass policies.
+async function bypassWitnesses({ fault, onSource, onTarget, invoke }) {
+  const { changes, undo } = fault("private-bypass");
+  onTarget("ALTER ROLE service_role NOBYPASSRLS;", "target service role without BYPASSRLS");
+  try {
+    const steps = [
+      // A policy in private passes; the provider-owned Auth table needs none of its own.
+      undefined,
+      "restore/target (BYPASSRLS behavior service_role on table private.leaf)",
+      // The same table owned by an adopter role needs the adopter's own policy.
+      "restore/target (BYPASSRLS behavior service_role on table auth.provider_rls)",
+      // An inheriting member that is not itself translated refuses; a translated one passes.
+      "restore/target (BYPASSRLS attributes service_role: inheriting member fixture_reader)",
+      undefined,
+    ];
+    for (const [index, refusal] of steps.entries()) {
+      onSource(changes[index], "private bypass overlay " + index);
+      await invoke(["--preflight-only"], refusal);
+    }
+  } finally {
+    onSource(undo, "private bypass undo");
+    onTarget("ALTER ROLE service_role BYPASSRLS;", "target service role BYPASSRLS undo");
+  }
+}
+
+// A full stock cycle on a target whose service_role lacks BYPASSRLS: the source role
+// translates, so the restore creates the exact bypass policy on the provider-owned
+// table through the temporary owner edge, and verify demands it (G1C-25). The same
+// cycle applies and verifies a composite type, view options with a check option and
+// a constraint trigger (G1C-27).
+async function translationCycle({ dir, args, captures, delta, fault, onSource, onTarget, invoke, discardTarget, fingerprint }) {
+  const withoutBypass = () => onTarget("ALTER ROLE service_role NOBYPASSRLS;", "target service role without BYPASSRLS");
+  await discardTarget();
+  withoutBypass();
+  const forms = ["composite-type", "view-options", "constraint-trigger"].map((name) => fault(name).changes[0]).join("\n");
+  onSource(UNDO_FENCE + "SET ROLE postgres; DROP TABLE public.fixture_large; RESET ROLE;\n"
+    + fault("private-bypass").changes[0] + "\n" + forms, "translation cycle setup");
+  const capture = mkdtempSync(join(dir, "translation-"));
+  const cli = args.map((value) => value === captures ? capture : value);
+  await invoke(["--pre-fence-capture"], undefined, {}, cli);
+  onSource(fixture("fence.sql"), "translation cycle fence delta");
+  await invoke(["--capture-fence-baseline", ...delta], undefined, {}, cli);
+  // CREATE POLICY needs the owner's privileges: with the temporary owner edge
+  // reduced to NOINHERIT the provider refuses "must be owner" (G1C-25, measured).
+  const before = fingerprint();
+  let narrowed = false;
+  await invoke(delta, "restore/envelope (bypass policy, exit 3)", {
+    async checkpoint(name, { session }) {
+      if (name !== "before-bypass-policies") return;
+      await session.command("RESET SESSION AUTHORIZATION;\nGRANT supabase_auth_admin TO postgres WITH INHERIT FALSE;\nSET SESSION AUTHORIZATION postgres;", "envelope");
+      narrowed = true;
+    },
+  }, cli);
+  requireFixture(narrowed && fingerprint() === before && !existsSync(join(capture, "restored.json")),
+    "temporary owner edge narrowed before bypass policies, target untouched");
+  await discardTarget();
+  withoutBypass();
+  await invoke(delta, undefined, {}, cli);
+  requireFixture(onTarget(`SELECT count(*) FROM pg_catalog.pg_policy p WHERE p.polrelid='auth.provider_rls'::regclass
+      AND p.polname='openlup_bypass_service_role' AND p.polpermissive AND p.polcmd='*' AND p.polroles=ARRAY['service_role'::regrole::oid]
+      AND pg_catalog.pg_get_expr(p.polqual,p.polrelid)='true' AND pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid)='true';
+    SELECT count(*) FROM pg_catalog.pg_policy WHERE polrelid='auth.provider_rls'::regclass;
+    SELECT count(*) FROM pg_catalog.pg_auth_members WHERE roleid='supabase_auth_admin'::regrole AND member='postgres'::regrole
+      AND (inherit_option OR set_option);
+    SELECT rolbypassrls FROM pg_catalog.pg_roles WHERE rolname='service_role';`) === "1\n1\n0\nf",
+  "restore-created bypass policy without a persistent owner edge");
+  requireFixture(onTarget(`SELECT pg_catalog.string_agg(a.attname || ':' || pg_catalog.format_type(a.atttypid,a.atttypmod) || ':'
+      || a.attcollation::regcollation::text, ',' ORDER BY a.attnum) FROM pg_catalog.pg_attribute a WHERE a.attrelid='public.fixture_pair'::regclass;
+    SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid='public.fixture_empty'::regclass;
+    SELECT pg_catalog.array_to_string(reloptions, ',') FROM pg_catalog.pg_class WHERE oid='public.fixture_invoker'::regclass;
+    SELECT tgdeferrable::text || tginitdeferred::text FROM pg_catalog.pg_trigger WHERE tgname='fixture_deferred' AND tgconstraint<>0;`)
+    === 'left_value:integer:-,label:text:"C",tags:text[]:"default",owner_name:name:"C",loose:name:"default"\n0\n'
+      + "security_invoker=true,security_barrier=true,check_option=local\ntruetrue", "restored composite type, view options and constraint trigger");
+  await invoke(["--verify-only", ...delta], undefined, {}, cli);
+  // Verify demands the restore-created bypass policy (G1C-25).
+  onTarget("DROP POLICY openlup_bypass_service_role ON auth.provider_rls;", "remove restore-created policy");
+  await invoke(["--verify-only", ...delta], "restore/parity (objects)", {}, cli);
+  onTarget("CREATE POLICY openlup_bypass_service_role ON auth.provider_rls AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);",
+    "restore the restore-created policy");
+  await invoke(["--verify-only", ...delta], undefined, {}, cli);
 }
 
 export async function runFencedFixture({ postgresImage, authImage, targetProfile = "stock", labels = [], log = console.log, extended = true,
@@ -997,6 +1116,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         ["provider-owner", "restore/profile (retained object owner"], ["dynamic-sql", "restore/dependency (routine"],
         // An excluded role's settings are never written, so a list-valued or unlisted GUC there passes (G1C-1, G1C-4).
         ["excluded-setting"], ["upsert-routine"],
+        // Composite types, view options and constraint triggers match their catalogue rendering (G1C-27).
+        ["composite-type"], ["view-options"], ["constraint-trigger"],
       ]) {
         const { changes: [change], undo } = fault(file);
         onSource(change, file + " overlay");
@@ -1049,6 +1170,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         }
       };
       await providerSideWitnesses({ dir, args, roleMapPath, profilePath, fault, onSource, onTarget, unchangedPhase, invoke, stageSource });
+      await bypassWitnesses({ fault, onSource, onTarget, invoke });
+      assertTargetUntouched();
 
       for (const [seed, undo, refusal] of [
         ["CREATE TABLE public.child () INHERITS (public.fixture_access);", "DROP TABLE public.child;", "restore/selection (inheritance)"],
@@ -1280,10 +1403,16 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         WHERE pg_catalog.split_part(e,'=',1) IN ('app.settings.jwt_exp','log_statement','pgaudit.log');`) === "0", "dropped and deferred settings absent");
     }
     if (cloud) {
+      // The source grant by the database owner is recorded under the target bootstrap (G1C-28).
       requireFixture(onTarget(`SELECT count(*) FROM pg_catalog.pg_auth_members
-        WHERE roleid='after_owner'::regrole AND member='fixture_loader'::regrole AND grantor='postgres'::regrole
-          AND NOT admin_option AND NOT inherit_option AND NOT set_option;`) === "1", "dependent grant restored after baseline ADMIN");
+        WHERE roleid='after_owner'::regrole AND member='fixture_loader'::regrole AND grantor='cloudsqladmin'::regrole
+          AND NOT admin_option AND NOT inherit_option AND NOT set_option;`) === "1", "administrator grant recorded under the bootstrap");
     }
+    // The target already holds service_role with BYPASSRLS, so the source role is not translated:
+    // the restore creates no bypass policy, and no owner membership with INHERIT or SET remains (G1C-25).
+    requireFixture(onTarget(`SELECT count(*) FROM pg_catalog.pg_policy WHERE polrelid='auth.provider_rls'::regclass;
+      SELECT count(*) FROM pg_catalog.pg_auth_members WHERE roleid='supabase_auth_admin'::regrole AND member='postgres'::regrole
+        AND (inherit_option OR set_option);`) === "0\n0", "no bypass policy for a target-held BYPASSRLS role");
     let activeAuth;
     if (authImage) {
       onTarget(passwordSql("supabase_auth_admin", authPassword), "prepare restored Auth login");
@@ -1372,6 +1501,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         },
       }, largeArgs);
       requireFixture(renderings === 1 && existsSync(join(largeCapture, "restored.json")), "one large rendering applied through COMMIT");
+      await translationCycle({ dir, args, captures, delta, fault, onSource, onTarget, invoke, discardTarget,
+        fingerprint: () => onTarget(FINGERPRINT) });
     }
     if (extended && cloud) {
       if (activeAuth) docker(["rm", "-f", "-v", activeAuth]);
@@ -1380,17 +1511,12 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         ["role setting authority",
           "ALTER ROLE postgres SET log_statement = 'none';",
           "ALTER ROLE postgres RESET log_statement;"],
-        ["membership grant authority", `
-          SET SESSION AUTHORIZATION postgres;
-          GRANT before_owner TO fixture_metadata WITH ADMIN TRUE, INHERIT FALSE, SET FALSE GRANTED BY postgres;
-          RESET SESSION AUTHORIZATION;
-          SET SESSION AUTHORIZATION fixture_metadata;
-          GRANT before_owner TO fixture_fence_only WITH INHERIT FALSE, SET FALSE GRANTED BY fixture_metadata;
-          RESET SESSION AUTHORIZATION;`,
-          "REVOKE before_owner FROM fixture_metadata GRANTED BY postgres CASCADE;"],
-        ["role metadata authority",
-          "REVOKE fixture_metadata FROM postgres GRANTED BY supabase_admin; ALTER ROLE fixture_metadata RESET statement_timeout;",
-          ""],
+        // An owner grant of a role the administrator creates is admitted, recorded under the
+        // bootstrap (G1C-28); the refusal for a role the target already holds is unit-witnessed.
+        // A role the target already holds and the administrator has no ADMIN edge on (G1C-29 stays scoped to creation).
+        ["role metadata authority service_role",
+          "REVOKE service_role FROM postgres GRANTED BY supabase_admin; COMMENT ON ROLE service_role IS 'Provider role comment';",
+          "COMMENT ON ROLE service_role IS NULL; GRANT service_role TO postgres WITH ADMIN TRUE, INHERIT FALSE, SET FALSE GRANTED BY supabase_admin;"],
       ];
       for (const [refusal, overlay, undo] of cases) {
         onSource(UNDO_FENCE + overlay, refusal + " setup");
@@ -1404,6 +1530,21 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         requireFixture(!existsSync(join(rejectedCapture, "restored.json")), "withheld success for " + refusal);
         if (undo) onSource(undo);
       }
+      // A role the administrator creates gets its comment and settings without a replayed ADMIN edge (G1C-29).
+      onSource(UNDO_FENCE + "REVOKE fixture_metadata FROM postgres GRANTED BY supabase_admin;", "creation metadata setup");
+      const createdCapture = mkdtempSync(join(dir, "cloud-creation-metadata-"));
+      const createdArgs = args.map((value) => value === captures ? createdCapture : value);
+      await invoke(["--pre-fence-capture"], undefined, {}, createdArgs);
+      await unchangedPhase(["--preflight-only"], undefined, {}, createdArgs);
+      onSource(fixture("fence.sql"));
+      await invoke(["--capture-fence-baseline", ...delta], undefined, {}, createdArgs);
+      await invoke(delta, undefined, {}, createdArgs);
+      const createdMetadata = onTarget(`SELECT pg_catalog.shobj_description('fixture_metadata'::regrole,'pg_authid');
+        SELECT pg_catalog.string_agg(e,'|' ORDER BY e COLLATE "C") FROM pg_catalog.pg_db_role_setting CROSS JOIN LATERAL pg_catalog.unnest(setconfig) e
+          WHERE setdatabase=0 AND setrole='fixture_metadata'::regrole;
+        SELECT count(*) FROM pg_catalog.pg_auth_members WHERE roleid='fixture_metadata'::regrole AND member='postgres'::regrole;`);
+      requireFixture(createdMetadata === "Neutral fixture metadata\nTimeZone=UTC|statement_timeout=5s\n0", "creation metadata without an ADMIN edge");
+      await invoke(["--verify-only", ...delta], undefined, {}, createdArgs);
     }
     for (const entry of readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
       for (const name of readdirSync(join(dir, entry.name))) {
