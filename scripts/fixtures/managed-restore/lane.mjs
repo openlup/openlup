@@ -1552,7 +1552,9 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         const trigramArgs = args.map((value) => value === captures ? trigramCapture : value);
         await invoke(["--pre-fence-capture"], refusal, {}, trigramArgs);
         if (!refusal) await unchangedPhase(["--preflight-only"], undefined, {}, trigramArgs);
-        onSource("REVOKE EXECUTE ON FUNCTION public.similarity(text, text) FROM " + grantee + " CASCADE;\n" + fixture("fence.sql"), "trigram grant option undo");
+        // A REVOKE leaves an explicit ACL, which itself refuses; the undo restores the default (NULL) ACL.
+        onSource("UPDATE pg_catalog.pg_proc SET proacl = NULL WHERE oid = 'public.similarity(text, text)'::pg_catalog.regprocedure;\n"
+          + fixture("fence.sql"), "trigram grant option undo");
       }
       // A role the administrator creates gets its comment and settings without a replayed ADMIN edge (G1C-29).
       onSource(UNDO_FENCE + "REVOKE fixture_metadata FROM postgres GRANTED BY supabase_admin;", "creation metadata setup");
