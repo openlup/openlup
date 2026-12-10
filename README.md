@@ -36,9 +36,9 @@ documents the managed-SQL restore runbook's service-name, Auth ledger,
 collation-version, extension, provider-setting, routine-body and provider-side
 object admission steps, adds the `market.minimumProductPayableMinor` settings
 catalogue entry and a connected `show` reader for `subscriber_winback_policy`,
-and serves owned account, sign-in, repair and terms views and consistent
-subscription offer prices on the product page in the starter (shipping no SQL
-migration).
+and serves owned account, sign-in, repair and terms views, consistent
+subscription offer prices on the product page and a buyer-clean checkout and
+payment status in the starter (shipping no SQL migration).
 See the [1.11.0 upgrade notes](packages/core/docs/guide/upgrade/v1-11-0.md).
 
 The prepared 1.10.0 set adds the experimental `@openlup/platform/blob/gcs`

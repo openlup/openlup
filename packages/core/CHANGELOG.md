@@ -59,7 +59,7 @@ in the source repository.
   multiple subscriptions, renders localized subscription offer prices on the
   server-rendered product page and in the browser product view consistently with
   `evaluateOffer` (the home and catalogue server renders carry the same offers
-  in the hydration state), and hardens the `#root` hydration injection. `how-to/build/own-the-client.md` now lists the scaffolded
+  in the hydration state), renders a buyer-clean checkout summary and payment status (localized product names and a human-readable order reference instead of raw SKUs and attempt payloads, and no internal codes shown to the buyer while `data-refusal-code` keeps the semantic diagnostic), adds a fixture-preview state navigation bar, and hardens the `#root` hydration injection. `how-to/build/own-the-client.md` now lists the scaffolded
   storefront modules and which routes are server-rendered.
 
 Migration: None for installed packages. An operator following the restore
