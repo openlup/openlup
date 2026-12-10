@@ -651,6 +651,15 @@ export function aclDefault(kind, owner) {
   ]);
 }
 
+// A trigram member owned by the bootstrap role whose ACL is its default plus
+// exactly one entry: the database owner's EXECUTE WITH GRANT OPTION, granted
+// by the bootstrap role, as the hosted provider installs it (G1C-37).
+export function trigramGrantOption({ key, owner, explicit, acl, extension }, { bootstrapRole, databaseOwner }) {
+  return extension === "pg_trgm" && key[0] === "routine" && owner === bootstrapRole && explicit === true
+    && equal(sortRows(acl ?? []), sortRows([...aclDefault("routine", bootstrapRole),
+      { grantor: bootstrapRole, grantee: databaseOwner, privilege: "EXECUTE", grantOption: true }]));
+}
+
 export async function effectivePrivileges(session, objects, orderedRoles) {
   return (await effectiveAuthority(session, objects, orderedRoles)).digest;
 }

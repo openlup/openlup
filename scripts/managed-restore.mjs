@@ -232,7 +232,7 @@ const semanticDefinitions = (objects) => sortRows(objects.map(({ key, definition
 // One side of the set_config prefix denylist: installed extensions and preload libraries.
 const settingSide = (catalogue) => ({ extensions: catalogue.extensions.map(({ name }) => name), libraries: catalogue.libraries });
 
-function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = false, targetCatalogue = null) {
+function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = false, targetCatalogue = null, cloud = false) {
   const before = f0?.authority ?? source.authority;
   const entries = source.declared?.entries ?? [];
   const hostPins = new Set(entries.filter(({ owner, kind }) => owner === profile.bootstrapRole && kind !== "namespace")
@@ -259,7 +259,7 @@ function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = f
     });
   const expected = projectAuthority(before, actual, profile, {
     preinstalledKeys: source.declared?.keys, roleMap: inputs.roleMap.value, definitions: source.catalogue.objects,
-    receipts, facts, existingRoles: targetCatalogue?.roles.map(({ name }) => name) ?? [],
+    receipts, facts, existingRoles: targetCatalogue?.roles.map(({ name }) => name) ?? [], cloud,
     // Only a role the target does not already hold with BYPASSRLS is translated (G1C-25).
     targetBypass: new Set(targetCatalogue?.roles.filter(({ bypass }) => bypass).map(({ name }) => name) ?? []),
   });
@@ -353,7 +353,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     const captureSignature = { name: explicitOwner?.target ?? profile.value.databaseOwner, bootstrap: "restore_bootstrap" };
     let fenceProjection;
     if (options.phase === "pre-fence" || options.phase === "baseline" && source.declared) {
-      fenceProjection = sourceProjection(source, profile.value, inputs, captureSignature, f0, true);
+      fenceProjection = sourceProjection(source, profile.value, inputs, captureSignature, f0, true, null, options.targetProfile === "cloudsql");
     }
     if (options.phase === "pre-fence") {
       const { actual } = fenceProjection;
@@ -402,7 +402,8 @@ export async function runFencedRestore(argv, overrides = {}) {
       throw new RestoreFailure("identity", "restored target or extension addresses");
     }
     const target = await inspectTarget(targetSession, context, { empty: !verifying });
-    const { actual, expected, receipts, facts, definitions } = sourceProjection(source, profile.value, inputs, target.signature, f0, false, target.catalogue);
+    const { actual, expected, receipts, facts, definitions } = sourceProjection(source, profile.value, inputs, target.signature, f0, false, target.catalogue,
+      options.targetProfile === "cloudsql");
     await checkSettingGuards(targetSession, facts);
     await compareDeclaredTarget(targetSession, source, target, actual,
       verifying ? { addresses: inputs.restored.value.expected.extensionAddresses, parity: true } : {});

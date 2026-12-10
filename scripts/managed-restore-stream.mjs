@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { tokenizeSecurityDefinerStatements } from "./migrations/security-definer.ts";
 import { extractAclRoles, quoteIdent } from "./public-ci-managed-services.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
-import { equal, literal, PRIVILEGES, qualified } from "./managed-restore-catalog.mjs";
+import { equal, literal, PRIVILEGES, qualified, trigramGrantOption } from "./managed-restore-catalog.mjs";
 
 const MAX_STATEMENT = 8 * 1024 * 1024;
 export const identifier = (token) => token?.kind === "word" ? token.value.toLowerCase() : token?.kind === "quoted" ? token.value : null;
@@ -987,6 +987,11 @@ export function archiveToc(toc, roles, profile, objects, declared, providerSide 
   const handlerIds = new Set(providerSide.map(({ oid }) => "1255:" + oid));
   const handlerEntries = new Set(providerSide.flatMap(({ key: [, schema, name, signature], owner }) =>
     ["ACL", "COMMENT"].map((kind) => kind + " " + schema + " FUNCTION " + name + "(" + signature + ") " + owner)));
+  // The admitted trigram grant-option entry is not reproduced: its ACL entry is skipped (G1C-37).
+  // Off Cloud SQL the authority projection refuses that ACL before transport.
+  for (const { key: [, schema, name, signature], owner } of objects.filter((row) => trigramGrantOption(row, profile))) {
+    handlerEntries.add("ACL " + schema + " FUNCTION " + name + "(" + signature + ") " + owner);
+  }
   const allowed = [...roles, "-", "pg_database_owner"].sort((a, b) => b.length - a.length);
   const schemaIds = new Set(objects.filter(({ key }) => key[0] === "schema").map(({ oid }) => String(oid)));
   const keep = [];

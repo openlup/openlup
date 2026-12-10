@@ -1537,6 +1537,15 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         requireFixture(!existsSync(join(rejectedCapture, "restored.json")), "withheld success for " + refusal);
         if (undo) onSource(undo);
       }
+      // The provider's trigram grant-option entry is admitted and not reproduced; the same grant to another role refuses (G1C-37).
+      for (const [grantee, refusal] of [["postgres", undefined], ["fixture_reader", "restore/profile (trusted extension member authority"]]) {
+        onSource(UNDO_FENCE + "GRANT EXECUTE ON FUNCTION public.similarity(text, text) TO " + grantee + " WITH GRANT OPTION;", "trigram grant option " + grantee);
+        const trigramCapture = mkdtempSync(join(dir, "cloud-trigram-"));
+        const trigramArgs = args.map((value) => value === captures ? trigramCapture : value);
+        await invoke(["--pre-fence-capture"], refusal, {}, trigramArgs);
+        if (!refusal) await unchangedPhase(["--preflight-only"], undefined, {}, trigramArgs);
+        onSource("REVOKE EXECUTE ON FUNCTION public.similarity(text, text) FROM " + grantee + " CASCADE;\n" + fixture("fence.sql"), "trigram grant option undo");
+      }
       // A role the administrator creates gets its comment and settings without a replayed ADMIN edge (G1C-29).
       onSource(UNDO_FENCE + "REVOKE fixture_metadata FROM postgres GRANTED BY supabase_admin;", "creation metadata setup");
       const createdCapture = mkdtempSync(join(dir, "cloud-creation-metadata-"));

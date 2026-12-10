@@ -3641,12 +3641,39 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
     expect(inspect("postgres")).not.toThrow();
     expect(inspect("supabase_admin")).not.toThrow();
     expect(inspect("app_role")).toThrow("restore/profile (extension 1 pg_trgm)");
-    // The member half is not admitted: hosted members carry grant-option entries (Q4), so any explicit member ACL refuses.
+    // An explicit member ACL refuses unless it is exactly the provider's grant-option entry on Cloud SQL (G1C-37).
     const base = aclDefault("routine", "supabase_admin");
     const fn = { key: ["routine", "public", "similarity", "text, text"], owner: "supabase_admin", explicit: true,
       acl: [...base, grant("supabase_admin", "app_role", "EXECUTE")], subjects: null, extension: "pg_trgm" };
     expect(() => project({ objects: [schemaRow("public"), fn] }))
       .toThrow("restore/profile (trusted extension member authority routine public.similarity(text, text) [member of pg_trgm])");
+  });
+
+  it("admits only the provider's grant-option entry on trigram members, on cloudsql, without reproducing it (G1C-37)", () => {
+    const base = aclDefault("routine", "supabase_admin");
+    const provider = grant("supabase_admin", "postgres", "EXECUTE", true);
+    const member = (acl: object[], overrides: object = {}) => ({ key: ["routine", "public", "similarity", "text, text"], owner: "supabase_admin",
+      explicit: true, acl, subjects: null, extension: "pg_trgm", ...overrides });
+    const run = (row: object, cloud = true, receipts: string[] = []) => () =>
+      projectAuthority(authority({ objects: [schemaRow("public"), row] }), classify(), hosted, { cloud, receipts });
+    const receipts: string[] = [];
+    const projected = run(member([...base, provider]), true, receipts)();
+    expect(projected.objects.find(({ key }: { key: string[] }) => key[2] === "similarity")).toMatchObject({ explicit: false, acl: null, owner: "restore_bootstrap" });
+    expect(receipts).toContain('restore/trigram-grant-option {"members":1}');
+    const refusal = "restore/profile (trusted extension member authority routine public.similarity(text, text) [member of pg_trgm])";
+    for (const acl of [
+      [...base, { ...provider, grantOption: false }], [...base, { ...provider, grantee: "app_role" }], [...base, { ...provider, grantor: "postgres" }],
+      [...base, { ...provider, privilege: "USAGE" }], [...base, provider, grant("supabase_admin", "app_role", "EXECUTE")],
+      [...base.filter(({ grantee }: { grantee: string | null }) => grantee !== null), provider], [provider],
+    ]) expect(run(member(acl))).toThrow(refusal);
+    expect(run(member([...base, provider], { owner: "postgres" }))).toThrow(refusal);
+    // On a target where the bootstrap owns the members the admin would lose the grant option: refused off cloudsql.
+    expect(run(member([...base, provider]), false)).toThrow(refusal);
+    // The archive's ACL entry for the admitted member is skipped, never replayed.
+    const row = member([...base, provider]);
+    const toc = (owner: string) => "1; 1255 9 ACL public FUNCTION similarity(text, text) " + owner + "\n";
+    expect(archiveToc(toc("supabase_admin"), ["supabase_admin"], hosted, [row], null).keep).toEqual([]);
+    expect(archiveToc(toc("supabase_admin"), ["supabase_admin"], hosted, [member([...base, grant("supabase_admin", "app_role", "EXECUTE")])], null).keep).toHaveLength(1);
   });
 
   it("admits stock native routines of pinned declared extension versions only (G1C-14)", () => {

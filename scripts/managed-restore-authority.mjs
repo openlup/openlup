@@ -1,5 +1,5 @@
 import { quoteIdent } from "./public-ci-managed-services.mjs";
-import { aclDefault, canonical, checkSettings, equal, hash, literal, objectLabel, settingIdentity, settingValueAllowed, sortRows } from "./managed-restore-catalog.mjs";
+import { aclDefault, canonical, checkSettings, equal, hash, literal, objectLabel, settingIdentity, settingValueAllowed, sortRows, trigramGrantOption } from "./managed-restore-catalog.mjs";
 import { sha256Bytes } from "./managed-restore-input.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
 import { decodeEscapeString, frameArchive, identifier, literalValue, readSettingTokens, sqlTokens, word } from "./managed-restore-stream.mjs";
@@ -436,7 +436,7 @@ export function restoreBypassPolicies({ objects, roles }, profile, mapping, targ
 }
 
 export function projectAuthority(authority, projector, profile,
-  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], receipts = [], facts = {}, existingRoles = [], targetBypass = new Set() } = {}) {
+  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], receipts = [], facts = {}, existingRoles = [], targetBypass = new Set(), cloud = false } = {}) {
   const { role, mapping, dropGrantee = () => false } = projector;
   const dropped = new Map();
   // Grants to a dropped provider grantee vanish (G1C-17); `explicit` follows what remains.
@@ -470,8 +470,15 @@ export function projectAuthority(authority, projector, profile,
     return { ...entry, ...Object.fromEntries(strip.map((name) => [name, false])), name: role(entry.name) };
   });
   const database = settle(authority.database, "database", authority.database.owner);
+  let trigramGrants = 0;
   const objects = authority.objects.map((entry) => {
     const label = objectLabel(entry.key) + (entry.extension ? " [member of " + entry.extension + "]" : "");
+    // On Cloud SQL the admin installs and owns the trigram members, so it already holds
+    // EXECUTE with grant option: the provider's entry is admitted and not reproduced (G1C-37).
+    if (cloud && trigramGrantOption(entry, profile)) {
+      entry = { ...entry, explicit: false, acl: null };
+      trigramGrants += 1;
+    }
     if (entry.extension === "pg_trgm" && (entry.owner !== profile.bootstrapRole || entry.explicit)) {
       throw new RestoreFailure("profile", identified("trusted extension member authority", label));
     }
@@ -484,6 +491,7 @@ export function projectAuthority(authority, projector, profile,
     return { ...entry, explicit, owner: owner(entry.owner, "retained object owner", label + " owner " + entry.owner), acl: projectAcl(acl, owner, label),
       subjects: entry.subjects && sortRows(entry.subjects.map((principal) => role(principal, "policy subject", label + " subject " + principal))) };
   });
+  if (trigramGrants) receipts.push("restore/trigram-grant-option " + JSON.stringify({ members: trigramGrants }));
   // Default ACLs the bootstrap role owns only shape objects it would create on the source (G1C-18).
   const bootstrapDefaults = authority.defaults.filter(({ owner }) => owner === profile.bootstrapRole);
   if (bootstrapDefaults.length) receipts.push("restore/bootstrap-default-acl " + JSON.stringify({ rows: bootstrapDefaults.length }));
