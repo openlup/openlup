@@ -134,8 +134,8 @@ function objectInventory(schemas, declaredRoots) {
         'identity',a.attidentity,'generated',a.attgenerated,'storage',a.attstorage,'compression',a.attcompression,
         'collation', CASE WHEN a.attcollation=0 THEN NULL ELSE a.attcollation::regcollation::text END,
         'default',pg_catalog.pg_get_expr(d.adbin,d.adrelid),'statistics',a.attstattarget,'options',a.attoptions)
-        -- pg_dump writes a composite attribute's COLLATE only where it differs from its type's collation.
-        || CASE WHEN c.relkind='c' THEN jsonb_build_object('typeCollation',(SELECT CASE WHEN t.typcollation<>0
+        -- pg_dump writes a composite attribute's or table column's COLLATE only where it differs from its type's collation.
+        || CASE WHEN c.relkind IN ('c','r','p') THEN jsonb_build_object('typeCollation',(SELECT CASE WHEN t.typcollation<>0
           THEN t.typcollation::regcollation::text END FROM pg_catalog.pg_type t WHERE t.oid=a.atttypid)) ELSE '{}'::jsonb END
       FROM relations c JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
       LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
@@ -234,13 +234,17 @@ const SIMPLE_SETTING = new Map([
 export const settingIdentity = ({ role, database, name }) =>
   (role === null ? "database" : role + (database ? " in database" : "")) + ": " + name;
 
+// The value grammar of a setting name; unknown names have none.
+export const settingValueAllowed = (name, value) => {
+  const allowed = TIMEOUT_SETTING.test(name) ? /^\d+(?:ms|s|min|h|d)?$/u : SIMPLE_SETTING.get(name);
+  return Boolean(allowed?.test(value)) && !(name === "search_path" && value.endsWith(","));
+};
+
 // Only rows that will be written are checked: admitSettings calls this after
 // excluded roles' rows are discarded and provider rows are dropped or translated.
 export function checkSettings(settings, ordinals = settings.map((_row, index) => index)) {
   for (const [index, entry] of settings.entries()) {
-    const { name, value } = entry;
-    const allowed = TIMEOUT_SETTING.test(name) ? /^\d+(?:ms|s|min|h|d)?$/u : SIMPLE_SETTING.get(name);
-    if (!allowed?.test(value) || name === "search_path" && value.endsWith(",")) {
+    if (!settingValueAllowed(entry.name, entry.value)) {
       throw new RestoreFailure("catalogue", identified("setting " + (ordinals[index] + 1), settingIdentity(entry)));
     }
   }
@@ -647,12 +651,30 @@ export function aclDefault(kind, owner) {
   ]);
 }
 
+// A trigram member owned by the bootstrap role whose ACL is its default plus
+// exactly one entry: the database owner's EXECUTE WITH GRANT OPTION, granted
+// by the bootstrap role, as the hosted provider installs it (G1C-37).
+export function trigramGrantOption({ key, owner, explicit, acl, extension }, { bootstrapRole, databaseOwner }) {
+  return extension === "pg_trgm" && key[0] === "routine" && owner === bootstrapRole && explicit === true
+    && equal(sortRows(acl ?? []), sortRows([...aclDefault("routine", bootstrapRole),
+      { grantor: bootstrapRole, grantee: databaseOwner, privilege: "EXECUTE", grantOption: true }]));
+}
+
 export async function effectivePrivileges(session, objects, orderedRoles) {
   return (await effectiveAuthority(session, objects, orderedRoles)).digest;
 }
 
 // Translated schema keys (G1C-19) are omitted from the digest; their cells are
 // returned per principal (null for PUBLIC) in the same privilege order.
+// On Cloud SQL the administrator owns the trigram members (G1C-39) and the
+// members of a declared extension bound to it (G1C-36), so a retained role
+// mapped to it, or inheriting it, holds owner rights there that the source
+// bootstrap held. Their owner and ACL (and a declared member's definition) are
+// compared exactly; the effective digest leaves them out at both endpoints (G1C-40).
+export function effectiveObjects(objects, cloud, adminExtensions = []) {
+  return cloud ? objects.filter(({ extension }) => extension !== "pg_trgm" && !adminExtensions.includes(extension)) : objects;
+}
+
 export async function effectiveAuthority(session, objects, orderedRoles, translatedKeys = new Set()) {
   const translatedRows = sortRows(objects.filter(({ key }) => translatedKeys.has(canonical(key))).map(({ key, oid }) => ({ key, oid })));
   const checks = sortRows(objects.filter(({ key }) => !translatedKeys.has(canonical(key))).map(({ key, oid, subid }) => ({ key, oid, subid })))

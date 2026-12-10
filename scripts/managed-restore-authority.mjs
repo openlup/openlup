@@ -1,5 +1,5 @@
 import { quoteIdent } from "./public-ci-managed-services.mjs";
-import { aclDefault, canonical, checkSettings, equal, hash, literal, objectLabel, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
+import { aclDefault, canonical, checkSettings, equal, hash, literal, objectLabel, settingIdentity, settingValueAllowed, sortRows, trigramGrantOption } from "./managed-restore-catalog.mjs";
 import { sha256Bytes } from "./managed-restore-input.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
 import { decodeEscapeString, frameArchive, identifier, literalValue, readSettingTokens, sqlTokens, word } from "./managed-restore-stream.mjs";
@@ -198,12 +198,17 @@ export function projectRoles(roles, profile, document, { admin, bootstrap, membe
     return target;
   };
   const extensionRole = (name, reference, identity) => name === profile.bootstrapRole ? bootstrap : role(name, reference, identity);
+  // Declared objects the target admin installs where the source bootstrap role
+  // did (G1C-36): sourceProjection fills the keys once their binding is proven.
+  const adminInstalled = new Set();
+  const adminRole = (name, reference, identity) => name === profile.bootstrapRole ? admin : role(name, reference, identity);
+  const preinstalledRole = (key) => adminInstalled.has(canonical(key)) ? adminRole : extensionRole;
   // A grant to a profile-excluded provider role is dropped only while no
   // retained role reaches that role through any membership edge (G1C-17).
   const dropGrantee = (name) => name !== null && name !== profile.bootstrapRole && profileRoles.get(name) === "exclude"
     && ![...mapping.keys()].some((member) => mapping.get(member) && reachable(memberships, member).has(name));
   return {
-    mapping, role, extensionRole, bootstrap, roleNames: new Set(mapping.keys()), adopterExcluded, dropGrantee,
+    mapping, role, extensionRole, adminInstalled, preinstalledRole, admin, bootstrap, roleNames: new Set(mapping.keys()), adopterExcluded, dropGrantee,
     predefined: new Set(predefinedRoles), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor"),
   };
 }
@@ -436,7 +441,7 @@ export function restoreBypassPolicies({ objects, roles }, profile, mapping, targ
 }
 
 export function projectAuthority(authority, projector, profile,
-  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], receipts = [], facts = {}, existingRoles = [], targetBypass = new Set() } = {}) {
+  { preinstalledKeys = new Set(), roleMap = {}, definitions = [], receipts = [], facts = {}, existingRoles = [], targetBypass = new Set(), cloud = false } = {}) {
   const { role, mapping, dropGrantee = () => false } = projector;
   const dropped = new Map();
   // Grants to a dropped provider grantee vanish (G1C-17); `explicit` follows what remains.
@@ -470,20 +475,31 @@ export function projectAuthority(authority, projector, profile,
     return { ...entry, ...Object.fromEntries(strip.map((name) => [name, false])), name: role(entry.name) };
   });
   const database = settle(authority.database, "database", authority.database.owner);
+  let trigramGrants = 0;
   const objects = authority.objects.map((entry) => {
     const label = objectLabel(entry.key) + (entry.extension ? " [member of " + entry.extension + "]" : "");
+    // On Cloud SQL the admin installs and owns the trigram members, so it already holds
+    // EXECUTE with grant option: the provider's entry is admitted and not reproduced (G1C-37).
+    if (cloud && trigramGrantOption(entry, profile)) {
+      entry = { ...entry, explicit: false, acl: null };
+      trigramGrants += 1;
+    }
     if (entry.extension === "pg_trgm" && (entry.owner !== profile.bootstrapRole || entry.explicit)) {
       throw new RestoreFailure("profile", identified("trusted extension member authority", label));
     }
     const providerOwner = entry.key[0] === "schema" && translatedSchemas.get(entry.key[1]);
     if (providerOwner) entry = { ...entry, owner: providerOwner, acl: reownedAcl(entry.acl, profile.bootstrapRole, providerOwner) };
+    // The restore creates pg_trgm as the administrator. A stock target gives the members to its
+    // bootstrap superuser; Cloud SQL leaves them with the administrator (measured, G1C-39).
+    const trigramOwner = cloud ? projector.admin : projector.bootstrap;
     const owner = entry.extension === "pg_trgm"
-      ? (name, ref, identity) => name === profile.bootstrapRole ? projector.bootstrap : role(name, ref, identity)
-      : preinstalledKeys.has(JSON.stringify(entry.key)) ? projector.extensionRole : role;
+      ? (name, ref, identity) => name === profile.bootstrapRole ? trigramOwner : role(name, ref, identity)
+      : preinstalledKeys.has(JSON.stringify(entry.key)) ? projector.preinstalledRole?.(entry.key) ?? projector.extensionRole : role;
     const { explicit, acl } = settle(entry, entry.key[0], entry.owner);
     return { ...entry, explicit, owner: owner(entry.owner, "retained object owner", label + " owner " + entry.owner), acl: projectAcl(acl, owner, label),
       subjects: entry.subjects && sortRows(entry.subjects.map((principal) => role(principal, "policy subject", label + " subject " + principal))) };
   });
+  if (trigramGrants) receipts.push("restore/trigram-grant-option " + JSON.stringify({ members: trigramGrants }));
   // Default ACLs the bootstrap role owns only shape objects it would create on the source (G1C-18).
   const bootstrapDefaults = authority.defaults.filter(({ owner }) => owner === profile.bootstrapRole);
   if (bootstrapDefaults.length) receipts.push("restore/bootstrap-default-acl " + JSON.stringify({ rows: bootstrapDefaults.length }));
@@ -730,7 +746,7 @@ const NATIVE_INVENTORIES = new Map([
   [JSON.stringify(["pgaudit", "17.1"]), { routines: PGAUDIT_NATIVE_HANDLERS, handlers: true }],
 ]);
 
-const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, extensions) => {
+export const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, extensions) => {
   const installed = extensions.find(({ name }) => name === extension);
   const inventory = installed && NATIVE_INVENTORIES.get(JSON.stringify([installed.name, installed.version]));
   const pinned = inventory?.routines.get(key[2] + "(" + key[3] + ")");
@@ -892,6 +908,18 @@ const DYNAMIC_SQL_FUNCTIONS = new Set([
 ]);
 const dynamicCall = (tokens, index) => DYNAMIC_SQL_FUNCTIONS.has(identifier(tokens[index])) && isSymbol(tokens[index + 1], "(");
 
+// Routine-level settings besides search_path, by stored name (TimeZone in its
+// canonical case). Built-in names take the role-setting value grammar. The
+// trigram threshold is a number in [0, 1] and passes only while the restore
+// itself creates pg_trgm: a non-superuser may set the name on a routine only
+// once the module is loaded, which CREATE EXTENSION does in the apply session
+// before the archive stream (measured on PostgreSQL 17, G1C-33).
+const ROUTINE_SETTINGS = new Map([
+  ...["statement_timeout", "lock_timeout", "idle_in_transaction_session_timeout", "TimeZone"]
+    .map((name) => [name, (value) => settingValueAllowed(name, value)]),
+  ["pg_trgm.similarity_threshold", (value, restoredTrigram) => /^(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)$/u.test(value) && restoredTrigram],
+]);
+
 // `DO` passes only as the action of an INSERT ... ON CONFLICT clause.
 const conflictAction = (tokens, index) => ["NOTHING", "UPDATE"].includes(word(tokens[index + 1]))
   && tokens.slice(0, index).some((token, at) => word(token) === "ON" && word(tokens[at + 1]) === "CONFLICT");
@@ -902,6 +930,8 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
   const retained = new Set(["pg_catalog", ...objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1])]);
   for (const name of namespaces) if (!retained.has(name)) excludedSchemas.add(name);
   const used = new Set();
+  const restoredTrigram = extensions.some(({ name }) => name === "pg_trgm")
+    && !objects.some(({ key, extension }) => extension === "pg_trgm" && preinstalledKeys.has(JSON.stringify(key)));
   for (const [ordinal, object] of objects.entries()) {
     const { key, definition, extension } = object;
     if (key[0] !== "routine" || extension === "pg_trgm" || stockNativeRoutine(object, preinstalledKeys, extensions)) continue;
@@ -921,9 +951,15 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
     let upsert = false;
     const placeholders = new Set();
     if (!["sql", "plpgsql"].includes(definition.language) || definition.kind === "a") refuse("language");
-    const settings = definition.settings ?? [];
-    const searchPath = settings[0]?.startsWith("search_path=") ? settings[0].slice("search_path=".length) : null;
-    if (settings.length > 1 || settings.length && searchPath === null) refuse("settings");
+    // Routine-level SET clauses: one search_path plus the closed list of ROUTINE_SETTINGS (G1C-33).
+    let searchPath = null;
+    const routineSettings = [];
+    for (const entry of definition.settings ?? []) {
+      const [name, value] = [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)];
+      if (name === "search_path" && searchPath === null) searchPath = value;
+      else if (ROUTINE_SETTINGS.get(name)?.(value, restoredTrigram)) routineSettings.push(name);
+      else refuse("settings");
+    }
     // pg_get_functiondef renders a SQL-standard body at the start of its own
     // line, after any routine-level SET clauses.
     const body = definition.parsed ? /^(?:BEGIN ATOMIC|RETURN)\b[\s\S]*/mu.exec(definition.sql)?.[0] : definition.body;
@@ -933,8 +969,10 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
     const header = sqlTokens(definition.parsed ? definition.sql.slice(0, definition.sql.length - body.length) : definition.sql,
       reference, { complete: false, check: "dependency" }).flat();
     const definer = header.some((token, index) => word(token) === "SECURITY" && word(header[index + 1]) === "DEFINER");
+    // pg_temp may close the list (also alone): listed last, temporary objects cannot shadow the pinned schemas.
     const pinnedPath = searchPath !== null && (searchPath === "" || searchPath === '""'
-      || searchPath.split(",").every((name) => retained.has(name.trim()) && /^[a-z_][a-z0-9_]*$/u.test(name.trim())));
+      || searchPath.split(",").every((name, index, all) => /^[a-z_][a-z0-9_]*$/u.test(name.trim())
+        && (retained.has(name.trim()) || name.trim() === "pg_temp" && index === all.length - 1)));
     if (!pinnedPath && (searchPath !== null || !definition.parsed) && !profile.routineExceptions.some((entry) =>
       equal(key, entry.key) && searchPath === entry.searchPath && sha256Bytes(definition.sql) === entry.definitionSha256)
       // A definer routine without a pinned path keeps its path-hijack exposure.
@@ -970,8 +1008,10 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
           if (verdict === "refuse") refuse(settingRule(changed));
           if (verdict === "admit") placeholders.add(changed.toLowerCase());
         }
-        if (["role", "authorization"].includes(name) && ["SET", "RESET"].includes(previous)) refuse("role change");
-        if (name?.toLowerCase() === "search_path" && (["SET", "RESET"].includes(previous)
+        // A column assignment of an UPDATE (`UPDATE t SET role = x`) names a column, not a SET command.
+        const command = previous === "RESET" || previous === "SET" && !updateAssignment(tokens, index - 1);
+        if (["role", "authorization"].includes(name) && command) refuse("role change");
+        if (name?.toLowerCase() === "search_path" && (command
             || ["LOCAL", "SESSION"].includes(previous) && word(tokens[index - 2]) === "SET")
           || name === "all" && ["RESET", "DISCARD"].includes(previous)) refuse("search_path change");
         if (mappedLiteral(tokens, index)) refuse("mapped role literal");
@@ -985,6 +1025,7 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
     // Admissions without a waiver still print what they let through: names only, never values.
     if (upsert) receipts.push("restore/routine-on-conflict " + JSON.stringify({ key }));
     if (placeholders.size) receipts.push("restore/routine-placeholder " + JSON.stringify({ key, names: [...placeholders].sort() }));
+    if (routineSettings.length) receipts.push("restore/routine-setting " + JSON.stringify({ key, names: routineSettings.sort() }));
   }
   for (const [index, entry] of routineExceptions.entries()) {
     if (!used.has(index)) {
