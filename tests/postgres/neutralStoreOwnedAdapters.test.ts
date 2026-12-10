@@ -1,0 +1,749 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { env as processEnvironment } from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import type * as Identity from '@openlup/platform/identity';
+import type * as Migrations from '@openlup/platform/migrations';
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
+import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
+import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
+import type { OfferQuote } from '../../examples/neutral-store/shared/offer.ts';
+import { buildRoscaDisclosure } from '../../examples/neutral-store/shared/rosca-disclosure.ts';
+import { packWorkspaceTarballs } from '../helpers/packWorkspaceTarball.js';
+import {
+  closePostgres,
+  dockerAvailable,
+  postgresSetupTimeoutMs,
+  postgresTeardownTimeoutMs,
+  runPostgresContainer,
+  waitForPostgresTcpReady,
+  type PostgresContainer,
+} from '../helpers/postgresContainer.js';
+
+interface AdapterLogEntry {
+  seam: 'payment' | 'tax';
+  op: string;
+  flow?: string;
+  id?: string;
+  calculationRef?: string;
+  key?: string;
+  amount?: number;
+  currency?: string;
+}
+
+const providerKind = 'card_gateway';
+const ownAccountRef = 'acct_test_us_demo';
+const webhookSecret = 'whsec_test_owned_adapters';
+const customerEmail = 'owned-adapter-buyer@example.test';
+const selection = {
+  generation: 'qualified-v2',
+  roleMode: 'installer-managed',
+  bootstrapLogin: 'postgres',
+  migrationLogin: 'starter_install',
+  runtimeLogin: 'starter_runtime',
+  restoreLogin: 'starter_restore',
+} as const;
+
+let container: PostgresContainer | undefined;
+let bootstrap: Pool | undefined;
+let installer: Pool | undefined;
+let runtime: Pool | undefined;
+let scratch = '';
+let app = '';
+let adapterLogPath = '';
+let runtimeUrl = '';
+let baseURL = '';
+const children: ChildProcess[] = [];
+
+const runCommand = (file: string, args: string[], cwd = app, extraEnv: Record<string, string> = {}) =>
+  execFileSync(file, args, {
+    cwd,
+    encoding: 'utf8',
+    timeout: 300_000,
+    env: { ...processEnvironment, NODE_PATH: '', ...extraEnv },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+function buildUsConfiguration(): StoreConfig {
+  const base = structuredClone(configurations.supplements!);
+  return {
+    ...base,
+    id: 'us-owned',
+    quote: {
+      ...base.quote,
+      acquisition: {
+        ...base.quote.acquisition,
+        enabled: false,
+      },
+    },
+    renewal: {
+      ...base.renewal,
+      enabled: true,
+    },
+    market: {
+      ...base.market,
+      country: 'US',
+      currency: 'USD',
+      timezone: 'America/New_York',
+    },
+    offer: {
+      ...base.offer,
+      shippingMinor: 500,
+      freeShippingFromMinor: 10_000,
+      products: base.offer.products.map(product => ({
+        ...product,
+        unitPrice: { amountMinor: product.unitPrice.amountMinor, currency: 'USD' },
+      })),
+    },
+    purchase: {
+      ...base.purchase,
+      tax: { vatRateBps: 0, category: 'standard', legalBasis: 'US destination sales tax' },
+      taxBasis: 'tax_exclusive',
+      taxExclusive: {
+        installationRef: 'starter-demo:us-owned',
+        accountRef: ownAccountRef,
+        mode: 'test',
+        channelKey: providerKind,
+        providerKey: providerKind,
+        paymentAccountRef: ownAccountRef,
+        market: 'US',
+        shipFromRef: 'origin-us-ny',
+        policyRevision: 'us-policy-v1',
+        classMapRevision: 'us-class-map-v1',
+        defaultTaxClassKey: 'standard',
+        shippingTaxClassKey: 'shipping',
+        carrierRef: 'carrier-us',
+        serviceRef: 'ground',
+        registeredSubdivisions: ['NY', 'CA'],
+        origin: {
+          line1: '100 Warehouse Way',
+          city: 'Albany',
+          postalCode: '12207',
+          countryCode: 'US',
+          subdivisionCode: 'NY',
+        },
+      },
+    },
+  };
+}
+
+function readAdapterLog(): AdapterLogEntry[] {
+  if (!existsSync(adapterLogPath)) return [];
+  return readFileSync(adapterLogPath, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line) as AdapterLogEntry);
+}
+
+async function freePort(): Promise<number> {
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = probe.address();
+  if (!address || typeof address === 'string') throw new Error('starter_port_required');
+  await new Promise<void>((resolveClose, rejectClose) =>
+    probe.close(error => (error ? rejectClose(error) : resolveClose())));
+  return address.port;
+}
+
+async function callAction(
+  operation: string,
+  data: Record<string, unknown>,
+  cookie = '',
+  key = randomUUID(),
+) {
+  const response = await fetch(`${baseURL}/api/actions/${operation}`, {
+    method: 'POST',
+    headers: {
+      Origin: baseURL,
+      'X-Starter-Request': '1',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': key,
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(20_000),
+  });
+  return { response, body: await response.json() as { ok: boolean; code?: string; value?: Record<string, unknown> } };
+}
+
+function signGatewayWebhook(payload: Record<string, unknown>) {
+  const rawBody = Buffer.from(JSON.stringify(payload));
+  const stamp = Math.floor(Date.now() / 1000);
+  const digest = createHmac('sha256', webhookSecret).update(`${stamp}.${rawBody.toString('utf8')}`).digest('hex');
+  return { rawBody, signature: `t=${stamp},v1=${digest}` };
+}
+
+beforeAll(async () => {
+  if (!await dockerAvailable()) throw new Error('Owned adapter starter proof requires Docker PostgreSQL');
+  scratch = mkdtempSync(join(tmpdir(), 'starter-owned-adapters-'));
+  app = join(scratch, 'app');
+  adapterLogPath = join(scratch, 'adapter-calls.jsonl');
+
+  runCommand(process.execPath, ['examples/neutral-store/extract.mjs', app], process.cwd());
+  const packs = join(scratch, 'packs');
+  mkdirSync(packs);
+  const packedNames = ['core', 'outbox', 'platform'] as const;
+  const tarballs = await packWorkspaceTarballs(packedNames.map(name => `packages/${name}`), packs);
+  for (let i = 0; i < packedNames.length; i += 1) {
+    writeFileSync(join(app, 'artifacts', `openlup-${packedNames[i]}.tgz`), readFileSync(tarballs[i]!));
+  }
+  runCommand('npm', ['install', '--prefer-offline', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--fund=false']);
+
+  const usConfig = buildUsConfiguration();
+  const originalStoreConfig = readFileSync(join(app, 'owned/store.config.ts'), 'utf8');
+  writeFileSync(
+    join(app, 'owned/store.config.ts'),
+    originalStoreConfig.replace(
+      '/** The application owns its default identity and registry',
+      `configurations['us-owned'] = ${JSON.stringify(usConfig, null, 2)};\n\n/** The application owns its default identity and registry`,
+    ),
+  );
+
+  writeFileSync(
+    join(app, 'owned/tax-adapter.ts'),
+    `import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { localRateTable, type TaxCalculationPortV1 } from '@openlup/platform/tax';
+import type { StoreConfig } from '../shared/config.ts';
+import { buildUsTaxMarketPack } from '../host/us-exclusive-tax.ts';
+import { selectConfiguration } from './store.config.ts';
+
+const logFile = ${JSON.stringify(adapterLogPath)};
+const positionsFile = ${JSON.stringify(adapterLogPath + '.positions.json')};
+
+function record(entry: Record<string, unknown>) {
+  appendFileSync(logFile, JSON.stringify({ seam: 'tax', ...entry }) + '\\n');
+}
+
+function savePositions(ref: string, items: string[]) {
+  const current = existsSync(positionsFile) ? JSON.parse(readFileSync(positionsFile, 'utf8')) as Record<string, string[]> : {};
+  current[ref] = items;
+  writeFileSync(positionsFile, JSON.stringify(current));
+}
+
+function loadPositions(ref: string): string[] {
+  if (!existsSync(positionsFile)) return [];
+  const current = JSON.parse(readFileSync(positionsFile, 'utf8')) as Record<string, string[]>;
+  return current[ref] ?? [];
+}
+
+const usConfig: StoreConfig = selectConfiguration('us-owned');
+const marketPack = buildUsTaxMarketPack(usConfig);
+const table = localRateTable({
+  scope: marketPack.scope,
+  market: marketPack.market,
+  currency: marketPack.currency,
+  rounding: 'half_up_largest_remainder',
+  now: () => new Date().toISOString(),
+  calculationLifetimeMs: 3_600_000,
+  validityWindowMs: 3_600_000,
+  registrations: [
+    { jurisdiction: 'US-NY', taxKind: 'sales_tax', state: 'active', effective: { from: '2020-01-01T00:00:00.000Z' }, evidenceRef: 'taxreg_ny' },
+    { jurisdiction: 'US-CA', taxKind: 'sales_tax', state: 'active', effective: { from: '2020-01-01T00:00:00.000Z' }, evidenceRef: 'taxreg_ca' },
+  ],
+  rules: [
+    { jurisdiction: 'US-NY', taxKind: 'sales_tax', taxClass: 'standard', effective: { from: '2020-01-01T00:00:00.000Z' }, ruleRef: 'ny_std', legalBasisRef: 'ny_v1', kind: 'rate', ratePercent: '8.88' },
+    { jurisdiction: 'US-NY', taxKind: 'sales_tax', taxClass: 'shipping', effective: { from: '2020-01-01T00:00:00.000Z' }, ruleRef: 'ny_ship', legalBasisRef: 'ny_v1', kind: 'rate', ratePercent: '8.88' },
+    { jurisdiction: 'US-CA', taxKind: 'sales_tax', taxClass: 'standard', effective: { from: '2020-01-01T00:00:00.000Z' }, ruleRef: 'ca_std', legalBasisRef: 'ca_v1', kind: 'rate', ratePercent: '7.25' },
+    { jurisdiction: 'US-CA', taxKind: 'sales_tax', taxClass: 'shipping', effective: { from: '2020-01-01T00:00:00.000Z' }, ruleRef: 'ca_ship', legalBasisRef: 'ca_v1', kind: 'rate', ratePercent: '7.25' },
+  ],
+});
+
+export const taxQuoteAdapter: TaxCalculationPortV1 = {
+  contractVersion: table.contractVersion,
+  capabilities: () => ({ ...table.capabilities(), posting: 'provider', reversals: ['full'], recovery: ['commit', 'reverse'] }),
+  async quote(request) {
+    const result = await table.quote(request);
+    record({ op: 'quote', key: request.key, kind: result.kind, calculationRef: result.kind === 'final' ? result.evidence.calculationRef : undefined });
+    if (result.kind === 'final') {
+      savePositions(result.evidence.calculationRef, [
+        ...request.input.lines.map(line => line.lineKey),
+        ...(request.input.delivery.length ? ['shipping:' + result.evidence.calculationRef] : []),
+      ]);
+    }
+    return result;
+  },
+  readFiscalValidity: request => table.readFiscalValidity(request),
+  closeCalculation: (ref, reason, key) => table.closeCalculation(ref, reason, key),
+  async commit(request) {
+    record({ op: 'commit', calculationRef: request.calculationRef.ref });
+    const originals = loadPositions(request.calculationRef.ref);
+    return {
+      kind: 'committed',
+      providerTransactionRef: 'tx_' + request.transactionRef,
+      positions: originals.map((orig, index) => ({
+        originalPositionRef: orig,
+        postedPositionRef: 'posted_' + index + '_' + request.transactionRef,
+      })),
+    };
+  },
+  async reverse(request) {
+    record({ op: 'reverse', calculationRef: request.originalRef });
+    return { kind: 'reversed', providerReversalRef: 'rev_' + request.reversalRef, positions: request.positions };
+  },
+};
+
+export function createOwnedTaxQuoteAdapter(options: { readonly adapter?: TaxCalculationPortV1 | undefined } = {}) {
+  return { mode: 'provider' as const, adapter: options.adapter ?? taxQuoteAdapter };
+}
+`,
+  );
+
+  const existingPaymentRail = readFileSync(join(app, 'owned/payment-rail.ts'), 'utf8');
+  writeFileSync(
+    join(app, 'owned/payment-rail.ts'),
+    `import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { brandTransientSecret } from '@openlup/platform/payments';
+${existingPaymentRail.replace(
+  'export const ownedPaymentAdapters: readonly PaymentAdapter[] = [];',
+  `const paymentLogFile = ${JSON.stringify(adapterLogPath)};
+const gatewaySecret = ${JSON.stringify(webhookSecret)};
+export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
+  {
+    capabilities: {
+      providerKind: ${JSON.stringify(providerKind)},
+      captureFlows: [{ kind: 'card_payment', handoff: 'client-confirmed', methodFamilies: ['card'] }],
+      requiresStoredMandateEvidence: false,
+      assessMandate: () => ({ chargeable: true }),
+      unattendedChargeFlow: 'off_session_payment',
+      payerContext: { requiresPayerBlock: false, customerRefFallsBackToContactEmail: false },
+      methodHealth: { requiresCustomerRef: true, requiredMethodKind: null, requiresPayerContact: false },
+      terminalOutcomeReporting: { kind: 'status_field', silenceBecomesSuspectAfterMinutes: 360 },
+      mandateUpsertIsSubscriptionScoped: false,
+      supportedCurrencies: ['USD', 'XTS'],
+      unattended: 'supported',
+      readback: 'supported',
+      close: 'unsupported',
+      exactAbsence: 'unsupported',
+      refundObservation: 'supported',
+      refundCreate: 'unsupported',
+      authorizationCaptureSplit: 'unsupported',
+    },
+    attemptPort: {
+      validateInput(input) {
+        if (!['USD', 'XTS'].includes(input.money.currency) || input.money.amountMinor <= 0) {
+          throw new Error('Unsupported payment input');
+        }
+        if (input.purpose === 'renewal-unattended' && !input.storedMethod?.reference) {
+          throw new Error('Stored method reference required for off-session renewal');
+        }
+      },
+      async execute(input) {
+        const flow = input.purpose === 'renewal-unattended' ? 'off_session' : 'initial';
+        const providerPaymentRef = 'pi_owned_' + flow + '_' + randomUUID().slice(0, 8);
+        const clientSecret = flow === 'initial' ? 'cs_test_' + providerPaymentRef : null;
+        const customerRef = input.customerRef ?? 'cus_owned';
+        appendFileSync(
+          paymentLogFile,
+          JSON.stringify({ seam: 'payment', op: 'execute', flow, id: providerPaymentRef, amount: input.money.amountMinor, currency: input.money.currency }) + '\\n',
+        );
+        return {
+          outcome: { kind: 'attempt', status: 'sent_to_provider' },
+          dispatch: { kind: 'dispatched', providerPaymentRef },
+          ...(clientSecret ? { handoff: { kind: 'client-confirmed' as const, payload: brandTransientSecret(clientSecret) } } : {}),
+          diagnostics: { webhookExpected: true, recoveryRequired: false },
+          persistence: {
+            providerSessionId: providerPaymentRef,
+            nextActionKind: flow === 'initial' ? 'sca_required' : null,
+            customerProviderRef: customerRef,
+            requestPayload: {
+              paymentMethodTypes: ['card'],
+              captureMethod: 'automatic',
+              ...(input.saveForFutureUse ? { setupFutureUsage: 'off_session' } : {}),
+              ...(flow === 'off_session' ? { offSession: true, confirm: true } : {}),
+              amountMinor: input.money.amountMinor,
+              currency: input.money.currency,
+            },
+            responsePayload: {
+              providerStatus: flow === 'off_session' ? 'processing' : 'requires_payment_method',
+              providerAttemptId: providerPaymentRef,
+              providerSessionIdPresent: Boolean(clientSecret),
+              customerRefPresent: true,
+            },
+          },
+        };
+      },
+    },
+    verifyPort: {
+      async verifyAndNormalize(input) {
+        const header = Object.entries(input.headers).find(([key]) => key.toLowerCase() === 'x-card-gateway-signature')?.[1];
+        if (typeof header !== 'string') return { kind: 'refusal', reason: 'signature' };
+        const match = /^t=(\\d+),v1=([a-f0-9]{64})$/.exec(header.trim());
+        if (!match) return { kind: 'refusal', reason: 'signature' };
+        const stamp = Number(match[1]);
+        if (Math.abs(Math.floor(Date.now() / 1000) - stamp) > 300) return { kind: 'refusal', reason: 'stale' };
+        const rawText = Buffer.from(input.rawBody).toString('utf8');
+        const expected = createHmac('sha256', gatewaySecret).update(stamp + '.' + rawText).digest('hex');
+        const left = Buffer.from(match[2]!, 'utf8');
+        const right = Buffer.from(expected, 'utf8');
+        if (left.length !== right.length || !timingSafeEqual(left, right)) {
+          return { kind: 'refusal', reason: 'signature' };
+        }
+        const parsed = JSON.parse(rawText) as {
+          id: string;
+          type: 'payment.succeeded' | 'payment.failed';
+          createdAt: string;
+          providerPaymentRef: string;
+          intentRef: string;
+          amountMinor: number;
+          currency: string;
+          customerRef?: string;
+          paymentMethodRef?: string;
+          setupFutureUsage?: 'off_session';
+        };
+        const money = { amountMinor: parsed.amountMinor, currency: parsed.currency };
+        const reusableMethod = parsed.type === 'payment.succeeded' && parsed.setupFutureUsage === 'off_session' && parsed.paymentMethodRef && parsed.customerRef
+          ? {
+            providerCustomerRef: parsed.customerRef,
+            providerMethodRef: parsed.paymentMethodRef,
+            providerMandateRef: 'mandate_' + parsed.paymentMethodRef,
+            methodKind: 'card',
+            status: 'active' as const,
+            consentSnapshot: {
+              setupFutureUsage: 'off_session',
+              cardExpMonth: 12,
+              cardExpYear: 2030,
+            },
+          }
+          : undefined;
+        const base = {
+          provider: ${JSON.stringify(providerKind)},
+          providerEventId: parsed.id,
+          providerOccurredAt: parsed.createdAt,
+          kind: 'money' as const,
+          providerPaymentRef: parsed.providerPaymentRef,
+          intentRef: parsed.intentRef,
+          attemptRef: null,
+          outcome: 'succeeded' as const,
+          money,
+          ...(reusableMethod ? { reusableMethod } : {}),
+        };
+        const fingerprint = createHash('sha256').update(JSON.stringify(base)).digest('hex');
+        return {
+          ...base,
+          fingerprint,
+          capturedAmountBasis: 'provider_capture_v1' as const,
+          providerAuditPayload: {
+            provider: ${JSON.stringify(providerKind)},
+            eventId: parsed.id,
+            eventType: parsed.type,
+            providerPaymentId: parsed.providerPaymentRef,
+            amountMinor: parsed.amountMinor,
+            currency: parsed.currency,
+          },
+        };
+      },
+    },
+    readbackPort: {
+      async readPayment(input) {
+        return {
+          identity: input.identity,
+          expectedMoney: input.expectedMoney,
+          purpose: input.purpose,
+          kind: 'pending',
+          observedMoney: input.expectedMoney,
+          providerOccurredAt: null,
+        };
+      },
+    },
+  },
+];`,
+)}
+`,
+  );
+
+  container = await runPostgresContainer({
+    name: `starter-owned-adapters-${process.pid}`,
+    database: 'neutral_store',
+    password: 'synthetic-conformance',
+  });
+  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('Starter PostgreSQL unavailable');
+  bootstrap = new Pool({ connectionString: container.connectionString });
+  await bootstrap.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
+    ALTER DATABASE neutral_store OWNER TO starter_install;
+    CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
+    CREATE ROLE starter_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
+
+  const require = createRequire(join(app, 'package.json'));
+  const migrations = await import(/* @vite-ignore */ pathToFileURL(require.resolve('@openlup/platform/migrations')).href) as typeof Migrations;
+  const identity = await import(/* @vite-ignore */ pathToFileURL(require.resolve('@openlup/platform/identity')).href) as typeof Identity;
+
+  const installUrl = new URL(container.connectionString);
+  installUrl.username = 'starter_install';
+  installer = new Pool({ connectionString: installUrl.toString(), options: migrations.qualifiedPostgresStartupOptions(selection) });
+  const runner = migrations.createPlatformPostgresMigrationRunner(
+    { connectionString: installUrl.toString() },
+    { installation: selection, poolFactory: () => installer! },
+  );
+  await runner.apply();
+  expect((await runner.status()).pending).toEqual([]);
+
+  const url = new URL(container.connectionString);
+  url.username = 'starter_runtime';
+  const runtimeConnection = url.toString();
+  url.password = '';
+  url.protocol = 'postgresql:';
+  runtimeUrl = url.toString();
+  runtime = new Pool({ connectionString: runtimeConnection });
+
+  const seed = await import(/* @vite-ignore */ pathToFileURL(join(app, 'installation/install.ts')).href);
+  await installer.query("COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'");
+  await seed.applyDemoSeed(usConfig, { connection: installer, installRole: 'starter_install', runtimeRole: 'starter_runtime' });
+  await installer.query(
+    `INSERT INTO public.payment_capture_time_test_qualification
+     VALUES (true, now(), $1, 'signed_webhook', $2)`,
+    [providerKind, ownAccountRef],
+  );
+
+  const accounts = identity.createPostgresAccountLinkStore({ connectionString: runtimeConnection });
+  try {
+    await accounts.createAccount({
+      principalId: randomUUID(),
+      email: customerEmail,
+      acquisitionSource: 'direct',
+      lifecycleStage: 'customer',
+    });
+  } finally {
+    await accounts.close();
+  }
+
+  const port = await freePort();
+  const child = spawn(
+    process.execPath,
+    ['--experimental-strip-types', 'host/server.ts', '--configuration', 'us-owned', '--port', String(port), '--database-url', runtimeUrl],
+    {
+      cwd: app,
+      env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  children.push(child);
+  let errorText = '';
+  child.stderr!.on('data', chunk => { errorText += String(chunk); });
+  await Promise.race([
+    once(child.stdout!, 'data'),
+    once(child, 'exit').then(() => { throw new Error('starter_host_start_failed ' + errorText.slice(-800)); }),
+    new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('starter_host_start_timeout')), 15_000); timer.unref(); }),
+  ]);
+  baseURL = `http://127.0.0.1:${port}`;
+}, postgresSetupTimeoutMs);
+
+afterAll(async () => {
+  for (const child of children) {
+    if (child.exitCode === null) {
+      const exited = once(child, 'exit');
+      child.kill('SIGTERM');
+      await exited;
+    }
+  }
+  await closePostgres(container, [bootstrap, installer, runtime]);
+  if (scratch) rmSync(scratch, { recursive: true, force: true });
+}, postgresTeardownTimeoutMs);
+
+it('wires owned tax and payment adapters automatically in host startup and lifecycle renewal on PostgreSQL', async () => {
+  const usConfig = buildUsConfiguration();
+  const firstSku = usConfig.offer.products[0]!.sku;
+  const basePayload = {
+    locale: 'en',
+    email: customerEmail,
+    configuration: usConfig.id,
+    acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
+    country: 'US',
+    subdivisionCode: 'NY',
+    termsAccepted: true,
+    termsRevision: usConfig.legal.revision,
+    firstName: 'Example',
+    lastName: 'Buyer',
+    phone: '2125550101',
+    line1: '100 Broadway',
+    city: 'New York',
+    postalCode: '10005',
+    cart: {
+      schemaVersion: 1,
+      configuration: usConfig.id,
+      mode: 'subscription',
+      cadenceDays: usConfig.offer.defaultCadenceDays,
+      lines: [{ sku: firstSku, quantity: 1 }],
+    },
+  };
+
+  const quoted = await callAction('offer.validate', basePayload);
+  expect(quoted.body).toMatchObject({ ok: true });
+  const quoteValue = quoted.body.value!;
+  expect(Number(quoteValue.taxMinor)).toBeGreaterThan(0);
+
+  const disclosure = buildRoscaDisclosure({
+    locale: 'en',
+    legalRevision: usConfig.legal.revision,
+    money: minor => `$${(minor / 100).toFixed(2)}`,
+    cancelPath: '/account#subscriptions',
+    quote: {
+      ...(quoteValue as unknown as OfferQuote),
+      mode: 'subscription',
+      cadenceDays: usConfig.offer.defaultCadenceDays,
+      taxIncluded: false,
+    },
+  });
+
+  const created = await callAction('checkout.create', {
+    ...basePayload,
+    quoteAcceptance: quoteValue.quoteAcceptance,
+    expectedTotal: quoteValue.expectedTotal,
+    disclosureVersion: disclosure.disclosureVersion,
+    renderedDisclosure: disclosure.renderedDisclosure,
+  });
+  expect(created.body).toMatchObject({ ok: true });
+  const orderId = String(created.body.value!.orderRef);
+  expect(created.body.value!.paymentHandoff).toMatchObject({ kind: 'client-confirmed' });
+
+  const initialLogs = readAdapterLog();
+  expect(initialLogs.some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
+  expect(initialLogs.some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'initial')).toBe(true);
+
+  const attemptRow = (await installer!.query(
+    `SELECT i.id AS payment_intent_id, i.amount_minor::int AS amount_minor, o.client_id, pa.provider_attempt_id
+     FROM public.commerce_settlement_intents i
+     JOIN public.commerce_orders o ON o.id = i.order_id
+     JOIN public.payment_provider_attempts pa ON pa.settlement_intent_id = i.id
+     WHERE i.order_id = $1::uuid`,
+    [orderId],
+  )).rows[0] as { payment_intent_id: string; amount_minor: number; client_id: string; provider_attempt_id: string } | undefined;
+  expect(attemptRow).toBeTruthy();
+
+  const webhook = signGatewayWebhook({
+    id: `evt_init_${randomUUID().slice(0, 8)}`,
+    type: 'payment.succeeded',
+    createdAt: new Date().toISOString(),
+    providerPaymentRef: attemptRow!.provider_attempt_id,
+    intentRef: attemptRow!.payment_intent_id,
+    amountMinor: attemptRow!.amount_minor,
+    currency: 'USD',
+    customerRef: 'cus_owned',
+    paymentMethodRef: 'pm_owned_saved',
+    setupFutureUsage: 'off_session',
+  });
+  const webhookResponse = await fetch(`${baseURL}/api/webhooks/${providerKind}`, {
+    method: 'POST',
+    headers: {
+      Host: new URL(baseURL).host,
+      'Content-Type': 'application/json',
+      'x-card-gateway-signature': webhook.signature,
+    },
+    body: webhook.rawBody,
+  });
+  expect(webhookResponse.status).toBe(200);
+
+  const postWebhookLogs = readAdapterLog();
+  expect(postWebhookLogs.some(entry => entry.seam === 'tax' && entry.op === 'commit')).toBe(true);
+
+  const activated = (await installer!.query(
+    `SELECT s.id AS subscription_id, s.status, t.settlement_channel_key
+     FROM public.subscription_activations sa
+     JOIN public.subscriptions s ON s.id = sa.subscription_id
+     JOIN public.subscription_renewal_terms t ON t.subscription_id = s.id
+     WHERE sa.order_id = $1::uuid`,
+    [orderId],
+  )).rows[0] as { subscription_id: string; status: string; settlement_channel_key: string } | undefined;
+  expect(activated).toMatchObject({ status: 'active', settlement_channel_key: providerKind });
+
+  const dueCycleAt = new Date(Date.now() - 2 * 60_000).toISOString();
+  await installer!.query(
+    `UPDATE public.subscription_cycles
+        SET scheduled_at = $2::timestamptz - interval '28 days', updated_at = now()
+      WHERE subscription_id = $1::uuid`,
+    [activated!.subscription_id, dueCycleAt],
+  );
+  await installer!.query(
+    `UPDATE public.subscriptions SET next_cycle_at = $2::timestamptz, updated_at = now() WHERE id = $1::uuid`,
+    [activated!.subscription_id, dueCycleAt],
+  );
+
+  const logCountBeforeRenewal = readAdapterLog().length;
+  const renewalStdout = runCommand(
+    process.execPath,
+    ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl],
+    app,
+    { PGPASSWORD: 'synthetic-conformance' },
+  );
+  const renewalResult = JSON.parse(renewalStdout.trim().split('\n').at(-1)!) as {
+    retries: unknown[];
+    renewals: Array<{ status: string }>;
+  };
+  expect(renewalResult.retries).toEqual([]);
+  expect(renewalResult.renewals).toHaveLength(1);
+  const renewalStatus = renewalResult.renewals[0]?.status;
+  if (renewalStatus !== 'succeeded' && renewalStatus !== 'awaiting_provider') {
+    throw new Error(`Renewal failed: ${JSON.stringify({ renewalResult, logs: readAdapterLog().slice(logCountBeforeRenewal) })}`);
+  }
+
+  const renewalLogs = readAdapterLog().slice(logCountBeforeRenewal);
+  const renewalIntentLog = renewalLogs.find(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'off_session');
+  expect(renewalIntentLog?.id).toBeTruthy();
+  expect(renewalLogs.some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
+
+  if (renewalStatus === 'awaiting_provider') {
+    const renewalAttempt = (await installer!.query(
+      `SELECT o.id AS order_id, o.client_id, o.total_amount_minor::int AS amount_minor, i.id AS payment_intent_id,
+              COALESCE(op.external_attempt_ref, pa.provider_attempt_id) AS provider_attempt_id
+       FROM public.subscription_renewal_operations op
+       JOIN public.commerce_orders o ON o.renewal_operation_id = op.id
+       JOIN public.commerce_settlement_intents i ON i.order_id = o.id
+       LEFT JOIN public.payment_provider_attempts pa ON pa.settlement_intent_id = i.id
+       WHERE op.subscription_id = $1::uuid
+       ORDER BY op.created_at DESC LIMIT 1`,
+      [activated!.subscription_id],
+    )).rows[0] as {
+      order_id: string;
+      client_id: string;
+      amount_minor: number;
+      payment_intent_id: string;
+      provider_attempt_id: string | null;
+    } | undefined;
+    expect(renewalAttempt).toBeTruthy();
+
+    const renewalWebhook = signGatewayWebhook({
+      id: `evt_ren_${randomUUID().slice(0, 8)}`,
+      type: 'payment.succeeded',
+      createdAt: new Date().toISOString(),
+      providerPaymentRef: renewalAttempt!.provider_attempt_id ?? renewalIntentLog!.id!,
+      intentRef: renewalAttempt!.payment_intent_id,
+      amountMinor: renewalAttempt!.amount_minor,
+      currency: 'USD',
+      customerRef: 'cus_owned',
+      paymentMethodRef: 'pm_owned_saved',
+    });
+    const renewalWebhookResponse = await fetch(`${baseURL}/api/webhooks/${providerKind}`, {
+      method: 'POST',
+      headers: {
+        Host: new URL(baseURL).host,
+        'Content-Type': 'application/json',
+        'x-card-gateway-signature': renewalWebhook.signature,
+      },
+      body: renewalWebhook.rawBody,
+    });
+    if (renewalWebhookResponse.status !== 200) {
+      throw new Error(`Renewal webhook failed ${renewalWebhookResponse.status}: ${await renewalWebhookResponse.text()}`);
+    }
+    const opState = (await installer!.query(
+      `SELECT state FROM public.subscription_renewal_operations WHERE subscription_id = $1::uuid ORDER BY created_at DESC LIMIT 1`,
+      [activated!.subscription_id],
+    )).rows[0] as { state: string } | undefined;
+    expect(opState?.state).toBe('succeeded');
+    expect(readAdapterLog().filter(entry => entry.seam === 'tax' && entry.op === 'commit').length).toBeGreaterThanOrEqual(2);
+  }
+
+  const ordersCount = (await installer!.query(
+    `SELECT count(*)::int AS n FROM public.commerce_orders WHERE id <> $1::uuid`,
+    [orderId],
+  )).rows[0] as { n: number };
+  expect(ordersCount.n).toBe(1);
+}, 120_000);
