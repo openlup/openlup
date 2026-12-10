@@ -2,6 +2,7 @@ import { canonicalUuid } from "./nativeRetryDriver.js";
 import type { StockWaitCase, StockWaitDeficit, StockWaitFrozenCase, StockWaitRecoveryBinding, StockWaitStorePort } from "./contracts/stockWait.js";
 import type { RenewalSchedule } from "./contracts/renewal.js";
 import { subscriptionCorrelationSql, subscriptionCorrelationJoin, subscriptionRecord, type NativeRenewalCodec, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+import { readStockWaitRecoveryBinding } from "./postgresStockWaitScheduler.js";
 
 export interface NativeStockWaitBinding {
   executor: SubscriptionQueryExecutor;
@@ -13,13 +14,6 @@ export interface NativeStockWaitAdmission {
   waiting: boolean; caseId: string | null; response: Record<string, unknown>;
 }
 const nullable = (value: unknown): string | null => value == null ? null : String(value);
-function binding(value: unknown): StockWaitRecoveryBinding {
-  const r = subscriptionRecord(value);
-  for (const key of ["caseId", "cycleId", "orderId", "paymentId", "engineIdempotencyKey"]) {
-    if (r[key] !== null && typeof r[key] !== "string") throw new Error("stock_wait_binding_invalid");
-  }
-  return r as unknown as StockWaitRecoveryBinding;
-}
 function array(value: unknown): unknown[] {
   if (!Array.isArray(value)) throw new Error("stock_wait_array_invalid");
   return value;
@@ -89,7 +83,7 @@ export function createPostgresStockWaitStore(options: NativeStockWaitBinding) {
     return projectCaseRow(rows[0], catalogBySku);
   }
   async function frozen(db: SubscriptionQueryExecutor, value: unknown): Promise<StockWaitFrozenCase> {
-    const r = subscriptionRecord(value), b = binding(r.binding), snapshot = codec.decode(subscriptionRecord(r.snapshot));
+    const r = subscriptionRecord(value), b = readStockWaitRecoveryBinding(r.binding), snapshot = codec.decode(subscriptionRecord(r.snapshot));
     return { subscriptionId: snapshot.subscriptionId, scheduledAt: snapshot.scheduledAt, scheduledInstant: snapshot.scheduledInstant, operationId: String(r.operationId),
       case: b.caseId === null ? null : await readCase(db, b.caseId), frozenSnapshot: snapshot,
       frozenFingerprint: String(r.operationFingerprint), binding: b };
@@ -132,7 +126,7 @@ export function createPostgresStockWaitStore(options: NativeStockWaitBinding) {
         const values = array(await invoke(db, "subscription_stock_wait_candidates", [input.limit, input.asOf]));
         const parsed = values.map(value => {
           const r = subscriptionRecord(value);
-          return { r, b: binding(r.binding), snapshot: codec.decode(subscriptionRecord(r.snapshot)) };
+          return { r, b: readStockWaitRecoveryBinding(r.binding), snapshot: codec.decode(subscriptionRecord(r.snapshot)) };
         });
         const caseIds = [...new Set(parsed.map(item => item.b.caseId).filter((id): id is string => id !== null))];
         const caseById = new Map<string, StockWaitCase>();

@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 260,
-        "exactTailCount": 150,
-        "objectInventorySha256": "b8ff47d05224a85964573cedfe2d95bdec8a7be554a65c7b96f5d4e2e0d87817",
+        "count": 261,
+        "exactTailCount": 151,
+        "objectInventorySha256": "ea39f333001fe8b61e813c610f1923e6da7969ad2f9d794c4ae31aa12170c2e1",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
+            "sha256": "6798e8cc7b5348b44c0452151bdb08776cb4a36c377fb9e58689a715a89303f1"
+          },
           {
             "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
             "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
@@ -1049,10 +1053,14 @@
         ]
       },
       "bootstrap": {
-        "count": 266,
-        "exactTailCount": 151,
-        "objectInventorySha256": "fb7828aabb379352231a26ea238119d7a6b98d03e0ddd861a2245f7c9c79b933",
+        "count": 267,
+        "exactTailCount": 152,
+        "objectInventorySha256": "91befdd5c49fb7f71877be384cfade8aa74bfbad071b2649652911204deb3f2d",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
+            "sha256": "6798e8cc7b5348b44c0452151bdb08776cb4a36c377fb9e58689a715a89303f1"
+          },
           {
             "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
             "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
@@ -2120,10 +2128,14 @@
         ]
       },
       "separate": {
-        "count": 266,
-        "exactTailCount": 151,
-        "objectInventorySha256": "cb9bb64962130bba9496517d9cf8fce6c45fced44282b13a4b37cc2033596b7b",
+        "count": 267,
+        "exactTailCount": 152,
+        "objectInventorySha256": "51f42dce1bcc3bd815005d85b98fb6e2c91f130bbb13addc925cb305a7dc5159",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
+            "sha256": "6798e8cc7b5348b44c0452151bdb08776cb4a36c377fb9e58689a715a89303f1"
+          },
           {
             "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
             "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
@@ -3191,10 +3203,14 @@
         ]
       },
       "admin-managed": {
-        "count": 264,
-        "exactTailCount": 150,
-        "objectInventorySha256": "77674379e96e9e994bd11392f44b499b1541944aea74d862821226ad25d942da",
+        "count": 265,
+        "exactTailCount": 151,
+        "objectInventorySha256": "077229888c9cf10fa93df44252947442b160f8c035490d985b18ff0da489a555",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
+            "sha256": "6798e8cc7b5348b44c0452151bdb08776cb4a36c377fb9e58689a715a89303f1"
+          },
           {
             "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
             "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
@@ -4254,10 +4270,14 @@
         ]
       },
       "admin-operator": {
-        "count": 264,
-        "exactTailCount": 150,
-        "objectInventorySha256": "f253b276b6190ea443ef36ed1bc71083180ca516d8129f10ac494d34242e9b95",
+        "count": 265,
+        "exactTailCount": 151,
+        "objectInventorySha256": "84a0f1ffa78b17c19bfd5b7834c6a1e6d81eb032c8635a79d99d64cbc20ebd4b",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
+            "sha256": "6798e8cc7b5348b44c0452151bdb08776cb4a36c377fb9e58689a715a89303f1"
+          },
           {
             "file": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
             "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"

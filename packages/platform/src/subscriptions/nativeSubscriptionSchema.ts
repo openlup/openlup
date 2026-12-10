@@ -15,6 +15,8 @@ export function nativeSubscriptionSchema(catalogue: { version: string; migration
       ["subscription_retry_prepare", "uuid,text,jsonb,timestamp with time zone"], ["subscription_retry_record_recovery", "uuid,text,jsonb"],
       ["subscription_stock_wait_admit", "jsonb,jsonb,timestamp with time zone"],
       ["subscription_stock_wait_candidates", "integer,timestamp with time zone"],
+      ["subscription_stock_wait_job_candidates", "integer,timestamp with time zone"],
+      ["subscription_stock_wait_job_close_stale", "integer,timestamp with time zone"],
       ["subscription_stock_wait_normal_due", "integer,timestamp with time zone"],
       ["subscription_stock_wait_mark_resumed", "uuid"],
       ["subscription_command_apply", "uuid,uuid,text,uuid,text,jsonb,timestamp with time zone"],

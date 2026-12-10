@@ -153,6 +153,18 @@ transaction time and maps a stale command to `invalid_pause_request_clock`.
 Timed auto-resume still uses its job clock, and dunning events still use the
 observed payment timestamps.
 
+## Upgrade native stock-wait scheduling
+
+Apply `20261207140005_subscription_stock_wait_job_limits.sql` before restarting
+the native renewal job. Each run uses the configured batch size separately
+for selection and for closing superseded unpaid waits. A wait locked by another
+transaction remains eligible for a later run while other waits and normal due
+renewals can progress.
+
+If your installation uses a custom renewal runtime role with explicit grants,
+grant it execute on `subscription_stock_wait_job_candidates(integer,timestamptz)`
+and `subscription_stock_wait_job_close_stale(integer,timestamptz)`.
+
 ## Select the complete catalogue
 
 Use `createPlatformPostgresMigrationRunner` from `@openlup/platform/migrations`.
