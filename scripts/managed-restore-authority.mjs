@@ -972,8 +972,10 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
           if (verdict === "refuse") refuse(settingRule(changed));
           if (verdict === "admit") placeholders.add(changed.toLowerCase());
         }
-        if (["role", "authorization"].includes(name) && ["SET", "RESET"].includes(previous)) refuse("role change");
-        if (name?.toLowerCase() === "search_path" && (["SET", "RESET"].includes(previous)
+        // A column assignment of an UPDATE (`UPDATE t SET role = x`) names a column, not a SET command.
+        const command = previous === "RESET" || previous === "SET" && !updateAssignment(tokens, index - 1);
+        if (["role", "authorization"].includes(name) && command) refuse("role change");
+        if (name?.toLowerCase() === "search_path" && (command
             || ["LOCAL", "SESSION"].includes(previous) && word(tokens[index - 2]) === "SET")
           || name === "all" && ["RESET", "DISCARD"].includes(previous)) refuse("search_path change");
         if (mappedLiteral(tokens, index)) refuse("mapped role literal");

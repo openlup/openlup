@@ -3290,6 +3290,20 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     }
   });
 
+  it("reads an UPDATE assignment to a column named role as a column, never as SET ROLE (G1C-32)", () => {
+    for (const statement of ["UPDATE public.t SET role = v", "UPDATE ONLY public.t AS a SET role = v WHERE a.k = 1",
+      'UPDATE public.t SET "authorization" = v', "UPDATE public.t SET v = 1, role = v",
+      "INSERT INTO public.t (k, role) VALUES (1, v) ON CONFLICT (k) DO UPDATE SET role = EXCLUDED.role"]) {
+      expect(scan(routine("BEGIN " + statement + "; END"))).not.toThrow();
+    }
+    for (const [statement, rule] of [["SET ROLE app_role", "role change"], ["SET LOCAL role = 'app_role'", "role change"],
+      ["RESET ROLE", "role change"], ["SET SESSION AUTHORIZATION DEFAULT", "role change"],
+      // The raw-text path guard also covers dynamic strings, so a column named search_path stays refused (fail-closed).
+      ["UPDATE public.t SET search_path = v", "search_path change"]] as const) {
+      expect(scan(routine("BEGIN " + statement + "; END"))).toThrow(" " + rule + " ");
+    }
+  });
+
   it("names the refused routine's rule and digest, and profile, authority and target refusals' identities (G1C-11)", () => {
     const digest = (object: { definition: { sql: string } }) => sha256Bytes(object.definition.sql);
     for (const [body, rule] of [["BEGIN CALL public.p(); END", "CALL"], ["BEGIN PREPARE q AS SELECT 1; END", "PREPARE"],
