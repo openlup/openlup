@@ -715,7 +715,8 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       const pay = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.recovery')) && request.postDataJSON().action === 'pay');
       await page.locator('button').filter({ hasText: /^Continue to payment$/u }).click();
       await pay;
-      await expect(page.locator('code').filter({ hasText: /^starter_recovery_unavailable$/u })).toBeVisible();
+      await expect(page.locator('section.payment-status')).toContainText('This order cannot be paid here. Check your account for payment options.');
+      await expect(page.locator('section.payment-status code')).toHaveCount(0);
       await expect(page.locator(`[${sandboxOutcomeAttribute}]`)).toHaveCount(0);
       await expect(page.locator(`[${attribute.state}="${state.declined}"], [${attribute.state}="${state.awaiting_authority}"]`)).toHaveCount(0);
       await expect(page.locator('button').filter({ hasText: /^Retry payment$/u })).toHaveCount(0);
@@ -789,7 +790,8 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     });
     await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
     const { action, attribute } = storefrontAnchor;
-    await expect(page.locator('code').filter({ hasText: /^starter_recovery_unavailable$/u })).toBeVisible();
+    await expect(page.locator('section.payment-status')).toContainText('This order cannot be paid here. Check your account for payment options.');
+    await expect(page.locator('section.payment-status code')).toHaveCount(0);
     await expect(page.locator(`[${attribute.action}="${action.continue_payment}"]`)).toHaveCount(0);
   });
 
@@ -1421,7 +1423,9 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     await page.goto(`${baseURL}${routes.checkout[locale]}/status`);
     await mismatchRead;
     await expect(page.locator('main h1')).toHaveText('Payment status');
-    await expect(page.locator('section.payment-status code')).toHaveText('starter_recovery_unavailable');
+    await expect(page.locator('section.payment-status')).toContainText('This order cannot be paid here. Check your account for payment options.');
+    await expect(page.locator('section.payment-status code')).toHaveCount(0);
+    await expect(page.locator('[data-payment-details] pre, pre.details')).toHaveCount(0);
     await expect(page.locator('[data-order-total]')).toHaveCount(0);
     await expect(page.locator('[data-card-payment-total]')).toHaveCount(0);
     await expect(page.locator(`[${storefrontAnchor.attribute.action}="${storefrontAnchor.action.continue_payment}"]`)).toHaveCount(0);
@@ -1486,10 +1490,49 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       submitSelector: `[${attribute.action}="${action.place_order}"]`,
     };
     await assertQuoteTermsPresented(page, termsOptions);
+    for (const hiddenSelector of ['[data-quote-shipping]', '[data-openlup-value="tax_amount"]', '[data-openlup-value="payable_total"]']) {
+      const styleTag = await page.addStyleTag({ content: `${hiddenSelector} { display: none !important; }` });
+      await assertRejectsControl(() => assertQuoteTermsPresented(page, termsOptions));
+      await styleTag.evaluate(node => { if (node instanceof Element) node.remove(); });
+    }
     await page.evaluate(() => {
       document.querySelector('[data-openlup-value="payable_total"]')?.remove();
     });
     await assertRejectsControl(() => assertQuoteTermsPresented(page, termsOptions));
+
+    let patchedSub = false;
+    const patchSubQuote: Parameters<Page['route']>[1] = async route => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      if (!patchedSub && answer.ok && route.request().postDataJSON().postalCode === '00-001') {
+        patchedSub = true;
+        answer.value.secondTotalMinor = answer.value.totalMinor + 777;
+      }
+      await route.fulfill({ response, json: answer });
+    };
+    await page.route(`**${actionPath('offer.validate')}`, patchSubQuote);
+    try {
+      const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+        && response.request().postDataJSON().postalCode === '00-001');
+      await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+      await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+      await fillCheckoutByKeyboard(page, `defect-sub-${randomUUID()}@example.test`);
+      const subQuote = (await (await subReply).json()).value;
+      const subTermsOptions = {
+        shippingText: formatStarterMoney(subQuote.shippingMinor, subQuote.currency),
+        taxLabel: subQuote.taxIncluded === false ? 'Tax' as const : 'Tax included' as const,
+        taxText: formatStarterMoney(subQuote.taxMinor, subQuote.currency),
+        totalText: formatStarterMoney(subQuote.totalMinor, subQuote.currency),
+        secondTotalText: formatStarterMoney(subQuote.totalMinor + 777, subQuote.currency),
+        consentSelector: termsOptions.consentSelector,
+        submitSelector: termsOptions.submitSelector,
+      };
+      await assertQuoteTermsPresented(page, subTermsOptions);
+      await page.addStyleTag({ content: '[data-openlup-value="recurring_total"] { display: none !important; }' });
+      await assertRejectsControl(() => assertQuoteTermsPresented(page, subTermsOptions));
+    } finally {
+      await page.unroute(`**${actionPath('offer.validate')}`, patchSubQuote);
+    }
   });
 
   test('scaffold buyer UI rejects planted defect: hidden_order_total_or_tax', async ({ page, baseURL }) => {

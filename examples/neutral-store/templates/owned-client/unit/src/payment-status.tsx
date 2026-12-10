@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { attachPaymentElement, storefrontAnchor, type PaymentElementBinding, type PaymentElementView } from '@openlup/platform/storefront';
-import { checkoutStateCopy } from '@starter/shared/checkout-browser';
+import { checkoutStateCopy, continuationMessage } from '@starter/shared/checkout-browser';
 import {
   sandboxOutcomeAttribute, type CardView, type CheckoutFlow, type FormOutput, type OrderAmount, type PaymentAction,
   type PaymentActionOutput, type PaymentMethodKey, type PaymentSnapshot, type SafeOrder, type SimulatedOutcome, type StateAnchor,
@@ -22,16 +22,52 @@ export function StateLine({ anchor, locale }: { anchor: StateAnchor | null; loca
   return <p role="status" {...(anchor ? { [attribute.state]: anchor } : {})}>{anchor ? checkoutStateCopy[anchor][locale] : ''}</p>;
 }
 
-/** A result value without the credential or provider payload, for display. */
+const orderStatusLabels: Readonly<Record<string, string>> = {
+  pending_payment: 'Waiting for payment',
+  paid: 'Payment received',
+  paid_pending_activation: 'Payment received; subscription activation in progress',
+  cancelled: 'Cancelled',
+  expired: 'Expired',
+  refused: 'Payment declined',
+  declined: 'Payment declined',
+  captured: 'Payment received',
+  indeterminate: 'Waiting for payment confirmation',
+};
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function refusalMessage(code: string, text?: string | undefined): string {
+  if (isNonEmptyString(text)) return text;
+  switch (code) {
+    case 'starter_recovery_unavailable': return recoveryCopy.recoveryUnavailable;
+    case 'starter_recovery_expired': return recoveryCopy.recoveryExpired;
+    case 'starter_recovery_paid': return recoveryCopy.recoveryPaid;
+    default: return 'The request could not be completed. Please check your details and try again.';
+  }
+}
+
+/** Buyer-facing summary extracted from payment or action result details without raw JSON or internal tokens. */
 function Details({ value }: { value: unknown }) {
-  if (value === null || value === undefined) return null;
-  const visible = typeof value === 'object' && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value).filter(([key]) => !['token', 'paymentHandoff', 'clientSecret'].includes(key))) : value;
-  return <pre className="details" data-payment-details="">{JSON.stringify(visible, null, 2)}</pre>;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const orderRef = isNonEmptyString(record.orderRef) ? record.orderRef : undefined;
+  const rawStatus = isNonEmptyString(record.status) ? record.status
+    : isNonEmptyString(record.state) ? record.state : undefined;
+  const statusLabel = rawStatus ? (orderStatusLabels[rawStatus] ?? rawStatus.replaceAll('_', ' ')) : undefined;
+  if (!orderRef && !statusLabel) return null;
+  return <div className="details" data-payment-details="">
+    {orderRef && <p>Order reference: <span data-order-ref="">{orderRef}</span></p>}
+    {statusLabel && <p>Status: {statusLabel}</p>}
+  </div>;
 }
 
 export function Refusal({ code, text }: { code: string; text?: string | undefined }) {
-  return <div className="refusal" role="alert"><strong>Not completed</strong> <code>{code}</code>{text && <p>{text}</p>}</div>;
+  return <div className="refusal" role="alert" data-refusal-code={code}>
+    <strong>Not completed</strong>
+    <p>{refusalMessage(code, text)}</p>
+  </div>;
 }
 
 /** What a form shows below it: nothing, loading, a refusal or a result. Order answers render through `answer`. */
@@ -115,7 +151,7 @@ export function CardPayment({ card, locale }: { card: CardView; locale: Locale }
   if (!card.amount) {
     return <section ref={section} aria-label="Card payment" data-card-payment-element="">
       <p role="status" {...{ [attribute.state]: state.payment_form_unavailable }}>
-        <code>starter_card_total_unverified</code> The order total could not be confirmed, so the card form stays closed.
+        The order total could not be confirmed, so the card form stays closed.
       </p>
     </section>;
   }
@@ -148,9 +184,9 @@ const actionLabels = { pay: 'Continue to payment', recreate: 'Continue to paymen
 const methodLabels = { primary: 'Primary sandbox method', secondary: 'Secondary sandbox method' } as const satisfies Record<PaymentMethodKey, string>;
 
 /** One payment command form: its fields, submit, reset and output. The flow chooses the operation, key and credential. */
-function ActionForm({ label, anchor, outcome, methods, state: output, send, reset, edit }: {
+function ActionForm({ label, anchor, outcome, methods, state: output, locale, send, reset, edit }: {
   label: string; anchor?: string | undefined; outcome?: SimulatedOutcome; methods?: readonly PaymentMethodKey[] | undefined;
-  state: PaymentActionOutput; send(methodKey: PaymentMethodKey | undefined): void; reset(): void; edit(): void;
+  state: PaymentActionOutput; locale: Locale; send(methodKey: PaymentMethodKey | undefined): void; reset(): void; edit(): void;
 }) {
   const method = useRef<HTMLSelectElement>(null);
   return <form className="action-form" aria-busy={output.busy || undefined} onInput={edit} onChange={edit}
@@ -164,12 +200,14 @@ function ActionForm({ label, anchor, outcome, methods, state: output, send, rese
     <button type="submit" disabled={output.busy} {...(anchor ? { [attribute.action]: anchor } : {})}
       {...(outcome ? { [sandboxOutcomeAttribute]: outcome } : {})}>{label}</button>
     <button type="button" className="secondary" disabled={output.busy} onClick={reset}>New attempt</button>
-    <div className="action-result" role="status" aria-live="polite"><Output output={output.output} text={key => key} /></div>
+    <div className="action-result" role="status" aria-live="polite">
+      <Output output={output.output} text={key => continuationMessage(key, locale, 15 * 60_000)} />
+    </div>
   </form>;
 }
 
 /** The controls of one payment action descriptor. */
-export function ActionControls({ flow, item }: { flow: CheckoutFlow; item: PaymentAction }) {
+export function ActionControls({ flow, item, locale = 'en' }: { flow: CheckoutFlow; item: PaymentAction; locale?: Locale }) {
   switch (item.kind) {
     case 'retry_inline_unavailable': return <Refusal code={item.code} />;
     case 'buyer_link':
@@ -181,14 +219,14 @@ export function ActionControls({ flow, item }: { flow: CheckoutFlow; item: Payme
       </section>;
     case 'simulate':
       return <div className="sandbox-outcomes">{item.outcomes.map(outcome => <ActionForm key={outcome} label={outcomeLabels[outcome]}
-        outcome={outcome} state={item.states[outcome]}
+        outcome={outcome} state={item.states[outcome]} locale={locale}
         send={() => void flow.performPaymentAction({ id: item.id, kind: 'simulate', outcome })}
         reset={() => flow.forgetPaymentAction({ id: item.id, outcome })}
         edit={() => flow.editPaymentAction({ id: item.id, outcome })} />)}</div>;
     default: {
       const kind = item.kind;
       return <ActionForm label={actionLabels[kind]} anchor={item.anchor} methods={'methods' in item ? item.methods : undefined}
-        state={item.state}
+        state={item.state} locale={locale}
         send={methodKey => {
           if (kind === 'pay' || kind === 'retry_token' || kind === 'retry_inline') {
             if (methodKey) void flow.performPaymentAction({ id: item.id, kind, methodKey });
@@ -292,11 +330,11 @@ const payableActionKinds = new Set<PaymentAction['kind']>(['pay', 'recreate', 'r
 export function PaymentState({ flow, payment, locale, currency }: {
   flow: CheckoutFlow; payment: Exclude<PaymentSnapshot, { view: 'card' }>; locale: Locale; currency?: string | undefined;
 }) {
-  const actions = (items: readonly PaymentAction[]) => items.map(item => <ActionControls key={item.id} flow={flow} item={item} />);
+  const actions = (items: readonly PaymentAction[]) => items.map(item => <ActionControls key={item.id} flow={flow} item={item} locale={locale} />);
   switch (payment.kind) {
     case 'none': case 'loading': return <p>Loading…</p>;
     case 'awaiting_authority':
-      return <><Details value={{ orderRef: payment.order.orderRef }} /><code>{payment.code}</code></>;
+      return <><Details value={{ orderRef: payment.order.orderRef }} /><p>Confirming your payment status.</p></>;
     case 'paid': case 'paid_pending_activation':
       return <>{payment.copy && <p>{recoveryCopy.recoveryPaid}</p>}<Details value={payment.details} /></>;
     case 'closed':
@@ -304,10 +342,11 @@ export function PaymentState({ flow, payment, locale, currency }: {
         {payment.next === 'builder' && <a href={routes.builder[locale]}>Build a new order</a>}
         {payment.next === 'cart' && <a href={routes.cart[locale]} {...{ [attribute.action]: action.start_over }}>Back to your cart</a>}</>;
     case 'refused':
-      return <><p>{recoveryCopy[payment.copy]}</p><Details value={payment.details} />
-        {payment.code !== undefined && <code>{payment.code}</code>}
+      return <div data-refusal-code={payment.code}>
+        <p>{recoveryCopy[payment.copy]}</p><Details value={payment.details} />
         {payment.next === 'sign_in' && <a href={routes.auth[locale]}>Sign in</a>}
-        {payment.next === 'builder' && <a href={routes.builder[locale]}>Build a new order</a>}</>;
+        {payment.next === 'builder' && <a href={routes.builder[locale]}>Build a new order</a>}
+      </div>;
     case 'awaiting_payment': {
       const hasPayable = Boolean(payment.destination) || payment.actions.some(item => payableActionKinds.has(item.kind));
       // The provider's address is the buyer's continuation; a sandbox payment, where the host admits one, follows it.

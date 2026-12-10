@@ -28,6 +28,7 @@ export default defineConfig(({ command }) => {
   return {
     cacheDir: '../../node_modules/.vite/owned-client',
     base: command === 'build' ? '/_owned-client/' : '/',
+    optimizeDeps: { exclude: ['openlup-store-payment-element'] },
     resolve: { alias: { '@starter/shared': shared } },
     plugins: [{
       name: 'starter-payment-element',

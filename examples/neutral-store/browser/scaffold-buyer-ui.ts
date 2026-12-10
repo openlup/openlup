@@ -166,12 +166,22 @@ export async function assertQuoteTermsPresented(page: Page, expected: {
   submitSelector: string;
 }): Promise<void> {
   const summary = page.locator('[data-checkout-quote-summary]');
-  await expect(summary).toContainText(`Shipping${expected.shippingText}`);
-  await expect(summary.locator('[data-openlup-value="tax_amount"] dt')).toHaveText(expected.taxLabel);
-  await expect(summary.locator('[data-openlup-value="tax_amount"] dd')).toContainText(expected.taxText);
-  await expect(summary.locator('[data-openlup-value="payable_total"]')).toContainText(`Total${expected.totalText}`);
+  const shipping = summary.locator('[data-quote-shipping]');
+  const tax = summary.locator('[data-openlup-value="tax_amount"]');
+  const payable = summary.locator('[data-openlup-value="payable_total"]');
+  const recurring = summary.locator('[data-openlup-value="recurring_total"]');
+  await expect(shipping).toBeVisible();
+  await expect(shipping).toContainText(`Shipping${expected.shippingText}`);
+  await expect(tax).toBeVisible();
+  await expect(tax.locator('dt')).toBeVisible();
+  await expect(tax.locator('dt')).toHaveText(expected.taxLabel);
+  await expect(tax.locator('dd')).toBeVisible();
+  await expect(tax.locator('dd')).toContainText(expected.taxText);
+  await expect(payable).toBeVisible();
+  await expect(payable).toContainText(`Total${expected.totalText}`);
   if (expected.secondTotalText) {
-    await expect(summary).toContainText(`Next delivery${expected.secondTotalText}`);
+    await expect(recurring).toBeVisible();
+    await expect(recurring).toContainText(`Next delivery${expected.secondTotalText}`);
   }
   await assertDomAndVisualOrder(page, '[data-openlup-value="payable_total"]', expected.consentSelector);
   await assertDomAndVisualOrder(page, expected.consentSelector, expected.submitSelector);

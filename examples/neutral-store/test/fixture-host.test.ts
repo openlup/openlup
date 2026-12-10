@@ -502,7 +502,8 @@ test('fixture host serves a supplied build with a banner and confines asset path
   assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8');
   const pageHtml = await page.text();
   assert.match(pageHtml, /<BODY data-layout="a > b" class="preview"><aside [^>]+data-openlup-fixture-banner[^>]*>Fixture preview\./u);
-  assert.equal(pageHtml.replace(/<aside [^>]+data-openlup-fixture-banner[^>]*>[^<]+<\/aside>/u, ''), html);
+  assert.match(pageHtml, /data-openlup-fixture-guidance/u);
+  assert.equal(pageHtml.replace(/<aside [^>]+data-openlup-fixture-banner[^>]*>[^<]+<\/aside><nav [^>]+data-openlup-fixture-guidance[^>]*>.*?<\/nav>/u, ''), html);
   const head = await fetch(new URL('/index.html', host.origin), { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
