@@ -10,7 +10,7 @@ import {
 import { RestoreFailure, RestorePostgres } from "./managed-restore-pg.mjs";
 import {
   authorityDigest, inspectGlobals, inspectProfile, inspectRoutineBodies, orderedMemberships, projectAuthority,
-  projectRoles, proveFenceDelta, providerSideKeys, selectSchemas, settingPrefixDenylist, triggerSignature,
+  projectRoles, proveFenceDelta, providerSideKeys, selectSchemas, settingPrefixDenylist, stockNativeRoutine, triggerSignature,
 } from "./managed-restore-authority.mjs";
 import {
   canonical, collectCatalogue, effectiveAuthority, equal, evidence, extensionFailure, extensionPairReceipts, hash, inspectDeclaredExtensions,
@@ -232,18 +232,48 @@ const semanticDefinitions = (objects) => sortRows(objects.map(({ key, definition
 // One side of the set_config prefix denylist: installed extensions and preload libraries.
 const settingSide = (catalogue) => ({ extensions: catalogue.extensions.map(({ name }) => name), libraries: catalogue.libraries });
 
+// Declared extensions Cloud SQL installs under the admin, measured on
+// PostgreSQL 17, where a hosted source installs them under its bootstrap role.
+const ADMIN_INSTALLED_EXTENSIONS = new Set(["pgaudit"]);
+const rootOf = (ref) => ref.split(" ").slice(0, 2).join(" ");
+
+// The binding of declared entries the source bootstrap role owns. They bind to
+// the target bootstrap, except on Cloud SQL for an admin-installed root whose
+// target owner is the admin: there every such entry may declare the admin when
+// each bootstrap-owned function member matches its pinned native handler
+// inventory (G1C-36). Returns the bootstrap and the refs bound to the admin.
+export function bindDeclaredOwners(declared, profile, { admin, bootstrap, sourceOnly = false, cloud = false, objects = [], extensions = [], receipts = [] }) {
+  const entries = declared?.entries ?? [];
+  const bootstrapOwned = entries.filter(({ owner, kind }) => owner === profile.bootstrapRole && kind !== "namespace");
+  const adminRoots = new Set(entries.filter(({ kind, name, targetOwner }) => cloud && kind === "root"
+    && ADMIN_INSTALLED_EXTENSIONS.has(name) && targetOwner === admin).map(({ ref }) => ref).filter((root) => {
+    const owned = bootstrapOwned.filter(({ ref }) => rootOf(ref) === root);
+    const refs = new Set(owned.map(({ ref }) => ref));
+    const routines = objects.filter(({ key }) => refs.has(declared.keys.get(canonical(key))) && key[0] === "routine");
+    return owned.length && owned.every(({ targetOwner }) => targetOwner === admin) && routines.length
+      && routines.every((object) => stockNativeRoutine(object, declared.keys, extensions));
+  }));
+  const adminBound = new Set(bootstrapOwned.filter(({ ref }) => adminRoots.has(rootOf(ref))).map(({ ref }) => ref));
+  const hostPins = new Set(bootstrapOwned.filter(({ ref }) => !adminBound.has(ref)).map(({ targetOwner }) => targetOwner));
+  if (hostPins.size > 1 || hostPins.has(admin)) extensionFailure("source", "declaration", "bootstrap identity");
+  for (const root of [...adminRoots].sort()) {
+    receipts.push("restore/admin-installed-extension " + JSON.stringify({ extension: entries.find(({ ref }) => ref === root).name }));
+  }
+  return { bootstrap: sourceOnly ? [...hostPins][0] ?? bootstrap : bootstrap, adminBound };
+}
+
 function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = false, targetCatalogue = null, cloud = false) {
   const before = f0?.authority ?? source.authority;
   const entries = source.declared?.entries ?? [];
-  const hostPins = new Set(entries.filter(({ owner, kind }) => owner === profile.bootstrapRole && kind !== "namespace")
-    .map(({ targetOwner }) => targetOwner));
-  if (hostPins.size > 1 || hostPins.has(signature.name)) extensionFailure("source", "declaration", "bootstrap identity");
-  const bootstrap = sourceOnly ? [...hostPins][0] ?? signature.bootstrap : signature.bootstrap;
+  const receipts = [];
+  const { bootstrap, adminBound } = bindDeclaredOwners(source.declared, profile, { admin: signature.name, bootstrap: signature.bootstrap,
+    sourceOnly, cloud, objects: source.catalogue.objects, extensions: source.catalogue.extensions, receipts });
   // Classify the live F5 inventory as well. F0 cannot authorize an unknown
   // principal merely because the fence later removes or excludes its edge.
-  const receipts = [];
   const actual = classify(source, profile, inputs, { adopterRoles: inputs.adopterRoles }, { admin: signature.name, bootstrap }, receipts);
+  for (const [key, ref] of source.declared?.keys ?? []) if (adminBound.has(ref)) actual.adminInstalled.add(key);
   for (const { owner, targetOwner, kind, ref } of entries) {
+    if (adminBound.has(ref)) continue;
     if (kind !== "namespace" && owner === profile.bootstrapRole) {
       if (targetOwner !== bootstrap) extensionFailure("target", ref, "bootstrap identity");
     } else if (owner !== null && actual.mapping.get(owner) !== targetOwner) {

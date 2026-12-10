@@ -198,12 +198,17 @@ export function projectRoles(roles, profile, document, { admin, bootstrap, membe
     return target;
   };
   const extensionRole = (name, reference, identity) => name === profile.bootstrapRole ? bootstrap : role(name, reference, identity);
+  // Declared objects the target admin installs where the source bootstrap role
+  // did (G1C-36): sourceProjection fills the keys once their binding is proven.
+  const adminInstalled = new Set();
+  const adminRole = (name, reference, identity) => name === profile.bootstrapRole ? admin : role(name, reference, identity);
+  const preinstalledRole = (key) => adminInstalled.has(canonical(key)) ? adminRole : extensionRole;
   // A grant to a profile-excluded provider role is dropped only while no
   // retained role reaches that role through any membership edge (G1C-17).
   const dropGrantee = (name) => name !== null && name !== profile.bootstrapRole && profileRoles.get(name) === "exclude"
     && ![...mapping.keys()].some((member) => mapping.get(member) && reachable(memberships, member).has(name));
   return {
-    mapping, role, extensionRole, bootstrap, roleNames: new Set(mapping.keys()), adopterExcluded, dropGrantee,
+    mapping, role, extensionRole, adminInstalled, preinstalledRole, bootstrap, roleNames: new Set(mapping.keys()), adopterExcluded, dropGrantee,
     predefined: new Set(predefinedRoles), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor"),
   };
 }
@@ -486,7 +491,7 @@ export function projectAuthority(authority, projector, profile,
     if (providerOwner) entry = { ...entry, owner: providerOwner, acl: reownedAcl(entry.acl, profile.bootstrapRole, providerOwner) };
     const owner = entry.extension === "pg_trgm"
       ? (name, ref, identity) => name === profile.bootstrapRole ? projector.bootstrap : role(name, ref, identity)
-      : preinstalledKeys.has(JSON.stringify(entry.key)) ? projector.extensionRole : role;
+      : preinstalledKeys.has(JSON.stringify(entry.key)) ? projector.preinstalledRole?.(entry.key) ?? projector.extensionRole : role;
     const { explicit, acl } = settle(entry, entry.key[0], entry.owner);
     return { ...entry, explicit, owner: owner(entry.owner, "retained object owner", label + " owner " + entry.owner), acl: projectAcl(acl, owner, label),
       subjects: entry.subjects && sortRows(entry.subjects.map((principal) => role(principal, "policy subject", label + " subject " + principal))) };
@@ -738,7 +743,7 @@ const NATIVE_INVENTORIES = new Map([
   [JSON.stringify(["pgaudit", "17.1"]), { routines: PGAUDIT_NATIVE_HANDLERS, handlers: true }],
 ]);
 
-const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, extensions) => {
+export const stockNativeRoutine = ({ key, definition, extension }, preinstalledKeys, extensions) => {
   const installed = extensions.find(({ name }) => name === extension);
   const inventory = installed && NATIVE_INVENTORIES.get(JSON.stringify([installed.name, installed.version]));
   const pinned = inventory?.routines.get(key[2] + "(" + key[3] + ")");

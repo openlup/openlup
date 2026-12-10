@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { credentialsScoped, fingerprint } from "./fixtures/managed-restore/clients.mjs";
 import { archiveEnvironment, assertDistinctRestoreClusters, extensionDeclarationShape, parseRestoreArgs, readRestoreInputs, restoreConnectionEnvironment, roleMapShape, sha256Bytes } from "./managed-restore-input.mjs";
 import { RestorePostgres } from "./managed-restore-pg.mjs";
-import { checkDeclarationExclusions, profileShape } from "./managed-restore.mjs";
+import { bindDeclaredOwners, checkDeclarationExclusions, profileShape } from "./managed-restore.mjs";
 import { aclDefault, checkExtensionInventory, checkExtensionRoot, checkSettings, effectivePrivileges, extensionPairReceipts, inspectComment } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, archiveToc, frameArchive, inspectArchiveAcl, readSettingTokens, sqlTokens } from "./managed-restore-stream.mjs";
 import {
@@ -3710,6 +3710,40 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
       .toThrow(" language ");
     // Settings stay refused for a pinned inventory without `handlers`.
     expect(scan({ ...nil, definition: { ...nil.definition, settings: ["search_path=pg_catalog"] } })).toThrow(" language ");
+  });
+
+  it("binds a bootstrap-installed audit extension to the Cloud SQL admin only with pinned handlers (G1C-36)", () => {
+    const handlerSql = "CREATE OR REPLACE FUNCTION extensions.pgaudit_sql_drop()\n RETURNS event_trigger\n LANGUAGE c\n SECURITY DEFINER\n"
+      + " SET search_path TO 'pg_catalog, pg_temp'\nAS '$libdir/pgaudit', $function$pgaudit_sql_drop$function$\n";
+    const handler = { key: ["routine", "extensions", "pgaudit_sql_drop", ""], owner: "supabase_admin", extension: "pgaudit",
+      definition: { kind: "f", language: "c", parsed: false, body: "", sql: handlerSql, settings: ["search_path=pg_catalog, pg_temp"], arguments: "" } };
+    const declared = (name = "pgaudit", targetOwner = "postgres") => ({
+      entries: [
+        { kind: "root", name, ref: "extension 1", owner: "postgres", targetOwner },
+        { kind: "member", ref: "extension 1 member 1", owner: "supabase_admin", targetOwner, triggerName: "pgaudit_sql_drop" },
+        { kind: "member", ref: "extension 1 member 2", owner: "supabase_admin", targetOwner },
+        // Another root keeps the bootstrap binding.
+        { kind: "root", name: "other", ref: "extension 2", owner: "supabase_admin", targetOwner: "cloudsqladmin" },
+      ],
+      keys: new Map([[JSON.stringify(handler.key), "extension 1 member 2"]]),
+    });
+    const bind = (input = declared(), { cloud = true, object = handler, version = "17.1" } = {}, receipts: string[] = []) => () =>
+      bindDeclaredOwners(input, hosted, { admin: "postgres", bootstrap: "cloudsqladmin", cloud, objects: [object], extensions: [{ name: "pgaudit", version }], receipts });
+    const receipts: string[] = [];
+    expect(bind(declared(), {}, receipts)()).toEqual({ bootstrap: "cloudsqladmin", adminBound: new Set(["extension 1 member 1", "extension 1 member 2"]) });
+    expect(receipts).toEqual(['restore/admin-installed-extension {"extension":"pgaudit"}']);
+    const refusal = "restore/extension (source declaration bootstrap identity)";
+    expect(bind(declared(), { cloud: false })).toThrow(refusal);
+    expect(bind(declared("pgaudit_fork"))).toThrow(refusal);
+    expect(bind(declared(), { object: { ...handler, definition: { ...handler.definition, sql: handlerSql.replace("pg_temp", "public") } } })).toThrow(refusal);
+    expect(bind(declared(), { version: "16.0" })).toThrow(refusal);
+    // Without the admin as the declared target owner the entries keep the bootstrap binding.
+    expect(bind(declared("pgaudit", "cloudsqladmin"))()).toEqual({ bootstrap: "cloudsqladmin", adminBound: new Set() });
+    // A projector binds only the proven keys to the admin.
+    const projector = classify();
+    projector.adminInstalled.add(JSON.stringify(handler.key));
+    expect(projector.preinstalledRole(handler.key)("supabase_admin")).toBe("after_admin");
+    expect(projector.preinstalledRole(["routine", "extensions", "other", ""])("supabase_admin")).toBe("restore_bootstrap");
   });
 
   it("classifies only pinned, uncallable, bootstrap-owned event-trigger handlers as provider-side (G1C-15)", () => {

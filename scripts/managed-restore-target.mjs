@@ -123,7 +123,7 @@ export async function compareDeclaredTarget(session, source, target, projector, 
     const ref = source.declared.keys.get(key);
     if (!ref) continue;
     const current = observed.get(key);
-    const role = projector.extensionRole;
+    const role = projector.preinstalledRole?.(row.key) ?? projector.extensionRole;
     if (!current || role(row.owner) !== current.owner) extensionFailure("target", ref, "owner");
     if (!equal(row.definition, current.definition)) extensionFailure("target", ref, "definition");
     if (row.explicit !== current.explicit || !equal(projectAcl(row.acl, role), current.acl)) extensionFailure("target", ref, "privileges");
