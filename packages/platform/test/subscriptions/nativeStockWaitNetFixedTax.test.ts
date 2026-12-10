@@ -125,7 +125,7 @@ function netFixedCandidateFixture(options: {
       return { rows: [{ identity_key: operation.identityKey }] };
     }
     if (sql.includes("subscription_stock_wait_normal_due")) {
-      return { rows: [{ response: [] }] };
+      return { rows: [] };
     }
     return { rows: [] };
   });
