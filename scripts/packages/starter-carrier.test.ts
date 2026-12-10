@@ -111,7 +111,7 @@ function treeSnapshot(fixture: Tree, options: { candidate?: boolean } = {}, extr
   return readFileSync(out, "utf8");
 }
 
-it("installs a changed public pair once and refuses different public bytes before installation", () => {
+it("installs a changed public pair once and refuses different public bytes before installation", async () => {
   const fixture = sourceTree();
   const tag = `openlup-core-v${setVersion}`, path = `${STARTER_CARRIER_ROOT}/${tag}`;
   const released = inputs(fixture);
@@ -138,12 +138,12 @@ it("installs a changed public pair once and refuses different public bytes befor
     downloaded.push(file);
     return readFileSync(join(fixture.tree, file));
   };
-  expect(verifyPublishedPairs(fixture.tree, base, fetchPair, install)).toEqual([tag]);
+  await expect(verifyPublishedPairs(fixture.tree, base, fetchPair, install)).resolves.toEqual([tag]);
   expect(downloaded).toEqual([path + "/manifest.json", path + "/package-lock.json"]);
   expect(installed).toBe(1);
-  expect(() => verifyPublishedPairs(fixture.tree, base, () => Buffer.from("{}"), install))
-    .toThrow("starter_carrier_public_bytes_mismatch");
-  expect(verifyPublishedPairs(fixture.tree, head, fetchPair, install)).toEqual([]);
+  await expect(verifyPublishedPairs(fixture.tree, base, () => Buffer.from("{}"), install))
+    .rejects.toThrow("starter_carrier_public_bytes_mismatch");
+  await expect(verifyPublishedPairs(fixture.tree, head, fetchPair, install)).resolves.toEqual([]);
   expect(installed).toBe(1);
 });
 

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { documentationGit, resolveDocumentationBase } from "../documentation-git.ts";
+import { resolveNpmCli } from "../local-toolchain.mjs";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { decodeStrictUtf8, encodeStarterSnapshot, isStarterSnapshotPath, readStarterCarrierSnapshot, STARTER_SET_VERSION,
   starterSnapshotPaths } from "./starter-snapshot.ts";
@@ -725,16 +726,21 @@ export function verifyCommittedSnapshots(repository: string, log: (line: string)
 
 // ---------------------------------------------------------------------------------------------
 
-const readPublishedCarrier = (head: string, path: string): Buffer => execFileSync("curl",
-  ["--disable", "--proto", "=https", "--fail", "--silent", "--show-error", "--retry", "1", "--retry-all-errors", "--max-time", "30",
-    `https://raw.githubusercontent.com/openlup/openlup/${head}/${path}`],
-  { stdio: ["ignore", "pipe", "pipe"], timeout: 65_000 });
+async function readPublishedCarrier(head: string, path: string): Promise<Buffer> {
+  const url = `https://raw.githubusercontent.com/openlup/openlup/${head}/${path}`;
+  const download = async () => {
+    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) throw new Error(`Public starter input ${path} at ${head}: HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  };
+  return download().catch(() => download());
+}
 
 function installPublishedStarter(app: string, work: string): void {
   const userConfig = join(work, "empty-user.npmrc"), globalConfig = join(work, "empty-global.npmrc");
   writeFileSync(userConfig, "");
   writeFileSync(globalConfig, "");
-  execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--fund=false", "--registry=https://registry.npmjs.org/"], {
+  execFileSync(process.execPath, [resolveNpmCli(), "ci", "--ignore-scripts", "--no-audit", "--fund=false", "--registry=https://registry.npmjs.org/"], {
     cwd: app, timeout: 300_000, stdio: ["ignore", "pipe", "pipe"],
     env: { PATH: isolatedConsumerEnv().PATH, npm_config_cache: join(work, "npm-cache"),
       npm_config_userconfig: userConfig, npm_config_globalconfig: globalConfig },
@@ -742,8 +748,9 @@ function installPublishedStarter(app: string, work: string): void {
 }
 
 /** Check the newly handed-off public pairs from the immutable pushed GitHub revision. */
-export function verifyPublishedPairs(repository: string, base: string,
-  readPublished = readPublishedCarrier, install = installPublishedStarter): string[] {
+export async function verifyPublishedPairs(repository: string, base: string,
+  readPublished: (head: string, path: string) => Buffer | Promise<Buffer> = readPublishedCarrier,
+  install = installPublishedStarter): Promise<string[]> {
   const comparison = resolveCarrierComparison(repository, base, VERIFY_PUBLISHED_PAIRS);
   const paths = documentationGit(repository, ["diff", "--name-only", "-z", comparison.base, comparison.head, "--", STARTER_CARRIER_ROOT])
     .toString("utf8").split("\0").filter(Boolean);
@@ -761,7 +768,7 @@ export function verifyPublishedPairs(repository: string, base: string,
       for (const file of PAIR) {
         const path = `${STARTER_CARRIER_ROOT}/${tag}/${file}`;
         const committed = documentationGit(repository, ["show", `${comparison.head}:${path}`]);
-        const downloaded = readPublished(comparison.head, path);
+        const downloaded = await readPublished(comparison.head, path);
         if (!downloaded.equals(committed))
           refuse("starter_carrier_public_bytes_mismatch", path, "the public input differs from the pushed Git blob",
             "check the exact pushed revision and restore its bytes", `${VERIFY_PUBLISHED_PAIRS} --base <commit>`);
@@ -818,7 +825,7 @@ function snapshotOptions(argv: string[]): Map<string, string> {
   return options;
 }
 
-export function main(argv: string[], cwd: string): number {
+export async function main(argv: string[], cwd: string): Promise<number> {
   const [command, ...rest] = argv;
   if (command === "snapshot") {
     const options = snapshotOptions(rest);
@@ -864,7 +871,7 @@ export function main(argv: string[], cwd: string): number {
   }
   if (command === "verify-published-pairs" && rest.length === 2 && rest[0] === "--base" && rest[1]) {
     const root = git(cwd, ["rev-parse", "--show-toplevel"]);
-    for (const name of verifyPublishedPairs(root, rest[1])) process.stdout.write(`${name}: installed from its public pair\n`);
+    for (const name of await verifyPublishedPairs(root, rest[1])) process.stdout.write(`${name}: installed from its public pair\n`);
     return 0;
   }
   process.stderr.write(USAGE);
@@ -872,7 +879,7 @@ export function main(argv: string[], cwd: string): number {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  try { process.exitCode = main(process.argv.slice(2), process.cwd()); } catch (error) {
+  try { process.exitCode = await main(process.argv.slice(2), process.cwd()); } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;
   }

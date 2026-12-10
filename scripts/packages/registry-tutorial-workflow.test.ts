@@ -37,6 +37,7 @@ describe("starter inputs after qualification", () => {
     expect(preparation).toContain("needs: exact-set-qualification");
     expect(preparation).toContain("if: github.event_name == 'workflow_run'");
     expect(preparation).toContain("permissions: {contents: read}");
+    expect(stepTexts(preparation)[0]).toBe(CHECKOUT);
     expect(preparation).toContain("name: starter-carrier");
     expect(preparation).toContain("starter-carrier.ts prepare-release-inputs");
     expect(preparation).toContain('"$RUNNER_TEMP/qualified-starter-carrier/$RELEASE_TAG"');
@@ -75,9 +76,7 @@ describe("the blocking registry tutorial after publication", () => {
   it("never checks out a fork or pull-request ref", () => {
     expect(conditions(tutorial)[0]).toContain("github.event.workflow_run.head_repository.full_name == 'openlup/openlup'");
     expect(workflow).not.toMatch(/pull_request|head_ref|head\.ref/u);
-    expect(workflow.match(/^\s*ref:.*$/gmu)?.map(line => line.trim())).toEqual([
-      'ref: ${{ github.event.repository.default_branch }}',
-    ]);
+    expect(workflow).not.toMatch(/^\s*ref:/mu);
     for (const text of stepTexts(tutorial)) expect(text.split("        run: ")[1] ?? "").not.toContain("${{ github.event.");
   });
 
