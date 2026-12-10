@@ -17,6 +17,8 @@ Use [starter customization](../../packages/core/docs/guide/how-to/build/customiz
 [limits](../../packages/core/docs/guide/reference/limits.md) and
 [ownership](../../packages/core/docs/guide/concepts/starter-ownership.md) for reader guidance.
 The [verification recipe](docs/proof.md) links current checks and archived development evidence.
+The [HTTP endpoint catalogue](../../docs/platform/HTTP_ENDPOINTS.md#starter-actions)
+links actions to their handlers, host modes and admission conditions.
 
 The headings below preserve existing links to moved guidance.
 

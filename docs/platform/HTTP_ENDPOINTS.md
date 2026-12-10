@@ -1,0 +1,241 @@
+# HTTP endpoint catalogue
+
+Start here with an exact URL or action name. This source catalogue describes
+OpenLup's hosts and examples. A self-hosted application selects its own routes,
+ports and access policy. See [runtime and self-hosting](RUNTIME_AND_SELF_HOSTING.md)
+and the [source map](SOURCE_MAP.md).
+
+| Host or source family | Where to start | What the listing tells you |
+| --- | --- | --- |
+| Public reference OCI | [Dockerfile](../../Dockerfile) and [static host](../../server/runtime/public-reference/serve-static.ts) | The default image mounts the static host and `GET` and `HEAD /healthz`. |
+| Optional reference profiles | [Reference host](../../server/runtime/public-reference/serve.ts) | The subscription, identity and operations compositions select different routes. Communications takes routes from its admitted module. |
+| Neutral starter | [Starter host](../../examples/neutral-store/host/server.ts) and [PostgreSQL composition](../../examples/neutral-store/host/native-composition.ts) | Preview, database and fixture select different bindings for the same action names. |
+| General Node runtime | [Runtime routing order](../../packages/platform/src/http/runtime.ts) | Application-owned entrypoints, BFF dispatch and schedules are opt-in. |
+| Source entrypoints and BFF handlers | [Public runtime manifest](../../config/platform-runtime.json) and [BFF source](../../server/bff/) | The manifest declares no managed functions or cron jobs. The public catch-all has an empty route table. A handler's route literal can be used for policy or telemetry. |
+
+## Read a route's status
+
+A **declaration** names an operation and its contract. A **binding** supplies
+an implementation to the chosen host. **Admission** can still require a
+session, a role, an eligible record, a configured provider or a deployment
+policy. The **witness** is the named test or procedure to run on the relevant
+candidate. These source rows describe the composition and provide no live
+deployment or release status.
+
+For the starter, inspect `application.status` through the same-origin action
+transport. Include `Content-Type: application/json`, `X-Starter-Request: 1`
+and an `Idempotency-Key`. Its `bound` field reports the selected binding
+and `checked: false` records that the host did not exercise the action.
+`path` identifies the mount for store-owned actions when supplied. In
+`preview`, `offer.validate` can return an estimate with `bound: false`.
+In `fixture`, a binding can depend on the selected state. In `database`,
+a binding can require extra authority or integration.
+
+Search this page for the exact URL or action. For checkout-wide navigation,
+search the same text with [`openlup-context repo`](../../packages/core/docs/guide/upgrade/v1-10-0.md).
+For a concrete adopter application, inspect its route declarations and
+installed package version.
+
+## Find the owner
+
+- `/healthz` goes to the static reference host. The starter uses `GET /api/config`
+  for its HTTP health probe.
+- `/api/cron/subscription-sweep` goes to its source handler and adjacent test.
+  The public reference and neutral starter do not register that HTTP job.
+- `operator.hold` goes to the starter action registry and the Commerce
+  binding. An authenticated operator also needs a Commerce operator record.
+- `offer.validate` goes to the starter's purchase binding and preview
+  estimate. `tracking.read` goes to the starter's declared refusal.
+- `/api/bff/admin/platform/pipeline` goes to the operations reference mount.
+  The public policy blocks it before operator authorization. Its witness
+  exercises that denial and the admitted alerts read.
+
+<!-- http-endpoints:start -->
+## Public reference and optional profiles
+
+The standard public reference has `GET /healthz` and `HEAD /healthz`. The [static-host tests](../../server/runtime/public-reference/serve.test.ts) exercise health and excluded API paths.
+The BFF rows below are opt-in. For the disposable subscription and identity hosts, selection uses `OPENLUP_REFERENCE_PROFILE` and the profile's startup admission. Operations takes host-supplied bindings. Communications takes routes from its supplied admission object.
+
+| HTTP route | Purpose and conditions | Profile and witness |
+| --- | --- | --- |
+| `GET /healthz` | Report liveness with a JSON body | Public OCI [source](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/serve.test.ts) |
+| `HEAD /healthz` | Report liveness with headers only | Public OCI [source](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/serve.test.ts) |
+| `GET /api/bff/catalog/items` | Read the reference catalogue | Subscription [source](../../server/runtime/public-reference/subscriptionProfile.ts) · [test](../../server/runtime/public-reference/subscriptionProfile.test.ts) |
+| `POST /api/bff/commerce/checkouts` | Create a checkout in the captured local payment profile | Subscription [source](../../server/runtime/public-reference/subscriptionProfile.ts) · [test](../../server/runtime/public-reference/subscriptionProfile.test.ts) |
+| `POST /api/bff/customers/magic-link` | Request a customer sign-in challenge | Subscription [source](../../server/runtime/public-reference/subscriptionProfile.ts) · [test](../../server/runtime/public-reference/subscriptionProfile.test.ts)<br>Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `POST /api/bff/customers/reconcile-account` | Reconcile the signed-in identity with its customer account | Subscription [source](../../server/runtime/public-reference/subscriptionProfile.ts) · [test](../../server/runtime/public-reference/subscriptionProfile.test.ts)<br>Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `GET /api/bff/customers/me` | Read the current customer identity | Subscription [source](../../server/runtime/public-reference/subscriptionProfile.ts) · [test](../../server/runtime/public-reference/subscriptionProfile.test.ts)<br>Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `GET /api/bff/customers/account` | Read the customer account and subscriptions | Subscription [source](../../server/runtime/public-reference/subscriptionProfile.ts) · [test](../../server/runtime/public-reference/subscriptionProfile.test.ts) |
+| `POST /api/bff/customers/subscriptions/action` | Change the next renewal date | Subscription [source](../../server/runtime/public-reference/subscriptionProfile.ts) · [test](../../server/runtime/public-reference/subscriptionProfile.test.ts) |
+| `GET /api/bff/reference-journey/operator/subscription-readback` | Read the reference subscription journey for an operator | Subscription [source](../../server/runtime/public-reference/subscriptionProfile.ts) · [test](../../server/runtime/public-reference/subscriptionProfile.test.ts) |
+| `POST /api/bff/customers/verify-otp` | Verify a customer challenge | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `POST /api/bff/admin/platform/magic-link` | Request an operator sign-in challenge | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `POST /api/bff/admin/platform/verify-otp` | Verify an operator challenge | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `GET /api/bff/admin/platform/me` | Read the current operator and role | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `POST /api/bff/admin/platform/admin-users/invite` | Invite an operator | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `POST /api/bff/admin/platform/admin-users/remove` | Remove operator access | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `POST /api/bff/admin/identity/privacy/export` | Request personal data export | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `POST /api/bff/admin/identity/privacy/erase` | Request personal data erasure | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
+| `GET /api/bff/admin/platform/alerts` | Read operational alerts. Requires operations ports and operator access. | Operations [source](../../server/runtime/public-reference/serve.ts) · [test](../../server/runtime/public-reference/m14OperationsBinding.test.ts) |
+| `GET /api/bff/admin/platform/pipeline` | Read the operational pipeline. The public route policy returns 503 before authorization when mounted. | Operations [source](../../server/runtime/public-reference/serve.ts) · [test](../../server/runtime/public-reference/m14OperationsBinding.test.ts) |
+
+## Starter actions
+
+The registry declares **79** managed actions.
+
+Use POST for the starter paths below. The general admission class comes from the [action registry](../../examples/neutral-store/shared/operation-types.ts). The named handler can impose narrower conditions. With configured data, the starter's [PostgreSQL composition](../../examples/neutral-store/host/native-composition.ts) and [binding witness](../../examples/neutral-store/browser/native-intake-contract.ts) expose the runtime bindings. The [action contract tests](../../examples/neutral-store/test/bindings.test.ts) cover request and response behavior. The [fixture host tests](../../examples/neutral-store/test/fixture-host.test.ts) exercise local scenarios.
+
+| POST path | Purpose | Admission class | Availability | Handler or dispatch |
+| --- | --- | --- | --- | --- |
+| `/api/actions/checkout.tokenPay` | Start payment using a checkout recovery token | public | Sandbox payment rail · Fixture | [source](../../examples/neutral-store/host/checkout-recovery.ts) |
+| `/api/actions/checkout.inlineRetry` | Retry a refused payment in the current checkout | public | Sandbox payment rail · Fixture | [source](../../examples/neutral-store/host/checkout-recovery.ts) |
+| `/api/actions/checkout.payment` | Inspect the current attempt, with a compatibility simulation input | public | Checkout credential or owned order, simulation requires sandbox · Fixture | [source](../../examples/neutral-store/host/checkout-recovery.ts) |
+| `/api/actions/checkout.paymentSimulate` | Supply a test outcome for an existing checkout payment attempt | public | Sandbox payment rail · Fixture | [source](../../examples/neutral-store/host/checkout-recovery.ts) |
+| `/api/actions/checkout.paymentLink` | Queue an email with a checkout payment link | public | Checkout continuation cookie | [source](../../examples/neutral-store/host/checkout-recovery.ts) |
+| `/api/actions/checkout.recovery` | Inspect or continue a recoverable checkout | public | Recovery token, recreation and simulation require sandbox · Fixture | [source](../../examples/neutral-store/host/checkout-recovery.ts) |
+| `/api/actions/checkout.recoverySimulate` | Supply a test outcome for a recreated checkout | public | Sandbox payment rail | [source](../../examples/neutral-store/host/checkout-recovery.ts) |
+| `/api/actions/checkout.create` | Create a checkout order and prepare payment | public | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/purchase-composition.ts) |
+| `/api/actions/checkout.continuation` | Resume or abandon the checkout identified by a command key | public | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/purchase-composition.ts) |
+| `/api/actions/checkout.read` | Read order and checkout state | public | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/purchase-composition.ts) |
+| `/api/actions/payment.simulate` | Start a sandbox attempt and apply a simulated outcome | public | Sandbox payment rail · Fixture | [source](../../examples/neutral-store/host/purchase-composition.ts) |
+| `/api/actions/payment.recover` | Read a failed-renewal case or authorize a later retry | public | Customer session and eligible recovery token | [source](../../examples/neutral-store/host/authenticated-recovery.ts) |
+| `/api/actions/account.billing` | List and manage billing profiles | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/account.defaults` | Read defaults for a checkout kind | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/account.addresses` | List and manage saved delivery and billing addresses | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/account.paymentPreference` | Read or save payment preferences | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/account.deliveryPreference` | Read or save delivery preferences | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/subscription.savedAddress` | Assign a saved delivery address to a subscription | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/account.profile` | Update the customer profile | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/account.invoiceCorrection` | Request a correction to an invoice | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/checkout.recoveryStart` | Start recovery for an owned order or subscription | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/operator.paymentLink` | Copy or queue a checkout payment link | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.replacement` | Request a replacement shipment | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.cancelFulfillment` | Cancel a fulfillment order | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/account.read` | Read account, subscription and renewal views | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/account.orders` | List customer orders or read an owned order | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/account.invoice` | List invoices for an order or download a document | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/account.consent` | Read or withdraw newsletter consent | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/subscription.cancelDirect` | Cancel a subscription | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/subscription.cancelFeedback` | Record cancellation feedback | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/subscription.acceptSaveOffer` | Accept a renewal retention offer | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/subscription.command` | Apply a lifecycle command or subscription edit | customer | PostgreSQL binding · Fixture | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/subscription.preview` | Preview the result of a subscription edit | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/subscription-editors.ts) |
+| `/api/actions/subscription.catalog` | Read catalogue options for a subscription editor | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/subscription-editors.ts) |
+| `/api/actions/subscription.address` | Change the subscription delivery destination | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/purchase-composition.ts) |
+| `/api/actions/return.request` | Open a return request for an eligible order | customer | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/auth.request` | Request a customer sign-in challenge | public | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/auth.verify` | Verify a customer sign-in challenge | public | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/auth.callback` | Redeem a customer sign-in link | public | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/auth.signOut` | End the current browser session | public | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/auth.operator` | Request or redeem an operator sign-in challenge | public | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/operator.orders` | List orders in the operator console | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/operator.order` | Read details for an order | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/operator.hold` | Place a hold on order fulfillment | operator | Commerce operator record | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.release` | Release an order fulfillment hold | operator | Commerce operator record | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.cancelUnpaid` | Cancel an unpaid order | operator | Commerce operator record | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.externalRefund` | Record a refund made outside OpenLup | operator | Commerce operator record | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.customerSearch` | Search customer support records | operator | Active communications operator record | [source](../../examples/neutral-store/host/operator-composition.ts) |
+| `/api/actions/operator.customer` | Read a customer support record | operator | Active communications operator record | [source](../../examples/neutral-store/host/operator-composition.ts) |
+| `/api/actions/operator.recovery` | Issue payment recovery for an eligible failed renewal | operator | Active communications operator record | [source](../../examples/neutral-store/host/operator-recovery.ts) |
+| `/api/actions/operator.shipments` | List shipments | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.shipment` | Read details for a shipment | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.label` | Record parcel label information | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.handoff` | Record handoff to a carrier | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.delivery` | Record a shipment tracking or delivery event | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.invoice` | Read the invoice state for an order | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.returnApprove` | Approve a return request | operator | Commerce operator record | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.returnReject` | Reject a return request | operator | Commerce operator record | [source](../../examples/neutral-store/host/e4-composition.ts) |
+| `/api/actions/operator.bundles` | List bundles | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/operator-composition.ts) |
+| `/api/actions/operator.bundle` | Read one product bundle | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/operator-composition.ts) |
+| `/api/actions/operator.bundleCommand` | Edit a bundle, its target price or its lifecycle state | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/operator-composition.ts) |
+| `/api/actions/operator.catalogDrafts` | Read, write or prepare catalogue drafts | operator | Publication preparation can require the catalogue publication connection | [source](../../examples/neutral-store/host/operator-composition.ts) |
+| `/api/actions/operator.catalogPublication` | Read or operate catalogue publication and price setup | operator | Catalogue publication connection | [source](../../examples/neutral-store/host/operator-composition.ts) |
+| `/api/actions/operator.reviews` | List order reviews | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
+| `/api/actions/operator.reviewModerate` | Publish or hide an order review | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
+| `/api/actions/operator.partners` | List partner applications | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
+| `/api/actions/operator.partnerTransition` | Move a partner application to another state | operator | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
+| `/api/actions/review.read` | Read an order review or review form | public | Valid review access grant | [source](../../examples/neutral-store/host/e-composition.ts) |
+| `/api/actions/review.submit` | Submit an order review | public | Valid review access grant | [source](../../examples/neutral-store/host/e-composition.ts) |
+| `/api/actions/unsubscribe.apply` | Communication unsubscribe placeholder | public | Declared refusal | [source](../../examples/neutral-store/host/bindings.ts) |
+| `/api/actions/tracking.read` | Public parcel tracking placeholder | public | Declared refusal | [source](../../examples/neutral-store/host/bindings.ts) |
+| `/api/actions/acquisition.submit` | Submit a tester-program application | public | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
+| `/api/actions/research.submit` | Research submission placeholder | public | Declared refusal | [source](../../examples/neutral-store/host/bindings.ts) |
+| `/api/actions/partners.submit` | Submit a partner inquiry | public | PostgreSQL binding | [source](../../examples/neutral-store/host/e-composition.ts) |
+| `/api/actions/ingest.submit` | Order import placeholder | operator | Declared refusal | [source](../../examples/neutral-store/host/bindings.ts) |
+| `/api/actions/application.status` | Report selected host mode and action bindings | public | Host built-in · Fixture | [source](../../examples/neutral-store/host/server.ts) |
+| `/api/actions/offer.validate` | Validate a cart and quote an offer | public | Preview estimate or composed quote handler · Fixture | [source](../../examples/neutral-store/host/purchase-composition.ts) |
+| `/api/actions/storefront.catalogue` | Read the starter storefront catalogue | public | PostgreSQL binding | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `/api/actions/catalogue.demoTarget` | Check the database's demonstration marker | public | Catalogue publication connection | [source](../../examples/neutral-store/host/operator-composition.ts) |
+
+### Other starter routes
+
+| Method and path | Purpose | Availability | Host |
+| --- | --- | --- | --- |
+| `GET /api/config` | Read browser configuration and probe the starter HTTP listener | Standard starter | [source](../../examples/neutral-store/host/server.ts) |
+| `GET /api/payment-element.js` | Load the browser payment form binding, or an empty export in sandbox | Standard starter | [source](../../examples/neutral-store/host/server.ts) |
+| `POST /api/webhooks/{provider}` | Receive payment events | Requires a selected provider adapter | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `GET /api/fixtures/states` | List test states | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
+| `POST /api/fixtures/state` | Select a test state for the browser session | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
+| `POST /api/fixtures/outcome` | Supply a scripted outcome | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
+| `POST /api/fixtures/resolve` | Resolve a scripted action | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
+| `GET /api/fixtures/state/{id}` | Open a test state | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
+| `GET /api/fixtures/scenario/{id}` | Open a complete test scenario | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
+| `GET /api/fixtures/observer` | Read fixture evidence for a test subject | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
+
+Fixture mode can also redirect `GET /` into an initial test session. Its route witness is the fixture host test linked above.
+
+Examples with their own listeners include `POST /drafts` in [own-stack](../../examples/own-stack/app.mjs) ([witness](../../examples/own-stack/verify.test.mjs)) and temporary `GET /{id}/start`, `GET /{id}/return` and `GET /{id}/done` in the [payment qualification tool](../../examples/neutral-store/host/provider-qualification.ts). These listeners belong to the examples.
+
+## Standalone source entrypoints
+
+These paths identify source entrypoints. The default OCI does not mount them. Read the handler for its allowed methods, job gates and authorization. Cron schedule selection belongs to the host.
+
+| Source path | Methods | Purpose | Handler and adjacent witness |
+| --- | --- | --- | --- |
+| `/api/auth-send-email` | POST | Consume a signed Supabase Auth email hook | [source](../../api/auth-send-email.ts) · [test](../../api/auth-send-email.test.ts) |
+| `/api/bff-router` | Host-defined | Rewrite the request for catch-all dispatch | [source](../../api/bff-router.ts) · [test](../../api/bff-router.test.ts) |
+| `/api/bff/[...path]` | Host-defined | Dispatch BFF paths against the public route table, which is empty | [source](../../api/bff/[...path].ts) · [test](../../api/bff/[...path].test.ts) |
+| `/api/cron/abandoned-cart-reminder` | GET, POST | Process abandoned cart reminders | [source](../../api/cron/abandoned-cart-reminder.ts) · [test](../../api/cron/abandoned-cart-reminder.test.ts) |
+| `/api/cron/accounting-invoice-corrections` | GET, POST | Process invoice corrections | [source](../../api/cron/accounting-invoice-corrections.ts) · [test](../../api/cron/accounting-invoice-corrections.test.ts) |
+| `/api/cron/accounting-invoice-delivery` | GET, POST | Process delivery of issued invoices | [source](../../api/cron/accounting-invoice-delivery.ts) · [test](../../api/cron/accounting-invoice-delivery.test.ts) |
+| `/api/cron/accounting-invoices` | GET, POST | Process invoice issuance | [source](../../api/cron/accounting-invoices.ts) · [test](../../api/cron/accounting-invoices.test.ts) |
+| `/api/cron/accounting-ksef-status` | GET | Read invoice processing status from KSeF | [source](../../api/cron/accounting-ksef-status.ts) · [test](../../api/cron/accounting-ksef-status.test.ts) |
+| `/api/cron/channel-order-pull` | GET, POST | Pull orders from a sales channel | [source](../../api/cron/channel-order-pull.ts) · [test](../../api/cron/channel-order-pull.test.ts) |
+| `/api/cron/checkout-recovery-dispatch` | GET, POST | Dispatch checkout recovery communications | [source](../../api/cron/checkout-recovery-dispatch.ts) · [test](../../api/cron/checkout-recovery-dispatch.test.ts) |
+| `/api/cron/commerce-payment-event-sweep` | GET, POST | Clean up stale payment events | [source](../../api/cron/commerce-payment-event-sweep.ts) · [test](../../api/cron/commerce-payment-event-sweep.test.ts) |
+| `/api/cron/commerce-reservation-auto-expiry` | GET, POST | Automatically expire eligible reservations and retry holds | [source](../../api/cron/commerce-reservation-auto-expiry.ts) · [test](../../api/cron/commerce-reservation-auto-expiry.test.ts) |
+| `/api/cron/commerce-reservation-sweep` | POST | Expire stale stock reservations in batches | [source](../../api/cron/commerce-reservation-sweep.ts) · [test](../../api/cron/commerce-reservation-sweep.test.ts) |
+| `/api/cron/communication-sync-dispatch` | GET, POST | Dispatch queued communication updates | [source](../../api/cron/communication-sync-dispatch.ts) · [test](../../api/cron/communication-sync-dispatch.test.ts) |
+| `/api/cron/communication-sync-reconcile` | GET, POST | Reconcile communication synchronization state | [source](../../api/cron/communication-sync-reconcile.ts) · [test](../../api/cron/communication-sync-reconcile.test.ts) |
+| `/api/cron/customer-diagnostic-prune` | GET, POST | Prune expired customer diagnostics | [source](../../api/cron/customer-diagnostic-prune.ts) · [test](../../api/cron/customer-diagnostic-prune.test.ts) |
+| `/api/cron/dhl-tracking` | GET, POST | Refresh DHL shipment tracking | [source](../../api/cron/dhl-tracking.ts) · [test](../../api/cron/dhl-tracking.test.ts) |
+| `/api/cron/email-health-watchdog` | GET, POST | Check email delivery system health | [source](../../api/cron/email-health-watchdog.ts) · [test](../../api/cron/email-health-watchdog.test.ts) |
+| `/api/cron/omnipack-dispatch` | GET, POST | Send fulfillment work to OmniPack | [source](../../api/cron/omnipack-dispatch.ts) · [test](../../api/cron/omnipack-dispatch.test.ts) |
+| `/api/cron/omnipack-product-sync` | GET, POST | Sync products with OmniPack | [source](../../api/cron/omnipack-product-sync.ts) · [test](../../api/cron/omnipack-product-sync.test.ts) |
+| `/api/cron/omnipack-reconciliation` | GET, POST | Reconcile fulfillment with OmniPack | [source](../../api/cron/omnipack-reconciliation.ts) · [test](../../api/cron/omnipack-reconciliation.test.ts) |
+| `/api/cron/omnipack-stock-sync` | GET, POST | Sync stock levels with OmniPack | [source](../../api/cron/omnipack-stock-sync.ts) · [test](../../api/cron/omnipack-stock-sync.test.ts) |
+| `/api/cron/outbox-prune` | GET, POST | Prune old outbox records | [source](../../api/cron/outbox-prune.ts) · [test](../../api/cron/outbox-prune.test.ts) |
+| `/api/cron/payment-provider-reconciliation` | GET, POST | Reconcile unresolved provider payment outcomes | [source](../../api/cron/payment-provider-reconciliation.ts) · [test](../../api/cron/payment-provider-reconciliation.test.ts) |
+| `/api/cron/promotion-claim-sweep` | GET, POST | Expire stale promotion claims | [source](../../api/cron/promotion-claim-sweep.ts) |
+| `/api/cron/reorder-reminder` | GET, POST | Process reorder reminders | [source](../../api/cron/reorder-reminder.ts) · [test](../../api/cron/reorder-reminder.test.ts) |
+| `/api/cron/resend-delivery-reconciliation` | GET, POST | Reconcile email delivery state with Resend | [source](../../api/cron/resend-delivery-reconciliation.ts) · [test](../../api/cron/resend-delivery-reconciliation.test.ts) |
+| `/api/cron/review-request` | GET, POST | Queue requests for order reviews | [source](../../api/cron/review-request.ts) · [test](../../api/cron/review-request.test.ts) |
+| `/api/cron/subscription-auto-resume` | GET, POST | Resume eligible subscriptions after a scheduled pause | [source](../../api/cron/subscription-auto-resume.ts) · [test](../../api/cron/subscription-auto-resume.test.ts) |
+| `/api/cron/subscription-sweep` | GET, POST | Close stale provisional subscriptions and release associated resources | [source](../../api/cron/subscription-sweep.ts) · [test](../../api/cron/subscription-sweep.test.ts) |
+| `/api/csp-report` | POST | Receive content security policy violation reports | [source](../../api/csp-report.ts) · [test](../../api/csp-report.test.ts) |
+| `/api/ops/cron-audit` | GET | Read cron execution history | [source](../../api/ops/cron-audit.ts) |
+| `/api/ops/platform-watchdog` | GET, POST | Evaluate platform alerts and optionally record or notify | [source](../../api/ops/platform-watchdog.ts) · [test](../../api/ops/platform-watchdog.test.ts) |
+| `/api/resend-webhook` | POST, OPTIONS | Receive Resend delivery events | [source](../../api/resend-webhook.ts) · [test](../../api/resend-webhook.test.ts) |
+| `/api/robots` | Host-defined | Provide robots.txt content when the application binds the handler | [source](../../api/robots.ts) |
+| `/api/unsubscribe` | GET | Apply a communication unsubscribe link | [source](../../api/unsubscribe.ts) · [test](../../api/unsubscribe.test.ts) |
+
+<!-- http-endpoints:end -->
+
+## Maintain the catalogue
+
+Descriptions and conditions live in the
+[documentation generator](../../scripts/documentation-endpoint-catalogue.ts).
+The generator reads declarations from source without starting a host or loading
+a handler. Its checks fail on an undocumented route, a removed source entry or
+a stale generated section. Regenerate and check through
+`npm run oss:published-tree -- --policy --docs-update`.

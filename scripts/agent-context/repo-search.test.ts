@@ -58,6 +58,32 @@ describe("checkout repository search", () => {
     expect(status.coverage).toMatchObject({ trackedPaths: 4, lexical: { eligibleFiles: 3, eligibleSpans: 3 } });
   });
 
+  it("resolves exact HTTP paths and managed action names through catalogue rows", async () => {
+    const root = newRepo();
+    mkdirSync(join(root, "docs/platform"), { recursive: true });
+    const path = "docs/platform/HTTP_ENDPOINTS.md";
+    put(root, path, [
+      "# HTTP endpoints",
+      "`/api/mentioned-only` appears in prose.",
+      "| `GET /healthz` | Liveness |",
+      "| `/api/actions/operator.hold` | Hold an order |",
+      "| `GET /api/bff/admin/platform/pipeline` | Optional read |",
+    ].join("\n"));
+    git(root, "add", ".");
+    const repo = createRepositorySearch(root);
+
+    for (const task of ["/healthz", "GET /healthz", "operator.hold", "/api/actions/operator.hold", "POST /api/actions/operator.hold", "/api/bff/admin/platform/pipeline"]) {
+      expect(await repo.search(task), task).toMatchObject({
+        mode: "exact", hits: [{ path, reason: expect.stringContaining("exact HTTP endpoint") }],
+      });
+    }
+    for (const task of ["/api/actions/operator.hol", "/api/mentioned-only"]) {
+      expect((await repo.search(task)).hits, task).toEqual([]);
+    }
+    expect((await repo.search("GET /api/actions/operator.hold")).hits
+      .some(hit => hit.reason.includes("exact HTTP endpoint"))).toBe(false);
+  });
+
   it("uses exact lookup for bare declarations and leaves prose off the model path by default", async () => {
     const root = newRepo();
     put(root, "implementation.ts", "export function renew() {}\nexport class Buffer {}\nfunction makeShipment() {\n  const courier = 1;\n}\n");

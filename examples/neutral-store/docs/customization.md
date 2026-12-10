@@ -104,7 +104,13 @@ Put the input and result types in `owned/operation-types.ts` as a
 `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
 “Choose the mount form for your starter” shows working definitions for both
 forms. Startup refuses names outside `store.*` and collisions.
-Read `application.status` to see each mounted operation and its source file.
+Read `application.status` to see which operations are declared or bound in the
+selected host mode. Its optional `path` identifies the mount for store-owned
+operations. `checked: false` means the host reports registration without
+exercising the operation. In preview, `offer.validate` can return an estimate
+with `bound: false`. Use the source checkout's
+[HTTP endpoint catalogue](https://github.com/openlup/openlup/blob/main/docs/platform/HTTP_ENDPOINTS.md#starter-actions)
+to find managed handlers and their activation requirements.
 
 Add a `fixtures` map to an operation to provide a scripted action result by
 state ID. The fixture host checks admission and input, then returns that

@@ -982,6 +982,10 @@
       "class": "platform-documentation"
     },
     {
+      "path": "docs/platform/HTTP_ENDPOINTS.md",
+      "class": "platform-documentation"
+    },
+    {
       "path": "docs/platform/IDENTITY.md",
       "class": "public-output"
     },
@@ -1163,6 +1167,10 @@
     },
     {
       "path": "docs/platform/plans/early-package-gates.md",
+      "class": "platform-documentation"
+    },
+    {
+      "path": "docs/platform/plans/http-endpoint-orientation-and-refactoring.md",
       "class": "platform-documentation"
     },
     {
@@ -13935,6 +13943,10 @@
     },
     {
       "path": "scripts/documentation-cli.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/documentation-endpoint-catalogue.ts",
       "class": "public-output"
     },
     {

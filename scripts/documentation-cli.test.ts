@@ -10,6 +10,7 @@ import { PUBLIC_EXECUTION_ENTRYPOINTS } from "./oss-publication-contract.ts";
 import { PUBLIC_PACKAGE_COMMANDS, PUBLIC_PACKAGE_EXECUTION_SURFACES, createPublicPublicationCatalog, isGuidePage, isManifestPinnedSqlArea } from "./oss-publication-policy.ts";
 import { documentationGit, readDocumentationState, type DocumentationSurface } from "./documentation-routing.ts";
 import { AGENT_GUIDE_PATH, renderAgentGuide, renderDocumentationSourceMap } from "./documentation-navigation.ts";
+import { HTTP_ENDPOINTS_PATH, renderHttpEndpointCatalogue } from "./documentation-endpoint-catalogue.ts";
 import { resolveDocumentationBase } from "./documentation-git.ts";
 import { landingSlotPlan } from "./agent-review-landing.mjs";
 import { SYSTEM_GIT } from "./packages/system-git.ts";
@@ -553,5 +554,35 @@ describe("strict documentation base attribution", () => {
       expect(call.args).toContain(flag);
     expect(call.options.env?.GIT_TERMINAL_PROMPT).toBe("0"); expect(call.options.env?.DEMONSTRATION_TOKEN).toBeUndefined();
     expect(existsSync(join(shallow, ".git/FETCH_HEAD"))).toBe(false);
+  });
+});
+
+describe("HTTP endpoint catalogue", () => {
+  it("keeps literal search targets and the authored page around the generated inventory", () => {
+    const catalogue = renderHttpEndpointCatalogue(ROOT);
+    expect(catalogue).toBe(readFileSync(join(ROOT, HTTP_ENDPOINTS_PATH), "utf8"));
+    for (const address of [
+      "GET /healthz", "/api/cron/subscription-sweep", "/api/actions/operator.hold",
+      "/api/actions/offer.validate", "/api/actions/tracking.read", "GET /api/bff/admin/platform/pipeline",
+    ]) {
+      expect(catalogue).toContain(`\`${address}\``);
+    }
+  });
+
+  it("requires a purpose note when a declaration changes", () => {
+    const root = mkdtempSync(join(tmpdir(), "openlup-http-catalogue-"));
+    try {
+      for (const file of [
+        HTTP_ENDPOINTS_PATH, "examples/neutral-store/shared/operation-types.ts",
+        "examples/neutral-store/host",
+      ]) {
+        cpSync(join(ROOT, file), join(root, file), { recursive: true });
+      }
+      const contracts = join(root, "examples/neutral-store/shared/operation-types.ts");
+      writeFileSync(contracts, readFileSync(contracts, "utf8").replace("['operator.hold',", "['operator.holdNew',"));
+      expect(() => renderHttpEndpointCatalogue(root)).toThrow("Missing or duplicate HTTP catalogue entry: operator.holdNew");
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
   });
 });
