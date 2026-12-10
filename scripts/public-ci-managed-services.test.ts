@@ -692,16 +692,61 @@ describe("public-ci-managed-services fenced archive admission", () => {
     }
     for (const column of ["threshold boolean DEFAULT (1>=2)", "threshold boolean DEFAULT (1 > = 2)", "threshold boolean DEFAULT (1 >= 2)  NOT NULL",
       "threshold boolean DEFAULT (1 >= 2) /* comment */", "threshold boolean DEFAULT /* comment */ (1 >= 2)"]) {
-      await expect(consume(statement(column) + NL)).rejects.toThrow(/^restore\/stream \(statement 1 CREATE TABLE private\.before_owner\)/u);
+      await expect(consume(statement(column) + NL)).rejects.toThrow("restore/stream (statement 1 CREATE TABLE private.before_owner column threshold default)");
     }
   });
 
   it("reads a column type named generated as a type, not a generated-column clause (R2A-1)", async () => {
     const statement = (column: string) => 'CREATE TABLE private."before_owner" (' + column + ");";
     await expect(consume(statement("status public.generated") + NL)).resolves.toBe(statement("status public.generated"));
-    for (const column of ["status public.generated NOT NULL", "status public.generated DEFAULT 'ready'::public.generated",
-      "status public.generated GENERATED ALWAYS AS (1) STORED"]) {
-      await expect(consume(statement(column) + NL)).rejects.toThrow(/^restore\/stream \(statement 1 CREATE TABLE private\.before_owner\)/u);
+    for (const [column, clause] of [["status public.generated NOT NULL", "not null"], ["status public.generated DEFAULT 'ready'::public.generated", "default"],
+      ["status public.generated GENERATED ALWAYS AS (1) STORED", "generated"]]) {
+      await expect(consume(statement(column) + NL)).rejects.toThrow("restore/stream (statement 1 CREATE TABLE private.before_owner column status " + clause + ")");
+    }
+  });
+
+  it("names a CREATE TABLE's failing clause and admits name columns in their pg_dump 17 form (G1C-38)", async () => {
+    // The shape pg_dump 17 writes for a table with a session default, a JSON path check and a ? operator check.
+    const checks = [
+      ["audit_shape_code_check", "CHECK ((code = ANY (ARRAY['a'::text, 'b'::text])))"],
+      ["audit_shape_doc_check2", `CHECK ((NOT jsonb_path_exists(doc, '$.*?(@.type() == "object" || @.type() == "array")'::jsonpath)))`],
+      ["audit_shape_doc_check3", "CHECK (((NOT (doc ? 'y'::text)) OR ((doc ->> 'y'::text) = ANY (ARRAY['p'::text, 'q'::text]))))"],
+    ];
+    const column = (name: string, definition: object) => ({ key: ["column", "ledger", "audit_shape", name], definition });
+    const rows = [
+      { key: ["schema", "ledger", "ledger", ""] },
+      { key: ["r", "ledger", "audit_shape", ""], owner: "before_owner", definition: { partitionKey: null, persistence: "p" }, acl: null },
+      column("at", { type: "timestamp with time zone", collation: null, typeCollation: null, default: "CURRENT_TIMESTAMP", notNull: true }),
+      column("actor", { type: "name", collation: '"C"', typeCollation: '"C"', default: "SESSION_USER", notNull: true }),
+      column("code", { type: "text", collation: '"default"', typeCollation: '"default"', default: null, notNull: true }),
+      column("label", { type: "text", collation: '"C"', typeCollation: '"default"', default: null, notNull: false }),
+      column("doc", { type: "jsonb", collation: null, typeCollation: null, default: null, notNull: true }),
+      ...checks.map(([name, sql]) => ({ key: ["constraint", "ledger", "audit_shape", name], definition: { sql } })),
+    ];
+    const tableGrammar = () => archiveGrammar({ objects: rows, extensions: new Map(), projectRole: role, targetProfile: "stock", data: false });
+    const run = async (input: string) => {
+      const output = [];
+      async function* once() { yield Buffer.from(input + NL); }
+      for await (const chunk of frameArchive(once(), tableGrammar())) output.push(chunk);
+      return Buffer.concat(output).toString("utf8");
+    };
+    const fields = ["at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL", "actor name DEFAULT SESSION_USER NOT NULL",
+      "code text NOT NULL", 'label text COLLATE pg_catalog."C"', "doc jsonb NOT NULL", ...checks.map(([name, sql]) => "CONSTRAINT " + name + " " + sql)];
+    const table = (list: string[]) => "CREATE TABLE ledger.audit_shape (\n    " + list.join(",\n    ") + "\n);";
+    await expect(run(table(fields))).resolves.toBe(table(fields));
+    const refusal = (clause: string) => "restore/stream (statement 1 CREATE TABLE ledger.audit_shape " + clause + ")";
+    for (const [from, to, clause] of [
+      // A name column whose collation equals its type's is written without COLLATE.
+      ["actor name DEFAULT", 'actor name COLLATE pg_catalog."C" DEFAULT', "column actor type"],
+      ['label text COLLATE pg_catalog."C"', "label text", "column label type"],
+      ['label text COLLATE pg_catalog."C"', 'label text COLLATE "C"', "column label type"],
+      ['label text COLLATE pg_catalog."C"', 'label text COLLATE pg_catalog."C" NOT NULL', "column label not null"],
+      ["code text NOT NULL", "code varchar NOT NULL", "column code type"],
+      ["DEFAULT SESSION_USER", "DEFAULT CURRENT_USER", "column actor default"],
+      ["'p'::text", "'r'::text", "constraint audit_shape_doc_check3"],
+      ["doc jsonb NOT NULL", "rogue jsonb NOT NULL", "unknown rogue"],
+    ] as const) {
+      await expect(run(table(fields.map((field) => field.replace(from, to))))).rejects.toThrow(refusal(clause));
     }
   });
 

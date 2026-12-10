@@ -134,8 +134,8 @@ function objectInventory(schemas, declaredRoots) {
         'identity',a.attidentity,'generated',a.attgenerated,'storage',a.attstorage,'compression',a.attcompression,
         'collation', CASE WHEN a.attcollation=0 THEN NULL ELSE a.attcollation::regcollation::text END,
         'default',pg_catalog.pg_get_expr(d.adbin,d.adrelid),'statistics',a.attstattarget,'options',a.attoptions)
-        -- pg_dump writes a composite attribute's COLLATE only where it differs from its type's collation.
-        || CASE WHEN c.relkind='c' THEN jsonb_build_object('typeCollation',(SELECT CASE WHEN t.typcollation<>0
+        -- pg_dump writes a composite attribute's or table column's COLLATE only where it differs from its type's collation.
+        || CASE WHEN c.relkind IN ('c','r','p') THEN jsonb_build_object('typeCollation',(SELECT CASE WHEN t.typcollation<>0
           THEN t.typcollation::regcollation::text END FROM pg_catalog.pg_type t WHERE t.oid=a.atttypid)) ELSE '{}'::jsonb END
       FROM relations c JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
       LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum

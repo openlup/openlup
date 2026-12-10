@@ -1577,6 +1577,7 @@ describe("the materialized public catalogue", () => {
       "scripts/fixtures/managed-restore/lost-column-grant.sql",
       "scripts/fixtures/managed-restore/lost-edge.sql",
       "scripts/fixtures/managed-restore/missing-schema.json",
+      "scripts/fixtures/managed-restore/name-column-table.sql",
       "scripts/fixtures/managed-restore/predefined-edge.sql",
       "scripts/fixtures/managed-restore/private-bypass.sql",
       "scripts/fixtures/managed-restore/profile.json",

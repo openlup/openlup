@@ -809,13 +809,13 @@ async function bypassWitnesses({ fault, onSource, onTarget, invoke }) {
 // A full stock cycle on a target whose service_role lacks BYPASSRLS: the source role
 // translates, so the restore creates the exact bypass policy on the provider-owned
 // table through the temporary owner edge, and verify demands it (G1C-25). The same
-// cycle applies and verifies a composite type, view options with a check option and
-// a constraint trigger (G1C-27).
+// cycle applies and verifies a composite type, view options with a check option,
+// a constraint trigger (G1C-27) and a table with a name column (G1C-38).
 async function translationCycle({ dir, args, captures, delta, fault, onSource, onTarget, invoke, discardTarget, fingerprint }) {
   const withoutBypass = () => onTarget("ALTER ROLE service_role NOBYPASSRLS;", "target service role without BYPASSRLS");
   await discardTarget();
   withoutBypass();
-  const forms = ["composite-type", "view-options", "constraint-trigger"].map((name) => fault(name).changes[0]).join("\n");
+  const forms = ["composite-type", "view-options", "constraint-trigger", "name-column-table"].map((name) => fault(name).changes[0]).join("\n");
   onSource(UNDO_FENCE + "SET ROLE postgres; DROP TABLE public.fixture_large; RESET ROLE;\n"
     + fault("private-bypass").changes[0] + "\n" + forms, "translation cycle setup");
   const capture = mkdtempSync(join(dir, "translation-"));
@@ -1123,6 +1123,8 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
         // A pinned path may end with pg_temp (G1C-31); an UPDATE may assign a column named role (G1C-32);
         // a routine may set the closed list of settings (G1C-33).
         ["routine-settings"],
+        // A name column and its checks match pg_dump's CREATE TABLE form (G1C-38).
+        ["name-column-table"],
       ]) {
         const { changes: [change], undo } = fault(file);
         onSource(change, file + " overlay");
