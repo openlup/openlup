@@ -875,6 +875,8 @@ describe("complete public CI", () => {
       "node --experimental-strip-types packages/ui/smoke/neutrality.ts",
       'node scripts/public-ci-neutrality.mjs --base-commit "$NEUTRALITY_BASE_COMMIT"',
       "node scripts/packages/starter-carrier-digests.mjs --check",
+      "node --experimental-strip-types scripts/packages/starter-carrier.ts check-tagged",
+      'node --experimental-strip-types scripts/packages/starter-carrier.ts verify-published-pairs --base "$CARRIER_BASE_COMMIT"',
     ]);
   });
   it("binds every current publishable package to an actual required build/API/consumer route", async () => {

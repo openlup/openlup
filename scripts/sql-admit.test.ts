@@ -773,7 +773,6 @@ describe("sql:admit", () => {
     }
   }, ADMISSION_CASE_TIMEOUT_MS);
 
-  // Measured 5.2 s on a laptop at load average 5; the bound is four times that.
   it("runs trusted base admission rules when the checkout differs from base, and refuses only when base lacks runnable rules unless --allow-stale-rules is given", () => {
     const f = fixture();
     const linear = cli(f.root, ["--base", f.base, "--head", f.base]);
@@ -816,7 +815,7 @@ describe("sql:admit", () => {
     // Guard against recursive delegation if already running in delegated mode.
     const guard = cli(f.root, ["--base", moved, "--head", head], { OPENLUP_SQL_ADMIT_DELEGATED: "1" });
     expect(guard.status).toBe(2); expect(guard.stdout).toBe(""); expect(guard.stderr).toContain("delegated execution still found differing admission code"); expect(guard.stderr).toContain("--allow-stale-rules");
-  }, 30_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 
   it("refuses uncommitted new forwards until committed, unless --head is explicit", () => {
     const f = fixture(), path = "supabase/migrations/20271106100000_drop.sql";
@@ -1152,7 +1151,7 @@ describe("PostgreSQL suite closures admission in queue and sql:admit", () => {
     expect(refusedResult.status).toBe(1);
     expect(refusedResult.stdout).toContain(`${PG_SUITE_CLOSURES_PATH} is append-only while introducing SQL: removed suite tests/postgres/a.test.ts`);
     expect(verdictLines(refusedResult.stdout)).toEqual(directVerdicts(f, base, refusedHead).verdicts);
-  }, 30_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 });
 
 describe("transaction-aware SQL lock-safety in sql:admit and self-check", () => {
@@ -1203,5 +1202,5 @@ describe("transaction-aware SQL lock-safety in sql:admit and self-check", () => 
     expect(unsafeResult.stdout).toContain("lock-safety: ALTER TABLE public.subscriptions ADD COLUMN mandatory_tier NOT NULL without DEFAULT");
     expect(unsafeResult.stdout).toContain("capability needed: bound hot-table DDL with SET LOCAL lock_timeout");
     expect(verdictLines(unsafeResult.stdout)).toEqual(directVerdicts(f, base, unsafeHead).verdicts);
-  }, 45_000);
+  }, ADMISSION_CASE_TIMEOUT_MS);
 });
