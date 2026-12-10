@@ -3279,6 +3279,17 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     }
   });
 
+  it("admits pg_temp only as the last element of a pinned routine path (G1C-31)", () => {
+    const pinned = (path: string, definer = true) => {
+      const object = routine("BEGIN RETURN; END", { definer });
+      return { ...object, definition: { ...object.definition, settings: ["search_path=" + path] } };
+    };
+    for (const path of ["public, pg_temp", "pg_catalog, public, pg_temp", "public,pg_temp", "pg_temp"]) expect(scan(pinned(path))).not.toThrow();
+    for (const path of ["pg_temp, public", "public, pg_temp, pg_catalog", '"pg_catalog, pg_temp"', "public, pg_temp_1", "public, PG_TEMP"]) {
+      expect(scan(pinned(path))).toThrow(" unpinned search_path ");
+    }
+  });
+
   it("names the refused routine's rule and digest, and profile, authority and target refusals' identities (G1C-11)", () => {
     const digest = (object: { definition: { sql: string } }) => sha256Bytes(object.definition.sql);
     for (const [body, rule] of [["BEGIN CALL public.p(); END", "CALL"], ["BEGIN PREPARE q AS SELECT 1; END", "PREPARE"],

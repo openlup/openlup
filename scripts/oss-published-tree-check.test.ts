@@ -1585,6 +1585,7 @@ describe("the materialized public catalogue", () => {
       "scripts/fixtures/managed-restore/provider-owner.sql",
       "scripts/fixtures/managed-restore/reset-sequence.sql",
       "scripts/fixtures/managed-restore/role-map.json",
+      "scripts/fixtures/managed-restore/routine-settings.sql",
       "scripts/fixtures/managed-restore/same-cluster.sql",
       "scripts/fixtures/managed-restore/setting-reader.sql",
       "scripts/fixtures/managed-restore/unknown-trigger.sql",

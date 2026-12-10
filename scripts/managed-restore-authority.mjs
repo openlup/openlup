@@ -933,8 +933,10 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
     const header = sqlTokens(definition.parsed ? definition.sql.slice(0, definition.sql.length - body.length) : definition.sql,
       reference, { complete: false, check: "dependency" }).flat();
     const definer = header.some((token, index) => word(token) === "SECURITY" && word(header[index + 1]) === "DEFINER");
+    // pg_temp may close the list (also alone): listed last, temporary objects cannot shadow the pinned schemas.
     const pinnedPath = searchPath !== null && (searchPath === "" || searchPath === '""'
-      || searchPath.split(",").every((name) => retained.has(name.trim()) && /^[a-z_][a-z0-9_]*$/u.test(name.trim())));
+      || searchPath.split(",").every((name, index, all) => /^[a-z_][a-z0-9_]*$/u.test(name.trim())
+        && (retained.has(name.trim()) || name.trim() === "pg_temp" && index === all.length - 1)));
     if (!pinnedPath && (searchPath !== null || !definition.parsed) && !profile.routineExceptions.some((entry) =>
       equal(key, entry.key) && searchPath === entry.searchPath && sha256Bytes(definition.sql) === entry.definitionSha256)
       // A definer routine without a pinned path keeps its path-hijack exposure.

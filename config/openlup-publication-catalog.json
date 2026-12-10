@@ -14126,6 +14126,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/routine-settings.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/same-cluster.sql",
       "class": "public-output"
     },
