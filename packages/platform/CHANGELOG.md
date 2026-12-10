@@ -48,6 +48,20 @@ than passing `null`, which always refuses), and treat
 `renewal_selection_stale` as an expected non-error skip (no failure record, no
 quarantine). No SQL migration.
 
+### Settings catalogue and settings MCP teardown
+
+- Refresh the stale `cap` reasons of `shipping.addressRegions`,
+  `subscriptions.customPauseDurations` and `pricing.salesChannels`, add
+  `market.minimumProductPayableMinor` (`COMMERCE_MIN_PRODUCT_PAYABLE_MINOR`) to
+  the packaged settings catalogue, add a built-in connected `show` reader and
+  validator for `subscriber_winback_policy`, and harden `openlup settings mcp`
+  subprocess teardown so detached `settings-mcp-tool` process groups are
+  reaped on `SIGINT`, `SIGTERM`, EOF or stdout overflow.
+
+Migration: None required. The catalogue entry documents a setting that already
+existed (`COMMERCE_MIN_PRODUCT_PAYABLE_MINOR` and its `public.commerce_settings`
+mirror); no setting's meaning or default changes. No SQL migration.
+
 ### Internal refactors
 
 - Internal refactors share the PostgreSQL transaction lifecycle and break internal

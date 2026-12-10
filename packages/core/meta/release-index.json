@@ -17,9 +17,15 @@
       "symbolsDeprecated": [],
       "sqlAdded": [],
       "settingsDelta": {
-        "added": [],
+        "added": [
+          "market.minimumProductPayableMinor"
+        ],
         "removed": [],
-        "changed": []
+        "changed": [
+          "pricing.salesChannels",
+          "shipping.addressRegions",
+          "subscriptions.customPauseDurations"
+        ]
       },
       "starterEntriesCount": 0,
       "changes": [
@@ -38,6 +44,11 @@
           "kind": "fix",
           "audience": "npm",
           "summary": "Internal refactors share the PostgreSQL transaction lifecycle and break internal import cycles between subscription entry modules. They..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Refresh stale `cap` reasons (`shipping.addressRegions`, `subscriptions.customPauseDurations`, `pricing.salesChannels`), add `market.minimumProductPayableMinor`..."
         },
         {
           "kind": "fix",

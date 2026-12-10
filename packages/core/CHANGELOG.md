@@ -35,8 +35,18 @@ in the source repository.
   rules for one routine pinned by its definition digest; the routine scanner
   admits `DO` only as an `ON CONFLICT` action and `set_config` only with a
   custom placeholder name; and every refusal names its object and rule, and for
-  a routine its definition digest, without printing a setting value. It adds
-  the bypass check to run after every Auth upgrade on the target.
+  a routine its definition digest, without printing a setting value. The
+  runbook also states how the fenced restore classifies provider-side objects
+  by exact source-profile pins (excluded extension roots and members,
+  bootstrap-owned `pg_trgm`, event-trigger handlers, grants to excluded
+  provider roles, the provider-owner translation of a schema, provider role
+  attributes and memberships), translates a `BYPASSRLS` role only when the
+  source profile says so and creates the exact `openlup_bypass_<role>`
+  policy itself on a table the provider owner owns while refusing on a table
+  an adopter role owns, admits composite types, view `WITH (...)` options and
+  constraint triggers in the form `pg_dump` 17 writes, and states the
+  `cloudsql` grantor and metadata rules. It adds the bypass check to run after
+  every Auth upgrade on the target.
 - The reader guide documents the account timeline anchors and fixture states
   (`reference/storefront-scenarios.md`, anchor label tables in
   `how-to/build/resume-checkout-in-the-browser.md`) and lists the new
