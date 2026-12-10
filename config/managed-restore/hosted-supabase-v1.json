@@ -102,7 +102,7 @@
     {"role": "authenticator", "database": false, "name": "session_preload_libraries", "value": "supautils, safeupdate"},
     {"role": null, "database": true, "name": "app.settings.jwt_exp", "value": null},
     {"role": "supabase_auth_admin", "database": false, "name": "log_statement", "value": "none"},
-    {"role": "postgres", "database": false, "name": "search_path", "value": "\"$user\", public, extensions", "to": "public, extensions"}
+    {"role": "postgres", "database": false, "name": "search_path", "value": "\"\\$user\", public, extensions", "to": "public, extensions"}
   ],
   "settingPrefixes": [
     {"prefix": "cron", "module": "pg_cron"},

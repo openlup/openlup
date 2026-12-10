@@ -14030,6 +14030,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/cloudsql-trgm-owner.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/composite-type.sql",
       "class": "public-output"
     },
@@ -14094,6 +14098,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/name-column-table.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/predefined-edge.sql",
       "class": "public-output"
     },
@@ -14123,6 +14131,10 @@
     },
     {
       "path": "scripts/fixtures/managed-restore/role-map.json",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/routine-settings.sql",
       "class": "public-output"
     },
     {
