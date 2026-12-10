@@ -3348,10 +3348,12 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     }
     for (const [statement, rule] of [["SET ROLE app_role", "role change"], ["SET LOCAL role = 'app_role'", "role change"],
       ["RESET ROLE", "role change"], ["SET SESSION AUTHORIZATION DEFAULT", "role change"],
-      // The raw-text path guard also covers dynamic strings, so a column named search_path stays refused (fail-closed).
+      // The raw-text path guard matches `SET search_path` with plain whitespace, so this column assignment refuses (fail-closed).
       ["UPDATE public.t SET search_path = v", "search_path change"]] as const) {
       expect(scan(routine("BEGIN " + statement + "; END"))).toThrow(" " + rule + " ");
     }
+    // A comment between SET and the name escapes the raw-text guard; the token rule then reads a column assignment.
+    expect(scan(routine("BEGIN UPDATE public.t SET /*x*/ search_path = 1; END"))).not.toThrow();
   });
 
   it("admits routine-level SET only for the closed list with valid values (G1C-33)", () => {
