@@ -1,6 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
-import { isDunningLadderExhausted } from '@openlup/core/subscription';
 import type { SubscriptionCommand } from '@openlup/platform/subscriptions/contracts';
 import type { RenewalPolicy } from '../../examples/neutral-store/owned/renewal-policy.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
@@ -8,10 +7,15 @@ import { createRenewalJob } from '../../examples/neutral-store/host/renewal-job.
 import { composeRenewalSandbox } from '../../examples/neutral-store/host/renewal-sandbox.ts';
 import { active, admin, api, executor, facts, inventory, now, retire, runtime, stock, transaction } from './subscriptionPublicRenewalFixture.js';
 
-const cadence = { backoffHours: [24, 72, 168] }; // Each offset is after the previous failure.
-const futureTerms = async () => ({ outcome: 'refused' as const, reason: 'subscription_command_unsupported_action' as const });
+const cadence = { revision: 'owned-policy-proof', backoffHours: [24, 72, 168] as [number, number, number] }; // Each offset is after the previous failure.
 type Subject = Awaited<ReturnType<typeof active>>;
 type Pause = Extract<SubscriptionCommand, { action: 'pause' }>;
+
+function requestedPause(subject: Subject, clock: string, pausePreset = 'indefinite'): Omit<Pause, 'idempotencyKey'> {
+  return { actor: { kind: 'customer', actorId: subject.clientId, clientId: subject.clientId },
+    subscriptionId: subject.subscriptionId, now: clock, action: 'pause', pausePreset,
+    reason: 'exhausted_retries', survey: null, saveOffer: null };
+}
 
 function scheduled(clock: () => string, afterRun?: RenewalPolicy) {
   const config = structuredClone(configurations.supplements!.renewal);
@@ -41,35 +45,17 @@ function pauseAfterExhaustion(subject: Subject, clock: () => string, preset = 'i
     if (!candidate) return;
     const operationId = String(candidate.renewal_operation_id), key = `exhaustion-pause:${operationId}`;
     await input.withTransaction(async db => {
-      // Match command actor/key -> subscription, then retry's operation -> obligation
-      // -> cycle -> settlement -> case order. Recovery takes the subscription first.
-      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))", [subject.clientId, key]);
-      await db.query('SELECT id FROM public.subscriptions WHERE id=$1 AND client_id=$2 FOR UPDATE', [subject.subscriptionId, subject.clientId]);
-      await db.query('SELECT id FROM public.subscription_renewal_operations WHERE id=$1 AND subscription_id=$2 FOR UPDATE', [operationId, subject.subscriptionId]);
-      await db.query('SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1 FOR UPDATE', [operationId]);
-      await db.query('SELECT id FROM public.subscription_cycles WHERE renewal_operation_id=$1 FOR UPDATE', [operationId]);
-      await db.query('SELECT id FROM public.commerce_settlement_intents WHERE renewal_operation_id=$1 FOR UPDATE', [operationId]);
-      await db.query('SELECT id FROM public.subscription_dunning_cases WHERE cycle_id=(SELECT cycle_id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1) FOR UPDATE', [operationId]);
-      const retry = await api.createPostgresRetryStore(db, cadence).read(operationId);
-      const current = (await db.query(`SELECT s.status,s.next_cycle_at=op.scheduled_at AS current_cycle,
-        c.status AS cycle_status,i.status AS settlement_status,d.status AS case_status
-        FROM public.subscriptions s JOIN public.subscription_renewal_operations op ON op.subscription_id=s.id
-        JOIN public.subscription_cycles c ON c.renewal_operation_id=op.id
-        JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
-        JOIN public.subscription_retry_obligations o ON o.renewal_operation_id=op.id
-        JOIN public.subscription_dunning_cases d ON d.id=o.case_id WHERE op.id=$1`, [operationId])).rows[0];
-      if (!retry || retry.state !== 'waiting' || current?.status !== 'active' || !current.current_cycle
-        || current.cycle_status !== 'payment_pending' || current.settlement_status === 'settled' || current.case_status !== 'open'
-        || !isDunningLadderExhausted({ status: retry.disposition, retryAttempt: retry.retryAttempt, nextRetryAt: retry.nextRetryAt }, cadence)) return;
-      // Policy bookkeeping belongs to the same transaction as the public command.
-      await db.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
-        VALUES($1,'fixture.exhaustion_policy',$2,'{}')`, [subject.subscriptionId, key]);
-      command = { actor: { kind: 'customer', actorId: subject.clientId, clientId: subject.clientId },
-        subscriptionId: subject.subscriptionId, idempotencyKey: key, now: clock(), action: 'pause',
-        pausePreset: preset, reason: 'exhausted_retries', survey: null, saveOffer: null };
-      const receipt = await input.createCommands({ withTransaction: work => work(db), futureTerms }).apply(command);
-      if ('supported' in receipt || receipt.outcome === 'refused') throw new Error('pause_policy_command_refused');
-      expect(receipt.outcome).toBe('applied');
+      const requested: Pause = { ...requestedPause(subject, clock(), preset), idempotencyKey: key };
+      const receipt = await api.pausePostgresSubscriptionAfterExhaustion({ withTransaction: work => work(db) }, {
+        command: requested, operationId, schedule: cadence,
+      });
+      if (receipt.outcome === 'not_exhausted') return;
+      command = requested;
+      if (receipt.outcome === 'refused') throw new Error('pause_policy_command_refused');
+      if (receipt.outcome === 'applied') {
+        await db.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
+          VALUES($1,'fixture.exhaustion_policy',$2,'{}')`, [subject.subscriptionId, key]);
+      }
     });
   };
   return { policy, command: () => command };
@@ -107,9 +93,13 @@ it('composes 1/3/7 day retries and pauses only after exhaustion, with one effect
   const command = custom.command()!; expect(command).toBeDefined();
   const before = (await runtime.query('SELECT * FROM public.subscription_pause_windows WHERE subscription_id=$1', [s.subscriptionId])).rows;
   expect(before).toHaveLength(1);
-  const commands = api.createPostgresSubscriptionCommands({ withTransaction: transaction, futureTerms });
-  expect(await commands.apply(command)).toMatchObject({ outcome: 'replayed' });
-  expect(await commands.apply(command)).toMatchObject({ outcome: 'replayed' });
+  const operationId = String((await obligation(s.subscriptionId)).renewal_operation_id);
+  const replay = (candidateId: string) => api.pausePostgresSubscriptionAfterExhaustion({ withTransaction: transaction }, {
+    command, operationId: candidateId, schedule: cadence,
+  });
+  expect(await replay(operationId.toUpperCase())).toMatchObject({ outcome: 'replayed' });
+  expect(await replay(operationId)).toMatchObject({ outcome: 'replayed' });
+  expect(await replay('00000000-0000-4000-8000-000000000001')).toEqual({ outcome: 'not_exhausted' });
   expect((await runtime.query('SELECT * FROM public.subscription_pause_windows WHERE subscription_id=$1', [s.subscriptionId])).rows).toEqual(before);
   expect((await runtime.query('SELECT id FROM public.subscription_command_receipts WHERE idempotency_key=$1', [command.idempotencyKey])).rows).toHaveLength(1);
   expect((await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='fixture.exhaustion_policy'", [s.subscriptionId])).rows).toHaveLength(1);
@@ -156,6 +146,52 @@ it('waits for concurrent native recovery and rechecks instead of pausing the rep
   } finally { await recovery.query('ROLLBACK'); recovery.release(); await pending; }
 });
 
+it.each(['standalone case recovery', 'OMS cancellation'] as const)('leaves the subscription active during and after %s', async writer => {
+  const s = await subject(), clock = await exhausted(s), row = await obligation(s.subscriptionId);
+  const connection = await runtime.connect();
+  const attempt = () => api.pausePostgresSubscriptionAfterExhaustion({
+    withTransaction: work => transaction(async db => {
+      await db.query("SET LOCAL lock_timeout='500ms'");
+      return work(db);
+    }),
+  }, { command: requestedPause(s, clock), operationId: row.renewal_operation_id, schedule: cadence });
+  try {
+    await connection.query('BEGIN');
+    if (writer === 'standalone case recovery') {
+      await connection.query('SELECT id FROM public.subscription_dunning_cases WHERE id=$1 FOR UPDATE', [row.case_id]);
+      await expect(attempt()).resolves.toEqual({ outcome: 'not_exhausted' });
+      const result = await connection.query('SELECT public.dunning_lifecycle_record_recovery($1,$2,$3) AS result',
+        [row.case_id, clock, 'recovered']);
+      expect(result.rows[0].result).toMatchObject({ caseStatus: 'recovered' });
+      // Recording recovery adds a subscription reference and holds its key-share lock until commit.
+      await expect(attempt()).rejects.toMatchObject({ code: '55P03' });
+    } else {
+      const result = await connection.query('SELECT public.oms_cancel_unpaid_order($1,$2,$3,NULL,$4,$5) AS result',
+        [`test-cancel:${row.order_id}`, row.order_id, 'operator_cancel', {}, clock]);
+      expect(result.rows[0].result).toMatchObject({ status: 'cancelled' });
+      await expect(attempt()).resolves.toEqual({ outcome: 'not_exhausted' });
+    }
+    await connection.query('COMMIT');
+    await expect(attempt()).resolves.toEqual({ outcome: 'not_exhausted' });
+    expect(await status(s.subscriptionId)).toBe('active');
+    expect((await runtime.query('SELECT id FROM public.subscription_pause_windows WHERE subscription_id=$1', [s.subscriptionId])).rows).toEqual([]);
+    expect((await runtime.query('SELECT id FROM public.subscription_command_receipts WHERE idempotency_key=$1',
+      [`exhaustion-pause:${row.renewal_operation_id}`])).rows).toEqual([]);
+  } finally { await connection.query('ROLLBACK'); connection.release(); }
+});
+
+it('requires a current statement snapshot before writing a fresh exhaustion pause', async () => {
+  const s = await subject(), clock = await exhausted(s), row = await obligation(s.subscriptionId);
+  await expect(api.pausePostgresSubscriptionAfterExhaustion({
+    withTransaction: work => transaction(async db => {
+      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      return work(db);
+    }),
+  }, { command: requestedPause(s, clock), operationId: row.renewal_operation_id, schedule: cadence }))
+    .rejects.toThrow('subscription_command_exhaustion_isolation_unsupported');
+  expect(await status(s.subscriptionId)).toBe('active');
+});
+
 it('rolls back policy bookkeeping and command receipts when the native pause refuses', async () => {
   const s = await subject(), clock = await exhausted(s), custom = pauseAfterExhaustion(s, () => clock, 'invalid-preset');
   const before = await obligation(s.subscriptionId);
@@ -166,6 +202,36 @@ it('rolls back policy bookkeeping and command receipts when the native pause ref
   expect((await runtime.query("SELECT id FROM public.subscription_events WHERE subscription_id=$1 AND event_type='fixture.exhaustion_policy'", [s.subscriptionId])).rows).toEqual([]);
   expect((await runtime.query('SELECT id FROM public.subscription_pause_windows WHERE subscription_id=$1', [s.subscriptionId])).rows).toEqual([]);
   expect((await runtime.query('SELECT status FROM public.subscription_dunning_cases WHERE id=$1', [before.case_id])).rows[0].status).toBe('open');
+});
+
+it('refuses non-native cadence and skips an unrelated or early hard-stop obligation', async () => {
+  const subjectUnderTest = await subject();
+  let clock = now;
+  const job = scheduled(() => clock);
+  await job.services.run();
+  for (let rung = 1; rung <= 2; rung++) {
+    clock = (await obligation(subjectUnderTest.subscriptionId)).next_retry_at.toISOString();
+    await job.services.run();
+  }
+  const row = await obligation(subjectUnderTest.subscriptionId);
+  expect(row.retry_attempt).toBe(3);
+  // Model a retained hard stop on the third and still non-exhausted rung.
+  await admin.query("UPDATE public.subscription_retry_obligations SET next_retry_at=NULL,failure_class='hard_do_not_retry' WHERE id=$1", [row.id]);
+  const command = requestedPause(subjectUnderTest, clock);
+  const operationId = row.renewal_operation_id;
+  await expect(api.pausePostgresSubscriptionAfterExhaustion({ withTransaction: transaction }, {
+    command, operationId,
+    // @ts-expect-error Exercise runtime validation for callers outside TypeScript.
+    schedule: { ...cadence, backoffHours: [24, 72] },
+  })).rejects.toThrow('subscription_retry_schedule_policy_invalid');
+  await expect(api.pausePostgresSubscriptionAfterExhaustion({ withTransaction: transaction }, {
+    command, operationId, schedule: cadence,
+  })).resolves.toEqual({ outcome: 'not_exhausted' });
+  await expect(api.pausePostgresSubscriptionAfterExhaustion({ withTransaction: transaction }, {
+    command, operationId: '00000000-0000-4000-8000-000000000001', schedule: cadence,
+  })).resolves.toEqual({ outcome: 'not_exhausted' });
+  expect(await status(subjectUnderTest.subscriptionId)).toBe('active');
+  expect((await runtime.query('SELECT id FROM public.subscription_pause_windows WHERE subscription_id=$1', [subjectUnderTest.subscriptionId])).rows).toEqual([]);
 });
 
 it('runs the hook after native work under both leases and records a hook error as failed', async () => {

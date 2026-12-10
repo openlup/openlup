@@ -50,32 +50,39 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
     const db = await pool.connect();
     try { return await work(db); } finally { db.release(); }
   };
-  const owned = async (db: SubscriptionQueryExecutor, context: ActionContext, id: string,lock = false) => {
+  const owned = async (db: SubscriptionQueryExecutor, context: ActionContext, id: string, lock = false) => {
     const actor = context.actor;
     if (!actor.customerRef || !actor.principalRef) throw new Error('customer_session_required');
     const row = (await db.query(`SELECT s.configured_offer_version FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id
       WHERE s.id=$1::uuid AND s.client_id=$2::uuid AND c.principal_id=$3::uuid ${lock ? 'FOR UPDATE OF s' : ''}`, [id,actor.customerRef,actor.principalRef])).rows[0];
     if (!row) throw new Error('subscription_command_forbidden');
-    if (row.configured_offer_version !== 'classic' && row.configured_offer_version !== 'sized.v1') throw new Error('subscription_edit_invalid_offer_binding');
     return row.configured_offer_version;
   };
-  const compose = (db: SubscriptionQueryExecutor, context: ActionContext,id: string) => {
+  const requireBinding = (binding: unknown) => {
+    if (binding !== 'classic' && binding !== 'sized.v1') throw new Error('subscription_edit_invalid_offer_binding');
+    return binding;
+  };
+  const compose = (db: SubscriptionQueryExecutor, context: ActionContext, id: string, applyRequest?: Record<string, unknown>) => {
     const config = context.config, now = () => new Date().toISOString();
-    const transaction = (classic: boolean) => async <T>(work: (connection: SubscriptionQueryExecutor) => Promise<T>) => {
+    const transaction = async <T>(work: (connection: SubscriptionQueryExecutor) => Promise<T>) => {
       await db.query('BEGIN');
-      try {
-        // Dispatch can race an accepted opt-in. Check the branch under the apply connection's subscription lock.
-        const binding = await owned(db,context,id,true);
-        if (classic && binding !== 'classic') throw new Error('subscription_reprice_configured_offer_action_mismatch');
-        const result = await work(db); await db.query('COMMIT'); return result;
-      }
+      try { const result = await work(db); await db.query('COMMIT'); return result; }
       catch (error) { await db.query('ROLLBACK'); throw error; }
     };
+    const editorTransaction = (classic: boolean) => async <T>(work: (connection: SubscriptionQueryExecutor) => Promise<T>) => {
+      // The apply dispatcher owns and authorizes this entire transaction.
+      if (applyRequest) return work(db);
+      return transaction(async connection => {
+        const binding = requireBinding(await owned(connection,context,id,true));
+        if (classic && binding !== 'classic') throw new Error('subscription_reprice_configured_offer_action_mismatch');
+        return work(connection);
+      });
+    };
     const ports = editorQuotePorts(db,config), values = config.subscriptionEditing;
-    const classic = createPostgresPackageEditor({ ...ports,withTransaction: transaction(true),now,
+    const classic = createPostgresPackageEditor({ ...ports,withTransaction: editorTransaction(true),now,
       limits: { maximumPlanDays: Math.max(...choices(config.subscriptionOffers.classic.days)),maximumBaseLines: values.maximumBaseLines,
         maximumAddonLines: values.maximumAddonLines,maximumQuantity: values.maximumQuantity } });
-    const sized = createPostgresSizedEditor({ ...sizedHostPorts(config,now,db),quotePort: ports.quotePort,policy: values.sized,withTransaction: transaction(false),now });
+    const sized = createPostgresSizedEditor({ ...sizedHostPorts(config,now,db),quotePort: ports.quotePort,policy: values.sized,withTransaction: editorTransaction(false),now });
     // The chosen editor parses after offer binding, ownership and the apply acceptance fence.
     const checkedRequest = <Request>(request: Request): Request => {
       const parsed = accountSchemas.editorRequest.safeParse(request);
@@ -91,10 +98,36 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
         preview: (actor, request) => sized.preview(actor, checkedRequest(request)),
         apply: (actor, key, request) => sized.apply(actor, key, checkedRequest(request)),
       },
-      readBinding: (_actor,id) => owned(db,context,id) });
+      readBinding: async (_actor,id) => requireBinding(await owned(db,context,id)),
+      ...(applyRequest ? { applyScope: {
+        withTransaction: transaction,
+        async authorize(connection, _actor, subscriptionId) {
+          await owned(connection, context, subscriptionId, true);
+        },
+        async admitFresh(connection) {
+          requireBinding(await owned(connection, context, id));
+          admitResize(applyRequest);
+          const termRow = (await connection.query(
+            `SELECT public.subscription_renewal_purchase_terms($1::uuid)#>>'{renewalTerms,pricingMode}' AS pricing_mode`, [id],
+          )).rows[0];
+          const pricingMode = termRow?.pricing_mode === 'net_fixed' || termRow?.pricing_mode === 'gross_fixed'
+            ? (termRow.pricing_mode as GovernedPricingMode) : undefined;
+          assertActiveSubscriptionRepriceAllowed({
+            ...(pricingMode ? { pricingMode } : {}),
+            actorKind: context.actor.operatorRef ? 'operator' : 'customer',
+            hasFreshCustomerAcceptance: typeof applyRequest.acceptedQuoteHash === 'string' && applyRequest.acceptedQuoteHash.length > 0,
+          });
+        },
+      } } : {}) });
     return { ...dispatched,sized,ports };
   };
   const actor = (context: ActionContext): PackageEditActor => ({ actorId: context.actor.principalRef!,clientId: context.actor.customerRef! });
+  const admitResize = (request: Record<string, unknown>) => {
+    if (request.action === 'update_plan_length' || request.action === 'update_portion'
+      || request.action === 'resize_bundle' && isRecord(request.resizeLever) && request.resizeLever.kind === 'portionMode') {
+      throw new Error('starter_subscription_resize_unconfigured');
+    }
+  };
   const execute = (phase: 'preview' | 'apply'): NonNullable<ApplicationBindings['actions']['subscription.command']> => async (payload,context) => {
     if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required',403);
     const envelope = accountSchemas.editorEnvelope.safeParse(payload);
@@ -102,31 +135,18 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
     const { request } = envelope.data;
     try {
       return await withConnection(async db => {
-        await owned(db,context,request.subscriptionId);
-        if (request.action === 'update_plan_length' || request.action === 'update_portion'
-          || request.action === 'resize_bundle' && isRecord(request.resizeLever) && request.resizeLever.kind === 'portionMode') {
-          return refused('starter_subscription_resize_unconfigured');
+        if (phase === 'preview') {
+          requireBinding(await owned(db,context,request.subscriptionId));
+          admitResize(request);
+          return success(await compose(db,context,request.subscriptionId).preview(actor(context),request));
         }
-        if (phase === 'apply') {
-          const termRow = (await db.query(
-            `SELECT public.subscription_renewal_purchase_terms($1::uuid)#>>'{renewalTerms,pricingMode}' AS pricing_mode`,
-            [request.subscriptionId],
-          )).rows[0];
-          const pricingMode = termRow?.pricing_mode === 'net_fixed' || termRow?.pricing_mode === 'gross_fixed'
-            ? (termRow.pricing_mode as GovernedPricingMode) : undefined;
-          assertActiveSubscriptionRepriceAllowed({
-            ...(pricingMode ? { pricingMode } : {}),
-            actorKind: context.actor.operatorRef ? 'operator' : 'customer',
-            hasFreshCustomerAcceptance: typeof request.acceptedQuoteHash === 'string' && request.acceptedQuoteHash.length > 0,
-          });
-        }
-        const editor = compose(db,context,request.subscriptionId);
-        return success(phase === 'preview' ? await editor.preview(actor(context),request)
-          : await editor.apply(actor(context),context.commandKey,request));
+        const editor = compose(db,context,request.subscriptionId,request);
+        return success(await editor.apply(actor(context),context.commandKey,request));
       });
     } catch (error) {
       if (error instanceof GovernedSubscriptionPolicyError) return refused(error.code, 403);
       if (error instanceof Error && error.message === 'subscription_command_forbidden') return refused(error.message,403);
+      if (error instanceof Error && error.message === 'starter_subscription_resize_unconfigured') return refused(error.message);
       const mapped = mapSizedEditError(error,phase,typeof request.action === 'string' ? request.action : undefined);
       return refused(mapped.reason ?? (phase === 'preview' ? 'starter_subscription_preview_unavailable' : 'starter_subscription_save_unavailable'),mapped.status);
     }
@@ -141,7 +161,7 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
       const { subscriptionRef: id, mode, optIn } = parsed.data;
       try {
         return await withConnection(async db => {
-          const binding = await owned(db,context,id), editor = compose(db,context,id);
+          const binding = requireBinding(await owned(db,context,id)), editor = compose(db,context,id);
           const products = editorProducts(context.config);
           const name = (sku: string) => products.find(product => product.sku === sku)?.name ?? { en: sku,pl: sku };
           if (mode === 'classic') {
