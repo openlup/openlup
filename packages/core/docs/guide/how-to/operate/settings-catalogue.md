@@ -86,7 +86,7 @@ Show offline: `show catalog.netContentUnits --json`.
 ## catalog.optionalGtin
 
 Use catalogue SKUs that have no GTIN.
-Search terms include product assortment, SKU records.
+Search terms include brand, MPN, manufacturer part number, product feed, merchant feed, trade identifier, internal GTIN.
 
 - Owner **catalog** · kind **cap** · runtime **read-only**
 - Native catalogue identities require a unit trade identifier. For a SKU without a globally assigned GTIN, see the internal number recipe in Products and trade items.
@@ -352,6 +352,19 @@ Search terms include fiscal jurisdiction, tax category, VAT rate, basis points, 
 
 Show offline: `show market.fiscalProfile --json`.
 
+## market.minimumProductPayableMinor
+
+Set the minimum payable product amount in currency minor units via COMMERCE_MIN_PRODUCT_PAYABLE_MINOR alongside its public.commerce_settings mirror min_product_payable_minor.
+Search terms include minimum payable, payable floor, discount floor, COMMERCE_MIN_PRODUCT_PAYABLE_MINOR, min_product_payable_minor.
+
+- Owner **commerce** · kind **code** · runtime **read-only**
+- Default uses the documented behavior below.
+- Basis `reference-code` (matches the reference deployment's code).
+- Deriving one major unit from the settlement currency exponent avoids a fixed 100-unit mistake on zero-decimal currencies while allowing deployments to set a lower floor such as 1 minor unit.
+- When absent, readMinimumProductPayableMinor derives 10 ** currencyExponent(currency) (one major unit, such as 100 for USD/EUR or 1 for zero-decimal currencies) when COMMERCE_MIN_PRODUCT_PAYABLE_MINOR is unset or blank after trimming; non-digit or zero values throw InvalidMinimumProductPayableError. In PostgreSQL, public.commerce_settings defines an optional 32-bit integer mirror row min_product_payable_minor (value_minor >= 1), while SQL promotion and starter-pack floor checks (promotion_product_floor and subscription_starter_pack_payable_below_floor) currently enforce a hardcoded 100-minor-unit floor rather than reading that row.
+
+Show offline: `show market.minimumProductPayableMinor --json`.
+
 ## market.settlementProfile
 
 Set the store's settlement currency and region via COMMERCE_SETTLEMENT_CURRENCY and COMMERCE_SETTLEMENT_REGION alongside their mandatory public.commerce_settings mirror (settlement currency, settlement region, market profile).
@@ -487,7 +500,7 @@ Choose a sales channel for strict quotes and price lists.
 Search terms include quote amounts, price calculation.
 
 - Owner **pricing** · kind **cap** · runtime **read-only**
-- The native strict quote and base-price writer currently use one fixed channel.
+- Native price lists are keyed by region and currency without a channel column, and strict v1 quotes plus subscription price-policy readiness currently bind the fixed D2C channel.
 
 Show offline: `show pricing.salesChannels --json`.
 
@@ -578,7 +591,7 @@ Support optional postal codes and address regions.
 Search terms include delivery destination, address details.
 
 - Owner **shipping** · kind **cap** · runtime **read-only**
-- The native address contract requires a postal code and has no region field.
+- Checkout destinations v2 support configurable region rules through shipping.addressPolicy, whereas the v1 customer saved-address book and postal-code requirement remain fixed.
 
 Show offline: `show shipping.addressRegions --json`.
 
@@ -706,7 +719,7 @@ Offer custom subscription pause durations.
 Search terms include recurring orders, renewals.
 
 - Owner **subscriptions** · kind **cap** · runtime **read-only**
-- Native lifecycle commands support two weeks, one month and indefinite.
+- Native lifecycle commands support fixed presets (two weeks, one month, two months, and indefinite) rather than arbitrary custom durations.
 
 Show offline: `show subscriptions.customPauseDurations --json`.
 

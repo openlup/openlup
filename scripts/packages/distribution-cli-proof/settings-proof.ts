@@ -68,15 +68,54 @@ export function createSettingsBindings(input) {
     const timeoutError = (step: string) => new Error(
       `Settings MCP step "${step}" exceeded the shared ${options?.timeoutMs} ms subprocess deadline. Check the packed CLI's settings mcp handler for a stall.`,
     );
+    const buildRunnerCode = (timeoutMs: number, cmd: string, cmdArgs: readonly string[]) => [
+      'const { spawn } = require("node:child_process");',
+      `const { timeoutMs, cmd, cmdArgs } = ${JSON.stringify({ timeoutMs, cmd, cmdArgs })};`,
+      'const child = spawn(cmd, cmdArgs, { detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });',
+      'let timedOut = false;',
+      'let escalateTimer;',
+      'const killGroup = (signal) => {',
+      '  if (!child.pid) return;',
+      '  try { process.kill(process.platform === "win32" ? child.pid : -child.pid, signal); } catch {}',
+      '};',
+      'const timer = setTimeout(() => {',
+      '  timedOut = true;',
+      '  killGroup("SIGTERM");',
+      '  escalateTimer = setTimeout(() => killGroup("SIGKILL"), 250);',
+      '  escalateTimer.unref();',
+      '}, Number(timeoutMs));',
+      'child.stdout.pipe(process.stdout);',
+      'child.stderr.pipe(process.stderr);',
+      'process.stdin.pipe(child.stdin);',
+      'child.stdin.on("error", () => {});',
+      'child.on("error", () => { clearTimeout(timer); if (escalateTimer) clearTimeout(escalateTimer); process.exitCode = 74; process.stdin.destroy(); });',
+      'child.on("close", (code, signal) => {',
+      '  clearTimeout(timer);',
+      '  if (escalateTimer) clearTimeout(escalateTimer);',
+      '  process.stdin.destroy();',
+      '  if (timedOut) { process.exitCode = 124; return; }',
+      '  if (signal) { process.exitCode = 128; return; }',
+      '  process.exitCode = code ?? 1;',
+      '});',
+    ].join("\n");
     const run = (step: string, args: readonly string[], input: string | Buffer) => {
       const remaining = deadline === undefined ? undefined : Math.ceil(deadline - performance.now());
       if (remaining !== undefined && remaining <= 0) throw timeoutError(step);
-      const result = spawnSync(executable, args, {
-        cwd: app, env: environment, encoding: "utf8", input,
-        ...(remaining === undefined ? {} : { timeout: remaining, killSignal: "SIGKILL" }),
+      if (remaining === undefined) {
+        const result = spawnSync(executable, args, { cwd: app, env: environment, encoding: "utf8", input });
+        assert.ifError(result.error);
+        return result;
+      }
+      const result = spawnSync(process.execPath, ["--input-type=commonjs", "-e", buildRunnerCode(remaining, executable, args)], {
+        cwd: app,
+        env: environment,
+        encoding: "utf8",
+        input,
+        timeout: remaining + 1_000,
+        killSignal: "SIGKILL",
       });
       const error = result.error as NodeJS.ErrnoException | undefined;
-      if (remaining !== undefined && error?.code === "ETIMEDOUT") throw timeoutError(step);
+      if (error?.code === "ETIMEDOUT" || result.status === 124) throw timeoutError(step);
       assert.ifError(error);
       return result;
     };

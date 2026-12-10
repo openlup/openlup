@@ -1,6 +1,7 @@
 import { ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { describeRenewalStockProtectionSetting } from "@openlup/platform/inventory";
 import { describeCommerceMoneyLimitsV2Setting } from "@openlup/platform/commerce/server";
+import { storefrontCapabilities } from "@openlup/platform/lifecycle";
 import { describeTaxCoverageSetting } from "@openlup/platform/tax";
 import { spawnSync } from "node:child_process";
 import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -37,6 +38,7 @@ it("represents every domain data key and executable descriptor in the catalogue"
     "communications.terminalPayloadRetentionDays",
     "inventory.offerLowStockThreshold",
     "market.fiscalProfile",
+    "market.minimumProductPayableMinor",
     "market.settlementProfile",
     "shipping.addressPolicy",
     "tax.adapter",
@@ -167,5 +169,24 @@ it("points every cap and invariant reference away from settings-catalogue.md", (
   expect(nonEditable.length).toBeGreaterThanOrEqual(42);
   for (const entry of nonEditable) {
     expect(entry.change.reference, entry.key).not.toContain("settings-catalogue.md");
+  }
+});
+
+it("keeps storefrontCapabilities distinct from settings-catalog.json and validates capability references", () => {
+  const { entries } = JSON.parse(readFileSync("packages/platform/settings-catalog.json", "utf8")) as {
+    entries: Array<{ key: string; kind: string; change: { reference?: string } }>;
+  };
+  const capabilitiesById = new Map(storefrontCapabilities.map(entry => [entry.id, entry]));
+  const capabilityPrefix = "docs/guide/reference/storefront-capabilities.md#";
+  for (const entry of entries) {
+    expect(capabilitiesById.has(entry.key), entry.key).toBe(false);
+    const reference = entry.change.reference;
+    if (!reference?.startsWith(capabilityPrefix)) continue;
+    const capabilityId = reference.slice(capabilityPrefix.length);
+    const capability = capabilitiesById.get(capabilityId);
+    expect(capability, `${entry.key} -> ${reference}`).toBeDefined();
+    if (entry.kind === "cap") {
+      expect(capability!.level, `${entry.key} references supported capability ${capabilityId}`).not.toBe("supported");
+    }
   }
 });

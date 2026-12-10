@@ -21,8 +21,6 @@ const STARTER_POLICY_FILES = [
 const EXCLUDED_COMMERCE_SETTINGS_KEYS: Readonly<Record<string, string>> = {
   configurator_offer_layout:
     'Starter/adopter storefront UI presentation layout preference, not a platform-owned business policy setting.',
-  min_product_payable_minor:
-    'Database mirror of the adopter minimum payable product floor; declared in the starter as pricing.minimumProductPayableMinor (owned/settings-host.ts).',
 };
 
 const EXCLUDED_POLICY_TABLES: Readonly<Record<string, string>> = {

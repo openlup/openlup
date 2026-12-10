@@ -14010,6 +14010,18 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/adopter-path.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/auth-schema-owner.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/bootstrap-default-acl.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/bypass-drift.sql",
       "class": "public-output"
     },
@@ -14019,6 +14031,14 @@
     },
     {
       "path": "scripts/fixtures/managed-restore/cloudsql-grantor.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/composite-type.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/constraint-trigger.sql",
       "class": "public-output"
     },
     {
@@ -14078,7 +14098,23 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/fixtures/managed-restore/predefined-edge.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/private-bypass.sql",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/fixtures/managed-restore/profile.json",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/provider-attributes.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/provider-grantee.sql",
       "class": "public-output"
     },
     {
@@ -14111,6 +14147,10 @@
     },
     {
       "path": "scripts/fixtures/managed-restore/upsert-routine.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/fixtures/managed-restore/view-options.sql",
       "class": "public-output"
     },
     {

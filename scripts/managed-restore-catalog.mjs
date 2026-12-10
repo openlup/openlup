@@ -72,12 +72,24 @@ const EXTENSIONS = `
 const EVENT_TRIGGERS = `
   SELECT t.evtname AS name, r.rolname AS owner, t.evtevent AS event, t.evtenabled AS enabled,
     t.evttags AS tags, format('%I.%I(%s)', n.nspname,p.proname,pg_catalog.pg_get_function_identity_arguments(p.oid)) AS routine,
-    e.extname AS extension, pg_catalog.pg_get_functiondef(p.oid) AS "routineDefinition"
+    e.extname AS extension, pg_catalog.pg_get_functiondef(p.oid) AS "routineDefinition",
+    p.prorettype='pg_catalog.event_trigger'::regtype AS "returnsEventTrigger", p.oid::bigint AS "handlerOid"
   FROM pg_catalog.pg_event_trigger t JOIN pg_catalog.pg_roles r ON r.oid=t.evtowner
     JOIN pg_catalog.pg_proc p ON p.oid=t.evtfoid JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
     LEFT JOIN pg_catalog.pg_depend d ON d.classid='pg_catalog.pg_event_trigger'::regclass
       AND d.objid=t.oid AND d.refclassid='pg_catalog.pg_extension'::regclass AND d.deptype='e'
     LEFT JOIN pg_catalog.pg_extension e ON e.oid=d.refobjid`;
+
+// Predefined roles: catalogue names below the first user OID, except the bootstrap superuser.
+const PREDEFINED_ROLES = "SELECT pg_catalog.to_json(rolname)::text FROM pg_catalog.pg_roles WHERE oid<16384 AND oid<>10 ORDER BY 1;";
+
+// Every direct extension member with its namespace (null for objects without one).
+const EXTENSION_MEMBERS = `
+  SELECT e.extname AS extension, i.type, i.identity, i.schema
+  FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid=d.refobjid
+    CROSS JOIN LATERAL pg_catalog.pg_identify_object(d.classid,d.objid,d.objsubid) i
+  WHERE d.refclassid='pg_catalog.pg_extension'::regclass AND d.refobjsubid=0 AND d.deptype='e'
+  ORDER BY 1,2,3`;
 
 const selector = (schemas) => `
   WITH selected AS (SELECT * FROM pg_catalog.pg_namespace WHERE nspname=ANY(${list(schemas)})),
@@ -122,6 +134,9 @@ function objectInventory(schemas, declaredRoots) {
         'identity',a.attidentity,'generated',a.attgenerated,'storage',a.attstorage,'compression',a.attcompression,
         'collation', CASE WHEN a.attcollation=0 THEN NULL ELSE a.attcollation::regcollation::text END,
         'default',pg_catalog.pg_get_expr(d.adbin,d.adrelid),'statistics',a.attstattarget,'options',a.attoptions)
+        -- pg_dump writes a composite attribute's COLLATE only where it differs from its type's collation.
+        || CASE WHEN c.relkind='c' THEN jsonb_build_object('typeCollation',(SELECT CASE WHEN t.typcollation<>0
+          THEN t.typcollation::regcollation::text END FROM pg_catalog.pg_type t WHERE t.oid=a.atttypid)) ELSE '{}'::jsonb END
       FROM relations c JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
       LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
       WHERE c.relkind IN ('r','p','v','m','c') AND a.attnum>0 AND NOT a.attisdropped
@@ -283,6 +298,8 @@ export async function collectCatalogue(session, schemas, declaredRoots = []) {
   const objects = await session.rows(rowJson(objectInventory(schemas, declaredRoots)), "catalogue", "selected objects");
   const defaults = await session.rows(rowJson(defaultAcl(schemas)), "catalogue", "default ACLs");
   const libraries = preloadLibraries(await session.value(rowJson(LIBRARIES), "catalogue", "libraries"));
+  const predefinedRoles = await session.rows(PREDEFINED_ROLES, "catalogue", "predefined roles");
+  const extensionMembers = await session.rows(rowJson(EXTENSION_MEMBERS), "catalogue", "extension members");
   inspectComment(database.comment, "database comment");
   extensions.forEach((entry, index) => inspectComment(entry.comment, "extension comment " + (index + 1), entry.name));
   roles.forEach((role, index) => inspectComment(role.comment, "role comment " + (index + 1), role.name));
@@ -293,7 +310,7 @@ export async function collectCatalogue(session, schemas, declaredRoots = []) {
     if (entry.initialAcl && declaredRoots.length) entry.initialAcl = sortRows(entry.initialAcl);
     if (entry.subjects) entry.subjects = sortRows(entry.subjects);
   }
-  return { database, roles, memberships, settings, extensions, eventTriggers, objects, defaults, libraries };
+  return { database, roles, memberships, settings, extensions, eventTriggers, objects, defaults, libraries, predefinedRoles, extensionMembers };
 }
 
 const address = ({ classid, oid, subid }) => [classid, oid, subid];
@@ -542,7 +559,8 @@ export function evidence(catalogue) {
   const definitionSha256 = hash({
     objects: sortRows(objects.map(({ key, definition, comment, extension }) => ({ key, definition, comment, extension }))),
     extensions: sortRows(extensions.map(({ oid: _oid, owner: _owner, ...definition }) => definition)),
-    eventTriggers: sortRows(eventTriggers),
+    // Handler facts classify provider-side routines; they are not definitions.
+    eventTriggers: sortRows(eventTriggers.map(({ returnsEventTrigger: _returns, handlerOid: _oid, ...row }) => row)),
   });
   return { authority, definitionSha256 };
 }
@@ -593,10 +611,11 @@ export async function readData(session, objects, { asOwner = false, admin } = {}
   return { tables: sortRows(tables), sequences: sortRows(sequences) };
 }
 
+const PRIVILEGES_TABLE = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"];
 export const PRIVILEGES = new Map([
   ["database", ["CONNECT", "CREATE", "TEMPORARY"]],
   ["schema", ["CREATE", "USAGE"]],
-  ["table", ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"]],
+  ["table", PRIVILEGES_TABLE],
   ["column", ["SELECT", "INSERT", "UPDATE", "REFERENCES"]],
   ["sequence", ["SELECT", "UPDATE", "USAGE"]],
   ["function", ["EXECUTE"]],
@@ -610,8 +629,33 @@ function privilegeFamily(kind) {
   return PRIVILEGES.has(kind) ? kind : null;
 }
 
+// The ACL PostgreSQL's acldefault() gives an object of this catalogue kind,
+// in the aclexplode row form the catalogue reads. Column ACLs default to none.
+const DEFAULT_GRANTS = new Map([
+  ["table", [PRIVILEGES_TABLE, []]], ["sequence", [["SELECT", "UPDATE", "USAGE"], []]],
+  ["function", [["EXECUTE"], ["EXECUTE"]]], ["type", [["USAGE"], ["USAGE"]]], ["schema", [["CREATE", "USAGE"], []]],
+  ["database", [["CREATE", "TEMPORARY", "CONNECT"], ["TEMPORARY", "CONNECT"]]], ["column", [[], []]],
+]);
+const DEFAULT_ACL_KINDS = new Map([["r", "table"], ["S", "sequence"], ["f", "function"], ["T", "type"], ["n", "schema"]]);
+
+export function aclDefault(kind, owner) {
+  const family = kind === "database" ? kind : DEFAULT_ACL_KINDS.get(kind) ?? privilegeFamily(kind);
+  const [own, open] = DEFAULT_GRANTS.get(family) ?? [[], []];
+  return sortRows([
+    ...own.map((privilege) => ({ grantor: owner, grantee: owner, privilege, grantOption: false })),
+    ...open.map((privilege) => ({ grantor: owner, grantee: null, privilege, grantOption: false })),
+  ]);
+}
+
 export async function effectivePrivileges(session, objects, orderedRoles) {
-  const checks = sortRows(objects.map(({ key, oid, subid }) => ({ key, oid, subid })))
+  return (await effectiveAuthority(session, objects, orderedRoles)).digest;
+}
+
+// Translated schema keys (G1C-19) are omitted from the digest; their cells are
+// returned per principal (null for PUBLIC) in the same privilege order.
+export async function effectiveAuthority(session, objects, orderedRoles, translatedKeys = new Set()) {
+  const translatedRows = sortRows(objects.filter(({ key }) => translatedKeys.has(canonical(key))).map(({ key, oid }) => ({ key, oid })));
+  const checks = sortRows(objects.filter(({ key }) => !translatedKeys.has(canonical(key))).map(({ key, oid, subid }) => ({ key, oid, subid })))
     .map(({ key, oid, subid }) => ({ family: privilegeFamily(key[0]), oid, subid }))
     .filter(({ family }) => family !== null);
   // Catalogue OIDs are query operands. They are never emitted in the digest,
@@ -646,5 +690,25 @@ export async function effectivePrivileges(session, objects, orderedRoles) {
       FROM principals r CROSS JOIN objects o CROSS JOIN privileges p
       ORDER BY r.ordinality,o.ordinal,p.ord;`, "parity", capture, "effective " + family);
   }
-  return digest.digest("hex");
+  const translated = [];
+  if (translatedRows.length) {
+    const variants = PRIVILEGES.get("schema").flatMap((name) => [name, name + " WITH GRANT OPTION"]);
+    if (translatedRows.some(({ oid }) => !Number.isInteger(oid) || oid <= 0)) throw new RestoreFailure("catalogue", "object ordinal");
+    const rows = [];
+    await session.command(`WITH ${roles}, principals AS (SELECT * FROM roles UNION ALL SELECT 0::oid,${orderedRoles.length + 1}),
+      objects(oid,ordinal) AS (VALUES ${translatedRows.map(({ oid }, index) => `(${oid}::oid,${index})`).join(",")}),
+      privileges AS (SELECT * FROM pg_catalog.unnest(${list(variants)}) WITH ORDINALITY p(name,ord))
+      SELECT pg_catalog.string_agg(pg_catalog.has_schema_privilege(r.oid,o.oid,p.name)::integer::text,'' ORDER BY p.ord)
+      FROM principals r CROSS JOIN objects o CROSS JOIN privileges p
+      GROUP BY o.ordinal,r.ordinality ORDER BY o.ordinal,r.ordinality;`, "parity", (line) => {
+      if (!/^[01]+$/u.test(line)) throw new RestoreFailure("parity", "effective privilege result");
+      rows.push(line);
+    }, "effective translated schema");
+    const principals = [...orderedRoles, null];
+    if (rows.length !== translatedRows.length * principals.length) throw new RestoreFailure("parity", "effective privilege result");
+    translatedRows.forEach(({ key }, index) => translated.push({
+      key, cells: principals.map((principal, at) => [principal, rows[index * principals.length + at]]),
+    }));
+  }
+  return { digest: digest.digest("hex"), translated };
 }
