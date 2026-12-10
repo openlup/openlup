@@ -26,11 +26,12 @@ The command copies the React storefront modules (`main.tsx`, `entry-server.tsx`,
 `payment-status.tsx`, `recovery.tsx`, `account.tsx`, `auth.tsx`,
 `payment-repair.tsx`, `terms.tsx`, and `style.css`) into `owned/client/src/`
 and declares them in `owned/storefront-proof.json` if it is absent or matches
-the exact shipped bytes. The host builds both client assets (`dist/`) and the
+the exact shipped bytes. The application builds both client assets (`dist/`) and the
 data-in/HTML-out SSR entry (`dist-server/entry-server.js`) for `/`,
-`/products`, `/products/:slug`, `/terms`, and `404`, while `/cart`, `/builder`
-(`/build-your-box`), `/checkout`, `/account`, `/auth/*`, `/account/payment/recover`,
-and managed `/admin` stay client-rendered or host-isolated. Replace
+`/products`, `/products/:slug`, `/terms`, and `404`, while `/cart`,
+`/build-your-box` (`/skomponuj-pakiet`), `/checkout`, `/account`, `/auth/*`,
+`/account/payment/recover`, and managed `/admin` stay client-rendered or
+host-isolated. Replace
 `owned/client/src/style.css` to restyle the
 copied UI while meeting keyboard, focus, `320px`/`200%` reflow and payment-term
 readability rules described in the starter's customization guide. If you have edited the printed proof file, merge the printed
