@@ -208,26 +208,33 @@ These paths identify source entrypoints. The default OCI does not mount them. Re
 | `/api/cron/communication-sync-dispatch` | GET, POST | Dispatch queued communication updates | [source](../../api/cron/communication-sync-dispatch.ts) · [test](../../api/cron/communication-sync-dispatch.test.ts) |
 | `/api/cron/communication-sync-reconcile` | GET, POST | Reconcile communication synchronization state | [source](../../api/cron/communication-sync-reconcile.ts) · [test](../../api/cron/communication-sync-reconcile.test.ts) |
 | `/api/cron/customer-diagnostic-prune` | GET, POST | Prune expired customer diagnostics | [source](../../api/cron/customer-diagnostic-prune.ts) · [test](../../api/cron/customer-diagnostic-prune.test.ts) |
-| `/api/cron/dhl-tracking` | GET, POST | Refresh DHL shipment tracking | [source](../../api/cron/dhl-tracking.ts) · [test](../../api/cron/dhl-tracking.test.ts) |
 | `/api/cron/email-health-watchdog` | GET, POST | Check email delivery system health | [source](../../api/cron/email-health-watchdog.ts) · [test](../../api/cron/email-health-watchdog.test.ts) |
-| `/api/cron/omnipack-dispatch` | GET, POST | Send fulfillment work to OmniPack | [source](../../api/cron/omnipack-dispatch.ts) · [test](../../api/cron/omnipack-dispatch.test.ts) |
-| `/api/cron/omnipack-product-sync` | GET, POST | Sync products with OmniPack | [source](../../api/cron/omnipack-product-sync.ts) · [test](../../api/cron/omnipack-product-sync.test.ts) |
-| `/api/cron/omnipack-reconciliation` | GET, POST | Reconcile fulfillment with OmniPack | [source](../../api/cron/omnipack-reconciliation.ts) · [test](../../api/cron/omnipack-reconciliation.test.ts) |
-| `/api/cron/omnipack-stock-sync` | GET, POST | Sync stock levels with OmniPack | [source](../../api/cron/omnipack-stock-sync.ts) · [test](../../api/cron/omnipack-stock-sync.test.ts) |
 | `/api/cron/outbox-prune` | GET, POST | Prune old outbox records | [source](../../api/cron/outbox-prune.ts) · [test](../../api/cron/outbox-prune.test.ts) |
 | `/api/cron/payment-provider-reconciliation` | GET, POST | Reconcile unresolved provider payment outcomes | [source](../../api/cron/payment-provider-reconciliation.ts) · [test](../../api/cron/payment-provider-reconciliation.test.ts) |
 | `/api/cron/promotion-claim-sweep` | GET, POST | Expire stale promotion claims | [source](../../api/cron/promotion-claim-sweep.ts) |
 | `/api/cron/reorder-reminder` | GET, POST | Process reorder reminders | [source](../../api/cron/reorder-reminder.ts) · [test](../../api/cron/reorder-reminder.test.ts) |
-| `/api/cron/resend-delivery-reconciliation` | GET, POST | Reconcile email delivery state with Resend | [source](../../api/cron/resend-delivery-reconciliation.ts) · [test](../../api/cron/resend-delivery-reconciliation.test.ts) |
 | `/api/cron/review-request` | GET, POST | Queue requests for order reviews | [source](../../api/cron/review-request.ts) · [test](../../api/cron/review-request.test.ts) |
 | `/api/cron/subscription-auto-resume` | GET, POST | Resume eligible subscriptions after a scheduled pause | [source](../../api/cron/subscription-auto-resume.ts) · [test](../../api/cron/subscription-auto-resume.test.ts) |
 | `/api/cron/subscription-sweep` | GET, POST | Close stale provisional subscriptions and release associated resources | [source](../../api/cron/subscription-sweep.ts) · [test](../../api/cron/subscription-sweep.test.ts) |
 | `/api/csp-report` | POST | Receive content security policy violation reports | [source](../../api/csp-report.ts) · [test](../../api/csp-report.test.ts) |
 | `/api/ops/cron-audit` | GET | Read cron execution history | [source](../../api/ops/cron-audit.ts) |
 | `/api/ops/platform-watchdog` | GET, POST | Evaluate platform alerts and optionally record or notify | [source](../../api/ops/platform-watchdog.ts) · [test](../../api/ops/platform-watchdog.test.ts) |
-| `/api/resend-webhook` | POST, OPTIONS | Receive Resend delivery events | [source](../../api/resend-webhook.ts) · [test](../../api/resend-webhook.test.ts) |
 | `/api/robots` | Host-defined | Provide robots.txt content when the application binds the handler | [source](../../api/robots.ts) |
 | `/api/unsubscribe` | GET | Apply a communication unsubscribe link | [source](../../api/unsubscribe.ts) · [test](../../api/unsubscribe.test.ts) |
+
+### Provider-specific source entrypoints
+
+These source entrypoints also require explicit host binding. Their exact names live in the source files. Search an exact request path with `openlup-context repo search` to open its handler, or inspect the linked directory.
+
+| Purpose | Methods | Source inventory |
+| --- | --- | --- |
+| Refresh carrier shipment tracking | GET, POST | [Source directory](../../api/cron/) |
+| Send fulfillment work to an external provider | GET, POST | [Source directory](../../api/cron/) |
+| Sync products with a fulfillment provider | GET, POST | [Source directory](../../api/cron/) |
+| Reconcile fulfillment with its provider | GET, POST | [Source directory](../../api/cron/) |
+| Sync stock levels with a fulfillment provider | GET, POST | [Source directory](../../api/cron/) |
+| Reconcile email delivery state with its transport | GET, POST | [Source directory](../../api/cron/) |
+| Receive delivery events from an email transport | POST, OPTIONS | [Source directory](../../api/) |
 
 <!-- http-endpoints:end -->
 

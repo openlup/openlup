@@ -62,6 +62,11 @@ describe("checkout repository search", () => {
     const root = newRepo();
     mkdirSync(join(root, "docs/platform"), { recursive: true });
     const path = "docs/platform/HTTP_ENDPOINTS.md";
+    mkdirSync(join(root, "api/cron"), { recursive: true });
+    put(root, "api/cron/example-tracking.ts", "export default invalidate;\n");
+    put(root, "api/cron/example-tracking.test.ts", "// test only\n");
+    mkdirSync(join(root, "api/_jobs"));
+    put(root, "api/_jobs/example.ts", "// helper only\n");
     put(root, path, [
       "# HTTP endpoints",
       "`/api/mentioned-only` appears in prose.",
@@ -77,9 +82,12 @@ describe("checkout repository search", () => {
         mode: "exact", hits: [{ path, reason: expect.stringContaining("exact HTTP endpoint") }],
       });
     }
-    for (const task of ["/api/actions/operator.hol", "/api/mentioned-only"]) {
+    for (const task of ["/api/actions/operator.hol", "/api/mentioned-only", "/api/_jobs/example", "/api/cron/example-tracking.test"]) {
       expect((await repo.search(task)).hits, task).toEqual([]);
     }
+    expect(await repo.search("/api/cron/example-tracking")).toMatchObject({
+      mode: "exact", hits: [{ path: "api/cron/example-tracking.ts", reason: "exact path" }],
+    });
     expect((await repo.search("GET /api/actions/operator.hold")).hits
       .some(hit => hit.reason.includes("exact HTTP endpoint"))).toBe(false);
   });

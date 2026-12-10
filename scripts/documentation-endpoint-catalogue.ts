@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { join, posix } from "node:path";
+import { join, posix, sep } from "node:path";
 
 export const HTTP_ENDPOINTS_PATH = "docs/platform/HTTP_ENDPOINTS.md";
 
@@ -145,24 +145,17 @@ const entryNotes = notes(`
 /api/cron/communication-sync-dispatch | Dispatch queued communication updates
 /api/cron/communication-sync-reconcile | Reconcile communication synchronization state
 /api/cron/customer-diagnostic-prune | Prune expired customer diagnostics
-/api/cron/dhl-tracking | Refresh DHL shipment tracking
 /api/cron/email-health-watchdog | Check email delivery system health
-/api/cron/omnipack-dispatch | Send fulfillment work to OmniPack
-/api/cron/omnipack-product-sync | Sync products with OmniPack
-/api/cron/omnipack-reconciliation | Reconcile fulfillment with OmniPack
-/api/cron/omnipack-stock-sync | Sync stock levels with OmniPack
 /api/cron/outbox-prune | Prune old outbox records
 /api/cron/payment-provider-reconciliation | Reconcile unresolved provider payment outcomes
 /api/cron/promotion-claim-sweep | Expire stale promotion claims
 /api/cron/reorder-reminder | Process reorder reminders
-/api/cron/resend-delivery-reconciliation | Reconcile email delivery state with Resend
 /api/cron/review-request | Queue requests for order reviews
 /api/cron/subscription-auto-resume | Resume eligible subscriptions after a scheduled pause
 /api/cron/subscription-sweep | Close stale provisional subscriptions and release associated resources
 /api/csp-report | Receive content security policy violation reports
 /api/ops/cron-audit | Read cron execution history
 /api/ops/platform-watchdog | Evaluate platform alerts and optionally record or notify
-/api/resend-webhook | Receive Resend delivery events
 /api/robots | Provide robots.txt content when the application binds the handler
 /api/unsubscribe | Apply a communication unsubscribe link
 `);
@@ -180,7 +173,7 @@ POST /api/fixtures/resolve | Resolve a scripted action | Fixture
 GET /api/fixtures/observer | Read fixture evidence for a test subject | Fixture
 `);
 
-const relativeLink = (path: string) => posix.relative(posix.dirname(HTTP_ENDPOINTS_PATH), path);
+const relativeLink = (path: string) => posix.relative(posix.dirname(HTTP_ENDPOINTS_PATH), path) + (path.endsWith("/") ? "/" : "");
 const link = (path: string, label = "source") => `[${label}](${relativeLink(path)})`;
 const read = (root: string, path: string) => readFileSync(join(root, path), "utf8");
 
@@ -276,22 +269,45 @@ const standaloneMethods = new Map([
   ["/api/cron/commerce-reservation-sweep", "POST"],
   ["/api/ops/cron-audit", "GET"],
   ["/api/ops/platform-watchdog", "GET, POST"],
-  ["/api/resend-webhook", "POST, OPTIONS"],
   ["/api/unsubscribe", "GET"],
 ]);
 
-function sourceRows(root: string): string[] {
-  const files = readdirSync(join(root, "api"), { recursive: true, encoding: "utf8" });
+// Keep adapter-specific names in their owning source files. The documentation
+// describes those entrypoints by purpose, and checkout search can open the file
+// from its exact request path.
+const adapterEntryNotes = notes(`
+tracking | Refresh carrier shipment tracking | GET, POST
+dispatch | Send fulfillment work to an external provider | GET, POST
+product-sync | Sync products with a fulfillment provider | GET, POST
+reconciliation | Reconcile fulfillment with its provider | GET, POST
+stock-sync | Sync stock levels with a fulfillment provider | GET, POST
+delivery-reconciliation | Reconcile email delivery state with its transport | GET, POST
+webhook | Receive delivery events from an email transport | POST, OPTIONS
+`);
+
+function sourceInventory(root: string) {
+  const files = readdirSync(join(root, "api"), { recursive: true, encoding: "utf8" })
+    .map(file => file.replaceAll(sep, "/"));
   const entries = files
     .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.split("/").some((part) => part.startsWith("_")))
     .sort()
     .map((file) => ({ address: `/api/${file.slice(0, -3)}`, source: `api/${file}`, witness: `api/${file.slice(0, -3)}.test.ts` }));
-  const sourceFiles = new Set(files.map((file) => `api/${file}`));
-  return inventoryRows(entries, (entry) => entry.address, entryNotes, (entry, note) => {
-    const evidence = sourceFiles.has(entry.witness) ? ` · ${link(entry.witness, "test")}` : "";
+  const filesByPath = new Set(files.map((file) => `api/${file}`));
+  const direct = entries.filter((entry) => entryNotes.has(entry.address));
+  const sourceRows = inventoryRows(direct, (entry) => entry.address, entryNotes, (entry, note) => {
+    const evidence = filesByPath.has(entry.witness) ? ` · ${link(entry.witness, "test")}` : "";
     const methods = standaloneMethods.get(entry.address) ?? (entry.address.startsWith("/api/cron/") ? "GET, POST" : "Host-defined");
     return `| \`${entry.address}\` | ${methods} | ${note.purpose} | ${link(entry.source)}${evidence} |`;
   });
+  const adapterEntries = entries.filter((entry) => !entryNotes.has(entry.address)).map(({ address }) => {
+    const suffix = [...adapterEntryNotes.keys()].filter((name) => address.endsWith(`-${name}`))
+      .sort((left, right) => right.length - left.length)[0];
+    if (!suffix) throw new Error(`Missing HTTP catalogue note for source entrypoint: ${address}`);
+    return { suffix, parent: `${posix.dirname(address).slice(1)}/` };
+  });
+  const adapterRows = inventoryRows(adapterEntries, (entry) => entry.suffix, adapterEntryNotes,
+    (entry, note) => `| ${note.purpose} | ${note.condition} | ${link(entry.parent, "Source directory")} |`);
+  return { sourceRows, adapterRows };
 }
 
 export function renderHttpEndpointCatalogue(root: string): string {
@@ -303,6 +319,7 @@ export function renderHttpEndpointCatalogue(root: string): string {
   if (generated === undefined || after === undefined || current.split(start).length !== 2 || current.split(end).length !== 2)
     throw new Error(`Expected one HTTP catalogue region in ${HTTP_ENDPOINTS_PATH}`);
   const actions = starterRows(root);
+  const { sourceRows, adapterRows } = sourceInventory(root);
   const lines = [
     "## Public reference and optional profiles", "",
     `The standard public reference has \`GET /healthz\` and \`HEAD /healthz\`. The ${link(`${reference}/serve.test.ts`, "static-host tests")} exercise health and excluded API paths.`,
@@ -324,7 +341,11 @@ export function renderHttpEndpointCatalogue(root: string): string {
     "## Standalone source entrypoints", "",
     "These paths identify source entrypoints. The default OCI does not mount them. Read the handler for its allowed methods, job gates and authorization. Cron schedule selection belongs to the host.", "",
     "| Source path | Methods | Purpose | Handler and adjacent witness |", "| --- | --- | --- | --- |",
-    ...sourceRows(root), "",
+    ...sourceRows, "",
+    "### Provider-specific source entrypoints", "",
+    "These source entrypoints also require explicit host binding. Their exact names live in the source files. Search an exact request path with `openlup-context repo search` to open its handler, or inspect the linked directory.", "",
+    "| Purpose | Methods | Source inventory |", "| --- | --- | --- |",
+    ...adapterRows, "",
   ];
   return `${before}${start}\n${lines.join("\n")}\n${end}${after}`;
 }
