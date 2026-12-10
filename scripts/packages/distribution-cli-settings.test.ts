@@ -1092,3 +1092,54 @@ export async function createSettingsBindings() {
     expect(alive).toBe(false);
   }
 }, 15_000);
+
+it("supports --all-configurations, --export-sql rails, operational kill-switch fence, and --database-url-file via openlup binary", () => {
+  const cli = resolve("packages/platform/src/lifecycle/openlup.mjs");
+  const allConfigs = spawnSync(process.execPath, [
+    cli, "settings", "check", "--app", "examples/neutral-store/owned/settings-host.ts", "--all-configurations", "--json",
+  ], { encoding: "utf8" });
+  expect(allConfigs.status, allConfigs.stderr).toBe(0);
+  const parsedAll = JSON.parse(allConfigs.stdout) as { state: string; configurations: { configuration: string; state: string }[] };
+  expect(parsedAll.state).toBe("checked");
+  expect(parsedAll.configurations.length).toBeGreaterThanOrEqual(2);
+  expect(parsedAll.configurations.every(item => item.state === "checked")).toBe(true);
+
+  const exportNative = spawnSync(process.execPath, [
+    cli, "settings", "apply", "inventory_renewal_protection", "--value", '{"revision":"v2","renewalProtectionDays":21}',
+    "--export-sql", "--rail", "native", "--json",
+  ], { encoding: "utf8" });
+  expect(exportNative.status, exportNative.stderr).toBe(0);
+  const nativeJson = JSON.parse(exportNative.stdout) as { mode: string; rail: string; sql: string };
+  expect(nativeJson.mode).toBe("export-sql");
+  expect(nativeJson.rail).toBe("native");
+  expect(nativeJson.sql).toContain("public.inventory_renewal_protection_validate");
+
+  const exportManagedNativeOnly = spawnSync(process.execPath, [
+    cli, "settings", "apply", "inventory_renewal_protection", "--value", '{"revision":"v2","renewalProtectionDays":21}',
+    "--export-sql", "--rail", "managed", "--json",
+  ], { encoding: "utf8" });
+  expect(exportManagedNativeOnly.status).toBe(1);
+  expect(JSON.parse(exportManagedNativeOnly.stdout).refusal.code).toBe("commerce_setting_apply_rail_unsupported");
+
+  const exportManagedFlat = spawnSync(process.execPath, [
+    cli, "settings", "apply", "shipping_flat_minor", "--value", "900", "--export-sql", "--rail", "managed",
+  ], { encoding: "utf8" });
+  expect(exportManagedFlat.status, exportManagedFlat.stderr).toBe(0);
+  expect(exportManagedFlat.stdout).toContain("INSERT INTO public.commerce_settings (key, value_minor, value_text, updated_at)");
+  expect(exportManagedFlat.stdout).toContain("VALUES ('shipping_flat_minor', 900, NULL, now())");
+
+  const killSwitchExport = spawnSync(process.execPath, [
+    cli, "settings", "apply", "communications.nativeDeliveryControls", "--value", "[]",
+    "--export-sql", "--rail", "native", "--json",
+  ], { encoding: "utf8" });
+  expect(killSwitchExport.status).toBe(1);
+  expect(JSON.parse(killSwitchExport.stdout).refusal.code).toBe("operational_control_forbidden");
+
+  const { directory, write } = fixture();
+  write("missing-url.txt", "");
+  const badUrlFile = spawnSync(process.execPath, [
+    cli, "settings", "show", "inventory_renewal_protection", "--database-url-file", join(directory, "absent.txt"), "--json",
+  ], { encoding: "utf8" });
+  expect(badUrlFile.status).toBe(64);
+  expect(JSON.parse(badUrlFile.stdout).refusal.path).toEqual(["database-url-file"]);
+});

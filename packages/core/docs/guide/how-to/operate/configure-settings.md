@@ -2,7 +2,7 @@
 
 Requires starter 1.3.0 or later; check `.starter-origin.json`.
 
-The settings tool answers four questions before you change store behavior: what can be changed, where the value lives, what changing it does (including which existing records keep their original values) and how to check a proposed edit. It is available through two equivalent entry points: the command line (`openlup settings ...` or your starter's `settings` script) and a read-only MCP server (`openlup settings mcp`). It writes nothing: discovery, check and preview are strictly read-only. The [Settings catalogue](settings-catalogue.md) covers platform settings, capabilities and invariants; your application's settings script adds settings declared by the app. This discovery surface is experimental.
+The settings tool answers four questions before you change store behavior: what can be changed, where the value lives, what changing it does (including which existing records keep their original values) and how to check or apply an edit. Discovery (`list`, `show`, `explain`), `check`, `preview`, `diff`, and the MCP server (`openlup settings mcp`) are strictly read-only. CLI-only `openlup settings apply` writes installed policy values in PostgreSQL (or exports reviewable SQL via `--export-sql --rail native|managed`). The [Settings catalogue](settings-catalogue.md) covers platform settings, capabilities and invariants; your application's settings script adds settings declared by the app. This discovery and CLI management surface is experimental.
 
 ## Find a setting
 
@@ -37,8 +37,8 @@ run `./node_modules/.bin/openlup-context search "renewal stock protection horizo
 ## Read the effective behavior
 
 Pass `show inventory_renewal_protection --json` to the starter's settings
-script. Then pass `check --configuration <id>` to the same script to find the
-file and symbol holding the configured value. In the demonstration, run
+script. Pass `check --configuration <id>` (or `check --all-configurations` to validate every configuration ID declared by a multi-configuration app) to the same script to inspect reported values and find the
+file and symbol holding each configured policy. In the demonstration, run
 `./lifecycle up --configuration <id>` with the same ID to apply the changed policy.
 
 Offline `show` for package keys returns catalogue metadata. For a declared
@@ -79,8 +79,8 @@ validation after defaults, the read returns `checkout_recovery_policy_invalid`
 with remediation. To explain the absent-row behavior offline, pass
 `explain checkout_recovery_reminders` to the settings script.
 
-For connected `show` and `preview`, supply a `postgres://` or `postgresql://`
-URL that exactly matches the URL parser's serialization. Omit whitespace and dot
+For connected `show`, `preview`, `diff`, and `apply`, supply a canonical `postgres://` or `postgresql://`
+URL via `--database-url <url>` or via a private regular file (up to 8 KiB) passed to `--database-url-file <path>` (mutually exclusive with `--database-url`). Supply a URL that exactly matches the URL parser's serialization. Omit whitespace and dot
 segments that would change its serialization. Supply one TCP host, a username,
 an optional password and one non-empty database path segment. Omit the colon for an empty password.
 For a DNS host, use lowercase letters, digits, dots and hyphens. Each label
@@ -283,6 +283,33 @@ Default text shows each SKU's current quantity and proposed estimate, along with
 the direction of change. Use `--json` for the same quantities in a preview
 document, as returned by MCP and the platform library.
 
+## Compare and apply installed policies
+
+Pass `diff` to compare application-reported installed policy values against a store database read-only, before writing anything:
+
+```sh
+openlup settings diff --app ./owned/settings-host.ts --database-url-file ./private/read-url --json
+```
+
+`diff` runs inside `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` and probes `pg_catalog` (`to_regclass` / `to_regprocedure`) so native-only settings on a managed PostgreSQL rail report `rail-unsupported` instead of guessing, while per-row permission denials (such as `communications.nativeDeliveryControls` without an explicit `SELECT` grant) are isolated via savepoints without aborting the snapshot. Exit codes are `0` when `in-sync` (and no unreported override or invalid value is present), `1` on drift or invalid application values, `64` on invalid syntax or unknown configuration, and `74` when the connection or app binding is unavailable.
+
+To update installed policies on a qualified target rail, use CLI-only `openlup settings apply` (never exposed over MCP):
+
+```sh
+openlup settings apply inventory_renewal_protection \
+  --value '{"revision":"store-2","renewalProtectionDays":21}' \
+  --database-url-file ./private/owner-url --dry-run --json
+```
+
+`apply` accepts either `<key> --value <json-or->` or `--app <module> [--configuration <id>]` (one `<key>` or every installed policy present in `file.entries`). Every live write runs inside `BEGIN ISOLATION LEVEL READ COMMITTED` after probing `pg_catalog` rail support, locks the existing `public.commerce_settings` row with `FOR UPDATE`, enforces optimistic concurrency when `--expected-revision <rev>` (or `"null"` for absent) is passed, refuses modified payloads that reuse the same `revision` string (`commerce_setting_revision_unchanged`), runs PostgreSQL validator functions where defined, and stamps `updated_at = now()`. Pass `--dry-run` to execute validation and SQL writes in PostgreSQL and immediately roll back, or replace `--database-url*` with `--export-sql --rail native|managed` to print a deterministic transaction script without connecting.
+
+Safety boundaries enforced by `apply`:
+
+- `communications.nativeDeliveryControls` is an emergency operational kill-switch and always refuses (`operational_control_forbidden`).
+- `pricing.subscriptionPricePolicy` is an append-only ledger and refuses (`commerce_setting_apply_unsupported`).
+- Host-scoped CAS registries (`commerce.money_limits.v2` and `tax.coverage`) require live execution (with `--expected-revision` or an app `writers[key]` binding) and refuse offline `--export-sql` (`commerce_setting_apply_unsupported`).
+- Any native-only policy targeted at a managed rail (live probe or `--export-sql --rail managed`) refuses with `commerce_setting_apply_rail_unsupported`.
+
 ## Connect the command to your application
 
 The starter's settings script calls the experimental package command and passes
@@ -374,9 +401,11 @@ Boundary rules:
 | --- | --- | --- | --- |
 | `list`, `show`, `explain` | Completed discovery or lookup | `0` | Read the key's owner, schema, effect and frozen records before editing. |
 | `check` | All reported values valid and startup validation passed | `0` | Run the application typecheck and open the change. |
+| `diff` | Application installed settings match store rows | `0` | Proceed with deployment or review store-only/unsupported rows. |
+| `apply` | Installed settings updated, unchanged, or SQL exported cleanly | `0` | Re-run `diff` to confirm live alignment (`dry-run` rolls back without writing). |
 | `preview` | Preview completed (including an invalid proposed policy reported in the document) | `0` | Inspect the validation outcome, availability delta and uncertainty before installing. |
 | `mcp` | Read-only MCP server exited cleanly | `0` | Use `settings_list` with a known app key first to confirm the binding. |
-| `show`, `explain`, `check`, `preview` | Refusal or invalid application configuration | `1` | Run `explain <refusal-code>` or fix the reported configuration error and rerun. |
+| `show`, `explain`, `check`, `preview`, `diff`, `apply` | Refusal, detected drift/rail mismatch, or invalid configuration | `1` | Run `explain <refusal-code>` or fix the reported error/drift and rerun. |
 | `check` | App binding omits `file` | `2` | Add `file: { configuration, entries }` to `createSettingsBindings` and rerun. |
 | Any command | Invalid CLI syntax, blank goal, unknown configuration or bad input | `64` | Correct the flags or configuration ID using `--help`. |
 | Any command | Missing app module, missing binding export or unavailable operation | `74` | Verify the `--app` path, `createSettingsBindings` export or database connectivity. |
@@ -413,6 +442,12 @@ and whether retrying can help.
 | `subscription_edit_quote_ttl_minutes_policy_invalid` | Check the value schema and examples using `show subscription_edit_quote_ttl_minutes`. |
 | `subscription_reschedule_timezone_policy_invalid` | Check the value schema and examples using `show subscriptions.rescheduleTimeZone`. |
 | `subscription_retry_schedule_policy_invalid` | Check the value schema and examples using `show subscriptions.retrySchedule`. |
+| `commerce_setting_apply_rail_unsupported` | Target PostgreSQL rail lacks the required table or SQL validator/consumer; run on native PostgreSQL or inspect with `diff`. |
+| `commerce_setting_revision_unchanged` | Rotate `revision` when changing the policy payload before rerunning `apply`. |
+| `commerce_setting_revision_conflict` | Re-read the installed revision with `show` or `diff`, reconcile your edit, and retry with the current revision. |
+| `operational_control_forbidden` | Remove `communications.nativeDeliveryControls` from `settings apply` inputs; manage it only via `communications_set_delivery_control`. |
+| `commerce_setting_apply_unsupported` | Use the key's documented change mechanism (`show <key>`); append-only price ledgers and offline `--export-sql` CAS registries are not writable this way. |
+| `commerce_setting_apply_unavailable` | Check owner connection write privileges, blocking preconditions (such as open checkout recovery orders), and app bindings, then retry. |
 | `checkout_recovery_policy_invalid` | Correct the supplied host policy, including offset order after defaults, then repeat the connected read. |
 
 ## Use the settings server from an MCP client

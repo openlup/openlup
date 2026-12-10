@@ -155,7 +155,7 @@ export async function checkApp(file?: FileBinding): Promise<AppValidation> {
   }
 }
 
-function reportedFileValue(entry: FileBinding["entries"][string] | undefined): FileValue {
+export function reportedFileValue(entry: FileBinding["entries"][string] | undefined): FileValue {
   if (!entry) return { state: "not-reported" };
   const { location, value } = entry;
   if (value === undefined && entry.descriptor !== undefined) return { state: "not-reported" };
@@ -175,7 +175,7 @@ export function appFileValue(entry: DeclaredFileEntry): FileValue {
   }
 }
 
-async function validateFileValue(key: string, file: FileValue, schema: Record<string, JsonValue> | null, appSchema?: ZodType): Promise<Validation> {
+export async function validateFileValue(key: string, file: FileValue, schema: Record<string, JsonValue> | null, appSchema?: ZodType): Promise<Validation> {
   if (file.state !== "present") return { state: "not-validated" };
   if (key === "tax.coverage") {
     const parsed = taxCoverageV1Schema.safeParse(file.value);
