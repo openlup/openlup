@@ -33,7 +33,9 @@ so the hosted renewal mechanism refuses a stale due selection
 dunning retry rung early, adds account timeline states, storefront anchors and
 the experimental `formatDecimalAmount` on `@openlup/platform/storefront`,
 documents the managed-SQL restore runbook's service-name, Auth ledger,
-collation-version, extension, provider-setting and routine-body admission steps,
+collation-version, extension, provider-setting, routine-body and provider-side
+object admission steps, adds the `market.minimumProductPayableMinor` settings
+catalogue entry and a connected `show` reader for `subscriber_winback_policy`,
 and serves owned account, sign-in, repair and terms views and consistent
 subscription offer prices on the product page in the starter (shipping no SQL
 migration).
