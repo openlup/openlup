@@ -906,14 +906,15 @@ const DYNAMIC_SQL_FUNCTIONS = new Set([
 const dynamicCall = (tokens, index) => DYNAMIC_SQL_FUNCTIONS.has(identifier(tokens[index])) && isSymbol(tokens[index + 1], "(");
 
 // Routine-level settings besides search_path, by stored name (TimeZone in its
-// canonical case). Built-in names take the role-setting value grammar; the
-// trigram threshold is a number in [0, 1] and passes only while pg_trgm is
-// installed on the source, so the restored target has it too (G1C-33).
+// canonical case). Built-in names take the role-setting value grammar. The
+// trigram threshold is a number in [0, 1] and passes only while the restore
+// itself creates pg_trgm: a non-superuser may set the name on a routine only
+// once the module is loaded, which CREATE EXTENSION does in the apply session
+// before the archive stream (measured on PostgreSQL 17, G1C-33).
 const ROUTINE_SETTINGS = new Map([
   ...["statement_timeout", "lock_timeout", "idle_in_transaction_session_timeout", "TimeZone"]
     .map((name) => [name, (value) => settingValueAllowed(name, value)]),
-  ["pg_trgm.similarity_threshold", (value, extensions) => /^(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)$/u.test(value)
-    && extensions.some(({ name }) => name === "pg_trgm")],
+  ["pg_trgm.similarity_threshold", (value, restoredTrigram) => /^(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)$/u.test(value) && restoredTrigram],
 ]);
 
 // `DO` passes only as the action of an INSERT ... ON CONFLICT clause.
@@ -926,6 +927,8 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
   const retained = new Set(["pg_catalog", ...objects.filter(({ key: [kind] }) => kind === "schema").map(({ key }) => key[1])]);
   for (const name of namespaces) if (!retained.has(name)) excludedSchemas.add(name);
   const used = new Set();
+  const restoredTrigram = extensions.some(({ name }) => name === "pg_trgm")
+    && !objects.some(({ key, extension }) => extension === "pg_trgm" && preinstalledKeys.has(JSON.stringify(key)));
   for (const [ordinal, object] of objects.entries()) {
     const { key, definition, extension } = object;
     if (key[0] !== "routine" || extension === "pg_trgm" || stockNativeRoutine(object, preinstalledKeys, extensions)) continue;
@@ -951,7 +954,7 @@ export function inspectRoutineBodies(objects, projector, profile, namespaces = [
     for (const entry of definition.settings ?? []) {
       const [name, value] = [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)];
       if (name === "search_path" && searchPath === null) searchPath = value;
-      else if (ROUTINE_SETTINGS.get(name)?.(value, extensions)) routineSettings.push(name);
+      else if (ROUTINE_SETTINGS.get(name)?.(value, restoredTrigram)) routineSettings.push(name);
       else refuse("settings");
     }
     // pg_get_functiondef renders a SQL-standard body at the start of its own

@@ -3364,7 +3364,7 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
       inspectRoutineBodies([schemaRow, withSettings(settings)], scanner, hosted, [], new Set(), extensions, { settingPrefixes: readable, receipts });
     const receipts: string[] = [];
     expect(run(["search_path=public, pg_temp", "lock_timeout=5s", "statement_timeout=30000", "idle_in_transaction_session_timeout=1min",
-      "TimeZone=Europe/Warsaw", "pg_trgm.similarity_threshold=0.2"], trgm, receipts)).not.toThrow();
+      "TimeZone=Etc/UTC", "pg_trgm.similarity_threshold=0.2"], trgm, receipts)).not.toThrow();
     expect(receipts).toEqual(['restore/routine-setting {"key":["routine","public","f",""],"names":["TimeZone","idle_in_transaction_session_timeout",'
       + '"lock_timeout","pg_trgm.similarity_threshold","statement_timeout"]}']);
     // The path may follow another setting; the threshold takes the closed interval.
@@ -3380,6 +3380,10 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     ] as const) {
       expect(run([...settings], extensions ? [...extensions] : trgm)).toThrow("routine 2 public.f() settings ");
     }
+    // A target-provided pg_trgm is not created in the apply session, so the threshold refuses.
+    const declaredMember = { key: ["routine", "public", "similarity", "text, text"], extension: "pg_trgm", definition: { kind: "f", language: "c" } };
+    expect(() => inspectRoutineBodies([schemaRow, declaredMember, withSettings(["search_path=pg_catalog", "pg_trgm.similarity_threshold=0.2"])], scanner,
+      hosted, [], new Set([JSON.stringify(declaredMember.key)]), trgm, { settingPrefixes: readable })).toThrow("routine 3 public.f() settings ");
   });
 
   it("names the refused routine's rule and digest, and profile, authority and target refusals' identities (G1C-11)", () => {

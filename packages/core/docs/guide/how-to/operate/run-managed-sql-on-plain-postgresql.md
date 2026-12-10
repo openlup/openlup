@@ -886,7 +886,9 @@ optionally ending with `pg_temp`, which PostgreSQL recommends for
 `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`,
 `TimeZone` and `pg_trgm.similarity_threshold`. The first four take the role
 setting value grammar. The trigram threshold must be a number from 0 to 1 and
-passes only when the source has `pg_trgm` installed. Any other name or value
+passes only when the restore itself creates `pg_trgm`, because a non-superuser
+can set that name only after the module is loaded; with a declared
+target-provided `pg_trgm` it refuses. Any other name or value
 refuses as `settings`. Each routine admitted with such settings prints one
 `restore/routine-setting` line with the setting names, never their values.
 
