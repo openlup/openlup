@@ -1021,14 +1021,16 @@ describe("the workflow stays in step with what it claims to run", () => {
     for (const name of ["dco", "self-check", "gitleaks", "native-review"]) expect(workflowJob(name)).not.toMatch(/reuse-gate|steps\.reused/u);
   });
 
-  it("runs every required context for main merge groups and isolates their concurrency by event and SHA", () => {
+  it("runs every required context for main merge groups and retains a distinct run for each pushed SHA", () => {
     expect(workflow).toContain("  merge_group:\n    types: [checks_requested]\n    branches: [main]\n");
-    expect(workflow).toContain("group: published-tree-ci-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'merge_group' && github.sha || '' }}");
+    expect(workflow).toContain("group: published-tree-ci-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.sha || '' }}");
     expect(workflow).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
     const selfCheck = workflow.split("  self-check:\n")[1]?.split("\n  gitleaks:")[0];
     expect(selfCheck).toContain("fetch-depth: 0");
     expect(selfCheck).toContain("run: npm run oss:published-tree -- --policy");
     expect(selfCheck).toContain("run: npm run oss:published-tree -- --inventory");
+    expect(selfCheck).toContain("github.event_name == 'push' && github.repository == 'openlup/openlup'");
+    expect(selfCheck).toContain("verify-published-pairs --base");
   });
   it("exposes six required contexts, three raw diagnostics and optional native admission with trusted event fences", () => {
     const jobs = [...(workflow.split("\njobs:\n")[1] ?? "").matchAll(/^ {2}([a-z][a-z0-9-]*):$/gm)].map((match) => match[1]);

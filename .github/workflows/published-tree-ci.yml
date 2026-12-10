@@ -36,7 +36,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: published-tree-ci-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'merge_group' && github.sha || '' }}
+  # The public starter proof compares each push with its own immediate predecessor.
+  group: published-tree-ci-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.sha || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

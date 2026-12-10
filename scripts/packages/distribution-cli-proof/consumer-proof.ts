@@ -29,7 +29,7 @@ import {
   reconcileLifecycleCustomization,
   reconcileManagedCustomization,
   reconcileRenewalEnablement,
-  renewalEnablementEntry,
+  targetRenewalEnablementEntry,
   reconcileReminderInstallationTest,
   reconcileStarterAgentGuide,
   reconcileStarterLocalPort,
@@ -472,10 +472,12 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     assert.deepEqual(run("apply").applied, []);
     checkUpgradeFiles();
   });
-  const renewalEntry = existsSync(targetSettings)
-    ? renewalEnablementEntry.exec(readFileSync(targetSettings, "utf8"))?.[0]
-    : undefined;
-  if (renewalEntry && existsSync(settingsHost)) phase("renewal-enabled-settings-reconciliation", () => {
+  const targetGuide = join(pair.to, "node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md");
+  const renewalEntry = targetRenewalEnablementEntry(
+    existsSync(targetSettings) ? readFileSync(targetSettings, "utf8") : undefined,
+    existsSync(targetGuide) ? readFileSync(targetGuide, "utf8") : undefined,
+  );
+  if (renewalEntry) phase("renewal-enabled-settings-reconciliation", () => {
     const current = readFileSync(settingsHost, "utf8");
     // Upgrades keep owned files. Apply just the entry as documented in the migration note.
     const updated = reconcileRenewalEnablement(current, renewalEntry);

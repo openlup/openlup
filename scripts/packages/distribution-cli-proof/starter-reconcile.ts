@@ -471,7 +471,13 @@ export function reconcileCheckoutQuotaCopy(current: string, predecessor: string,
 
 export const attemptLimitEffect = /(^ {4}'purchase\.attemptLimits': \{\n(?:(?!^ {4}\},).)*?^ {10}appliesTo: )([^\n]+)/msu;
 
-export const renewalEnablementEntry = /^ {4}'renewal\.enabled': \{\n[\s\S]+?^ {4}\},\n/mu;
+const renewalEnablementEntry = /^ {4}'renewal\.enabled': \{\n[\s\S]+?^ {4}\},\n/mu;
+
+export function targetRenewalEnablementEntry(settingsHost: string | undefined, guide: string | undefined): string | undefined {
+  const entry = settingsHost && renewalEnablementEntry.exec(settingsHost)?.[0];
+  if (guide?.includes("renewal.enabled")) assert(entry, "the target guide documents renewal.enabled but the starter settings host does not register it");
+  return entry;
+}
 
 export function reconcileRenewalEnablement(current: string, entry: string): string {
   if (renewalEnablementEntry.test(current)) return current;
