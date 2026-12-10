@@ -11,7 +11,7 @@ import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { createCheckoutFlow } from './bindings';
 import { useCheckoutFlow, usePresentedReview } from './use-snapshot';
-import { CardPayment, Output, Refusal, StateLine, displayAmount, usePaymentRegionFocus } from './payment-status';
+import { CardPayment, Output, Refusal, StateLine, displayAmount, formatOrderStatus, usePaymentRegionFocus } from './payment-status';
 
 type Cart = NonNullable<ReturnType<typeof readCart>>;
 const { action, attribute, field, value: valueAnchor } = storefrontAnchor;
@@ -58,37 +58,44 @@ function readBuyer(form: HTMLFormElement): ReviewBuyer {
     ...(form.elements.namedItem('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode') };
 }
 
-function Summary({ quote, locale }: { quote: NonNullable<ReviewSnapshot['quote']>; locale: Locale }) {
+function lineProductLabel(products: StoreConfig['offer']['products'], sku: string, locale: Locale): string {
+  const matched = products.find(item => item.sku === sku);
+  return matched ? matched.name[locale] : 'Selected item';
+}
+
+function Summary({ quote, products, locale }: {
+  quote: NonNullable<ReviewSnapshot['quote']>; products: StoreConfig['offer']['products']; locale: Locale;
+}) {
   const money = (minor: number) => displayAmount(minor, quote.currency, locale);
   return <section className="summary" aria-label="Order summary">
     <h2>Order summary</h2>
-    <ul>{quote.lines.map(line => <li key={line.sku}>{line.quantity} × {line.sku}</li>)}</ul>
+    <ul>{quote.lines.map(line => <li key={line.sku}>{line.quantity} × {lineProductLabel(products, line.sku, locale)}</li>)}</ul>
     <dl>
-      <div><dt>Shipping</dt><dd>{money(quote.shippingMinor)}</dd></div>
+      <div data-quote-shipping=""><dt>Shipping</dt><dd>{money(quote.shippingMinor)}</dd></div>
       {quote.taxMinor !== undefined && <div {...{ [attribute.value]: valueAnchor.tax_amount }}><dt>{quote.taxIncluded === false ? 'Tax' : 'Tax included'}</dt><dd>{money(quote.taxMinor)}</dd></div>}
       <div className="payable-total" {...{ [attribute.value]: valueAnchor.payable_total }}><dt>Total</dt><dd>{money(quote.totalMinor)}</dd></div>
-      {typeof quote.secondTotalMinor === 'number' && <div><dt>{reviewCopy.second}</dt><dd>{money(quote.secondTotalMinor)}</dd></div>}
+      {typeof quote.secondTotalMinor === 'number' && <div {...{ [attribute.value]: valueAnchor.recurring_total }}><dt>{reviewCopy.second}</dt><dd>{money(quote.secondTotalMinor)}</dd></div>}
     </dl>
   </section>;
 }
 
 /** The review the flow presents: loading, a refresh request, a refusal, a display-only estimate or a payable total. */
-function Review({ review, locale }: { review: ReviewSnapshot; locale: Locale }) {
+function Review({ review, products, locale }: { review: ReviewSnapshot; products: StoreConfig['offer']['products']; locale: Locale }) {
   const copy = reviewCopy;
   let shown: ReactNode = null;
   switch (review.kind) {
     case 'loading': shown = <p>{copy.loading}</p>; break;
     case 'refresh_required': shown = <p>{copy.refresh}</p>; break;
-    case 'unavailable': shown = <><p>{copy.unavailable}</p>{review.code !== undefined && <code>{review.code}</code>}</>; break;
-    case 'estimate': shown = <>{review.quote && <Summary quote={review.quote} locale={locale} />}
+    case 'unavailable': shown = <p data-refusal-code={review.code}>{copy.unavailable}</p>; break;
+    case 'estimate': shown = <>{review.quote && <Summary quote={review.quote} products={products} locale={locale} />}
       <p>Checkout requires the installed store host.</p></>; break;
-    case 'ready': shown = review.quote && <Summary quote={review.quote} locale={locale} />; break;
+    case 'ready': shown = review.quote && <Summary quote={review.quote} products={products} locale={locale} />; break;
     case 'idle': break;
   }
   return <div aria-live="polite" data-checkout-quote-summary="">{shown}{review.notice && <p>{copy.refresh}</p>}</div>;
 }
 
-/** An order answer: its code and texts, the order's own total and tax, then the way to pay it. */
+/** An order answer: its texts, the order's own total and tax, then the way to pay it. */
 function OrderLines({ lines, withLink, text, locale, link = {} }: {
   lines: AnswerLines; withLink: boolean; text: (key: CheckoutContinuationText) => string; locale: Locale;
   /** The payment link's anchor attributes: the continue-payment action when this link carries it. */
@@ -98,13 +105,12 @@ function OrderLines({ lines, withLink, text, locale, link = {} }: {
     return <Refusal code={lines.code ?? 'starter_response_invalid'} text={lines.text ? text(lines.text) : undefined} />;
   }
   const order = lines.order;
-  return <div className="continuation-answer">
-    {lines.code && <code>{lines.code}</code>}
+  return <div className="continuation-answer" data-refusal-code={lines.code}>
     {lines.copy && <p>{lines.copy === 'recoveryPaid' ? 'Payment received.' : 'This order was cancelled.'}</p>}
     {lines.text && <p>{text(lines.text)}</p>}
     {order?.orderRef !== undefined && <>
       <p data-order-ref="">{order.orderRef}</p>
-      {order.status !== undefined && <p>{order.status}</p>}
+      {order.status !== undefined && <p>{formatOrderStatus(order.status)}</p>}
       {order.total && order.tax && <p data-order-tax="">Sales tax {displayAmount(order.tax.amountMinor, order.tax.currency, locale)}</p>}
       {order.total && <p data-order-total="">{displayAmount(order.total.amountMinor, order.total.currency, locale)}</p>}
       {withLink && <a className="button-link" href={routes.completion[locale]} {...link}>Complete payment</a>}
@@ -200,7 +206,7 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
   const fields = buyerFields(config);
   return <>
     {view.storageNotice !== 'none' && <div>
-      <p className="notice" data-storage-notice=""><code>{view.storageNotice}</code> {text(view.storageNotice)}</p>
+      <p className="notice" data-storage-notice="" data-refusal-code={view.storageNotice}>{text(view.storageNotice)}</p>
       {view.storageNotice !== 'starter_checkout_storage_unreadable' && <div className="actions">
         <button type="button" className="secondary" disabled={view.controlsBusy} onClick={() => flow.resetCheckout()}>Start a new checkout</button>
       </div>}
@@ -223,7 +229,7 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
           </label>)}
         </div>
         {/* Present the reviewed total and tax breakdown before recurring disclosure, consent, and submission in DOM and visual order. */}
-        {content.kind !== 'card' && <Review review={review} locale={locale} />}
+        {content.kind !== 'card' && <Review review={review} products={config.offer.products} locale={locale} />}
         {review.kind === 'ready' && review.disclosure && <section aria-label="Subscription renewal terms" data-rosca-disclosure=""
           data-disclosure-version={review.disclosure.disclosureVersion} data-disclosure-bytes={review.disclosure.byteLength}
           data-pricing-mode={review.disclosure.pricingMode}>

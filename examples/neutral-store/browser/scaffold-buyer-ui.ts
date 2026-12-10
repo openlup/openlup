@@ -164,14 +164,26 @@ export async function assertQuoteTermsPresented(page: Page, expected: {
   secondTotalText?: string;
   consentSelector: string;
   submitSelector: string;
+  timeoutMs?: number;
 }): Promise<void> {
+  const timeout = expected.timeoutMs !== undefined ? { timeout: expected.timeoutMs } : undefined;
   const summary = page.locator('[data-checkout-quote-summary]');
-  await expect(summary).toContainText(`Shipping${expected.shippingText}`);
-  await expect(summary.locator('[data-openlup-value="tax_amount"] dt')).toHaveText(expected.taxLabel);
-  await expect(summary.locator('[data-openlup-value="tax_amount"] dd')).toContainText(expected.taxText);
-  await expect(summary.locator('[data-openlup-value="payable_total"]')).toContainText(`Total${expected.totalText}`);
+  const shipping = summary.locator('[data-quote-shipping]');
+  const tax = summary.locator('[data-openlup-value="tax_amount"]');
+  const payable = summary.locator('[data-openlup-value="payable_total"]');
+  const recurring = summary.locator('[data-openlup-value="recurring_total"]');
+  await expect(shipping).toBeVisible(timeout);
+  await expect(shipping).toContainText(`Shipping${expected.shippingText}`, timeout);
+  await expect(tax).toBeVisible(timeout);
+  await expect(tax.locator('dt')).toBeVisible(timeout);
+  await expect(tax.locator('dt')).toHaveText(expected.taxLabel, timeout);
+  await expect(tax.locator('dd')).toBeVisible(timeout);
+  await expect(tax.locator('dd')).toContainText(expected.taxText, timeout);
+  await expect(payable).toBeVisible(timeout);
+  await expect(payable).toContainText(`Total${expected.totalText}`, timeout);
   if (expected.secondTotalText) {
-    await expect(summary).toContainText(`Next delivery${expected.secondTotalText}`);
+    await expect(recurring).toBeVisible(timeout);
+    await expect(recurring).toContainText(`Next delivery${expected.secondTotalText}`, timeout);
   }
   await assertDomAndVisualOrder(page, '[data-openlup-value="payable_total"]', expected.consentSelector);
   await assertDomAndVisualOrder(page, expected.consentSelector, expected.submitSelector);

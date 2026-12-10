@@ -74,6 +74,19 @@ main {
   text-decoration: underline;
 }
 
+.demo-banner,
+.demo-banner-guidance {
+  padding: 0.45rem clamp(1rem, 3vw, 2rem);
+  font-size: 0.9rem;
+  border-bottom: 1px solid var(--notice-border);
+  background: var(--notice-bg);
+  color: var(--ink);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.6rem;
+  align-items: baseline;
+}
+
 h1,
 h2,
 h3 {

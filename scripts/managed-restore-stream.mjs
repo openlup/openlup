@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { tokenizeSecurityDefinerStatements } from "./migrations/security-definer.ts";
 import { extractAclRoles, quoteIdent } from "./public-ci-managed-services.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
-import { equal, literal, PRIVILEGES, qualified } from "./managed-restore-catalog.mjs";
+import { equal, literal, PRIVILEGES, qualified, trigramGrantOption } from "./managed-restore-catalog.mjs";
 
 const MAX_STATEMENT = 8 * 1024 * 1024;
 export const identifier = (token) => token?.kind === "word" ? token.value.toLowerCase() : token?.kind === "quoted" ? token.value : null;
@@ -281,7 +281,11 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
       const statements = sqlTokens(text, reference);
       const tokens = statements[0] ?? [];
       // The statement kind and operand name the refusal; values never do.
-      const refuse = () => { throw new RestoreFailure("stream", identified(reference, statementIdentity(tokens))); };
+      // A CREATE TABLE refusal also names its failing clause (G1C-38).
+      const refuse = (clause) => {
+        const identity = statementIdentity(tokens);
+        throw new RestoreFailure("stream", identified(reference, identity && clause ? identity + " " + clause : identity));
+      };
       if (statements.length !== 1 || !symbol(statements[0].at(-1), ";")) refuse();
       checkClientTokens(tokens, refuse);
       const exact = text.slice(tokens[0].start, tokens.at(-1).end);
@@ -551,8 +555,11 @@ export function archiveGrammar({ objects, defaults = [], extensions, projectRole
           if (initial === "CREATE") {
             const tail = tokens.slice(operand.end, -1);
             const { definition } = operand.entry;
-            if (kind === "TABLE" && ((modifier === "UNLOGGED") !== (definition.persistence === "u")
-              || !admittedTable(text, tokens.at(-1).start, tail, operand, part, reference))) refuse();
+            if (kind === "TABLE") {
+              if ((modifier === "UNLOGGED") !== (definition.persistence === "u")) refuse();
+              const clause = refusedTableClause(text, tokens.at(-1).start, tail, operand, part, reference);
+              if (clause !== null) refuse(clause);
+            }
             if (kind === "VIEW" || kind === "MATERIALIZED VIEW") {
               const view = "AS " + definition.definition.trimEnd().replace(/;$/u, "")
                 + (kind === "MATERIALIZED VIEW" ? " WITH NO DATA" : "");
@@ -705,22 +712,29 @@ function compositeFields(tail, columns, reference) {
     } else if (symbol(tail[index], "(") || symbol(tail[index], "[")) depth += 1;
     else if (symbol(tail[index], ")") || symbol(tail[index], "]")) depth -= 1;
   }
-  return fields.length === ordered.length && ordered.every(({ key, definition: column }, index) => {
-    // pg_dump schema-qualifies every collation; the catalogue omits pg_catalog, which is always on the search path.
-    // A catalogue without the type's collation renders every collation and so refuses.
-    const collation = column.collation && column.collation !== column.typeCollation
-      ? (sqlTokens(column.collation, reference, { complete: false }).flat().some((token) => symbol(token, ".")) ? "" : "pg_catalog.") + column.collation : null;
-    return identifier(fields[index][0]) === key[3] && matchesSql(fields[index].slice(1), column.type + (collation ? " COLLATE " + collation : ""), reference);
-  });
+  return fields.length === ordered.length && ordered.every(({ key, definition: column }, index) =>
+    identifier(fields[index][0]) === key[3] && matchesSql(fields[index].slice(1), dumpedType(column, reference), reference));
 }
 
-function admittedTable(text, statementEnd, tail, operand, part, reference) {
+// A column or attribute type as pg_dump writes it: COLLATE appears exactly where
+// the collation differs from the type's collation, schema-qualified. The
+// catalogue omits pg_catalog, which is always on the search path. A catalogue
+// without the type's collation renders every collation and so refuses.
+function dumpedType(column, reference) {
+  if (!column.collation || column.collation === column.typeCollation) return column.type;
+  const qualified = sqlTokens(column.collation, reference, { complete: false }).flat().some((token) => symbol(token, "."));
+  return column.type + " COLLATE " + (qualified ? "" : "pg_catalog.") + column.collation;
+}
+
+// The clause of a CREATE TABLE that differs from the catalogue rendering, or
+// null when every clause matches. Names only, never values (G1C-38).
+function refusedTableClause(text, statementEnd, tail, operand, part, reference) {
   const close = closeParen(tail, 0);
-  if (close < 0) return false;
+  if (close < 0) return "shape";
   const { partitionKey } = operand.entry.definition;
   if (partitionKey ? close + 1 === tail.length
     || trimFrame(text.slice(tail[close].end, statementEnd)) !== "PARTITION BY " + partitionKey
-    : close + 1 !== tail.length) return false;
+    : close + 1 !== tail.length) return "partition key";
   let start = 1;
   let depth = 0;
   const seen = new Set();
@@ -732,31 +746,38 @@ function admittedTable(text, statementEnd, tail, operand, part, reference) {
       const isConstraint = word(field[0]) === "CONSTRAINT";
       const name = identifier(field[isConstraint ? 1 : 0]);
       const row = part(isConstraint ? "constraint" : "column", operand, name);
-      if (!row || seen.has(row)) return false;
+      const label = (isConstraint ? "constraint " : "column ") + name;
+      if (!row || seen.has(row)) return "unknown " + (name ?? "clause");
       seen.add(row);
       const column = row.definition;
       if (isConstraint) {
-        if (field.length < 3 || trimFrame(text.slice(field[1].end, fieldEnd)) !== column.sql) return false;
+        if (field.length < 3 || trimFrame(text.slice(field[1].end, fieldEnd)) !== column.sql) return label;
         continue;
       }
-      const type = column.type + (column.collation && column.collation !== '"default"' ? " COLLATE " + column.collation : "");
+      const type = dumpedType(column, reference);
       const nullability = column.notNull ? ["", " NOT NULL"] : [""];
       // A clause keyword starts only where the catalogue type ends, so a type named "generated" stays a type.
       const at = field.findIndex((token, position) => position > 1 && ["DEFAULT", "GENERATED"].includes(word(token))
         && !symbol(field[position - 1], ".") && matchesSql(field.slice(1, position), type, reference));
       if (at < 0) {
-        if (column.generated === "s" || !nullability.some((notNull) => matchesSql(field.slice(1), type + notNull, reference))) return false;
+        if (column.generated === "s") return label + " generated";
+        if (!nullability.some((notNull) => matchesSql(field.slice(1), type + notNull, reference))) {
+          // Only a NOT NULL the catalogue lacks, or lacks where it has one, is a nullability clause; anything else is the type.
+          const nullable = [type, type + " NOT NULL"].some((form) => matchesSql(field.slice(1), form, reference));
+          return label + (nullable ? " not null" : " type");
+        }
         continue;
       }
-      if (column.default === null || !matchesSql(field.slice(1, at), type, reference)) return false;
+      const clause = label + (word(field[at]) === "GENERATED" ? " generated" : " default");
+      if (column.default === null) return clause;
       const expression = column.generated === "s" ? "GENERATED ALWAYS AS (" + column.default + ") STORED"
         : "DEFAULT " + column.default;
       const operandText = word(field[at]) + " " + trimFrame(text.slice(field[at].end, fieldEnd));
-      if (!nullability.some((notNull) => operandText === expression + notNull)) return false;
+      if (!nullability.some((notNull) => operandText === expression + notNull)) return clause;
     } else if (symbol(tail[index], "(") || symbol(tail[index], "[")) depth += 1;
     else if (symbol(tail[index], ")") || symbol(tail[index], "]")) depth -= 1;
   }
-  return true;
+  return null;
 }
 
 function sequenceOptions({ type, start, increment, min, max, cache, cycle }) {
@@ -966,6 +987,11 @@ export function archiveToc(toc, roles, profile, objects, declared, providerSide 
   const handlerIds = new Set(providerSide.map(({ oid }) => "1255:" + oid));
   const handlerEntries = new Set(providerSide.flatMap(({ key: [, schema, name, signature], owner }) =>
     ["ACL", "COMMENT"].map((kind) => kind + " " + schema + " FUNCTION " + name + "(" + signature + ") " + owner)));
+  // The admitted trigram grant-option entry is not reproduced: its ACL entry is skipped (G1C-37).
+  // Off Cloud SQL the authority projection refuses that ACL before transport.
+  for (const { key: [, schema, name, signature], owner } of objects.filter((row) => trigramGrantOption(row, profile))) {
+    handlerEntries.add("ACL " + schema + " FUNCTION " + name + "(" + signature + ") " + owner);
+  }
   const allowed = [...roles, "-", "pg_database_owner"].sort((a, b) => b.length - a.length);
   const schemaIds = new Set(objects.filter(({ key }) => key[0] === "schema").map(({ oid }) => String(oid)));
   const keep = [];
