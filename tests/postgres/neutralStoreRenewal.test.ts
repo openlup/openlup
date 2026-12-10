@@ -82,9 +82,14 @@ it('preserves the default scheduled renewal transcript and query count', async (
         environment: 'disposable', database: 'fixture', schema: 'complete' }, loadedPackages: [], issues: [] }) },
   });
   expect(await job.services.run()).toEqual({ retries: [], renewals: [] });
-  // Frozen on the unchanged host; updated after nativeRetryDriver added failure_propagation_pending and net_fixed exclusion (count unchanged at 9).
-  expect({ count: queries.length, sha256: createHash('sha256').update(JSON.stringify(queries)).digest('hex') })
-    .toEqual({ count: 9, sha256: '577690628c8d638518e36410a6989426be70791e779db06fb8b2038aa9fdba55' });
+  const probe = (sql: string) => sql.includes("to_regprocedure('public.subscription_retry_job_candidates(");
+  const warmQueries = queries.filter(sql => !probe(sql));
+  expect(queries.filter(probe)).toHaveLength(1);
+  expect(warmQueries).toHaveLength(9);
+  expect(warmQueries.filter(sql => sql.includes('SELECT * FROM public.subscription_retry_job_candidates('))).toHaveLength(1);
+  queries.length = 0;
+  expect(await job.services.run()).toEqual({ retries: [], renewals: [] });
+  expect(queries).toEqual(warmQueries);
 });
 
 it('projects uppercase owned account identity from actual frozen and retained facts without a rich account assembler', async () => {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PaymentFailureClass } from "@openlup/core/payment";
-import { createPostgresRetryStore } from "./postgresRetryStore.js";
+import { createPostgresRetryStore, type NativeRetryPreparation } from "./postgresRetryStore.js";
 import { nativeInstant } from "./nativeInstant.js";
 import { subscriptionRecord, type NativeRenewalCodec, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { RenewalExecutionRequest, RenewalPaymentEvidence, RenewalPaymentRail, RenewalSettlementPort } from "./contracts/renewal.js";
@@ -47,9 +47,9 @@ export interface ProviderRenewalPaymentPorts {
       };
     }>;
   adapter: { readbackPort: { readPayment(input: { identity: { provider: string; intentRef: string; attemptRef: string; providerPaymentRef: string };
-    expectedMoney: { amountMinor: number; currency: string }; purpose: "recovery" }): Promise<
+    expectedMoney: { amountMinor: number; currency: string }; purpose: "recovery"; includeDiagnostic?: true }): Promise<
       { kind: "succeeded" | "failed" | "pending"; observedMoney: { amountMinor: number; currency: string }; providerOccurredAt: string | null; capturedAmountBasis?: "provider_capture_v1"; providerAccountRef?: string }
-      | { kind: "unknown" | "unsupported" | "absent" }> } };
+      | { kind: "unknown" | "unsupported" | "absent"; diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review" }> } };
   reconciliation: {
     recordEvidence(input: { idempotencyKey: string; provider: string; providerPaymentId: string | null; paymentIntentId: string;
       paymentAttemptId: string; localStatus: string; providerStatus: string; correctionStatus: "observed"; checkedAt: string;
@@ -204,28 +204,52 @@ export function createPostgresProviderRenewalBinding(input: {
     attemptId: string,
     executionKey: string,
     netFixed: boolean,
+    prepared?: NativeRetryPreparation,
   ) {
-    const history = subscriptionRecord((await db.query(
-      "SELECT public.commerce_checkout_payment_guidance_snapshot($1::uuid,$2::uuid,NULL::uuid) AS response",
-      [orderId, intentId],
-    )).rows[0]?.response);
-    const attempts = history.attempts as { id: string; createdAt: string }[] | undefined;
-    const createdAt = attempts?.find(value => value.id === attemptId)?.createdAt;
-    const occurredAt = createdAt ? nativeInstant(createdAt) : input.now();
-    await payments.control.applyPaymentResult({
-      idempotencyKey: `${executionKey}:result`,
-      paymentIntentId: intentId,
-      paymentEventId: null,
-      resultStatus: "failed",
-      occurredAt,
-      failureReason: "off_session_sca_required",
-      failureClass: "sca_required",
-      failureClassDecidedBy: "execution",
-    });
+    async function apply(executor: SubscriptionQueryExecutor, control: ProviderRenewalPaymentPorts["control"]) {
+      const history = subscriptionRecord((await executor.query(
+        "SELECT public.commerce_checkout_payment_guidance_snapshot($1::uuid,$2::uuid,NULL::uuid) AS response",
+        [orderId, intentId],
+      )).rows[0]?.response);
+      const attempts = history.attempts as { id: string; createdAt: string }[] | undefined;
+      const createdAt = attempts?.find(value => value.id === attemptId)?.createdAt;
+      await control.applyPaymentResult({
+        idempotencyKey: `${executionKey}:result`,
+        paymentIntentId: intentId,
+        paymentEventId: null,
+        resultStatus: "failed",
+        occurredAt: createdAt ? nativeInstant(createdAt) : input.now(),
+        failureReason: "off_session_sca_required",
+        failureClass: "sca_required",
+        failureClassDecidedBy: "execution",
+      });
+    }
+    if (prepared) {
+      // A null event uses the current payment attempt. Pin it again while
+      // holding the same aggregate lock that guards provider state changes.
+      const applied = await input.withTransaction(async executor => {
+        await executor.query("SELECT public.payment_provider_lock_aggregate($1::uuid)", [intentId]);
+        const exact = (await executor.query(`SELECT
+          active#>>'{paymentAttempt,id}'=$2::text AND active#>>'{paymentAttempt,status}'='requires_action'
+          AND active#>>'{paymentAttempt,idempotencyKey}'=$3::text
+          AND active#>>'{requestPayload,providerIdempotencyKey}'=$4::text
+          AND active#>>'{requestPayload,providerRequestFingerprint}'=$5::text
+          AND EXISTS (SELECT 1 FROM public.subscription_retry_obligations o
+            WHERE o.id=$6::uuid AND o.attempt_sequence=$7::integer AND o.state='prepared') AS exact
+          FROM public.payment_provider_attempt_read($1::uuid,NULL::uuid) active`,
+        [intentId, attemptId, prepared.request.idempotencyKey, prepared.request.providerIdempotencyKey,
+          prepared.request.providerRequestFingerprint, prepared.obligationId, prepared.attemptSequence])).rows[0];
+        if (exact?.exact !== true) return false;
+        await apply(executor, payments.controlFor(executor));
+        return true;
+      });
+      if (!applied) return false;
+    } else await apply(db, payments.control);
     if (!netFixed) {
       const obligation = await createPostgresRetryStore(db).read(operationId);
       if ((obligation?.retryAttempt ?? 1) >= 1) await handoff(intentId, attemptId);
     }
+    return true;
   }
   async function observe(
     intent: string,
@@ -234,16 +258,22 @@ export function createPostgresProviderRenewalBinding(input: {
     prefetched?: {
       operationRow?: Record<string, unknown>;
       attempt?: ProviderRenewalAttempt | null;
+      pinned?: { id: string | null; prepared: NativeRetryPreparation };
     },
   ): ReturnType<NativeRetryDriverOptions["payments"]["readOutcome"]> {
     const row = prefetched?.operationRow ?? (await operation(intent)).row;
     const netFixed = isNetFixedRow(row);
     const attempt = prefetched && "attempt" in prefetched ? prefetched.attempt : await payments.readAttempt(intent);
-    if (!attempt || attempt.paymentAttempt.provider !== payments.provider) throw new Error("payment_control_result_active_attempt_not_found");
-    const a = attempt.paymentAttempt, checkedAt = nativeInstant(input.now());
+    const checkedAt = nativeInstant(input.now());
     const empty: RenewalPaymentEvidence = { operationId: String(row.id), requestFingerprint: String(row.operation_fingerprint),
       status: "unknown", disposition: "ambiguous", eventKey: "", verifiedEvidenceRef: "", externalAttemptRef: remote,
       occurredAt: null, observedAt: checkedAt, firstRecordedAt: checkedAt, amountMinor: null, currency: null, reason: null };
+    const pinned = prefetched?.pinned;
+    if (pinned && (!pinned.id || attempt?.paymentAttempt.id !== pinned.id)) {
+      return { ...empty, externalAttemptRef: null, reason: "prepared_attempt_mismatch" };
+    }
+    if (!attempt || attempt.paymentAttempt.provider !== payments.provider) throw new Error("payment_control_result_active_attempt_not_found");
+    const a = attempt.paymentAttempt;
     if (attempt.captureReviewRequired) return { ...empty, reason: "provider_capture_manual_review" };
     if (a.status === "requires_action") {
       if (remote && a.providerAttemptId && a.providerAttemptId !== remote) throw new Error("subscription_renewal_provider_attempt_conflict");
@@ -252,8 +282,9 @@ export function createPostgresProviderRenewalBinding(input: {
       if (!executionKey || typeof providerKey !== "string" || typeof fingerprint !== "string") throw new Error("payment_provider_attempt_readback_invalid");
       const method = attempt.requestPayload.storedMethod;
       if (method && typeof method === "object") subscriptionRecord(method);
-      await applyRequiresActionAttempt(String(row.order_id), intent, String(row.id), a.id, executionKey, netFixed);
-      return observe(intent, remote, retry, { operationRow: row });
+      const applied = await applyRequiresActionAttempt(String(row.order_id), intent, String(row.id), a.id, executionKey, netFixed, pinned?.prepared);
+      if (!applied) return { ...empty, externalAttemptRef: null, reason: "prepared_attempt_mismatch" };
+      return observe(intent, remote, retry, { operationRow: row, ...(pinned ? { pinned } : {}) });
     }
     if (a.status === "failed") {
       const receipt = (await db.query(`SELECT r.receipt_key,r.input FROM public.subscription_retry_receipts r
@@ -271,8 +302,14 @@ export function createPostgresProviderRenewalBinding(input: {
     if (a.providerAttemptId !== remote) throw new Error("subscription_renewal_provider_attempt_conflict");
     const observed = await payments.adapter.readbackPort.readPayment({ identity: { provider: payments.provider,
       intentRef: intent, attemptRef: a.id, providerPaymentRef: remote },
-    expectedMoney: { amountMinor: attempt.amountMinor, currency: attempt.currency }, purpose: "recovery" });
-    if (!["succeeded", "failed", "pending"].includes(observed.kind) || !("observedMoney" in observed)) return empty;
+    expectedMoney: { amountMinor: attempt.amountMinor, currency: attempt.currency }, purpose: "recovery", includeDiagnostic: true });
+    if (!["succeeded", "failed", "pending"].includes(observed.kind) || !("observedMoney" in observed)) {
+      const issue = observed.kind === "unknown" ? observed.diagnostic : undefined;
+      if (issue === "capture_review") return { ...empty, reason: "provider_capture_manual_review" };
+      if (issue === "money_mismatch") return { ...empty, reason: "provider_money_mismatch" };
+      if (issue === "identity_mismatch") return { ...empty, reason: "prepared_attempt_mismatch" };
+      return empty;
+    }
     if (observed.observedMoney.amountMinor !== attempt.amountMinor || observed.observedMoney.currency !== attempt.currency) throw new Error("subscription_renewal_provider_money_mismatch");
     // A provider time remains nullable. Neither the clock nor checkedAt repairs it.
     const occurredAt = observed.providerOccurredAt ? nativeInstant(observed.providerOccurredAt) : null;
@@ -316,7 +353,7 @@ export function createPostgresProviderRenewalBinding(input: {
         if (current?.settlementStatus !== "settled") return empty;
       }
     }
-    if (retry && observed.kind === "failed") return observe(intent, remote, true, { operationRow: row });
+    if (retry && observed.kind === "failed") return observe(intent, remote, true, { operationRow: row, ...(pinned ? { pinned } : {}) });
     return { ...empty, status: observed.kind, disposition: "observed", eventKey: `${key}:recovery`,
       verifiedEvidenceRef: recorded.reconciliationId, occurredAt, amountMinor: observed.observedMoney.amountMinor,
       currency: observed.observedMoney.currency, reason: observed.kind === "failed" ? "provider_failed" : null };
@@ -369,8 +406,21 @@ export function createPostgresProviderRenewalBinding(input: {
   const retryPayments: NativeRetryDriverOptions["payments"] = {
     execute: rail.execute,
     async readOutcome(prepared) {
-      const a = await payments.readAttempt(prepared.settlementIntentId);
-      return observe(prepared.settlementIntentId, a?.paymentAttempt.providerAttemptId ?? null, true, { attempt: a });
+      const intent = prepared.settlementIntentId, { request } = prepared;
+      const a = await payments.readAttempt(intent);
+      if (!a || a.paymentAttempt.provider !== payments.provider) throw new Error("payment_control_result_active_attempt_not_found");
+      const matches = a.paymentAttempt.idempotencyKey === request.idempotencyKey
+        && a.requestPayload.providerIdempotencyKey === request.providerIdempotencyKey
+        && a.requestPayload.providerRequestFingerprint === request.providerRequestFingerprint
+        && a.orderId === request.orderRef && a.amountMinor === request.amountMinor && a.currency === request.currency;
+      // A fresh synchronous decline has already transitioned to waiting;
+      // it can still return the exact recorded outcome for this generation.
+      const current = matches && (await db.query(`SELECT id FROM public.subscription_retry_obligations
+        WHERE id=$1::uuid AND settlement_intent_id=$2::uuid AND attempt_sequence=$3::integer
+          AND (state='prepared' OR ($4::boolean AND state='waiting'))`,
+      [prepared.obligationId, intent, prepared.attemptSequence, !prepared.replayed && a.paymentAttempt.status === "failed"])).rows.length === 1;
+      return observe(intent, current ? a.paymentAttempt.providerAttemptId : null, true,
+        { attempt: a, pinned: { id: current ? a.paymentAttempt.id : null, prepared } });
     },
   };
   function composeWebhook<C extends ProviderRenewalWebhookControl>(event: ProviderRenewalWebhook, control: C): Omit<C, "applyPaymentResult"> & { applyPaymentResult: NonNullable<ProviderRenewalWebhookControl["applyPaymentResult"]> } {

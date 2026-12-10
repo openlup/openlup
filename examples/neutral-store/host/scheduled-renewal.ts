@@ -14,6 +14,7 @@ import {
   createPostgresSubscriptionAutoResume,
   createPostgresLifecycleMessages,
   createPostgresSubscriptionWinback,
+  type NativeRetryDiagnosticReason,
   type NativeRetryDriverOptions,
 } from '@openlup/platform/subscriptions';
 import type { RenewalDynamicTaxPort, RenewalPaymentRail, RenewalSettlementPort } from '@openlup/platform/subscriptions/contracts';
@@ -21,7 +22,7 @@ import type { RenewalFailureHandoffPort } from '@openlup/platform/subscriptions/
 import { createPostgresRenewalReservationPort } from '@openlup/platform/inventory';
 import type { StoreConfig } from '../shared/config.ts';
 import { assertRenewalConfig, assertSubscriptionCare } from '../shared/renewal-config.ts';
-import { createRenewalJob, renewalLedgerReady } from './renewal-job.ts';
+import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createPaidMailHost } from './paid-mail.ts';
 import { createStarterPersonalDataRegistry } from './native-composition.ts';
@@ -54,10 +55,23 @@ export interface ScheduledRenewalOptions {
   searchPaymentIntentsByMetadata?: (input: { key: string; value: string; limit: number }) => Promise<{ ids: string[] }>;
   dynamicTax?: RenewalDynamicTaxPort;
   taxLifecycle?: UsTaxLifecycleBridge;
+  diagnostics?: boolean;
   now?: () => string;
   capture?: PrivateCapture;
   publicOrigin?: string;
 }
+
+const retryNextStep = {
+  provider_pending: 'wait_for_provider_result',
+  provider_evidence_unavailable: 'check_provider_readback',
+  provider_attempt_missing: 'review_attempt_identity',
+  provider_capture_manual_review: 'review_capture',
+  provider_money_mismatch: 'check_payment_identity_and_amount',
+  prepared_receipt_missing: 'review_preparation_receipt',
+  prepared_attempt_mismatch: 'review_attempt_identity',
+  recovery_requires_review: 'review_recovery',
+  retry_row_failed: 'inspect_renewal_job_error',
+} satisfies Record<NativeRetryDiagnosticReason, string>;
 
 /** One invocation from the existing lifecycle command; construction starts no scheduler. */
 export async function runScheduledRenewal(
@@ -80,7 +94,10 @@ export async function runScheduledRenewal(
       ...(options.capture ? { capture: options.capture } : {}),
       ...(publicOrigin ? { publicOrigin } : {}),
     }).run();
-    if (!config.renewal.enabled) return { kind: 'refused' as const, code: 'disabled', paidMail };
+    if (!config.renewal.enabled) return {
+      kind: 'refused' as const, code: 'disabled', paidMail,
+      ...(options.diagnostics ? { diagnostics: { state: 'disabled' as const } } : {}),
+    };
     const withSession = async <T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> => {
       const db = await pool.connect(); try { return await work(db); } finally { db.release(); }
     };
@@ -236,6 +253,7 @@ export async function runScheduledRenewal(
         policy,
         ...(dynamicTax ? { dynamicTax } : {}),
         retry: providerRail ? providerRail.subscriptionPorts.retry : sandbox.retry,
+        retryDiagnostics: options.diagnostics,
         failureTemplate: config.purchase.sandbox.dunningTemplateSlug,
         recoveryPath: config.purchase.sandbox.recoveryUrlPath,
         workerId: `starter:${config.id}`,
@@ -256,7 +274,16 @@ export async function runScheduledRenewal(
         },
       },
     });
-    return { ...await binding.services.run(), paidMail };
+    const result = await binding.services.run();
+    if (!options.diagnostics) return { ...result, paidMail };
+    if (result === null) return { paidMail, diagnostics: { state: 'busy' as const } };
+    if ('kind' in result) return { ...result, paidMail, diagnostics: { state: 'refused' as const } };
+    const counts = summarizeRenewalRun(result);
+    const state = counts.errors > 0 ? 'row_failure' : counts.checked === 0 ? 'idle' : 'completed';
+    const retries = result.retries.map(retry => retry.reason
+      ? { ...retry, nextStep: retryNextStep[retry.reason] }
+      : retry);
+    return { ...result, retries, paidMail, diagnostics: { state, ...counts } };
   } finally {
     await pool.end();
   }

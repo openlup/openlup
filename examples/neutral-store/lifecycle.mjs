@@ -493,7 +493,11 @@ if (command === 'refusals') {
     } else {
       const { selectConfiguration } = await import('./owned/store.config.ts');
       const { parseHostArguments, assertConfig } = await import('./shared/config.ts');
-      const options = parseHostArguments(args, false), config = selectConfiguration(options.configuration);
+      const diagnostics = command === 'renewal' && args.includes('--diagnostics');
+      if (diagnostics && args.indexOf('--diagnostics') !== args.lastIndexOf('--diagnostics'))
+        throw starterDiagnostic('starter_argument_duplicate');
+      const hostArgs = diagnostics ? args.filter(arg => arg !== '--diagnostics') : args;
+      const options = parseHostArguments(hostArgs, false), config = selectConfiguration(options.configuration);
       assertConfig(config);
       const connectionString = runtimeConnectionString(options.databaseUrl);
       if (!connectionString) throw new Error('starter_runtime_connection_required');
@@ -506,7 +510,7 @@ if (command === 'refusals') {
         finally { await pool.end(); }
       } else {
         const { runScheduledCare, runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
-        const result = command === 'renewal' ? await runScheduledRenewal(connectionString, config)
+        const result = command === 'renewal' ? await runScheduledRenewal(connectionString, config, { diagnostics })
           : await runScheduledCare(connectionString, config, { publicOrigin });
         process.stdout.write(JSON.stringify(result) + '\n');
       }
@@ -574,7 +578,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> [--diagnostics] | down | verify | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

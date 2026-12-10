@@ -9,6 +9,11 @@ export function tablesForRenewalUpgradeCohort<T extends string>(tables: readonly
 }
 
 export const subscriptionsDomain = {
+  outsideProfile: {
+    // Poll deadlines and admission turns are transient scheduler work, not receipts.
+    "public.subscription_retry_readback_leases": { disposition: "rebuildable", preserveTarget: false },
+    "public.subscription_retry_queue_turns": { disposition: "rebuildable", preserveTarget: false },
+  },
   owned: {
     renewalOccurrences: [
       "subscription_cycle_occurrences",

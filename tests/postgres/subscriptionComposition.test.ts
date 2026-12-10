@@ -215,6 +215,46 @@ it("a committed retry preparation reconciles the exact attempt without executing
   await unchangedIdentity(h.pool, f);
 });
 
+it("skips a fresh dispatch readback after another population takes over its expired deadline", async () => {
+  const f = await renewal(h.pool), b = bind(f);
+  b.decline();
+  expect(await b.binding.services.run()).toMatchObject({ renewals: [{ status: "refused" }] });
+  const now = later(26), leaseExpires = new Date(Date.parse(now) + 30_000).toISOString();
+  let enterDispatch!: () => void;
+  let releaseDispatch!: () => void;
+  const dispatchEntered = new Promise<void>(resolve => { enterDispatch = resolve; });
+  const dispatchReleased = new Promise<void>(resolve => { releaseDispatch = resolve; });
+  const execute = vi.fn(async () => {
+    enterDispatch();
+    await dispatchReleased;
+    return { status: "pending" as const, externalAttemptRef: "fresh-attempt" };
+  });
+  const pendingEvidence = async (preparation: { attemptSequence: number }) => ({
+    ...await b.retryOptions.payments.readOutcome(preparation), status: "pending" as const, disposition: "ambiguous" as const,
+  });
+  const originalRead = vi.fn(pendingEvidence), replacementRead = vi.fn(pendingEvidence), replacementDispatch = vi.fn();
+  const suffix = randomUUID();
+  const fresh = createNativeRetryDriver({ ...b.retryOptions, population: `dispatch:${suffix}`,
+    payments: { execute, readOutcome: originalRead } }).run(now, 1);
+  const replacement = createNativeRetryDriver({ ...b.retryOptions, population: `replacement:${suffix}`,
+    payments: { execute: replacementDispatch, readOutcome: replacementRead } });
+  try {
+    await Promise.race([dispatchEntered, fresh.then(() => { throw new Error("retry_finished_before_dispatch_barrier"); })]);
+    expect(await replacement.run(now, 1)).toEqual([]);
+    expect(replacementRead).not.toHaveBeenCalled();
+    expect(await replacement.run(leaseExpires, 1)).toEqual([{ operationId: f.operation, status: "awaiting_provider" }]);
+    expect(await replacement.run(leaseExpires, 1)).toEqual([]);
+    expect(replacementRead).toHaveBeenCalledTimes(1);
+  } finally {
+    releaseDispatch();
+    await fresh;
+  }
+  expect(await fresh).toEqual([]);
+  expect(originalRead).not.toHaveBeenCalled();
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(replacementDispatch).not.toHaveBeenCalled();
+});
+
 it.each(["paid_cycle", "settled_intent"] as const)("the retry driver filters %s before LIMIT without starving unpaid work", async kind => {
   const stale: Renewal[] = [];
   for (let n = 0; n < 2; n++) {
@@ -233,6 +273,126 @@ it.each(["paid_cycle", "settled_intent"] as const)("the retry driver filters %s 
   expect(b.execute).toHaveBeenCalledTimes(1);
   for (const prior of stale) expect(await createPostgresRetryStore(h.pool).read(prior.operation)).toMatchObject({ state: "waiting" });
   for (const fixture of [...stale, f]) await unchangedIdentity(h.pool, fixture);
+});
+
+it("shares one slot or two among saturated retry lanes across restarted drivers", async () => {
+  const fixtures = new Map<string, { f: Renewal; b: ReturnType<typeof bind>; method: string }>();
+  const prepared = new Set<string>();
+  const store = createPostgresRetryStore(h.pool);
+  const scope = `fixture:retry-rotation:${randomUUID()}`;
+  const now = later(26);
+  for (let index = 0; index < 4; index++) {
+    const f = await nativeRenewal(h.pool), b = bind(f), method = `fixture-method:${f.subscription}`;
+    await recordRenewalMethod(h.pool, f, method);
+    fixtures.set(f.subscription, { f, b, method });
+    b.method(method);
+    b.decline();
+    expect(await b.binding.services.run()).toMatchObject({ renewals: [{ status: "refused" }] });
+  }
+  for (const { f, method } of [...fixtures.values()].slice(0, 2)) {
+    const original = (await store.read(f.operation))!;
+    await store.prepare(f.operation, `prepare:${f.operation}`, { ...request({ ...f, original }), paymentMethodRef: method }, now);
+    prepared.add(f.operation);
+  }
+  const interrupted = await nativeRenewal(h.pool), interruptedBinding = bind(interrupted);
+  fixtures.set(interrupted.subscription, { f: interrupted, b: interruptedBinding, method: "unused-for-propagation" });
+  await prepareOriginal(h.pool, interrupted);
+  const failureKey = `interrupted:${interrupted.operation}`;
+  await store.applyFailure(interrupted.operation, failureKey, failure(0, later(10)));
+  expect(await store.failureProgress(interrupted.operation, failureKey)).toEqual({ replayed: true, caseAdvanced: false });
+  const first = [...fixtures.values()][0]!.b;
+  const dispatch = vi.fn(async () => ({ status: "pending" as const, externalAttemptRef: "fresh-attempt" }));
+  const sqlErrors: unknown[] = [];
+  const observe = vi.fn(async () => { throw new Error("simulate worker loss after claim"); });
+  const create = (population: string, admittedLanes?: number[]) => createNativeRetryDriver({
+    ...first.retryOptions, population,
+    executor: { async query(sql, values) {
+      try {
+        const result = await first.retryOptions.executor.query(sql, values);
+        if (!admittedLanes || !sql.includes("SELECT * FROM public.subscription_retry_job_candidates(")) return result;
+        // Observe actual SQL admission without consuming these same fixtures.
+        admittedLanes.push(...result.rows.map(row => {
+          const operation = String(row.renewal_operation_id);
+          return prepared.has(operation) ? 0 : operation === interrupted.operation ? 2 : 1;
+        }));
+        return { rows: [] };
+      } catch (error) { sqlErrors.push(error); throw error; }
+    } },
+    decode: wire => fixtures.get(String(wire.subscriptionId))!.b.codec.decode(wire),
+    readFrozenMandate: async snapshot => ({ authorized: true, authorizationRef: snapshot.authorizationRef,
+      paymentMethodRef: fixtures.get(snapshot.subscriptionId)!.method }),
+    retryInput: (snapshot, row) => fixtures.get(snapshot.subscriptionId)!.b.retryOptions.retryInput(snapshot, row),
+    payments: { execute: dispatch, readOutcome: observe },
+  });
+  expect(await create(scope).run(now, 0)).toEqual([]);
+  const admittedLanes: number[] = [];
+  for (let run = 0; run < 3; run++) await create(`${scope}:limit-two`, admittedLanes).run(now, 2);
+  expect(admittedLanes).toEqual([0, 1, 1, 2, 2, 0]);
+  const [firstResult] = await create(scope).run(now, 1, { diagnostics: true });
+  expect(prepared.has(firstResult.operationId)).toBe(true);
+  expect(firstResult).toMatchObject({ status: "error", reason: "retry_row_failed" });
+  expect(dispatch).not.toHaveBeenCalled();
+  expect((await h.pool.query(`SELECT last_lane FROM public.subscription_retry_queue_turns WHERE population=$1`, [scope])).rows)
+    .toEqual([{ last_lane: 0 }]);
+  await create(`${scope}:another`).run(now, 1);
+  // A different scope's readback cannot advance this scope's durable choice.
+  const [next] = await create(scope).run(now, 1, { diagnostics: true });
+  expect(prepared.has(next.operationId)).toBe(false);
+  expect(sqlErrors).toEqual([]);
+  expect(next).toMatchObject({ status: "error", reason: "retry_row_failed" });
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect((await h.pool.query(`SELECT last_lane FROM public.subscription_retry_queue_turns WHERE population=$1`, [scope])).rows)
+    .toEqual([{ last_lane: 1 }]);
+  expect((await h.pool.query(`SELECT leased.available_at FROM public.subscription_retry_readback_leases leased
+    JOIN public.subscription_retry_obligations o ON o.id=leased.obligation_id WHERE o.renewal_operation_id=$1`,
+  [firstResult.operationId])).rows).toEqual([{ available_at: new Date(Date.parse(now) + 30_000) }]);
+  expect(await store.read(firstResult.operationId)).toMatchObject({ state: "prepared", externalAttemptSequence: 1 });
+  expect(await create(scope).run(now, 1)).toEqual([]);
+  expect(await store.failureProgress(interrupted.operation, failureKey)).toEqual({ replayed: true, caseAdvanced: true });
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect((await h.pool.query(`SELECT last_lane FROM public.subscription_retry_queue_turns WHERE population=$1`, [scope])).rows)
+    .toEqual([{ last_lane: 2 }]);
+});
+
+it.each(["missing", "mismatched"] as const)("holds a prepared head with a %s receipt so the next row is observed", async damaged => {
+  const store = createPostgresRetryStore(h.pool), now = later(26);
+  const fixtures = new Map<string, { fixture: Renewal; host: ReturnType<typeof bind>; method: string }>();
+  for (let index = 0; index < 2; index++) {
+    const fixture = await nativeRenewal(h.pool), host = bind(fixture), method = `fixture-method:${fixture.subscription}`;
+    await recordRenewalMethod(h.pool, fixture, method);
+    host.method(method);
+    host.decline();
+    expect(await host.binding.services.run()).toMatchObject({ renewals: [{ status: "refused" }] });
+    fixtures.set(fixture.subscription, { fixture, host, method });
+  }
+  for (const { fixture, method } of fixtures.values()) {
+    const original = (await store.read(fixture.operation))!;
+    await store.prepare(fixture.operation, `prepare:${fixture.operation}`,
+      { ...request({ ...fixture, original }), paymentMethodRef: method }, now);
+  }
+  const { rows: [head, next] } = await h.pool.query(`SELECT o.id,o.renewal_operation_id FROM public.subscription_retry_obligations o
+    JOIN public.subscriptions s ON s.id=o.subscription_id WHERE s.status='active' ORDER BY o.id`);
+  if (damaged === "missing") {
+    await h.pool.query("DELETE FROM public.subscription_retry_receipts WHERE obligation_id=$1 AND kind='prepare'", [head.id]);
+  } else {
+    await h.pool.query(`UPDATE public.subscription_retry_receipts SET result=jsonb_set(result,'{attemptSequence}','99')
+      WHERE obligation_id=$1 AND kind='prepare'`, [head.id]);
+  }
+  const execute = vi.fn(), readOutcome = vi.fn(async () => { throw new Error("simulated unavailable provider"); });
+  const options = { ...[...fixtures.values()][0]!.host.retryOptions, population: `fixture:malformed:${randomUUID()}`,
+    decode: (wire: Record<string, unknown>) => fixtures.get(String(wire.subscriptionId))!.host.codec.decode(wire),
+    payments: { execute, readOutcome } };
+  expect(await createNativeRetryDriver(options).run(now, 1, { diagnostics: true })).toEqual([{
+    operationId: head.renewal_operation_id,
+    ...(damaged === "missing" ? { status: "error", reason: "prepared_receipt_missing" }
+      : { status: "awaiting_provider", reason: "prepared_attempt_mismatch" }),
+  }]);
+  expect(readOutcome).not.toHaveBeenCalled();
+  expect(await createNativeRetryDriver(options).run(now, 1)).toEqual([{ operationId: next.renewal_operation_id, status: "error" }]);
+  expect(readOutcome).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ obligationId: next.id, attemptSequence: 1 }), expect.anything());
+  expect(execute).not.toHaveBeenCalled();
+  expect((await h.pool.query(`SELECT attempt_sequence,available_at FROM public.subscription_retry_readback_leases WHERE obligation_id=$1`,
+    [head.id])).rows).toEqual([{ attempt_sequence: 1, available_at: new Date(Date.parse(now) + 30_000) }]);
 });
 
 it("every composed schema probe resolves its own installed object without assuming the M10 suffix is last", async () => {

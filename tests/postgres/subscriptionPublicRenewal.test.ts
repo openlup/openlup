@@ -634,8 +634,11 @@ it("refuses an invalid operation UUID in outcome evidence without settlement or 
   expect(recovery.execute).toHaveBeenCalledTimes(1);
   expect(await store.read(first.operationId)).toMatchObject({ state: "prepared" });
   expect((await runtime.query("SELECT status FROM public.commerce_settlement_intents WHERE id=$1", [row.settlementIntentId])).rows[0].status).toBe("failed");
+  const readbackAt = new Date(Date.parse(retryAt) + 30_000).toISOString();
+  // The scheduler advances while the observed provider event keeps its time.
   const next = retryDriver(d, "succeeded", retryAt);
-  expect(await next.driver.run(retryAt, 50)).toEqual([{ operationId: first.operationId, status: "succeeded" }]);
+  expect(await next.driver.run(retryAt, 50)).toEqual([]);
+  expect(await next.driver.run(readbackAt, 50)).toEqual([{ operationId: first.operationId, status: "succeeded" }]);
   expect(next.execute).not.toHaveBeenCalled();
 });
 
@@ -688,27 +691,49 @@ it("never redispatches an ambiguous prepared retry, accepts matching late eviden
   expect(await wrongMethod.driver.run(retryAt, 50)).toEqual([{ operationId: first.operationId, status: "frozen_mandate_mismatch" }]);
   expect(wrongMethod.execute).not.toHaveBeenCalled(); expect(await allPublicRows(admin)).toEqual(refusedBefore);
   const pending = retryDriver(d, "ambiguous", retryAt);
-  const raced = await Promise.all([pending.driver.run(retryAt, 50), pending.driver.run(retryAt, 50)]);
-  // A contender may have selected its receipt projection before the other
-  // committed prepare. The donor reports that stale read as a row-local error;
-  // the durable fence and the next exact read, not both status strings, matter.
-  expect(raced.flat().every(row => row.operationId === first.operationId && ["awaiting_provider", "error"].includes(row.status))).toBe(true);
-  expect(raced.flat()).toContainEqual({ operationId: first.operationId, status: "awaiting_provider" });
+  const dispatchEntered = signal(), allowDispatch = signal();
+  const initialRead = vi.fn(pending.options.payments.readOutcome);
+  const dispatching = api.createNativeRetryDriver({ ...pending.options, population: "retry-dispatch-witness", payments: {
+    ...pending.options.payments, readOutcome: initialRead, async execute(input) {
+      dispatchEntered.resolve();
+      await allowDispatch.promise;
+      return pending.execute(input);
+    },
+  } }).run(retryAt, 50);
+  const afterContentionAt = new Date(Date.parse(retryAt) + 30_000).toISOString();
+  const afterContention = retryDriver(d, "ambiguous", afterContentionAt);
+  const contenderRead = vi.fn(afterContention.options.payments.readOutcome);
+  const contender = api.createNativeRetryDriver({ ...afterContention.options, population: "retry-poll-witness",
+    payments: { ...afterContention.options.payments, readOutcome: contenderRead } });
+  try {
+    await Promise.race([dispatchEntered.promise, dispatching.then(() => { throw new Error("retry_finished_before_dispatch_barrier"); })]);
+    expect(await store.read(first.operationId)).toMatchObject({ state: "prepared", externalAttemptSequence: 1 });
+    await runtime.query("SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1 FOR UPDATE NOWAIT", [first.operationId]);
+    expect(await contender.run(retryAt, 50)).toEqual([]);
+    expect(contenderRead).not.toHaveBeenCalled();
+    expect(initialRead).not.toHaveBeenCalled();
+  } finally {
+    allowDispatch.resolve();
+    await dispatching;
+  }
+  expect(await dispatching).toEqual([{ operationId: first.operationId, status: "awaiting_provider" }]);
   expect(pending.execute).toHaveBeenCalledTimes(1);
-  expect(await store.read(first.operationId)).toMatchObject({ state: "prepared", externalAttemptSequence: 1 });
-  const afterContention = retryDriver(d, "ambiguous", retryAt);
-  expect(await afterContention.driver.run(retryAt, 50)).toEqual([{ operationId: first.operationId, status: "awaiting_provider" }]);
+  expect(initialRead).toHaveBeenCalledTimes(1);
+  expect(await contender.run(retryAt, 50)).toEqual([]);
+  expect(await contender.run(afterContentionAt, 50)).toEqual([{ operationId: first.operationId, status: "awaiting_provider" }]);
+  expect(await contender.run(afterContentionAt, 50)).toEqual([]);
+  expect(contenderRead).toHaveBeenCalledTimes(1);
   expect(afterContention.execute).not.toHaveBeenCalled();
   const prepared = (await runtime.query("SELECT receipt_key,input,result FROM public.subscription_retry_receipts WHERE obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1) AND kind='prepare'", [first.operationId])).rows[0];
   await expect(store.prepare(first.operationId, `other-key:${first.operationId}`, prepared.input, days(retryAt, 1))).rejects.toThrow("ambiguous");
   await expect(store.prepare(first.operationId, prepared.receipt_key, { ...prepared.input, paymentMethodRef: "changed" }, retryAt)).rejects.toMatchObject({ code: "23505" });
   await restartDatabase();
   expect(await freshRetryReadback(first.operationId, days(retryAt, 1))).toEqual({ results: [{ operationId: first.operationId, status: "awaiting_provider" }], executions: 0, reads: 1 });
-  // New driver instances reconstruct only persisted preparation, never execute.
+  // New driver instances skip an already polled generation until its persisted deadline.
   const before = await allPublicRows(admin);
   for (let n = 0; n < 2; n++) {
     const restarted = retryDriver(d, "ambiguous", days(retryAt, 1));
-    expect(await restarted.driver.run(days(retryAt, 1), 50)).toEqual([{ operationId: first.operationId, status: "awaiting_provider" }]);
+    expect(await restarted.driver.run(days(retryAt, 1), 50)).toEqual([]);
     expect(restarted.execute).not.toHaveBeenCalled();
   }
   expect(await allPublicRows(admin)).toEqual(before);
@@ -818,7 +843,8 @@ it("captures populated retry, token, destination and draft rows, restores cleanl
   const profile = new Set<string>(connectedNativeStoreTables), outside: string[] = [];
   const relations = (await admin.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows;
   for (const { tablename } of relations) {
-    if (profile.has(tablename) || tablename === "platform_schema_migrations" || tablename === requiredPrivacyDeclarationTable) continue;
+    if (profile.has(tablename) || tablename === "platform_schema_migrations" || tablename === requiredPrivacyDeclarationTable
+      || tablename === "subscription_retry_readback_leases" || tablename === "subscription_retry_queue_turns") continue;
     const identifier = String(tablename).replaceAll('"', '""');
     if ((await admin.query(`SELECT 1 FROM public."${identifier}" LIMIT 1`)).rows.length) outside.push(tablename);
   }
@@ -833,6 +859,11 @@ it("captures populated retry, token, destination and draft rows, restores cleanl
   expect(duty.renewalAttachment).toBe("pending");
   const before = await allPublicRows(admin), packet = await captureStore(admin, "public-renewal-source");
   expect(packet.requiredPrivacyContributorIds).toEqual(await readPrivacyDeclarationCensus(admin));
+  for (const table of ["subscription_retry_readback_leases","subscription_retry_queue_turns"]) {
+    expect(packet.outsideProfileCensus).toContainEqual(expect.objectContaining({
+      relation: `public.${table}`, disposition: "rebuildable",
+    }));
+  }
   expect(await allPublicRows(admin)).toEqual(before);
   for (const table of [...tables, "commerce_destinations", "commerce_destination_bindings", "commerce_order_draft_receipts"]) {
     const index = packet.owned.findIndex(relation => relation.table === table), relation = packet.owned[index]!;
@@ -1114,25 +1145,34 @@ it.each(["sourceReference", "attemptRef", "externalAttemptRef", "all"] as const)
     try { return await executor.query(sql, values); } catch (error) { errors.push(error as { code?: string; message?: string }); throw error; }
   } };
   const before = await allPublicRows(admin);
+  delete before.subscription_retry_readback_leases;
+  let readbackAt = new Date(Date.parse(retryAt) + 30_000).toISOString();
+  async function expectFinancialRowsUnchanged() {
+    const actual = await allPublicRows(admin);
+    delete actual.subscription_retry_readback_leases;
+    expect(actual).toEqual(before);
+  }
   for (const key of ["sourceReference", "attemptRef"] as const) {
     const refused = api.createNativeRetryDriver({ ...original, executor: guarded,
       payments: { ...original.payments, readOutcome: async () => ({ ...evidence, sourceEvidence: { ...evidence.sourceEvidence!, [key]: randomUUID() } }) } });
-    expect(await refused.run(retryAt, 50)).toEqual([{ operationId: first.operationId, status: "error" }]);
+    expect(await refused.run(readbackAt, 50)).toEqual([{ operationId: first.operationId, status: "error" }]);
     expect(errors.at(-1)).toMatchObject({ code: "22023", message: "wrong_attempt" });
-    expect(await allPublicRows(admin)).toEqual(before);
+    await expectFinancialRowsUnchanged();
+    readbackAt = new Date(Date.parse(readbackAt) + 30_000).toISOString();
   }
   const upper = { ...evidence, sourceEvidence: { ...evidence.sourceEvidence! } };
   if (field === "all" || field === "externalAttemptRef") upper.externalAttemptRef = evidence.externalAttemptRef!.toUpperCase();
   for (const key of ["sourceReference", "attemptRef"] as const) if (field === "all" || field === key) upper.sourceEvidence[key] = evidence.sourceEvidence![key].toUpperCase();
   if (field !== "externalAttemptRef") {
     const refused = api.createNativeRetryDriver({ ...original, executor: guarded, payments: { ...original.payments, readOutcome: async () => upper } });
-    expect(await refused.run(retryAt, 50)).toEqual([{ operationId: first.operationId, status: "error" }]);
+    expect(await refused.run(readbackAt, 50)).toEqual([{ operationId: first.operationId, status: "error" }]);
     expect(errors.at(-1)).toMatchObject({ code: "22023", message: "wrong_attempt" });
-    expect(await allPublicRows(admin)).toEqual(before);
+    await expectFinancialRowsUnchanged();
+    readbackAt = new Date(Date.parse(readbackAt) + 30_000).toISOString();
     upper.sourceEvidence = { ...evidence.sourceEvidence! };
   }
   const finish = api.createNativeRetryDriver({ ...original, payments: { ...original.payments, readOutcome: async () => upper } });
-  expect(await finish.run(retryAt, 50)).toEqual([{ operationId: first.operationId, status: "succeeded" }]);
+  expect(await finish.run(readbackAt, 50)).toEqual([{ operationId: first.operationId, status: "succeeded" }]);
   expect(await store.read(first.operationId)).toMatchObject({ state: "recovered", externalAttemptSequence: 1 });
   expect((await runtime.query(`SELECT
     (SELECT count(*)::integer FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND outcome='captured') AS captures,
@@ -1281,8 +1321,9 @@ it("accepts uppercase prepare ids, replays once, and preserves a historical raw 
   expect(await driver.run(row.nextRetryAt!, 50)).toEqual([{ operationId: first.operationId, status: "awaiting_provider" }]);
   const receipt = (await runtime.query("SELECT receipt_key,input FROM public.subscription_retry_receipts WHERE obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1) AND kind='prepare'", [first.operationId])).rows[0];
   expect(receipt.input).toMatchObject({ paymentIntentId: row.settlementIntentId, orderRef: row.orderId });
-  const before = await allPublicRows(admin);
   expect(await driver.run(row.nextRetryAt!, 50)).toEqual([{ operationId: first.operationId, status: "awaiting_provider" }]);
+  const before = await allPublicRows(admin);
+  expect(await driver.run(row.nextRetryAt!, 50)).toEqual([]);
   expect(await allPublicRows(admin)).toEqual(before); expect(recovery.execute).toHaveBeenCalledTimes(1);
   const historical = { ...receipt.input, paymentMethodRef: randomUUID().toUpperCase() };
   await admin.query("UPDATE public.subscription_retry_receipts SET input=$2::jsonb WHERE receipt_key=$1", [receipt.receipt_key, historical]);

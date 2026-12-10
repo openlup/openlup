@@ -2,7 +2,7 @@ import { tpayPaymentProviderProfile } from "./providerProfile.js";
 import { createHash, type X509Certificate } from "node:crypto";
 import { classifyPaymentFailure, isPaymentRetryAdviceCode } from "@openlup/core/payment";
 import type { PaymentAdapter, PaymentAttemptPort, PaymentExecutionEnvelope,
-  PaymentReadbackEnvelope, PaymentRefusalEnvelope, PaymentVerifyNormalizePort,
+  PaymentReadbackDiagnostic, PaymentReadbackEnvelope, PaymentRefusalEnvelope, PaymentVerifyNormalizePort,
   VerifiedMethodEvidence, VerifiedPaymentEvidence } from "../contracts/index.js";
 import type { PaymentExecutionInput, PaymentExecutionResult } from "./donorContracts.js";
 import { tpayPaymentCapabilities } from "./capabilities.js";
@@ -359,18 +359,20 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
             providerPaymentId: input.identity.providerPaymentRef, purpose: input.purpose, attempt: input.expectedMoney,
           });
           const observed = reading.status;
-          if (!reading.identityMatches || !reading.configuredMoneyMatches || reading.manualReviewRequired
-            || !Number.isSafeInteger(input.expectedMoney.amountMinor) || input.expectedMoney.amountMinor <= 0
-            || observed.status === "unknown") return unknown(base);
+          if (!reading.identityMatches) return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
+          if (!reading.configuredMoneyMatches) return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
+          if (reading.manualReviewRequired) return unknownReadback(base, input.includeDiagnostic && "capture_review");
+          if (!Number.isSafeInteger(input.expectedMoney.amountMinor) || input.expectedMoney.amountMinor <= 0
+            || observed.status === "unknown") return unknownReadback(base);
           // Success and nonzero refused money must match; unpaid refusals retain the configured obligation.
           if ((observed.status === "succeeded" || (observed.status === "failed" && observed.amountMinor !== null && observed.amountMinor !== 0))
             && (observed.amountMinor !== input.expectedMoney.amountMinor
-            || observed.currency !== input.expectedMoney.currency.toUpperCase())) return unknown(base);
+            || observed.currency !== input.expectedMoney.currency.toUpperCase())) return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
           return { ...base, kind: observed.status, observedMoney: { amountMinor: input.expectedMoney.amountMinor,
             currency: input.expectedMoney.currency.toUpperCase() },
             providerOccurredAt: observed.occurredAt,
             ...(observed.capturedAmountBasis ? { capturedAmountBasis: observed.capturedAmountBasis } : {}) };
-        } catch { return unknown(base); }
+        } catch { return unknownReadback(base); }
       },
     },
   };
@@ -385,8 +387,10 @@ function neutralDecline(decline: NonNullable<PaymentExecutionResult["providerDec
 function validAt(certificate: X509Certificate, instant: number): boolean {
   return Number.isFinite(instant) && Date.parse(certificate.validFrom) <= instant && instant <= Date.parse(certificate.validTo);
 }
-function unknown(base: Pick<PaymentReadbackEnvelope, "identity" | "expectedMoney" | "purpose">): PaymentReadbackEnvelope {
-  return { ...base, kind: "unknown", reason: "indeterminate" };
+
+function unknownReadback(base: Pick<PaymentReadbackEnvelope, "identity" | "expectedMoney" | "purpose">,
+  diagnostic?: PaymentReadbackDiagnostic): PaymentReadbackEnvelope {
+  return { ...base, kind: "unknown", reason: "indeterminate", ...(diagnostic ? { diagnostic } : {}) };
 }
 
 /** All donor outcomes outside the current neutral union are refused here. */

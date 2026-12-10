@@ -8,7 +8,7 @@ import { createPostgresCommerceOmsPort } from '@openlup/platform/commerce/server
 import { createPostgresBillingInvoiceStore, runNativeInvoiceIssueJob } from '@openlup/platform/invoicing';
 import { createCapturedPostgresInvoiceProvider } from '@openlup/platform/invoicing/postgres';
 import { runCheckoutRecovery } from '../host/paid-mail.ts';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { env } from 'node:process';
@@ -99,6 +99,60 @@ async function careRefused(page: Page, operation: string, input: Record<string, 
   expect(response.status()).toBe(status);
   expect(await response.json()).toMatchObject({ ok: false, code });
 }
+test('starter renewal CLI separates disabled, busy and idle before settling one due renewal', async ({ page }) => {
+  const subject = await purchase(page, undefined, true);
+  const readStates = async () => (await runtime.query(
+    'SELECT state FROM public.subscription_renewal_operations WHERE subscription_id=$1', [subject.subscriptionId],
+  )).rows.map(row => row.state);
+  async function runCli(diagnostics: boolean) {
+    if (!material.runtimeUrl) throw new Error('starter_care_browser_fixture_required');
+    const database = new URL(material.runtimeUrl), password = decodeURIComponent(database.password);
+    database.password = '';
+    const child = spawn(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', material.id,
+      '--database-url', database.href, ...(diagnostics ? ['--diagnostics'] : [])], {
+      env: { PGPASSWORD: password }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const closed = once(child, 'close');
+    let body = '';
+    child.stdout.on('data', chunk => body += String(chunk));
+    child.stderr.resume();
+    const [exit] = await closed;
+    expect(exit).toBe(0);
+    return JSON.parse(body);
+  }
+  expect(await runCli(false)).toMatchObject({ kind: 'refused', code: 'disabled', paidMail: expect.anything() });
+  expect(await runCli(true)).toMatchObject({ diagnostics: { state: 'disabled' } });
+  expect(await readStates()).toEqual([]);
+
+  const configFile = resolve('owned/renewal.config.ts');
+  const original = await readFile(configFile, 'utf8');
+  const optedIn = original.replace('enabled: false, retryBackoffHours', 'enabled: true, retryBackoffHours')
+    .replace("initial: 'declined', retry: 'succeeded'", "initial: 'succeeded', retry: 'succeeded'");
+  expect(optedIn).not.toEqual(original);
+  try {
+    await writeFile(configFile, optedIn);
+    const lease = await owner.connect();
+    try {
+      await lease.query('SELECT pg_advisory_lock(hashtextextended($1,0))',
+        [`subscription-renewal:${configurations[material.id]!.renewal.population}`]);
+      expect(await runCli(true)).toMatchObject({ diagnostics: { state: 'busy' } });
+      expect(await readStates()).toEqual([]);
+    } finally { lease.release(true); }
+
+    expect(await runCli(true)).toMatchObject({ diagnostics: { state: 'idle' } });
+    // Real checkout created the cycle; adjust only its due time in this disposable database.
+    await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '2 seconds' WHERE id=$1", [subject.subscriptionId]);
+    await expect.poll(async () => (await runtime.query(
+      'SELECT next_cycle_at<=now() AS due FROM public.subscriptions WHERE id=$1', [subject.subscriptionId],
+    )).rows[0].due).toBe(true);
+    expect(await runCli(true)).toMatchObject({ diagnostics: { state: 'completed', updated: 1 } });
+    expect(await readStates()).toEqual(['succeeded']);
+    expect((await state(subject)).next_cycle_at.getTime()).toBeGreaterThan(Date.now());
+    await runCli(false);
+    expect(await readStates()).toEqual(['succeeded']);
+  } finally { await writeFile(configFile, original); }
+});
+
 test('publishes and recovers an installed catalogue issue under human authority', async ({ page, browser }) => {
   const operation = 'operator.catalogPublication', drafts = 'operator.catalogDrafts', locale = market.defaultLocale;
   const config = configurations[material.id]!, draftId = randomUUID(), missingListId = randomUUID();

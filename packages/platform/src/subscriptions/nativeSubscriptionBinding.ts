@@ -17,6 +17,8 @@ import { nativeSubscriptionSchema } from "./nativeSubscriptionSchema.js";
 export function createNativeSubscriptionBinding(input: {
   enabled?: boolean;
   batchLimit?: number;
+  /** Include safe retry row reason codes in the job result. */
+  retryDiagnostics?: boolean;
   /** Optional bounded concurrency for normal due renewals (default `1`, max `16`). Requires a pool-backed executor when `> 1`. */
   concurrency?: number;
   population: string;
@@ -97,7 +99,7 @@ export function createNativeSubscriptionBinding(input: {
       return input.withRunLease(input.population, async () => {
         const now = input.now(), limit = input.batchLimit ?? 50;
         await deps.inventory.expireReservations({ now, limit: Math.max(limit, 100) });
-        const retries = await retry.run(now, limit);
+        const retries = await retry.run(now, limit, { diagnostics: input.retryDiagnostics });
         const renewals: AutomaticRenewalRunResult[] = [];
         const seen = new Set<string>();
         for (const candidate of await stock.listCandidates({ limit, asOf: now })) {

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { classifyPaymentFailure, isPaymentRetryAdviceCode, type PaymentMethodLifecycleEvent } from "@openlup/core/payment";
 import type {
   PaymentAdapter, PaymentAdapterCapabilities, PaymentAttemptPort, PaymentMethodHandoff, PaymentReadbackEnvelope,
-  PaymentReadbackPort, PaymentRefusalEnvelope, PaymentVerifyNormalizePort, TransientSecret,
+  PaymentReadbackDiagnostic, PaymentReadbackPort, PaymentRefusalEnvelope, PaymentVerifyNormalizePort, TransientSecret,
   VerifiedMethodEvidence, VerifiedPaymentEvidence,
 } from "../contracts/index.js";
 import { brandTransientSecret } from "../transientSecret.js";
@@ -147,9 +147,9 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     try {
       // Bind the response to the requested remote object before translating status.
       const intent = await config.client.retrievePaymentIntent(input.identity.providerPaymentRef);
-      if (intent.id !== input.identity.providerPaymentRef || intent.amount !== input.expectedMoney.amountMinor
-        || intent.currency?.toUpperCase() !== input.expectedMoney.currency.toUpperCase()) {
-        return { ...base, kind: "unknown", reason: "indeterminate" };
+      if (intent.id !== input.identity.providerPaymentRef) return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
+      if (intent.amount !== input.expectedMoney.amountMinor || intent.currency?.toUpperCase() !== input.expectedMoney.currency.toUpperCase()) {
+        return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
       }
       const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose);
       const activeClientAction = input.purpose === "active_checkout"
@@ -164,7 +164,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       const handoff: PaymentMethodHandoff | undefined = activeClientAction && clientSecret
         ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
         : undefined;
-      return readback(base, status, ownAccountRef, handoff);
+      return readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
   return {
@@ -231,13 +231,19 @@ function neutralDecline(decline: NonNullable<PaymentExecutionResult["providerDec
     ...(decline.adviceCode && isPaymentRetryAdviceCode(decline.adviceCode) ? { adviceCode: decline.adviceCode } : {}) };
 }
 
+function unknownReadback(base: Pick<PaymentReadbackEnvelope, "identity" | "expectedMoney" | "purpose">,
+  diagnostic?: PaymentReadbackDiagnostic): PaymentReadbackEnvelope {
+  return { ...base, kind: "unknown", reason: "indeterminate", ...(diagnostic ? { diagnostic } : {}) };
+}
+
 function readback(base: Pick<PaymentReadbackEnvelope, "identity" | "expectedMoney" | "purpose">,
   status: Awaited<ReturnType<ReturnType<typeof createStripePaymentReconciliationProvider>["readPayment"]>>,
   ownAccountRef?: string,
-  handoff?: PaymentMethodHandoff): PaymentReadbackEnvelope {
+  handoff?: PaymentMethodHandoff,
+  includeDiagnostic?: true): PaymentReadbackEnvelope {
   if (status.status === "unknown" || status.amountMinor === null || !Number.isSafeInteger(status.amountMinor) || !status.currency
     || (status.status === "succeeded" && status.capturedAmountBasis !== "provider_capture_v1")) {
-    return { ...base, kind: "unknown", reason: "indeterminate" };
+    return unknownReadback(base, includeDiagnostic && status.status === "succeeded" ? "capture_review" : undefined);
   }
   return { ...base, kind: status.status, observedMoney: { amountMinor: status.amountMinor, currency: status.currency },
     providerOccurredAt: status.occurredAt,
