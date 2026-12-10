@@ -636,8 +636,20 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       : undefined;
     const connectionString = options.databaseUrlFile === undefined
       ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
-    if (connectionString) bindings = await (await import('./native-composition.ts')).composeNativeBindings(connectionString, originPolicy, config,
-      options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined, publicationPassword, { readinessJobs: true });
+    if (connectionString) {
+      const { composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
+      const configuredTaxAdapter = typeof loadOwnedTaxQuoteAdapter === 'function'
+        ? await loadOwnedTaxQuoteAdapter()
+        : undefined;
+      const taxBindingOption = configuredTaxAdapter
+        ? config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
+          ? { taxLifecycle: (await import('./us-exclusive-tax.ts')).createUsTaxLifecycleBridge({ config, adapter: configuredTaxAdapter }) }
+          : { taxAdapter: configuredTaxAdapter }
+        : {};
+      bindings = await composeNativeBindings(connectionString, originPolicy, config,
+        options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
+        publicationPassword, { readinessJobs: true, ...taxBindingOption });
+    }
     mode = { dataMode: connectionString ? 'database' : 'preview' };
   }
   const viteDevSlot: ViteDevSlot | undefined = attachViteDev ? {} : undefined;
