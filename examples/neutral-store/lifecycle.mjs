@@ -510,8 +510,17 @@ if (command === 'refusals') {
         finally { await pool.end(); }
       } else {
         const { runScheduledCare, runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
-        const result = command === 'renewal' ? await runScheduledRenewal(connectionString, config, { diagnostics })
-          : await runScheduledCare(connectionString, config, { publicOrigin });
+        let result;
+        if (command === 'renewal') {
+          const { loadOwnedPaymentRailModule, resolveOwnedPaymentComposition } = await import('./host/native-composition.ts');
+          const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule());
+          result = await runScheduledRenewal(connectionString, config, {
+            diagnostics,
+            ...(configuredPaymentAdapter ? { paymentAdapter: configuredPaymentAdapter } : {}),
+          });
+        } else {
+          result = await runScheduledCare(connectionString, config, { publicOrigin });
+        }
         process.stdout.write(JSON.stringify(result) + '\n');
       }
     }

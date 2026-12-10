@@ -17,6 +17,7 @@ const ownedRail = '../owned/payment-rail.ts';
 const ownedFulfillment = '../owned/fulfillment-adapter.ts';
 const ownedEmail = '../owned/email-transport.ts';
 const ownedInvoice = '../owned/invoice-provider.ts';
+const ownedTax = '../owned/tax-adapter.ts';
 const storeOperations = resolve(root, 'host/store-operations.ts');
 const ownedMount = '../owned/host-mount.ts';
 const optionalOwnedImports = new Map<string, readonly { name: string; specifier: string }[]>([
@@ -25,6 +26,7 @@ const optionalOwnedImports = new Map<string, readonly { name: string; specifier:
     { name: 'ownedFulfillment', specifier: ownedFulfillment },
     { name: 'ownedEmail', specifier: ownedEmail },
     { name: 'ownedInvoice', specifier: ownedInvoice },
+    { name: 'ownedTax', specifier: ownedTax },
   ]],
   [storeOperations, [{ name: 'ownedMount', specifier: ownedMount }]],
   [resolve(root, 'host/server.ts'), [{ name: 'ssrEntry', specifier: '../owned/client/dist-server/entry-server.js' }]],
@@ -500,6 +502,15 @@ test('the optional rail remains subject to the runtime import boundary when pres
     `const ownedRail = new URL('${ownedRail}', import.meta.url);\nconst load = () => import(ownedRail.href);`]]);
   assert.doesNotThrow(() => assertRuntimeBoundary(files, [nativeComposition], 'host'));
   files.set(rail, "import '../installation/install.ts';");
+  assert.throws(() => assertRuntimeBoundary(files, [nativeComposition], 'host'), /starter_runtime_install_import_forbidden/);
+});
+
+test('the optional tax seam remains subject to the runtime import boundary when present', () => {
+  const tax = resolve(root, 'owned/tax-adapter.ts');
+  const files = new Map([[nativeComposition,
+    `const ownedTax = new URL('${ownedTax}', import.meta.url);\nconst load = () => import(ownedTax.href);`]]);
+  assert.doesNotThrow(() => assertRuntimeBoundary(files, [nativeComposition], 'host'));
+  files.set(tax, "import '../installation/install.ts';");
   assert.throws(() => assertRuntimeBoundary(files, [nativeComposition], 'host'), /starter_runtime_install_import_forbidden/);
 });
 

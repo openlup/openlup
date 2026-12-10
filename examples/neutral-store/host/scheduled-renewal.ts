@@ -25,9 +25,11 @@ import { assertRenewalConfig, assertSubscriptionCare } from '../shared/renewal-c
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createPaidMailHost } from './paid-mail.ts';
-import { createStarterPersonalDataRegistry } from './native-composition.ts';
+import {
+  createStarterPersonalDataRegistry, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
+} from './native-composition.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
-import { createUsRenewalDynamicTaxPort, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
+import { createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { renewalPolicy } from '../owned/renewal-policy.ts';
 
 /** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
@@ -139,15 +141,18 @@ export async function runScheduledRenewal(
         }
       }
     }
+    const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
+      ...(options.paymentAdapter ? { paymentAdapter: options.paymentAdapter } : {}),
+    });
     let providerRail: ScheduledRenewalProviderRail | undefined = options.stripeRail
       ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
-    if (!providerRail && options.paymentAdapter) {
+    if (!providerRail && configuredPaymentAdapter) {
       const mode = options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
       const composed = composePortablePaymentRail({
         enabled: true,
         executor: pool,
         withTransaction,
-        adapter: options.paymentAdapter,
+        adapter: configuredPaymentAdapter,
         mode,
         searchPaymentIntentsByMetadata: async query => options.searchPaymentIntentsByMetadata
           ? options.searchPaymentIntentsByMetadata(query)
@@ -225,13 +230,17 @@ export async function runScheduledRenewal(
       },
     };
     let dynamicTax: RenewalDynamicTaxPort | undefined = options.dynamicTax;
-    if (!dynamicTax && options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
+    const ownedTaxAdapter = !dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
+      ? await loadOwnedTaxQuoteAdapter() : undefined;
+    const effectiveTaxLifecycle = options.taxLifecycle
+      ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined);
+    if (!dynamicTax && effectiveTaxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
       dynamicTax = createUsRenewalDynamicTaxPort({
         pool,
         lane: { run: withTransaction },
         privacyRegistry: createStarterPersonalDataRegistry(),
         config,
-        taxLifecycle: options.taxLifecycle,
+        taxLifecycle: effectiveTaxLifecycle,
       });
     }
     const binding = createRenewalJob({
