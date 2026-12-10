@@ -30,7 +30,11 @@ export function createOwnedTaxQuoteAdapter(
     return { mode: 'sandbox', adapter: null };
   }
   if (
-    typeof candidate.quote !== 'function'
+    candidate.contractVersion !== 'platform.tax-calculation.v1'
+    || typeof candidate.capabilities !== 'function'
+    || typeof candidate.quote !== 'function'
+    || typeof candidate.readFiscalValidity !== 'function'
+    || typeof candidate.closeCalculation !== 'function'
     || typeof candidate.commit !== 'function'
     || typeof candidate.reverse !== 'function'
   ) {

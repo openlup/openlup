@@ -202,9 +202,23 @@ export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 |
     taxQuoteAdapter?: TaxCalculationPortV1 | undefined;
     createOwnedTaxQuoteAdapter?: (input?: { adapter?: TaxCalculationPortV1 | undefined }) => { adapter: TaxCalculationPortV1 | null };
   };
-  return mod.createOwnedTaxQuoteAdapter
-    ? mod.createOwnedTaxQuoteAdapter({ adapter: mod.taxQuoteAdapter }).adapter ?? undefined
-    : mod.taxQuoteAdapter;
+  if (mod.createOwnedTaxQuoteAdapter) {
+    return mod.createOwnedTaxQuoteAdapter({ adapter: mod.taxQuoteAdapter }).adapter ?? undefined;
+  }
+  const candidate = mod.taxQuoteAdapter;
+  if (!candidate) return undefined;
+  if (
+    candidate.contractVersion !== 'platform.tax-calculation.v1'
+    || typeof candidate.capabilities !== 'function'
+    || typeof candidate.quote !== 'function'
+    || typeof candidate.readFiscalValidity !== 'function'
+    || typeof candidate.closeCalculation !== 'function'
+    || typeof candidate.commit !== 'function'
+    || typeof candidate.reverse !== 'function'
+  ) {
+    throw new TypeError('owned_tax_adapter_methods_required');
+  }
+  return candidate;
 }
 
 /** Local demonstration only. Publication uses a private credential on the same database. */
