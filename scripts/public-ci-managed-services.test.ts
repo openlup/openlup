@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { credentialsScoped, fingerprint } from "./fixtures/managed-restore/clients.mjs";
 import { archiveEnvironment, assertDistinctRestoreClusters, extensionDeclarationShape, parseRestoreArgs, readRestoreInputs, restoreConnectionEnvironment, roleMapShape, sha256Bytes } from "./managed-restore-input.mjs";
 import { RestorePostgres } from "./managed-restore-pg.mjs";
-import { bindDeclaredOwners, checkDeclarationExclusions, profileShape } from "./managed-restore.mjs";
+import { bindDeclaredOwners, checkDeclarationExclusions, mappedEffective, profileShape } from "./managed-restore.mjs";
 import { aclDefault, checkExtensionInventory, checkExtensionRoot, checkSettings, effectiveObjects, effectivePrivileges, extensionPairReceipts, inspectComment } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, archiveToc, frameArchive, inspectArchiveAcl, readSettingTokens, sqlTokens } from "./managed-restore-stream.mjs";
 import {
@@ -3664,6 +3664,24 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
     expect(effectiveObjects(objects, true)).toEqual([schemaRow("public")]);
   });
 
+  it("leaves the members of an extension bound to the Cloud SQL admin out of the effective digest (G1C-40)", () => {
+    const handler = { key: ["routine", "extensions", "pgaudit_sql_drop", ""], owner: "supabase_admin", extension: "pgaudit" };
+    const other = { ...handler, key: ["routine", "extensions", "pgaudit_ddl", ""], extension: "pgaudit_fork" };
+    const objects = [schemaRow("public"), handler, other];
+    expect(effectiveObjects(objects, true, ["pgaudit"])).toEqual([schemaRow("public"), other]);
+    expect(effectiveObjects(objects, false, ["pgaudit"])).toEqual(objects);
+    expect(effectiveObjects(objects, true)).toEqual(objects);
+    // The capture records the left-out extensions; a run that binds others refuses.
+    const f0 = (extra: object = {}) => ({ authority: { effective: { roles: ["app_role"], digest: "a".repeat(64), ...extra } } });
+    const projector = classify();
+    expect(mappedEffective(f0({ adminExtensions: ["pgaudit"] }), projector, new Map(), ["pgaudit"]))
+      .toEqual({ roles: ["app_role"], digest: "a".repeat(64), adminExtensions: ["pgaudit"] });
+    expect(mappedEffective(f0(), projector)).toEqual({ roles: ["app_role"], digest: "a".repeat(64) });
+    for (const [captured, bound] of [[{}, ["pgaudit"]], [{ adminExtensions: ["pgaudit"] }, []]] as const) {
+      expect(() => mappedEffective(f0(captured), projector, new Map(), [...bound])).toThrow("restore/authority (F0 effective privileges)");
+    }
+  });
+
   it("admits only the provider's grant-option entry on trigram members, on cloudsql, without reproducing it (G1C-37)", () => {
     const base = aclDefault("routine", "supabase_admin");
     const provider = grant("supabase_admin", "postgres", "EXECUTE", true);
@@ -3745,7 +3763,8 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
     const bind = (input = declared(), { cloud = true, object = handler, version = "17.1" } = {}, receipts: string[] = []) => () =>
       bindDeclaredOwners(input, hosted, { admin: "postgres", bootstrap: "cloudsqladmin", cloud, objects: [object], extensions: [{ name: "pgaudit", version }], receipts });
     const receipts: string[] = [];
-    expect(bind(declared(), {}, receipts)()).toEqual({ bootstrap: "cloudsqladmin", adminBound: new Set(["extension 1 member 1", "extension 1 member 2"]) });
+    expect(bind(declared(), {}, receipts)()).toEqual({ bootstrap: "cloudsqladmin", adminBound: new Set(["extension 1 member 1", "extension 1 member 2"]),
+      adminExtensions: ["pgaudit"] });
     expect(receipts).toEqual(['restore/admin-installed-extension {"extension":"pgaudit"}']);
     const refusal = "restore/extension (source declaration bootstrap identity)";
     expect(bind(declared(), { cloud: false })).toThrow(refusal);
@@ -3753,7 +3772,7 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
     expect(bind(declared(), { object: { ...handler, definition: { ...handler.definition, sql: handlerSql.replace("pg_temp", "public") } } })).toThrow(refusal);
     expect(bind(declared(), { version: "16.0" })).toThrow(refusal);
     // Without the admin as the declared target owner the entries keep the bootstrap binding.
-    expect(bind(declared("pgaudit", "cloudsqladmin"))()).toEqual({ bootstrap: "cloudsqladmin", adminBound: new Set() });
+    expect(bind(declared("pgaudit", "cloudsqladmin"))()).toEqual({ bootstrap: "cloudsqladmin", adminBound: new Set(), adminExtensions: [] });
     // A projector binds only the proven keys to the admin.
     const projector = classify();
     projector.adminInstalled.add(JSON.stringify(handler.key));

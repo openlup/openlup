@@ -728,7 +728,8 @@ export async function verifyTarget(session, target, expected, options) {
   }
   const translated = expected.effective.translated;
   const keys = new Set((translated?.cells ?? []).map(({ key }) => canonical(key)));
-  const observed = await effectiveAuthority(session, effectiveObjects(target.catalogue.objects, expected.inspection.cloud),
+  const observed = await effectiveAuthority(session, effectiveObjects(target.catalogue.objects, expected.inspection.cloud,
+    expected.effective.adminExtensions),
     expected.effective.roles, keys);
   if (observed.digest !== expected.effective.digest) throw new RestoreFailure("parity", "effective privileges");
   checkTranslatedCells(observed.translated, translated);

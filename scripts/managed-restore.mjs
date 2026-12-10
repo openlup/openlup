@@ -259,14 +259,15 @@ export function bindDeclaredOwners(declared, profile, { admin, bootstrap, source
   for (const root of [...adminRoots].sort()) {
     receipts.push("restore/admin-installed-extension " + JSON.stringify({ extension: entries.find(({ ref }) => ref === root).name }));
   }
-  return { bootstrap: sourceOnly ? [...hostPins][0] ?? bootstrap : bootstrap, adminBound };
+  const adminExtensions = [...adminRoots].map((root) => entries.find(({ ref }) => ref === root).name).sort();
+  return { bootstrap: sourceOnly ? [...hostPins][0] ?? bootstrap : bootstrap, adminBound, adminExtensions };
 }
 
 function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = false, targetCatalogue = null, cloud = false) {
   const before = f0?.authority ?? source.authority;
   const entries = source.declared?.entries ?? [];
   const receipts = [];
-  const { bootstrap, adminBound } = bindDeclaredOwners(source.declared, profile, { admin: signature.name, bootstrap: signature.bootstrap,
+  const { bootstrap, adminBound, adminExtensions } = bindDeclaredOwners(source.declared, profile, { admin: signature.name, bootstrap: signature.bootstrap,
     sourceOnly, cloud, objects: source.catalogue.objects, extensions: source.catalogue.extensions, receipts });
   // Classify the live F5 inventory as well. F0 cannot authorize an unknown
   // principal merely because the fence later removes or excludes its edge.
@@ -280,7 +281,8 @@ function sourceProjection(source, profile, inputs, signature, f0, sourceOnly = f
       extensionFailure("source", ref, "owner");
     }
   }
-  const facts = {};
+  // Extensions bound to the admin leave the effective digest with the trigram members (G1C-40).
+  const facts = { adminExtensions };
   // Pre-fence capture reads only the source; every phase with a target adds the target side.
   const sides = [settingSide(source.catalogue), ...(targetCatalogue ? [settingSide(targetCatalogue)] : [])];
   inspectRoutineBodies(source.catalogue.objects, actual, profile, source.namespaces, source.declared?.keys,
@@ -318,24 +320,27 @@ function providerOwnerHeirs(memberships, owner, roles) {
   return [...heirs].sort();
 }
 
-async function capturedEffective(session, source, roles, translatedSchemas, cloud) {
+async function capturedEffective(session, source, roles, translatedSchemas, cloud, adminExtensions = []) {
   const keys = new Set([...translatedSchemas.keys()].map((name) => canonical(["schema", name, name, ""])));
-  const { digest, translated } = await effectiveAuthority(session, effectiveObjects(source.catalogue.objects, cloud), roles, keys);
-  if (!keys.size) return { roles, digest };
+  const { digest, translated } = await effectiveAuthority(session, effectiveObjects(source.catalogue.objects, cloud, adminExtensions), roles, keys);
+  const omitted = adminExtensions.length ? { adminExtensions } : {};
+  if (!keys.size) return { roles, digest, ...omitted };
   const owner = [...translatedSchemas.values()][0];
-  return { roles, digest, translated: { owner, inheriting: providerOwnerHeirs(source.authority.memberships, owner, roles), cells: translated } };
+  return { roles, digest, ...omitted, translated: { owner, inheriting: providerOwnerHeirs(source.authority.memberships, owner, roles), cells: translated } };
 }
 
-function mappedEffective(f0, projector, translatedSchemas = new Map()) {
+export function mappedEffective(f0, projector, translatedSchemas = new Map(), adminExtensions = []) {
   const { roles, digest, translated } = f0.authority.effective ?? {};
   if (!Array.isArray(roles) || typeof digest !== "string" || !/^[a-f0-9]{64}$/u.test(digest)) {
     throw new RestoreFailure("authority", "F0 effective privileges");
   }
+  // The capture must have left out exactly the extensions this run binds to the admin (G1C-40).
+  if (!equal(f0.authority.effective.adminExtensions ?? [], adminExtensions)) throw new RestoreFailure("authority", "F0 effective privileges");
   const keys = [...translatedSchemas.keys()].map((name) => ["schema", name, name, ""]);
   if (!equal(sortRows(keys), sortRows((translated?.cells ?? []).map(({ key }) => key)))) {
     throw new RestoreFailure("authority", "F0 effective privileges");
   }
-  const mapped = { roles: roles.map((name) => projector.role(name)), digest };
+  const mapped = { roles: roles.map((name) => projector.role(name)), digest, ...(adminExtensions.length ? { adminExtensions } : {}) };
   if (!translated) return mapped;
   const principal = (name) => name === null ? null : projector.role(name);
   return { ...mapped, translated: {
@@ -389,7 +394,7 @@ export async function runFencedRestore(argv, overrides = {}) {
       const { actual } = fenceProjection;
       const roles = source.authority.roles.map(({ name }) => name).filter((name) => actual.mapping.get(name)).sort();
       const effective = await capturedEffective(sourceSession, source, roles, fenceProjection.facts.translatedSchemas,
-        options.targetProfile === "cloudsql");
+        options.targetProfile === "cloudsql", fenceProjection.facts.adminExtensions);
       await checkpoint?.("f0-snapshot", { session: sourceSession });
       const { globals } = await inspectGlobals(postgres, source.authority, actual.mapping, actual.predefined);
       await sourceSession.close(true);
@@ -444,7 +449,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     if (verifying) {
       const restore = inputs.restored.value;
       assertVerifyExpectation(restore.expected, expected, target, definitions, profile.value, actual,
-        context, mappedEffective(f0, actual, facts.translatedSchemas), f5.stability.data);
+        context, mappedEffective(f0, actual, facts.translatedSchemas, facts.adminExtensions), f5.stability.data);
       await targetSession.close(true);
       // Inspection may require temporary SET or FORCE changes. This connection
       // is independently identified and its transaction is always rolled back.
@@ -469,7 +474,7 @@ export async function runFencedRestore(argv, overrides = {}) {
     const ordered = orderedMemberships(globals, f0?.authority.memberships ?? source.authority.memberships);
     const targetAdmission = targetPlan(target, expected, ordered, profile.value, actual, context, definitions);
     await checkpoint?.("target-plan", { plan: targetAdmission });
-    const effective = f0 && mappedEffective(f0, actual, facts.translatedSchemas);
+    const effective = f0 && mappedEffective(f0, actual, facts.translatedSchemas, facts.adminExtensions);
     runDirectory = storagePath(options.captureDir);
     if (f5) {
       await checkpoint?.("before-transport", {});
