@@ -3463,10 +3463,10 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     const admin = { name: "postgres", bootstrap: false, super: false, inherit: true, createRole: true, createDb: true,
       login: true, replication: false, bypass: false, connectionLimit: -1, validUntil: null, comment: null };
     const builtIn = { role: "cloudsqlsuperuser", member: "postgres", grantor: "cloudsqladmin", admin: false, inherit: true, set: true };
-    const plan = (edge: object, targetProfile = "cloudsql") => () => targetPlan(
+    const plan = (edge: object, targetProfile = "cloudsql", kept: object[] = []) => () => targetPlan(
       { signature: { name: "postgres", bootstrap: "cloudsqladmin" }, settings: [],
         catalogue: { roles: [admin], memberships: [edge], settings: [], objects: [], database } },
-      { roles: [admin], memberships: [], objects: [], defaults: [], database, settings: [] }, [], { bypassTranslations: [] },
+      { roles: [admin, ...kept], memberships: [], objects: [], defaults: [], database, settings: [] }, [], { bypassTranslations: [] },
       { mapping: new Map(), role: (name: string) => name, grantor: (name: string) => name }, { targetProfile }, []);
     const planned = plan(builtIn)();
     // Neither refused nor replayed: verify expects it unchanged among the foreign edges.
@@ -3479,6 +3479,8 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
       expect(plan(variant)).toThrow(refusal(variant));
     }
     expect(plan(builtIn, "stock")).toThrow(refusal(builtIn));
+    // A provider role the restore keeps or creates loses the exemption.
+    expect(plan(builtIn, "cloudsql", [{ ...admin, name: "cloudsqlsuperuser", login: false }])).toThrow(refusal(builtIn));
   });
   it("reads Unicode-escaped quoted identifiers by their decoded names (R2B-1)", () => {
     for (const [body, rule] of [

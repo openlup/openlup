@@ -349,7 +349,9 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const replayed = persistent.filter((edge) => !predefined.includes(edge));
   // The Cloud SQL admin's built-in edge is a provider edge: neither refused nor
   // replayed, and verify expects it unchanged. Any other flag or grantor refuses (G1C-35).
-  const providerEdge = (edge) => cloud && equal(edge, { ...CLOUDSQL_ADMIN_EDGE, member: admin, grantor: bootstrap });
+  // Exempt only while the restore neither keeps nor creates the provider role (G1C-35).
+  const providerEdge = (edge) => cloud && equal(edge, { ...CLOUDSQL_ADMIN_EDGE, member: admin, grantor: bootstrap })
+    && !expected.roles.some(({ name }) => name === edge.role);
   const unrelated = (edge) => providerEdge(edge) || !expected.roles.some(({ name }) => name === edge.role || name === edge.member);
   const oldForeignEdges = catalogue.memberships.filter(unrelated);
   const preexisting = catalogue.memberships.find((edge) => !unrelated(edge) && !persistent.some((wanted) => equal(wanted, edge)));
