@@ -41,6 +41,8 @@
     "owned/fulfillment-adapter.test.ts",
     "owned/invoice-provider.ts",
     "owned/invoice-provider.test.ts",
+    "owned/tax-adapter.ts",
+    "owned/tax-adapter.test.ts",
     "owned/renewal-policy.ts",
     "owned/market.config.ts",
     "owned/storefront-proof.json",
