@@ -664,6 +664,12 @@ jobs:
             echo "No starter carrier input changed since $CARRIER_BASE_COMMIT."
           fi
 
+      - name: Install newly public starter carrier pairs
+        if: ${{ github.event_name == 'push' && github.repository == 'openlup/openlup' }}
+        env:
+          CARRIER_BASE_COMMIT: ${{ github.event.before }}
+        run: node --experimental-strip-types scripts/packages/starter-carrier.ts verify-published-pairs --base "$CARRIER_BASE_COMMIT"
+
   gitleaks:
     name: gitleaks
     if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}

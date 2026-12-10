@@ -18,6 +18,7 @@ const COMMAND = "node --experimental-strip-types scripts/packages/starter-carrie
 const REFRESH = `${COMMAND} refresh-prepared`;
 const VERIFY = `${COMMAND} verify-committed`;
 const VERIFY_PREPARED = `${VERIFY} --if-prepared`;
+const VERIFY_PUBLISHED_PAIRS = `${COMMAND} verify-published-pairs`;
 const CORE_MANIFEST = "packages/core/package.json";
 const EXTRACTION_INPUTS = [
   "examples/neutral-store", ":(exclude)examples/neutral-store/release-inputs", "scripts/packages/pack-manifest-input.ts",
@@ -724,6 +725,69 @@ export function verifyCommittedSnapshots(repository: string, log: (line: string)
 
 // ---------------------------------------------------------------------------------------------
 
+const readPublishedCarrier = (head: string, path: string): Buffer => execFileSync("curl",
+  ["--disable", "--proto", "=https", "--fail", "--silent", "--show-error", "--retry", "1", "--retry-all-errors", "--max-time", "30",
+    `https://raw.githubusercontent.com/openlup/openlup/${head}/${path}`],
+  { stdio: ["ignore", "pipe", "pipe"], timeout: 65_000 });
+
+function installPublishedStarter(app: string, work: string): void {
+  const userConfig = join(work, "empty-user.npmrc"), globalConfig = join(work, "empty-global.npmrc");
+  writeFileSync(userConfig, "");
+  writeFileSync(globalConfig, "");
+  execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--fund=false", "--registry=https://registry.npmjs.org/"], {
+    cwd: app, timeout: 300_000, stdio: ["ignore", "pipe", "pipe"],
+    env: { PATH: process.env.PATH, npm_config_cache: join(work, "npm-cache"),
+      npm_config_userconfig: userConfig, npm_config_globalconfig: globalConfig },
+  });
+}
+
+/** Check the newly handed-off public pairs from the immutable pushed GitHub revision. */
+export function verifyPublishedPairs(repository: string, base: string,
+  readPublished = readPublishedCarrier, install = installPublishedStarter): string[] {
+  const comparison = resolveCarrierComparison(repository, base, VERIFY_PUBLISHED_PAIRS);
+  const paths = documentationGit(repository, ["diff", "--name-only", "-z", comparison.base, comparison.head, "--", STARTER_CARRIER_ROOT])
+    .toString("utf8").split("\0").filter(Boolean);
+  const tags = new Set<string>();
+  for (const path of paths) {
+    const [tag, file, extra] = path.slice(STARTER_CARRIER_ROOT.length + 1).split("/");
+    if (tag && extra === undefined && (file === MANIFEST || file === LOCK) && CARRIER_NAME.test(tag)) tags.add(tag);
+  }
+  for (const tag of tags) {
+    checkStarterCarrier(repository, tag);
+    const version = CARRIER_NAME.exec(tag)![1]!;
+    const revision = git(repository, ["rev-parse", "--verify", `refs/tags/${tag}^{commit}`]);
+    const work = mkdtempSync(join(tmpdir(), "openlup-public-starter-pair-"));
+    try {
+      for (const file of PAIR) {
+        const path = `${STARTER_CARRIER_ROOT}/${tag}/${file}`;
+        const committed = documentationGit(repository, ["show", `${comparison.head}:${path}`]);
+        const downloaded = readPublished(comparison.head, path);
+        if (!downloaded.equals(committed))
+          refuse("starter_carrier_public_bytes_mismatch", path, "the public input differs from the pushed Git blob",
+            "check the exact pushed revision and restore its bytes", `${VERIFY_PUBLISHED_PAIRS} --base <commit>`);
+        writeFileSync(join(work, file), downloaded);
+      }
+      const archive = join(work, "archive");
+      archiveRevision(repository, revision, archive);
+      const snapshot = extract(work, archive, "released", version, revision, join(work, MANIFEST), join(work, LOCK));
+      const committedSnapshot = documentationGit(repository, ["show", `${comparison.head}:${STARTER_CARRIER_ROOT}/${tag}/${SNAPSHOT}`]);
+      const difference = snapshotBytesDifference(committedSnapshot, snapshot);
+      if (difference !== undefined) refuse("starter_snapshot_differs", `${tag}: ${difference}`, "the public pair must reproduce the committed tagged snapshot",
+        "restore the exact qualified release inputs", `${VERIFY_PUBLISHED_PAIRS} --base <commit>`);
+      const app = join(work, "store");
+      install(app, work);
+      const manifest = JSON.parse(readFileSync(join(work, MANIFEST), "utf8")) as { packages: { name: string; version: string }[] };
+      for (const { name, version: expected } of manifest.packages) {
+        const installed = JSON.parse(readFileSync(join(app, "node_modules", name, "package.json"), "utf8")) as { name?: string; version?: string };
+        if (installed.name !== name || installed.version !== expected)
+          refuse("starter_carrier_installed_set_mismatch", `${name}@${String(installed.version)}`, "npm ci must install the qualified set",
+            "check the published lock and package integrity", `${VERIFY_PUBLISHED_PAIRS} --base <commit>`);
+      }
+    } finally { rmSync(work, { recursive: true, force: true }); }
+  }
+  return [...tags];
+}
+
 const USAGE = `usage:
   starter-carrier.ts snapshot --tag openlup-core-v<version> (--out <file> | --check <file>)
   starter-carrier.ts snapshot --tree <dir> --manifest <file> --lockfile <file> [--candidate <packs-manifest>] (--out <file> | --check <file>)
@@ -731,6 +795,7 @@ const USAGE = `usage:
   starter-carrier.ts check-tagged
   starter-carrier.ts prepare-release-inputs <qualified-artifact-carrier-directory>
   starter-carrier.ts verify-committed [--if-prepared [--base <commit>]]
+  starter-carrier.ts verify-published-pairs --base <commit>
   starter-carrier.ts refresh-prepared [--base <commit>]
 
 Stacked branches pass --base <commit> when selecting a prepared carrier.
@@ -795,6 +860,11 @@ export function main(argv: string[], cwd: string): number {
     const prepared = ifPrepared ? selectPreparedSnapshot(root, baseArgs[1]) : undefined;
     if (ifPrepared && !prepared) process.stdout.write("No prepared starter carrier to verify.\n");
     else verifyCommittedSnapshots(root, (line) => process.stdout.write(`${line}\n`), prepared);
+    return 0;
+  }
+  if (command === "verify-published-pairs" && rest.length === 2 && rest[0] === "--base" && rest[1]) {
+    const root = git(cwd, ["rev-parse", "--show-toplevel"]);
+    for (const name of verifyPublishedPairs(root, rest[1])) process.stdout.write(`${name}: installed from its public pair\n`);
     return 0;
   }
   process.stderr.write(USAGE);

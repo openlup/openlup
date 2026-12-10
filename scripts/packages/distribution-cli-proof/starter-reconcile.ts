@@ -471,6 +471,15 @@ export function reconcileCheckoutQuotaCopy(current: string, predecessor: string,
 
 export const attemptLimitEffect = /(^ {4}'purchase\.attemptLimits': \{\n(?:(?!^ {4}\},).)*?^ {10}appliesTo: )([^\n]+)/msu;
 
+export const renewalEnablementEntry = /^ {4}'renewal\.enabled': \{\n[\s\S]+?^ {4}\},\n/mu;
+
+export function reconcileRenewalEnablement(current: string, entry: string): string {
+  if (renewalEnablementEntry.test(current)) return current;
+  const anchor = "    'renewal.retryBackoffHours': {";
+  assert(current.includes(anchor), "starter renewal settings registry anchor missing");
+  return current.replace(anchor, entry + anchor);
+}
+
 export const starterSubscriptionOffer = "shared/subscription-offer.ts";
 
 export function reconcileSubscriptionOfferCustomization(app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0]) {

@@ -28,6 +28,8 @@ import {
   reconcileEditorCustomization,
   reconcileLifecycleCustomization,
   reconcileManagedCustomization,
+  reconcileRenewalEnablement,
+  renewalEnablementEntry,
   reconcileReminderInstallationTest,
   reconcileStarterAgentGuide,
   reconcileStarterLocalPort,
@@ -470,6 +472,22 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     assert.deepEqual(run("apply").applied, []);
     checkUpgradeFiles();
   });
+  const renewalEntry = existsSync(targetSettings)
+    ? renewalEnablementEntry.exec(readFileSync(targetSettings, "utf8"))?.[0]
+    : undefined;
+  if (renewalEntry && existsSync(settingsHost)) phase("renewal-enabled-settings-reconciliation", () => {
+    const current = readFileSync(settingsHost, "utf8");
+    // Upgrades keep owned files. Apply just the entry as documented in the migration note.
+    const updated = reconcileRenewalEnablement(current, renewalEntry);
+    if (updated !== current) {
+      const reconciled = Buffer.from(updated);
+      writeFileSync(settingsHost, reconciled);
+      if (pair.pristine) owned[starterSettingsHost] = reconciled;
+      else recordCustomization({ path: starterSettingsHost, bytes: reconciled });
+    }
+    assert.deepEqual(run("apply").applied, []);
+    checkUpgradeFiles();
+  });
   if (physicalUpgrade) phase("starter-owned-physical-reconciliation", () => {
     owned[starterStoreConfig] = migrateStarterPhysical(app, pair.to, pair.pristine === true);
     if (!pair.pristine) pair.evidence.customizations![starterStoreConfig] = hash(owned[starterStoreConfig]);
@@ -483,6 +501,16 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   rmSync(workspace, { recursive: true, force: true });
   return () => phase("installed-application-and-owned-bytes", () => {
     assertCompleteStarter(app, to); checkUpgradeFiles();
+    if (renewalEntry) phase("installed-renewal-enable-setting", () => {
+      const output = execFileSync(join(app, "node_modules/.bin/openlup"),
+        ["settings", "--app", "./owned/settings-host.ts", "show", "renewal.enabled", "--json"],
+        { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+      const { setting, observation } = JSON.parse(output);
+      assert.equal(setting.key, "renewal.enabled");
+      assert.deepEqual(setting.change, { file: "owned/renewal.config.ts", symbol: "enabled" });
+      assert.equal(observation.state, "file");
+      assert.equal(typeof observation.value, "boolean");
+    });
     if (Object.hasOwn(to.files, "verification-input.ts")) phase("installed-storefront-readiness", () => {
       const result = spawnSync(process.execPath, [starterLifecycle, "verify", "--json"],
         { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });

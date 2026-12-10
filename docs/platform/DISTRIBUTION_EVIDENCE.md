@@ -152,6 +152,10 @@ performs no installation. Package provenance verification and the broader
 qualification result remain separate below. No publisher or producer behavior
 changes, and this does not close M19 A5 or the separate P1-SF DEMO conditions.
 
+After an input handoff lands, Published Tree CI reads the changed pairs at the
+pushed commit, extracts each tag and compares its snapshot. An isolated
+`npm ci --ignore-scripts` verifies that the public inputs install the exact package set.
+
 ## Exact published-set qualification
 
 Added 2026-11-14. The post-publication
