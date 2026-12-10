@@ -523,11 +523,12 @@ determines the publishable set. Source snapshots are separate. The sequence is:
 6. Observe package-workflow success and verify the exact registry version,
    integrity and provenance before offering adoption. A release success alone
    cannot prove npm success.
-7. After exact-set qualification passes, download `starter-inputs-patch` from
-   the same run and apply it with `git apply` in a fresh contribution worktree
+7. After a publication-triggered qualification passes, download
+   `starter-inputs-patch` from the same run and apply it with `git apply` in a fresh contribution worktree
    based on `main`. The patch contains the original manifest and lock plus
    both inventory updates. If the branch has moved and the patch no longer
-   applies, download the original `starter-carrier` artifact and run
+   applies, or if you ran qualification manually, use the original
+   `starter-carrier` artifact and run
    `node --experimental-strip-types scripts/packages/starter-carrier.ts prepare-release-inputs <artifact-directory>/<tag>`
    with the published tag fetched. Submit the files in an ordinary PR with
    the hosted extraction proof. Link the input commit from a later upgrade

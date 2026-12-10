@@ -271,6 +271,7 @@ jobs:
 
   prepare-starter-inputs:
     needs: exact-set-qualification
+    if: github.event_name == 'workflow_run'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {contents: read}
@@ -299,12 +300,8 @@ jobs:
             echo "Starter input preparation requires a snapshot in the published tag $RELEASE_TAG." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          inputs="$RUNNER_TEMP/qualified-starter-carrier/$RELEASE_TAG"
-          # A new qualification can resolve a different transitive lock for an older release.
-          if [[ -f "$carrier/manifest.json" && -f "$carrier/package-lock.json" ]]; then
-            inputs="$carrier"
-          fi
-          node --experimental-strip-types scripts/packages/starter-carrier.ts prepare-release-inputs "$inputs"
+          node --experimental-strip-types scripts/packages/starter-carrier.ts prepare-release-inputs \
+            "$RUNNER_TEMP/qualified-starter-carrier/$RELEASE_TAG"
           git add --intent-to-add -- "$carrier/manifest.json" "$carrier/package-lock.json"
           git diff --binary HEAD > "$RUNNER_TEMP/starter-inputs.patch"
           if [[ -s "$RUNNER_TEMP/starter-inputs.patch" ]]; then

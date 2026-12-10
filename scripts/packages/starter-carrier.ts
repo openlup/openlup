@@ -1,7 +1,7 @@
 /** Builds and verifies starter carriers under release-inputs/ and preserves released carrier files. */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -211,7 +211,8 @@ export function prepareReleasedInputs(root: string, directory: string): boolean 
   const cataloguePath = join(root, "config/openlup-publication-catalog.json");
   const ownershipText = readFileSync(ownershipPath, "utf8");
   const ownership = JSON.parse(ownershipText) as { sourceOnly: string[] };
-  const catalogue = JSON.parse(readFileSync(cataloguePath, "utf8")) as { publicPaths: { path: string; class: string }[] };
+  const catalogueText = readFileSync(cataloguePath, "utf8");
+  const catalogue = JSON.parse(catalogueText) as { publicPaths: { path: string; class: string }[] };
   const sourceOnly = (path: string) => path.slice("examples/neutral-store/".length);
   const ownRows = (path: string) => ownership.sourceOnly.filter((entry) => entry === sourceOnly(path));
   const publicRows = (path: string) => catalogue.publicPaths.filter((entry) => entry.path === path);
@@ -238,11 +239,38 @@ export function prepareReleasedInputs(root: string, directory: string): boolean 
   const addedLines = files.map(({ path }) => `    ${JSON.stringify(sourceOnly(path))},\n`).join("");
   const updatedOwnership = ownershipText.replace(snapshotLine, () => addedLines + snapshotLine);
   catalogue.publicPaths.splice(catalogueIndex, 0, ...files.map(({ path }) => ({ path, class: "public-output" })));
-  for (const { path, bytes } of files) writeFileSync(join(root, path), bytes, { flag: "wx" });
-  writeFileSync(ownershipPath, updatedOwnership);
-  writeFileSync(cataloguePath, `${JSON.stringify(catalogue, null, 2)}\n`);
-  checkStarterCarrier(root, name);
-  return true;
+  const inventories = [
+    { path: ownershipPath, before: ownershipText, after: updatedOwnership },
+    { path: cataloguePath, before: catalogueText, after: `${JSON.stringify(catalogue, null, 2)}\n` },
+  ];
+  for (const { path } of inventories) accessSync(path, constants.W_OK);
+  const temporary = mkdtempSync(join(root, ".starter-inputs-"));
+  const undo: (() => void)[] = [];
+  try {
+    for (const { path, before, after } of inventories) {
+      const file = basename(path), mode = lstatSync(path).mode & 0o777;
+      writeFileSync(join(temporary, `${file}.old`), before, { mode });
+      writeFileSync(join(temporary, file), after, { mode });
+    }
+    for (const { path, bytes } of files) {
+      const staged = join(temporary, basename(path));
+      writeFileSync(staged, bytes);
+      linkSync(staged, join(root, path));
+      undo.push(() => unlinkSync(join(root, path)));
+    }
+    for (const { path } of inventories) {
+      const file = basename(path);
+      renameSync(join(temporary, file), path);
+      undo.push(() => renameSync(join(temporary, `${file}.old`), path));
+    }
+    checkStarterCarrier(root, name);
+    return true;
+  } catch (error) {
+    for (const restore of undo.reverse()) restore();
+    throw error;
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
 }
 
 type PreparedBlocker = { reason: string; unsafe?: true };

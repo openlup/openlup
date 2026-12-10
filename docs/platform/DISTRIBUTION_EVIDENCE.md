@@ -132,7 +132,8 @@ the released `manifest.json` and `package-lock.json`:
   `snapshot.json` as the `starter-carrier` artifact for 90 days, the receipt's
   retention. A tag that predates its carrier records its comparison with the
   default branch's backfilled snapshot in the receipt instead. The workflow
-  prepares a reviewable `starter-inputs-patch` against the default branch.
+  prepares a reviewable `starter-inputs-patch` against the default branch
+  after publication-triggered qualification.
   An ordinary contribution commits the pair beside the snapshot, with the
   hosted extraction proof described under trust root. A fast self-check
   compares committed snapshot blobs with their published tags without

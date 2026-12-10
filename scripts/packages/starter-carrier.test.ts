@@ -531,7 +531,7 @@ describe("published starter input contributions", () => {
     put(root, cataloguePath, catalogue.replace("manifest.json", "other.json"));
     expect(() => prepareReleasedInputs(root, directory)).toThrow("inventories disagree");
     put(root, cataloguePath, catalogue);
-    put(directory, "package-lock.json", "{}\n");
+    put(directory, "package-lock.json", '{"different":true}\n');
     expect(() => prepareReleasedInputs(root, directory)).toThrow("existing release inputs differ");
   });
 
@@ -540,6 +540,27 @@ describe("published starter input contributions", () => {
     put(directory, "snapshot.json", validSnapshot("1.2.0", { "lib/drift.ts": "drift" }));
     expect(() => prepareReleasedInputs(root, directory)).toThrow("exact snapshot");
     expect(existsSync(inRoot(root, `${tag}/manifest.json`))).toBe(false);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("leaves the checkout ready to retry when an inventory cannot be written", () => {
+    const { root, directory, tag } = releasedFixture();
+    const catalogue = join(root, "config/openlup-publication-catalog.json");
+    chmodSync(catalogue, 0o444);
+    expect(() => prepareReleasedInputs(root, directory)).toThrow("EACCES");
+    expect(existsSync(inRoot(root, `${tag}/manifest.json`))).toBe(false);
+    chmodSync(catalogue, 0o644);
+    const before = readFileSync(join(root, "examples/neutral-store/ownership.json"));
+    const config = dirname(catalogue);
+    chmodSync(config, 0o555);
+    try {
+      expect(() => prepareReleasedInputs(root, directory)).toThrow("EACCES");
+      for (const file of ["manifest.json", "package-lock.json"])
+        expect(existsSync(inRoot(root, `${tag}/${file}`))).toBe(false);
+      expect(readFileSync(join(root, "examples/neutral-store/ownership.json"))).toEqual(before);
+    } finally {
+      chmodSync(config, 0o755);
+    }
+    expect(prepareReleasedInputs(root, directory)).toBe(true);
   });
 
   it("admits matching published snapshots and historical backfills, then detects post-tag drift", () => {

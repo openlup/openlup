@@ -35,11 +35,11 @@ describe("starter inputs after qualification", () => {
   it("prepares a patch from the qualified artifact with repository read access", () => {
     const preparation = job(workflow, "prepare-starter-inputs");
     expect(preparation).toContain("needs: exact-set-qualification");
+    expect(preparation).toContain("if: github.event_name == 'workflow_run'");
     expect(preparation).toContain("permissions: {contents: read}");
     expect(preparation).toContain("name: starter-carrier");
-    expect(preparation).toContain('if [[ -f "$carrier/manifest.json" && -f "$carrier/package-lock.json" ]]');
-    expect(preparation).toContain('inputs="$carrier"');
-    expect(preparation).toContain('starter-carrier.ts prepare-release-inputs "$inputs"');
+    expect(preparation).toContain("starter-carrier.ts prepare-release-inputs");
+    expect(preparation).toContain('"$RUNNER_TEMP/qualified-starter-carrier/$RELEASE_TAG"');
     expect(preparation).toContain("git diff --binary HEAD");
     expect(preparation).toContain("name: starter-inputs-patch");
     expect(preparation).not.toMatch(/git push|gh pr|secrets\./u);
