@@ -934,7 +934,9 @@ export async function runFencedFixture({ postgresImage, authImage, targetProfile
       pg(target, targetBootstrap, "fixture_target", "target");
       await ready(target);
       sql(target, targetBootstrap, "fixture_target", prepare + "ALTER DATABASE fixture_target OWNER TO postgres;\n"
-        + passwordSql("postgres", targetPassword) + authLogin
+        + passwordSql("postgres", targetPassword)
+        // The measured Cloud SQL admin is a member of the provider's own role (G1C-35).
+        + (cloud ? "CREATE ROLE cloudsqlsuperuser NOLOGIN; GRANT cloudsqlsuperuser TO postgres WITH INHERIT TRUE, SET TRUE;\n" : "") + authLogin
         + "\nCREATE ROLE service_role NOLOGIN; RESET SESSION AUTHORIZATION; ALTER ROLE service_role BYPASSRLS;", "target setup");
     };
     await newTarget();

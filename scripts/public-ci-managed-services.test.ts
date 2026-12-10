@@ -3408,6 +3408,29 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     expect(plan({ objects: [{ key: ["schema", "private", "private", ""], owner: "postgres", explicit: false, acl: [] }, { key: ["r", "private", "t", ""], owner: "r2" }] }))
       .toThrow("restore/target (temporary CREATE with default schema ACL table private.t)");
   });
+
+  it("treats the Cloud SQL admin's built-in membership as a provider edge, on cloudsql only (G1C-35)", () => {
+    const database = { owner: "postgres", comment: null, explicit: false, acl: [] };
+    const admin = { name: "postgres", bootstrap: false, super: false, inherit: true, createRole: true, createDb: true,
+      login: true, replication: false, bypass: false, connectionLimit: -1, validUntil: null, comment: null };
+    const builtIn = { role: "cloudsqlsuperuser", member: "postgres", grantor: "cloudsqladmin", admin: false, inherit: true, set: true };
+    const plan = (edge: object, targetProfile = "cloudsql") => () => targetPlan(
+      { signature: { name: "postgres", bootstrap: "cloudsqladmin" }, settings: [],
+        catalogue: { roles: [admin], memberships: [edge], settings: [], objects: [], database } },
+      { roles: [admin], memberships: [], objects: [], defaults: [], database, settings: [] }, [], { bypassTranslations: [] },
+      { mapping: new Map(), role: (name: string) => name, grantor: (name: string) => name }, { targetProfile }, []);
+    const planned = plan(builtIn)();
+    // Neither refused nor replayed: verify expects it unchanged among the foreign edges.
+    expect(planned.oldForeignEdges).toEqual([builtIn]);
+    expect([...planned.earlyReplay, ...planned.lateReplay]).toEqual([]);
+    expect(planned.expected.memberships).toEqual([]);
+    const refusal = (edge: { grantor: string; role: string }) => "restore/target (preexisting membership postgres in " + edge.role + " (grantor " + edge.grantor + "))";
+    for (const variant of [{ ...builtIn, admin: true }, { ...builtIn, inherit: false }, { ...builtIn, set: false },
+      { ...builtIn, grantor: "postgres" }, { ...builtIn, role: "cloudsqlagent" }]) {
+      expect(plan(variant)).toThrow(refusal(variant));
+    }
+    expect(plan(builtIn, "stock")).toThrow(refusal(builtIn));
+  });
   it("reads Unicode-escaped quoted identifiers by their decoded names (R2B-1)", () => {
     for (const [body, rule] of [
       [String.raw`BEGIN PERFORM U&"set\005Fconfig"('role', 'x', true); END`, " set_config "],

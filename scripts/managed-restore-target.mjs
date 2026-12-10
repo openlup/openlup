@@ -24,6 +24,9 @@ const EDGE_SELECT = `SELECT pg_catalog.json_build_object(
   JOIN pg_catalog.pg_roles m ON m.oid=a.member JOIN pg_catalog.pg_roles g ON g.oid=a.grantor`;
 
 const ZERO_AUTHORITY = { admin: true, inherit: false, set: false };
+// Measured on Cloud SQL for PostgreSQL 17: the admin is a member of the
+// provider's own role, granted by the target bootstrap (G1C-35).
+const CLOUDSQL_ADMIN_EDGE = { role: "cloudsqlsuperuser", admin: false, inherit: true, set: true };
 const isAdminOnly = (edge) => edge?.admin === true && edge.inherit === false && edge.set === false;
 const samePair = (left, right) => left.role === right.role && left.member === right.member;
 const settingKey = ({ role, database, name }) => JSON.stringify([role, database, name]);
@@ -344,7 +347,10 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const { expected, predefined, existing, granted, translated } = expectedOnTarget(projected, target, sourceProfile, projector, definitions, cloud);
   const persistent = expected.memberships;
   const replayed = persistent.filter((edge) => !predefined.includes(edge));
-  const unrelated = (edge) => !expected.roles.some(({ name }) => name === edge.role || name === edge.member);
+  // The Cloud SQL admin's built-in edge is a provider edge: neither refused nor
+  // replayed, and verify expects it unchanged. Any other flag or grantor refuses (G1C-35).
+  const providerEdge = (edge) => cloud && equal(edge, { ...CLOUDSQL_ADMIN_EDGE, member: admin, grantor: bootstrap });
+  const unrelated = (edge) => providerEdge(edge) || !expected.roles.some(({ name }) => name === edge.role || name === edge.member);
   const oldForeignEdges = catalogue.memberships.filter(unrelated);
   const preexisting = catalogue.memberships.find((edge) => !unrelated(edge) && !persistent.some((wanted) => equal(wanted, edge)));
   if (preexisting) throw new RestoreFailure("target", identified("preexisting membership", edgeLabel(preexisting)));
