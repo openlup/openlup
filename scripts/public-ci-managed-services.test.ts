@@ -14,7 +14,7 @@ import {
   admitSettings, inspectProfile, inspectRoutineBodies, projectAuthority, projectRoles, proveFenceDelta, providerOwnerSchemas, providerSideKeys,
   restoreBypassPolicies, roleGrantSql, roleRevokeSql, selectSchemas, settingPrefixDenylist, settingReaders, triggerSignature,
 } from "./managed-restore-authority.mjs";
-import { applyTarget, checkSettingGuards, checkTranslatedCells, compareDeclaredTarget, inspectTarget, providerRecorded, targetPlan, withPredefined } from "./managed-restore-target.mjs";
+import { applyTarget, checkRoleBinding, checkSettingGuards, checkTranslatedCells, compareDeclaredTarget, inspectTarget, providerRecorded, targetPlan, withPredefined } from "./managed-restore-target.mjs";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
@@ -3483,6 +3483,25 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
     expect(plan(builtIn, "stock")).toThrow(refusal(builtIn));
     // A provider role the restore keeps or creates loses the exemption.
     expect(plan(builtIn, "cloudsql", [{ ...admin, name: "cloudsqlsuperuser", login: false }])).toThrow(refusal(builtIn));
+    // Verify binds the applied record to the plan: the provider edge recorded among the kept
+    // foreign edges names the admin as member, yet stays outside the role binding (hosted lane).
+    const recorded = { ...planned.expected, memberships: [...planned.expected.memberships, ...planned.oldForeignEdges] };
+    const signature = { name: "postgres", bootstrap: "cloudsqladmin" };
+    const wanted = { roles: [admin], memberships: [], settings: [] };
+    expect(() => checkRoleBinding(recorded, wanted, signature, true)).not.toThrow();
+    const binding = (detail: string) => "restore/parity (restored role binding " + detail + ")";
+    expect(() => checkRoleBinding(recorded, wanted, signature, false))
+      .toThrow(binding("unexpected membership postgres in cloudsqlsuperuser (grantor cloudsqladmin)"));
+    expect(() => checkRoleBinding(recorded, { ...wanted, roles: [admin, { ...admin, name: "cloudsqlsuperuser" }] }, signature, true))
+      .toThrow(binding("role cloudsqlsuperuser"));
+    // Each other mismatch names its role, membership or setting.
+    const edge = { role: "app_role", member: "postgres", grantor: "cloudsqladmin", admin: false, inherit: true, set: true };
+    const appRole = { ...admin, name: "app_role", login: false };
+    expect(() => checkRoleBinding({ ...recorded, roles: [admin, appRole] }, { ...wanted, roles: [admin, appRole], memberships: [edge] }, signature, true))
+      .toThrow(binding("missing membership postgres in app_role (grantor cloudsqladmin)"));
+    expect(() => checkRoleBinding({ ...recorded, roles: [{ ...admin, createDb: false }] }, wanted, signature, true)).toThrow(binding("role postgres"));
+    expect(() => checkRoleBinding(recorded, { ...wanted, settings: [{ role: "postgres", database: false, name: "lock_timeout", value: "5s" }] }, signature, true))
+      .toThrow(binding("setting postgres: lock_timeout"));
   });
   it("reads Unicode-escaped quoted identifiers by their decoded names (R2B-1)", () => {
     for (const [body, rule] of [

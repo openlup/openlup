@@ -290,9 +290,41 @@ function expectedOnTarget(projected, target, sourceProfile, projector, definitio
   return { ...withPredefined(bypass, target.catalogue.memberships), existing, granted, translated };
 }
 
+// The Cloud SQL admin's built-in edge is a provider edge: neither refused nor
+// replayed, and verify expects it unchanged. Any other flag or grantor refuses.
+// Exempt only while the restore neither keeps nor creates the provider role (G1C-35).
+export function cloudProviderEdge(edge, { name: admin, bootstrap }, roles, cloud) {
+  return cloud && equal(edge, { ...CLOUDSQL_ADMIN_EDGE, member: admin, grantor: bootstrap })
+    && !roles.some(({ name }) => name === edge.role);
+}
+
+// The applied record must hold exactly the roles, memberships and settings this
+// verify run expects. Foreign edges the plan kept unchanged, the provider edge
+// included, are outside the binding (G1C-35). A refusal names the first
+// mismatching role, membership or setting.
+export function checkRoleBinding(recorded, wanted, signature, cloud) {
+  const names = new Set(wanted.roles.map(({ name }) => name));
+  const mismatch = (label, identity) => { throw new RestoreFailure("parity", identified("restored role binding " + label, identity)); };
+  const recordedRoles = recorded?.roles?.filter(({ name }) => names.has(name)) ?? [];
+  for (const name of [...names, ...recordedRoles.map((row) => row.name)].sort()) {
+    const [want, have] = [wanted.roles.find((row) => row.name === name), recordedRoles.find((row) => row.name === name)];
+    if (!equal(want, have)) mismatch("role", name);
+  }
+  if (recordedRoles.length !== wanted.roles.length) mismatch("role inventory");
+  const recordedEdges = recorded?.memberships?.filter((edge) => (names.has(edge.role) || names.has(edge.member))
+    && !cloudProviderEdge(edge, signature, wanted.roles, cloud)) ?? [];
+  const extra = recordedEdges.find((edge) => !wanted.memberships.some((row) => equal(row, edge)));
+  if (extra) mismatch("unexpected membership", edgeLabel(extra));
+  const missing = wanted.memberships.find((edge) => !recordedEdges.some((row) => equal(row, edge)));
+  if (missing) mismatch("missing membership", edgeLabel(missing));
+  if (!equal(recordedEdges, wanted.memberships)) mismatch("membership options");
+  const setting = wanted.settings.find((entry) => !recorded?.settings?.some((stored) => equal(entry, stored)));
+  if (setting) mismatch("setting", (setting.role ?? "database") + ": " + setting.name);
+}
+
 export function assertVerifyExpectation(record, projected, target, definitions, sourceProfile, projector, context, effective, data) {
   if (!equal(record.authority?.deferredSettings ?? [], projected.deferredSettings ?? [])) {
-    throw new RestoreFailure("parity", "restored role binding");
+    throw new RestoreFailure("parity", "restored role binding deferred settings");
   }
   const cloud = context.targetProfile === "cloudsql";
   const { expected: wanted } = expectedOnTarget(projected, target, sourceProfile, projector, definitions, cloud);
@@ -306,12 +338,7 @@ export function assertVerifyExpectation(record, projected, target, definitions, 
   for (const key of ["database", "objects", "defaults"]) {
     if (!equal(record.authority?.[key], wanted[key])) throw new RestoreFailure("parity", "restored authority binding");
   }
-  const names = new Set(wanted.roles.map(({ name }) => name));
-  if (!equal(record.authority?.roles?.filter(({ name }) => names.has(name)), wanted.roles)
-    || !equal(record.authority?.memberships?.filter(({ role, member }) => names.has(role) || names.has(member)), wanted.memberships)
-    || !wanted.settings.every((entry) => record.authority?.settings?.some((stored) => equal(entry, stored)))) {
-    throw new RestoreFailure("parity", "restored role binding");
-  }
+  checkRoleBinding(record.authority, wanted, target.signature, cloud);
 }
 
 // Restore-created bypass policies are created as the table owner through the
@@ -347,12 +374,7 @@ export function targetPlan(target, projected, ordered, sourceProfile, projector,
   const { expected, predefined, existing, granted, translated } = expectedOnTarget(projected, target, sourceProfile, projector, definitions, cloud);
   const persistent = expected.memberships;
   const replayed = persistent.filter((edge) => !predefined.includes(edge));
-  // The Cloud SQL admin's built-in edge is a provider edge: neither refused nor
-  // replayed, and verify expects it unchanged. Any other flag or grantor refuses (G1C-35).
-  // Exempt only while the restore neither keeps nor creates the provider role (G1C-35).
-  const providerEdge = (edge) => cloud && equal(edge, { ...CLOUDSQL_ADMIN_EDGE, member: admin, grantor: bootstrap })
-    && !expected.roles.some(({ name }) => name === edge.role);
-  const unrelated = (edge) => providerEdge(edge) || !expected.roles.some(({ name }) => name === edge.role || name === edge.member);
+  const unrelated = (edge) => cloudProviderEdge(edge, target.signature, expected.roles, cloud) || !expected.roles.some(({ name }) => name === edge.role || name === edge.member);
   const oldForeignEdges = catalogue.memberships.filter(unrelated);
   const preexisting = catalogue.memberships.find((edge) => !unrelated(edge) && !persistent.some((wanted) => equal(wanted, edge)));
   if (preexisting) throw new RestoreFailure("target", identified("preexisting membership", edgeLabel(preexisting)));
