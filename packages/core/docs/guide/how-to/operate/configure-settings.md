@@ -101,7 +101,7 @@ certificate against the named host using Node's trust store. `disable` or an
 omitted mode uses plaintext. The URL alone sets the host, port, username,
 password, database and TLS mode. `PG`-prefixed environment variables and
 password files cannot change those settings. Other driver variables still
-apply. Both commands refuse when the driver loads the native client. Unset
+apply. Connected commands (`show`, `preview`, `diff`, and connected `apply`) refuse when the driver loads the native client. Unset
 `NODE_PG_FORCE_NATIVE` to use the JavaScript client. Applications that replace
 the driver or pool manage their own connections.
 

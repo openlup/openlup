@@ -568,10 +568,25 @@ async function probeRailCapabilities(client, specs) {
   };
 }
 
+function isJsonSerializableValue(value) {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(isJsonSerializableValue);
+  if (typeof value === "object") {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    return Object.values(value).every(item => item === undefined || isJsonSerializableValue(item));
+  }
+  return false;
+}
+
 function fileValueForEntry(entry) {
   if (!entry || entry.value === undefined) return { state: "not-reported" };
   const source = typeof entry.location?.file === "string" && typeof entry.location.symbol === "string"
     ? { location: { file: entry.location.file, symbol: entry.location.symbol } } : {};
+  if (!isJsonSerializableValue(entry.value)) {
+    return { state: "unreportable", ...source, message: "Value cannot be reported as JSON." };
+  }
   try {
     const cloned = JSON.parse(JSON.stringify(entry.value));
     return { state: "present", ...source, value: cloned };
@@ -663,8 +678,12 @@ async function diffSettings({ database, app, configuration, key, file, appInvali
         }
       } catch (error) {
         await client.query("ROLLBACK TO SAVEPOINT settings_diff_row");
-        const code = sqlState(error) === "42501" ? "permission_denied"
-          : error instanceof Error && error.message ? error.message.slice(0, 120) : "read_failed";
+        const rawMsg = error instanceof Error ? error.message : "";
+        const code = sqlState(error) === "42501"
+          ? "permission_denied"
+          : rawMsg && /^[a-z][a-z0-9_]{0,63}$/u.test(rawMsg)
+            ? rawMsg
+            : "read_failed";
         store = { state: "unavailable", code, message: `Could not read ${spec.key} (${code}).` };
       }
 
@@ -698,11 +717,15 @@ async function diffSettings({ database, app, configuration, key, file, appInvali
       });
     }
     const unsupportedWithFile = rows.some(row => row.file.state === "present" && row.status === "rail-unsupported");
+    const unavailableBlocking = rows.some(row => row.status === "unavailable" && (
+      row.file.state === "present"
+      || (row.store.code !== "tax_coverage_reader_unbound" && row.store.code !== "money_limits_reader_unbound")
+    ));
     const state = appInvalid || rows.some(row => row.file.state === "unreportable")
       ? "invalid"
       : summary.drift > 0 || summary.storeOnly > 0 || unsupportedWithFile
         ? "drift"
-        : key && rows[0]?.status === "unavailable"
+        : (key && rows[0]?.status === "unavailable") || unavailableBlocking
           ? "unavailable"
           : "in-sync";
     return { schemaVersion: 1, configuration: file?.configuration ?? configuration ?? null, state, summary, rows };
@@ -837,7 +860,11 @@ async function applySettings({ database, app, configuration, dryRun, exportSql, 
           const casResult = await spec.installCas(client, validated, parsedRev);
           if (casResult.kind === "refused") {
             await client.query("ROLLBACK").catch(() => {});
-            const code = casResult.code === "money_limits_revision_conflict" ? "commerce_setting_revision_conflict" : "commerce_setting_apply_unavailable";
+            const code = casResult.code === "money_limits_revision_conflict"
+              ? "commerce_setting_revision_conflict"
+              : refusalCatalogue().has(casResult.code)
+                ? casResult.code
+                : "commerce_setting_apply_unavailable";
             return makeRefusal(code, { hint: casResult.remedy });
           }
           results.push({ key: spec.key, sqlKey: null, action: "updated", revision: String(casResult.revision) });
