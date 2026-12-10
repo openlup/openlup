@@ -1,6 +1,6 @@
 {
   "name": "@openlup/core",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "Pure TypeScript contracts and engines for subscription-first commerce of physical products: renewals, dunning schedules, bundles, pricing and fulfilment.",
   "keywords": [
     "openlup",
