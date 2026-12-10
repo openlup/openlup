@@ -1561,6 +1561,7 @@ describe("the materialized public catalogue", () => {
       "scripts/fixtures/managed-restore/bypass-drift.sql",
       "scripts/fixtures/managed-restore/clients.mjs",
       "scripts/fixtures/managed-restore/cloudsql-grantor.sql",
+      "scripts/fixtures/managed-restore/cloudsql-trgm-owner.sql",
       "scripts/fixtures/managed-restore/composite-type.sql",
       "scripts/fixtures/managed-restore/constraint-trigger.sql",
       "scripts/fixtures/managed-restore/definition-after-snapshot.sql",

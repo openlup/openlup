@@ -666,6 +666,14 @@ export async function effectivePrivileges(session, objects, orderedRoles) {
 
 // Translated schema keys (G1C-19) are omitted from the digest; their cells are
 // returned per principal (null for PUBLIC) in the same privilege order.
+// On Cloud SQL the administrator owns the trigram members (G1C-39), so a retained
+// role mapped to it, or inheriting it, holds owner rights there that the source
+// bootstrap held. Their owner and ACL are compared exactly in the authority
+// parity; the effective digest leaves them out at both endpoints.
+export function effectiveObjects(objects, cloud) {
+  return cloud ? objects.filter(({ extension }) => extension !== "pg_trgm") : objects;
+}
+
 export async function effectiveAuthority(session, objects, orderedRoles, translatedKeys = new Set()) {
   const translatedRows = sortRows(objects.filter(({ key }) => translatedKeys.has(canonical(key))).map(({ key, oid }) => ({ key, oid })));
   const checks = sortRows(objects.filter(({ key }) => !translatedKeys.has(canonical(key))).map(({ key, oid, subid }) => ({ key, oid, subid })))

@@ -13,7 +13,7 @@ import {
   projectRoles, proveFenceDelta, providerSideKeys, selectSchemas, settingPrefixDenylist, stockNativeRoutine, triggerSignature,
 } from "./managed-restore-authority.mjs";
 import {
-  canonical, collectCatalogue, effectiveAuthority, equal, evidence, extensionFailure, extensionPairReceipts, hash, inspectDeclaredExtensions,
+  canonical, collectCatalogue, effectiveAuthority, effectiveObjects, equal, evidence, extensionFailure, extensionPairReceipts, hash, inspectDeclaredExtensions,
   inspectSelection, readCounters, readData, SERIALIZATION_GUCS, sortRows,
 } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, archiveToc, inspectArchiveAcl, readArchive } from "./managed-restore-stream.mjs";
@@ -318,9 +318,9 @@ function providerOwnerHeirs(memberships, owner, roles) {
   return [...heirs].sort();
 }
 
-async function capturedEffective(session, source, roles, translatedSchemas) {
+async function capturedEffective(session, source, roles, translatedSchemas, cloud) {
   const keys = new Set([...translatedSchemas.keys()].map((name) => canonical(["schema", name, name, ""])));
-  const { digest, translated } = await effectiveAuthority(session, source.catalogue.objects, roles, keys);
+  const { digest, translated } = await effectiveAuthority(session, effectiveObjects(source.catalogue.objects, cloud), roles, keys);
   if (!keys.size) return { roles, digest };
   const owner = [...translatedSchemas.values()][0];
   return { roles, digest, translated: { owner, inheriting: providerOwnerHeirs(source.authority.memberships, owner, roles), cells: translated } };
@@ -388,7 +388,8 @@ export async function runFencedRestore(argv, overrides = {}) {
     if (options.phase === "pre-fence") {
       const { actual } = fenceProjection;
       const roles = source.authority.roles.map(({ name }) => name).filter((name) => actual.mapping.get(name)).sort();
-      const effective = await capturedEffective(sourceSession, source, roles, fenceProjection.facts.translatedSchemas);
+      const effective = await capturedEffective(sourceSession, source, roles, fenceProjection.facts.translatedSchemas,
+        options.targetProfile === "cloudsql");
       await checkpoint?.("f0-snapshot", { session: sourceSession });
       const { globals } = await inspectGlobals(postgres, source.authority, actual.mapping, actual.predefined);
       await sourceSession.close(true);

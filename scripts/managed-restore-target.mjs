@@ -3,7 +3,7 @@ import {
   buildTemporarySchemaCreateGrantSql, buildDatabaseAclSyncSql, DEFAULT_GUARDED_WRITER_ROLE,
   declaredEmptyDatabaseCheckSql, EMPTY_DATABASE_CHECK_SQL, quoteIdent,
 } from "./public-ci-managed-services.mjs";
-import { canonical, equal, evidence, collectCatalogue, effectiveAuthority, extensionFailure, inspectDeclaredExtensions,
+import { canonical, equal, evidence, collectCatalogue, effectiveAuthority, effectiveObjects, extensionFailure, inspectDeclaredExtensions,
   inspectSelection, literal, objectLabel, readData, settingIdentity, sortRows } from "./managed-restore-catalog.mjs";
 import { BYPASS_POLICY, edgeLabel, membershipKey, projectAcl, renderSetting, roleGrantSql, roleRevokeSql, createRoleSql } from "./managed-restore-authority.mjs";
 import { identified, RestoreFailure } from "./managed-restore-pg.mjs";
@@ -728,7 +728,8 @@ export async function verifyTarget(session, target, expected, options) {
   }
   const translated = expected.effective.translated;
   const keys = new Set((translated?.cells ?? []).map(({ key }) => canonical(key)));
-  const observed = await effectiveAuthority(session, target.catalogue.objects, expected.effective.roles, keys);
+  const observed = await effectiveAuthority(session, effectiveObjects(target.catalogue.objects, expected.inspection.cloud),
+    expected.effective.roles, keys);
   if (observed.digest !== expected.effective.digest) throw new RestoreFailure("parity", "effective privileges");
   checkTranslatedCells(observed.translated, translated);
   const { inspection } = expected;

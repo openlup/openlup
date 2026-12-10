@@ -208,7 +208,7 @@ export function projectRoles(roles, profile, document, { admin, bootstrap, membe
   const dropGrantee = (name) => name !== null && name !== profile.bootstrapRole && profileRoles.get(name) === "exclude"
     && ![...mapping.keys()].some((member) => mapping.get(member) && reachable(memberships, member).has(name));
   return {
-    mapping, role, extensionRole, adminInstalled, preinstalledRole, bootstrap, roleNames: new Set(mapping.keys()), adopterExcluded, dropGrantee,
+    mapping, role, extensionRole, adminInstalled, preinstalledRole, admin, bootstrap, roleNames: new Set(mapping.keys()), adopterExcluded, dropGrantee,
     predefined: new Set(predefinedRoles), grantor: (name) => name === profile.bootstrapRole ? bootstrap : role(name, "membership grantor"),
   };
 }
@@ -489,8 +489,11 @@ export function projectAuthority(authority, projector, profile,
     }
     const providerOwner = entry.key[0] === "schema" && translatedSchemas.get(entry.key[1]);
     if (providerOwner) entry = { ...entry, owner: providerOwner, acl: reownedAcl(entry.acl, profile.bootstrapRole, providerOwner) };
+    // The restore creates pg_trgm as the administrator. A stock target gives the members to its
+    // bootstrap superuser; Cloud SQL leaves them with the administrator (measured, G1C-39).
+    const trigramOwner = cloud ? projector.admin : projector.bootstrap;
     const owner = entry.extension === "pg_trgm"
-      ? (name, ref, identity) => name === profile.bootstrapRole ? projector.bootstrap : role(name, ref, identity)
+      ? (name, ref, identity) => name === profile.bootstrapRole ? trigramOwner : role(name, ref, identity)
       : preinstalledKeys.has(JSON.stringify(entry.key)) ? projector.preinstalledRole?.(entry.key) ?? projector.extensionRole : role;
     const { explicit, acl } = settle(entry, entry.key[0], entry.owner);
     return { ...entry, explicit, owner: owner(entry.owner, "retained object owner", label + " owner " + entry.owner), acl: projectAcl(acl, owner, label),

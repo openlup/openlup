@@ -62,6 +62,7 @@ function requireFixture(ok, reference) {
 // (G1C-28); it sets role settings, except log_statement, and comments on roles
 // it created (G1C-29). The stand-in runs those provider operations as the
 // bootstrap and refuses the explicit administrator grantor the way the provider does.
+// The administrator also owns the pg_trgm members it creates (G1C-39).
 const ADMIN_GRANTOR = /^GRANT [^;]+ TO [^;]+ GRANTED BY "?postgres"?;$/u;
 const ROLE_SUBJECT = /^(?:CREATE|ALTER|COMMENT ON) ROLE ("(?:[^"]|"")+"|[a-z_][a-z0-9_$]*) /u;
 
@@ -75,6 +76,12 @@ export function cloudStandIn() {
       session.command = async (input, check, ...args) => {
         if (typeof input === "string" && ADMIN_GRANTOR.test(input)) {
           return command("DO $$BEGIN RAISE EXCEPTION 'permission denied to grant privileges as role'; END$$;", check, ...args);
+        }
+        // The provider leaves the trigram members with the administrator that created them (G1C-39).
+        if (typeof input === "string" && input.startsWith("CREATE EXTENSION pg_trgm ")) {
+          const result = await command(input, check, ...args);
+          await command("RESET SESSION AUTHORIZATION;\n" + fixture("cloudsql-trgm-owner.sql") + "\nSET SESSION AUTHORIZATION postgres;", check);
+          return result;
         }
         if (typeof input === "string" || check !== "stream") return command(input, check, ...args);
         let pending = [];

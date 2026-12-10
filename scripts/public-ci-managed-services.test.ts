@@ -8,7 +8,7 @@ import { credentialsScoped, fingerprint } from "./fixtures/managed-restore/clien
 import { archiveEnvironment, assertDistinctRestoreClusters, extensionDeclarationShape, parseRestoreArgs, readRestoreInputs, restoreConnectionEnvironment, roleMapShape, sha256Bytes } from "./managed-restore-input.mjs";
 import { RestorePostgres } from "./managed-restore-pg.mjs";
 import { bindDeclaredOwners, checkDeclarationExclusions, profileShape } from "./managed-restore.mjs";
-import { aclDefault, checkExtensionInventory, checkExtensionRoot, checkSettings, effectivePrivileges, extensionPairReceipts, inspectComment } from "./managed-restore-catalog.mjs";
+import { aclDefault, checkExtensionInventory, checkExtensionRoot, checkSettings, effectiveObjects, effectivePrivileges, extensionPairReceipts, inspectComment } from "./managed-restore-catalog.mjs";
 import { archiveGrammar, archiveToc, frameArchive, inspectArchiveAcl, readSettingTokens, sqlTokens } from "./managed-restore-stream.mjs";
 import {
   admitSettings, inspectProfile, inspectRoutineBodies, projectAuthority, projectRoles, proveFenceDelta, providerOwnerSchemas, providerSideKeys,
@@ -3653,6 +3653,17 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
       .toThrow("restore/profile (trusted extension member authority routine public.similarity(text, text) [member of pg_trgm])");
   });
 
+  it("projects trigram members to the bootstrap on stock and to the administrator on cloudsql (G1C-39)", () => {
+    const member = { key: ["routine", "public", "similarity", "text, text"], owner: "supabase_admin", explicit: false, acl: null, subjects: null, extension: "pg_trgm" };
+    const owner = (cloud: boolean) => projectAuthority(authority({ objects: [schemaRow("public"), member] }), classify(), hosted, { cloud })
+      .objects.find(({ key }: { key: string[] }) => key[2] === "similarity").owner;
+    expect([owner(false), owner(true)]).toEqual(["restore_bootstrap", "after_admin"]);
+    // The effective digest leaves the members out on cloudsql only; owner and ACL parity still pins them.
+    const objects = [schemaRow("public"), member];
+    expect(effectiveObjects(objects, false)).toEqual(objects);
+    expect(effectiveObjects(objects, true)).toEqual([schemaRow("public")]);
+  });
+
   it("admits only the provider's grant-option entry on trigram members, on cloudsql, without reproducing it (G1C-37)", () => {
     const base = aclDefault("routine", "supabase_admin");
     const provider = grant("supabase_admin", "postgres", "EXECUTE", true);
@@ -3662,7 +3673,7 @@ describe("managed restore provider-side classification (G1C-10, G1C-12..G1C-21, 
       projectAuthority(authority({ objects: [schemaRow("public"), row] }), classify(), hosted, { cloud, receipts });
     const receipts: string[] = [];
     const projected = run(member([...base, provider]), true, receipts)();
-    expect(projected.objects.find(({ key }: { key: string[] }) => key[2] === "similarity")).toMatchObject({ explicit: false, acl: null, owner: "restore_bootstrap" });
+    expect(projected.objects.find(({ key }: { key: string[] }) => key[2] === "similarity")).toMatchObject({ explicit: false, acl: null, owner: "after_admin" });
     expect(receipts).toContain('restore/trigram-grant-option {"members":1}');
     const refusal = "restore/profile (trusted extension member authority routine public.similarity(text, text) [member of pg_trgm])";
     for (const acl of [
