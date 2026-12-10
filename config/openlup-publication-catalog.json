@@ -2410,6 +2410,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.11.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.2.0/snapshot.json",
       "class": "public-output"
     },
