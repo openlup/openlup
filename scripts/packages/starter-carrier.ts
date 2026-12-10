@@ -736,7 +736,7 @@ function installPublishedStarter(app: string, work: string): void {
   writeFileSync(globalConfig, "");
   execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--fund=false", "--registry=https://registry.npmjs.org/"], {
     cwd: app, timeout: 300_000, stdio: ["ignore", "pipe", "pipe"],
-    env: { PATH: process.env.PATH, npm_config_cache: join(work, "npm-cache"),
+    env: { PATH: isolatedConsumerEnv().PATH, npm_config_cache: join(work, "npm-cache"),
       npm_config_userconfig: userConfig, npm_config_globalconfig: globalConfig },
   });
 }
