@@ -1,7 +1,62 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.10.0",
+  "currentVersion": "1.11.0",
   "releases": [
+    {
+      "version": "1.11.0",
+      "previousVersion": "1.10.0",
+      "actionRequired": false,
+      "subpathsAdded": [],
+      "symbolsAdded": [
+        "RENEWAL_SELECTION_STALE_REASON",
+        "SubscriptionActionName",
+        "SubscriptionLifecycleStatus",
+        "formatDecimalAmount",
+        "refuseStaleRenewalSelection"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [],
+      "settingsDelta": {
+        "added": [
+          "market.minimumProductPayableMinor"
+        ],
+        "removed": [],
+        "changed": [
+          "pricing.salesChannels",
+          "shipping.addressRegions",
+          "subscriptions.customPauseDurations"
+        ]
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "feature",
+          "summary": "Account timeline states, storefront anchors and decimal offer formatting: canonical account `action` and `state` members on `storefrontAnchor`, `account.*` fixture states, experimental `formatDecimalAmount`, the open unions `SubscriptionLifecycleStatus` and `SubscriptionActionName`, and a pure `createQuoteSession().getSnapshot()` projection (call `checkExpiry()` to apply expiry).",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "The reader guide's managed-SQL restore runbook (`how-to/operate/run-managed-sql-on-plain-postgresql.md`) now drives the restore through libpq service names (`SOURCE_SERVICE`, `TARGET_SERVICE`)..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Internal refactors share the PostgreSQL transaction lifecycle and break internal import cycles between subscription entry modules. They..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Refresh stale `cap` reasons (`shipping.addressRegions`, `subscriptions.customPauseDurations`, `pricing.salesChannels`), add `market.minimumProductPayableMinor`..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Refuse a stale hosted renewal selection before any write. `HostedRenewalDue` gains the optional `retryAttempt`: the retry generation the due reader selected (`0` for a term's first attempt, `N`..."
+        }
+      ]
+    },
     {
       "version": "1.10.0",
       "previousVersion": "1.9.0",
@@ -64,71 +119,71 @@
       "changes": [
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "`openlup-context repo` locates current repository code, tests, SQL and documentation in an OpenLup source checkout"
+          "summary": "`openlup-context repo` locates current repository code, tests, SQL and documentation in an OpenLup source checkout",
+          "audience": "npm"
         },
         {
           "kind": "feature",
+          "summary": "Constrained signed PUTs for Cloud Storage",
           "audience": "npm",
-          "subpath": "@openlup/platform/blob/gcs",
-          "summary": "Constrained signed PUTs for Cloud Storage"
+          "subpath": "@openlup/platform/blob/gcs"
         },
         {
           "kind": "feature",
+          "summary": "Added `quoteSessionFlow` to `@openlup/platform/lifecycle`, extended `storefrontAnchor` with pre-checkout quote and selection actions (`refresh_quote`, `sign_in`, `choose_purchase_mode`,...",
           "audience": "npm",
           "subpath": "@openlup/platform/lifecycle",
-          "summary": "Added `quoteSessionFlow` to `@openlup/platform/lifecycle`, extended `storefrontAnchor` with pre-checkout quote and selection actions (`refresh_quote`, `sign_in`, `choose_purchase_mode`,...",
           "migration": "Existing `@openlup/platform/storefront` and `@openlup/platform/lifecycle` consumers require no changes. Stores using `storefrontAnchor` exhaustively should add labels for the new `action` and `state` members (`refresh_quote`, `sign_in`,..."
         },
         {
           "kind": "feature",
+          "summary": "Product Offer JSON-LD and zero-script document checks",
           "audience": "npm",
-          "subpath": "@openlup/platform/marketing",
-          "summary": "Product Offer JSON-LD and zero-script document checks"
+          "subpath": "@openlup/platform/marketing"
         },
         {
           "kind": "feature",
+          "summary": "Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on...",
           "audience": "npm",
-          "subpath": "@openlup/platform/storefront",
-          "summary": "Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on..."
+          "subpath": "@openlup/platform/storefront"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront",
           "summary": "Subscription action availability and quote session guards",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront",
           "migration": "The additive exports need no change. A store whose quote endpoint returns subscription-mode quotes without `cadenceDays`, `recurringTotal` or disclosures must supply them before `createQuoteSession` allows submission."
         },
         {
           "kind": "feature",
+          "summary": "Added `quoteSessionFlow` to `@openlup/platform/lifecycle`, extended `storefrontAnchor` with pre-checkout quote and selection actions (`refresh_quote`, `sign_in`, `choose_purchase_mode`,...",
           "audience": "npm",
           "subpath": "@openlup/platform/storefront/testing",
-          "summary": "Added `quoteSessionFlow` to `@openlup/platform/lifecycle`, extended `storefrontAnchor` with pre-checkout quote and selection actions (`refresh_quote`, `sign_in`, `choose_purchase_mode`,...",
           "migration": "Existing `@openlup/platform/storefront` and `@openlup/platform/lifecycle` consumers require no changes. Stores using `storefrontAnchor` exhaustively should add labels for the new `action` and `state` members (`refresh_quote`, `sign_in`,..."
         },
         {
           "kind": "feature",
+          "summary": "Product Offer JSON-LD and zero-script document checks",
           "audience": "npm",
-          "subpath": "@openlup/platform/storefront/testing",
-          "summary": "Product Offer JSON-LD and zero-script document checks"
+          "subpath": "@openlup/platform/storefront/testing"
         },
         {
           "kind": "feature",
+          "summary": "Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on...",
           "audience": "npm",
-          "subpath": "@openlup/platform/storefront/testing",
-          "summary": "Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on..."
+          "subpath": "@openlup/platform/storefront/testing"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront/testing",
           "summary": "Subscription action availability and quote session guards",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront/testing",
           "migration": "The additive exports need no change. A store whose quote endpoint returns subscription-mode quotes without `cadenceDays`, `recurringTotal` or disclosures must supply them before `createQuoteSession` allows submission."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Refuse stale subscription pause lifecycle requests before they can put a newer transition behind pause history. The clock check runs after locking and replay and before recovery cleanup or...",
+          "audience": "npm",
           "migration": "Update exhaustive refusal handlers and custom response mappings for the widened unions. The declaration excerpts below show the changed members. - In `@openlup/platform/subscriptions/contracts`, `SubscriptionCommandRefusal` previously..."
         }
       ]
