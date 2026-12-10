@@ -286,7 +286,7 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
     const resolved = await bindings.resolveCatalogue(activeConfig);
     if (resolved.ok) catalogueProducts = resolved.value.products; else catalogueError = 'applicationUnavailable';
   }
-  const offersBySku = route.key === 'home' || route.key === 'catalog' || route.key === 'product'
+  const offersBySku = route.key === 'home' || route.key === 'catalog' || route.key === 'product' || route.key === 'terms'
     ? buildSsrOffersBySku(activeConfig, origin, path, catalogueProducts) : {};
   const rendered = renderer({ url: `${url.pathname}${url.search}`, origin, config: activeConfig, catalogueProducts, catalogueError, offersBySku });
   const headTags = `${rendered.canonicalUrl ? `<link rel="canonical" href="${escapeHtmlAttr(rendered.canonicalUrl)}">` : ''}${rendered.jsonLd ? `<script type="application/ld+json">${rendered.jsonLd}</script>` : ''}<script type="application/json" data-openlup-ssr>${rendered.stateJson}</script>`;

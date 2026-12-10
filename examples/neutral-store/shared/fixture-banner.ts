@@ -1,4 +1,5 @@
-const fixtureBanner = '<aside class="demo-banner" data-openlup-fixture-banner role="status">Fixture preview. Orders and payments are simulated.</aside>';
+const fixtureBanner = '<aside class="demo-banner" data-openlup-fixture-banner role="status">Fixture preview. Orders and payments are simulated.</aside>'
+  + '<nav class="demo-banner-guidance" data-openlup-fixture-guidance aria-label="Fixture state addresses">Preview states: <a href="/api/fixtures/state/browse.default">Browse</a> · <a href="/api/fixtures/state/cart.with_selection">Cart</a> · <a href="/api/fixtures/state/checkout.consent_required">Checkout</a> · <a href="/api/fixtures/state/account.signed_in">Account</a> (all states via <code>--states</code>)</nav>';
 
 export function addFixtureBanner(html: string): string | undefined {
   // Match whole tags so comments and quoted attribute values cannot supply the body tag.
