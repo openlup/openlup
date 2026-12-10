@@ -31,6 +31,21 @@ const REGISTRY_STEP = "Guide tutorial against the npm registry";
 const REGISTRY_WAIT = "Wait for the published set on npm";
 const RELEASE_PAGE = "Read the release's tutorial page";
 
+describe("starter inputs after qualification", () => {
+  it("prepares a patch from the qualified artifact with repository read access", () => {
+    const preparation = job(workflow, "prepare-starter-inputs");
+    expect(preparation).toContain("needs: exact-set-qualification");
+    expect(preparation).toContain("permissions: {contents: read}");
+    expect(preparation).toContain("name: starter-carrier");
+    expect(preparation).toContain('if [[ -f "$carrier/manifest.json" && -f "$carrier/package-lock.json" ]]');
+    expect(preparation).toContain('inputs="$carrier"');
+    expect(preparation).toContain('starter-carrier.ts prepare-release-inputs "$inputs"');
+    expect(preparation).toContain("git diff --binary HEAD");
+    expect(preparation).toContain("name: starter-inputs-patch");
+    expect(preparation).not.toMatch(/git push|gh pr|secrets\./u);
+  });
+});
+
 describe("the blocking registry tutorial after publication", () => {
   const tutorial = job(workflow, "registry-tutorial");
   const wait = script(step(tutorial, REGISTRY_WAIT));
@@ -47,7 +62,7 @@ describe("the blocking registry tutorial after publication", () => {
     expect(conditions(tutorial)).toEqual([`    ${REGISTRY_GATE}`, REGISTRY_READY, REGISTRY_READY, REGISTRY_CLEANUP]);
     expect(permissionBlocks(tutorial)).toEqual(["    permissions:\n      contents: read\n"]);
     expect(tutorial).not.toMatch(/secrets\.|github\.token|id-token|environment:|strategy:|needs:|continue-on-error|npm (?:ci|install)\b/u);
-    expect([...workflow.split("\njobs:\n")[1]!.matchAll(/^ {2}([a-z][a-z-]*):$/gmu)].map(match => match[1])).toEqual(["registry-tutorial", "exact-set-qualification", "publish-qualified-image"]);
+    expect([...workflow.split("\njobs:\n")[1]!.matchAll(/^ {2}([a-z][a-z-]*):$/gmu)].map(match => match[1])).toEqual(["registry-tutorial", "exact-set-qualification", "prepare-starter-inputs", "publish-qualified-image"]);
     expect(tutorial).toContain("    timeout-minutes: 40\n");
     expect(stepTexts(tutorial)[1]).toBe(CHECKOUT);
     expect(stepTexts(tutorial)[2]).toBe(SETUP_NODE);
@@ -60,7 +75,9 @@ describe("the blocking registry tutorial after publication", () => {
   it("never checks out a fork or pull-request ref", () => {
     expect(conditions(tutorial)[0]).toContain("github.event.workflow_run.head_repository.full_name == 'openlup/openlup'");
     expect(workflow).not.toMatch(/pull_request|head_ref|head\.ref/u);
-    expect(workflow).not.toMatch(/^\s*ref:/mu);
+    expect(workflow.match(/^\s*ref:.*$/gmu)?.map(line => line.trim())).toEqual([
+      'ref: ${{ github.event.repository.default_branch }}',
+    ]);
     for (const text of stepTexts(tutorial)) expect(text.split("        run: ")[1] ?? "").not.toContain("${{ github.event.");
   });
 

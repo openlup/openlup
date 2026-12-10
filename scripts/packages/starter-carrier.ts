@@ -176,6 +176,75 @@ function taggedSnapshotBlob(root: string, path: string): string | undefined {
   }
 }
 
+export function assertTaggedStarterSnapshots(root: string): void {
+  const committed = carrierTree(root, "HEAD");
+  const tags = git(root, ["for-each-ref", "--format=%(refname:strip=2)", "refs/tags/openlup-core-v*"]);
+  for (const tag of tags.split("\n").filter(name => CARRIER_NAME.test(name))) {
+    const path = `${STARTER_CARRIER_ROOT}/${tag}/${SNAPSHOT}`;
+    const tagged = taggedSnapshotBlob(root, path);
+    const entry = committed.get(path);
+    if (tagged && (!entry || !regularBlob(entry) || tagged !== entry.oid))
+      refuse("starter_snapshot_differs", path, "the committed snapshot differs from its published tag",
+        "restore the snapshot and Platform digest from the published tag", `${COMMAND} check-tagged`);
+  }
+}
+
+/** Adds the original qualification bytes and their inventory entries in a contribution checkout. */
+export function prepareReleasedInputs(root: string, directory: string): boolean {
+  const name = basename(directory);
+  const match = CARRIER_NAME.exec(name);
+  if (!match) throw new Error(`Invalid starter-carrier artifact directory: ${name}`);
+  const destination = join(STARTER_CARRIER_ROOT, name);
+  const snapshot = join(destination, SNAPSHOT);
+  const tagged = taggedSnapshotBlob(root, snapshot);
+  const tagCommit = git(root, ["rev-parse", "--verify", `refs/tags/${name}^{commit}`]);
+  const published = readFileSync(join(root, snapshot));
+  if (!tagged || !published.equals(documentationGit(root, ["cat-file", "blob", tagged])) ||
+      !published.equals(readFileSync(join(directory, SNAPSHOT))))
+    throw new Error(`${name}: artifact and checkout must carry the exact snapshot from the published tag`);
+
+  const files = PAIR.map((file) => ({ path: join(destination, file), bytes: readFileSync(join(directory, file)) }));
+  const manifest = JSON.parse(files[0]!.bytes.toString("utf8"));
+  if (manifest.schemaVersion !== 2 || manifest.commit !== tagCommit)
+    throw new Error(`${name}: artifact manifest does not identify the published tag commit`);
+  const ownershipPath = join(root, "examples/neutral-store/ownership.json");
+  const cataloguePath = join(root, "config/openlup-publication-catalog.json");
+  const ownershipText = readFileSync(ownershipPath, "utf8");
+  const ownership = JSON.parse(ownershipText) as { sourceOnly: string[] };
+  const catalogue = JSON.parse(readFileSync(cataloguePath, "utf8")) as { publicPaths: { path: string; class: string }[] };
+  const sourceOnly = (path: string) => path.slice("examples/neutral-store/".length);
+  const ownRows = (path: string) => ownership.sourceOnly.filter((entry) => entry === sourceOnly(path));
+  const publicRows = (path: string) => catalogue.publicPaths.filter((entry) => entry.path === path);
+  const hasInventory = (path: string) => ownRows(path).length === 1 &&
+    publicRows(path).length === 1 && publicRows(path)[0]!.class === "public-output";
+  const inventoryError = () => new Error(`${name}: release-input inventories disagree with the checkout`);
+
+  const present = files.filter(({ path }) => existsSync(join(root, path)));
+  if (present.length > 0) {
+    if (present.length !== files.length || present.some(({ path, bytes }) => !readFileSync(join(root, path)).equals(bytes)))
+      throw new Error(`${name}: existing release inputs differ from the qualified pair`);
+    if (![snapshot, ...files.map(({ path }) => path)].every(hasInventory)) throw inventoryError();
+    checkStarterCarrier(root, name);
+    return false;
+  }
+
+  if (!hasInventory(snapshot) || files.some(({ path }) => ownRows(path).length || publicRows(path).length))
+    throw inventoryError();
+  checkStarterCarrier(root, name);
+  const catalogueIndex = catalogue.publicPaths.findIndex(({ path }) => path === snapshot);
+  const snapshotLine = `    ${JSON.stringify(sourceOnly(snapshot))}`;
+  if (ownershipText.split(snapshotLine).length !== 2)
+    throw new Error(`${name}: expected a single source-only snapshot line in the starter inventory`);
+  const addedLines = files.map(({ path }) => `    ${JSON.stringify(sourceOnly(path))},\n`).join("");
+  const updatedOwnership = ownershipText.replace(snapshotLine, () => addedLines + snapshotLine);
+  catalogue.publicPaths.splice(catalogueIndex, 0, ...files.map(({ path }) => ({ path, class: "public-output" })));
+  for (const { path, bytes } of files) writeFileSync(join(root, path), bytes, { flag: "wx" });
+  writeFileSync(ownershipPath, updatedOwnership);
+  writeFileSync(cataloguePath, `${JSON.stringify(catalogue, null, 2)}\n`);
+  checkStarterCarrier(root, name);
+  return true;
+}
+
 type PreparedBlocker = { reason: string; unsafe?: true };
 
 /** The prepared exception applies to one existing HEAD snapshot, with safe modes on both sides. */
@@ -631,6 +700,8 @@ const USAGE = `usage:
   starter-carrier.ts snapshot --tag openlup-core-v<version> (--out <file> | --check <file>)
   starter-carrier.ts snapshot --tree <dir> --manifest <file> --lockfile <file> [--candidate <packs-manifest>] (--out <file> | --check <file>)
   starter-carrier.ts check [<release-inputs directory>...]
+  starter-carrier.ts check-tagged
+  starter-carrier.ts prepare-release-inputs <qualified-artifact-carrier-directory>
   starter-carrier.ts verify-committed [--if-prepared [--base <commit>]]
   starter-carrier.ts refresh-prepared [--base <commit>]
 
@@ -672,6 +743,15 @@ export function main(argv: string[], cwd: string): number {
       checkStarterCarrier(cwd, basename(directory));
       process.stdout.write(`${basename(directory)}: admitted\n`);
     }
+    return 0;
+  }
+  if (command === "check-tagged" && rest.length === 0) {
+    assertTaggedStarterSnapshots(cwd);
+    return 0;
+  }
+  if (command === "prepare-release-inputs" && rest.length === 1) {
+    const changed = prepareReleasedInputs(cwd, resolve(cwd, rest[0]!));
+    process.stdout.write(changed ? "Added the qualified release inputs.\n" : "The qualified release inputs are already present.\n");
     return 0;
   }
   const ifPrepared = command === "verify-committed" && rest[0] === "--if-prepared";

@@ -7,8 +7,8 @@ import { env as processEnv } from "node:process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { excludedToolingTests } from "../ci-test-scope.mjs";
-import { assertStarterCarriersAppendOnly, checkStarterCarrier, checkStarterCarriers, firstSnapshotDifference,
-  snapshotBytesDifference, STARTER_CARRIER_ROOT, verifyCommittedSnapshots } from "./starter-carrier.ts";
+import { assertStarterCarriersAppendOnly, assertTaggedStarterSnapshots, checkStarterCarrier, checkStarterCarriers,
+  firstSnapshotDifference, prepareReleasedInputs, snapshotBytesDifference, STARTER_CARRIER_ROOT, verifyCommittedSnapshots } from "./starter-carrier.ts";
 import { resolveDocumentationBase } from "../documentation-git.ts";
 import { assertComparisonBase } from "../oss-published-tree-check.ts";
 import { encodeStarterSnapshot, readStarterCarrierSnapshot, starterUpgradeSnapshot } from "./starter-snapshot.ts";
@@ -498,6 +498,61 @@ function guard(base: Record<string, string> | null, change: (root: string) => vo
 const inRoot = (root: string, path: string) => join(root, STARTER_CARRIER_ROOT, path);
 const snapshotOnly = within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot() });
 const pairOnly = within("openlup-core-v0.43.0", pair);
+
+describe("published starter input contributions", () => {
+  function releasedFixture() {
+    const root = temporary("released-carrier-"), artifactRoot = temporary("released-artifact-");
+    const tag = "openlup-core-v1.2.0", snapshot = `release-inputs/${tag}/snapshot.json`;
+    const ownership = "examples/neutral-store/ownership.json";
+    const catalogue = "config/openlup-publication-catalog.json";
+    const snapshotBytes = validSnapshot();
+    git(root, "init", "-q");
+    put(root, "packages/core/package.json", { version: "1.2.0" });
+    put(root, ownership, { sourceOnly: [snapshot] });
+    put(root, catalogue, { publicPaths: [{ path: `examples/neutral-store/${snapshot}`, class: "public-output" }] });
+    put(root, `examples/neutral-store/${snapshot}`, snapshotBytes);
+    const revision = commit(root, "release snapshot");
+    git(root, "tag", tag);
+    const directory = join(artifactRoot, tag);
+    put(directory, "snapshot.json", snapshotBytes);
+    put(directory, "manifest.json", `{"schemaVersion":2,"commit":"${revision}","packages":[]}\n`);
+    put(directory, "package-lock.json", pair["package-lock.json"]);
+    return { root, directory, tag };
+  }
+
+  it("adds the two exact files and both inventories once, and refuses a conflicting replay", () => {
+    const { root, directory, tag } = releasedFixture();
+    expect(prepareReleasedInputs(root, directory)).toBe(true);
+    for (const name of ["manifest.json", "package-lock.json"])
+      expect(readFileSync(inRoot(root, `${tag}/${name}`))).toEqual(readFileSync(join(directory, name)));
+    expect(prepareReleasedInputs(root, directory)).toBe(false);
+    const cataloguePath = "config/openlup-publication-catalog.json";
+    const catalogue = readFileSync(join(root, cataloguePath), "utf8");
+    put(root, cataloguePath, catalogue.replace("manifest.json", "other.json"));
+    expect(() => prepareReleasedInputs(root, directory)).toThrow("inventories disagree");
+    put(root, cataloguePath, catalogue);
+    put(directory, "package-lock.json", "{}\n");
+    expect(() => prepareReleasedInputs(root, directory)).toThrow("existing release inputs differ");
+  });
+
+  it("refuses a mismatched artifact before adding release inputs", () => {
+    const { root, directory, tag } = releasedFixture();
+    put(directory, "snapshot.json", validSnapshot("1.2.0", { "lib/drift.ts": "drift" }));
+    expect(() => prepareReleasedInputs(root, directory)).toThrow("exact snapshot");
+    expect(existsSync(inRoot(root, `${tag}/manifest.json`))).toBe(false);
+  });
+
+  it("admits matching published snapshots and historical backfills, then detects post-tag drift", () => {
+    const { root, tag } = releasedFixture();
+    git(root, "tag", "openlup-core-v1.1.0");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v1.1.0/snapshot.json`, validSnapshot("1.1.0"));
+    commit(root, "historical backfill");
+    expect(() => assertTaggedStarterSnapshots(root)).not.toThrow();
+    put(root, `${STARTER_CARRIER_ROOT}/${tag}/snapshot.json`, validSnapshot("1.2.0", { "lib/drift.ts": "drift" }));
+    commit(root, "post-tag change");
+    expect(() => assertTaggedStarterSnapshots(root)).toThrow("starter_snapshot_differs");
+  });
+});
 
 describe("append-only guard (G)", () => {
   it("G1: refuses changed bytes", () => {

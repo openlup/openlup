@@ -648,6 +648,8 @@ jobs:
         run: node scripts/public-ci-neutrality.mjs --base-commit "$NEUTRALITY_BASE_COMMIT"
       - name: Check starter carrier digests
         run: node scripts/packages/starter-carrier-digests.mjs --check
+      - name: Compare published starter snapshots with their tags
+        run: node --experimental-strip-types scripts/packages/starter-carrier.ts check-tagged
       # Carrier, owner or workflow changes verify every snapshot. Source-only changes
       # verify the prepared snapshot while its release tag and released pair are absent.
       - name: Regenerate committed starter snapshots from their tags

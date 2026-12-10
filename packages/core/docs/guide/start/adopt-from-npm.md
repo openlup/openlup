@@ -23,22 +23,20 @@ package's `AGENTS.md`, `README.md` and `CHANGELOG.md`. Use its public exports,
 declarations and shipped source when checking an option or port. The [upgrade procedure](../upgrade/README.md)
 owns package, database and application-file upgrades.
 
-Installing packages requires no OpenLup clone. For a starter application, start
-from the demo store (`openlup/demo-store` on GitHub) or from your
-release's starter carrier. A carrier is the directory
-`examples/neutral-store/release-inputs/openlup-core-v<version>/` on the
-default branch of `openlup/openlup`. Release 0.43.0 and every release from
-1.1.0 have one; 1.0.0 and releases before 0.43.0 do not. A carrier holds
-`snapshot.json`, the managed starter files of that release. Its extraction
-inputs, `manifest.json` and `package-lock.json`, are committed only after the
-release is published and never change once added; until both are present, the
-carrier cannot be extracted. If your release has no carrier, or its carrier
-holds only `snapshot.json`, use the demo store instead. The extractor checks that the manifest names the source revision and
-that the lock pins each package's exact integrity, and `npm ci` verifies every
-installed package against the lock. The
+Installing packages requires no OpenLup clone. For an exact-version starter,
+use the release's source archive and qualified extraction inputs. The carrier
+at `examples/neutral-store/release-inputs/openlup-core-v<version>/` on the
+default branch of `openlup/openlup` holds the managed-file snapshot. Check for
+both `manifest.json` and `package-lock.json` to see whether the installation
+inputs are retained there. Packages can already be on npm while the carrier
+still holds only `snapshot.json`. The inputs can also be available in the
+successful registry qualification run's `starter-carrier` artifact. The demo
+store uses the versions pinned in its own lockfile.
+
+The extractor verifies the source revision and package integrity pins.
+`npm ci` checks the installed packages against the lock. See the
 [starter guide](../how-to/build/customize-the-starter.md#prepare-the-application)
-retains the historical 0.43.0 recipe and input pair. Local candidate archives
-are a contributor workflow.
+for the source archive and the historical 0.43.0 recipe.
 
 After installing dependencies, discover store settings by goal with
 `./node_modules/.bin/openlup settings list --goal "<goal>"` (or pass
