@@ -765,6 +765,10 @@ target login and JWT. Verify uses rollback-only inspection before traffic or log
 On drift, quiesce writers, copy `f0.json` byte for byte to a new private directory
 and recapture with the original options and delta, or undo the fence and restart.
 Reuse an empty target after pre-write refusal. Discard failed or uncertain writes.
+A capture taken with an older version of the tool must be taken again: its
+definition fingerprint or effective-privilege record no longer matches, and the
+run refuses with a `restore/definition` or `restore/authority` refusal that
+names the capture fingerprint or its effective privileges.
 
 After every Auth upgrade on the target, run the bypass check
 `SELECT openlup_admin.apply_bypass_policies(false);` as `postgres`. A new Auth
