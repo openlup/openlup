@@ -14,7 +14,7 @@ export function readDocumentationObjects(root: string, specs: string[]): (Buffer
     if (match[2] !== undefined) assertDocumentationPath(match[2]);
   }
   if (specs.length === 0) return [];
-  const batch = documentationGit(root, ["cat-file", "--batch"], `${specs.join("\n")}\n`, 128 * 1024 * 1024);
+  const batch = documentationGit(root, ["cat-file", "--batch"], `${specs.join("\n")}\n`, 512 * 1024 * 1024);
   let position = 0;
   const objects = specs.map((spec) => {
     const newline = batch.indexOf(10, position);
@@ -58,7 +58,7 @@ export function readDocumentationIndex(root: string): Map<string, DocumentationO
 function materializeGitRows(root: string, rows: { path: string; mode: string; oid: string }[]): Map<string, DocumentationObject> {
   const ids = [...new Set(rows.map((row) => row.oid))];
   if (ids.length === 0) return new Map();
-  const batch = documentationGit(root, ["cat-file", "--batch"], `${ids.join("\n")}\n`, 128 * 1024 * 1024);
+  const batch = documentationGit(root, ["cat-file", "--batch"], `${ids.join("\n")}\n`, 512 * 1024 * 1024);
   const blobs = new Map<string, { contents: Buffer; digest: string }>();
   let position = 0;
   for (const oid of ids) {

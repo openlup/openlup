@@ -177,7 +177,7 @@ export function withPredictedTree(cwd, tree, action) {
   const root = mkdtempSync(join(tmpdir(), 'openlup-derived-tree-'));
   try {
     const ids = rows.map(row => row.split(' ')[2].split('\t')[0]);
-    const blobs = documentationGit(cwd, ['cat-file', '--batch'], ids.join('\n') + '\n', 128 * 1024 * 1024);
+    const blobs = documentationGit(cwd, ['cat-file', '--batch'], ids.join('\n') + '\n', 512 * 1024 * 1024);
     let offset = 0;
     for (let index = 0; index < paths.length; index++) {
       const newline = blobs.indexOf(10, offset);
