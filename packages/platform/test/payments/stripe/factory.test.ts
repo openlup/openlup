@@ -470,10 +470,18 @@ describe("opt-in payment factory", () => {
   it("refuses mismatched readback, keeps uncertainty, and omits incomplete exact absence", async () => {
     const { adapter, client } = subject();
     const input = { identity: { provider: "stripe", providerPaymentRef: "pi_other", intentRef: "intent-a", attemptRef: "attempt-a" }, expectedMoney: request.money, purpose: "recovery" as const };
-    expect(await adapter.readbackPort.readPayment(input)).toMatchObject({ kind: "unknown" });
+    const wrongIdentity = await adapter.readbackPort.readPayment(input);
+    expect(wrongIdentity).toEqual({ ...input, kind: "unknown", reason: "indeterminate" });
+    expect(await adapter.readbackPort.readPayment({ ...input, includeDiagnostic: true })).toMatchObject({ diagnostic: "identity_mismatch" });
+    const wrongMoney = await adapter.readbackPort.readPayment({ ...input,
+      identity: { ...input.identity, providerPaymentRef: "pi_fixture" }, expectedMoney: { ...request.money, amountMinor: 1 }, includeDiagnostic: true });
+    expect(wrongMoney.kind).toBe("unknown");
+    expect(wrongMoney).toMatchObject({ diagnostic: "money_mismatch" });
     expect(await adapter.readbackPort.readPayment({ ...input, identity: { ...input.identity, providerPaymentRef: null } })).toMatchObject({ kind: "unsupported" });
     client.retrievePaymentIntent.mockRejectedValueOnce(new Error("timeout"));
-    expect(await adapter.readbackPort.readPayment(input)).toMatchObject({ kind: "unknown" });
+    const timedOut = await adapter.readbackPort.readPayment({ ...input, includeDiagnostic: true });
+    expect(timedOut.kind).toBe("unknown");
+    expect(timedOut).not.toHaveProperty("diagnostic");
     expect(adapter.absencePort).toBeUndefined(); expect(adapter.capabilities.exactAbsence).toBe("unsupported");
     expect(adapter.readbackPort.close).toBeUndefined();
     expect(stripePaymentCapabilities).toMatchObject({ refundCreate: "unsupported", authorizationCaptureSplit: "unsupported", unattended: "supported" });

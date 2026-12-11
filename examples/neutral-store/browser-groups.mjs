@@ -15,7 +15,8 @@ const catalogueProductsPattern = '^\\s*\\S+ browser[/\\\\]catalogue-products\\.s
 const patterns = [
   'database subscription care',
   'portal ',
-  'recovery extension |(?:en|pl): follows ',
+  // The care group already uses its checkout quota. Group 2 has room for the CLI purchase.
+  'recovery extension |(?:en|pl): follows |starter renewal CLI separates ',
   'operator operations |returns portal |shipment operations ',
   'payment guidance |account preferences |embedded browser |billing profiles |checkout-expected-total\\.spec\\.ts|selection entry ',
   'payment retry ',

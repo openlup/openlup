@@ -670,14 +670,16 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
   const logCountBeforeRenewal = readAdapterLog().length;
   const renewalStdout = runCommand(
     process.execPath,
-    ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl],
+    ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl, '--diagnostics'],
     app,
     { PGPASSWORD: 'synthetic-conformance' },
   );
   const renewalResult = JSON.parse(renewalStdout.trim().split('\n').at(-1)!) as {
     retries: unknown[];
     renewals: Array<{ status: string }>;
+    diagnostics: { state: string; checked: number; errors: number };
   };
+  expect(renewalResult.diagnostics).toMatchObject({ state: 'completed', checked: 1, errors: 0 });
   expect(renewalResult.retries).toEqual([]);
   expect(renewalResult.renewals).toHaveLength(1);
   const renewalStatus = renewalResult.renewals[0]?.status;

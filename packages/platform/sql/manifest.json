@@ -1044,11 +1044,15 @@
         "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
       },
       {
+        "file": "db/platform/migrations/20261207140004_subscription_retry_queue.sql",
+        "sha256": "f444a971e5aec3a1d666e28b82dedd621cd9ca69e6b979ccfd5f580facaf3dae"
+      },
+      {
         "file": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
         "sha256": "6798e8cc7b5348b44c0452151bdb08776cb4a36c377fb9e58689a715a89303f1"
       }
     ],
-    "objectInventorySha256": "ea39f333001fe8b61e813c610f1923e6da7969ad2f9d794c4ae31aa12170c2e1",
+    "objectInventorySha256": "5e014599e5daf1ba1230c2e6fde8baa0dff7c701cace9b95f5495e63cc34d925",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2116,16 +2120,20 @@
           "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
         },
         {
+          "file": "db/platform/migrations/20261207140004_subscription_retry_queue.sql",
+          "sha256": "f444a971e5aec3a1d666e28b82dedd621cd9ca69e6b979ccfd5f580facaf3dae"
+        },
+        {
           "file": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
           "sha256": "6798e8cc7b5348b44c0452151bdb08776cb4a36c377fb9e58689a715a89303f1"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "91befdd5c49fb7f71877be384cfade8aa74bfbad071b2649652911204deb3f2d"
+          "withRestore": "7ab917b0d6e263dff2dac64feb3bebcd72ab74738e67ba50267d7b224a693ef5"
         },
         "separateMigrator": {
-          "withRestore": "51f42dce1bcc3bd815005d85b98fb6e2c91f130bbb13addc925cb305a7dc5159"
+          "withRestore": "c9e092d48d9fe05ac89db49df0a9196e9ca99a8229f513b26cb7579a156796a4"
         }
       }
     },
@@ -3188,13 +3196,17 @@
           "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
         },
         {
+          "file": "db/platform/migrations/20261207140004_subscription_retry_queue.sql",
+          "sha256": "f444a971e5aec3a1d666e28b82dedd621cd9ca69e6b979ccfd5f580facaf3dae"
+        },
+        {
           "file": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
           "sha256": "6798e8cc7b5348b44c0452151bdb08776cb4a36c377fb9e58689a715a89303f1"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "077229888c9cf10fa93df44252947442b160f8c035490d985b18ff0da489a555",
-        "operatorProvisioned": "84a0f1ffa78b17c19bfd5b7834c6a1e6d81eb032c8635a79d99d64cbc20ebd4b"
+        "installerManaged": "0d61e69e378f626f9d2c7cdb0964d9bf4584e176f3c9b2cd1ffdca636c658bab",
+        "operatorProvisioned": "5cc79fe60d436555bb6c16e3e9ced2455e9e88eb218ec673abb200c12eccb7bb"
       }
     }
   },
@@ -4498,6 +4510,11 @@
       "file": "20261207140002_subscription_pause_request_clock.sql",
       "source": "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql",
       "sha256": "f1534f6265b33d34574bd149f6c0fd1b0b40406d53da8750090f25c78dc26f88"
+    },
+    {
+      "file": "20261207140004_subscription_retry_queue.sql",
+      "source": "db/platform/migrations/20261207140004_subscription_retry_queue.sql",
+      "sha256": "f444a971e5aec3a1d666e28b82dedd621cd9ca69e6b979ccfd5f580facaf3dae"
     },
     {
       "file": "20261207140005_subscription_stock_wait_job_limits.sql",

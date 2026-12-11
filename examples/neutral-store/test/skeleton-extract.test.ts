@@ -65,6 +65,8 @@ test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _manage
   assert.equal(initialPkg.scripts['publish-gate'], undefined);
   assert.equal(initialPkg.scripts['provider:qualify'], undefined);
   assert.equal(initialPkg.scripts['proof:target'], undefined);
+  assert.equal(initialPkg.scripts.lint, 'eslint');
+  assert.equal(existsSync(join(target, 'eslint.config.mjs')), true);
   assert.equal(initialPkg.scripts['test:browser'], 'playwright test --config _managed/playwright.config.ts');
   assert.equal(initialPkg.scripts.settings, 'openlup settings --app ./_managed/owned/settings-host.ts');
 
@@ -109,6 +111,26 @@ test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _manage
   assert.equal(existsSync(join(target, 'dist/index.html')), true);
   assert.equal(existsSync(join(target, 'owned/client/dist/index.html')), true);
   assert.equal(existsSync(join(target, 'owned/client/dist-server/entry-server.js')), true);
+
+  // Guardrail ESLint config passes on clean scaffolded client and rejects planted forbidden imports, direct action fetch, and minor-unit math.
+  const eslintBin = resolve(target, 'node_modules/eslint/bin/eslint.js');
+  const cleanLint = spawnSync(process.execPath, [eslintBin], { cwd: target, encoding: 'utf8' });
+  assert.equal(cleanLint.status, 0, cleanLint.stderr + cleanLint.stdout);
+  const planted = join(target, 'owned/client/src/planted-violation.tsx');
+  await writeFile(planted, [
+    "import pg from 'pg';",
+    "export function Bad({ totalMinor }: { totalMinor: number }) {",
+    "  void fetch('/api/actions/checkout.create');",
+    '  return <span>{pg ? totalMinor / 100 : 0}</span>;',
+    '}',
+    '',
+  ].join('\n'));
+  const badLint = spawnSync(process.execPath, [eslintBin], { cwd: target, encoding: 'utf8' });
+  assert.notEqual(badLint.status, 0);
+  assert.match(badLint.stdout + badLint.stderr, /openlup-storefront\/no-forbidden-imports/u);
+  assert.match(badLint.stdout + badLint.stderr, /openlup-storefront\/no-direct-action-fetch/u);
+  assert.match(badLint.stdout + badLint.stderr, /openlup-storefront\/no-minor-unit-math/u);
+  await rm(planted, { force: true });
 });
 
 test('projectToSkeletonSnapshot upgrades _managed/ files with zero conflicts while preserving owned files and package.json', async t => {

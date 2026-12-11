@@ -522,7 +522,11 @@ if (command === 'refusals') {
     } else {
       const { selectConfiguration } = await import('./owned/store.config.ts');
       const { parseHostArguments, assertConfig } = await import('./shared/config.ts');
-      const options = parseHostArguments(args, false), config = selectConfiguration(options.configuration);
+      const diagnostics = command === 'renewal' && args.includes('--diagnostics');
+      if (diagnostics && args.indexOf('--diagnostics') !== args.lastIndexOf('--diagnostics'))
+        throw starterDiagnostic('starter_argument_duplicate');
+      const hostArgs = diagnostics ? args.filter(arg => arg !== '--diagnostics') : args;
+      const options = parseHostArguments(hostArgs, false), config = selectConfiguration(options.configuration);
       assertConfig(config);
       const connectionString = runtimeConnectionString(options.databaseUrl);
       if (!connectionString) throw new Error('starter_runtime_connection_required');
@@ -549,6 +553,7 @@ if (command === 'refusals') {
             connectionString,
             config,
             {
+              diagnostics,
               ...(paymentAdapter ? { paymentAdapter } : {}),
               ...(paymentRailMode ? { paymentRailMode } : {}),
             },

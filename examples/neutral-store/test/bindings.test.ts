@@ -817,6 +817,7 @@ test('all declared managed wire contracts are enforced', async t => {
       const limit = operationLimits[operation];
       if (limit) {
         assert.ok(request);
+        void request.safeParse;
         bindings.actions[operation] = async () => assert.fail('fixed refusal reached a binding');
         const check = t.mock.method(request, 'safeParse', () => assert.fail('fixed refusal reached a schema'));
         const refused = await actionOn(port, operation, { ignored: true });

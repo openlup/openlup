@@ -10754,6 +10754,27 @@
         "dataStatements": []
       },
       {
+        "row": "subscription-retry-queue",
+        "path": "db/platform/migrations/20261207140004_subscription_retry_queue.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_retry_job_claim_readback(uuid,integer,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_retry_job_current_deadline(uuid,integer)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "subscription-stock-wait-job-limits",
         "path": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
         "replacedFunctions": [],
@@ -16018,6 +16039,27 @@
           "signature": "public.subscription_assert_pause_request_clock(uuid,timestamptz)",
           "beforeSha256": null,
           "afterSha256": "8e1eedd565f320ac3f592d67fe6418c767bbd9b0d1e434de958f38e9e739a4a3"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140004_subscription_retry_queue.sql",
+      "sha256": "f444a971e5aec3a1d666e28b82dedd621cd9ca69e6b979ccfd5f580facaf3dae",
+      "functions": [
+        {
+          "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
+          "beforeSha256": null,
+          "afterSha256": "daa68f8fff3b1e0531eadd2cc484da5573d3962321d6ec8c77ad33bb6d08d88f"
+        },
+        {
+          "signature": "public.subscription_retry_job_claim_readback(uuid,integer,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "4cb5dcb615cfa4060c0453b776af5bd1831f318cc2e8c2d1d4e14bc059431de7"
+        },
+        {
+          "signature": "public.subscription_retry_job_current_deadline(uuid,integer)",
+          "beforeSha256": null,
+          "afterSha256": "8f30ac1d55f7fa2a3b5c4d170262f07fcfa2a6c79d4da7c933800dfecb106d5f"
         }
       ]
     },

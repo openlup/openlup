@@ -7,6 +7,9 @@ import { createPostgresPackageEditReadPort } from "./packageEditRead.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { PackageEditActor, PackageEditApplyResult, PackageEditBlockedReason, PackageEditPreview,
   PackageEditQuote, PackageEditRequest, PackageEditorOptions } from "./packageEditContracts.js";
+import { parseClassicEdit as parse } from "./editRequests.js";
+import { lockSubscriptionCommandKey } from "./commandLock.js";
+import { assertPostgresEditResultIdentity } from "./editReceipt.js";
 import { resolveSubscriptionEditQuoteTtlMinutes } from "./editQuoteTtlPolicy.js";
 
 type EditAction = "update_package_template" | ExactSubscriptionEditAction;
@@ -21,23 +24,6 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
   const limits = options.limits;
   if ([limits.maximumPlanDays, limits.maximumBaseLines, limits.maximumAddonLines, limits.maximumQuantity].some(value => !Number.isSafeInteger(value) || value <= 0)) throw new Error("subscription_reprice_limits_unavailable");
   const quoteTtlMinutes = resolveSubscriptionEditQuoteTtlMinutes(options.quoteTtlMinutes);
-  const line = z.object({ variantId: z.uuid(), qty: z.number().int().positive() }).strict();
-  const schema = z.object({ subscriptionId: z.uuid(), planDays: z.number().int().positive(),
-    base: z.array(line).min(1), addons: z.array(line).default([]),
-    expectedTemplateVersion: z.number().int().positive().optional(), acceptedQuoteHash: z.string().regex(/^[a-f0-9]{64}$/u).optional() }).strict();
-  const acceptance = { subscriptionId: z.uuid(), expectedTemplateVersion: z.number().int().positive().optional(),
-    acceptedQuoteHash: z.string().regex(/^[a-f0-9]{64}$/u).optional() };
-  const exactSchema = z.discriminatedUnion("action", [
-    z.object({ ...acceptance, action: z.literal("swap_base_line"), fromVariantId: z.uuid(), toVariantId: z.uuid() }).strict(),
-    z.object({ ...acceptance, action: z.literal("add_addon"), variantId: z.uuid(), qty: z.number().int().positive() }).strict(),
-    z.object({ ...acceptance, action: z.literal("update_addon_quantity"), variantId: z.uuid(), qty: z.number().int().positive() }).strict(),
-    z.object({ ...acceptance, action: z.literal("remove_addon"), variantId: z.uuid() }).strict(),
-    z.object({ ...acceptance, action: z.literal("update_plan_length"), planDays: z.number().int().positive() }).strict(),
-    z.object({ ...acceptance, action: z.literal("update_base_mix"), base: z.array(line).min(1) }).strict(),
-    z.object({ ...acceptance, action: z.literal("update_portion"), portionMode: z.string().min(1) }).strict(),
-  ]);
-  const parse = (input: SubscriptionEditRequest) => { const result = z.union([schema, exactSchema]).safeParse(input);
-    if (!result.success) throw new Error("subscription_reprice_invalid_request"); return result.data; };
   function assertRequestLimits(request: ReturnType<typeof parse>) {
     const base = "base" in request ? request.base : [], addons = "addons" in request ? request.addons : [];
     // Current representation limits follow completed receipt replay.
@@ -56,7 +42,7 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
     if (!row) throw new Error("subscription_command_forbidden"); return row;
   }
   async function replay(db: SubscriptionQueryExecutor, actor: PackageEditActor, id: string, key: string, payload: Record<string, unknown>, action: EditAction): Promise<PackageEditApplyResult<EditAction> | null> {
-    const prior = (await db.query(`SELECT r.*,r.command=jsonb_build_object('clientId',$1::uuid,'subscriptionId',$2::uuid,
+    const prior = (await db.query(`SELECT r.*,r.client_id=$1::uuid AND r.subscription_id=$2::uuid AND r.command=jsonb_build_object('clientId',$1::uuid,'subscriptionId',$2::uuid,
       'action','${action}','payload',$4::jsonb) AND r.quote_hash IS NOT DISTINCT FROM ($4::jsonb->>'acceptedQuoteHash') AS matches
       FROM public.subscription_command_receipts r WHERE r.actor_id=$3::uuid AND r.idempotency_key=$5::text`,
     [actor.clientId, id, actor.actorId, payload, key])).rows[0];
@@ -64,7 +50,9 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
     if (!prior.matches) throw new Error("subscription_command_idempotency_conflict");
     if (prior.status === "refused") throw new Error(String(subscriptionRecord(prior.result).reason));
     if (prior.status !== "applied" && prior.status !== "noop") throw new Error("subscription_command_idempotency_conflict");
-    return resultSchema.parse({ ...subscriptionRecord(prior.result), status: "replayed", originalStatus: prior.status });
+    const result = subscriptionRecord(prior.result);
+    assertPostgresEditResultIdentity(result, prior.status, action, id.toLowerCase());
+    return resultSchema.parse({ ...result, status: "replayed", originalStatus: prior.status });
   }
   const repricer = (db: SubscriptionQueryExecutor) => createClassicPackageRepricer({ ...options, readPort: createPostgresPackageEditReadPort(db) });
   const exactRepricer = (db: SubscriptionQueryExecutor) => createExactSubscriptionRepricer({ ...options, readPort: createPostgresPackageEditReadPort(db) });
@@ -126,7 +114,7 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
       if (idempotencyKey !== idempotencyKey.trim() || idempotencyKey.length < 8 || idempotencyKey.length > 180) throw new Error("subscription_command_invalid_input");
       return options.withTransaction(async db => {
         await owned(db, actor, subscriptionId);
-        await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))", [actor.actorId, idempotencyKey]);
+        await lockSubscriptionCommandKey(db, actor.actorId, idempotencyKey);
         const stored = await replay(db, actor, subscriptionId, idempotencyKey, raw, action);
         if (stored) return stored;
         assertRequestLimits(request);

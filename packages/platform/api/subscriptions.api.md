@@ -815,7 +815,7 @@ export { createNativeSubscriptionBinding } from "./nativeSubscriptionBinding.js"
 export { createPostgresProviderRenewalBinding } from "./postgresProviderRenewalBinding.js";
 export type { PostgresProviderRenewalBinding, ProviderRenewalPaymentPorts, ProviderRenewalResultInput } from "./postgresProviderRenewalBinding.js";
 export { createNativeRetryDriver } from "./nativeRetryDriver.js";
-export type { NativeRetryDriverOptions } from "./nativeRetryDriver.js";
+export type { NativeRetryDiagnosticReason, NativeRetryDriverOptions } from "./nativeRetryDriver.js";
 export { nativeSubscriptionSchema } from "./nativeSubscriptionSchema.js";
 export { withNativeDeliveryAlignmentRenewalAdmission } from "./postgresDeliveryAlignmentStore.js";
 export { createPostgresRenewalSettlementPort } from "./postgresRenewalSettlement.js";
@@ -823,7 +823,7 @@ export { createPostgresRetryStore } from "./postgresRetryStore.js";
 export type { NativeRetryFailure, NativeRetryRequest, NativeRetryPositive, NativeRetryPreparation, NativeRetryRow } from "./postgresRetryStore.js";
 export { createPostgresRetryLifecycleBinding } from "./postgresRetryStore.js";
 export type { NativeRetryLifecycleBinding } from "./postgresRetryStore.js";
-export { createPostgresSubscriptionCommandStore, createPostgresSubscriptionCommands } from "./postgresCommandStore.js";
+export { createPostgresSubscriptionCommandStore, createPostgresSubscriptionCommands, pausePostgresSubscriptionAfterExhaustion } from "./postgresCommandStore.js";
 export { createPostgresSubscriptionSaveOfferAcceptor } from "./postgresCommandStore.js";
 export type { NativeSubscriptionCommand, NativeSubscriptionCommandBinding } from "./postgresCommandStore.js";
 export { resolveCancelOffers, slideTarget } from "./cancelOfferPolicy.js";
@@ -980,9 +980,12 @@ import type { CycleRetryCadence } from "@openlup/core/subscription";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow } from "./postgresRetryStore.js";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
+export type NativeRetryDiagnosticReason = "provider_pending" | "provider_evidence_unavailable" | "provider_attempt_missing" | "provider_capture_manual_review" | "provider_money_mismatch" | "prepared_receipt_missing" | "prepared_attempt_mismatch" | "recovery_requires_review" | "retry_row_failed";
 export interface NativeRetryDriverOptions {
     /** Trusted timing only; cannot alter terminating failure classes. */
     retryCadence?: Pick<CycleRetryCadence, "backoffHours">;
+    /** Use the mounted job population when multiple scheduling scopes share a database. */
+    population?: string;
     executor: SubscriptionQueryExecutor;
     withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
     decode(snapshot: Record<string, unknown>): RenewalFrozenSnapshot;
@@ -1016,9 +1019,12 @@ export interface NativeRetryDriverOptions {
 /** Internal value matcher; not re-exported by a package entry. */
 export declare function canonicalUuid(value: unknown): string | null;
 export declare function createNativeRetryDriver(options: NativeRetryDriverOptions): {
-    run: (now: string, limit: number) => Promise<{
+    run: (now: string, limit: number, config?: {
+        diagnostics?: boolean;
+    }) => Promise<{
         operationId: string;
         status: string;
+        reason?: NativeRetryDiagnosticReason;
     }[]>;
     propagateFailure: (operationId: string, key: string, input: NativeRetryFailure) => Promise<{
         obligation: NativeRetryRow;
@@ -1040,6 +1046,8 @@ import { type NativeRetryDriverOptions } from "./nativeRetryDriver.js";
 export declare function createNativeSubscriptionBinding(input: {
     enabled?: boolean;
     batchLimit?: number;
+    /** Include safe retry row reason codes in the job result. */
+    retryDiagnostics?: boolean;
     /** Optional bounded concurrency for normal due renewals (default `1`, max `16`). Requires a pool-backed executor when `> 1`. */
     concurrency?: number;
     population: string;
@@ -1088,6 +1096,7 @@ export declare function createNativeSubscriptionBinding(input: {
             retries: {
                 operationId: string;
                 status: string;
+                reason?: import("./nativeRetryDriver.js").NativeRetryDiagnosticReason;
             }[];
             renewals: AutomaticRenewalRunResult[];
         } | {
@@ -1272,6 +1281,7 @@ export declare function createPostgresSubscriptionAutoResume(executor: Subscript
 ```ts
 import type { SubscriptionCommand, SubscriptionCommandAdmission, SubscriptionCommandContext, SubscriptionCommandPort, SubscriptionCommandReceipt, SubscriptionCommandRefusal, SubscriptionLifecycleTerms, SubscriptionSaveOfferPresentation } from "./contracts/commands.js";
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+import { type SubscriptionRetrySchedulePolicy } from "./retrySchedulePolicy.js";
 export interface NativeSubscriptionCommand {
     actorId: string;
     clientId: string;
@@ -1321,6 +1331,17 @@ export declare function createPostgresSubscriptionCommands(binding: NativeSubscr
         action: "edit_future_terms";
     }>): Promise<Record<string, unknown> | SubscriptionCommandRefusal>;
 };
+/** @experimental Trusted host-only opt-in. The operation id owns the key; a
+ * successful exact replay bypasses the mutable exhaustion predicate. */
+export declare function pausePostgresSubscriptionAfterExhaustion(binding: Pick<NativeSubscriptionCommandBinding, "withTransaction" | "lifecycleTerms" | "retentionReasonCodes" | "admitSubscriptionCommand">, input: {
+    command: Omit<Extract<SubscriptionCommand, {
+        action: "pause";
+    }>, "idempotencyKey">;
+    operationId: string;
+    schedule: SubscriptionRetrySchedulePolicy;
+}): Promise<SubscriptionCommandReceipt | SubscriptionCommandRefusal | {
+    outcome: "not_exhausted";
+}>;
 type Presentation = SubscriptionSaveOfferPresentation;
 type OfferKind = Presentation["kind"];
 type PauseOption = Extract<Presentation, {
@@ -1637,6 +1658,7 @@ export interface ProviderRenewalPaymentPorts {
                     currency: string;
                 };
                 purpose: "recovery";
+                includeDiagnostic?: true;
             }): Promise<{
                 kind: "succeeded" | "failed" | "pending";
                 observedMoney: {
@@ -1648,6 +1670,7 @@ export interface ProviderRenewalPaymentPorts {
                 providerAccountRef?: string;
             } | {
                 kind: "unknown" | "unsupported" | "absent";
+                diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review";
             }>;
         };
     };
@@ -2367,6 +2390,7 @@ export declare function normalizeSizedEdit(request: SizedEditRequest, context: S
 import type { PackageEditActor } from "./packageEditContracts.js";
 import type { SizedEditApplyResult, SizedEditContext, SizedEditPreview, SizedEditRequest } from "./contracts/sizedEdit.js";
 import type { SizedEditorOptions } from "./sizedEditPorts.js";
+import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** The host composes this alongside its existing classic binding. One callback owns one connection through commit. */
 export declare function createPostgresSizedEditor(options: SizedEditorOptions): {
     candidates(actor: PackageEditActor, id: string, optIn?: boolean): Promise<{
@@ -2398,6 +2422,17 @@ export declare function createOfferDispatchedSubscriptionEditor(input: {
         apply(actor: PackageEditActor, key: string, request: never): Promise<unknown>;
     };
     sized: ReturnType<typeof createPostgresSizedEditor>;
+    /** Optional PostgreSQL apply boundary. Editors and readBinding must reuse this
+     * connection without a nested commit. authorize locks/verifies current ownership
+     * before any receipt can be read; present-day policy is checked in admitFresh. */
+    applyScope?: {
+        withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
+        authorize(db: SubscriptionQueryExecutor, actor: PackageEditActor, subscriptionId: string): Promise<void>;
+        admitFresh(db: SubscriptionQueryExecutor, request: {
+            subscriptionId: string;
+            action?: string;
+        }): Promise<void>;
+    };
 }): {
     preview(actor: PackageEditActor, request: {
         subscriptionId: string;

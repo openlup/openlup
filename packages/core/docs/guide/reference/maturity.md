@@ -723,6 +723,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `installSubscriptionEditQuoteTtlMinutesPolicy` | experimental | no |
 | `./subscriptions` | `installSubscriptionRescheduleTimeZonePolicy` | experimental | no |
 | `./subscriptions` | `installSubscriptionRetrySchedulePolicy` | experimental | no |
+| `./subscriptions` | `pausePostgresSubscriptionAfterExhaustion` | experimental | no |
 | `./subscriptions` | `readSubscriptionEditQuoteTtlMinutesOverride` | experimental | no |
 | `./subscriptions` | `readSubscriptionEditQuoteTtlMinutesPolicy` | experimental | no |
 | `./subscriptions` | `readSubscriptionRescheduleTimeZoneOverride` | experimental | no |

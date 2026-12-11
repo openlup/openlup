@@ -108,6 +108,8 @@ export type PaymentAbsenceEnvelope = {
   | { kind: "unsupported" }
 );
 
+export type PaymentReadbackDiagnostic = "identity_mismatch" | "money_mismatch" | "capture_review";
+
 /** Unknown is neither absence nor unsupported. Timeout/truncation stays unknown. */
 export type PaymentReadbackEnvelope = {
   identity: PaymentAttemptIdentity;
@@ -118,7 +120,7 @@ export type PaymentReadbackEnvelope = {
       capturedAmountBasis?: VerifiedPaymentEvidence["capturedAmountBasis"];
       providerAccountRef?: string;
       refusal?: PaymentRefusalEnvelope; handoff?: PaymentMethodHandoff }
-  | { kind: "unknown"; reason: "timeout" | "truncated" | "indeterminate" }
+  | { kind: "unknown"; reason: "timeout" | "truncated" | "indeterminate"; diagnostic?: PaymentReadbackDiagnostic }
   | { kind: "absent"; evidence: Extract<PaymentAbsenceEnvelope, { kind: "absent" }>["evidence"] }
   | { kind: "unsupported" }
 );
@@ -129,6 +131,8 @@ export interface PaymentReadbackPort {
     identity: PaymentAttemptIdentity;
     expectedMoney: PaymentMoney;
     purpose: ProviderReadPurpose;
+    /** Opt in to allowlisted diagnostics on an inconclusive recovery read. */
+    includeDiagnostic?: true;
   }): Promise<PaymentReadbackEnvelope>;
   /** Present only when capabilities declare close supported; returns the post-close readback. */
   close?(input: {

@@ -44,7 +44,7 @@ it.each(["plan", "bundle", "resize", "portion"])("replays completed sized %s com
     : { subscriptionId: ids.subscription, action: "resize_bundle", cadenceDays: kind === "portion" ? 20 : 3661, compositionConstraint: coreConstraint().data,
       resizeLever: kind === "portion" ? { kind: "portionMode", value: { portionMode: "complete", planDays: 3661 } }
         : { kind: SIZED_PARCEL_LEVER_KIND, value: { coreLines: [{ variantId: ids.a, qty: 4 }] } } };
-  const saved = { action: input.action, subscriptionId: ids.subscription, templateVersion: 2 };
+  const saved = { status: "applied", action: input.action, subscriptionId: ids.subscription, templateVersion: 2 };
   let matches = true, completed = true;
   const query = vi.fn(async (sql: string) => {
     if (sql.startsWith("SELECT s.*")) return { rows: [{ configured_offer_version: "sized.v1" }] };
@@ -353,4 +353,34 @@ it("applies default 15-minute and custom quoteTtlMinutes on sized preview and re
       withTransaction: work => work(db),
     })).toThrow("subscription_edit_quote_ttl_minutes_policy_invalid");
   }
+});
+
+it("authorizes before reading a historical classic receipt and skips current sized policy", async () => {
+  const request = { subscriptionId: ids.subscription, planDays: 20, base: [{ variantId: ids.a, qty: 4 }], acceptedQuoteHash: "a".repeat(64) };
+  const actor = { clientId: ids.client, actorId: ids.actor };
+  const result = { status: "applied", subscriptionId: ids.subscription, templateVersion: 4, action: "update_package_template",
+    subscriptionStatus: "active", nextCycleAt: "2040-01-01T00:00:00Z", eventId: ids.a };
+  let owned = true, matches = true;
+  const query = vi.fn(async (sql: string, values?: unknown[]) => {
+    if (sql.includes("pg_advisory_xact_lock")) return { rows: [] };
+    expect(sql).toContain("subscription_command_receipts");
+    expect(values?.slice(0, 4)).toEqual([actor.clientId, request.subscriptionId, actor.actorId, "existing-command"]);
+    expect(JSON.parse(String(values?.[4]))).toEqual([{ clientId: actor.clientId, subscriptionId: request.subscriptionId,
+      action: "update_package_template", payload: { planDays: 20, base: request.base, addons: [], acceptedQuoteHash: request.acceptedQuoteHash } }]);
+    return { rows: [{ status: "applied", action: result.action, subscription_id: ids.subscription, result, matches }] };
+  });
+  const neverCalled = vi.fn(async () => { throw new Error("fresh admission must be skipped"); });
+  const authorize = vi.fn(async () => { if (!owned) throw new Error("subscription_command_forbidden"); });
+  const dispatcher = createOfferDispatchedSubscriptionEditor({ readBinding: neverCalled,
+    classic: { preview: neverCalled, apply: neverCalled }, sized: { preview: neverCalled, apply: neverCalled } as never,
+    applyScope: { withTransaction: work => work({ query }), authorize, admitFresh: neverCalled } });
+  await expect(dispatcher.apply(actor, "existing-command", request)).resolves.toEqual({ ...result, status: "replayed", originalStatus: "applied" });
+  expect(query.mock.calls[0]?.[0]).toContain("pg_advisory_xact_lock");
+  expect(authorize.mock.invocationCallOrder[0]).toBeLessThan(query.mock.invocationCallOrder[1]!);
+  matches = false;
+  await expect(dispatcher.apply(actor, "existing-command", request)).rejects.toThrow("subscription_command_idempotency_conflict");
+  owned = false; query.mockClear();
+  await expect(dispatcher.apply(actor, "existing-command", request)).rejects.toThrow("subscription_command_forbidden");
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(neverCalled).not.toHaveBeenCalled();
 });

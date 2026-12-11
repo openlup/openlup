@@ -10118,6 +10118,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/commandLock.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/contracts/commands.ts",
       "class": "public-output"
     },
@@ -10163,6 +10167,14 @@
     },
     {
       "path": "packages/platform/src/subscriptions/editQuoteTtlPolicy.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/editReceipt.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/editRequests.ts",
       "class": "public-output"
     },
     {

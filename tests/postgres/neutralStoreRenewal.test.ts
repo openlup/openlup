@@ -82,13 +82,20 @@ it('preserves the default scheduled renewal transcript and query count', async (
         environment: 'disposable', database: 'fixture', schema: 'complete' }, loadedPackages: [], issues: [] }) },
   });
   expect(await job.services.run()).toEqual({ retries: [], renewals: [] });
-  // The binding probes once, then keeps cleanup and selection separately bounded on warm ticks.
-  const cold = queries.splice(0);
-  expect(cold).toHaveLength(11);
-  expect(cold.filter(sql => sql.includes("to_regprocedure('public.subscription_stock_wait_job_candidates"))).toHaveLength(1);
+  const probe = (sql: string) => sql.includes("to_regprocedure('public.subscription_retry_job_candidates(");
+  const stockProbe = (sql: string) => sql.includes("to_regprocedure('public.subscription_stock_wait_job_candidates(");
+  const warmQueries = queries.filter(sql => !probe(sql) && !stockProbe(sql));
+  expect(queries.filter(probe)).toHaveLength(1);
+  expect(queries.filter(stockProbe)).toHaveLength(1);
+  expect(warmQueries).toHaveLength(10);
+  expect(warmQueries.filter(sql => sql.includes('SELECT * FROM public.subscription_retry_job_candidates('))).toHaveLength(1);
+  expect(warmQueries.filter(sql => sql.startsWith('SELECT public.subscription_stock_wait_job_close_stale('))).toHaveLength(1);
+  expect(warmQueries.filter(sql => sql.startsWith('SELECT public.subscription_stock_wait_job_candidates('))).toHaveLength(1);
+  queries.length = 0;
   expect(await job.services.run()).toEqual({ retries: [], renewals: [] });
-  expect({ count: queries.length, sha256: createHash('sha256').update(JSON.stringify(queries)).digest('hex') })
-    .toEqual({ count: 10, sha256: '3fd664a780de05d2d598c59e80bf8a31c35550d63fa12cb33b6351720188cb75' });
+  expect(queries).toEqual(warmQueries);
+  expect(createHash('sha256').update(JSON.stringify(queries)).digest('hex'))
+    .toBe('38cd2bee3a351ea388b4d1cc62017342d844dd46e41b23a271cdd0db231e8375');
 });
 
 it('projects uppercase owned account identity from actual frozen and retained facts without a rich account assembler', async () => {
@@ -231,14 +238,19 @@ it('keeps an ambiguous prepared attempt through an actual process restart and co
   const driver = api.createNativeRetryDriver({ executor, withTransaction: transaction, decode: d.codec.decode,
     ...host.retry, validateInput: host.policy.validateInput, classifyFailure: host.policy.classifyFailure,
     failureTemplate: 'failed', recoveryPath: '/recover' });
-  expect(await driver.run(row.nextRetryAt!, 10)).toEqual([{ operationId: initial.operationId, status: 'awaiting_provider' }]);
-  expect(await restartedRetry(row.nextRetryAt!, 'supplements')).toEqual([{ operationId: initial.operationId, status: 'awaiting_provider' }]);
+  const prepareAt = row.nextRetryAt!;
+  const firstReadbackAt = new Date(Date.parse(prepareAt) + 30_000).toISOString();
+  const recoveryAt = new Date(Date.parse(firstReadbackAt) + 30_000).toISOString();
+  expect(await driver.run(prepareAt, 10)).toEqual([{ operationId: initial.operationId, status: 'awaiting_provider' }]);
+  expect(await restartedRetry(prepareAt, 'supplements')).toEqual([]);
+  expect(await restartedRetry(firstReadbackAt, 'supplements')).toEqual([{ operationId: initial.operationId, status: 'awaiting_provider' }]);
   const simulator = payments.createPostgresSandboxPaymentSimulator(executor, {
     dunningTemplateSlug: 'failed', recoveryTemplateSlug: 'recovered', recoveryUrlPath: '/recover' });
   const attempt = (await simulator.readAttempt({ settlementIntentId: row.settlementIntentId }))!;
-  await simulator.recordObservation({ attemptId: attempt.id, idempotencyKey: `late:${attempt.id}`, outcome: 'captured', occurredAt: row.nextRetryAt! });
-  expect(await restartedRetry(row.nextRetryAt!, 'supplements')).toEqual([{ operationId: initial.operationId, status: 'succeeded' }]);
-  expect(await restartedRetry(row.nextRetryAt!, 'supplements')).toEqual([]);
+  await simulator.recordObservation({ attemptId: attempt.id, idempotencyKey: `late:${attempt.id}`, outcome: 'captured', occurredAt: prepareAt });
+  expect(await restartedRetry(firstReadbackAt, 'supplements')).toEqual([]);
+  expect(await restartedRetry(recoveryAt, 'supplements')).toEqual([{ operationId: initial.operationId, status: 'succeeded' }]);
+  expect(await restartedRetry(recoveryAt, 'supplements')).toEqual([]);
   expect((await admin.query('SELECT count(*)::int AS n FROM public.payment_simulator_attempts WHERE settlement_intent_id=$1', [row.settlementIntentId])).rows[0].n).toBe(1);
 }, 30000);
 
