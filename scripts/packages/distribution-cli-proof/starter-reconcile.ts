@@ -79,6 +79,33 @@ const carePauseSchemas = [
   },
 ] as const;
 
+// Pinned 1.6.0 native pause schema initializers so upgrading starters from 1.4.x/1.5.x
+// stay decoupled from post-1.6.0 additions inside owned/settings-host.ts.
+const pinnedNativePauseSchemas: readonly [{ digest: string; text: string }, { digest: string; text: string }] = [
+  {
+    digest: carePauseSchemas[0].native,
+    text: `z.looseObject({
+          allowed: z.array(z.enum(['2_weeks', '1_month', '2_months', 'indefinite'])).min(1).max(4),
+          default: z.enum(['2_weeks', '1_month', '2_months', 'indefinite']),
+        }).describe(
+          "assertSubscriptionCare requires nonempty, distinct choices from 2_weeks, 1_month, 2_months and indefinite, including the default. The native save-offer acceptor retains its three supported presets. assertRetention requires any configured retention preset to be allowed.",
+        )`,
+  },
+  {
+    digest: carePauseSchemas[1].managed,
+    text: `z.strictObject({
+          reasons: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,119}$/)).min(1),
+          offerPresentation: z.enum(['ask_permission_first', 'off']),
+          offerByReason: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,119}$/), z.enum(['skip', 'reschedule', 'pause'])),
+          defaultOffer: z.enum(['skip', 'reschedule', 'pause']),
+          pausePreset: z.enum(['2_weeks', '1_month', '2_months', 'indefinite']).optional(),
+          rescheduleOfferDays: z.number().int().min(1).max(2147483647),
+        }).describe(
+          "assertSubscriptionCare checks nonempty snake_case retention reasons and rescheduleOfferDays from 1 through 2147483647. assertRetention requires every offerByReason key to appear in reasons and any pausePreset to be allowed by renewal.subscriptionCare.pausePresets.",
+        )`,
+  },
+];
+
 function hasSyntaxError(ts: typeof TypeScript, node: TypeScript.Node): boolean {
   return Boolean(node.flags & ts.NodeFlags.ThisNodeHasError) || ts.forEachChild(node, child => hasSyntaxError(ts, child) || undefined) === true;
 }
@@ -184,15 +211,21 @@ function matchesPauseSchemas(schemas: readonly PauseSchema[], identity: "publish
   return carePauseSchemas.every((setting, index) => schemas[index]!.digest === (setting[identity] ?? setting.managed));
 }
 
-export function managedPauseSettingsTarget(previous: string, candidate: string, targetApp?: string): string | undefined {
+export function managedPauseSettingsTarget(previous: string, candidate?: string, targetApp?: string): string | undefined {
   // Published-set qualification installs the starter's compiler without a root npm ci.
   const compilerFrom = targetApp && existsSync(join(targetApp, "node_modules/typescript/package.json"))
     ? resolve(targetApp, "package.json") : import.meta.url;
   const ts: typeof TypeScript = createRequire(compilerFrom)("typescript");
   const installed = pinnedPauseSchemas(ts, previous);
   if (!installed || (!matchesPauseSchemas(installed, "published") && !matchesPauseSchemas(installed, "managed"))) return undefined;
-  const target = pinnedPauseSchemas(ts, candidate);
-  if (!target || (!matchesPauseSchemas(target, "managed") && !matchesPauseSchemas(target, "native"))) return undefined;
+  let target: readonly { digest: string | undefined; text: string }[];
+  if (candidate === undefined) {
+    target = pinnedNativePauseSchemas;
+  } else {
+    const parsed = pinnedPauseSchemas(ts, candidate);
+    if (!parsed || (!matchesPauseSchemas(parsed, "managed") && !matchesPauseSchemas(parsed, "native"))) return undefined;
+    target = parsed;
+  }
   const replacements = installed.flatMap((schema, index) => {
     const next = target[index]!;
     if (schema.digest === next.digest) return [];
@@ -267,7 +300,7 @@ export function migrateStarterOwned(app: string, target: string, from: ReturnTyp
     // Check the extraction inventory independently of the replacement list.
     const ownership = JSON.parse(readFileSync(join(target, "ownership.json"), "utf8"));
     for (const path of ownership.owned) {
-      if (path === created || path === starterSettingsHost) continue; // The CLI creates required files from the target snapshot.
+      if (path === created || path === starterSettingsHost || path === "package.json") continue; // The CLI creates required files from the target snapshot.
       if (starterOptionalOwnedFiles.has(path) && !existsSync(join(app, path))) continue;
       assert(readFileSync(join(app, path)).equals(readFileSync(join(target, path))), `starter owned migration did not match target: ${path}`);
     }

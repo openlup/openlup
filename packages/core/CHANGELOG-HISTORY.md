@@ -4,6 +4,30 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.9.0]
+
+- Publishable on the npm `latest` dist-tag as `1.9.0`, from tag
+  `openlup-core-v1.9.0`.
+- `@openlup/core/payment`: fail closed with `amount_mismatch` on amountless
+  `payment.refunded` events (`amountMinor === undefined`).
+- `openlup-context`: improved guide ranking, exact public symbol lookup, and
+  opt-in navigation from guide sections to installed source (`--package-code`).
+- Reader guide: document the 3-tier provider recipe architecture, `--registry
+  official` verification, and `openlup recipe` CLI/MCP workflow in
+  `docs/guide/how-to/extend/provider-recipes.md`, and fold browser checkout-flow
+  guidance into `docs/guide/how-to/build/resume-checkout-in-the-browser.md`.
+
+### Starter application (examples/neutral-store)
+
+Wire `ownedPaymentAdapters` into native composition, strengthen recovery lineage
+and action fences (including enforcing the replacement `attemptRef` redirect
+guard regardless of `methodKey`), honor all `paidStatuses` (`paid`,
+`fulfillment_pending`, `fulfilled`) across `checkout-flow.ts`,
+`storefront-bindings.ts`, `purchase-composition.ts`, and `checkout-recovery.ts`,
+add the default buyer UI stylesheet (`src/style.css`) with review terms/subscription
+disclosure and `SafeOrder` totals across payment status and recovery views,
+and move maintainer source-extraction notes out of the extracted starter README.
+
 ## [1.8.0]
 
 - Publishable on the npm `latest` dist-tag as `1.8.0`, from tag

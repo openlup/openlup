@@ -199,6 +199,27 @@
     "change": {"reference": "docs/guide/how-to/build/quote-prices.md#preserve-the-price-history"}
   },
   {
+    "key": "subscriptions.renewalTaxDeferralCapHours",
+    "domain": "subscriptions",
+    "kind": "code",
+    "goal": "Cap how many hours automatic net-fixed renewals defer when dynamic tax quotes are unavailable or expired before refusing (tax deferral cap).",
+    "schemaVersion": 1,
+    "schema": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "integer", "minimum": 0, "maximum": 8760},
+    "previewSchema": null,
+    "examples": [{"value": 72}, {"value": 24}],
+    "fallback": 72,
+    "defaultBasis": {"kind": "reference-code"},
+    "whyThisDefault": "72 hours (259,200,000 ms via RENEWAL_TAX_DEFERRAL_CAP_MS) allow transient dynamic-tax provider outages to recover without prematurely refusing net-fixed subscription renewals.",
+    "effect": {
+      "appliesTo": "AutomaticRenewalRunDeps.taxDeferralCapMs (defaulting to RENEWAL_TAX_DEFERRAL_CAP_MS = 72 hours / 259,200,000 ms in @openlup/platform/subscriptions) caps how long due net-fixed renewals defer when dynamic tax quotes are unavailable or expired before refusing with tax_deferral_cap_exceeded.",
+      "frozenOn": ["Terminal or completed renewal cycles retain their recorded status and tax snapshot."],
+      "impact": "money"
+    },
+    "runtime": {"level": "read-only", "reason": "Pass taxDeferralCapMs on AutomaticRenewalRunDeps (@openlup/platform/subscriptions) when composing the renewal worker."},
+    "change": {"reference": "docs/guide/concepts/subscriptions.md#installed-subscription-boundary"},
+    "rules": []
+  },
+  {
     "key": "subscriptions.rescheduleTimeZone",
     "domain": "subscriptions",
     "kind": "installed",

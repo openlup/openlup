@@ -1,7 +1,128 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.11.0",
+  "currentVersion": "1.12.0",
   "releases": [
+    {
+      "version": "1.12.0",
+      "previousVersion": "1.11.0",
+      "actionRequired": false,
+      "subpathsAdded": [],
+      "symbolsAdded": [
+        "AllConfigurationsCheckDocument",
+        "AppSetting",
+        "AppValidation",
+        "ApplyDocument",
+        "CheckDocument",
+        "DiffDocument",
+        "DiffRowDocument",
+        "FileBinding",
+        "FileValue",
+        "LoadedAppBindings",
+        "SettingWriter",
+        "StorefrontPublishGateFinding",
+        "StorefrontPublishGateInput",
+        "StorefrontPublishGateReport",
+        "Validation",
+        "admitDatabaseUrl",
+        "allConfigurationsCheckResultSchema",
+        "appFileValue",
+        "appUnavailable",
+        "applyResultSchema",
+        "bindInstalledSettings",
+        "bindSettingsPasswordDescriptor",
+        "checkApp",
+        "checkDocument",
+        "checkErrorMessage",
+        "checkResultSchema",
+        "declaredSettings",
+        "defineAppSetting",
+        "diffResultSchema",
+        "errorMessage",
+        "evaluateStorefrontPublishGate",
+        "hasNonfiniteNumber",
+        "loadAppBindings",
+        "refuseCoverageRead",
+        "refuseMoneyLimitsRead",
+        "reportedFileValue",
+        "validateFileValue"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [],
+      "settingsDelta": {
+        "added": [
+          "identity.operatorInvitationTtlSeconds",
+          "subscriptions.renewalTaxDeferralCapHours"
+        ],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/lifecycle",
+          "summary": "Add the experimental `evaluateStorefrontPublishGate` verifier on `@openlup/platform/lifecycle` to evaluate externally collected browser proof verdicts against expected build digests, `ci` build..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/marketing",
+          "summary": "Promote `@openlup/platform/storefront` display-amount (`DisplayAmount`, `toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `formatDecimalAmount`, `toReportingNumber`), quote (`QuoteView`,..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/marketing",
+          "summary": "Updated the reader guide (`configure-settings.md`, `settings-catalogue.md`, `cli.md`, `maturity.md`, `adopt-from-npm.md`, `customize-the-starter.md`, `resume-checkout-in-the-browser.md`) for..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/operations/server",
+          "summary": "`@openlup/platform`: Added `@experimental` settings binding helpers `defineAppSetting` and `bindInstalledSettings` (`@openlup/platform/operations/server`), added `@experimental` `taxDeferralCapMs`...",
+          "migration": "All additions are backward-compatible. Consumers switching exhaustively over `SubscriptionSaveOfferPresentation` `pausePreset` (`Before: \"2_weeks\" | \"1_month\" | \"indefinite\"`; `After: \"2_weeks\" | \"1_month\" | \"2_months\" | \"indefinite\"`)..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/operations/server",
+          "summary": "`@openlup/platform`: Added `openlup settings diff`, CLI-only `openlup settings apply` (`--dry-run`, `--expected-revision`, and `--export-sql --rail native|managed`), `--database-url-file <path>`,...",
+          "migration": "All `@openlup/platform/operations/server` additions (`SettingWriter`, `writers`, `diff`, `apply`, `--database-url-file`, and `check --all-configurations`) are backward-compatible; existing `runSettingsCommand` and `SettingsAppBindings`..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront",
+          "summary": "Promote `@openlup/platform/storefront` display-amount (`DisplayAmount`, `toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `formatDecimalAmount`, `toReportingNumber`), quote (`QuoteView`,..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront",
+          "summary": "Updated the reader guide (`configure-settings.md`, `settings-catalogue.md`, `cli.md`, `maturity.md`, `adopt-from-npm.md`, `customize-the-starter.md`, `resume-checkout-in-the-browser.md`) for..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/subscriptions",
+          "summary": "`@openlup/platform`: Added `@experimental` settings binding helpers `defineAppSetting` and `bindInstalledSettings` (`@openlup/platform/operations/server`), added `@experimental` `taxDeferralCapMs`...",
+          "migration": "All additions are backward-compatible. Consumers switching exhaustively over `SubscriptionSaveOfferPresentation` `pausePreset` (`Before: \"2_weeks\" | \"1_month\" | \"indefinite\"`; `After: \"2_weeks\" | \"1_month\" | \"2_months\" | \"indefinite\"`)..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/subscriptions/contracts",
+          "summary": "`@openlup/platform`: Added `@experimental` settings binding helpers `defineAppSetting` and `bindInstalledSettings` (`@openlup/platform/operations/server`), added `@experimental` `taxDeferralCapMs`...",
+          "migration": "All additions are backward-compatible. Consumers switching exhaustively over `SubscriptionSaveOfferPresentation` `pausePreset` (`Before: \"2_weeks\" | \"1_month\" | \"indefinite\"`; `After: \"2_weeks\" | \"1_month\" | \"2_months\" | \"indefinite\"`)..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Admit optional declared channel widths alongside tier-required widths when evaluating storefront readiness verdicts in `evaluateStorefrontFlow`, while keeping unsupported widths refused and..."
+        }
+      ]
+    },
     {
       "version": "1.11.0",
       "previousVersion": "1.10.0",
@@ -37,23 +158,23 @@
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The reader guide's managed-SQL restore runbook (`how-to/operate/run-managed-sql-on-plain-postgresql.md`) now drives the restore through libpq service names (`SOURCE_SERVICE`, `TARGET_SERVICE`)..."
+          "summary": "The reader guide's managed-SQL restore runbook (`how-to/operate/run-managed-sql-on-plain-postgresql.md`) now drives the restore through libpq service names (`SOURCE_SERVICE`, `TARGET_SERVICE`)...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Internal refactors share the PostgreSQL transaction lifecycle and break internal import cycles between subscription entry modules. They..."
+          "summary": "Internal refactors share the PostgreSQL transaction lifecycle and break internal import cycles between subscription entry modules. They...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Refresh stale `cap` reasons (`shipping.addressRegions`, `subscriptions.customPauseDurations`, `pricing.salesChannels`), add `market.minimumProductPayableMinor`..."
+          "summary": "Refresh stale `cap` reasons (`shipping.addressRegions`, `subscriptions.customPauseDurations`, `pricing.salesChannels`), add `market.minimumProductPayableMinor`...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Refuse a stale hosted renewal selection before any write. `HostedRenewalDue` gains the optional `retryAttempt`: the retry generation the due reader selected (`0` for a term's first attempt, `N`..."
+          "summary": "Refuse a stale hosted renewal selection before any write. `HostedRenewalDue` gains the optional `retryAttempt`: the retry generation the due reader selected (`0` for a term's first attempt, `N`...",
+          "audience": "npm"
         }
       ]
     },

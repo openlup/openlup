@@ -33,8 +33,7 @@ export function refuseMoneyLimitsRead(cause?: unknown, unbound = false): { refus
 
 type SettingsDatabase = NonNullable<Parameters<NonNullable<Parameters<typeof runSettingsCommand>[2]>["bind"]>[0]["database"]>;
 
-export function admitDatabaseUrl(input: string): SettingsDatabase | { path: string[]; hint: string } {
-  const path = ["database-url"];
+export function admitDatabaseUrl(input: string, path: string[] = ["database-url"]): SettingsDatabase | { path: string[]; hint: string } {
   const url = URL.parse(input);
   if (!url || url.href !== input) return { path,
     hint: "Supply a canonical postgres:// or postgresql:// URL with a host, username and database. Use brackets and lowercase hexadecimal without leading zeros for IPv6, compress the first longest run of two or more zero fields to ::, and write a single zero field as 0. Omit the port or use a port from 1 to 65535 without leading zeros, and write an empty password without the colon. Remove whitespace and dot segments." };
@@ -118,9 +117,68 @@ export const checkResultSchema = z.strictObject({
     checkRow.extend({ kind: z.literal("installed"), store: z.strictObject({ state: z.literal("not-checked") }), note: z.string() }),
   ])),
 });
+export const allConfigurationsCheckResultSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  state: z.enum(["checked", "invalid", "unknown"]),
+  configurations: z.array(checkResultSchema),
+});
+
+const diffStoreSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("override"), value: z.json(), revision: z.string().nullable() }),
+  z.strictObject({ state: z.literal("fallback"), value: z.json() }),
+  z.strictObject({ state: z.literal("absent"), value: z.json() }),
+  z.strictObject({ state: z.literal("rail-unsupported"), missingRequirements: z.array(z.string()) }),
+  z.strictObject({ state: z.literal("unavailable"), code: z.string().optional(), message: z.string() }),
+]);
+
+const diffRowSchema = z.strictObject({
+  key: z.string().min(1),
+  sqlKey: z.string().nullable(),
+  status: z.enum(["in-sync", "drift", "store-only", "default", "rail-unsupported", "unavailable"]),
+  rail: z.enum(["supported", "unsupported", "unknown"]),
+  revisionDrift: z.boolean().optional(),
+  file: fileSchema,
+  store: diffStoreSchema,
+});
+
+export const diffResultSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  configuration: z.string().nullable(),
+  state: z.enum(["in-sync", "drift", "invalid", "unavailable"]),
+  summary: z.strictObject({
+    inSync: z.int().min(0),
+    drift: z.int().min(0),
+    storeOnly: z.int().min(0),
+    default: z.int().min(0),
+    railUnsupported: z.int().min(0),
+    unavailable: z.int().min(0),
+  }),
+  rows: z.array(diffRowSchema),
+});
+
+export const applyResultSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  mode: z.enum(["live", "dry-run", "export-sql"]),
+  configuration: z.string().nullable(),
+  rail: z.enum(["native", "managed", "unknown"]),
+  dryRun: z.boolean(),
+  results: z.array(z.strictObject({
+    key: z.string().min(1),
+    sqlKey: z.string().nullable(),
+    action: z.enum(["updated", "unchanged", "sql-generated"]),
+    revision: z.string().nullable().optional(),
+    sql: z.string().optional(),
+  })),
+  sql: z.string().optional(),
+});
+
 export type FileValue = z.infer<typeof fileSchema>;
 export type Validation = z.infer<typeof validationSchema>;
 export type AppValidation = z.infer<typeof appValidationSchema>;
+export type AllConfigurationsCheckDocument = z.infer<typeof allConfigurationsCheckResultSchema>;
+export type DiffRowDocument = z.infer<typeof diffRowSchema>;
+export type DiffDocument = z.infer<typeof diffResultSchema>;
+export type ApplyDocument = z.infer<typeof applyResultSchema>;
 
 export function hasNonfiniteNumber(proposed: unknown): boolean {
   const pending = [proposed];

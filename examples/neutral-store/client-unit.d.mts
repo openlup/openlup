@@ -8,6 +8,7 @@ export interface ClientUnit {
   development?: { origin: string; command: string };
 }
 
+export const managedRoot: string;
 export const applicationRoot: string;
 export const proofPath: string;
 export const ownedAssetPrefix: string;

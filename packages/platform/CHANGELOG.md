@@ -10,6 +10,44 @@ in the source repository.
 
 ## [Unreleased]
 
+- `@openlup/platform/lifecycle`: Added `@experimental` storefront client deny-list guardrails (`STOREFRONT_AST_GREP_RULES`, `createStorefrontEslintConfig`, and associated types) for forbidding server/database/host/Node imports, direct `/api/actions/*` `fetch()` calls, and minor-unit monetary arithmetic (`* 100` / `/ 100`) while permitting `React.lazy`, third-party UI libraries, and ordinary UI math.
+
+Migration: None required; all additions to `@openlup/platform/lifecycle` are additive `@experimental` exports.
+
+## [1.12.0]
+
+- Publishable on the npm `latest` dist-tag as `1.12.0`, from tag
+  `openlup-platform-v1.12.0`.
+
+- Promote `@openlup/platform/storefront` display-amount (`DisplayAmount`, `toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `formatDecimalAmount`, `toReportingNumber`), quote (`QuoteView`, `projectQuoteView`, `quoteViewSchema`, `QuoteDisclosure`, `QuoteDisclosureKind`, `QuoteNotAcceptableReason`, `createQuoteSession`, `QuoteSession`, `QuoteSessionBindings`, `QuoteSessionSnapshot`), and subscription action availability (`evaluateSubscriptionActionAvailability`, `subscriptionFactsSchema`, `SubscriptionFacts`, `SubscriptionActionPolicy`, `SubscriptionActionAvailability`, `SubscriptionLifecycleStatus`, `SubscriptionActionName`) exports, along with `productWithOffersLd` (`ProductOfferFacts`, `UnitPriceSpecificationLd`, `ProductOfferLd`) in `@openlup/platform/marketing`, from experimental to stable.
+
+Migration: None required; existing imports and call sites remain source- and runtime-compatible.
+
+- `@openlup/platform`: Added `openlup settings diff`, CLI-only `openlup settings apply` (`--dry-run`, `--expected-revision`, and `--export-sql --rail native|managed`), `--database-url-file <path>`, and `openlup settings check --all-configurations` backed by a unified 19-key installed-settings registry with `pg_catalog` rail probing, `FOR UPDATE` + revision-reuse/CAS guards, savepoint-isolated `diff` reads, and kill-switch protection (`operational_control_forbidden`), while keeping `openlup settings mcp` strictly read-only. Added `@experimental` type export `SettingWriter` (`@openlup/platform/operations/server`), plus six documented refusal codes.
+
+Migration: All `@openlup/platform/operations/server` additions (`SettingWriter`, `writers`, `diff`, `apply`, `--database-url-file`, and `check --all-configurations`) are backward-compatible; existing `runSettingsCommand` and `SettingsAppBindings` callers require no code changes (`Before: import type { SettingDescriptor } from "../contracts/settings.js";` -> `After: import type { SettingDescriptor, SettingRefusal } from "../contracts/settings.js";` in `operations-server.api.md`).
+
+- `@openlup/platform`: Added `@experimental` settings binding helpers `defineAppSetting` and `bindInstalledSettings` (`@openlup/platform/operations/server`), added `@experimental` `taxDeferralCapMs` override on `AutomaticRenewalRunDeps` (`@openlup/platform/subscriptions`), widened `SubscriptionSaveOfferPresentation` pause presets with `"2_months"` (`@openlup/platform/subscriptions/contracts` and `createPostgresSubscriptionSaveOfferAcceptor`), and catalogued `subscriptions.renewalTaxDeferralCapHours` and `identity.operatorInvitationTtlSeconds` in `settings-catalog.json`.
+
+Migration: All additions are backward-compatible. Consumers switching exhaustively over `SubscriptionSaveOfferPresentation` `pausePreset` (`Before: "2_weeks" | "1_month" | "indefinite"`; `After: "2_weeks" | "1_month" | "2_months" | "indefinite"`) should handle `"2_months"` (`{ unit: "days", value: 61 }`); existing `AutomaticRenewalRunDeps` and `SettingsAppBindings` callers require no changes.
+
+- Admit optional declared channel widths alongside tier-required widths when
+  evaluating storefront readiness verdicts in `evaluateStorefrontFlow`, while
+  keeping unsupported widths refused and preserving planted-defect reporting for
+  admitted optional widths.
+
+Migration: None required; existing `postgres_sandbox` verdict sets continue to
+require `1280px`, and supplying additional `320px` verdicts now validates cleanly
+without spurious width-incompatibility findings.
+
+- Add the experimental `evaluateStorefrontPublishGate` verifier on
+  `@openlup/platform/lifecycle` to evaluate externally collected browser
+  proof verdicts against expected build digests, `ci` build provenance,
+  default zero-adapter observation, and package-owned database observers.
+
+Migration: None. Additive experimental export `evaluateStorefrontPublishGate`
+plus its input, finding, and report types on `@openlup/platform/lifecycle`.
+
 ## [1.11.0]
 
 - Publishable on the npm `latest` dist-tag as `1.11.0`, from tag
@@ -148,41 +186,3 @@ the widened unions. The declaration excerpts below show the changed members.
 - For direct managed self-service SQL, map the released code
   `customer_self_service_invalid_pause_request_clock` for stale or infinite
   request clocks.
-
-## [1.9.0]
-
-- Publishable on the npm `latest` dist-tag as `1.9.0`, from tag
-  `openlup-platform-v1.9.0`.
-
-### Storefront value anchors, controller bindings type, pure late-create helper, tier-scoped widths, and managed-to-owned upgrade handoff
-
-- Added `storefrontAnchor.value` (`payable_total`, `recurring_total`, `delivery_amount`, `tax_amount`, `first_order_total`, `cadence`, `terms_revision`) and `StorefrontValueName` (`@experimental`) to `@openlup/platform/storefront`.
-- Exported `PurchaseContinuationBindings` and pure clock-injected `isLateCreatePending` (`@experimental`) from `@openlup/platform/storefront`.
-- Added per-tier `widths` on `StorefrontFlowDescriptor` (`postgres_sandbox: [1280]`, `fixture_preview: [320, 1280]`), enforced across `evaluateStorefrontFlow` / `evaluateObservedStorefrontFlow`.
-- Moved `Finding`, `StorefrontCapability`, and `StorefrontFlowDescriptor` type definitions into `packages/platform/src/lifecycle/storefrontContracts.ts` so `packages/platform/api/lifecycle.api.md` no longer leaks internal `dist/storefront/registry/*` declaration sections (while `StorefrontFixtureState` and `StorefrontScenario` remain defined in `packages/platform/src/storefront/registry/types.ts` and exported from `@openlup/platform/storefront/testing`).
-- Updated `planAppUpgrade` and `applyAppUpgrade` to preserve starter-relinquished files that move from predecessor `managed` snapshots into candidate `ownership.json#owned`.
-
-Migration: Public types `StorefrontFlowDescriptor`, `StorefrontCapability`, and `Finding` continue to be exported from `@openlup/platform/lifecycle`, and `StorefrontFlowDescriptor`, `StorefrontScenario`, and `StorefrontFixtureState` continue to be exported from `@openlup/platform/storefront/testing` with unchanged consumer imports; `StorefrontFlowDescriptor["tiers"][number]` adds optional `widths?: readonly number[]` and `purchaseContinuationFlow` sets `widths: [1280]` on `postgres_sandbox` (no SQL migration required).
-
-- Fixed `VercelBlobStorage.listDetailed(prefix)` to return blobs and their
-  upload timestamps from every page in provider order. Invalid pagination
-  rejects with `blob_list_pagination_invalid`.
-
-### Vendor-neutral `ExternalFraudPort`, `DisputeAutomationPort`, and conformance runners
-
-Added `ExternalFraudPort` (`capabilities`, `evaluateOrder`, optional `reportOutcome`) and `DisputeAutomationPort` (`capabilities`, `submitDispute`, `getDisputeStatus`) to `@openlup/platform/risk/contracts` and browser-safe offline conformance runners `runExternalFraudPortConformance` and `runDisputeAutomationPortConformance` to `@openlup/platform/risk`.
-
-### Vendor-neutral `ReturnsPort` and `runReturnsPortConformance`
-
-Added `ReturnsPort` (`capabilities`, idempotent `createReturn`, `getReturnStatus`, optional `cancelReturn`) to `@openlup/platform/fulfillment/contracts` (re-exported from `@openlup/platform/fulfillment` and `@openlup/platform/commerce/server`) and `runReturnsPortConformance` to `@openlup/platform/fulfillment/testing`.
-
-### Vendor-neutral `HelpdeskPort` and `runHelpdeskPortConformance`
-
-Added `HelpdeskPort` (`capabilities`, idempotent `createTicket`, `getTicket`, optional `syncCustomerContext`) to `@openlup/platform/account-support/contracts` (re-exported from `@openlup/platform/account-support`) and `runHelpdeskPortConformance` to `@openlup/platform/account-support`.
-
-### Reliability, data-integrity, and runtime fixes
-
-- Inventory settlement (`20261207120000_purchase_order_commit_reservations.sql`): commit `purchase_order_id` reservations on native settlement, prevent expiring paid/fulfillment holds (`FOR SHARE SKIP LOCKED`), guard release, and release committed holds on full refund.
-- Catalogue tax-class withdrawals & tax-exclusive pricing (`20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql`): eliminate retired-tax-class deadlocks on `withdrawalOnly` publications, withdrawn sibling SKUs, and overridden type defaults, and resolve per-SKU tax-class overrides in `tax_exclusive` governed price publications.
-- Subscriptions & clocks (`20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql`, plus managed forwards `20261207120001_payment_recovery_server_clock.sql` and `20261207140001_managed_cancel_expired_dunning.sql`): enforce server `now()` in managed payment recovery while preserving idempotency fingerprints, close historical `expired` dunning cases on `resume`/`cancel`/`reactivate`, defer expired `net_fixed` tax quotes before acquiring ATP holds on stock-wait recovery, close stock-wait cases on 72h preflight refusal, and propagate injected clocks in renewal batch preflight.
-- HTTP runtime, customer recovery & promotion quotes: contain malformed request URLs in `createNodeHttpRuntime` as HTTP 400 JSON; map `23505` principal conflicts in `postgresCustomerRecovery.redeem` to `null` (HTTP 401); guard legacy-discounted sub-floor carts in `quotePromotionCodeAdjustments` while preserving strict raw sub-floor refusal in `quotePromotionV2`.

@@ -1,6 +1,8 @@
-import { afterAll, beforeAll, describe, it } from "vitest";
+import { existsSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  PREFLIGHT_INTEGRATION_OWNERS,
   createPreflightIntegrationFixture,
   stageStaleSettings,
   verifyStaleSettingsRefusal,
@@ -18,11 +20,12 @@ describe("real fast preflight (settings catalogue, cold cache)", () => {
   }, 360000);
 
   it("accepts the owner's repaired settings with a cold cache", () => {
-    stageStaleSettings(fixture, false);
-    fixture.run(process.execPath, fixture.npmCli, "run", "build", "--workspace=@openlup/core");
-    fixture.run(process.execPath, fixture.npmCli, "run", "build", "--workspace=@openlup/platform");
+    stageStaleSettings(fixture, true);
     fixture.run(process.execPath, "scripts/settings-catalogue.ts", "--write");
     fixture.cold();
+    for (const owner of PREFLIGHT_INTEGRATION_OWNERS) {
+      expect(existsSync(fixture.path(`packages/${owner}/dist`))).toBe(false);
+    }
     fixture.commit("Regenerate the settings carriers");
     fixture.fast("settings repaired (cold)", []);
   }, 360000);

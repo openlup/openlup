@@ -273,6 +273,18 @@ Search terms include account access, sign-in.
 
 Show offline: `show identity.magicLinkRegistration --json`.
 
+## identity.operatorInvitationTtlSeconds
+
+Set the lifetime of an issued operator invitation in seconds before it expires.
+Search terms include account access, sign-in.
+
+- Owner **identity** · kind **code** · runtime **read-only**
+- Default is `604800`.
+- Basis `reference-code` (matches the reference deployment's code).
+- Seven days (604,800 seconds in parseOperatorInvitationTtl) give invited operators a full week to accept while bounding unaccepted invitation lifetime between 60 seconds and 30 days (2,592,000 seconds).
+
+Show offline: `show identity.operatorInvitationTtlSeconds --json`.
+
 ## inventory.offerLowStockThreshold
 
 Set the sellable unit count at or below which single-SKU offer availability is reported as low_stock (low stock threshold, availability status, stock badge cutoff).
@@ -786,6 +798,18 @@ Search terms include recurring orders, renewals.
 - Native renewal prices are locked until an edit changes the terms.
 
 Show offline: `show subscriptions.renewalPriceChanges --json`.
+
+## subscriptions.renewalTaxDeferralCapHours
+
+Cap how many hours automatic net-fixed renewals defer when dynamic tax quotes are unavailable or expired before refusing (tax deferral cap).
+Search terms include recurring orders, renewals.
+
+- Owner **subscriptions** · kind **code** · runtime **read-only**
+- Default is `72`.
+- Basis `reference-code` (matches the reference deployment's code).
+- 72 hours (259,200,000 ms via RENEWAL_TAX_DEFERRAL_CAP_MS) allow transient dynamic-tax provider outages to recover without prematurely refusing net-fixed subscription renewals.
+
+Show offline: `show subscriptions.renewalTaxDeferralCapHours --json`.
 
 ## subscriptions.rescheduleTimeZone
 

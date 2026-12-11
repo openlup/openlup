@@ -88,18 +88,37 @@ describe('conservative tooling scope', () => {
     expect(excludedToolingTests(['config/doc-routing.json'])).toEqual(all.filter(test =>
       test !== 'scripts/agent-review-derived-inventory.test.ts'));
     expect(excludedToolingTests(['config/openlup-packages.json'])).toEqual(all.filter(test =>
-      !['agent-review-derived-inventory', 'distribution-cli-proof', 'distribution-cli-settings', 'outbox-consumer-proof', 'package-manifest-policy', 'package-size-policy', 'packages-check', 'starter-carrier'].some(name => test.endsWith(`${name}.test.ts`))));
+      ![
+        'agent-review-derived-inventory',
+        'agent-review-derived-reslot-overlap',
+        'distribution-cli-proof',
+        'distribution-cli-settings',
+        'outbox-consumer-proof',
+        'package-manifest-policy',
+        'package-size-policy',
+        'packages-check',
+        'starter-carrier',
+      ].some(name => test.endsWith(`${name}.test.ts`))));
   });
   it.each(ROOT_DOC_FILES)(
     'does not disable all exclusions for root doc %s while retaining doc and policy checks',
     doc => {
       const excluded = excludedToolingTests([doc]);
-      expect(excluded).toEqual(all.filter(test => test !== 'scripts/documentation-cli.test.ts'));
+      const retained = new Set([
+        'scripts/documentation-cli.test.ts',
+        ...(['README.md', 'CONTRIBUTING.md', 'AGENTS.md'].includes(doc)
+          ? ['scripts/agent-review-derived-reslot-overlap.test.ts']
+          : []),
+      ]);
+      expect(excluded).toEqual(all.filter(test => !retained.has(test)));
       expect(excluded).not.toContain('scripts/documentation-cli.test.ts');
       for (const unlisted of ['scripts/oss-published-tree-check.test.ts', 'scripts/dco-signoff-check.test.ts',
         'scripts/check-publishable-gap-enumeration.test.ts', 'scripts/public-ci-neutrality.test.ts',
         'scripts/packages/platform-agent-guide.test.ts', 'scripts/agent-review-derived.test.ts',
-        'scripts/preflight-integration.test.ts', 'scripts/packages/generate-release-bom.test.ts']) {
+        'scripts/agent-review-derived-carriers.test.ts', 'scripts/agent-review-derived-notes.test.ts',
+        'scripts/agent-review-derived-slots.test.ts', 'scripts/preflight-integration.test.ts',
+        'scripts/preflight-integration-cold-api.test.ts', 'scripts/preflight-integration-settings-cold.test.ts',
+        'scripts/preflight-integration-settings.test.ts', 'scripts/packages/generate-release-bom.test.ts']) {
         expect(excluded).not.toContain(unlisted);
       }
       expect(excluded).toContain('scripts/packages/outbox-consumer-proof.test.ts');
@@ -139,6 +158,7 @@ describe('conservative tooling scope', () => {
   it('excludes bounded migration-pinning, registry, delegation, release-docs and postgres catalog suites on unrelated changes while keeping repo-wide scanners', () => {
     const excluded = excludedToolingTests(['src/pages/Home.tsx']);
     for (const bounded of [
+      'scripts/agent-review-derived-reslot-overlap.test.ts',
       'scripts/agent-review-registry.test.ts',
       'scripts/qualified-migration-admission.test.ts',
       'scripts/reviewed-batch-forward.test.ts',
@@ -153,10 +173,82 @@ describe('conservative tooling scope', () => {
     ]) {
       expect(excluded).toContain(bounded);
     }
-    expect(excluded).not.toContain('scripts/agent-review-derived.test.ts');
-    expect(excluded).not.toContain('scripts/preflight.test.ts');
-    expect(excluded).not.toContain('scripts/preflight-integration.test.ts');
-    expect(excluded).not.toContain('scripts/packages/generate-release-bom.test.ts');
+    for (const unlisted of [
+      'scripts/agent-review-derived.test.ts',
+      'scripts/agent-review-derived-carriers.test.ts',
+      'scripts/agent-review-derived-notes.test.ts',
+      'scripts/agent-review-derived-slots.test.ts',
+      'scripts/preflight.test.ts',
+      'scripts/preflight-integration.test.ts',
+      'scripts/preflight-integration-cold-api.test.ts',
+      'scripts/preflight-integration-settings-cold.test.ts',
+      'scripts/preflight-integration-settings.test.ts',
+      'scripts/packages/generate-release-bom.test.ts',
+    ]) {
+      expect(excluded).not.toContain(unlisted);
+    }
+  });
+  it('proves agent-review-derived-reslot-overlap.test.ts projects an empty index and retains itself across every retained path', () => {
+    const suite = 'scripts/agent-review-derived-reslot-overlap.test.ts';
+    const source = readFileSync(suite, 'utf8');
+    expect(source).toContain("f.git('read-tree', '--empty')");
+    const ast = ts.createSourceFile(suite, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    let retainedArray: ts.ArrayLiteralExpression | undefined;
+    const visit = (node: ts.Node) => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'retained'
+        && node.initializer && ts.isArrayLiteralExpression(node.initializer)) {
+        retainedArray = node.initializer;
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ast);
+    expect(retainedArray).toBeDefined();
+    const symbolPaths: Record<string, string[]> = {
+      INVENTORY_PATH: ['tests/postgres/current-installation-inventory.json'],
+      MIGRATION_REGISTRIES: ['config/platform-migration-manifest.json', 'config/reviewed-platform-forwards.json'],
+      CATALOGUE: ['config/openlup-publication-catalog.json'],
+      SQL_REFERENCE: ['packages/core/docs/guide/reference/sql.md'],
+    };
+    const resolvedRetained: string[] = [];
+    for (const element of retainedArray!.elements) {
+      if (ts.isStringLiteral(element)) {
+        resolvedRetained.push(element.text);
+      } else if (ts.isIdentifier(element) && element.text in symbolPaths) {
+        resolvedRetained.push(...symbolPaths[element.text]!);
+      } else if (ts.isSpreadElement(element) && ts.isIdentifier(element.expression) && element.expression.text in symbolPaths) {
+        resolvedRetained.push(...symbolPaths[element.expression.text]!);
+      } else {
+        throw new Error(`Unexpected retained expression in ${suite}: ${element.getText(ast)}`);
+      }
+    }
+    expect(resolvedRetained.length).toBeGreaterThan(0);
+    for (const entry of resolvedRetained) {
+      const sample = statSync(entry).isDirectory()
+        ? `${entry}/${entry.includes('migrations') ? '20990101000000_probe.sql' : 'probe.ts'}`
+        : entry;
+      expect(excludedToolingTests([sample]), `retained entry ${entry} (${sample})`).not.toContain(suite);
+    }
+    for (const retainedInput of [
+      'tests/postgres/current-installation-inventory.json',
+      'config/ci-postgres-suite-closures.json',
+      'config/vitest-shard-weights.json',
+      'docs/platform/AGENT_GUIDE.md',
+      'README.md',
+      'CONTRIBUTING.md',
+      'AGENTS.md',
+    ]) {
+      expect(excludedToolingTests([retainedInput]), retainedInput).not.toContain(suite);
+    }
+    for (const unrelatedInput of [
+      'SECURITY.md',
+      'config/doc-routing.json',
+      'docs/platform/README.md',
+      'src/pages/Home.tsx',
+      'server/domains/catalog/index.ts',
+    ]) {
+      expect(excludedToolingTests([unrelatedInput]), unrelatedInput).toContain(suite);
+    }
   });
   it('retains migration-pinning, registry, package and postgres catalog suites when their declared inputs change', () => {
     const portableMigration = excludedToolingTests(['db/platform/migrations/20261121000000_example.sql']);
@@ -1335,6 +1427,45 @@ describe('PostgreSQL suite closures registry', () => {
     expect(unrelated).toContain(cutover);
     expect(shared).not.toContain(cutover);
     expect(replay).not.toContain(cutover);
+  });
+
+  it('excludes newly registered non-control PostgreSQL suites on unrelated changes while retaining them on exact closure inputs', () => {
+    const newlyRegistered = [
+      'tests/postgres/ageSubjectRecords.test.ts',
+      'tests/postgres/neutralStoreOwnedAdapters.test.ts',
+      'tests/postgres/orderDraftCreatedV2Claim.test.ts',
+      'tests/postgres/paidOrderMoneyV2Read.test.ts',
+      'tests/postgres/paidOrderMoneyV2ReadPgtap.test.ts',
+      'tests/postgres/settingsWave3bPolicies.test.ts',
+      'tests/postgres/settingsWave4aPolicies.test.ts',
+      'tests/postgres/subscriptionExpiredDunningAndStockWait.test.ts',
+      'tests/postgres/subscriptionRetentionFacts.test.ts',
+      'tests/postgres/taxCalculationAdapterMoneyV1.test.ts',
+    ];
+    for (const unrelated of ['docs/platform/README.md', 'src/pages/Home.tsx', 'api/bff/example.ts']) {
+      const excluded = excludedToolingTests([unrelated]);
+      for (const suite of newlyRegistered) expect(excluded, `${unrelated} -> ${suite}`).toContain(suite);
+      expect(excluded, unrelated).not.toContain('tests/postgres/catalogPublicationTaxAssignments.test.ts');
+    }
+
+    const starterEdit = excludedToolingTests(['examples/neutral-store/owned/store.config.ts']);
+    expect(starterEdit).not.toContain('tests/postgres/ageSubjectRecords.test.ts');
+    expect(starterEdit).not.toContain('tests/postgres/neutralStoreOwnedAdapters.test.ts');
+    expect(starterEdit).toContain('tests/postgres/settingsWave3bPolicies.test.ts');
+
+    const supabaseEdit = excludedToolingTests(['supabase/migrations/20990101000000_example.sql']);
+    expect(supabaseEdit).not.toContain('tests/postgres/paidOrderMoneyV2ReadPgtap.test.ts');
+    expect(supabaseEdit).not.toContain('tests/postgres/subscriptionExpiredDunningAndStockWait.test.ts');
+    expect(supabaseEdit).not.toContain('tests/postgres/subscriptionRetentionFacts.test.ts');
+    expect(supabaseEdit).toContain('tests/postgres/paidOrderMoneyV2Read.test.ts');
+
+    expect(excludedToolingTests(['tests/postgres/fixtures/paidOrderMoneyV2Read/replayed.sql']))
+      .not.toContain('tests/postgres/paidOrderMoneyV2ReadPgtap.test.ts');
+
+    const guardsEdit = excludedToolingTests(['tests/postgres/orderMoneyV2Guards.fixture.ts']);
+    expect(guardsEdit).not.toContain('tests/postgres/paidOrderMoneyV2Read.test.ts');
+    expect(guardsEdit).toContain('tests/postgres/orderDraftCreatedV2Claim.test.ts');
+    expect(guardsEdit).toContain('tests/postgres/taxCalculationAdapterMoneyV1.test.ts');
   });
 
   it('stores valid canonical JSON, keeps control suites hardcoded, and retains agent-review-registry.test.ts on edits', () => {

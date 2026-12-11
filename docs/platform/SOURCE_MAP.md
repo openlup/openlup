@@ -7,6 +7,7 @@ Descriptions are authored routing purposes. File and symbol inventories are stru
 navigation hints; neither establishes behavior, test results or profile availability.
 
 [Documentation maintenance](DOCUMENTATION.md) owns regeneration and navigation checks.
+[HTTP endpoints](HTTP_ENDPOINTS.md) maps HTTP addresses and action names to their hosts and conditions.
 [Subscription workflows](SUBSCRIPTION_WORKFLOWS.md) drills into significant internal paths.
 
 <!-- openlup-generated:start -->
@@ -57,7 +58,7 @@ use one canonical domain owner unless a narrower workflow route applies.
 | documentation | Public documentation navigation and current writing guidance | [docs/platform/DOCUMENTATION.md](DOCUMENTATION.md#authoring) | `docs/**` |
 | history | Dated public implementation plans and frozen documentation evidence, with no runtime authority | [docs/platform/DOCUMENTATION.md](DOCUMENTATION.md#authoring) | `docs/platform/plans/**`; `docs/platform/history/**` |
 | configuration | Machine-readable platform configuration and contract inputs | [docs/platform/CANONICAL_CONTRACTS.md](CANONICAL_CONTRACTS.md#compatibility-posture) | `config/**` |
-| ownership | Documentation ownership, publication inventory and generated projections | [docs/platform/DOCUMENTATION.md](DOCUMENTATION.md#ownership) | `config/doc-routing.json`; `config/openlup-publication-catalog.json`; `config/openlup-source-release-contract.json`; `scripts/documentation-routing.ts`; `scripts/documentation-git*.ts`; `scripts/documentation-navigation*.ts` |
+| ownership | Documentation ownership, publication inventory and generated projections | [docs/platform/DOCUMENTATION.md](DOCUMENTATION.md#ownership) | `config/doc-routing.json`; `config/openlup-publication-catalog.json`; `config/openlup-source-release-contract.json`; `scripts/documentation-routing.ts`; `scripts/documentation-git*.ts`; `scripts/documentation-navigation*.ts`; `scripts/documentation-endpoint-catalogue.ts` |
 | agent-context | Installed reader guide lookup smoke matrix | [docs/platform/DOCUMENTATION.md](DOCUMENTATION.md#reader-guide-contract) | `scripts/agent-context/evaluate.mjs` |
 | repository-context | Checkout repository context search, corpus coverage and freshness | [docs/platform/DEVELOPMENT_AND_RELEASE.md](DEVELOPMENT_AND_RELEASE.md#repository-context-search) | `scripts/agent-context/repo-*.mjs`; `scripts/agent-context/repo-*.test.ts` |
 | browser | Browser components, routes, clients and application composition | [docs/platform/ARCHITECTURE_AND_EXTENSIONS.md](ARCHITECTURE_AND_EXTENSIONS.md#runtime-boundaries) | `src/**` |

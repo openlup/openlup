@@ -126,6 +126,8 @@ export { storefrontSellStatus, type StorefrontSellStatus, type StorefrontVerific
 export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 export { quoteSessionFlow } from "./quoteSessionFlow.js";
 export { evaluateStorefrontFlow, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+export { evaluateStorefrontPublishGate, type StorefrontPublishGateFinding, type StorefrontPublishGateInput, type StorefrontPublishGateReport, } from "./storefrontPublishGate.js";
+export { STOREFRONT_AST_GREP_RULES, createStorefrontEslintConfig, type StorefrontAstGrepRule, type StorefrontEslintConfigOptions, type StorefrontEslintFlatConfigEntry, type StorefrontEslintRule, } from "./storefrontGuardrails.js";
 ```
 ## dist/lifecycle/postgresInstallQualification.d.ts
 
@@ -362,6 +364,107 @@ export declare function evaluateStorefrontFlow(descriptor: StorefrontFlowDescrip
 /** @internal */
 export declare function evaluateObservedStorefrontFlow(descriptor: StorefrontFlowDescriptor, input: Parameters<typeof evaluateStorefrontFlow>[1], judged: boolean): StorefrontFlowReadiness;
 ```
+## dist/lifecycle/storefrontGuardrails.d.ts
+
+```ts
+/**
+ * Declarative ast-grep rule descriptor (compatible with ast-grep YAML rules)
+ * for merchant storefront client source.
+ *
+ * @experimental
+ */
+export interface StorefrontAstGrepRule {
+    readonly id: string;
+    readonly language: "typescript" | "tsx";
+    readonly severity: "error" | "warning";
+    readonly message: string;
+    readonly rule: Readonly<Record<string, unknown>>;
+    readonly constraints?: Readonly<Record<string, {
+        readonly regex: string;
+    }>>;
+}
+interface EstreeNode {
+    readonly type: string;
+    readonly name?: string;
+    readonly value?: unknown;
+    readonly operator?: string;
+    readonly source?: EstreeNode | null;
+    readonly callee?: EstreeNode;
+    readonly object?: EstreeNode;
+    readonly property?: EstreeNode;
+    readonly expression?: EstreeNode;
+    readonly computed?: boolean;
+    readonly left?: EstreeNode;
+    readonly right?: EstreeNode;
+    readonly arguments?: readonly EstreeNode[];
+    readonly quasis?: readonly {
+        readonly value?: {
+            readonly cooked?: string;
+            readonly raw?: string;
+        };
+    }[];
+}
+interface EslintRuleContext {
+    report(descriptor: {
+        node: EstreeNode;
+        message: string;
+    }): void;
+}
+/**
+ * Pure ESTree ESLint rule compatible with ESLint 9 flat configuration.
+ *
+ * @experimental
+ */
+export interface StorefrontEslintRule {
+    readonly meta: {
+        readonly type: "problem" | "suggestion";
+        readonly docs: {
+            readonly description: string;
+        };
+    };
+    create(context: EslintRuleContext): Record<string, (node: EstreeNode) => void>;
+}
+/**
+ * Single ESLint 9 flat-configuration entry returned by {@link createStorefrontEslintConfig}.
+ *
+ * @experimental
+ */
+export interface StorefrontEslintFlatConfigEntry {
+    readonly name: string;
+    readonly files: readonly string[];
+    readonly ignores?: readonly string[];
+    readonly plugins: Readonly<Record<string, {
+        readonly rules: Readonly<Record<string, StorefrontEslintRule>>;
+    }>>;
+    readonly rules: Readonly<Record<string, "error" | "warn" | "off">>;
+}
+/**
+ * Options for {@link createStorefrontEslintConfig}.
+ *
+ * @experimental
+ */
+export interface StorefrontEslintConfigOptions {
+    readonly files?: readonly string[];
+    readonly ignores?: readonly string[];
+    readonly severity?: "error" | "warn";
+}
+/**
+ * Packaged deny-list ast-grep rules for merchant storefront client source.
+ *
+ * @experimental
+ */
+export declare const STOREFRONT_AST_GREP_RULES: readonly StorefrontAstGrepRule[];
+/**
+ * Build an ESLint 9 flat-configuration array enforcing deny-list storefront client boundaries.
+ *
+ * Allows `React.lazy(...)`, third-party UI packages, browser-safe `@openlup/platform/pricing/browser`
+ * and `@openlup/platform/pricing/contracts`, and ordinary non-monetary UI arithmetic.
+ *
+ * @experimental
+ */
+export declare function createStorefrontEslintConfig(options?: StorefrontEslintConfigOptions): readonly StorefrontEslintFlatConfigEntry[];
+export {};
+```
 ## dist/lifecycle/storefrontProofFile.d.ts
 
 ```ts
@@ -441,6 +544,51 @@ export declare function parseStorefrontProofFile(text: string): {
  * @experimental
  */
 export declare const storefrontProofFileJsonSchema: Readonly<Record<string, unknown>>;
+```
+## dist/lifecycle/storefrontPublishGate.d.ts
+
+```ts
+import type { StorefrontFlowDescriptor } from "./storefrontContracts.js";
+import { type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+import { type StorefrontVerdict } from "./storefrontVerdict.js";
+/** Actionable finding returned when external storefront publish-gate checks refuse a build. @experimental */
+export interface StorefrontPublishGateFinding {
+    readonly code: "publish_gate_verdict_invalid" | "publish_gate_build_source_untrusted" | "publish_gate_build_mismatch" | "publish_gate_custom_adapter_forbidden" | "publish_gate_observer_untrusted" | "publish_gate_flow_unmet" | (string & {});
+    readonly scenario?: string;
+    readonly tier?: string;
+    readonly width?: number;
+    readonly observed: string;
+    readonly cause: string;
+    readonly fix: string;
+    readonly recheck: string;
+}
+/** Trusted build and verdict inputs evaluated by an external publish gate without merchant code imports. @experimental */
+export interface StorefrontPublishGateInput {
+    readonly verdicts: readonly unknown[];
+    readonly expectedBuild: StorefrontVerdict["build"];
+    readonly configuration: string;
+    readonly tiers?: readonly ("fixture_preview" | "postgres_sandbox" | (string & {}))[];
+    readonly flows?: readonly StorefrontFlowDescriptor[];
+    readonly declaredOperations?: Readonly<Record<string, string>>;
+    readonly boundOperations?: readonly string[];
+    readonly widths?: Readonly<Partial<Record<string, readonly number[]>>>;
+}
+/** Trust-isolation and flow-readiness evaluation report for one external storefront publish gate run. @experimental */
+export interface StorefrontPublishGateReport {
+    readonly ok: boolean;
+    readonly state: "admitted" | "refused";
+    readonly configuration: string;
+    readonly tiers: readonly string[];
+    readonly findings: readonly StorefrontPublishGateFinding[];
+    readonly flows: readonly StorefrontFlowReadiness[];
+}
+/**
+ * Verify externally collected browser verdicts against a trusted CI build identity,
+ * package-owned observation invariants, and required flow readiness without importing store modules.
+ *
+ * @experimental
+ */
+export declare function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput): StorefrontPublishGateReport;
 ```
 ## dist/lifecycle/storefrontVerdict.d.ts
 

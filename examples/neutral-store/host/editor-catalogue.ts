@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CommerceQuoteCatalogReadError } from '@openlup/platform/pricing';
 import { CATALOG_CANONICAL_UNITS, type CatalogQuantity } from '@openlup/core/catalog';
@@ -21,7 +21,8 @@ if (!Reflect.has(globalThis, Symbol.for('openlup.neutral-store.install-entry')))
   void catalogDraftRegistry.resolve;
 
 export const starterCatalogueType = { key: 'starter:item', version: 1 } as const;
-const buildDirectory = fileURLToPath(new URL('../.context/catalogue-builds', import.meta.url));
+const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const buildDirectory = resolve(basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir, '.context/catalogue-builds');
 
 function readOptional(path: URL | string): Buffer | undefined {
   try { return readFileSync(path); }

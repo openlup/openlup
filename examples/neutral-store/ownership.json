@@ -48,10 +48,12 @@
     "owned/storefront-proof.json",
     "owned/host-policy.json",
     "owned/host-mount.ts",
-    "owned/operation-types.ts"
+    "owned/operation-types.ts",
+    "package.json"
   ],
   "managed": [
     "scaffold-client.mjs",
+    "skeleton-extract.mjs",
     "templates/owned-client/manifest.json",
     "templates/owned-client/unit/index.html",
     "templates/owned-client/unit/src/account.tsx",
@@ -145,6 +147,7 @@
     "host/e-composition.ts",
     "host/fixture-actions.ts",
     "host/fixture-mode.ts",
+    "host/fixture-states.ts",
     "host/fixture-quote.ts",
     "host/healthcheck.ts",
     "host/runtime-database.ts",
@@ -164,7 +167,6 @@
     "browser-groups.mjs",
     "test/browser-groups.test.ts",
     "ownership.json",
-    "package.json",
     "playwright.config.ts",
     "shared/account-operation-schemas.ts",
     "shared/intake-operation-schemas.ts",
@@ -179,6 +181,7 @@
     "shared/offer.ts",
     "shared/operation-types.ts",
     "shared/routes.ts",
+    "shared/route-table.ts",
     "shared/account-client.ts",
     "shared/selection-entry.ts",
     "shared/refusals.ts",
@@ -259,6 +262,7 @@
     "browser/route-stub.ts",
     "test/checkout-anchors.test.ts",
     "browser/storefront-proof-kit.ts",
+    "browser/external-gate-guard.ts",
     "browser/states-sheet.ts",
     "verification-input.ts",
     "browser/storefront-runner.spec.ts",
@@ -376,6 +380,7 @@
     "extract.mjs",
     "test/application-client.proof.mjs",
     "test/extract.test.ts",
+    "test/publish-gate.test.ts",
     "test/fixtures/client-unit/README.md",
     "test/fixtures/client-unit/configurator.spec.ts.txt",
     "test/fixtures/client-unit/index.html",
@@ -394,6 +399,8 @@
     "test/recipes-e2e.test.ts",
     "test/subscription-models.test.ts",
     "test/subscription-routes.test.ts",
+    "test/provider-slot.test.ts",
+    "test/skeleton-extract.test.ts",
     "release-inputs/openlup-core-v0.43.0/manifest.json",
     "release-inputs/openlup-core-v0.43.0/package-lock.json",
     "release-inputs/openlup-core-v0.43.0/snapshot.json",
@@ -418,6 +425,9 @@
     "release-inputs/openlup-core-v1.10.0/manifest.json",
     "release-inputs/openlup-core-v1.10.0/package-lock.json",
     "release-inputs/openlup-core-v1.10.0/snapshot.json",
-    "release-inputs/openlup-core-v1.11.0/snapshot.json"
+    "release-inputs/openlup-core-v1.11.0/manifest.json",
+    "release-inputs/openlup-core-v1.11.0/package-lock.json",
+    "release-inputs/openlup-core-v1.11.0/snapshot.json",
+    "release-inputs/openlup-core-v1.12.0/snapshot.json"
   ]
 }

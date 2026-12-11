@@ -448,10 +448,11 @@ authority. Review evidence grants no merge, release, settings or credential righ
    reviewing the rest of the change. If the regrouped approach still fails on
    a material finding, stop and give the accountable human options.
 9. **Preserve review coverage after PASS.** A test-only CI fix gets one reviewer
-   on the delta only and uses no review round. When main moves without conflict,
-   no action is required and the review carries over without expiring. A clean
-   merge from main needs no reviewer. On a conflict, merge `origin/main`, resolve
-   it and review only the resolution.
+   on the delta only and uses no review round. A delta that removes or weakens
+   an assertion, changes an expected value or adds a skip is a repair delta.
+   When main moves without conflict, no action is required and the review
+   carries over without expiring. A clean merge from main needs no reviewer.
+   On a conflict, merge `origin/main`, resolve it and review only the resolution.
    [Verified derived carriers](#derived-landing-carriers) retain coverage. Post a
    receipt for the resulting head. Keep every prepared head pushed so native
    review can resolve it in the session history across campaigns.

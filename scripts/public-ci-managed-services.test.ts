@@ -3366,12 +3366,12 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
       inspectRoutineBodies([schemaRow, withSettings(settings)], scanner, hosted, [], new Set(), extensions, { settingPrefixes: readable, receipts });
     const receipts: string[] = [];
     expect(run(["search_path=public, pg_temp", "lock_timeout=5s", "statement_timeout=30000", "idle_in_transaction_session_timeout=1min",
-      "TimeZone=Etc/UTC", "pg_trgm.similarity_threshold=0.2"], trgm, receipts)).not.toThrow();
-    expect(receipts).toEqual(['restore/routine-setting {"key":["routine","public","f",""],"names":["TimeZone","idle_in_transaction_session_timeout",'
-      + '"lock_timeout","pg_trgm.similarity_threshold","statement_timeout"]}']);
+      "TimeZone=Etc/UTC", "pg_trgm.similarity_threshold=0.2", "client_encoding=UTF8"], trgm, receipts)).not.toThrow();
+    expect(receipts).toEqual(['restore/routine-setting {"key":["routine","public","f",""],"names":["TimeZone","client_encoding",'
+      + '"idle_in_transaction_session_timeout","lock_timeout","pg_trgm.similarity_threshold","statement_timeout"]}']);
     // The path may follow another setting; the threshold takes the closed interval.
     for (const settings of [["TimeZone=UTC", "search_path=pg_catalog"], ["search_path=pg_catalog", "pg_trgm.similarity_threshold=1"],
-      ["search_path=pg_catalog", "pg_trgm.similarity_threshold=0"]]) {
+      ["search_path=pg_catalog", "pg_trgm.similarity_threshold=0"], ["search_path=pg_catalog", "client_encoding=utf-8"]]) {
       expect(run(settings)).not.toThrow();
     }
     for (const [settings, extensions] of [
@@ -3379,6 +3379,7 @@ describe("managed restore settings, routine scanner and refusal identity (G1C-1.
       [["search_path=pg_catalog", "log_statement=none"]], [["search_path=pg_catalog", "app.unknown=x"]], [["search_path=pg_catalog", "lock_timeout=soon"]],
       [["search_path=pg_catalog", "timezone=UTC"]], [["search_path=pg_catalog", "TimeZone=UTC; x"]], [["search_path=pg_catalog", "pg_trgm.similarity_threshold=2"]],
       [["search_path=pg_catalog", "pg_trgm.similarity_threshold=0.2"], []], [["search_path=pg_catalog", "search_path=public"]],
+      [["search_path=pg_catalog", "client_encoding=LATIN1"]], [["search_path=pg_catalog", "client_encoding=SQL_ASCII"]],
     ] as const) {
       expect(run([...settings], extensions ? [...extensions] : trgm)).toThrow("routine 2 public.f() settings ");
     }

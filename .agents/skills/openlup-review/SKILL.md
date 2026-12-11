@@ -21,6 +21,13 @@ description: Use when independently reviewing a prepared repository change or ch
    using the delivery risk tiers. Check the subscription delivery-alignment
    invariant, idempotency and replay where applicable. Inspect success and
    refusal evidence against real PostgreSQL for changed durable behavior.
+   In any change, these test findings are material: a removed or weakened
+   assertion, or an added skip, that leaves a retained contract unprotected
+   (show the break no remaining test detects); proof of a repeated effect that
+   replaces the owner blocking the repeat with a double; a criteria witness
+   moved out of required CI. Costly new setup that repeats an existing witness
+   of the same failure at the same boundary is material only with measured
+   cost. Other test cleanup is advice.
    [Risk tiers](../../../CONTRIBUTING.md#deliver-a-change) · [Boundary review](../../../docs/platform/contributing/delivery.md#changes-that-cross-a-contract-boundary) · [Subscription invariant](../../../AGENTS.md#architecture-rules) · [Database proof](../../../docs/platform/contributing/testing.md#separate-db-package-and-coverage-proof)
 4. Return a report for `node scripts/agent-review-session.mjs record .context/scratch/agent-review/report.json`.
    Use `FAIL` only with a material finding. Give each finding a stable `id`
