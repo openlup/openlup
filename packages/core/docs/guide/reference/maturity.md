@@ -533,6 +533,8 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./operations/server` | `SettingWriter` | experimental | no |
 | `./operations/server` | `SettingsAppBindings` | experimental | no |
 | `./operations/server` | `SettingsFileEntry` | experimental | no |
+| `./operations/server` | `bindInstalledSettings` | experimental | no |
+| `./operations/server` | `defineAppSetting` | experimental | no |
 | `./operations/server` | `runSettingsCommand` | experimental | no |
 | `./operations/server` | `settingDescriptorSchema` | experimental | no |
 | `./operations/server` | `settingRefusalSchema` | experimental | no |

@@ -446,6 +446,7 @@ async function derivePresentation(row: Record<string, unknown> | undefined, bind
   const durations: Record<PauseOption["pausePreset"], PauseOption["duration"]> = {
     "2_weeks": { unit: "days", value: terms.pauseDays },
     "1_month": { unit: "months", value: terms.pauseMonths },
+    "2_months": { unit: "days", value: 61 },
     indefinite: { unit: "indefinite" },
   };
   return { ...base, kind: "pause", preselectedPausePreset,

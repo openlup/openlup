@@ -39,6 +39,67 @@ export type SettingWriter = (input: {
   | { action: "updated" | "unchanged"; revision?: string | null }
   | { refusal: string; path?: readonly string[]; hint?: string }
 >;
+/** @experimental Build an application-owned SettingsFileEntry without nested descriptor boilerplate. */
+export function defineAppSetting(input: {
+  value: unknown;
+  file: string;
+  symbol: string;
+  domain: string;
+  goal: string;
+  appliesTo: string;
+  frozenOn?: readonly string[];
+  impact?: ValueDescriptor["effect"]["impact"];
+  schema?: ZodType;
+  examples?: ValueDescriptor["examples"];
+  rules?: ValueDescriptor["rules"];
+  fallback?: unknown;
+  defaultBasis?: ValueDescriptor["defaultBasis"];
+  whyThisDefault?: string;
+}): SettingsFileEntry {
+  return {
+    value: input.value,
+    location: { file: input.file, symbol: input.symbol },
+    descriptor: {
+      domain: input.domain,
+      goal: input.goal,
+      effect: {
+        appliesTo: input.appliesTo,
+        frozenOn: input.frozenOn ?? [],
+        impact: input.impact ?? "operations",
+      },
+      ...(input.schema !== undefined ? { schema: input.schema } : {}),
+      ...(input.examples !== undefined ? { examples: input.examples } : {}),
+      ...(input.rules !== undefined ? { rules: input.rules } : {}),
+      ...(input.fallback !== undefined ? { fallback: input.fallback } : {}),
+      ...(input.defaultBasis !== undefined ? { defaultBasis: input.defaultBasis } : {}),
+      ...(input.whyThisDefault !== undefined ? { whyThisDefault: input.whyThisDefault } : {}),
+    },
+  };
+}
+
+/** @experimental Declaratively bind installed catalog settings from a value/location map, skipping undefined values and collecting optional readers and writers. */
+export function bindInstalledSettings(
+  items: Readonly<Record<string, { value: unknown; file?: string; symbol?: string; reader?: SettingReader; writer?: SettingWriter } | undefined>>,
+  defaults?: { file?: string },
+): { entries: Record<string, SettingsFileEntry>; readers: Record<string, SettingReader>; writers: Record<string, SettingWriter> } {
+  const entries: Record<string, SettingsFileEntry> = {};
+  const readers: Record<string, SettingReader> = {};
+  const writers: Record<string, SettingWriter> = {};
+  for (const [key, item] of Object.entries(items)) {
+    if (!item) continue;
+    if (item.value !== undefined) {
+      const file = item.file ?? defaults?.file;
+      const symbol = item.symbol ?? key;
+      entries[key] = file !== undefined
+        ? { value: item.value, location: { file, symbol } }
+        : { value: item.value };
+    }
+    if (item.reader) readers[key] = item.reader;
+    if (item.writer) writers[key] = item.writer;
+  }
+  return { entries, readers, writers };
+}
+
 /** @experimental Bindings supplied by an explicitly loaded settings app. */
 export type SettingsAppBindings = {
   readers?: Readonly<Record<string, SettingReader>>;

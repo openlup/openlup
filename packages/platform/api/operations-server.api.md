@@ -116,7 +116,7 @@ export * from "./controlPlaneWatchdog.js";
 export * from "./migrations.js";
 export type { SettingReader, SettingPreviewer } from "./settingsRead.js";
 export { settingDescriptorSchema, settingRefusalSchema, settingsToolOutputSchema, toolInputSchema } from "./toolSchema.js";
-export { runSettingsCommand, type SettingsAppBindings, type SettingsFileEntry, type SettingWriter } from "./settingsCommand.js";
+export { bindInstalledSettings, defineAppSetting, runSettingsCommand, type SettingsAppBindings, type SettingsFileEntry, type SettingWriter, } from "./settingsCommand.js";
 ```
 ## dist/operations/server/migrations.d.ts
 
@@ -403,6 +403,37 @@ export type SettingWriter = (input: {
     path?: readonly string[];
     hint?: string;
 }>;
+/** @experimental Build an application-owned SettingsFileEntry without nested descriptor boilerplate. */
+export declare function defineAppSetting(input: {
+    value: unknown;
+    file: string;
+    symbol: string;
+    domain: string;
+    goal: string;
+    appliesTo: string;
+    frozenOn?: readonly string[];
+    impact?: ValueDescriptor["effect"]["impact"];
+    schema?: ZodType;
+    examples?: ValueDescriptor["examples"];
+    rules?: ValueDescriptor["rules"];
+    fallback?: unknown;
+    defaultBasis?: ValueDescriptor["defaultBasis"];
+    whyThisDefault?: string;
+}): SettingsFileEntry;
+/** @experimental Declaratively bind installed catalog settings from a value/location map, skipping undefined values and collecting optional readers and writers. */
+export declare function bindInstalledSettings(items: Readonly<Record<string, {
+    value: unknown;
+    file?: string;
+    symbol?: string;
+    reader?: SettingReader;
+    writer?: SettingWriter;
+} | undefined>>, defaults?: {
+    file?: string;
+}): {
+    entries: Record<string, SettingsFileEntry>;
+    readers: Record<string, SettingReader>;
+    writers: Record<string, SettingWriter>;
+};
 /** @experimental Bindings supplied by an explicitly loaded settings app. */
 export type SettingsAppBindings = {
     readers?: Readonly<Record<string, SettingReader>>;

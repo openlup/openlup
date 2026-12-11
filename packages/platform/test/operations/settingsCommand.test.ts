@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { z, type ZodType } from "zod";
-import { runSettingsCommand, type SettingsAppBindings } from "../../src/operations/server/settingsCommand.js";
+import { bindInstalledSettings, defineAppSetting, runSettingsCommand, type SettingsAppBindings } from "../../src/operations/server/index.js";
 import * as settingsCommandSupport from "../../src/operations/server/settingsCommandSupport.js";
 import { explainSetting, invalidSettingsCommand, listSettings, previewSetting, refuseSettingsPreview, showSetting } from "../../src/operations/server/settingsRead.js";
 
@@ -824,6 +824,7 @@ it("checks every packaged schema against its default and valid examples", async 
     "commerce.money_limits.v2",
     "commerce.returnReasons",
     "communications.terminalPayloadRetentionDays",
+    "identity.operatorInvitationTtlSeconds",
     "inventory.offerLowStockThreshold",
     key,
     "market.fiscalProfile",
@@ -838,6 +839,7 @@ it("checks every packaged schema against its default and valid examples", async 
     "subscription_edit_quote_ttl_minutes",
     "subscription_minimum_base_units",
     "subscription_sized_intro_phase",
+    "subscriptions.renewalTaxDeferralCapHours",
     "subscriptions.rescheduleTimeZone",
     "subscriptions.retrySchedule",
     "tax.coverage",
@@ -1173,9 +1175,9 @@ async function settingsParity() {
     const { exit, output } = await run(json ? [...args, "--json"] : args);
     liveBytes.push([exit, output]);
   }
-  // Current package output includes the winback policy's optional exclusion list, refusal details, pricing.mixedTaxRates, updated cap reasons, catalog.optionalGtin search terms, and market.minimumProductPayableMinor.
+  // Current package output includes the winback policy's optional exclusion list, refusal details, pricing.mixedTaxRates, updated cap reasons, catalog.optionalGtin search terms, market.minimumProductPayableMinor, subscriptions.renewalTaxDeferralCapHours, and identity.operatorInvitationTtlSeconds.
   expect(createHash("sha256").update(JSON.stringify(liveBytes)).digest("hex"))
-    .toBe("c29e9d9d2877e78f70861d366476044c2f9cf47ca44d0a321dd7c600d65886db");
+    .toBe("f6f0e6e361f3967131040b4b9d008515b3071944491b6bead3df2b110e5c7615");
   const checkKeys = liveData.entries.filter(({ kind }) => kind === "code" || kind === "installed").map(({ key }) => key);
   const representatives = bound.filter(({ args, fixture }) => fixture !== undefined &&
     (args[0] === "check" || args[1] === key || args[1] === "checkout_recovery_reminders" && args[0] === "show" ||
@@ -2006,4 +2008,77 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
     vi.doUnmock("pg");
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("builds compact app settings and declarative installed bindings via defineAppSetting and bindInstalledSettings", async () => {
+  const customReader = vi.fn(async () => ({ present: true as const, value: 450, revision: null }));
+  const customWriter = vi.fn(async () => ({ action: "updated" as const, revision: "rev-2" }));
+  const installed = bindInstalledSettings(
+    {
+      shipping_flat_minor: { value: 450, reader: customReader, writer: customWriter },
+      subscription_minimum_base_units: { value: undefined, reader: async () => ({ present: false as const }) },
+      subscriber_winback_policy: {
+        value: { minCancellationAgeDays: 7, maxCancellationAgeDays: 90 },
+        file: "owned/winback.config.ts",
+        symbol: "winbackPolicy",
+      },
+      ignored_null_entry: undefined,
+    },
+    { file: "owned/store.config.ts" },
+  );
+
+  expect(installed.entries).toEqual({
+    shipping_flat_minor: { value: 450, location: { file: "owned/store.config.ts", symbol: "shipping_flat_minor" } },
+    subscriber_winback_policy: {
+      value: { minCancellationAgeDays: 7, maxCancellationAgeDays: 90 },
+      location: { file: "owned/winback.config.ts", symbol: "winbackPolicy" },
+    },
+  });
+  expect(Object.keys(installed.readers).sort()).toEqual(["shipping_flat_minor", "subscription_minimum_base_units"]);
+  expect(Object.keys(installed.writers)).toEqual(["shipping_flat_minor"]);
+
+  const appEntry = defineAppSetting({
+    value: 120,
+    file: "owned/gift.config.ts",
+    symbol: "gift.wrapFeeMinor",
+    domain: "gift",
+    goal: "Set gift wrapping fee in minor units.",
+    appliesTo: "Quotes apply this fee.",
+    impact: "money",
+    schema: z.number().int().min(0),
+    examples: [{ value: 120 }],
+  });
+
+  const bindings: SettingsAppBindings = {
+    readers: installed.readers,
+    writers: installed.writers,
+    file: {
+      configuration: "default",
+      entries: {
+        ...installed.entries,
+        "gift.wrapFeeMinor": appEntry,
+      },
+    },
+  };
+
+  const out: string[] = [];
+  const io = {
+    write: (line: string) => out.push(line),
+    readStdin: async () => "",
+  };
+  const checkExit = await runSettingsCommand(["check", "--app", "./app.ts", "--json"], io, {
+    loadCheck: async () => bindings,
+  });
+  expect(checkExit).toBe(0);
+  expect(JSON.parse(out.join(""))).toMatchObject({ state: "checked" });
+
+  out.length = 0;
+  const showExit = await runSettingsCommand(
+    ["show", "shipping_flat_minor", "--app", "./app.ts", "--database-url", url, "--json"],
+    io,
+    { bind: async () => bindings },
+  );
+  expect(showExit).toBe(0);
+  expect(JSON.parse(out.join(""))).toMatchObject({ observation: { state: "override", value: 450 } });
+  expect(customReader).toHaveBeenCalledTimes(1);
 });

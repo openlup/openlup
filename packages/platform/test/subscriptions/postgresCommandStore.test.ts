@@ -266,4 +266,72 @@ describe("save-offer accept admission read deduplication", () => {
     expect(executedSql.filter(sql => sql.includes("current_setting('transaction_isolation')"))).toHaveLength(1);
     expect(executedSql.filter(sql => sql.includes("subscription_dunning_cases"))).toHaveLength(1);
   });
+
+  it("presents and accepts 2_months pause save-offer with 61-day duration parity", async () => {
+    const offerRow = {
+      id,
+      actor_id: id,
+      client_id: id,
+      status: "active",
+      template_version: "1",
+      next_cycle_number: "2",
+      marker_key: "save-offer:v1:marker",
+      consumed: false,
+      next_cycle_at: "2024-01-20T12:00:00.123456Z",
+      slide_target: null,
+      edit_open: true,
+      payment_blocker: null,
+      action_available: true,
+    };
+    const query = vi.fn<SubscriptionQueryExecutor["query"]>(async sql => {
+      if (sql.includes("pg_advisory_xact_lock")) return { rows: [] };
+      if (sql.includes("FROM public.subscriptions WHERE id=$1::uuid AND client_id=$2::uuid FOR UPDATE")) {
+        return { rows: [{ id, client_id: id, status: "active", actor_id: id, isolation: "read committed" }] };
+      }
+      if (sql.includes("FROM public.subscription_command_receipts WHERE actor_id=$1::uuid")) return { rows: [] };
+      if (sql.includes("FROM public.subscription_renewal_terms WHERE subscription_id=$1::uuid FOR UPDATE")) return { rows: [] };
+      if (sql.includes("WITH owned AS MATERIALIZED")) return { rows: [offerRow] };
+      if (sql.includes("subscription_command_preview(")) {
+        return { rows: [{ response: { ok: true } }] };
+      }
+      if (sql.includes("subscription_command_apply(")) {
+        return { rows: [{ response: { status: "applied", subscriptionId: id, subscriptionStatus: "paused", templateVersion: 1, nextCycleAt: null, eventId: "evt-pause-2m" } }] };
+      }
+      if (sql.includes("UPDATE public.subscription_command_receipts")) return { rows: [{ command_fingerprint: "fp-offer-2m" }] };
+      if (sql.includes("INSERT INTO public.subscription_events")) return { rows: [{ id: "marker-2m" }] };
+      throw new Error(`unexpected SQL: ${sql}`);
+    });
+    const service = createPostgresSubscriptionSaveOfferAcceptor({
+      withTransaction: work => work({ query }),
+      lifecycleTerms: { pauseDays: 14, pauseMonths: 1, slideMinDays: 4, slideMaxDays: 40, orderNowDelayMinutes: 17, reactivateDelayDays: 6 },
+      offerPolicy: {
+        offerPresentation: "ask_permission_first",
+        defaultOffer: "pause",
+        allowedPausePresets: ["2_weeks", "1_month", "2_months", "indefinite"],
+        preselectedPausePreset: "2_months",
+        rescheduleOfferDays: 3,
+      },
+    });
+    const actor = { kind: "customer" as const, actorId: id, clientId: id };
+    const presentations = await service.readPresentations({ actor, subscriptionIds: [id], now: "2024-01-10T12:00:00.000Z" });
+    const presentation = presentations.get(id);
+    expect(presentation).toMatchObject({
+      kind: "pause",
+      preselectedPausePreset: "2_months",
+      pausePresets: expect.arrayContaining([{ pausePreset: "2_months", duration: { unit: "days", value: 61 } }]),
+    });
+    if (!presentation || presentation.kind !== "pause") throw new Error("expected pause presentation");
+
+    const receipt = await service.accept({
+      actor,
+      subscriptionId: id,
+      idempotencyKey: "save-offer-accept-2m-0001",
+      now: "2024-01-10T12:00:00.000Z",
+      generation: presentation.generation,
+      kind: "pause",
+      pausePreset: "2_months",
+      duration: { unit: "days", value: 61 },
+    });
+    expect(receipt).toMatchObject({ outcome: "applied", originalState: "paused", commandFingerprint: "fp-offer-2m" });
+  });
 });
