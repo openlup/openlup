@@ -162,10 +162,56 @@ export function settingsCandidateGuard(
   };
 }
 
+/** The removed lines of one file's `git diff -U0` output, with their old line numbers. */
+export function removedLines(path: string, diff: string): AddedLine[] {
+  const lines: AddedLine[] = [];
+  let next: number | undefined;
+  for (const raw of diff.split("\n")) {
+    const hunk = /^@@ -(\d+)/u.exec(raw);
+    if (hunk) next = Number(hunk[1]);
+    else if (next === undefined) continue;
+    else if (raw.startsWith("-")) lines.push({ path, line: next++, text: raw.slice(1) });
+  }
+  return lines;
+}
+
+const SKIP_MARKER = /\b(?:it|test|describe|suite)\.(?:skip|skipIf|runIf|todo)\b|\b(?:xit|xtest|xdescribe)\(|\b(?:ctx|context|t)\.skip\(/u;
+const TEST_CASE = /^\s*(?:it|test)(?:\.[A-Za-z]+)*\s*[(`]/u;
+const ASSERTION = /\bexpect(?:\.[A-Za-z]+)?\(/u;
+
+/** Added markers that turn a case off or make it conditional. A skipped case proves nothing. */
+export const skipMarkers = (lines: readonly AddedLine[]): Finding[] =>
+  lines.filter(({ text }) => SKIP_MARKER.test(text)).map((line) => ({ ...line, reason: "skip or todo marker" }));
+
+/**
+ * Test cases and assertion lines that the change removes or rewrites. A line that
+ * reappears verbatim anywhere in the change (a move or re-indent) is not reported.
+ */
+export function testRemovals(removed: readonly AddedLine[], added: readonly AddedLine[]): Finding[] {
+  const kept = new Map<string, number>();
+  for (const { text } of added) kept.set(text.trim(), (kept.get(text.trim()) ?? 0) + 1);
+  return removed.flatMap((line): Finding[] => {
+    const reason = TEST_CASE.test(line.text) ? "removed test case" : ASSERTION.test(line.text) ? "removed or changed assertion" : undefined;
+    if (!reason) return [];
+    const left = kept.get(line.text.trim()) ?? 0;
+    if (left > 0) { kept.set(line.text.trim(), left - 1); return []; }
+    return [{ ...line, reason }];
+  });
+}
+
+export function testChangeCheck(removed: readonly AddedLine[] | null, added: readonly AddedLine[] | null): CheckResult {
+  if (removed === null) return { check: "test removals", status: "SKIP", detail: "no new, changed or deleted test files" };
+  const findings = testRemovals(removed, added ?? []);
+  return findings.length > 0
+    ? { check: "test removals", status: "WARN", detail: `${findings.length} test case(s) or assertion line(s) removed or changed; name each surviving assertion or retired requirement in the task record`, notes: findingNotes(findings) }
+    : { check: "test removals", status: "PASS", detail: "no test case or assertion line removed" };
+}
+
 export function testLineChecks(lines: readonly AddedLine[] | null, now: Date): CheckResult[] {
-  if (lines === null) return ["test dates", "test expiries"].map((check): CheckResult => ({ check, status: "SKIP", detail: "no new or changed test files" }));
+  if (lines === null) return ["test dates", "test expiries", "test skips"].map((check): CheckResult => ({ check, status: "SKIP", detail: "no new or changed test files" }));
   const dates = nearDates(lines, now);
   const expiries = shortExpiries(lines);
+  const skips = skipMarkers(lines);
   return [
     dates.length > 0
       ? { check: "test dates", status: "WARN", detail: `${dates.length} added line(s) with a calendar date within ${DATE_WINDOW_DAYS} days of now; prefer an injected clock or a far date`, notes: findingNotes(dates) }
@@ -173,6 +219,9 @@ export function testLineChecks(lines: readonly AddedLine[] | null, now: Date): C
     expiries.length > 0
       ? { check: "test expiries", status: "WARN", detail: `${expiries.length} added line(s) with an expiry or TTL under ${SHORT_EXPIRY_SECONDS} s; prefer an injected clock or a longer lifetime`, notes: findingNotes(expiries) }
       : { check: "test expiries", status: "PASS", detail: `no added expiry or TTL under ${SHORT_EXPIRY_SECONDS} s` },
+    skips.length > 0
+      ? { check: "test skips", status: "WARN", detail: `${skips.length} added skip or todo marker(s); a skipped case proves nothing, so explain each one or retire the scenario`, notes: findingNotes(skips) }
+      : { check: "test skips", status: "PASS", detail: "no added skip or todo marker" },
   ];
 }
 
@@ -183,6 +232,15 @@ export function changedTestLines(base: string, changes: readonly Change[], untra
   return files.flatMap((path) => untracked.has(path)
     ? readFileSync(path, "utf8").split("\n").map((text, index) => ({ path, line: index + 1, text }))
     : addedLines(path, git(["diff", "-U0", "--no-color", "--no-ext-diff", ...range, "--", path], "stdout")));
+}
+
+/** Removed lines of changed and deleted test files; null when no test file changed. */
+export function removedTestLines(base: string, changes: readonly Change[], untracked: ReadonlySet<string>, target?: string): AddedLine[] | null {
+  const files = changes.filter(({ path }) => isTestFile(path)).map(({ path }) => path);
+  if (files.length === 0) return null;
+  const range = target ? [base, target] : [base];
+  return files.filter((path) => !untracked.has(path))
+    .flatMap((path) => removedLines(path, git(["diff", "-U0", "--no-color", "--no-ext-diff", ...range, "--", path], "stdout")));
 }
 
 export async function gitleaks(base: string, untracked: readonly string[]): Promise<CheckResult> {

@@ -14,6 +14,12 @@ export default defineConfig(({ mode }) => mode === 'fixture' ? {
     },
   },
 } : {
+  optimizeDeps: { exclude: [paymentElementEntry] },
+  plugins: [{
+    name: 'starter-payment-element',
+    apply: 'serve',
+    resolveId: id => id === paymentElementEntry ? { id: '/api/payment-element.js', external: true } : null,
+  }],
   build: {
     rolldownOptions: {
       external: [paymentElementEntry],

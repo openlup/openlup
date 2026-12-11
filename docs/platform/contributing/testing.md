@@ -89,7 +89,8 @@ on changed non-deleted JS/TS files, conditional `client-secret-boundary` and `si
 published-tree self-check (`oss:published-tree -- --self-check`, including committed-tree append-only
 migration history and package API `Migration:` blocks when `HEAD` differs from its base), pure-Node
 migration manifest/projection/5-profile inventory parity (`migration projection`), changelog fragments, added
-test-line date/expiry warnings, `gitleaks`, conditional guide-contract and package-manifest checks,
+test-line date/expiry/skip warnings, removed test-case and assertion warnings (`test removals`),
+`gitleaks`, conditional guide-contract and package-manifest checks,
 and DCO sign-off across all commits (merge commits included). `WARN` and `SKIP` statuses surface
 without failing `--fast`. If fetch fails, it uses the local `origin/main`.
 The fast tier does not replace full preflight or hosted CI.
@@ -138,11 +139,18 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   it refreshes five disposable installations, a preflight on an SQL change may
   take longer than three minutes;
 - a `changes/*.md` fragment for each released package whose `src/` changed;
-- on added lines of test files, literal ISO dates within 400 days of now and
-  expiries or TTLs under ten minutes; these simple patterns can misfire, so
-  explain a false positive instead of contorting the test;
+- on added lines of test files, literal ISO dates within 400 days of now,
+  expiries or TTLs under ten minutes, and skip, `skipIf`, `runIf` or todo
+  markers; these simple patterns can misfire, so explain a false positive
+  instead of contorting the test;
+- `test removals`: test cases and `expect` lines that changed or deleted test
+  files remove or rewrite, unless the same trimmed line is added in a test file
+  of the change.
+  Explain each in the task record with its surviving assertion or retired
+  requirement; a renamed case or consolidated table is a one-line explanation;
 - `gitleaks` with the repository configuration, when it is on `PATH`;
-- `test:hosted` for the changed root test files;
+- `test:hosted` for the changed root test files; skipped or todo cases turn
+  its `PASS` into a `WARN`, because a skipped case proves nothing;
 - the tree-wide neutrality ratchet of the required `self-check` job,
   `node scripts/public-ci-neutrality.mjs`, against the fork point.
 

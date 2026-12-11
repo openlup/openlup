@@ -1374,12 +1374,26 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
   assert.equal(dotSlug.status, 200);
   assert.equal(dotSlug.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.match(await dotSlug.text(), /data-openlup-fixture-banner/u);
-  for (const missing of ['/assets/missing.js', '/assets/missing', '/_owned-client/assets/missing', '/missing.woff2']) {
+  for (const missing of [
+    '/assets/missing.js',
+    '/assets/missing',
+    '/_owned-client/assets/missing',
+    '/missing.woff2',
+    '/client/missing.ts',
+    '/missing-view.tsx',
+    '/@id/missing',
+    '/node_modules/missing/index.js',
+  ]) {
     const asset = await dotSlugHost.get(missing);
     assert.equal(asset.status, 404, missing);
     assert.equal(asset.headers.get('x-content-type-options'), 'nosniff');
     assert.equal((await asset.json()).code, 'starter_asset_unavailable');
   }
+  const scriptFetchMissing = await fetch(`${dotSlugHost.origin}/missing-extensionless-module`, {
+    headers: { 'Sec-Fetch-Dest': 'script' },
+  });
+  assert.equal(scriptFetchMissing.status, 404);
+  assert.equal((await scriptFetchMissing.json()).code, 'starter_asset_unavailable');
 
   // Application-mode client admission reads both dependencies and devDependencies.
   const depDir = await mkdtemp(join(tmpdir(), 'openlup-client-deps-'));
@@ -1481,12 +1495,15 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
   try {
     const line = await cliChild.line(/^Neutral store local candidate:\s+http:\/\/127\.0\.0\.1:\d+$/u);
     const cliOrigin = line.replace(/^Neutral store local candidate:\s+/u, '').trim();
-    const [cliSpa, cliIndex, cliVite, cliMissing] = await Promise.all([
+    const [cliSpa, cliIndex, cliVite, cliMissing, cliMissingTs, cliScriptHeader] = await Promise.all([
       fetch(`${cliOrigin}/products/d3-2.5mg`),
       fetch(`${cliOrigin}/index.html`),
       fetch(`${cliOrigin}/@vite/client`),
       fetch(`${cliOrigin}/assets/missing.js`),
+      fetch(`${cliOrigin}/client/missing.ts`),
+      fetch(`${cliOrigin}/missing-extensionless`, { headers: { 'Sec-Fetch-Dest': 'script' } }),
     ]);
+    assert.equal((cliSpa.headers.get('content-security-policy') ?? '').includes('data:'), false);
     const cliSpaHtml = await cliSpa.text();
     assert.equal(cliSpa.status, 200);
     assert.match(cliSpaHtml, /\/@vite\/client/u);
@@ -1497,6 +1514,10 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
     await cliVite.body?.cancel();
     assert.equal(cliMissing.status, 404);
     await cliMissing.body?.cancel();
+    assert.equal(cliMissingTs.status, 404);
+    assert.equal((await cliMissingTs.json()).code, 'starter_asset_unavailable');
+    assert.equal(cliScriptHeader.status, 404);
+    assert.equal((await cliScriptHeader.json()).code, 'starter_asset_unavailable');
     assert.doesNotMatch(cliStderr, /EADDRINUSE/u);
   } finally {
     await cliChild.stop();
