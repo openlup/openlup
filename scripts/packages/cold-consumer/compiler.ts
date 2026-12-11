@@ -1,9 +1,15 @@
 /** TypeScript compilation witnesses for installed consumer surfaces. */
-import { writeFileSync } from "node:fs";
+import { lstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isolatedConsumerEnv } from "../pack-manifest-input.ts";
 import { REFERENCE_DELEGATION_TYPES } from "../reference-delegation-consumer-proof.ts";
 import { command } from "./harness.ts";
+
+/** Separate incremental build info by optional-peer stage and compiler options inside one consumer root. */
+export function consumerTsBuildInfo(consumer: string, profile: string): string {
+  const stage = lstatSync(join(consumer, "node_modules/@types/pg"), { throwIfNoEntry: false }) ? "peers" : "cold";
+  return join(consumer, `.tsbuildinfo-${stage}-${profile}`);
+}
 
 /** Installed type witness for neutral analytics facts and host step literals. */
 export function compileMarketingAnalyticsConsumer(consumer: string, compiler: string): void {
@@ -26,6 +32,7 @@ export function compileMarketingAnalyticsConsumer(consumer: string, compiler: st
       target: "ES2020", module: mode === "NodeNext" ? "NodeNext" : "ESNext", moduleResolution: mode,
       strict: true, skipLibCheck: false, noEmit: true, types: ["node"],
       typeRoots: [join(consumer, "node_modules/@types")],
+      incremental: true, tsBuildInfoFile: consumerTsBuildInfo(consumer, `marketing-${mode}`),
     }, files: [file] }));
     process.stdout.write(command(process.execPath, [compiler, "-p", configuration], consumer));
   }
@@ -68,7 +75,7 @@ void setting;void pipeline;void wrong;void hostChannel;
 `);
   const configuration=join(consumer,"operations-types.json");
   for(const [module,moduleResolution] of [["NodeNext","NodeNext"],["ESNext","Bundler"]]) {
-    writeFileSync(configuration,JSON.stringify({compilerOptions:{module,moduleResolution,target:"ES2022",strict:true,noEmit:true,skipLibCheck:false,types:["node"],typeRoots:[join(consumer,"node_modules/@types")]},files:[file]}));
+    writeFileSync(configuration,JSON.stringify({compilerOptions:{module,moduleResolution,target:"ES2022",strict:true,noEmit:true,skipLibCheck:false,types:["node"],typeRoots:[join(consumer,"node_modules/@types")],incremental:true,tsBuildInfoFile:consumerTsBuildInfo(consumer,`operations-${moduleResolution}`)},files:[file]}));
     command(process.execPath,[compiler,"-p",configuration],consumer,isolatedConsumerEnv());
   }
 }
@@ -163,6 +170,7 @@ export function usePresigner(sdk: LoaderSdk) {
       target: "ES2022", module: mode === "NodeNext" ? "NodeNext" : "ESNext", moduleResolution: mode,
       strict: true, skipLibCheck: false, noEmit: true, types: ["node"],
       typeRoots: [join(consumer, "node_modules/@types")],
+      incremental: true, tsBuildInfoFile: consumerTsBuildInfo(consumer, `s3-${mode}`),
     }, files: [legacyFile, currentFile] }));
     command(process.execPath, [compiler, "-p", configuration], consumer);
     console.log(`S3 loader declarations PASS (${mode})`);
@@ -354,6 +362,7 @@ export function compileConsumerWithTax(consumer: string, entries: readonly strin
       target: "ES2022", module: mode === "NodeNext" ? "NodeNext" : "ESNext", moduleResolution: mode,
       strict: true, skipLibCheck: false, noEmit: true, types: ["node"],
       typeRoots: [join(consumer, "node_modules/@types")],
+      incremental: true, tsBuildInfoFile: consumerTsBuildInfo(consumer, `consumer-${mode}`),
     }, files: [file] }));
     process.stdout.write(command(process.execPath, [compiler, "-p", configuration], consumer));
     console.log(`Platform declarations PASS (${mode}; ${entries.join(", ")})`);
@@ -369,6 +378,7 @@ export function compileReferenceDelegationTypes(consumer: string, compiler: stri
       target: "ES2022", module: mode === "NodeNext" ? "NodeNext" : "ESNext", moduleResolution: mode,
       strict: true, skipLibCheck: false, noEmit: true, types: ["node"],
       typeRoots: [join(consumer, "node_modules/@types")],
+      incremental: true, tsBuildInfoFile: consumerTsBuildInfo(consumer, `ref-${mode}`),
     }, files: [file] }));
     command(process.execPath, [compiler, "-p", configuration], consumer);
   }
