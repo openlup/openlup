@@ -746,9 +746,9 @@ const runnerQuietMs = 3_000;
 const runnerTimeoutMs = 10_000;
 
 // Let each step settle before the 250 ms embedded-payment poll can repeat while the script still owes an outcome.
-// The positive state waits cover both that poll and the 4 s status reread after a late capture.
+// Keep postgres_sandbox bounded (500 ms) so negative lookups do not wait 3 s while preserving >250 ms settle and 4 s positive status rereads.
 export function storefrontRunnerOptions(tier: ProofTier): { readonly quietMs?: number } {
-  return tier === 'fixture_preview' ? { quietMs: 200 } : {};
+  return { quietMs: tier === 'fixture_preview' ? 200 : 500 };
 }
 
 /**
