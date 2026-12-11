@@ -2486,4 +2486,5 @@ it("uses pinned 1.6.0 native pause schemas when candidate is omitted", () => {
   expect(managedPauseSettingsTarget(publishedPauseHost)).toBe(nativePauseHost);
   expect(managedPauseSettingsTarget(managedPauseHost)).toBe(nativePauseHost);
   expect(managedPauseSettingsTarget(nativePauseHost)).toBeUndefined();
+  expect(managedPauseSettingsTarget(pauseTestLineEndings(publishedPauseHost, "CRLF"))).toBe(pauseTestLineEndings(nativePauseHost, "CRLF"));
 });

@@ -20,6 +20,21 @@ export type { Locale, Localized } from './locales.ts';
 // Starter cart representation bound; owned offers may choose a lower maximum.
 const MAX_STARTER_OFFER_UNITS = 100;
 
+const IANA_TIME_ZONE_SYNTAX = /^(?:UTC|[A-Z][A-Za-z0-9_+-]*(?:\/[A-Z][A-Za-z0-9_+-]*)+)$/u;
+const ALL_CAPS_ZONE_SEGMENT = /^[A-Z]{4,}$/u;
+
+export function isValidMarketTimeZone(timeZone: string): boolean {
+  if (!IANA_TIME_ZONE_SYNTAX.test(timeZone)) return false;
+  if (timeZone !== 'UTC' && timeZone.split('/').some(segment => ALL_CAPS_ZONE_SEGMENT.test(segment))) return false;
+  try {
+    const resolved = new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions().timeZone;
+    if (resolved.toLowerCase() === timeZone.toLowerCase() && resolved !== timeZone) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export type PurchaseMode = 'one_time' | 'subscription';
 
 export interface Product extends SellableCatalogItem {
@@ -211,7 +226,7 @@ export function assertConfig(config: StoreConfig): void {
   assertQuoteConfiguration(config.quote, config.subscriptionOffers.classic);
   if (typeof config.market.country !== 'string' || !/^[A-Z]{2}$/.test(config.market.country)
     || typeof config.market.currency !== 'string' || !/^[A-Z]{3}$/.test(config.market.currency)
-    || typeof config.market.timezone !== 'string' || !config.market.timezone.trim()) {
+    || typeof config.market.timezone !== 'string' || !isValidMarketTimeZone(config.market.timezone)) {
     throw starterDiagnostic('starter_market_invalid');
   }
   try { new Intl.DateTimeFormat(config.market.defaultLocale, { timeZone: config.market.timezone }); }

@@ -1475,6 +1475,15 @@ test('checkout.recoveryStart reads sandboxRecoveryPolicy.buyerLifetimeMs for tok
     });
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(Date.parse(issuedExpiresAt ?? ''), Date.parse(createdAt) + 1_800_000);
+    sandboxRecoveryPolicy.buyerLifetimeMs = 86_400_001;
+    await assert.rejects(
+      () => bindings.actions['checkout.recoveryStart']!({ orderRef: reference }, {
+        ...context,
+        config: nativeConfig,
+        actor: { principalRef: reference, customerRef: reference, operatorRef: null },
+      }),
+      /checkout_link_policy_invalid/,
+    );
   } finally {
     sandboxRecoveryPolicy.buyerLifetimeMs = originalLifetimeMs;
     await bindings.close?.();

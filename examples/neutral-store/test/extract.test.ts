@@ -10,6 +10,7 @@ import { z, type ZodType } from 'zod';
 import { runSettingsCommand } from '@openlup/platform/operations/server';
 import { createSettingsBindings } from '../owned/settings-host.ts';
 import { configurations } from '../owned/store.config.ts';
+import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { env } from 'node:process';
@@ -1837,6 +1838,18 @@ test('settings check accepts custom snake_case returns.reasons and rejects malfo
     assert.equal(invalid.state, 'invalid');
     assert.equal(invalid.appValidation.state, 'failed');
     assert.equal(invalid.rows.find((row: { key: string }) => row.key === 'returns.reasons')?.validation.state, 'invalid');
+
+    assert.equal(isValidMarketTimeZone('America/New_York'), true);
+    scratchConfig.returns.reasons = [{ code: 'damaged', label: { en: 'Damaged', pl: 'Uszkodzony' } }];
+    for (const badZone of ['+02:00', 'europe/berlin', 'GMT']) {
+      scratchConfig.market.timezone = badZone;
+      assert.equal(isValidMarketTimeZone(badZone), false, badZone);
+      assert.throws(() => assertConfig(scratchConfig), /starter_market_invalid/);
+      const badMarket = await starterSettings(configuration, ['check'], 1);
+      assert.equal(badMarket.state, 'invalid');
+      assert.equal(badMarket.appValidation.state, 'failed');
+      assert.equal(badMarket.rows.find((row: { key: string }) => row.key === 'market')?.validation.state, 'invalid');
+    }
   } finally {
     delete configurations[configuration];
   }

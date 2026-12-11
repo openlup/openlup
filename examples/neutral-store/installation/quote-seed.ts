@@ -19,12 +19,12 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
     roundingRule: 'FLOOR_TO_QUANTUM' as const };
   const digest = await digestSubscriptionPricePolicy(policy);
   const history = (await connection.query(
-    'SELECT id,digest,revision_no,effective_from FROM public.subscription_price_policy_revisions WHERE price_list_id=$1 ORDER BY revision_no ASC FOR UPDATE',
-    [policy.priceListId],
+    'SELECT id,digest,revision_no,effective_from,effective_to FROM public.subscription_price_policy_revisions WHERE price_list_id=$1 AND region_code=$2 AND currency=$3 AND channel=$4 ORDER BY revision_no ASC, id ASC FOR UPDATE',
+    [policy.priceListId, policy.regionCode, policy.currency, policy.channel],
   )).rows;
   const latest = history.at(-1);
   if (latest) {
-    const matchesLatest = latest.id === policy.id && latest.digest === digest;
+    const matchesLatest = latest.id === policy.id && latest.digest === digest && latest.effective_to == null;
     const validRotation = !matchesLatest
       && latest.revision_no !== undefined && latest.effective_from !== undefined
       && policy.revisionNo > Number(latest.revision_no)
