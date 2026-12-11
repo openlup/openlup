@@ -2300,23 +2300,6 @@ it.each(["LF", "CRLF"] as const)("reconciles an inline managed-only pause host a
   expect(managedPauseSettingsTarget(upgraded!, target)).toBeUndefined();
 });
 
-it.each(["LF", "CRLF"] as const)("admits only the pinned renewal descriptor in the expanded pause host (%s)", endings => {
-  const entry = targetRenewalEnablementEntry(managedPauseHost, "renewal.enabled");
-  expect(entry).toBeDefined();
-  const eol = (text: string) => pauseTestLineEndings(text, endings);
-  const legacyManaged = managedPauseHost.replace(entry!, "");
-  const legacyNative = nativePauseHost.replace(entry!, "");
-  expect(managedPauseSettingsTarget(eol(legacyManaged), eol(nativePauseHost))).toBe(eol(legacyNative));
-  expect(managedPauseSettingsTarget(eol(managedPauseHost), eol(legacyNative))).toBe(eol(nativePauseHost));
-
-  const changedEntry = entry!.replace("Paid-order mail runs whether renewal is enabled or disabled.", "Edited descriptor text.");
-  expect(changedEntry).not.toBe(entry);
-  const customManaged = managedPauseHost.replace(entry!, changedEntry);
-  const customNative = nativePauseHost.replace(entry!, changedEntry);
-  expect(managedPauseSettingsTarget(eol(customManaged), eol(nativePauseHost))).toBeUndefined();
-  expect(managedPauseSettingsTarget(eol(legacyManaged), eol(customNative))).toBeUndefined();
-});
-
 it.each(["pausePresets", "retention"] as const)("leaves an inline managed-only pause host with a customized %s schema untouched", setting => {
   const previous = setting === "pausePresets"
     ? managedPauseHost.replace(".min(1).max(4)", ".min(1).max(3)")
@@ -2419,13 +2402,10 @@ it.each(["LF", "CRLF"] as const)("preserves pause settings comments, template te
     .replaceAll("        ),\n", "        ) /* after */,\n")
     .replace("export function createSettingsBindings", "/** Local settings notes. */\nexport function createSettingsBindings");
   const withLocalText = (host: string) => withComments(host).replace("starter-demo:${config.id}", "local-`demo`:${config.id}".replaceAll("`", "\\`"));
-  const renewalEntry = targetRenewalEnablementEntry(nativePauseHost, "renewal.enabled");
-  const legacyNative = nativePauseHost.replace(renewalEntry!, "");
-  const legacyManaged = managedPauseHost.replace(renewalEntry!, "");
-  const expected = pauseTestLineEndings(withLocalText(legacyNative), endings);
-  const installed = pauseTestLineEndings(withLocalText(legacyManaged), endings);
-  expect(managedPauseSettingsTarget(installed, pauseTestLineEndings(withComments(legacyNative), "CRLF"))).toBe(expected);
-  expect(managedPauseSettingsTarget(expected, legacyNative)).toBeUndefined();
+  const expected = pauseTestLineEndings(withLocalText(nativePauseHost), endings);
+  const installed = pauseTestLineEndings(withLocalText(managedPauseHost), endings);
+  expect(managedPauseSettingsTarget(installed, pauseTestLineEndings(withComments(nativePauseHost), "CRLF"))).toBe(expected);
+  expect(managedPauseSettingsTarget(expected, nativePauseHost)).toBeUndefined();
 });
 
 it("refuses an installed pause settings host with schemas from different releases", () => {

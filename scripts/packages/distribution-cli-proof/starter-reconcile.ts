@@ -61,11 +61,6 @@ export const starterStoreConfig = "owned/store.config.ts";
 // skeleton once the two pause schema initializers and literal contents are masked.
 const carePauseHostSkeleton = "02507e768c9d07d0d1a583e4aee710090e53eb345d8989982d267ab266c73c7f";
 
-// The expanded host adds one pinned descriptor. The full property digest also
-// checks string values, which the host skeleton intentionally masks.
-const carePauseHostWithRenewalSkeleton = "bf09be850cf490b70a314e937af0f5e20b7ddf33110c42af36079b2ee46c7d65";
-const carePauseRenewalSetting = "3e6aed18cf898fdff14503c554f3c767c0c35344952036f72861143801ef0abf";
-
 // SHA-256 of the LF initializer bytes. The published identities are shared
 // by the 1.4.0, 1.5.0 and 1.5.1 starters.
 const carePauseSchemas = [
@@ -204,11 +199,7 @@ function pinnedPauseSchemas(ts: typeof TypeScript, text: string): PauseSchema[] 
       const schema = text.slice(start, end);
       schemas.push({ start, end, text: schema, digest: pauseSchemaHash(schema) });
     }
-    const skeleton = settingsHostSkeleton(ts, source, initializers);
-    if (skeleton === carePauseHostSkeleton) return schemas;
-    if (skeleton !== carePauseHostWithRenewalSkeleton) return undefined;
-    const renewal = registry.properties.find(property => property.name && propertyName(ts, property.name) === "renewal.enabled");
-    return renewal && pauseSchemaHash(renewal.getText(source)) === carePauseRenewalSetting ? schemas : undefined;
+    return settingsHostSkeleton(ts, source, initializers) === carePauseHostSkeleton ? schemas : undefined;
   } catch (error) {
     // The compiler can run out of stack while parsing a deeply nested input.
     if (error instanceof RangeError) return undefined;
