@@ -467,6 +467,12 @@ if (command === 'refusals') {
       if ((await readdir(target)).length > 0) {
         process.stderr.write('starter_extract_directory_not_empty\n');
         process.exitCode = 1;
+      } else if (await access(resolve(moduleDir, 'extract.mjs')).then(() => true, () => false)) {
+        const res = spawnSync(process.execPath, [resolve(moduleDir, 'extract.mjs'), target, '--skeleton'], {
+          cwd: moduleDir,
+          stdio: 'inherit',
+        });
+        process.exitCode = res.status ?? 1;
       } else {
         const { extractSkeleton } = await import('./skeleton-extract.mjs');
         const provenance = JSON.parse(await readFile(resolve(moduleDir, 'starter-release.json'), 'utf8'));

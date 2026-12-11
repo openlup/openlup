@@ -64,7 +64,7 @@ test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _manage
   const initialPkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   assert.equal(initialPkg.scripts['publish-gate'], undefined);
   assert.equal(initialPkg.scripts['provider:qualify'], undefined);
-  assert.equal(initialPkg.scripts['proof:target'], 'node lifecycle.mjs proof target');
+  assert.equal(initialPkg.scripts['proof:target'], undefined);
   assert.equal(initialPkg.scripts['test:browser'], 'playwright test --config _managed/playwright.config.ts');
   assert.equal(initialPkg.scripts.settings, 'openlup settings --app ./_managed/owned/settings-host.ts');
 
@@ -170,6 +170,7 @@ test('lifecycle scaffold skeleton creates an independent thin skeleton directory
   });
   assert.equal(res.status, 0, res.stderr + res.stdout);
   assert.equal(existsSync(join(target, '_managed/host/server.ts')), true);
+  assert.match((await readFile(join(target, '_managed/host/server.ts'), 'utf8')).split('\n')[0] ?? '', /^\/\/ Managed by OpenLup\./u);
   assert.equal(existsSync(join(target, 'owned/store.config.ts')), true);
   assert.equal(existsSync(join(target, 'owned/client/src/main.tsx')), true);
 
@@ -189,5 +190,4 @@ test('lifecycle scaffold skeleton creates an independent thin skeleton directory
   assert.equal(applicationRoot.endsWith('/'), false);
   const escaped = applicationRoot.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   assert.equal(new RegExp(`^${escaped}/(?:\\.context|dist|artifacts)/`, 'u').test(`${applicationRoot}/.context/foo.spec.ts`), true);
-  void cp;
 });
