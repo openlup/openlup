@@ -927,7 +927,8 @@
         "test/lifecycle/storefrontDigest.test.ts",
         "test/lifecycle/storefrontBuildIdentity.test.ts",
         "test/lifecycle/storefrontCapabilities.test.ts",
-        "test/lifecycle/storefrontVerdictFields.test.ts"
+        "test/lifecycle/storefrontVerdictFields.test.ts",
+        "test/lifecycle/storefrontGuardrails.test.ts"
       ],
       "entrypoint": "dist/lifecycle/index.d.ts",
       "snapshot": "api/lifecycle.api.md"

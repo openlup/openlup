@@ -362,6 +362,10 @@ with the checkout, covering only the PR's change. Missing objects or shallow
 history that cannot prove this ancestry refuse with a complete-history
 diagnostic; restore the required history before retrying.
 
+The [HTTP endpoint catalogue](HTTP_ENDPOINTS.md) is also checked and regenerated
+by this command. Update its purpose and activation notes in the
+[endpoint catalogue generator](../../scripts/documentation-endpoint-catalogue.ts).
+
 From the repository root, check or regenerate navigation:
 
 ```sh

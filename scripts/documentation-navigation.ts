@@ -81,6 +81,9 @@ export function renderDocumentationSourceMap(state: DocumentationState): string 
     "Descriptions are authored routing purposes. File and symbol inventories are structural",
     "navigation hints; neither establishes behavior, test results or profile availability.", "",
     "[Documentation maintenance](DOCUMENTATION.md) owns regeneration and navigation checks.",
+    ...(state.paths.includes("docs/platform/HTTP_ENDPOINTS.md")
+      ? ["[HTTP endpoints](HTTP_ENDPOINTS.md) maps HTTP addresses and action names to their hosts and conditions."]
+      : []),
     "[Subscription workflows](SUBSCRIPTION_WORKFLOWS.md) drills into significant internal paths.", "",
     "<!-- openlup-generated:start -->", "## Domains", "",
     "The domain list is read from the platform domain registry. Shared and server code",
