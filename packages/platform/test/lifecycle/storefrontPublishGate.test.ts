@@ -142,4 +142,113 @@ describe("evaluateStorefrontPublishGate", () => {
     expect(missingScenario.ok).toBe(false);
     expect(missingScenario.findings.some(f => f.code === "publish_gate_flow_unmet")).toBe(true);
   });
+
+  it("refuses fail-open scopes, malformed verdicts, observer mismatches, negative control gaps, width omissions, and extra slot failures", () => {
+    const base = allAdmittedVerdicts();
+
+    const emptyVerdicts = evaluateStorefrontPublishGate({ verdicts: [], expectedBuild, configuration: "supplements" });
+    expect(emptyVerdicts.ok).toBe(false);
+    expect(emptyVerdicts.findings).toHaveLength(29);
+
+    for (const badInput of [
+      { tiers: [] },
+      { tiers: ["staging"] },
+      { flows: [] },
+      { flows: [{ ...purchaseContinuationFlow, supported: false }] },
+    ]) {
+      const scoped = evaluateStorefrontPublishGate({ verdicts: base, expectedBuild, configuration: "supplements", ...badInput });
+      expect(scoped.ok).toBe(false);
+      expect(scoped.findings.some(f => f.code === "publish_gate_flow_unmet")).toBe(true);
+    }
+
+    const malformed = evaluateStorefrontPublishGate({ verdicts: ["{not json"], expectedBuild, configuration: "supplements" });
+    expect(malformed.ok).toBe(false);
+    expect(malformed.findings[0]?.code).toBe("publish_gate_verdict_invalid");
+
+    const wrongConfig = evaluateStorefrontPublishGate({ verdicts: base, expectedBuild, configuration: "other-store" });
+    expect(wrongConfig.ok).toBe(false);
+
+    const fixtureWrongObserver = evaluateStorefrontPublishGate({
+      verdicts: base.map(v => v.tier === "fixture_preview"
+        ? { ...v, harness: { ...v.harness, observer: "package" as const } } : v),
+      expectedBuild,
+      configuration: "supplements",
+    });
+    expect(fixtureWrongObserver.ok).toBe(false);
+    expect(fixtureWrongObserver.findings.find(f => f.code === "publish_gate_observer_untrusted")?.cause).toContain("Fixture-preview");
+
+    const unappliedControl = evaluateStorefrontPublishGate({
+      verdicts: base.map(v => v.scenario === "lost_response_reload"
+        ? { ...v, control: { ...v.control, applied: false } } : v),
+      expectedBuild,
+      configuration: "supplements",
+    });
+    expect(unappliedControl.ok).toBe(false);
+    expect(unappliedControl.findings.some(f => f.code === "publish_gate_flow_unmet")).toBe(true);
+
+    const vacuous = evaluateStorefrontPublishGate({
+      verdicts: base.map(v => v.scenario === "lost_response_reload" ? { ...v, result: "vacuous" as const } : v),
+      expectedBuild,
+      configuration: "supplements",
+    });
+    expect(vacuous.ok).toBe(false);
+
+    const missingNarrowWidth = evaluateStorefrontPublishGate({
+      verdicts: base.filter(v => !(v.tier === "fixture_preview" && v.width === 320)),
+      expectedBuild,
+      configuration: "supplements",
+    });
+    expect(missingNarrowWidth.ok).toBe(false);
+
+    const failedExtraSlot = evaluateStorefrontPublishGate({
+      verdicts: [...base, makeVerdict("lost_response_reload", "postgres_sandbox", 320, "passed", { result: "failed" })],
+      expectedBuild,
+      configuration: "supplements",
+    });
+    expect(failedExtraSlot.ok).toBe(false);
+    expect(failedExtraSlot.findings.some(f => f.code === "publish_gate_flow_unmet")).toBe(true);
+
+    const mismatchPkg = evaluateStorefrontPublishGate({
+      verdicts: base,
+      expectedBuild: {
+        ...expectedBuild,
+        packages: expectedBuild.packages.map((p, i) => i === 0 ? { ...p, integrity: "sha512-WRONG" } : p),
+      },
+      configuration: "supplements",
+    });
+    expect(mismatchPkg.ok).toBe(false);
+    expect(mismatchPkg.findings.some(f => f.code === "publish_gate_build_mismatch")).toBe(true);
+
+    const mismatchProof = evaluateStorefrontPublishGate({
+      verdicts: base,
+      expectedBuild: { ...expectedBuild, proofFile: `sha256:${"9".repeat(64)}` },
+      configuration: "supplements",
+    });
+    expect(mismatchProof.ok).toBe(false);
+    expect(mismatchProof.findings.some(f => f.code === "publish_gate_build_mismatch")).toBe(true);
+
+    const missingOp = evaluateStorefrontPublishGate({
+      verdicts: base,
+      expectedBuild,
+      configuration: "supplements",
+      declaredOperations: { create: "checkout.create" },
+      boundOperations: [],
+    });
+    expect(missingOp.ok).toBe(false);
+
+    const duplicateFailure = evaluateStorefrontPublishGate({
+      verdicts: [
+        ...base,
+        makeVerdict("lost_response_reload", "postgres_sandbox", 1280, "passed", {
+          runId: "newer-failed-run",
+          completedAt: "2029-02-01T00:00:00.000Z",
+          result: "failed",
+        }),
+      ],
+      expectedBuild,
+      configuration: "supplements",
+    });
+    expect(duplicateFailure.ok).toBe(false);
+    expect(duplicateFailure.findings.some(f => f.code === "publish_gate_flow_unmet")).toBe(true);
+  });
 });

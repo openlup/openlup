@@ -149,13 +149,18 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
       });
     }
     const expectedObserver = trustedObserverForTier(verdict.tier);
-    if (expectedObserver && verdict.harness.observer !== expectedObserver) {
+    if (!expectedObserver || verdict.harness.observer !== expectedObserver) {
+      const cause = expectedObserver === "fixture"
+        ? "Fixture-preview publish-gate proofs require the fixture observer rather than store observer modules."
+        : expectedObserver === "package"
+          ? "PostgreSQL publish-gate proofs require the package-owned database observer rather than store observer modules."
+          : "External publish-gate proofs accept only tiers with a package-verified observer mapping.";
       findings.push({
         code: "publish_gate_observer_untrusted",
         ...meta,
-        observed: `${place} used harness.observer=${verdict.harness.observer} instead of ${expectedObserver}.`,
-        cause: "PostgreSQL publish-gate proofs require the package-owned database observer rather than store observer modules.",
-        fix: `Run the external gate with observer=${expectedObserver}.`,
+        observed: `${place} used harness.observer=${verdict.harness.observer}${expectedObserver ? ` instead of ${expectedObserver}` : ` for unknown tier ${verdict.tier}`}.`,
+        cause,
+        fix: expectedObserver ? `Run the external gate with observer=${expectedObserver}.` : "Restrict tiers to fixture_preview or postgres_sandbox.",
         recheck,
       });
     }
@@ -163,6 +168,33 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
 
   const descriptorList = (input.flows ?? [purchaseContinuationFlow, quoteSessionFlow])
     .map(flow => scopeFlowDescriptor(flow, selectedTiers, input.widths));
+  if (tiers.length === 0 || descriptorList.length === 0) {
+    findings.push({
+      code: "publish_gate_flow_unmet",
+      observed: tiers.length === 0 ? "No publish-gate tiers were selected." : "No storefront flows were provided to evaluate.",
+      cause: "An external publish gate must evaluate at least one supported flow and proof tier.",
+      fix: "Supply non-empty tiers and storefront flow descriptors.",
+      recheck: "Rerun the external storefront publish gate.",
+    });
+  }
+  const coveredTiers = new Set<string>();
+  for (const descriptor of descriptorList) {
+    for (const tier of descriptor.tiers) {
+      if (tier.scenarios.length > 0) coveredTiers.add(tier.id);
+    }
+  }
+  for (const requestedTier of tiers) {
+    if (!coveredTiers.has(requestedTier)) {
+      findings.push({
+        code: "publish_gate_flow_unmet",
+        tier: requestedTier,
+        observed: `Requested tier ${requestedTier} has no required scenarios in the evaluated flows.`,
+        cause: "Every requested publish-gate tier must require at least one proven storefront scenario.",
+        fix: "Restrict requested tiers to fixture_preview or postgres_sandbox (or supply flows covering the tier).",
+        recheck: `Rerun the external ${requestedTier} gate proof.`,
+      });
+    }
+  }
   const checkBindings = input.declaredOperations !== undefined || input.boundOperations !== undefined;
   const flows = descriptorList.map(flow => evaluateStorefrontFlow(flow, {
     build: input.expectedBuild,
@@ -175,6 +207,27 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
   }));
 
   for (const flow of flows) {
+    if (flow.supported.state !== "met") {
+      if (flow.supported.findings.length === 0) {
+        findings.push({
+          code: "publish_gate_flow_unmet",
+          observed: `${flow.id} support prerequisite ended in state ${flow.supported.state}.`,
+          cause: "A storefront publish gate requires all evaluated flows to be supported by the installation.",
+          fix: `Enable support for ${flow.id} before running the publish gate.`,
+          recheck: "Rerun the external storefront publish gate.",
+        });
+      } else {
+        for (const finding of flow.supported.findings) {
+          findings.push({
+            code: "publish_gate_flow_unmet",
+            observed: finding.observed,
+            cause: finding.cause,
+            fix: finding.fix,
+            recheck: finding.recheck,
+          });
+        }
+      }
+    }
     if (checkBindings && flow.bound.state !== "met") {
       for (const finding of flow.bound.findings) {
         findings.push({
@@ -186,29 +239,23 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
         });
       }
     }
-    for (const tier of flow.proven.tiers) {
-      if (!selectedTiers.has(tier.id) || tier.required.length === 0 || tier.state === "met") continue;
-      if (flow.proven.findings.length === 0) {
-        findings.push({
-          code: "publish_gate_flow_unmet",
-          tier: tier.id,
-          observed: `${flow.id} at ${tier.id} ended in state ${tier.state}.`,
-          cause: "The flow requires passing external gate verdicts for all required scenarios.",
-          fix: `Collect fresh external verdicts for ${flow.id} at ${tier.id}.`,
-          recheck: "Rerun the external storefront publish gate.",
-        });
-      } else {
-        for (const finding of flow.proven.findings) {
-          findings.push({
-            code: "publish_gate_flow_unmet",
-            tier: tier.id,
-            observed: finding.observed,
-            cause: finding.cause,
-            fix: finding.fix,
-            recheck: finding.recheck,
-          });
-        }
-      }
+    for (const finding of flow.proven.findings) {
+      findings.push({
+        code: "publish_gate_flow_unmet",
+        observed: finding.observed,
+        cause: finding.cause,
+        fix: finding.fix,
+        recheck: finding.recheck,
+      });
+    }
+    if (flow.proven.state !== "met" && flow.proven.findings.length === 0) {
+      findings.push({
+        code: "publish_gate_flow_unmet",
+        observed: `${flow.id} proof ended in state ${flow.proven.state}.`,
+        cause: "The flow requires passing external gate verdicts for all required scenarios.",
+        fix: `Collect fresh external verdicts for ${flow.id}.`,
+        recheck: "Rerun the external storefront publish gate.",
+      });
     }
   }
 
