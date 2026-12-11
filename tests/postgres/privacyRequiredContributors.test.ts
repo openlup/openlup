@@ -2,7 +2,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Pool, type PoolClient } from "pg";
-import { expect, it } from "vitest";
+import { afterAll, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { createPostgresPrivacyStore, createPostgresPrivacyUnitOfWork } from "@openlup/platform/identity";
 import { readPlatformMigrationManifest, type PlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
@@ -10,7 +10,7 @@ import { captureConnectedNativeStore } from "../../server/adapters/postgres/conn
 import { composeNativePrivacy } from "../../server/runtime/auth/privacyBinding.js";
 import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 import { closePostgres, postgresSetupTimeoutMs } from "../helpers/postgresContainer.js";
-import { createAccountMutationsTemplate } from "./customerAccountMutations.fixture.js";
+import { createAccountMutationsTemplate, type AccountMutationsTemplate, type AccountProfile } from "./customerAccountMutations.fixture.js";
 
 const forward = "db/platform/migrations/20261125300000_identity_privacy_required_contributors.sql";
 const predecessor = "db/platform/migrations/20261125261000_subscription_activation_units.sql";
@@ -54,11 +54,142 @@ function prepareExactPrefix(root: string) {
   writeFileSync(join(root, "config/platform-migration-manifest.json"), JSON.stringify(manifest));
 }
 
-it.each(["legacy", "bootstrap", "separate", "admin-managed", "admin-operator"] as const)(
-  "installs the exact privacy declaration from a fresh and exact-predecessor %s chain and replays unchanged", async profile => {
-    const prefix = mkdtempSync(join(tmpdir(), "privacy-declaration-prefix-"));
-    let template: Awaited<ReturnType<typeof createAccountMutationsTemplate>> | undefined;
-    let previous: typeof template;
+const profiles = ["legacy", "bootstrap", "separate", "admin-managed", "admin-operator"] as const;
+let sharedPrefixRoot: string | undefined;
+
+function ensurePrefixRoot() {
+  if (!sharedPrefixRoot) {
+    const dir = mkdtempSync(join(tmpdir(), "privacy-declaration-prefix-"));
+    try {
+      prepareExactPrefix(dir);
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
+    sharedPrefixRoot = dir;
+  }
+  return sharedPrefixRoot;
+}
+
+type ManagedCompatPostgres = Awaited<ReturnType<typeof runManagedCompatPostgres>>;
+
+type PrefetchHandle =
+  | { kind: "template"; template: AccountMutationsTemplate }
+  | { kind: "tap"; container: ManagedCompatPostgres; owner: Pool; bootstrap: Pool };
+
+async function disposeHandle(handle: PrefetchHandle) {
+  if (handle.kind === "template") await handle.template.close();
+  else await closePostgres(handle.container, [handle.owner, handle.bootstrap]);
+}
+
+function createRollingPrefetch(concurrency: number, entries: readonly { key: string; start: () => Promise<PrefetchHandle> }[]) {
+  const factories = new Map(entries.map(entry => [entry.key, entry.start]));
+  const pending = entries.map(entry => entry.key);
+  const started = new Map<string, Promise<PrefetchHandle>>();
+  let inFlight = 0;
+  let closed = false;
+
+  const launch = (key: string) => {
+    const start = factories.get(key);
+    if (!start || started.has(key)) return;
+    inFlight += 1;
+    const promise = start();
+    promise.catch(() => {});
+    started.set(key, promise);
+  };
+
+  const pump = () => {
+    while (!closed && inFlight < concurrency && pending.length > 0) {
+      launch(pending.shift()!);
+    }
+  };
+
+  return {
+    async take(key: string): Promise<{ value: PrefetchHandle; release: () => Promise<void> }> {
+      if (!started.has(key)) {
+        const index = pending.indexOf(key);
+        if (index >= 0) pending.splice(0, index + 1);
+        launch(key);
+      }
+      pump();
+      let value: PrefetchHandle;
+      try {
+        value = await started.get(key)!;
+      } catch (error) {
+        started.delete(key);
+        inFlight = Math.max(0, inFlight - 1);
+        pump();
+        throw error;
+      }
+      let released = false;
+      return {
+        value,
+        release: async () => {
+          if (released) return;
+          released = true;
+          started.delete(key);
+          try {
+            await disposeHandle(value);
+          } finally {
+            inFlight = Math.max(0, inFlight - 1);
+            pump();
+          }
+        },
+      };
+    },
+    async closeAll() {
+      closed = true;
+      pending.length = 0;
+      const entries = [...started.entries()];
+      started.clear();
+      await Promise.allSettled(entries.map(async ([, promise]) => {
+        const handle = await promise;
+        await disposeHandle(handle);
+      }));
+    },
+  };
+}
+
+const prefetch = createRollingPrefetch(2, [
+  ...profiles.map(profile => ({
+    key: `prefix:${profile}`,
+    start: async (): Promise<PrefetchHandle> => ({
+      kind: "template",
+      template: await createAccountMutationsTemplate(profile, "privacy-prefix", ensurePrefixRoot()),
+    }),
+  })),
+  ...[false, true].map(withServiceRole => ({
+    key: `tap:${withServiceRole}`,
+    start: async (): Promise<PrefetchHandle> => {
+      const container = await runManagedCompatPostgres({ name: `privacy-declaration-tap-${withServiceRole}-${process.pid}`, password: "synthetic-conformance" });
+      let owner: Pool | undefined;
+      let bootstrap: Pool | undefined;
+      try {
+        owner = new Pool({ connectionString: container.connectionString });
+        bootstrap = new Pool({ connectionString: container.connectionString.replace("postgres://postgres:", "postgres://supabase_admin:") });
+        return { kind: "tap", container, owner, bootstrap };
+      } catch (error) {
+        await closePostgres(container, [owner, bootstrap]);
+        throw error;
+      }
+    },
+  })),
+]);
+
+afterAll(async () => {
+  try { await prefetch.closeAll(); }
+  finally {
+    if (sharedPrefixRoot) {
+      rmSync(sharedPrefixRoot, { recursive: true, force: true });
+      sharedPrefixRoot = undefined;
+    }
+  }
+}, postgresSetupTimeoutMs);
+
+it.each(profiles)(
+  "installs the exact privacy declaration from a fresh and exact-predecessor %s chain and replays unchanged", async (profile: AccountProfile) => {
+    let template: AccountMutationsTemplate | undefined;
+    let prefixLease: { value: PrefetchHandle; release: () => Promise<void> } | undefined;
     try {
       template = await createAccountMutationsTemplate(profile, "privacy-fresh");
       const fresh = await template.clone();
@@ -71,9 +202,11 @@ it.each(["legacy", "bootstrap", "separate", "admin-managed", "admin-operator"] a
         finally { await fresh.migrator.query(`REVOKE SELECT (contributor_id) ON TABLE ${table} FROM authenticated`); }
         expect((await fresh.runner.apply()).applied).toEqual([]);
       }
-      prepareExactPrefix(prefix);
-      previous = await createAccountMutationsTemplate(profile, "privacy-prefix", prefix);
-      const upgrade = await previous.clone();
+      await template.close();
+      template = undefined;
+      prefixLease = await prefetch.take(`prefix:${profile}`);
+      if (prefixLease.value.kind !== "template") throw new Error("Expected template prefetch handle");
+      const upgrade = await prefixLease.value.template.clone();
       const original = await ledger(upgrade.owner);
       expect(original.at(-1)?.catalog_path).toBe(predecessor);
       expect((await upgrade.owner.query("SELECT to_regprocedure($1) AS reader", [reader])).rows[0].reader).toBeNull();
@@ -109,16 +242,15 @@ it.each(["legacy", "bootstrap", "separate", "admin-managed", "admin-operator"] a
         await expect(operations.erase(actor, { subject, idempotencyKey })).resolves.toMatchObject({ outcome: "ERASED" });
       } finally { await unitOfWork.close(); }
     } finally {
-      await Promise.all([template?.close(), previous?.close()]);
-      rmSync(prefix, { recursive: true, force: true });
+      await Promise.all([template?.close(), prefixLease?.release()]);
     }
   }, postgresSetupTimeoutMs,
 );
 
 it.each([false, true])("checks pgTAP privileges with managed-compatible defaults (service_role %s)", async withServiceRole => {
-  const container = await runManagedCompatPostgres({ name: `privacy-declaration-tap-${withServiceRole}-${process.pid}`, password: "synthetic-conformance" });
-  const owner = new Pool({ connectionString: container.connectionString });
-  const bootstrap = new Pool({ connectionString: container.connectionString.replace("postgres://postgres:", "postgres://supabase_admin:") });
+  const lease = await prefetch.take(`tap:${withServiceRole}`);
+  if (lease.value.kind !== "tap") throw new Error("Expected tap prefetch handle");
+  const { owner, bootstrap } = lease.value;
   let db: PoolClient | undefined;
   try {
     if (!withServiceRole) await bootstrap.query("DROP OWNED BY service_role CASCADE; DROP ROLE service_role");
@@ -150,5 +282,5 @@ it.each([false, true])("checks pgTAP privileges with managed-compatible defaults
     const lines = (Array.isArray(output) ? output : [output]).flatMap(result => result.rows.flatMap(row => Object.values(row).map(String)));
     expect(lines.filter(line => /^(?:not ok|# Looks like)/u.test(line))).toEqual([]);
     expect(lines.filter(line => /^ok \d+/u.test(line))).toHaveLength(10);
-  } finally { db?.release(); await closePostgres(container, [owner, bootstrap]); }
+  } finally { db?.release(); await lease.release(); }
 }, postgresSetupTimeoutMs);
