@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EXAMPLE_LISTENER_LINE } from "../documentation-endpoint-catalogue.ts";
 import { createRepositorySearch } from "./repo-search.mjs";
 
 const temporary: string[] = [];
@@ -108,6 +109,36 @@ describe("checkout repository search", () => {
     await expectRows("BREW /", []);
   });
 
+  it("finds the generated example listeners at their owner and witness line", async () => {
+    const root = newRepo();
+    mkdirSync(join(root, "docs/platform"), { recursive: true });
+    const path = "docs/platform/HTTP_ENDPOINTS.md";
+    put(root, path, [
+      "<!-- http-endpoints:start -->",
+      EXAMPLE_LISTENER_LINE,
+      "An illustration outside the listener inventory mentions `GET /other-example`.",
+      "<!-- http-endpoints:end -->",
+    ].join("\n"));
+    git(root, "add", ".");
+    const repo = createRepositorySearch(root);
+    for (const [method, address] of [
+      ["POST", "/drafts"],
+      ["GET", "/{id}/start"],
+      ["GET", "/{id}/return"],
+      ["GET", "/{id}/done"],
+    ]) {
+      for (const task of [address, `${method} ${address}`]) {
+        const result = await repo.search(task, { hybrid: true });
+        expect(result.mode, task).toBe("exact");
+        expect(result.hits, task).toHaveLength(1);
+        expect(result.hits[0], task).toMatchObject({ path, start: 2, end: 2 });
+      }
+      const wrongMethod = method === "GET" ? "POST" : "GET";
+      expect(await repo.search(`${wrongMethod} ${address}`, { hybrid: true })).toMatchObject({ mode: "exact", hits: [] });
+    }
+    expect(await repo.search("GET /other-example")).toMatchObject({ mode: "exact", hits: [] });
+  });
+
   it("derives managed dispatch and standalone methods from the catalogue tables", async () => {
     const root = newRepo();
     mkdirSync(join(root, "docs/platform"), { recursive: true });
@@ -147,14 +178,28 @@ describe("checkout repository search", () => {
     put(root, "api/_jobs/example.ts", "// helper\n");
     git(root, "add", ".");
     put(root, "api/draft-webhook.ts", "export default webhook;\n");
-    const repo = createRepositorySearch(root);
+    const reconcile = vi.fn(() => ({ hits: [], coverage: {} }));
+    const repo = createRepositorySearch(root, { createSemantic: async () => ({ reconcile }) });
     const path = "/api/cron/example-tracking";
     expect(await repo.search(path)).toMatchObject({
       mode: "exact", hits: [{ path: `${path.slice(1)}.ts`, reason: expect.stringContaining("verify host activation") }],
     });
-    for (const task of [`GET ${path}`, "/api/_jobs/example", "/api/cron/example-tracking.test", "/api/draft-webhook"]) {
-      expect(await repo.search(task, { includeWorkingFiles: true }), task).toMatchObject({ mode: "exact", hits: [] });
+    for (const task of [
+      `GET ${path}`,
+      "/api/_jobs/example", "GET /api/_jobs/example",
+      "/api/cron/example-tracking.test", "POST /api/cron/example-tracking.test",
+      "/api/draft-webhook", "POST /api/draft-webhook",
+      "GET /api/cron/example-trackin", "`GET /api/cron/example-trackin`",
+      "M-SEARCH /api/cron/example-trackin",
+    ]) {
+      const result = await repo.search(task, { includeWorkingFiles: true, hybrid: true });
+      expect(result, task).toMatchObject({ mode: "exact", hits: [] });
+      expect(result.notes, task).toContain("No live exact match in the selected checkout scope.");
     }
+    expect(reconcile).not.toHaveBeenCalled();
+    const prose = await repo.search("API /api/cron/example-trackin", { hybrid: true });
+    expect(prose.mode).toBe("lexical");
+    expect(reconcile).toHaveBeenCalledOnce();
     renameSync(join(root, "api/cron/example-tracking.ts"), join(root, "api/cron/other-tracking.ts"));
     git(root, "add", "-A", "api/cron");
     expect((await repo.search(path)).hits).toEqual([]);

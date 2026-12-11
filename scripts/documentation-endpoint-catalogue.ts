@@ -185,6 +185,7 @@ GET /api/fixtures/observer | Read fixture evidence for a test subject | Fixture
 
 const relativeLink = (path: string) => posix.relative(posix.dirname(HTTP_ENDPOINTS_PATH), path) + (path.endsWith("/") ? "/" : "");
 const link = (path: string, label = "source") => `[${label}](${relativeLink(path)})`;
+export const EXAMPLE_LISTENER_LINE = `Examples with their own listeners include \`POST /drafts\` in ${link("examples/own-stack/app.mjs", "own-stack")} (${link("examples/own-stack/verify.test.mjs", "witness")}) and temporary \`GET /{id}/start\`, \`GET /{id}/return\` and \`GET /{id}/done\` in the ${link(`${starter}/host/provider-qualification.ts`, "payment qualification tool")}. These listeners belong to the examples.`;
 const read = (root: string, path: string) => readFileSync(join(root, path), "utf8");
 const methodLiterals = (expression: string) => [...expression.matchAll(/"([A-Z]+)"/gu)].map(([, method]) => method!);
 
@@ -667,7 +668,7 @@ export function renderHttpEndpointCatalogue(root: string): string {
     ...starterWebhookRows(root, host),
     ...starterExtraRows(root, host),
     ...starterBrowserRows(root, host), "",
-    `Examples with their own listeners include \`POST /drafts\` in ${link("examples/own-stack/app.mjs", "own-stack")} (${link("examples/own-stack/verify.test.mjs", "witness")}) and temporary \`GET /{id}/start\`, \`GET /{id}/return\` and \`GET /{id}/done\` in the ${link(`${starter}/host/provider-qualification.ts`, "payment qualification tool")}. These listeners belong to the examples.`, "",
+    EXAMPLE_LISTENER_LINE, "",
     "## Standalone source entrypoints", "",
     "These paths identify source entrypoints. The default OCI does not mount them. Read the handler for its allowed methods, job gates and authorization. Cron schedule selection belongs to the host.", "",
     "| Source path | Methods | Purpose | Handler and adjacent witness |", "| --- | --- | --- | --- |",

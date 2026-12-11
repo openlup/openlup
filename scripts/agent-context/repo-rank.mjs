@@ -1,4 +1,4 @@
-import { HTTP_ENDPOINTS_PATH } from "../documentation-endpoint-catalogue.ts";
+import { EXAMPLE_LISTENER_LINE, HTTP_ENDPOINTS_PATH } from "../documentation-endpoint-catalogue.ts";
 import { repositoryLines } from "./repo-corpus.mjs";
 
 const ignoredWords = new Set(["a", "an", "and", "are", "by", "do", "does", "for", "from", "how", "in", "is", "of", "on", "or", "the", "to", "what", "with", "czy", "dla", "gdzie", "i", "jak", "jest", "na", "oraz", "po", "przez", "się", "w", "z"]);
@@ -37,10 +37,24 @@ export function exactPathHits(entries, query, limit) {
     });
 }
 
-export const endpointPattern = /^(?:([A-Z]+) )?(\/[^\s`|]*)$/u;
+export const endpointPattern = /^(?:([A-Z]+(?:-[A-Z]+)*) )?(\/[^\s`|]*)$/u;
 const actionName = /^\w+(?:\.\w+)+$/u;
 const routeRow = /^\| `([^`]+)` \| ([^|]+) \|/u;
 const actionHeader = /^\| ([A-Z]+) path \| Purpose \| Admission class \| Availability \| Handler or dispatch \|$/u;
+
+function catalogueRouteMethods(line, query, literal, managedMethod) {
+  if (query && line === EXAMPLE_LISTENER_LINE) {
+    const listener = [...line.matchAll(/`([A-Z]+) (\/[^`]+)`/gu)].find(([, , address]) => address === query[2]);
+    return listener && [listener[1]];
+  }
+  const row = routeRow.exec(line);
+  const route = row && endpointPattern.exec(row[1]);
+  if (!route) return undefined;
+  const [, rowMethod, address] = route;
+  if (query ? address !== query[2] : !managedMethod || address.split("/").at(-1) !== literal) return undefined;
+  if (rowMethod) return [rowMethod];
+  return managedMethod ? [managedMethod] : row[2].trim().split(/,\s*/u);
+}
 
 // A source row locates its conditions and witnesses, without asserting a live mount.
 export function endpointCatalogueHits(entries, literal, limit) {
@@ -60,13 +74,9 @@ export function endpointCatalogueHits(entries, literal, limit) {
     if (!line.startsWith("|")) managedMethod = undefined;
     const header = actionHeader.exec(line);
     if (header) managedMethod = header[1];
-    const row = routeRow.exec(line);
-    const route = row && endpointPattern.exec(row[1]);
-    if (!route) continue;
-    const [, rowMethod, address] = route;
-    if (query ? address !== query[2] : !managedMethod || address.split("/").at(-1) !== literal) continue;
+    const methods = catalogueRouteMethods(line, query, literal, managedMethod);
+    if (!methods) continue;
     known = true;
-    const methods = rowMethod ? [rowMethod] : managedMethod ? [managedMethod] : row[2].trim().split(/,\s*/u);
     if (method && !methods.includes(method)) continue;
     const id = JSON.stringify([span.path, span.contentId, number, number]);
     hits.push(spanHit({ ...span, id, start: number, end: number }, "exact HTTP endpoint in the source catalogue; verify host activation", 1));

@@ -1,3 +1,4 @@
+import { METHODS } from "node:http";
 import { basename, isAbsolute, posix } from "node:path";
 import { checkedProviderMethod, isSourceEntrypoint } from "../documentation-endpoint-catalogue.ts";
 import { createRepositoryCorpus, repositoryLines } from "./repo-corpus.mjs";
@@ -63,6 +64,7 @@ function queryIntent(entries, task, limit) {
     const source = isSourceEntrypoint(sourcePath) && entries.find(entry => entry.path === sourcePath && entry.tracked
       && entry.role === "source" && entry.disposition === "text");
     if (source) return { type: "endpoint", hits: sourceEndpointHits(entries, source, address, method) };
+    if (method && METHODS.includes(method)) return { type: "endpoint", hits: [] };
   }
   const parts = literal.split(".");
   const qualified = parts.length > 1 && parts.every(part => /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(part));
