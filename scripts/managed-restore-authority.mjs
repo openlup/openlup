@@ -913,10 +913,14 @@ const dynamicCall = (tokens, index) => DYNAMIC_SQL_FUNCTIONS.has(identifier(toke
 // trigram threshold is a number in [0, 1] and passes only while the restore
 // itself creates pg_trgm: a non-superuser may set the name on a routine only
 // once the module is loaded, which CREATE EXTENSION does in the apply session
-// before the archive stream (measured on PostgreSQL 17, G1C-33).
+// before the archive stream (measured on PostgreSQL 17, G1C-33). A routine may
+// pin client_encoding only to UTF8: the archive is streamed in UTF8 and the
+// target database encoding must equal the source's, so the clause restores the
+// source behaviour unchanged.
 const ROUTINE_SETTINGS = new Map([
   ...["statement_timeout", "lock_timeout", "idle_in_transaction_session_timeout", "TimeZone"]
     .map((name) => [name, (value) => settingValueAllowed(name, value)]),
+  ["client_encoding", (value) => /^utf-?8$/iu.test(value)],
   ["pg_trgm.similarity_threshold", (value, restoredTrigram) => /^(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)$/u.test(value) && restoredTrigram],
 ]);
 

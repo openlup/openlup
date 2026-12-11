@@ -11,7 +11,7 @@ RESET ROLE;
 -- Routine-level settings from the closed list. A non-superuser may set the
 -- trigram name only once the module is loaded in its session.
 CREATE FUNCTION public.fixture_bounded() RETURNS integer LANGUAGE sql SET search_path = pg_catalog SET lock_timeout = '5s'
-  SET statement_timeout = 30000 SET TimeZone = 'UTC' SET pg_trgm.similarity_threshold = 0.2 AS 'SELECT 1';
+  SET statement_timeout = 30000 SET TimeZone = 'UTC' SET pg_trgm.similarity_threshold = 0.2 SET client_encoding = 'UTF8' AS 'SELECT 1';
 ALTER FUNCTION public.fixture_bounded() OWNER TO postgres;
 -- undo
 DROP FUNCTION public.fixture_bounded();
