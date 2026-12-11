@@ -1,8 +1,9 @@
 import { defineConfig } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { env } from 'node:process';
 import type { SubscriptionProofOptions } from './browser/subscription-native-fixture.ts';
-import { readClientUnit } from './client-unit.mjs';
+import { applicationRoot, readClientUnit } from './client-unit.mjs';
 import { installExternalGateImportGuard } from './browser/external-gate-guard.ts';
 import { loadProofConfigurations, readStorefrontProof } from './browser/storefront-proof-kit.ts';
 
@@ -34,11 +35,12 @@ if (new Set(hosts.map(host => host.id)).size !== hosts.length) throw new Error('
 // Editor journeys own Compose fixtures; lifecycle browser retains its process-hosted care recipe.
 const editorProofs = !targetUrl && hosts.every(host => typeof host.composeProject === 'string')
   ? ['browser/subscription-journeys.spec.ts', 'browser/subscription-api.spec.ts'] : [];
-const testRoot = process.cwd().replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+const testRoot = applicationRoot.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+const runner = existsSync(resolve(applicationRoot, '_managed/browser/storefront-runner.spec.ts')) ? '_managed/browser/storefront-runner.spec.ts' : 'browser/storefront-runner.spec.ts';
 export default defineConfig<SubscriptionProofOptions>({
   // The application root, so the store's own proofs under owned/browser/ run beside the managed specs.
-  testDir: '.', testMatch: targetUrl ? ['browser/storefront-runner.spec.ts']
-    : ['browser/journey.spec.ts', 'browser/acquisition.spec.ts', 'browser/catalogue-products.spec.ts', 'browser/us-exclusive-tax.spec.ts', 'browser/card-payment-webhook-tax.spec.ts', 'browser/us-subscription-rosca-cx1.spec.ts', 'browser/us-renewal-full-loop.spec.ts', 'browser/checkout-expected-total.spec.ts', 'browser/lost-response.spec.ts', 'browser/page-handle.spec.ts', 'browser/storefront-anchors.spec.ts', 'browser/checkout-controller.spec.ts', 'browser/native-operator.proof.ts', 'browser/storefront-runner.spec.ts', 'owned/browser/**/*.spec.ts', ...editorProofs],
+  testDir: applicationRoot, testMatch: targetUrl ? [runner]
+    : ['browser/journey.spec.ts', 'browser/acquisition.spec.ts', 'browser/catalogue-products.spec.ts', 'browser/us-exclusive-tax.spec.ts', 'browser/card-payment-webhook-tax.spec.ts', 'browser/us-subscription-rosca-cx1.spec.ts', 'browser/us-renewal-full-loop.spec.ts', 'browser/checkout-expected-total.spec.ts', 'browser/lost-response.spec.ts', 'browser/page-handle.spec.ts', 'browser/storefront-anchors.spec.ts', 'browser/checkout-controller.spec.ts', 'browser/native-operator.proof.ts', runner, 'owned/browser/**/*.spec.ts', ...editorProofs],
   testIgnore: ['**/node_modules/**', new RegExp('^' + testRoot + '/(?:\\.context|dist|artifacts)/', 'u')], workers: 1, fullyParallel: false,
   // Explicit budgets for shared hosted runners instead of the 30 s / 5 s defaults.
   timeout: 60_000, expect: { timeout: 10_000 },

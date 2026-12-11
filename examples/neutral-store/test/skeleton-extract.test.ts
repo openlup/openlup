@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { cp, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { planAppUpgrade, applyAppUpgrade } from '@openlup/platform/lifecycle';
+
+const skeletonModule = await import(new URL('../skeleton-extract.mjs', import.meta.url).href) as {
+  skeletonOwnedFiles: readonly string[];
+  projectToSkeletonSnapshot(snapshot: { version: string; files: Record<string, string> }): {
+    version: string;
+    files: Record<string, string>;
+  };
+};
+const { projectToSkeletonSnapshot, skeletonOwnedFiles } = skeletonModule;
+
+const starterRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const repoNodeModules = resolve(starterRoot, '../../node_modules');
+
+test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _managed/ runtime, and retired vanilla-TS shopper pages', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-extract-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const target = join(scratch, 'store');
+
+  execFileSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), target, '--skeleton'], { stdio: 'pipe' });
+
+  const origin = JSON.parse(await readFile(join(target, '.starter-origin.json'), 'utf8'));
+  assert.equal(origin.profile, 'skeleton');
+
+  // Exactly 8 merchant files directly under owned/ (excluding owned/client/ directory).
+  const ownedEntries = await readdir(join(target, 'owned'), { withFileTypes: true });
+  const directOwnedFiles = ownedEntries.filter(entry => entry.isFile()).map(entry => `owned/${entry.name}`).sort();
+  assert.deepEqual(directOwnedFiles, [...skeletonOwnedFiles].sort());
+  assert.ok(ownedEntries.some(entry => entry.isDirectory() && entry.name === 'client'));
+
+  // Maintainer tests and retired vanilla-TS shopper pages are absent; /operator remains managed.
+  assert.equal(existsSync(join(target, 'test')), false);
+  assert.equal(existsSync(join(target, '_managed/test')), false);
+  assert.equal(existsSync(join(target, '_managed/client/pages/storefront.ts')), false);
+  assert.equal(existsSync(join(target, '_managed/client/pages/checkout.ts')), false);
+  assert.equal(existsSync(join(target, '_managed/client/pages/account.ts')), false);
+  assert.equal(existsSync(join(target, '_managed/client/pages/operator.ts')), true);
+
+  // Pre-scaffolded owned/client and proof declaration cover shopper routes.
+  const proof = JSON.parse(await readFile(join(target, 'owned/storefront-proof.json'), 'utf8'));
+  assert.equal(proof.host?.client?.directory, 'owned/client');
+  assert.ok(Array.isArray(proof.host?.client?.paths) && proof.host.client.paths.includes('/checkout'));
+  assert.equal(proof.host?.surfaceClients?.checkout, 'owned');
+
+  // Materialize a real node_modules directory (copying the checked packages + @openlup/*, symlinking other deps).
+  const targetModules = join(target, 'node_modules');
+  const { mkdir, writeFile } = await import('node:fs/promises');
+  await mkdir(targetModules, { recursive: true });
+  const copiedTop = new Set(['react', 'react-dom', 'typescript', 'vite', '@types', '@openlup']);
+  for (const entry of await readdir(repoNodeModules)) {
+    if (copiedTop.has(entry)) continue;
+    await symlink(join(repoNodeModules, entry), join(targetModules, entry), 'dir');
+  }
+  for (const name of ['react', 'react-dom', 'typescript', 'vite', '@types/react', '@types/react-dom', '@types/node', '@types/pg', '@openlup/core', '@openlup/outbox', '@openlup/platform']) {
+    const dst = join(targetModules, name);
+    await mkdir(join(dst, '..'), { recursive: true });
+    await cp(join(repoNodeModules, name), dst, { recursive: true, dereference: true });
+  }
+  const pkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'));
+  const lockPackages: Record<string, unknown> = {
+    '': { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies, devDependencies: pkg.devDependencies },
+  };
+  for (const name of ['react', 'react-dom', '@types/react', '@types/react-dom', 'typescript', 'vite']) {
+    const depPkg = JSON.parse(await readFile(join(targetModules, name, 'package.json'), 'utf8'));
+    lockPackages[`node_modules/${name}`] = { version: depPkg.version };
+    if (pkg.dependencies?.[name]) pkg.dependencies[name] = depPkg.version;
+    if (pkg.devDependencies?.[name]) pkg.devDependencies[name] = depPkg.version;
+  }
+  await writeFile(join(target, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
+  await writeFile(join(target, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: lockPackages }, null, 2) + '\n');
+
+  const typecheck = spawnSync(process.execPath, ['_managed/client-unit.mjs', 'typecheck'], { cwd: target, encoding: 'utf8' });
+  assert.equal(typecheck.status, 0, typecheck.stderr + typecheck.stdout);
+
+  const build = spawnSync(process.execPath, ['_managed/client-unit.mjs', 'build'], { cwd: target, encoding: 'utf8' });
+  assert.equal(build.status, 0, build.stderr + build.stdout);
+  assert.equal(existsSync(join(target, 'dist/index.html')), true);
+  assert.equal(existsSync(join(target, 'owned/client/dist/index.html')), true);
+  assert.equal(existsSync(join(target, 'owned/client/dist-server/entry-server.js')), true);
+});
+
+test('projectToSkeletonSnapshot upgrades _managed/ files with zero conflicts while preserving owned files and package.json', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-upgrade-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const target = join(scratch, 'store');
+  execFileSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), target, '--skeleton'], { stdio: 'pipe' });
+
+  const ownership = JSON.parse(await readFile(join(starterRoot, 'ownership.json'), 'utf8')) as {
+    managed: string[];
+    sourceMappings?: Record<string, string>;
+  };
+  const rawFiles: Record<string, string> = {};
+  for (const rel of ownership.managed) {
+    const originPath = ownership.sourceMappings?.[rel] ?? rel;
+    rawFiles[rel] = await readFile(resolve(starterRoot, originPath), 'utf8');
+  }
+  const fromSnap = projectToSkeletonSnapshot({ version: '1.11.0', files: rawFiles });
+  const nextRaw = { ...rawFiles, 'README.md': `${rawFiles['README.md']}\n<!-- upgraded -->\n` };
+  const toSnap = projectToSkeletonSnapshot({ version: '1.12.0', files: nextRaw });
+
+  // Customize merchant-owned package.json and owned/copy.ts
+  const { writeFile, realpath } = await import('node:fs/promises');
+  const merchantPkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'));
+  merchantPkg.dependencies = { ...merchantPkg.dependencies, 'merchant-ui-kit': '^1.0.0' };
+  await writeFile(join(target, 'package.json'), JSON.stringify(merchantPkg, null, 2) + '\n');
+  const customCopy = `${await readFile(join(target, 'owned/copy.ts'), 'utf8')}\n// merchant custom copy\n`;
+  await writeFile(join(target, 'owned/copy.ts'), customCopy);
+
+  const canonicalTarget = await realpath(target);
+  const schema = { min: 0, max: 0 };
+  const plan = await planAppUpgrade({
+    root: canonicalTarget,
+    from: { ...fromSnap, schema },
+    to: { ...toSnap, schema },
+    schemaVersion: 0,
+  });
+  assert.deepEqual(plan.conflicts, []);
+
+  const applied = await applyAppUpgrade({
+    root: canonicalTarget,
+    from: { ...fromSnap, schema },
+    to: { ...toSnap, schema },
+    schemaVersion: 0,
+  });
+  assert.ok(applied.applied.includes('README.md'));
+  assert.equal((await readFile(join(target, 'owned/copy.ts'), 'utf8')), customCopy);
+  const afterPkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'));
+  assert.equal(afterPkg.dependencies['merchant-ui-kit'], '^1.0.0');
+});
+
+test('lifecycle scaffold skeleton creates an independent thin skeleton directory', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-lifecycle-skeleton-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const target = join(scratch, 'my-store');
+  const res = spawnSync(process.execPath, [resolve(starterRoot, 'lifecycle.mjs'), 'scaffold', 'skeleton', target], {
+    cwd: starterRoot,
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  assert.equal(existsSync(join(target, '_managed/host/server.ts')), true);
+  assert.equal(existsSync(join(target, 'owned/store.config.ts')), true);
+  assert.equal(existsSync(join(target, 'owned/client/src/main.tsx')), true);
+  void cp;
+});

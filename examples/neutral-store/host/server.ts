@@ -29,9 +29,9 @@ import type { createFixtureHost } from './fixture-mode.ts';
 
 const paymentElementPath = '/api/payment-element.js';
 const fixturePaymentElement = '/assets/fixture-payment-element.js';
-const fixturePaymentRoot = fileURLToPath(new URL('../.context/fixture-browser', import.meta.url));
+const fixturePaymentRoot = resolve(applicationRoot, '.context/fixture-browser');
 const fixturePaymentFile = resolve(fixturePaymentRoot, 'fixture-payment-element.js');
-const defaultStaticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
+const defaultStaticRoot = resolve(applicationRoot, 'dist');
 type ApplicationMode = { dataMode: 'preview' | 'database' }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
 const rawHostArgs = process.argv.slice(2);

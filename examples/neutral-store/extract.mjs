@@ -8,7 +8,9 @@ import { readCurrentPackManifest } from '../../scripts/packages/pack-manifest-in
 const releasedExtractionSchemaVersion = 2;
 /** Run this file from an exact downloaded source archive, not from an installed package. */
 const options = new Map();
-const [directory, ...extra] = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const skeleton = rawArgs.includes('--skeleton');
+const [directory, ...extra] = rawArgs.filter(arg => arg !== '--skeleton');
 for (let i = 0; i < extra.length; i += 2) {
   const flag = extra[i], value = extra[i + 1];
   if (!['--mode', '--set-version', '--source-revision', '--manifest', '--lockfile', '--source', '--reason', '--provider-qualification'].includes(flag)
@@ -86,6 +88,14 @@ let identity;
 let lockBytes;
 const applicationPath = resolve(source, 'package.json');
 const application = await json(applicationPath);
+if (skeleton) {
+  if (mode || qualification) throw new Error('starter_extract_arguments_invalid');
+  const { extractSkeleton } = await import('./skeleton-extract.mjs');
+  await extractSkeleton({ source, target, provenance, application });
+  console.log(`Created thin storefront skeleton: ${relative(process.cwd(), target) || target}`);
+  console.log('Read README.md before installing. Local candidates are not published releases.');
+  process.exit(0);
+}
 const profile = application.providerQualification;
 delete application.providerQualification;
 if (qualification) {

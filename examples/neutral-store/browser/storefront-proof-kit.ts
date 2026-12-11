@@ -15,7 +15,6 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
 import type { APIRequestContext, Page } from '@playwright/test';
 import pg from 'pg';
 import {
@@ -26,7 +25,7 @@ import {
   digestStorefrontFiles, parseStorefrontProofFile, parseStorefrontVerdict, storefrontSellStatus,
   type StorefrontProofFile, type StorefrontVerdict,
 } from '@openlup/platform/lifecycle';
-import { parseClientUnit, proofPath, type ClientUnit } from '../client-unit.mjs';
+import { applicationRoot, managedRoot, parseClientUnit, proofPath, type ClientUnit } from '../client-unit.mjs';
 import { assertSurfaceClients, inspectClientBuild, inspectClientBuilds, proofClientForPath, surfaceClient } from '../host/client-builds.ts';
 import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-states.ts';
 import { installationFinding, refusal } from '../shared/refusals.ts';
@@ -36,7 +35,7 @@ import type { Operation } from '../shared/api.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { installExternalGateImportGuard } from './external-gate-guard.ts';
 
-installExternalGateImportGuard(fileURLToPath(new URL('..', import.meta.url)));
+installExternalGateImportGuard(applicationRoot);
 
 /** The owned proof file, relative to the application root. */
 export { proofPath };
@@ -169,7 +168,8 @@ export const fixtureRecheck = (scenario: string, width: number) => `npm run proo
 
 export const storefrontHostAddress = String.raw`http://127\.0\.0\.1:\d+`;
 export function storefrontHostArgs(configuration: string, fixture: boolean): string[] {
-  return ['--experimental-strip-types', 'host/server.ts', '--configuration', configuration, '--port', '0', '--listen', '127.0.0.1',
+  const hostEntry = managedRoot === applicationRoot ? 'host/server.ts' : '_managed/host/server.ts';
+  return ['--experimental-strip-types', hostEntry, '--configuration', configuration, '--port', '0', '--listen', '127.0.0.1',
     ...(fixture ? ['--data-mode', 'fixture'] : [])];
 }
 

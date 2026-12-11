@@ -430,13 +430,18 @@ export async function starterUpgrade(launcherRoot, argv, loadOrigin, lifecycle, 
   if (!flags.candidate && !pins?.[to]) {
     try { pins = { ...pins, ...await platformPins(to, fetcher) }; } catch { /* The carrier refusal names the expected locations. */ }
   }
-  const before = await releasedSnapshot(from, pins, fetcher, true, recheck);
+  const rawBefore = await releasedSnapshot(from, pins, fetcher, true, recheck);
   if (!flags.candidate && from !== to && from.localeCompare(to, 'en', { numeric: true }) > 0)
     refuse('starter_upgrade_arguments_invalid', '--to', `The target ${to} precedes the current starter ${from}.`, recheck);
   const candidate = flags.candidate ? await localCandidate(resolve(flags.candidate), to, recheck) : undefined;
-  const after = candidate?.snapshot ?? (from === to ? before : await releasedSnapshot(to, pins, fetcher, false, recheck));
-  if (!Object.hasOwn(after.files, 'starter-upgrade.mjs') && (from !== to || flags.rehearse))
-    refuse('starter_upgrade_carrier_invalid', 'starter-upgrade.mjs', `The target ${to} does not carry the starter upgrade command.`, recheck);
+  const rawAfter = candidate?.snapshot ?? (from === to ? rawBefore : await releasedSnapshot(to, pins, fetcher, false, recheck));
+  const isSkeleton = record.profile === 'skeleton';
+  const { projectToSkeletonSnapshot } = isSkeleton ? await import('./skeleton-extract.mjs') : { projectToSkeletonSnapshot: s => s };
+  const before = isSkeleton ? projectToSkeletonSnapshot(rawBefore) : rawBefore;
+  const after = isSkeleton ? projectToSkeletonSnapshot(rawAfter) : rawAfter;
+  const upgradeEntry = isSkeleton ? '_managed/starter-upgrade.mjs' : 'starter-upgrade.mjs';
+  if (!Object.hasOwn(after.files, upgradeEntry) && (from !== to || flags.rehearse))
+    refuse('starter_upgrade_carrier_invalid', upgradeEntry, `The target ${to} does not carry the starter upgrade command.`, recheck);
   const input = platformInput(root, before, after);
   const restore = flags.restore !== undefined ? { path: flags.restore } : flags['restore-line-endings'] ? { lineEndings: true } : undefined;
   const plan = conflictPlan(await lifecycle.planAppUpgrade(restore ? { ...input, restore } : input), input, command);
