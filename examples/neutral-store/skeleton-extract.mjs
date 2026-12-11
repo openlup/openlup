@@ -70,6 +70,7 @@ const ownedBundles = {
     'owned/fulfillment-adapter.ts',
     'owned/invoice-provider.ts',
     'owned/tax-adapter.ts',
+    'owned/demo-seed.ts',
   ],
   'owned/host-mount.ts': ['owned/host-mount.ts'],
 };
@@ -93,6 +94,7 @@ const ownedShimTargets = {
   'settings-host.ts': 'policies.ts',
   'payment-rail.ts': 'payment-rail.ts',
   'adapters.ts': 'adapters.ts',
+  'demo-seed.ts': 'adapters.ts',
   'email-transport.ts': 'adapters.ts',
   'fulfillment-adapter.ts': 'adapters.ts',
   'invoice-provider.ts': 'adapters.ts',
@@ -317,8 +319,49 @@ export function projectToSkeletonSnapshot(snapshot) {
   for (const [shim, target] of Object.entries(ownedShimTargets)) {
     projected[`_managed/owned/${shim}`] = `export * from '../../owned/${target}';\n`;
   }
-  projected['_managed/owned/demo-seed.ts'] = "export * from '../installation/demo-seed.ts';\n";
-  projected['_managed/owned/fragments.ts'] = "export * from '../client/fragments.ts';\n";
+  projected['_managed/owned/fragments.ts'] = [
+    "import type { Product } from '../shared/config.ts';",
+    "import type { OfferQuote } from '../shared/offer.ts';",
+    "import type { PageContext } from '../client/context.ts';",
+    'export interface CustomizationFragments {',
+    '  offerIntro(context: PageContext): HTMLElement;',
+    '  productCard(context: PageContext, product: Product): HTMLElement;',
+    '  checkoutSummary(context: PageContext, quote: OfferQuote): HTMLElement;',
+    '}',
+    "const empty = () => document.createElement('div');",
+    'export const fragments: CustomizationFragments = { offerIntro: empty, productCard: empty, checkoutSummary: empty };',
+    '',
+  ].join('\n');
+  projected['_managed/owned/catalogue-rules.cjs'] = [
+    "/** @type {import('@openlup/platform/catalog').CatalogPublicationRulesModule} */",
+    'module.exports = {',
+    '  validateContent(content) {',
+    '    const publication = content?.schemaVersion === 1 && content?.presentation !== undefined;',
+    '    const title = publication ? content.presentation?.title : content?.title;',
+    "    return typeof title === 'string' && title.trim() ? [] : [{ path: publication ? 'presentation.title' : 'title', code: 'title_required' }];",
+    '  },',
+    '  validateProduct: () => [],',
+    '  identifyDocument(value) {',
+    "    if (!value || typeof value.schemaId !== 'string' || typeof value.documentRef !== 'string' || typeof value.productSlug !== 'string' || !Number.isSafeInteger(value.revisionNo)) return null;",
+    "    const { schemaId, documentRef, productSlug, revisionNo, name } = value;",
+    "    return { schemaId, documentRef, productSlug, revisionNo, ...(typeof name === 'string' ? { name } : {}) };",
+    '  },',
+    '  inspectDocument(text) {',
+    '    let value;',
+    '    try { value = JSON.parse(text); } catch { return null; }',
+    '    const identity = this.identifyDocument(value);',
+    '    return identity && { ...identity, canonicallyEncoded: canonical(value) === text };',
+    '  },',
+    '  matchesDocument: (value, text) => canonical(value) === text,',
+    '  deriveSkuFacts: () => ({}),',
+    "  classifySkuChange: () => 'inconclusive',",
+    '};',
+    'function canonical(value) {',
+    "  return JSON.stringify(value, (_key, entry) => entry && typeof entry === 'object' && !Array.isArray(entry)",
+    '    ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry);',
+    '}',
+    '',
+  ].join('\n');
   projected['_managed/owned/host-policy.json'] = '{}\n';
   if (Object.hasOwn(snapshot.files, 'lifecycle')) {
     projected['_managed/lifecycle'] = snapshot.files['lifecycle'];
@@ -346,7 +389,7 @@ export function projectToSkeletonSnapshot(snapshot) {
   return { ...snapshot, files: projected };
 }
 
-export async function extractSkeleton({ source, target, provenance, application }) {
+export async function extractSkeleton({ source, target, provenance, application, readManagedFile }) {
   const ownership = JSON.parse(await readFile(resolve(source, 'ownership.json'), 'utf8'));
   const templateManifest = JSON.parse(await readFile(resolve(source, 'templates/owned-client/manifest.json'), 'utf8'));
   const write = async (rel, content, mode = 0o644) => {
@@ -393,8 +436,10 @@ export async function extractSkeleton({ source, target, provenance, application 
   // 4. Write merchant-owned package.json wired to _managed/ entrypoints
   const pkg = structuredClone(application);
   delete pkg.providerQualification;
+  const inheritedScripts = { ...pkg.scripts };
+  delete inheritedScripts['provider:qualify'];
   pkg.scripts = {
-    ...pkg.scripts,
+    ...inheritedScripts,
     dev: 'node _managed/dev.mjs',
     'dev:fixture': 'node _managed/dev.mjs --data-mode fixture',
     start: 'node _managed/host/server.ts',
@@ -402,9 +447,11 @@ export async function extractSkeleton({ source, target, provenance, application 
     'build:fixture': 'node _managed/client-unit.mjs build:fixture',
     typecheck: 'node _managed/client-unit.mjs typecheck',
     test: 'node _managed/client-unit.mjs test',
+    'test:browser': 'playwright test --config _managed/playwright.config.ts',
+    settings: 'openlup settings --app ./_managed/owned/settings-host.ts',
     'proof:fixture': 'node lifecycle.mjs proof fixture',
     'proof:postgres': 'node lifecycle.mjs proof postgres',
-    'publish-gate': 'node lifecycle.mjs publish-gate',
+    'proof:target': 'node lifecycle.mjs proof target',
     'states:sheet': 'node --experimental-strip-types _managed/browser/states-sheet.ts',
     verify: 'node lifecycle.mjs verify',
     upgrade: 'node lifecycle.mjs upgrade',
@@ -415,19 +462,16 @@ export async function extractSkeleton({ source, target, provenance, application 
   const rawManagedFiles = {};
   for (const path of ownership.managed) {
     const originPath = ownership.sourceMappings?.[path] ?? path;
-    rawManagedFiles[path] = await readFile(resolve(source, originPath), 'utf8');
+    const origin = resolve(source, originPath);
+    rawManagedFiles[path] = readManagedFile
+      ? await readManagedFile(path, origin)
+      : await readFile(origin, 'utf8');
   }
   const projected = projectToSkeletonSnapshot({ version: provenance.setVersion, files: rawManagedFiles });
   for (const [rel, content] of Object.entries(projected.files)) {
     const mode = rel === 'lifecycle' || rel === '_managed/lifecycle' ? 0o755 : 0o644;
     await write(rel, content, mode);
   }
-  await copyFile(resolve(source, 'owned/catalogue-rules.cjs'), resolve(target, '_managed/owned/catalogue-rules.cjs'));
-  await copyFile(resolve(source, 'owned/demo-seed.ts'), resolve(target, '_managed/installation/demo-seed.ts'));
-  await write(
-    '_managed/client/fragments.ts',
-    (await readFile(resolve(source, 'owned/fragments.ts'), 'utf8')).replaceAll('../client/', './'),
-  );
   await write('.starter-origin.json', JSON.stringify({
     schemaVersion: 1,
     kind: provenance.kind,

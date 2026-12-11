@@ -7,7 +7,7 @@ import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-export const managedRoot = fileURLToPath(new URL('.', import.meta.url));
+export const managedRoot = dirname(fileURLToPath(import.meta.url));
 export const applicationRoot = basename(managedRoot) === '_managed' ? dirname(managedRoot) : managedRoot;
 export const proofPath = 'owned/storefront-proof.json';
 export const ownedAssetPrefix = '/_owned-client';
@@ -284,10 +284,11 @@ function compileClient(root, task, unit, tools) {
     writeFileSync(registration, 'export {};\n');
   }
   // An isolated client sees the augmentation only when its declaration is reachable from transport.
-  const opTypesDecl = existsSync(resolve(staging, '_managed/shared/operation-types.d.ts'))
+  const isManagedLayout = existsSync(resolve(staging, '_managed/shared/operation-types.d.ts'));
+  const opTypesDecl = isManagedLayout
     ? resolve(staging, '_managed/shared/operation-types.d.ts')
     : resolve(staging, 'shared/operation-types.d.ts');
-  const opImport = opTypesDecl.includes(`${sep}_managed${sep}`) ? '../../owned/host-mount.js' : '../owned/operation-types.js';
+  const opImport = isManagedLayout ? '../../owned/host-mount.js' : '../owned/operation-types.js';
   appendFileSync(opTypesDecl, `\nimport type {} from '${opImport}';\n`);
   // Stage on the same filesystem and replace complete files while other client tasks read them.
   publishDeclarations(staging, output);

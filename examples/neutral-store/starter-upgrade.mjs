@@ -315,7 +315,7 @@ async function proof(root, tier, upgrade, baseline, lifecycle, recheck, candidat
   );
   const phases = [
     ['package install', () => subprocess(root, 'npm', [candidateLockMatches ? 'ci' : 'install', '--no-audit', '--no-fund'], processEnvironment)],
-    ['owned client install', () => node(['client-unit.mjs', 'install'])],
+    ['owned client install', () => node([existsSync(join(root, '_managed/client-unit.mjs')) ? '_managed/client-unit.mjs' : 'client-unit.mjs', 'install'])],
     ['fixture proof', () => prove('fixture', 'fixture_preview')],
     ...(tier === 'postgres' ? [['PostgreSQL proof', () => prove('postgres', 'postgres_sandbox')]] : []),
   ];

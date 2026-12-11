@@ -396,7 +396,7 @@ if (command === 'refusals') {
     const { prepareDemonstrationQuoteKey } = await import('./installation/install.ts');
     const keyFile = await freshRuntimeRead(runtimeConnectionString(options.databaseUrl),
       connection => prepareDemonstrationQuoteKey(connection, resolve(root, '.context')));
-    process.argv = [process.execPath, resolve(root, 'host/server.ts'), ...args,
+    process.argv = [process.execPath, resolve(moduleDir, 'host/server.ts'), ...args,
       '--quote-acceptance-key-file', keyFile];
     await import('./host/server.ts');
   } catch (error) {
@@ -508,7 +508,7 @@ if (command === 'refusals') {
       if (args.slice(1).some(arg => /^--(?:app|database-url|database-password-fd)(?:=|$)/u.test(arg)))
         throw starterDiagnostic('starter_argument_unknown');
       const child = spawn(resolve(root, 'node_modules/.bin/openlup'),
-        ['settings', ...args, '--app', './owned/settings-host.ts', '--database-url', runtimeUrl, '--database-password-fd', '3'],
+        ['settings', ...args, '--app', `./${managedPrefix}owned/settings-host.ts`, '--database-url', runtimeUrl, '--database-password-fd', '3'],
         { cwd: root, stdio: ['inherit', 'inherit', 'inherit', 'pipe'] });
       child.stdio[3].on('error', () => {});
       child.stdio[3].end(line);
@@ -584,7 +584,7 @@ if (command === 'refusals') {
   try { await access(binary); }
   catch { throw new Error('starter_installed_verify_unavailable'); }
   const explicitApp = args.some(arg => arg === '--app' || arg.startsWith('--app='));
-  delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', './verification-input.ts'])]);
+  delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', `./${managedPrefix}verification-input.ts`])]);
 } else if (command === 'upgrade') {
   if (['plan', 'apply', 'impact'].includes(args[0])) {
     const binary = resolve(root, 'node_modules/.bin/openlup');
@@ -1584,7 +1584,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     } else if (!options.staticRoot) {
       enter('build');
       // Name the store's config explicitly so Vite uses its payment-element mapping.
-      await child('npx', ['--no', '--', 'vite', 'build', '--config', resolve(application, 'vite.config.ts')]);
+      await child('npx', ['--no', '--', 'vite', 'build', '--config', resolve(moduleDir, 'vite.config.ts')]);
     }
     const entries = [];
     const installed = Object.values(configurations).filter(config => !options.configurations || options.configurations.includes(config.id));

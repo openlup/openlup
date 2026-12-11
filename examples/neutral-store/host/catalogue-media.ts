@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { PRODUCT_MEDIA_LIMITS, type CatalogDraftMediaClaimV3 } from '@openlup/platform/catalog/contracts';
+import { applicationRoot } from '../client-unit.mjs';
 import { starterMediaReferenceSchema } from '../shared/catalogue-presentation.ts';
 
-const publicDirectory = fileURLToPath(new URL('../public/', import.meta.url));
+const publicDirectory = resolve(applicationRoot, 'public');
 
 export async function digestStarterMedia(reference: unknown, directory = publicDirectory): Promise<string | false | null> {
   const admitted = starterMediaReferenceSchema.safeParse(reference);

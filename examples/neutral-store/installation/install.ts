@@ -12,7 +12,7 @@ import { CatalogDefinitionInstallError, catalogPackInstallIssues, catalogPackIss
 import { constants, readFileSync } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { applicationRoot } from '../client-unit.mjs';
 import { readQuoteAcceptanceKeyring } from '../host/quote-secret.ts';
 import { mountedRuntimeLine, runtimeMounted } from '../host/runtime-database.ts';
 import { demonstrationMarker, demonstrationMarkerQuery, isDemonstrationMarker } from '../host/demonstration-marker.ts';
@@ -618,7 +618,7 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
     if (status.pending.length) throw new Error('starter_installation_incomplete');
     if (runtimePassword) await provisionRuntimeVerifier(bootstrap, runtimePassword);
     await provisionDemonstrationPublicationPassword(bootstrap,
-      fileURLToPath(new URL('../.context/catalogue-builds/.publication-password', import.meta.url)));
+      resolve(applicationRoot, '.context/catalogue-builds/.publication-password'));
     progress.write(JSON.stringify({ migrations: status.applied.length, newlyApplied: applied.applied.length }) + '\n');
   }, () => bootstrap.end());
   const connection = new pg.Client({ host: socket, database, user: installRole });

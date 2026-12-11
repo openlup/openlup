@@ -44,6 +44,30 @@ test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _manage
   assert.equal(existsSync(join(target, '_managed/client/pages/account.ts')), false);
   assert.equal(existsSync(join(target, '_managed/client/pages/operator.ts')), true);
 
+  // Managed header parity, ownership tracking, and skeleton package.json scripts.
+  const hostServerHead = (await readFile(join(target, '_managed/host/server.ts'), 'utf8')).split('\n')[0] ?? '';
+  assert.match(hostServerHead, /^\/\/ Managed by OpenLup\./u);
+  const skeletonOwnership = JSON.parse(await readFile(join(target, 'ownership.json'), 'utf8')) as { managed: string[] };
+  const managedSet = new Set(skeletonOwnership.managed);
+  const walkManaged = async (dir: string, prefix: string): Promise<string[]> => {
+    const out: string[] = [];
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const rel = `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) out.push(...await walkManaged(join(dir, entry.name), rel));
+      else out.push(rel);
+    }
+    return out;
+  };
+  for (const rel of await walkManaged(join(target, '_managed'), '_managed')) {
+    assert.ok(managedSet.has(rel), `untracked _managed file: ${rel}`);
+  }
+  const initialPkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
+  assert.equal(initialPkg.scripts['publish-gate'], undefined);
+  assert.equal(initialPkg.scripts['provider:qualify'], undefined);
+  assert.equal(initialPkg.scripts['proof:target'], 'node lifecycle.mjs proof target');
+  assert.equal(initialPkg.scripts['test:browser'], 'playwright test --config _managed/playwright.config.ts');
+  assert.equal(initialPkg.scripts.settings, 'openlup settings --app ./_managed/owned/settings-host.ts');
+
   // Pre-scaffolded owned/client and proof declaration cover shopper routes.
   const proof = JSON.parse(await readFile(join(target, 'owned/storefront-proof.json'), 'utf8'));
   assert.equal(proof.host?.client?.directory, 'owned/client');
@@ -91,19 +115,19 @@ test('projectToSkeletonSnapshot upgrades _managed/ files with zero conflicts whi
   const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-upgrade-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const target = join(scratch, 'store');
+  const standard = join(scratch, 'standard');
   execFileSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), target, '--skeleton'], { stdio: 'pipe' });
+  execFileSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), standard], { stdio: 'pipe' });
 
   const ownership = JSON.parse(await readFile(join(starterRoot, 'ownership.json'), 'utf8')) as {
     managed: string[];
-    sourceMappings?: Record<string, string>;
   };
-  const rawFiles: Record<string, string> = {};
+  const headeredFiles: Record<string, string> = {};
   for (const rel of ownership.managed) {
-    const originPath = ownership.sourceMappings?.[rel] ?? rel;
-    rawFiles[rel] = await readFile(resolve(starterRoot, originPath), 'utf8');
+    headeredFiles[rel] = await readFile(resolve(standard, rel), 'utf8');
   }
-  const fromSnap = projectToSkeletonSnapshot({ version: '1.11.0', files: rawFiles });
-  const nextRaw = { ...rawFiles, 'README.md': `${rawFiles['README.md']}\n<!-- upgraded -->\n` };
+  const fromSnap = projectToSkeletonSnapshot({ version: '1.11.0', files: headeredFiles });
+  const nextRaw = { ...headeredFiles, 'README.md': `${headeredFiles['README.md']}\n<!-- upgraded -->\n` };
   const toSnap = projectToSkeletonSnapshot({ version: '1.12.0', files: nextRaw });
 
   // Customize merchant-owned package.json and owned/copy.ts
@@ -148,5 +172,22 @@ test('lifecycle scaffold skeleton creates an independent thin skeleton directory
   assert.equal(existsSync(join(target, '_managed/host/server.ts')), true);
   assert.equal(existsSync(join(target, 'owned/store.config.ts')), true);
   assert.equal(existsSync(join(target, 'owned/client/src/main.tsx')), true);
+
+  // Refusals: --skeleton rejects --mode and scaffold skeleton rejects non-empty directory.
+  const modeRefusal = spawnSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), join(scratch, 'bad'), '--skeleton', '--mode', 'candidate'], {
+    encoding: 'utf8',
+  });
+  assert.notEqual(modeRefusal.status, 0);
+  const nonEmptyRefusal = spawnSync(process.execPath, [resolve(starterRoot, 'lifecycle.mjs'), 'scaffold', 'skeleton', target], {
+    cwd: starterRoot,
+    encoding: 'utf8',
+  });
+  assert.notEqual(nonEmptyRefusal.status, 0);
+
+  // applicationRoot has no trailing slash so Playwright testIgnore regexes match .context/ paths.
+  const { applicationRoot } = await import(new URL('../client-unit.mjs', import.meta.url).href) as { applicationRoot: string };
+  assert.equal(applicationRoot.endsWith('/'), false);
+  const escaped = applicationRoot.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  assert.equal(new RegExp(`^${escaped}/(?:\\.context|dist|artifacts)/`, 'u').test(`${applicationRoot}/.context/foo.spec.ts`), true);
   void cp;
 });
