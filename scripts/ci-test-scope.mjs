@@ -83,8 +83,8 @@ const ROOT_DOC_SET = new Set(ROOT_DOC_FILES);
 // Review each row against every actual repository read in its import closure;
 // see CONTRIBUTING.md#extend-tooling-selection-conservatively.
 // Keep scripts/packages/platform-agent-guide.test.ts unlisted: it always runs outbox/platform docs:check.
-// Keep scripts/agent-review-derived.test.ts unlisted: it runs Docker-free derived landing checks and readDocumentationState over all tracked paths.
-// Keep scripts/preflight-integration.test.ts unlisted: it clones HEAD and runs full-repo preflight -- --fast (publication, neutrality, ast-grep, filewide-ignore and guide-check tree scans).
+// Keep scripts/agent-review-derived.test.ts and scripts/agent-review-derived-{carriers,notes,slots}.test.ts unlisted: they run Docker-free derived landing checks and readDocumentationState over all tracked paths.
+// Keep scripts/preflight-integration.test.ts and scripts/preflight-integration-{cold-api,settings-cold,settings}.test.ts unlisted: they clone HEAD and run full-repo preflight -- --fast (publication, neutrality, ast-grep, filewide-ignore and guide-check tree scans).
 // Keep scripts/packages/generate-release-bom.test.ts unlisted: it scans every *.md file anywhere in the repository.
 const NATIVE_STORE_CATALOG_SHARED_INPUTS = [
   'tests/postgres/nativeStoreForwardCatalog.shared.ts',
@@ -182,91 +182,22 @@ const STATIC_TOOLING_INPUTS = {
     'tests/helpers/postgresContainer.ts',
     'server/adapters/postgres/',
   ], // Real Docker landing:merge + installation-inventory-refresh.ts witness (builds core/outbox/platform, syncs SQL/source-map, refreshes 5 PG inventories).
-  'scripts/agent-review-derived-carriers.test.ts': [
-    'db/platform/migrations/',
-    'supabase/migrations/',
-    'packages/',
-    'examples/neutral-store/',
-    'config/platform-migration-manifest.json',
-    'config/reviewed-platform-forwards.json',
-    'config/openlup-publication-catalog.json',
-    'config/openlup-packages.json',
-    'config/ci-images.json',
-    'docs/platform/SOURCE_MAP.md',
-    'src/lib/coreDomains.ts',
-  ], // Derived landing carrier/package-change witnesses; replayed 0-miss over 25 failed PR CI runs.
-  'scripts/agent-review-derived-notes.test.ts': [
-    'db/platform/migrations/',
-    'supabase/migrations/',
-    'packages/',
-    'examples/neutral-store/',
-    'config/platform-migration-manifest.json',
-    'config/reviewed-platform-forwards.json',
-    'config/openlup-publication-catalog.json',
-    'config/openlup-packages.json',
-    'config/ci-images.json',
-    'docs/platform/SOURCE_MAP.md',
-    'src/lib/coreDomains.ts',
-  ], // Derived landing note/receipt witnesses; replayed 0-miss over 25 failed PR CI runs.
   'scripts/agent-review-derived-reslot-overlap.test.ts': [
     'db/platform/migrations/',
     'supabase/migrations/',
     'packages/',
-    'examples/neutral-store/',
     'config/platform-migration-manifest.json',
     'config/reviewed-platform-forwards.json',
     'config/openlup-publication-catalog.json',
     'config/openlup-packages.json',
-    'config/ci-images.json',
-    'docs/platform/SOURCE_MAP.md',
-    'src/lib/coreDomains.ts',
-  ], // Derived landing reslot/overlap SQL witnesses; replayed 0-miss over 25 failed PR CI runs.
-  'scripts/agent-review-derived-slots.test.ts': [
-    'db/platform/migrations/',
-    'supabase/migrations/',
-    'packages/',
-    'examples/neutral-store/',
-    'config/platform-migration-manifest.json',
-    'config/reviewed-platform-forwards.json',
-    'config/openlup-publication-catalog.json',
-    'config/openlup-packages.json',
-    'config/ci-images.json',
-    'docs/platform/SOURCE_MAP.md',
-    'src/lib/coreDomains.ts',
-  ], // Derived landing slot-planner witnesses; replayed 0-miss over 25 failed PR CI runs.
-  'scripts/preflight-integration-cold-api.test.ts': [
-    'db/platform/migrations/',
-    'packages/',
-    'examples/neutral-store/',
-    'config/openlup-publication-catalog.json',
-    'config/openlup-packages.json',
-    'config/platform-migration-manifest.json',
-    'config/reviewed-platform-forwards.json',
-    'config/ci-images.json',
-    'docs/platform/SOURCE_MAP.md',
-  ], // Cold API/publication fast-preflight witness (unlisted preflight-integration.test.ts stays canary); 0-miss over 25 failed PR CI runs.
-  'scripts/preflight-integration-settings-cold.test.ts': [
-    'db/platform/migrations/',
-    'packages/',
-    'examples/neutral-store/',
-    'config/openlup-publication-catalog.json',
-    'config/openlup-packages.json',
-    'config/platform-migration-manifest.json',
-    'config/reviewed-platform-forwards.json',
-    'config/ci-images.json',
-    'docs/platform/SOURCE_MAP.md',
-  ], // Cold settings-catalogue fast-preflight witness; 0-miss over 25 failed PR CI runs.
-  'scripts/preflight-integration-settings.test.ts': [
-    'db/platform/migrations/',
-    'packages/',
-    'examples/neutral-store/',
-    'config/openlup-publication-catalog.json',
-    'config/openlup-packages.json',
-    'config/platform-migration-manifest.json',
-    'config/reviewed-platform-forwards.json',
-    'config/ci-images.json',
-    'docs/platform/SOURCE_MAP.md',
-  ], // Warm-seeded settings-catalogue fast-preflight witness; 0-miss over 25 failed PR CI runs.
+    'config/ci-postgres-suite-closures.json',
+    'config/vitest-shard-weights.json',
+    'docs/platform/AGENT_GUIDE.md',
+    'tests/postgres/current-installation-inventory.json',
+    'README.md',
+    'CONTRIBUTING.md',
+    'AGENTS.md',
+  ], // Projected read-tree --empty Git fixture retaining only explicit SQL, registry, package and doc-pointer inputs.
   'scripts/agent-review-queue.test.ts': [...AGENT_REVIEW_QUEUE_SCRIPTS, 'scripts/agent-review-queue-planner.mjs', 'scripts/merge-queue-check-arm.mjs', 'scripts/dco-signoff-check.ts', 'scripts/merge-queue-churn.mjs'], // Synthetic Git repositories and recorded transport.
   'scripts/agent-review-gate.test.ts': [...AGENT_REVIEW_QUEUE_SCRIPTS], // Real-Git witnesses of the session CLI and hosted admission.
   'scripts/agent-review-registry.test.ts': ['config/ci-postgres-suite-closures.json', 'config/openlup-publication-catalog.json', 'config/vitest-shard-weights.json', 'packages/platform/test/packageBoundary.test.ts', ...AGENT_REVIEW_QUEUE_SCRIPTS], // Closed-registry union and review-economy fixtures reading REGISTRY_PATHS.
