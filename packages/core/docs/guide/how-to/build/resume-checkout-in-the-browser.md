@@ -614,13 +614,21 @@ changed-payload-policy, client-event-reporter and `StorageFailurePolicy` binding
 functions (`checkPendingResume`, `decidePendingResume`, `applyPendingResume`) with
 `PendingResumeDecision`, and the controller (`createPurchaseContinuation`,
 `isLateCreatePending`, `PurchaseContinuation`, `PurchaseContinuationBindings`,
-`PurchaseContinuationSnapshot`) follow the stable policy.
+`PurchaseContinuationSnapshot`), the display amounts (`DisplayAmount`,
+`toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `formatDecimalAmount`,
+`toReportingNumber`), quote projections and sessions (`QuoteView`,
+`quoteViewSchema`, `QuoteDisclosure`, `QuoteDisclosureKind`,
+`QuoteNotAcceptableReason`, `projectQuoteView`, `createQuoteSession`,
+`QuoteSession`, `QuoteSessionBindings`, `QuoteSessionSnapshot`), and
+subscription action availability (`evaluateSubscriptionActionAvailability`,
+`subscriptionFactsSchema`, `SubscriptionFacts`, `SubscriptionActionPolicy`,
+`SubscriptionActionAvailability`, `SubscriptionLifecycleStatus`,
+`SubscriptionActionName`) follow the stable policy.
 Every other symbol of the entry is tagged `@experimental` and may still change
-in a minor release, among them `storefrontAnchor`, the payment-element
-bindings (`attachPaymentElement`, `PaymentElementBinding` and its view/result
-types), display amounts (`DisplayAmount`, `toDisplayAmount`, `displayAmountSchema`,
-`formatAmount`, `toReportingNumber`), quote projections (`QuoteView`,
-`quoteViewSchema`, `projectQuoteView`), and quote sessions (`createQuoteSession`). `@openlup/platform/lifecycle` is an
+in a minor release, namely `storefrontAnchor` (`StorefrontAnchor`,
+`StorefrontValueName`) and the payment-element bindings (`attachPaymentElement`,
+`PaymentElementBinding`, `PaymentElementHandle`, `PaymentElementView`,
+`PaymentElementResult`). `@openlup/platform/lifecycle` is an
 experimental subpath, and `@openlup/platform/storefront/testing` is a testing
 subpath whose symbols are experimental. Read the
 [maturity reference](../../reference/maturity.md) of the installed version
