@@ -7,7 +7,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
-import { starterDiagnostic } from '../shared/refusals.ts';
+import { starterDiagnostic, starterDiagnosticCode } from '../shared/refusals.ts';
 import { actionAdmission, dispatchAction, hostFailure, inspectActionEnvelope, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
@@ -160,12 +160,13 @@ export function resolveStoreMountInput(source: unknown): {
   return { operations: source, providerWebhookRoutes: [] };
 }
 
-export async function loadStoreMount(): Promise<StoreMount> {
+export async function loadStoreMount(
+  mountUrl: URL = new URL('../owned/host-mount.ts', import.meta.url),
+): Promise<StoreMount> {
   // The URL import lets stores typecheck without the optional owned mount.
-  const ownedMount = new URL('../owned/host-mount.ts', import.meta.url);
-  if (!existsSync(ownedMount)) return { storeOperations: [], providerWebhookRoutes: [] };
+  if (!existsSync(mountUrl)) return { storeOperations: [], providerWebhookRoutes: [] };
   try {
-    const mounted = await import(ownedMount.href) as {
+    const mounted = await import(mountUrl.href) as {
       storeOperations?: unknown;
       providerBindings?: unknown;
       providerWebhookRoutes?: unknown;
@@ -176,7 +177,7 @@ export async function loadStoreMount(): Promise<StoreMount> {
       providerWebhookRoutes: validateWebhookRoutes(mounted.providerWebhookRoutes),
     };
   } catch (cause) {
-    if (isRecord(cause) && cause.code === 'starter_store_mount_invalid') throw cause;
+    if (starterDiagnosticCode(cause) === 'starter_store_mount_invalid') throw cause;
     throw invalidMount('The owned mount failed to load.', 'Correct the reported module error in owned/host-mount.ts or its imports.', undefined, cause);
   }
 }

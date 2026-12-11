@@ -5,11 +5,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { pendingBindings } from '../host/bindings.ts';
 import { readHostPolicy } from '../host/content-policy.ts';
-import { createApplication } from '../host/server.ts';
-import { resolveStoreMountInput, type ProviderWebhookRoute } from '../host/store-operations.ts';
+import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
+import { loadStoreMount, resolveStoreMountInput, type ProviderWebhookRoute } from '../host/store-operations.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
+import { starterDiagnosticCode } from '../shared/refusals.ts';
 
 const config = selectConfiguration();
 
@@ -110,7 +112,27 @@ test('providerWebhookRoutes receives exact rawBuffer without CSRF headers and va
   assert.throws(() => resolveStoreMountInput({
     storeOperations: [],
     providerWebhookRoutes: [{ path: '/api/actions/store.x', handle: () => ({ status: 200 }) }],
-  }), /starter_store_mount_invalid/u);
+  }), error => starterDiagnosticCode(error) === 'starter_store_mount_invalid' && /starter_store_mount_invalid/u.test(String(error)));
+
+  const ipv6Csp = buildContentSecurityPolicy({
+    scriptSrc: ['http://[::1]:4400'],
+    frameSrc: ['http://[::1]:4400'],
+  });
+  assert.match(ipv6Csp, /script-src[^;]*http:\/\/\[::1\]:4400/u);
+  assert.match(ipv6Csp, /frame-src[^;]*http:\/\/\[::1\]:4400/u);
+
+  const badMountDir = await mkdtemp(join(tmpdir(), 'openlup-bad-mount-'));
+  t.after(() => rm(badMountDir, { recursive: true, force: true }));
+  const badMountPath = join(badMountDir, 'bad-mount.mjs');
+  await writeFile(badMountPath, [
+    'export const storeOperations = [];',
+    "export const providerWebhookRoutes = [{ path: '/invalid', handle: () => ({ status: 200 }) }];",
+    '',
+  ].join('\n'));
+  await assert.rejects(
+    () => loadStoreMount(pathToFileURL(badMountPath)),
+    error => starterDiagnosticCode(error) === 'starter_store_mount_invalid' && /providerWebhookRoutes\[0\]/u.test(String(error)),
+  );
 
   assert.throws(() => createApplication(
     { ...pendingBindings(), paymentWebhook: { path: '/api/webhooks/built_in', receive: async () => ({ status: 200, data: {} }) } },

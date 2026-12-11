@@ -220,7 +220,9 @@ export async function runScheduledRenewal(
     };
     let dynamicTax: RenewalDynamicTaxPort | undefined = options.dynamicTax;
     const ownedTaxAdapter = !dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
-      ? await loadOwnedTaxQuoteAdapter() : undefined;
+      ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
+        ?? await loadOwnedTaxQuoteAdapter()
+      : undefined;
     const effectiveTaxLifecycle = options.taxLifecycle
       ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined);
     if (!dynamicTax && effectiveTaxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
