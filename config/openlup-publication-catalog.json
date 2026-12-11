@@ -1718,6 +1718,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/external-gate-guard.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/fixture-mode.spec.ts",
       "class": "public-output"
     },
@@ -2063,6 +2067,10 @@
     },
     {
       "path": "examples/neutral-store/host/fixture-quote.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/fixture-states.ts",
       "class": "public-output"
     },
     {
@@ -2622,6 +2630,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/route-table.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/routes.ts",
       "class": "public-output"
     },
@@ -2971,6 +2983,10 @@
     },
     {
       "path": "examples/neutral-store/test/provider-qualification.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/publish-gate.test.ts",
       "class": "public-output"
     },
     {

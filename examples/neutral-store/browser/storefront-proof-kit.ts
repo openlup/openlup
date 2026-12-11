@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import type { APIRequestContext, Page } from '@playwright/test';
 import pg from 'pg';
 import {
@@ -27,17 +28,15 @@ import {
 } from '@openlup/platform/lifecycle';
 import { parseClientUnit, proofPath, type ClientUnit } from '../client-unit.mjs';
 import { assertSurfaceClients, inspectClientBuild, inspectClientBuilds, proofClientForPath, surfaceClient } from '../host/client-builds.ts';
-import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-mode.ts';
+import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-states.ts';
 import { installationFinding, refusal } from '../shared/refusals.ts';
 import { actionPath } from '../shared/action-path.ts';
-import { purchaseRecordKey, sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
-import { routes } from '../shared/routes.ts';
-import { selectionEntryPath } from '../shared/selection-entry.ts';
-import { isStoreOperation, type Operation } from '../shared/api.ts';
-import { isConfigurationId } from '../shared/config.ts';
-import { isRecord } from '../shared/offer.ts';
-import { configurations } from '../owned/store.config.ts';
-import { starterSellingConditions } from '../shared/selling-conditions.ts';
+import { buildSelectionEntryPath, isConfigurationId, isRecord, isStoreOperation, purchaseRecordKey, routes, sandboxOutcomeAttribute } from '../shared/route-table.ts';
+import type { Operation } from '../shared/api.ts';
+import type { StoreConfig } from '../shared/config.ts';
+import { installExternalGateImportGuard } from './external-gate-guard.ts';
+
+installExternalGateImportGuard(fileURLToPath(new URL('..', import.meta.url)));
 
 /** The owned proof file, relative to the application root. */
 export { proofPath };
@@ -71,33 +70,76 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
+async function readLocalStoreConfigurations(): Promise<Record<string, StoreConfig>> {
+  return ((await import('../owned/store.config.ts')) as { configurations: Record<string, StoreConfig> }).configurations;
+}
+
 /**
- * The proof file this starter ships, built from its own sources: the first configuration, the default locale's
- * catalogue, cart, checkout and account routes, and per purchase mode a cart route selecting the configuration's
- * first product at the offer's minimum units. A store without `owned/storefront-proof.json` is proven with these
- * values; a repository test pins them to the shipped file.
+ * Loads active store configurations either from a running target host (`/api/config`, importing zero merchant code)
+ * or from the local store configuration when running in non-isolated starter checks.
  */
-export const shippedStorefrontProof: StorefrontProofFile = deepFreeze((() => {
+export async function loadProofConfigurations(
+  _storeRoot: string,
+  targetUrl: string | undefined = env.OPENLUP_STOREFRONT_TARGET_URL,
+): Promise<Record<string, StoreConfig>> {
+  if (targetUrl) {
+    const response = await fetch(`${new URL(targetUrl).origin}/api/config`);
+    if (!response.ok) throw new Error(`starter_target_config_unavailable: ${response.status}`);
+    const payload = await response.json() as { config?: StoreConfig };
+    if (!payload?.config?.id) throw new Error('starter_target_config_invalid');
+    return { [payload.config.id]: payload.config };
+  }
+  return await readLocalStoreConfigurations();
+}
+
+const minimalShippedProof: StorefrontProofFile = deepFreeze({
+  formatVersion: 1 as const,
+  configurations: ['default'],
+  widths: [1280],
+  changedPayloadPolicy: 'refuse_changed',
+  autoProgress: [],
+  recheck: 'npm run proof:postgres -- --scenario {scenario}',
+});
+
+async function buildShippedProofFromConfigurations(configurations: Record<string, StoreConfig>): Promise<StorefrontProofFile> {
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
   const locale = config.market.defaultLocale;
-  const line = { sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits };
-  return {
+  const firstProduct = config.offer.products.at(0)!;
+  const units = config.offer.minUnits;
+  return deepFreeze({
     formatVersion: 1 as const,
     configurations: [id],
     widths: [1280],
     routes: {
       surfaces: { product: routes.catalog[locale], cart: routes.cart[locale], checkout: routes.checkout[locale], account: routes.account[locale] },
       selectionEntry: {
-        one_time: selectionEntryPath(locale, { mode: 'one_time', lines: [line] }),
-        subscription: selectionEntryPath(locale, { mode: 'subscription', lines: [line] }),
+        one_time: buildSelectionEntryPath(locale, 'one_time', firstProduct.sku, units),
+        subscription: buildSelectionEntryPath(locale, 'subscription', firstProduct.sku, units),
       },
     },
     changedPayloadPolicy: 'refuse_changed',
     autoProgress: [],
     recheck: 'npm run proof:postgres -- --scenario {scenario}',
-  };
-})());
+  });
+}
+
+async function buildLocalShippedProof(): Promise<StorefrontProofFile> {
+  return await buildShippedProofFromConfigurations(await readLocalStoreConfigurations());
+}
+
+/**
+ * The proof file this starter ships, built dynamically from the starter's own sources unless external-target
+ * isolation (`OPENLUP_STOREFRONT_TARGET_URL`) is active, in which case zero merchant modules are imported.
+ */
+export const shippedStorefrontProof: StorefrontProofFile = env.OPENLUP_STOREFRONT_TARGET_URL
+  ? minimalShippedProof
+  : await buildLocalShippedProof();
+
+async function resolveShippedStorefrontProof(root: string, targetUrl: string | undefined): Promise<StorefrontProofFile> {
+  if (!targetUrl) return shippedStorefrontProof;
+  return await buildShippedProofFromConfigurations(await loadProofConfigurations(root, targetUrl));
+}
 
 /** The proof this run uses: the owned file, or the shipped values when the store has no file. */
 export type StorefrontProof = {
@@ -201,7 +243,12 @@ export function fixtureScenarioSession(page: Page, origin: string, scenario: str
  * must be installed by the store. A managed-only proof retains its single profile.
  * The runner uses storefront anchors and never imports an adapter module.
  */
-export async function readStorefrontProof(root: string, tier: ProofTier = defaultTier, selected?: string): Promise<StorefrontProof> {
+export async function readStorefrontProof(
+  root: string,
+  tier: ProofTier = defaultTier,
+  selected?: string,
+  targetUrl: string | undefined = env.OPENLUP_STOREFRONT_TARGET_URL,
+): Promise<StorefrontProof> {
   const path = join(root, proofPath);
   let bytes: Buffer;
   try {
@@ -209,7 +256,8 @@ export async function readStorefrontProof(root: string, tier: ProofTier = defaul
   } catch (error) {
     // Only a path with no entry at all is absent; a dangling link or any other entry that cannot be read refuses.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !await lstat(path).then(() => true, () => false)) {
-      return { source: 'shipped', proofFile: shippedStorefrontProof, digest: null, configuration: shippedStorefrontProof.configurations[0]! };
+      const proofFile = await resolveShippedStorefrontProof(root, targetUrl);
+      return { source: 'shipped', proofFile, digest: null, configuration: proofFile.configurations[0]! };
     }
     throw refusal('starter_storefront_proof_file_unreadable', proofPath, `${proofPath} exists but cannot be read as a file (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
       'The storefront proof reads its configuration, widths and routes from this file.',
@@ -228,6 +276,7 @@ export async function readStorefrontProof(root: string, tier: ProofTier = defaul
   }
   const client = parseClientUnit(proofFile.host?.client, root);
   assertSurfaceClients(proofFile, client, tierRecheck(tier));
+  const configurations = await loadProofConfigurations(root, targetUrl);
   const known = Object.keys(configurations).filter(isConfigurationId);
   if (!client && proofFile.configurations.length !== 1) {
     throw refusal('starter_storefront_proof_configuration_count', `${proofPath}#configurations`,
@@ -488,7 +537,7 @@ export async function openStorefrontObserver(connectionString: string): Promise<
 }
 
 type BuildIdentity = {
-  build: { source: 'claimed'; packages: { name: string; version: string; integrity?: string }[]; clients: { name: string; digest: string }[]; proofFile: string | null };
+  build: { source: 'claimed' | 'ci'; packages: { name: string; version: string; integrity?: string }[]; clients: { name: string; digest: string }[]; proofFile: string | null };
   harness: { runnerVersion: string };
   ownedClientRoot?: string;
 };
@@ -539,8 +588,9 @@ export async function observeStorefrontBuild(root: string, proofFile: string | n
     }
   }
   const clients = builds.map(({ name, digest }) => ({ name, digest }));
+  const source: BuildIdentity['build']['source'] = env.OPENLUP_STOREFRONT_BUILD_SOURCE === 'ci' ? 'ci' : 'claimed';
   return {
-    build: { source: 'claimed', packages, clients, proofFile },
+    build: { source, packages, clients, proofFile },
     ...(unit ? { ownedClientRoot: unit.outputPath } : {}),
     harness: { runnerVersion: packages.find(item => item.name === '@openlup/platform')!.version },
   };
@@ -919,10 +969,14 @@ export function summaryClientDigest(identity: BuildIdentity): string {
   return identity.build.clients.find(client => client.name === 'owned')?.digest ?? identity.build.clients[0]?.digest ?? 'none';
 }
 
+const localSellingConditions = env.OPENLUP_STOREFRONT_TARGET_URL
+  ? {}
+  : (await import('../shared/selling-conditions.ts')).starterSellingConditions();
+
 export function storefrontProofReadiness(tier: ProofTier): { sellStatus: string; readiness: string } {
   const evidence = tier === 'fixture_preview' ? 'scripted fixture evidence' : 'sandbox evidence';
   return {
-    sellStatus: storefrontSellStatus({ conditions: starterSellingConditions() }).summary,
+    sellStatus: storefrontSellStatus({ conditions: localSellingConditions }).summary,
     readiness: `Readiness: ${tier}; ${evidence}; whether this store can sell: see verify`,
   };
 }

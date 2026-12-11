@@ -1,8 +1,9 @@
 import type { StoreConfig } from './config.ts';
 
 import { managedOperations, operations } from './operation-types.ts';
+import { checkoutScopeHeader, isStoreOperation } from './route-table.ts';
 
-export { operations };
+export { checkoutScopeHeader, isStoreOperation, operations };
 export type ManagedOperation = typeof operations[number];
 export type StoreOperationName = `store.${string}`;
 export type Operation = ManagedOperation | StoreOperationName;
@@ -11,8 +12,6 @@ export type Operation = ManagedOperation | StoreOperationName;
  * host received it is refused, so "no order under this key" becomes final once a
  * caller's own request timeout plus this bound have passed. A code constant. */
 export const checkoutLateCreateMs = 15_000;
-/** Managed create metadata stays outside the idempotent request body. */
-export const checkoutScopeHeader = 'x-starter-checkout-scope';
 /** The browser gives up on an action request after this. A code constant. */
 export const actionRequestTimeoutMs = 20_000;
 export type ActionInput = Record<string, unknown>;
@@ -32,8 +31,4 @@ export interface AppConfigurationResponse {
 
 export function isOperation(value: string): value is Operation {
   return isStoreOperation(value) || Object.hasOwn(managedOperations, value);
-}
-
-export function isStoreOperation(value: string): value is StoreOperationName {
-  return /^store\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/u.test(value);
 }

@@ -1,14 +1,17 @@
 import { defineConfig } from '@playwright/test';
 import { existsSync } from 'node:fs';
-import { configurations } from './owned/store.config.ts';
 import { env } from 'node:process';
-import { isConfigurationId } from './shared/config.ts';
-import { readStorefrontProof, storefrontHostAddress, storefrontHostArgs } from './browser/storefront-proof-kit.ts';
+import { isConfigurationId } from './shared/route-table.ts';
+import { installExternalGateImportGuard } from './browser/external-gate-guard.ts';
+import { loadProofConfigurations, readStorefrontProof, storefrontHostAddress, storefrontHostArgs } from './browser/storefront-proof-kit.ts';
 
-const standaloneProof = env.OPENLUP_STOREFRONT_FIXTURE_ONLY === '1';
-const fixtureProof = standaloneProof || existsSync('owned/storefront-proof.json') ? await readStorefrontProof(process.cwd(), 'fixture_preview') : null;
+const targetUrl = env.OPENLUP_STOREFRONT_TARGET_URL;
+installExternalGateImportGuard(process.cwd(), Boolean(targetUrl));
+const standaloneProof = Boolean(targetUrl) || env.OPENLUP_STOREFRONT_FIXTURE_ONLY === '1';
+const fixtureProof = standaloneProof || existsSync('owned/storefront-proof.json') ? await readStorefrontProof(process.cwd(), 'fixture_preview', undefined, targetUrl) : null;
 if (fixtureProof) env.OPENLUP_STOREFRONT_FIXTURE_PROJECT = '1';
-const previews = standaloneProof ? [] : fixtureProof?.client ? fixtureProof.proofFile.configurations : Object.keys(configurations).filter(isConfigurationId);
+const previews = standaloneProof ? [] : fixtureProof?.client ? fixtureProof.proofFile.configurations
+  : Object.keys(await loadProofConfigurations(process.cwd(), targetUrl)).filter(isConfigurationId);
 const hosts = previews.map(id => ({ id, key: id, project: id, fixture: false }));
 if (fixtureProof) for (const id of fixtureProof.proofFile.configurations) {
   const multiple = fixtureProof.proofFile.configurations.length > 1;
@@ -25,14 +28,14 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   use: { headless: true, trace: 'off', screenshot: 'off', video: 'off' },
   projects: hosts.map(({ id, key, project, fixture }) => {
-    const baseURL = env[urlKey(key)];
+    const baseURL = targetUrl || env[urlKey(key)];
     return {
       name: project,
       metadata: { dataMode: fixture ? 'fixture' : 'preview', configuration: id },
       use: { ...(baseURL ? { baseURL } : {}) },
       ...(fixture ? {
         testDir: '.',
-        testMatch: [runner, 'owned/browser/**/*.spec.ts', ...(standaloneProof || fixtureProof?.client ? [] : ['browser/fixture-mode.spec.ts'])],
+        testMatch: targetUrl ? [runner] : [runner, 'owned/browser/**/*.spec.ts', ...(standaloneProof || fixtureProof?.client ? [] : ['browser/fixture-mode.spec.ts'])],
         // The extracted store itself can live under a scratch directory with one of these names.
         testIgnore: ['**/node_modules/**', new RegExp('^' + testRoot + '/(?:\\.context|dist|artifacts)/', 'u')],
         fullyParallel: standaloneProof,
@@ -44,10 +47,12 @@ export default defineConfig({
       }),
     };
   }),
-  webServer: hosts.map(({ id, key, fixture }) => ({
-    command: `node ${storefrontHostArgs(id, fixture).join(' ')}`,
-    wait: { stdout: new RegExp(`(?<${urlKey(key)}>${storefrontHostAddress})\\n`) },
-    stdout: fixture ? 'pipe' : 'ignore',
-    timeout: 30_000,
-  })),
+  ...(targetUrl ? {} : {
+    webServer: hosts.map(({ id, key, fixture }) => ({
+      command: `node ${storefrontHostArgs(id, fixture).join(' ')}`,
+      wait: { stdout: new RegExp(`(?<${urlKey(key)}>${storefrontHostAddress})\\n`) },
+      stdout: fixture ? 'pipe' : 'ignore',
+      timeout: 30_000,
+    })),
+  }),
 });
