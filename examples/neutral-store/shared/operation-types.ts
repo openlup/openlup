@@ -18,6 +18,11 @@ const date = z.iso.datetime({ offset: true });
 const mode = z.enum(['one_time', 'subscription']);
 const cadence = count.nullable();
 const record = z.record(z.string(), z.unknown());
+const emptyInput = z.object({});
+const operatorListInput = z.object({ limit: count.max(100).optional() });
+const trackingReadInput = z.object({ token: id.optional(), orderRef: id.optional() });
+const researchSubmitInput = z.object({ topic: id.optional(), notes: text.optional() });
+const ingestSubmitInput = z.object({ source: id.optional(), payload: record.optional() });
 const selectionLine = z.object({ sku: id, quantity: count.max(99) });
 const cart = z.object({ schemaVersion: z.literal(1), configuration: id, mode, cadenceDays: cadence,
   lines: z.array(selectionLine).min(1).max(50).refine(lines => new Set(lines.map(line => line.sku)).size === lines.length) })
@@ -401,7 +406,7 @@ const declarations = [
   ['auth.callback', checked('public', { input: z.strictObject({ token: challengeToken, state: text.optional(), locale: text.optional() }), result: z.object({ expiresAt: date }) })],
   ['auth.signOut', checked('public', { input: z.strictObject({ locale: text.optional() }), result: z.object({ signedOut: z.literal(true) }) })],
   ['auth.operator', checked('public', { input: authOperatorInput, result: authOperatorResult, select: input => Object.hasOwn(input, 'token') ? verified : accepted })],
-  ['operator.orders', checked('operator', { input: record, result: operatorSchemas.ordersResult })],
+  ['operator.orders', checked('operator', { input: emptyInput, result: operatorSchemas.ordersResult })],
   ['operator.order', checkedAtBinding('operator', { input: operatorSchemas.operatorOrderInput, result: operatorSchemas.orderResult })],
   ['operator.hold', checkedAtBinding('operator', { input: operatorSchemas.holdInput, result: operatorSchemas.holdResult, select: operatorSchemas.holdWire })],
   ['operator.release', checkedAtBinding('operator', { input: operatorSchemas.releaseInput, result: operatorSchemas.holdResult, select: operatorSchemas.releaseWire })],
@@ -423,19 +428,19 @@ const declarations = [
   ['operator.bundleCommand', checkedAtBinding('operator', { input: catalogueSchemas.bundleCommandInput, result: catalogueSchemas.bundleCommandResult, select: catalogueSchemas.bundleCommandWire })],
   ['operator.catalogDrafts', checkedAtBinding('operator', { input: catalogueSchemas.draftInput, result: catalogueSchemas.draftResult, select: catalogueSchemas.draftWire })],
   ['operator.catalogPublication', checkedAtBinding('operator', { input: catalogueSchemas.publicationInput, result: catalogueSchemas.publicationResult, select: catalogueSchemas.publicationWire })],
-  ['operator.reviews', checked('operator', { input: record, result: intakeSchemas.reviewsResult })],
+  ['operator.reviews', checked('operator', { input: operatorListInput, result: intakeSchemas.reviewsResult })],
   ['operator.reviewModerate', checkedAtBinding('operator', { input: intakeSchemas.reviewModerationInput, result: intakeSchemas.reviewResult, select: intakeSchemas.reviewModerationWire })],
-  ['operator.partners', checked('operator', { input: record, result: intakeSchemas.partnersResult })],
+  ['operator.partners', checked('operator', { input: operatorListInput, result: intakeSchemas.partnersResult })],
   ['operator.partnerTransition', checkedAtBinding('operator', { input: intakeSchemas.partnerTransitionInput, result: intakeSchemas.partnerTransitionResult, select: intakeSchemas.partnerTransitionWire })],
   ['review.read', checkedAtBinding('public', { input: intakeSchemas.reviewReadInput, result: intakeSchemas.reviewReadResult })],
   ['review.submit', checkedAtBinding('public', { input: intakeSchemas.reviewSubmitInput, result: intakeSchemas.reviewResult })],
   ['unsubscribe.apply', checked('public', { input: z.object({ token: text }), result: z.json() })],
-  ['tracking.read', checked('public', { input: record, result: z.never() })],
+  ['tracking.read', checked('public', { input: trackingReadInput, result: z.never() })],
   ['acquisition.submit', checkedAtBinding('public', { input: intakeSchemas.acquisitionInput, result: intakeSchemas.acquisitionReceipt })],
-  ['research.submit', checked('public', { input: record, result: z.never() })],
+  ['research.submit', checked('public', { input: researchSubmitInput, result: z.never() })],
   ['partners.submit', checkedAtBinding('public', { input: intakeSchemas.partnerInput, result: intakeSchemas.partnerReceipt })],
-  ['ingest.submit', checked('operator', { input: record, result: z.never() })],
-  ['application.status', checked('public', { input: record, result: statusWire })],
+  ['ingest.submit', checked('operator', { input: ingestSubmitInput, result: z.never() })],
+  ['application.status', checked('public', { input: emptyInput, result: statusWire })],
   ['offer.validate', checked('public', { input: offerInput, request: offerRequest, result: offerQuote, wire: offerWire })],
   ['storefront.catalogue', checkedAtBinding('public', { input: accountSchemas.storefrontCatalogueInput, result: accountSchemas.storefrontCatalogueResult })],
   ['catalogue.demoTarget', checkedAtBinding('public', { input: accountSchemas.demoTargetInput, result: accountSchemas.demoTargetResult })],

@@ -1,0 +1,61 @@
+# Migrate to the thin storefront skeleton
+
+Requires starter 1.12.0 or later; check `.starter-origin.json`.
+
+The thin storefront skeleton separates merchant-owned code from OpenLup-managed runtime files:
+
+- **8 consolidated files directly under `owned/`**: `store.config.ts`, `catalogue.ts`, `copy.ts`, `policies.ts`, `payment-rail.ts`, `adapters.ts`, `host-mount.ts`, and `storefront-proof.json`.
+- **Pre-scaffolded browser and SSR client** under `owned/client/` (React + Vite + SSR entry).
+- **Merchant-owned `package.json`** so you can add third-party UI libraries without upgrade conflicts while OpenLup reconciles `@openlup/*` version pins during `./lifecycle upgrade`.
+- **Managed runtime under `_managed/`** with compatibility shims and root wrappers (`lifecycle`, `lifecycle.mjs`, `ownership.json`, `Dockerfile`, `compose.yaml`).
+- **Retired duplicate vanilla-TS shopper pages** while retaining `/operator` under `_managed/client/pages/operator.ts`.
+
+## Start a new store on the thin skeleton
+
+Extract a fresh skeleton directly from the starter source or an extracted store:
+
+```sh
+node examples/neutral-store/extract.mjs /path/to/my-store --skeleton
+# or from an extracted store:
+./lifecycle scaffold skeleton /path/to/my-store
+```
+
+Install dependencies and run the standard checks:
+
+```sh
+cd /path/to/my-store
+npm install
+npx --no -- eslint
+node _managed/client-unit.mjs typecheck
+node _managed/client-unit.mjs build
+node _managed/client-unit.mjs build:fixture
+./lifecycle proof fixture
+```
+
+## Move an existing starter store
+
+1. Upgrade your existing store to starter `1.12.0` or later (`./lifecycle upgrade --apply`) and verify `.starter-origin.json` reports `setVersion` `>= 1.12.0`.
+2. Extract a fresh thin skeleton beside your current store (`./lifecycle scaffold skeleton ../my-store-skeleton`).
+3. Port your customizations from the previous `owned/*` files into the 8 consolidated `owned/*` files:
+   - `owned/store.config.ts`: store, renewal, quote, acquisition addresses, and subscription editing configuration.
+   - `owned/catalogue.ts`: catalogue definitions and conformance rules.
+   - `owned/copy.ts`: market locales and localized storefront/editor/quote/renewal copy.
+   - `owned/policies.ts`: acquisition, renewal, shipping, and settings-host policies.
+   - `owned/payment-rail.ts`: payment adapter and element bindings.
+   - `owned/adapters.ts`: email, fulfillment, invoicing, tax, and demo-seed adapters.
+   - `owned/host-mount.ts`: custom `store.*` operations and `providerBindings` / `providerWebhookRoutes`.
+   - `owned/storefront-proof.json`: owned client mount declaration and proof configurations.
+4. Copy your `owned/client/**` components and any custom `public/media/**` assets into the skeleton, and merge your extra dependencies into the skeleton's merchant-owned `package.json`.
+5. Run the skeleton's `lint`, `typecheck`, `build`, `proof:fixture`, and `states:sheet` scripts, then verify against an external publish gate (`./lifecycle proof fixture --target-url <origin>` and `./lifecycle proof postgres --target-url <origin>`).
+
+## Guardrails and typed operations
+
+The skeleton ships an `eslint.config.mjs` powered by `createStorefrontEslintConfig` from `@openlup/platform/lifecycle` (`@experimental`). It forbids server/database/host/Node imports, direct `fetch('/api/actions/...')` calls, and minor-unit monetary arithmetic (`* 100` / `/ 100`) in `owned/client/src/**`, while allowing `React.lazy`, browser-safe `@openlup/platform/pricing/browser`, third-party UI libraries, and ordinary UI math.
+
+Use the typed `act` and `actWithNewKey` helpers exported from `@starter/shared/transport` (and re-exported from `owned/client/src/bindings.ts`) together with `OperationInput` and `OperationValue` for compile-time checking across all managed starter operations and `StoreOperationTypes` augmentations.
+
+## Upgrades
+
+`.starter-origin.json` records `"profile": "skeleton"`. When `./lifecycle upgrade` runs against a later starter release, `starter-upgrade.mjs` projects the release snapshot into the `_managed/` layout automatically so managed runtime updates apply with zero conflicts while preserving your 8 `owned/*` files, `owned/client/**`, and merchant `package.json`.
+
+See also: [Own the client](own-the-client.md), [Customize the starter store](customize-the-starter.md), [Starter ownership](../../concepts/starter-ownership.md).
