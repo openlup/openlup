@@ -525,9 +525,33 @@ function registerGeneratedRows(before: Census, after: Census, ids: Normalization
   }
 }
 
-function normalizeAuditClocks(row: Row, clocks: Normalization, extraColumns: readonly string[] = []): Row {
+const auditClockColumns = ["created_at", "updated_at", "available_at"];
+
+function censusClockColumns(table: string, row: Row): readonly string[] {
+  // Business results, reconciliation and refunds carry an input instant.
+  const serverOccurrence = table === "transitions" && ["intent", "attempt"].includes(String(row.transition_kind));
+  return serverOccurrence ? [...auditClockColumns, "occurred_at"] : auditClockColumns;
+}
+
+function compactCensusClocks(clocks: Normalization, snapshots: Census[]): Normalization {
+  const retained = new Set<string>();
+  for (const snapshot of snapshots) {
+    for (const [table, { rows }] of Object.entries(snapshot)) {
+      for (const { row } of rows) {
+        for (const column of censusClockColumns(table, row)) {
+          const value = row[column];
+          if (typeof value === "string" && clocks.has(value)) retained.add(value);
+        }
+      }
+    }
+  }
+  // Read-only scheduler transactions can observe a clock without persisting it.
+  return new Map([...retained].sort().map((value, index) => [value, `<server clock ${index}>`]));
+}
+
+function normalizeAuditClocks(row: Row, clocks: Normalization, columns: readonly string[] = auditClockColumns): Row {
   const normalized = { ...row };
-  for (const column of ["created_at", "updated_at", "available_at", ...extraColumns]) {
+  for (const column of columns) {
     const value = row[column];
     if (typeof value === "string" && clocks.has(value)) normalized[column] = clocks.get(value);
   }
@@ -538,10 +562,7 @@ function normalizedCensus(snapshot: Census, ids: Normalization, clocks: Normaliz
   return Object.fromEntries(Object.entries(snapshot).map(([table, { count, rows }]) => [table, {
     count,
     rows: rows.map(({ row }) => {
-      // Only intent and attempt transitions take occurred_at from the server
-      // default. Business results, reconciliation and refunds carry an input instant.
-      const serverOccurrence = table === "transitions" && ["intent", "attempt"].includes(String(row.transition_kind));
-      const normalized = normalizeAuditClocks(row, clocks, serverOccurrence ? ["occurred_at"] : []);
+      const normalized = normalizeAuditClocks(row, clocks, censusClockColumns(table, row));
       if (table === "order") {
         // Expand-only forward 20261129160026_commerce_orders_tax_columns.sql adds default tax columns.
         if (normalized.tax_minor === 0) delete normalized.tax_minor;
@@ -563,7 +584,7 @@ it("detects a removed retained row and a changed input occurrence time in parity
     const rows: Partial<Record<keyof Census, Row[]>> = {
       outbox: [{ id: "retained", payload: { amount: 100 } }],
       receipts: [{ scope: "commerce.payment_result.apply", idempotency_key: "retained-decline", status: "completed" }],
-      attempts: [{ id, created_at: clock }],
+      attempts: [{ id, created_at: clock, updated_at: clock }],
       transitions: [{ id: "transition", transition_kind: "business_result", payment_attempt_id: id, occurred_at: callerTime, created_at: clock }],
     };
     return Object.fromEntries((Object.keys(censusQueries) as (keyof Census)[]).map(table => {
@@ -574,7 +595,9 @@ it("detects a removed retained row and a changed input occurrence time in parity
   const expected = normalizedCensus(sample(attemptId, beforeClock), new Map([[attemptId, "<attempt>"]]),
     new Map([[beforeClock, "<server clock 0>"]]));
   const candidate = (snapshot: Census) => normalizedCensus(snapshot, new Map([[otherAttemptId, "<attempt>"]]),
-    new Map([[afterClock, "<server clock 0>"]]));
+    compactCensusClocks(new Map([
+      ["2032-02-01T00:00:00+00:00", "<server clock 0>"], [afterClock, "<server clock 1>"],
+    ]), [snapshot]));
   expect(candidate(sample(otherAttemptId, afterClock))).toEqual(expected);
   for (const table of ["outbox", "receipts"] as const) {
     const missing = sample(otherAttemptId, afterClock);
@@ -584,6 +607,9 @@ it("detects a removed retained row and a changed input occurrence time in parity
   const changed = sample(otherAttemptId, afterClock);
   changed.transitions.rows[0]!.row.occurred_at = afterClock;
   expect(candidate(changed)).not.toEqual(expected);
+  const splitClock = sample(otherAttemptId, afterClock);
+  splitClock.attempts.rows[0]!.row.updated_at = "2032-02-01T00:00:00+00:00";
+  expect(candidate(splitClock)).not.toEqual(expected);
 });
 
 async function lateAcknowledgement(store: AccountMutationsStore, f: Target) {
@@ -908,8 +934,9 @@ async function portableRenewalOrRetry(store: AccountMutationsStore, f: Declined,
   registerGeneratedRows(before, final, values);
   const preimages = await receiptPreimages(store.runtime, final, trace, values);
   const original = retry ? null : await census(store.owner, f);
-  return { response: mapExact(response, values), snapshot: normalizedCensus(final, values, clocks, preimages),
-    original: original && normalizedCensus(original, values, clocks) };
+  const persistedClocks = compactCensusClocks(clocks, original ? [final, original] : [final]);
+  return { response: mapExact(response, values), snapshot: normalizedCensus(final, values, persistedClocks, preimages),
+    original: original && normalizedCensus(original, values, persistedClocks) };
 }
 
 it("preserves the composed next renewal after resume and same-intent dunning retry", async () => {
