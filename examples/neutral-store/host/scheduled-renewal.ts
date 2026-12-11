@@ -124,13 +124,19 @@ export async function runScheduledRenewal(
         }
       }
     }
+    const { loadStoreMount } = await import('./store-operations.ts');
+    const slot = (await loadStoreMount()).providerBindings;
     const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
-      ...(options.paymentAdapter ? { paymentAdapter: options.paymentAdapter } : {}),
+      ...(options.paymentAdapter
+        ? { paymentAdapter: options.paymentAdapter }
+        : slot?.paymentAdapter
+          ? { paymentAdapter: slot.paymentAdapter as NonNullable<typeof options.paymentAdapter> }
+          : {}),
     });
     let providerRail: ScheduledRenewalProviderRail | undefined = options.stripeRail
       ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
     if (!providerRail && configuredPaymentAdapter) {
-      const mode = options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
+      const mode = options.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
       const composed = composePortablePaymentRail({
         enabled: true,
         executor: pool,

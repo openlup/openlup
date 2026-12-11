@@ -48,7 +48,8 @@
     "owned/storefront-proof.json",
     "owned/host-policy.json",
     "owned/host-mount.ts",
-    "owned/operation-types.ts"
+    "owned/operation-types.ts",
+    "package.json"
   ],
   "managed": [
     "scaffold-client.mjs",
@@ -165,7 +166,6 @@
     "browser-groups.mjs",
     "test/browser-groups.test.ts",
     "ownership.json",
-    "package.json",
     "playwright.config.ts",
     "shared/account-operation-schemas.ts",
     "shared/intake-operation-schemas.ts",
@@ -398,6 +398,7 @@
     "test/recipes-e2e.test.ts",
     "test/subscription-models.test.ts",
     "test/subscription-routes.test.ts",
+    "test/provider-slot.test.ts",
     "release-inputs/openlup-core-v0.43.0/manifest.json",
     "release-inputs/openlup-core-v0.43.0/package-lock.json",
     "release-inputs/openlup-core-v0.43.0/snapshot.json",

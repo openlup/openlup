@@ -88,6 +88,7 @@ export type UpgradePair = {
 
 function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const app = pair.from, from = starterUpgradeSnapshot(app, pair.fromVersion), to = starterUpgradeSnapshot(pair.to, pair.toVersion);
+  const targetManifest = to.files["package.json"] ?? readFileSync(join(pair.to, "package.json"), "utf8");
   const ownership = JSON.parse(readFileSync(join(app, "ownership.json"), "utf8"));
   const careUpgrade = needsStarterCareUpgrade(app, pair.to);
   const catalogueUpgrade = !pair.pristine && !Object.hasOwn(from.files, "lifecycle-refusals.mjs")
@@ -101,7 +102,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     owned[local.path] = local.bytes;
     pair.evidence.customizations![local.path] = hash(local.bytes);
   };
-  const retireCatalogue = retiresStarterCatalogue(from.files["package.json"], to.files["package.json"]);
+  const retireCatalogue = retiresStarterCatalogue(from.files["package.json"], targetManifest);
   if (retireCatalogue) {
     assert(ownership.owned.includes(retiredCatalogueFile));
     assert(!existsSync(join(pair.to, retiredCatalogueFile)));
@@ -496,6 +497,32 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     assert.deepEqual(run("apply").applied, []);
     checkUpgradeFiles();
   });
+  if (Object.hasOwn(from.files, "package.json") && !Object.hasOwn(to.files, "package.json")) phase("owned-manifest-reconciliation", () => {
+    const manifestPath = join(app, "package.json");
+    if (pair.pristine) {
+      const targetBytes = Buffer.from(targetManifest);
+      writeFileSync(manifestPath, targetBytes);
+      owned["package.json"] = targetBytes;
+    } else {
+      const current = JSON.parse(readFileSync(manifestPath, "utf8"));
+      const target = JSON.parse(targetManifest);
+      for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const) {
+        if (target[section] || current[section]) {
+          const merged = { ...(current[section] ?? {}) };
+          for (const [pkg, version] of Object.entries(target[section] ?? {})) {
+            if (pkg.startsWith("@openlup/") || !Object.hasOwn(merged, pkg)) merged[pkg] = version;
+          }
+          current[section] = merged;
+        }
+      }
+      if (target.scripts || current.scripts) current.scripts = { ...(target.scripts ?? {}), ...(current.scripts ?? {}) };
+      const bytes = Buffer.from(JSON.stringify(current, null, 2) + "\n");
+      writeFileSync(manifestPath, bytes);
+      recordCustomization({ path: "package.json", bytes });
+    }
+    assert.deepEqual(run("apply").applied, []);
+    checkUpgradeFiles();
+  });
   if (catalogue130) {
     checkUpgradeFiles();
     if (!catalogueUpgrade) convertCatalogue();
@@ -542,16 +569,16 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       phase("installed-starter-mount-guidance", () => proveStarterMountCollision(app));
       checkUpgradeFiles();
     }
-    if (to.files["package.json"]?.includes('"proof:fixture"')) proveStarterFixtureCommands(app);
+    if (targetManifest.includes('"proof:fixture"')) proveStarterFixtureCommands(app);
     if (to.files[starterLifecycle]?.includes("function markDisposable("))
       phase("starter-disposable-proof-options", () => proveStarterDisposableProofOptions(app));
     if (catalogue130) phase("starter-1.3.0-installer-admission", () => {
       // Target packages are installed here. The role refusal witnesses a completed catalogue admission.
       assertStarterCatalogueAdmission(app, "starter_seed_runtime_role_forbidden", 3, catalogueUpgrade);
     });
-    if (to.files["package.json"]?.includes('"catalogue:check:source"'))
-      proveStarterCatalogueWrappers(app, dirname(app), to.files["package.json"]);
-    if (readStarterScripts(to.files["package.json"])["catalogue:apply"]) {
+    if (targetManifest.includes('"catalogue:check:source"'))
+      proveStarterCatalogueWrappers(app, dirname(app), targetManifest);
+    if (readStarterScripts(targetManifest)["catalogue:apply"]) {
       const result = spawnSync(process.execPath, [starterLifecycle, "catalogue", "apply", "--approve", "--json"],
         { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
       assert.ifError(result.error);

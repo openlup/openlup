@@ -88,7 +88,8 @@ async function localCandidate(directory, version, recheck) {
     }));
     const rules = (await readFile(join(directory, 'AGENTS.md'), 'utf8')).match(agentRules)?.[0];
     if (!rules) throw new Error('Candidate agent rules are missing');
-    return { snapshot: { version, files: Object.fromEntries(files), regions: { 'AGENTS.md': rules } }, lock };
+    const manifest = json(await readFile(join(directory, 'package.json')));
+    return { snapshot: { version, files: Object.fromEntries(files), regions: { 'AGENTS.md': rules } }, lock, manifest };
   } catch {
     refuse('starter_upgrade_candidate_invalid', directory, `The candidate extraction does not identify a complete local set at ${version}.`, recheck);
   }
@@ -246,6 +247,37 @@ async function judgedVerdicts(root, tag, tier, evidence, expected) {
   if (!remaining.size) return verdicts;
 }
 
+async function readJsonIfFile(path) {
+  const info = await lstat(path).catch(error => (error.code === 'ENOENT' ? undefined : Promise.reject(error)));
+  return info?.isFile() ? json(await readFile(path)) : undefined;
+}
+
+function dependencyPinMap(manifest) {
+  const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+  return Object.fromEntries(sections.map(section => [section, manifest?.[section] ?? {}]));
+}
+
+export async function syncOwnedManifestPackages(root, toVersion) {
+  const manifestPath = join(root, 'package.json');
+  const current = await readJsonIfFile(manifestPath);
+  if (!current || typeof current !== 'object' || Array.isArray(current)) return false;
+  let updated = false;
+  for (const section of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+    const entries = current[section];
+    if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
+    for (const name of Object.keys(entries)) {
+      if (name.startsWith('@openlup/') && entries[name] !== toVersion) {
+        entries[name] = toVersion;
+        updated = true;
+      }
+    }
+  }
+  if (!updated) return false;
+  const mode = (await lstat(manifestPath)).mode & 0o777;
+  await replaceJson(manifestPath, current, mode, 2);
+  return true;
+}
+
 async function proof(root, tier, upgrade, baseline, lifecycle, recheck, candidate) {
   const { from, to } = upgrade;
   const processEnvironment = { ...env, OPENLUP_STOREFRONT_UPGRADE: JSON.stringify({ from, to }) };
@@ -256,9 +288,12 @@ async function proof(root, tier, upgrade, baseline, lifecycle, recheck, candidat
   const prove = (command, proofTier) => {
     // Load the target's configuration and catalogue from its own working directory.
     const matrix = node(['--input-type=module', '--eval', `
+      import { existsSync } from 'node:fs';
       import { argv, cwd } from 'node:process';
-      import { storefrontProofMatrix } from './browser/storefront-proof-kit.ts';
-      console.log(JSON.stringify(await storefrontProofMatrix(cwd(), argv[1])));
+      const kit = await import(existsSync('./_managed/browser/storefront-proof-kit.ts')
+        ? './_managed/browser/storefront-proof-kit.ts'
+        : './browser/storefront-proof-kit.ts');
+      console.log(JSON.stringify(await kit.storefrontProofMatrix(cwd(), argv[1])));
     `, proofTier], true);
     if (matrix.status !== 0) {
       console.error(`Upgrade proof could not read the expected verdict matrix for ${proofTier}. ${recheck}`);
@@ -273,15 +308,20 @@ async function proof(root, tier, upgrade, baseline, lifecycle, recheck, candidat
   };
   console.log(`Upgrade proof ${from} → ${to} (${upgrade.source}); local evidence only.`);
   if (tier !== 'postgres') console.log('compositions not exercised');
+  const currentManifest = await readJsonIfFile(join(root, 'package.json'));
+  const candidateLockMatches = Boolean(
+    candidate?.manifest && currentManifest
+    && JSON.stringify(dependencyPinMap(currentManifest)) === JSON.stringify(dependencyPinMap(candidate.manifest)),
+  );
   const phases = [
-    ['package install', () => subprocess(root, 'npm', [candidate ? 'ci' : 'install', '--no-audit', '--no-fund'], processEnvironment)],
+    ['package install', () => subprocess(root, 'npm', [candidateLockMatches ? 'ci' : 'install', '--no-audit', '--no-fund'], processEnvironment)],
     ['owned client install', () => node(['client-unit.mjs', 'install'])],
     ['fixture proof', () => prove('fixture', 'fixture_preview')],
     ...(tier === 'postgres' ? [['PostgreSQL proof', () => prove('postgres', 'postgres_sandbox')]] : []),
   ];
   let status = 0;
   try {
-    if (candidate) await writeFile(join(root, 'package-lock.json'), candidate.lock);
+    if (candidateLockMatches) await writeFile(join(root, 'package-lock.json'), candidate.lock);
     for (const [phase, run] of phases) {
       status = run().status ?? 1;
       if (phase === 'package install' && status === 0) {
@@ -425,6 +465,7 @@ export async function starterUpgrade(launcherRoot, argv, loadOrigin, lifecycle, 
     try {
       if (!pendingUpgrade) await updateOrigin({ ...record, pendingUpgrade: transition });
       result = await lifecycle.applyAppUpgrade(input);
+      if (await syncOwnedManifestPackages(root, to)) result.applied.push('package.json');
     }
     catch (error) {
       if (error instanceof lifecycle.AppUpgradeConflictError) throw error;
@@ -445,6 +486,7 @@ export async function starterUpgrade(launcherRoot, argv, loadOrigin, lifecycle, 
     const copy = join(temporary, 'store');
     await copyStore(root, copy);
     await lifecycle.applyAppUpgrade({ ...input, root: copy });
+    await syncOwnedManifestPackages(copy, to);
     const retry = `Run \`${command} --rehearse${flags.tier ? ` --tier ${flags.tier}` : ''}\` again.`;
     return await proof(copy, flags.tier, transition, await evidence(root, lifecycle.parseStorefrontVerdict, retry), lifecycle, retry, candidate);
   } finally { await rm(temporary, { recursive: true, force: true }); }
