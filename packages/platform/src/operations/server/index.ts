@@ -13,4 +13,6 @@ export * from "./controlPlaneWatchdog.js";
 export * from "./migrations.js";
 export type { SettingReader, SettingPreviewer } from "./settingsRead.js";
 export { settingDescriptorSchema, settingRefusalSchema, settingsToolOutputSchema, toolInputSchema } from "./toolSchema.js";
-export { runSettingsCommand, type SettingsAppBindings, type SettingsFileEntry, type SettingWriter } from "./settingsCommand.js";
+export {
+  bindInstalledSettings, defineAppSetting, runSettingsCommand, type SettingsAppBindings, type SettingsFileEntry, type SettingWriter,
+} from "./settingsCommand.js";

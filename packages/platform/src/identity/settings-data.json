@@ -7,5 +7,26 @@
     "kind": "cap",
     "runtime": {"level": "read-only", "reason": "The native sign-in port admits existing accounts only."},
     "change": {"reference": "docs/guide/concepts/identity.md#customer-sign-in-and-email-trust"}
+  },
+  {
+    "key": "identity.operatorInvitationTtlSeconds",
+    "domain": "identity",
+    "kind": "code",
+    "goal": "Set the lifetime of an issued operator invitation in seconds before it expires.",
+    "schemaVersion": 1,
+    "schema": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "integer", "minimum": 60, "maximum": 2592000},
+    "previewSchema": null,
+    "examples": [{"value": 604800}, {"value": 86400}],
+    "fallback": 604800,
+    "defaultBasis": {"kind": "reference-code"},
+    "whyThisDefault": "Seven days (604,800 seconds in parseOperatorInvitationTtl) give invited operators a full week to accept while bounding unaccepted invitation lifetime between 60 seconds and 30 days (2,592,000 seconds).",
+    "effect": {
+      "appliesTo": "ttlSeconds passed to runInviteAdminUserUseCase and OperatorInvitationStore.issue (@openlup/platform/identity), validated by assertOperatorInvitationTtl (60 through 2592000 seconds; parseOperatorInvitationTtl defaults to 604800).",
+      "frozenOn": ["Issued operator invitations keep their recorded expires_at timestamp until accepted, revoked, or reissued."],
+      "impact": "operations"
+    },
+    "runtime": {"level": "read-only", "reason": "Pass ttlSeconds (or parseOperatorInvitationTtl) when composing runInviteAdminUserUseCase (@openlup/platform/identity)."},
+    "change": {"reference": "docs/guide/concepts/identity.md"},
+    "rules": []
   }
 ]

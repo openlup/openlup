@@ -283,6 +283,39 @@ Default text shows each SKU's current quantity and proposed estimate, along with
 the direction of change. Use `--json` for the same quantities in a preview
 document, as returned by MCP and the platform library.
 
+## Compact bindings with experimental helpers
+
+For compact declarations in new or refactored applications, `@openlup/platform/operations/server`
+exports the experimental helpers `defineAppSetting` (builds a `SettingsFileEntry`
+without nested `descriptor.effect` boilerplate) and `bindInstalledSettings` (maps
+installed catalog keys to `{ entries, readers, writers }` while skipping `undefined`
+values):
+
+```ts nocheck
+// Application config bindings depend on the host application's owned/ files.
+import { bindInstalledSettings, defineAppSetting } from "@openlup/platform/operations/server";
+
+const installed = bindInstalledSettings(
+  {
+    shipping_flat_minor: { value: config.shippingFlatMinor },
+  },
+  { file: "owned/store.config.ts" },
+);
+
+const entries = {
+  ...installed.entries,
+  "gift.wrapFeeMinor": defineAppSetting({
+    value: gift.wrapFeeMinor,
+    file: "owned/gift.config.ts",
+    symbol: "gift.wrapFeeMinor",
+    domain: "gift",
+    goal: "Set the gift wrapping fee in minor units.",
+    appliesTo: "New gift quotes use this fee after deployment.",
+    impact: "money",
+  }),
+};
+```
+
 ## Compare and apply installed policies
 
 Pass `diff` to compare application-reported installed policy values against a store database read-only, before writing anything:
