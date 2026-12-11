@@ -899,6 +899,7 @@ async function portableRenewalOrRetry(store: AccountMutationsStore, f: Declined,
   const response = await worker.services.run();
   if (!response || !("renewals" in response)) throw new Error("Expected a scheduled worker run");
   expect(response[retry ? "retries" : "renewals"]).toEqual([expect.objectContaining({ status: "awaiting_provider" })]);
+  expect(response[retry ? "renewals" : "retries"]).toEqual([]);
   expect(prepared).toHaveLength(1);
   expect(fake.calls.filter(entry => entry.call === "create")).toHaveLength(1);
   fake.assertDrained();
@@ -939,19 +940,22 @@ async function portableRenewalOrRetry(store: AccountMutationsStore, f: Declined,
     original: original && normalizedCensus(original, values, persistedClocks) };
 }
 
-it("preserves the composed next renewal after resume and same-intent dunning retry", async () => {
+it.each(["next renewal after resume", "same-intent dunning retry"] as const)("preserves the composed %s", async scenario => {
   const seed = await installAccountMutationsBeforeForward(manifest, forward, "bootstrap", "portable-renewal");
   try {
-    const retry = await portableRetrySubject(seed), resumed = await declined(seed);
-    await customer(seed.runtime, resumed, "pause");
-    await portableSubscription(seed, resumed);
+    // Each run owns a single obligation and its clock. A later run in a shared
+    // store would also see the other scenario's pending provider operations.
+    const isRetry = scenario === "same-intent dunning retry";
+    const fixture = isRetry ? await portableRetrySubject(seed) : await declined(seed);
+    if (!isRetry) {
+      await customer(seed.runtime, fixture, "pause");
+      await portableSubscription(seed, fixture);
+    }
     const { predecessor, candidate, close } = await forkSeededStore(seed);
     try {
       await upgrade(candidate);
-      for (const [fixture, isRetry] of [[retry, true], [resumed, false]] as const) {
-        const before = await portableRenewalOrRetry(predecessor, fixture, isRetry);
-        expect(await portableRenewalOrRetry(candidate, fixture, isRetry)).toEqual(before);
-      }
+      const before = await portableRenewalOrRetry(predecessor, fixture, isRetry);
+      expect(await portableRenewalOrRetry(candidate, fixture, isRetry)).toEqual(before);
     } finally { await close(); }
   } finally { await seed.close(); }
 }, timeout);
