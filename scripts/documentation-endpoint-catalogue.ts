@@ -413,7 +413,10 @@ function starterBrowserRows(root: string, host: string): string[] {
   const assetPrefix = /^export const ownedAssetPrefix = '(\/[^']+)';/mu.exec(unit)?.[1];
   const hostSelection = /const name = [^\n]+clientForPath\(unit, path\);\s*const build = clientBuilds\.find\(item => item\.name === name\);/u;
   const unitSelection = /export function clientForPath\([^\n]+\{\s*return clientServes\(unit, path\) \|\| \(unit && matchesClientPrefix\(path, ownedAssetPrefix\)\) \? 'owned' : 'managed';/u;
-  if (!gate || !proofPath || !assetPrefix || !hostSelection.test(host) || !unitSelection.test(builds)) {
+  const pagePolicy = /^export function clientServes\(unit, path\) \{\s*return unit\?\.paths === 'all' \|\| Boolean\(unit\?\.paths\.some\(prefix => matchesClientPrefix\(path, prefix\)\)\);\s*\}/mu;
+  const prefixPolicy = /^const exactClientPaths = new Set\(\['\/', '\/pl', '\/account', '\/konto'\]\);\s*export function matchesClientPrefix\(path, prefix\) \{\s*const clean = path\.length > 1 \? path\.replace\(\/\\\/\+\$\/u, ''\) : path;\s*if \(exactClientPaths\.has\(prefix\)\) return clean === prefix;\s*return clean === prefix \|\| clean\.startsWith\(prefix \+ '\/'\);\s*\}/mu;
+  if (!gate || !proofPath || !assetPrefix || !hostSelection.test(host) || !unitSelection.test(builds)
+    || !pagePolicy.test(unit) || !prefixPolicy.test(unit)) {
     throw new Error(`Missing HTTP catalogue browser method guard or client selection in ${starterHost}, ${starterClientUnit} or ${starterClientBuilds}`);
   }
   const methods = [...gate.matchAll(/'([A-Z]+)'/gu)].map(([, method]) => method);
@@ -432,32 +435,55 @@ const delegatedMethodGuards = new Map([
 
 const deniedMethodGuard = /\bif \(((?:req\.method !== "[A-Z]+"\s*&&\s*)*req\.method !== "[A-Z]+")\)/u;
 
+function managedSweepOptionEntries(options: string): string[] | undefined {
+  // Split only top-level commas. Keep callback bodies, comments and literals opaque.
+  const tokens = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\x60(?:\\[\s\S]|\$\{[A-Za-z_$][\w$]*\}|[^\x60\\$]|\$(?!\{))*\x60|[()[\]{},/"'\x60]/gu;
+  const closers: string[] = [];
+  const entries: string[] = [];
+  let start = 0;
+  for (const { 0: token, index } of options.matchAll(tokens)) {
+    const opening = "([{".indexOf(token);
+    if (opening !== -1) closers.push(")]}"[opening]!);
+    else if (")]}".includes(token)) {
+      if (closers.pop() !== token) return undefined;
+    } else if (token.length === 1 && token !== ",") {
+      // The token pattern left a quote, backtick or slash it could not read.
+      return undefined;
+    } else if (token === "," && !closers.length) {
+      entries.push(options.slice(start, index).trim());
+      start = index + 1;
+    }
+  }
+  const last = options.slice(start).trim();
+  if (last) entries.push(last);
+  return closers.length ? undefined : entries;
+}
+
 function managedSweepMethods(root: string, sourcePath: string, source: string): string[] | undefined {
   if (!/\brunManagedSweepCron\b/u.test(source)) return undefined;
   const runner = importedAdapterOwner(source, sourcePath, "runManagedSweepCron", "../_cron/managedSweepCron");
   // The publication check runs on bare Node. Read the returned options block
   // for both call forms and require review when its method policy is indirect.
-  const [, indent, options] = /^([ \t]*)return\s+runManagedSweepCron\s*(?:<[\s\S]+?>\s*)?\(\s*\{([\s\S]+?)^\1\}\s*\);/mu.exec(source) ?? [];
+  const [, , options] = /^([ \t]*)return\s+runManagedSweepCron\s*(?:<[\s\S]+?>\s*)?\(\s*\{([\s\S]+?)^\1\}\s*\);/mu.exec(source) ?? [];
   const calls = [...source.matchAll(/\brunManagedSweepCron\s*[<(]/gu)].length;
-  if (calls !== 1 || indent === undefined || !options) {
+  if (calls !== 1 || !options) {
     throw new Error(`Missing or unsupported HTTP catalogue managed sweep call in ${sourcePath}`);
   }
-  const propertyIndent = indent + "  ";
-  const topLevel = new RegExp(`^${propertyIndent}(?:\\.\\.\\.|\\[)`, "mu");
-  if (topLevel.test(options) || /^\s*(?:\.\.\.|\[)/u.test(options)) {
+  const entries = managedSweepOptionEntries(options);
+  const property = /^([A-Za-z_$][\w$]*|"allowedMethods"|'allowedMethods')\s*(?::[\s\S]+)?$/u;
+  const names = entries?.map((entry) => property.exec(entry)?.[1]?.replace(/["']/gu, ""));
+  if (!entries || !names?.every((name) => name && name !== "__proto__")
+    || new Set(names).size !== names.length) {
     throw new Error(`Missing or unsupported HTTP catalogue managed sweep method list in ${sourcePath}`);
   }
-  const property = String.raw`(?:allowedMethods|"allowedMethods"|'allowedMethods')\s*:\s*\[([^\]]+)\]\s*(?:,|$)`;
-  const override = new RegExp(`^${propertyIndent}${property}`, "mu").exec(options)?.[1]
-    ?? new RegExp(`^\\s*${property}`, "u").exec(options)?.[1];
-  const mentions = [...options.matchAll(/\ballowedMethods\b/gu)].length;
+  const override = entries[names.indexOf("allowedMethods")];
   const implementation = read(root, runner);
   const policy = /const allowedMethods\s*=\s*options\.allowedMethods\s*\?\?\s*\[([^\]]+)\];\s*if\s*\(!options\.req\.method\s*\|\|\s*!allowedMethods\.includes\(options\.req\.method as "[A-Z]+"(?:\s*\|\s*"[A-Z]+")*\)\)\s*\{\s*return \{ status: 405, headers: \{ allow: allowedMethods\.join\(", "\) \}/u.exec(implementation);
   const defaults = methodList(policy?.[1]);
   if (!defaults.length) throw new Error(`Missing HTTP catalogue managed sweep default or guard in ${runner}`);
-  if (!mentions) return defaults;
-  const methods = methodList(override);
-  if (mentions !== 1 || !methods.length) {
+  if (override === undefined) return defaults;
+  const methods = methodList(/^[^:]+:\s*\[([^\]]+)\]$/u.exec(override)?.[1]);
+  if (!methods.length) {
     throw new Error(`Missing or unsupported HTTP catalogue managed sweep method list in ${sourcePath}`);
   }
   return methods;

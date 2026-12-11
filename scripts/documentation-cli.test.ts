@@ -656,6 +656,14 @@ describe("HTTP endpoint catalogue", () => {
     [starterHost, "clientForPath(unit, path);", "'managed';", "Missing HTTP catalogue browser method guard or client selection"],
     [starterClientBuilds, "clientServes(unit, path) || (unit && matchesClientPrefix(path, ownedAssetPrefix))",
       "clientServes(unit, path)", "Missing HTTP catalogue browser method guard or client selection"],
+    [starterClientUnit, "unit?.paths === 'all' || Boolean(unit?.paths.some(prefix => matchesClientPrefix(path, prefix)))",
+      "unit?.paths === 'all'", "Missing HTTP catalogue browser method guard or client selection"],
+    [starterClientUnit, "export function clientServes(unit, path)", "export function renamedClientServes(unit, path)",
+      "Missing HTTP catalogue browser method guard or client selection"],
+    [starterClientUnit, "clean === prefix || clean.startsWith(prefix + '/')", "clean === prefix",
+      "Missing HTTP catalogue browser method guard or client selection"],
+    [starterClientUnit, "'/account', '/konto'", "'/account', '/konto', '/configure'",
+      "Missing HTTP catalogue browser method guard or client selection"],
     [starterFixtureStates, "`${prefix}observer`", "`${prefix}ledger`", "Missing or duplicate HTTP catalogue entry: GET /api/fixtures/ledger"],
     [starterFixture, "url.pathname === fixtureObserverAddress", "url.pathname === replacementAddress", "Stale HTTP catalogue notes: GET /api/fixtures/observer"],
   ])("detects source drift in %s", (file, before, after, diagnostic) => {
@@ -763,14 +771,38 @@ describe("HTTP endpoint catalogue", () => {
     expect(() => renderHttpEndpointCatalogue(root)).toThrow(`Missing HTTP catalogue method guard in ${adapterTrackingOwner}`);
   });
 
-  it("derives managed sweep overrides from generic calls without falling back to the cron guard", () => {
+  it.each([
+    ["}>({", '}>({ allowedMethods: ["POST"],', 'allowedMethods: ["POST"]'],
+    ["}>({\n    req,", '}>({\n    req, "allowedMethods": [\n      "POST",\n    ],', '"allowedMethods": [\n      "POST",\n    ]'],
+  ])("derives managed sweep overrides from generic calls starting with %j", (before, after, literal) => {
     const root = catalogueFixture();
-    const optionsStart = "}>({";
-    replace(root, paymentReconciliation, optionsStart, `${optionsStart} allowedMethods: ["POST"],`);
+    replace(root, paymentReconciliation, before, after);
     const catalogue = renderHttpEndpointCatalogue(root);
     expect(catalogue).toContain("| `/api/cron/payment-provider-reconciliation` | POST |");
     expect(catalogue).toContain("| `/api/cron/subscription-sweep` | GET, POST |");
-    replace(root, paymentReconciliation, 'allowedMethods: ["POST"]', "allowedMethods: acceptedMethods");
+    replace(root, paymentReconciliation, literal, "allowedMethods: acceptedMethods");
+    expect(() => renderHttpEndpointCatalogue(root)).toThrow(`Missing or unsupported HTTP catalogue managed sweep method list in ${paymentReconciliation}`);
+  });
+
+  it("keeps the default method list when a nested callback result spreads method data", () => {
+    const root = catalogueFixture();
+    replace(root, paymentReconciliation, "body: { ok: true, skipped: true",
+      'body: { ...{ allowedMethods: ["POST"] }, ok: true, skipped: true');
+    expect(renderHttpEndpointCatalogue(root)).toContain("| `/api/cron/payment-provider-reconciliation` | GET, POST |");
+  });
+
+  it.each([
+    "req, ...methodOptions,",
+    "req,\n      ...methodOptions,",
+    'req, ["allowed" + "Methods"]: ["POST"],',
+    'req, "__proto__": methodOptions,',
+    'req, get allowedMethods() { return ["POST"]; },',
+    'req, allowedMethods: ["POST"], allowedMethods: ["GET"],',
+  ])("rejects unsupported managed sweep options %s", (entry) => {
+    const root = catalogueFixture();
+    replace(root, paymentReconciliation, "  return runManagedSweepCron<",
+      '  const methodOptions = { allowedMethods: ["POST"] as const };\n  return runManagedSweepCron<');
+    replace(root, paymentReconciliation, "}>({\n    req,", `}>({\n    ${entry}`);
     expect(() => renderHttpEndpointCatalogue(root)).toThrow(`Missing or unsupported HTTP catalogue managed sweep method list in ${paymentReconciliation}`);
   });
 
