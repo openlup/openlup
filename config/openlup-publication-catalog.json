@@ -2338,6 +2338,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/owned/tax-adapter.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/owned/tax-adapter.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/ownership.json",
       "class": "public-output"
     },
@@ -32527,6 +32535,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreCataloguePacks.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreOwnedAdapters.test.ts",
       "class": "public-output"
     },
     {
