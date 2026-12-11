@@ -250,15 +250,14 @@ Keep its default cadence here: [provider-recorded failures](#durable-retry-timin
 do not accept a custom ladder today.
 
 ```ts
-import { isDunningLadderExhausted } from "@openlup/core/subscription";
 import {
-  createPostgresRetryStore,
+  pausePostgresSubscriptionAfterExhaustion,
   type createPostgresSubscriptionCommands,
   type SubscriptionQueryExecutor,
+  type SubscriptionRetrySchedulePolicy,
 } from "@openlup/platform/subscriptions";
-import type { SubscriptionCommand } from "@openlup/platform/subscriptions/contracts";
 
-// Preserve the owned hook's exports used by the managed host.
+// Preserve the owned hook exports that the managed starter imports.
 export interface RenewalPolicyInput {
   db: SubscriptionQueryExecutor;
   result: unknown;
@@ -271,63 +270,47 @@ const subject = {
   clientId: "11111111-1111-4111-8111-111111111111",
   subscriptionId: "22222222-2222-4222-8222-222222222222",
 };
-const cadence = { backoffHours: [24, 72, 168] };
-const futureTerms = async () => ({
-  outcome: "refused" as const, reason: "subscription_command_unsupported_action" as const,
-}); // Pause needs no future-term quote; other actions refuse.
+// Use the effective three-rung policy of the selected renewal driver.
+const schedule: SubscriptionRetrySchedulePolicy = {
+  revision: "application-renewal-v1", backoffHours: [24, 72, 168],
+};
 
 export const renewalPolicy: RenewalPolicy = async input => {
   const candidate = (await input.db.query(
-    `SELECT o.renewal_operation_id FROM public.subscription_retry_obligations o
-      JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id
+    `SELECT op.id FROM public.subscription_renewal_operations op
       JOIN public.subscriptions s ON s.id=op.subscription_id
-      WHERE o.subscription_id=$1 AND op.scheduled_at=s.next_cycle_at`, // Current cycle only.
+      JOIN public.subscription_retry_obligations o ON o.renewal_operation_id=op.id
+      WHERE s.id=$1 AND op.scheduled_at=s.next_cycle_at`,
     [subject.subscriptionId],
   )).rows[0];
   if (!candidate) return;
-  const operationId = String(candidate.renewal_operation_id), key = `exhaustion-pause:${operationId}`;
   await input.withTransaction(async db => {
-    // Command actor/key -> subscription -> operation -> obligation -> cycle -> intent -> case.
-    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))", [subject.clientId, key]);
-    await db.query("SELECT id FROM public.subscriptions WHERE id=$1 AND client_id=$2 FOR UPDATE", [subject.subscriptionId, subject.clientId]);
-    await db.query("SELECT id FROM public.subscription_renewal_operations WHERE id=$1 AND subscription_id=$2 FOR UPDATE", [operationId, subject.subscriptionId]);
-    await db.query("SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1 FOR UPDATE", [operationId]);
-    await db.query("SELECT id FROM public.subscription_cycles WHERE renewal_operation_id=$1 FOR UPDATE", [operationId]);
-    await db.query("SELECT id FROM public.commerce_settlement_intents WHERE renewal_operation_id=$1 FOR UPDATE", [operationId]);
-    await db.query("SELECT id FROM public.subscription_dunning_cases WHERE cycle_id=(SELECT cycle_id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1) FOR UPDATE", [operationId]);
-    const retry = await createPostgresRetryStore(db, cadence).read(operationId);
-    const current = (await db.query(`SELECT s.status,s.next_cycle_at=op.scheduled_at AS current_cycle,
-      c.status AS cycle_status,i.status AS settlement_status,d.status AS case_status
-      FROM public.subscriptions s JOIN public.subscription_renewal_operations op ON op.subscription_id=s.id
-      JOIN public.subscription_cycles c ON c.renewal_operation_id=op.id
-      JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
-      JOIN public.subscription_retry_obligations o ON o.renewal_operation_id=op.id
-      JOIN public.subscription_dunning_cases d ON d.id=o.case_id WHERE op.id=$1`, [operationId])).rows[0];
-    if (!retry || retry.state !== "waiting" || current?.status !== "active" || !current.current_cycle
-      || current.cycle_status !== "payment_pending" || current.settlement_status === "settled" || current.case_status !== "open"
-      || !isDunningLadderExhausted({ status: retry.disposition, retryAttempt: retry.retryAttempt, nextRetryAt: retry.nextRetryAt }, cadence)) return;
-    await db.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
-      VALUES($1,'application.exhaustion_policy',$2,'{}')`, [subject.subscriptionId, key]);
-    const command: Extract<SubscriptionCommand, { action: "pause" }> = {
-      actor: { kind: "customer", actorId: subject.clientId, clientId: subject.clientId },
-      subscriptionId: subject.subscriptionId, idempotencyKey: key, now: new Date().toISOString(), action: "pause",
-      pausePreset: "indefinite", reason: "exhausted_retries", survey: null, saveOffer: null,
-    };
-    const receipt = await input.createCommands({ withTransaction: work => work(db), futureTerms }).apply(command);
-    if ("supported" in receipt || receipt.outcome === "refused") throw new Error("pause_policy_command_refused");
+    const outcome = await pausePostgresSubscriptionAfterExhaustion({ withTransaction: work => work(db) }, {
+      operationId: String(candidate.id), schedule,
+      command: {
+        actor: { kind: "customer", actorId: subject.clientId, clientId: subject.clientId },
+        subscriptionId: subject.subscriptionId, now: new Date().toISOString(), action: "pause",
+        pausePreset: "indefinite", reason: "exhausted_retries", survey: null, saveOffer: null,
+      },
+    });
+    if (outcome.outcome === "refused") throw new Error("pause_policy_command_refused");
   });
 };
 ```
 
 The population lease excludes other renewal passes, not customer recovery.
-The transaction waits for recovery, then skips a repaired or changed cycle;
-a null retry alone never establishes exhaustion. Commands reuse that locked
-connection without a nested commit. A pause closes recovery, revokes tokens and
-terminalizes eligible unpaid artifacts. Refusal escapes the callback, rolling
+Use a read-committed transaction. The helper waits on the subscription lock,
+then tries to lock the exact dunning case, order and settlement intent. It
+rechecks the current cycle and native three-rung exhaustion on the same
+connection as the pause. A busy candidate or ineligible state returns
+`not_exhausted`. A later invocation can evaluate it again. The helper derives
+the command key from the canonical operation identifier. The application still
+owns candidate selection and actor authorization. A pause closes recovery,
+revokes tokens and terminalizes eligible unpaid artifacts. Refusal escapes the callback, rolling
 back both bookkeeping and command receipts. Report it only after rollback.
 Replaying a command requires the same key and payload; the command fingerprint
 excludes `now`, though keeping it stable is a sensible application choice.
-A repeated hook skips the already paused subject.
+A repeated call with the original operation, actor and unchanged command replays the prior receipt. A different operation cannot replay that receipt.
 
 Runnable proof from the repository root (with the contributor PostgreSQL
 prerequisites): `node scripts/test-hosted.mjs neutralStoreRenewalPolicy.test.ts`.

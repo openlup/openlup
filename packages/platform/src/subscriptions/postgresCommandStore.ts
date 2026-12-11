@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
+import { lockSubscriptionCommandKey as lockCommandKey } from "./commandLock.js";
 import type { SubscriptionCommand, SubscriptionCommandAdmission, SubscriptionCommandContext, SubscriptionCommandPort, SubscriptionCommandReceipt, SubscriptionCommandRefusal, SubscriptionLifecycleTerms, SubscriptionSaveOfferPresentation } from "./contracts/commands.js";
-import { MAX_CADENCE_DAYS } from "@openlup/core/subscription";
+import { isDunningLadderExhausted, MAX_CADENCE_DAYS } from "@openlup/core/subscription";
+import { z } from "zod";
 import { lifecycleTerms, retentionFields } from "./lifecycleTerms.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import { NATIVE_SUBSCRIPTION_CAPABILITIES } from "./services.js";
+import { validateSubscriptionRetrySchedule, type SubscriptionRetrySchedulePolicy } from "./retrySchedulePolicy.js";
 
 export interface NativeSubscriptionCommand {
   actorId: string; clientId: string; idempotencyKey: string; subscriptionId: string;
@@ -86,10 +89,6 @@ function commandResult(result: Record<string, unknown>): Record<string, unknown>
     ? { ...result, reason: refusalReason(result.reason) } : result;
 }
 
-function lockCommandKey(executor: SubscriptionQueryExecutor, actorId: string, key: string) {
-  return executor.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))", [actorId, key]);
-}
-
 function commandValues(input: NativeSubscriptionCommand) {
   return [input.actorId, input.clientId, input.idempotencyKey, input.subscriptionId, input.action, input.payload, input.now];
 }
@@ -156,7 +155,8 @@ export function createPostgresSubscriptionCommandStore(binding: Pick<NativeSubsc
 
 async function invokeCommand(binding: Pick<NativeSubscriptionCommandBinding, "withTransaction" | "lifecycleTerms" | "retentionReasonCodes" | "admitSubscriptionCommand">,
   input: NativeSubscriptionCommand, preview: boolean,
-  futureTerms?: () => ReturnType<NativeSubscriptionCommandBinding["futureTerms"]>): Promise<Record<string, unknown>> {
+  futureTerms?: () => ReturnType<NativeSubscriptionCommandBinding["futureTerms"]>,
+  currentExhaustion?: { operationId: string; schedule: SubscriptionRetrySchedulePolicy }): Promise<Record<string, unknown>> {
   if (input.action === "multi_cycle_prepaid") return {
     status: "refused", reason: NATIVE_SUBSCRIPTION_CAPABILITIES.multiCyclePrepaid.refusalCode,
   };
@@ -187,13 +187,16 @@ async function invokeCommand(binding: Pick<NativeSubscriptionCommandBinding, "wi
       WHEN status<>'previewed' THEN result||jsonb_build_object('status','replayed','originalStatus',status,'commandFingerprint',command_fingerprint)
       END AS response FROM receipt`, [...values, preview, !!futureTerms]);
     if (stored.rows[0]?.response) return commandResult(subscriptionRecord(stored.rows[0].response));
-    if (binding.admitSubscriptionCommand) {
+    if (binding.admitSubscriptionCommand || currentExhaustion) {
       // Acquire the lock before taking the payment-facts statement snapshot:
       // a dunning writer can commit after we start waiting without updating s.
       const subscription = await executor.query(`SELECT status FROM public.subscriptions
         WHERE id=$1::uuid AND client_id=$2::uuid FOR UPDATE`, [input.subscriptionId, input.clientId]);
       if (!subscription.rows[0]) throw new Error("subscription_command_forbidden");
-      await admitCommand(executor, binding.admitSubscriptionCommand, input, String(subscription.rows[0].status));
+      if (currentExhaustion && !await exhaustedRenewal(executor, input.subscriptionId, currentExhaustion)) return { status: "not_exhausted" };
+      if (binding.admitSubscriptionCommand) {
+        await admitCommand(executor, binding.admitSubscriptionCommand, input, String(subscription.rows[0].status));
+      }
     }
     if (["update_package_template", "update_bundle", "resize_bundle", "update_plan_length"].includes(input.action)
       && [input.payload.cadenceDays, input.payload.planDays]
@@ -257,51 +260,121 @@ function admissionAction(action: string): SubscriptionCommand["action"] {
   }
 }
 
+function encodeNativeCommand(command: SubscriptionCommand): NativeSubscriptionCommand | SubscriptionCommandRefusal {
+  const { actor, subscriptionId, idempotencyKey, now, action, ...fields } = command;
+  let payload: Record<string, unknown> = { ...fields, actorKind: actor.kind };
+  if (command.action === "pause" || command.action === "cancel" || command.action === "skip" || command.action === "slide") {
+    const retention = retentionFields(command);
+    if (!retention) return { outcome: "refused", reason: "subscription_command_invalid_input" };
+    payload = { ...payload, ...retention };
+  }
+  let nativeAction: string = action === "skip" ? "skip_next_cycle" : action === "slide" ? "slide_next_cycle" : action;
+  if (command.action === "edit_future_terms") {
+    // Preserve the host carriers as well as their native translation in the
+    // actual-command fingerprint. The accepted hash is stripped for preview.
+    payload = { ...payload, requestedCoreLines: command.coreLines, requestedAddonLines: command.addonLines,
+      compositionConstraintRef: command.compositionConstraint };
+    delete payload.coreLines;
+    delete payload.addonLines;
+    delete payload.compositionConstraint;
+    // An empty typed hash means no quote; preserve native no-op replay/probing.
+    if (command.acceptedQuoteHash === "") delete payload.acceptedQuoteHash;
+    nativeAction = "update_package_template";
+  }
+  return { actorId: actor.actorId, clientId: actor.clientId, subscriptionId, idempotencyKey, now, action: nativeAction, payload };
+}
+
 /** Trusted customer/operator authorization precedes this adapter. The native
  * result's subscriptionStatus is the state recorded by the original execution,
  * including on replay; it is not a fresh read of mutable subscription state. */
 export function createPostgresSubscriptionCommands(binding: NativeSubscriptionCommandBinding): SubscriptionCommandPort & {
   preview(command: Extract<SubscriptionCommand, { action: "edit_future_terms" }>): Promise<Record<string, unknown> | SubscriptionCommandRefusal>;
 } {
-  function encode(command: SubscriptionCommand): NativeSubscriptionCommand | SubscriptionCommandRefusal {
-    const { actor, subscriptionId, idempotencyKey, now, action, ...fields } = command;
-    let payload: Record<string, unknown> = { ...fields, actorKind: actor.kind };
-    if (command.action === "pause" || command.action === "cancel" || command.action === "skip" || command.action === "slide") {
-      const retention = retentionFields(command);
-      if (!retention) return { outcome: "refused", reason: "subscription_command_invalid_input" };
-      payload = { ...payload, ...retention };
-    }
-    let nativeAction: string = action === "skip" ? "skip_next_cycle" : action === "slide" ? "slide_next_cycle" : action;
-    if (command.action === "edit_future_terms") {
-      // Preserve the host carriers as well as their native translation in the
-      // actual-command fingerprint. The accepted hash is stripped for preview.
-      payload = { ...payload, requestedCoreLines: command.coreLines, requestedAddonLines: command.addonLines,
-        compositionConstraintRef: command.compositionConstraint };
-      delete payload.coreLines;
-      delete payload.addonLines;
-      delete payload.compositionConstraint;
-      // An empty typed hash means no quote; preserve native no-op replay/probing.
-      if (command.acceptedQuoteHash === "") delete payload.acceptedQuoteHash;
-      nativeAction = "update_package_template";
-    }
-    return { actorId: actor.actorId, clientId: actor.clientId, subscriptionId, idempotencyKey, now, action: nativeAction, payload };
-  }
   return {
     capabilities: NATIVE_SUBSCRIPTION_CAPABILITIES,
     async preview(command) {
-      const input = encode(command);
+      const input = encodeNativeCommand(command);
       if ("outcome" in input) return input;
       delete input.payload.acceptedQuoteHash;
       return invokeCommand(binding, input, true, () => binding.futureTerms(command));
     },
     async apply(command) {
-      const input = encode(command);
+      const input = encodeNativeCommand(command);
       if ("outcome" in input) return input;
       const result = await invokeCommand(binding, input, false,
         command.action === "edit_future_terms" ? () => binding.futureTerms(command) : undefined);
       return mappedReceipt(command, result);
     },
   };
+}
+
+const renewalOperationId = z.uuid().transform(value => value.toLowerCase());
+
+const pauseCandidateSql = `SELECT obligation.retry_attempt,obligation.next_retry_at,
+      dunning.id AS case_id,orders.id AS order_id,intent.id AS intent_id
+    FROM public.subscriptions s
+    JOIN public.subscription_renewal_operations op ON op.subscription_id=s.id AND op.scheduled_at=s.next_cycle_at
+    JOIN public.subscription_retry_obligations obligation ON obligation.renewal_operation_id=op.id
+      AND obligation.subscription_id=s.id AND obligation.scheduled_at=op.scheduled_at
+    JOIN public.subscription_cycles cycle ON cycle.id=obligation.cycle_id AND cycle.renewal_operation_id=op.id AND cycle.subscription_id=s.id
+    JOIN public.commerce_orders orders ON orders.id=obligation.order_id AND orders.subscription_cycle_id=cycle.id
+    JOIN public.commerce_settlement_intents intent ON intent.id=obligation.settlement_intent_id
+      AND intent.renewal_operation_id=op.id AND intent.order_id=orders.id
+    JOIN public.subscription_dunning_cases dunning ON dunning.id=obligation.case_id
+      AND dunning.cycle_id=cycle.id AND dunning.subscription_id=s.id
+    WHERE s.id=$1::uuid AND op.id=$2::uuid AND s.status='active'
+      AND obligation.state='waiting' AND cycle.status='payment_pending' AND orders.status='pending_payment'
+      AND intent.status='failed' AND dunning.status='open' AND dunning.retry_attempt=obligation.retry_attempt`;
+
+async function exhaustedRenewal(db: SubscriptionQueryExecutor, subscriptionId: string, input: { operationId: string; schedule: SubscriptionRetrySchedulePolicy }) {
+  const { rows: [settings] } = await db.query("SELECT current_setting('transaction_isolation') AS isolation");
+  if (settings.isolation !== "read committed" && settings.isolation !== "read uncommitted") {
+    throw new Error("subscription_command_exhaustion_isolation_unsupported");
+  }
+
+  // The subscription lock protects retry prepare and settlement. Standalone
+  // recovery and OMS cancellation use separate mutexes. Take the case, then
+  // the order and intent in the same order as native closure, without waiting.
+  const values = [subscriptionId, input.operationId];
+  const { rows: [locked] } = await db.query(`WITH candidate AS MATERIALIZED (${pauseCandidateSql}),
+    locked_case AS MATERIALIZED (
+      SELECT candidate.* FROM candidate JOIN public.subscription_dunning_cases dunning ON dunning.id=candidate.case_id
+      FOR UPDATE OF dunning SKIP LOCKED
+    ), locked_order AS MATERIALIZED (
+      SELECT locked_case.* FROM locked_case JOIN public.commerce_orders orders ON orders.id=locked_case.order_id
+      FOR UPDATE OF orders SKIP LOCKED
+    )
+    SELECT locked_order.* FROM locked_order JOIN public.commerce_settlement_intents intent ON intent.id=locked_order.intent_id
+    FOR UPDATE OF intent SKIP LOCKED`, values);
+  if (!locked) return false;
+
+  // A writer may have committed between the candidate snapshot and lock
+  // acquisition. Re-read the same locked facts in a new statement snapshot.
+  const { rows: [current] } = await db.query(`SELECT candidate.retry_attempt,candidate.next_retry_at
+    FROM (${pauseCandidateSql}) candidate WHERE candidate.case_id=$3::uuid
+      AND candidate.order_id=$4::uuid AND candidate.intent_id=$5::uuid`, [...values, locked.case_id, locked.order_id, locked.intent_id]);
+  return !!current && isDunningLadderExhausted({
+    status: "payment_failed", retryAttempt: Number(current.retry_attempt),
+    nextRetryAt: current.next_retry_at == null ? null : String(current.next_retry_at),
+  }, input.schedule);
+}
+
+/** @experimental Trusted host-only opt-in. The operation id owns the key; a
+ * successful exact replay bypasses the mutable exhaustion predicate. */
+export async function pausePostgresSubscriptionAfterExhaustion(
+  binding: Pick<NativeSubscriptionCommandBinding, "withTransaction" | "lifecycleTerms" | "retentionReasonCodes" | "admitSubscriptionCommand">,
+  input: { command: Omit<Extract<SubscriptionCommand, { action: "pause" }>, "idempotencyKey">; operationId: string; schedule: SubscriptionRetrySchedulePolicy },
+): Promise<SubscriptionCommandReceipt | SubscriptionCommandRefusal | { outcome: "not_exhausted" }> {
+  const operationId = renewalOperationId.safeParse(input.operationId);
+  if (!operationId.success) return { outcome: "refused", reason: "subscription_command_invalid_input" };
+  const schedule = validateSubscriptionRetrySchedule(input.schedule);
+  const command: Extract<SubscriptionCommand, { action: "pause" }> = {
+    ...input.command, action: "pause", idempotencyKey: `exhaustion-pause:${operationId.data}`,
+  };
+  const encoded = encodeNativeCommand(command);
+  if ("outcome" in encoded) return encoded;
+  const result = await invokeCommand(binding, encoded, false, undefined, { operationId: operationId.data, schedule });
+  return result.status === "not_exhausted" ? { outcome: "not_exhausted" } : mappedReceipt(command, result);
 }
 
 type Presentation = SubscriptionSaveOfferPresentation;

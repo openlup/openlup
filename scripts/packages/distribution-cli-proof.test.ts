@@ -1672,7 +1672,9 @@ it.each([true, false])("upgrades checkout with a changed quota descriptor, prist
     "const config = selectConfiguration(configuration); // Keep the adopter's configuration binding.");
   expect(localSettings).not.toBe(releasedSettings);
   write(starterSettingsHost, pristine ? releasedSettings : localSettings);
-  const targetSettings = next(starterSettingsHost);
+  const currentSettings = next(starterSettingsHost);
+  const renewalEntry = targetRenewalEnablementEntry(currentSettings, "renewal.enabled");
+  const targetSettings = currentSettings.replace(renewalEntry!, "");
   candidate(starterSettingsHost, targetSettings);
   expect(effect(targetSettings)).toContain("PostgreSQL");
   expect(effect(targetSettings)).not.toBe(effect(releasedSettings));
@@ -2134,6 +2136,9 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     const required = missing ? "new.mjs" : "fragments.ts", starter = "source/examples/neutral-store/";
     const starterKeys = JSON.parse(readFileSync(new URL("./fixtures/starter-settings.main.json", import.meta.url), "utf8"))
       .settings.map(({ key }: { key: string }) => key);
+    const renewalEntry = targetRenewalEnablementEntry(
+      readFileSync(resolve("examples/neutral-store", starterSettingsHost), "utf8"), "renewal.enabled",
+    );
     const files = {
       "owned/store.config.ts": "export default '#3d6657';",
       "owned/fragments.ts": "export default 'offer-intro';",
@@ -2141,8 +2146,9 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
       "AGENTS.md": "# App guide\n\n## Change a business setting\n\nRun the settings script.\n",
       [starterSettingsHost]: `import { z } from "zod";
     export function createSettingsBindings() {
+      const config = { renewal: { enabled: false } };
       return { file: { configuration: "sample", validate() {}, entries: {
-        ...Object.fromEntries(${JSON.stringify(starterKeys)}.map(key => [key, {
+${renewalEntry}        ...Object.fromEntries(${JSON.stringify(starterKeys)}.map(key => [key, {
           value: 1, location: { file: "owned/store.config.ts", symbol: key },
           descriptor: { domain: "shipping", goal: "Free shipping", schema: z.number(),
             effect: { appliesTo: "Estimates", impact: "money", frozenOn: [] } },
@@ -2203,7 +2209,9 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
       command[0]?.endsWith("/node_modules/.bin/openlup") && command.includes("check") && command[1] === "settings");
     expect(smokes.map(({ result }: { result: string }) => result)).toEqual(["PASS", "PASS"]);
     expect(evidence.upgrade.managedConflict).toEqual({ path: "test/candidate.test.mjs", action: "create" });
-    expect(evidence.upgrade.phases).toHaveLength((missing ? 11 : 12) + starterDisplayFiles.length);
+    expect(evidence.upgrade.phases).toHaveLength((missing ? 12 : 14) + starterDisplayFiles.length);
+    expect(evidence.upgrade.phases).toContainEqual({ name: "renewal-enabled-settings-reconciliation", result: "PASS" });
+    if (!missing) expect(evidence.upgrade.phases).toContainEqual({ name: "installed-renewal-enable-setting", result: "PASS" });
     expect(evidence.upgrade.phases).toContainEqual({ name: "owned-client-boundary-reconciliation", result: "PASS" });
     expect(evidence.upgrade.phases).toContainEqual({ name: "reminder-test-reconciliation", result: "PASS" });
     expect(evidence.upgrade.phases).toContainEqual({ name: "lifecycle-reconciliation", result: "PASS" });

@@ -14,17 +14,39 @@ import { configurations } from '../owned/store.config.ts';
 import type { Operation } from '../shared/api.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
-function fixture(owned = true) {
-  const calls: { sql: string; values: unknown[] | undefined }[] = [];
+type EditorCall = { sql: string; values: unknown[] | undefined };
+function editorStep(sql: string) {
+  if (sql === "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))") return 'command key';
+  if (sql.startsWith('SELECT s.configured_offer_version FROM public.subscriptions')) return sql.endsWith('FOR UPDATE OF s') ? 'locked ownership' : 'ownership';
+  if (sql.startsWith('SELECT r.status,r.result,') && sql.includes('FROM public.subscription_command_receipts r WHERE r.actor_id=$3::uuid AND r.idempotency_key=$4::text')) return 'receipt';
+  if (sql.startsWith('SELECT public.subscription_renewal_purchase_terms(')) return 'pricing terms';
+  if (sql.startsWith('SELECT s.*,EXISTS(SELECT 1 FROM public.subscription_dunning_cases d')) return 'package editor ownership';
+  return sql;
+}
+function assertApplySteps(calls: EditorCall[], key: string, steps: string[]) {
+  assert.deepEqual(calls.map(({ sql }) => editorStep(sql)), ['BEGIN','command key','locked ownership',...steps]);
+  assert.deepEqual(calls[1]!.values, [id(3),key]);
+  assert.deepEqual(calls[2]!.values, [id(1),id(2),id(3)]);
+  const receipt = calls.find(({ sql }) => editorStep(sql) === 'receipt');
+  if (receipt) assert.deepEqual(receipt.values?.slice(0,4), [id(2),id(1),id(3),key]);
+}
+function fixture(owned = true, pricingMode?: 'net_fixed') {
+  const calls: EditorCall[] = [];
   let releases = 0;
   const db = { async query(sql: string,values?: unknown[]) {
     calls.push({ sql,values });
-    if (sql.includes('SELECT s.configured_offer_version')) return { rows: owned ? [{ configured_offer_version: 'classic' }] : [] };
+    switch (editorStep(sql)) {
+      case 'BEGIN': case 'COMMIT': case 'ROLLBACK': case 'command key': case 'receipt': return { rows: [] };
+      case 'locked ownership': case 'ownership': return { rows: owned ? [{ configured_offer_version: 'classic' }] : [] };
+      case 'pricing terms':
+        if (pricingMode) return { rows: [{ pricing_mode: pricingMode }] };
+        break;
+    }
     throw new Error('unexpected_editor_database_read');
   },release() { releases++; } };
   const pool = { async connect() { return db; } } as unknown as Pool;
   const actions = composeSubscriptionEditors(pool);
-  return { calls,actions,releases: () => releases };
+  return { calls,actions,pool,releases: () => releases };
 }
 const actor: VerifiedActor = { customerRef: id(2),principalRef: id(3),operatorRef: null };
 test('cancel_never_requires_offer_or_reason with disabled policy, rejected feedback and missing setup', async () => {
@@ -120,14 +142,18 @@ test('editor ownership uses only the session principal/client and releases a ref
   assert.deepEqual(f.calls[0]!.values,[id(1),id(2),id(3)]); assert.equal(f.releases(),1);
 });
 test('unconfigured plan/portion refusals remain named after ownership, with no quote or mutation',async () => {
-  const f = fixture();
+  const f = fixture(), key = 'editor-test-123456';
   for (const operation of ['subscription.preview','subscription.command'] as const) {
     for (const input of [{ action: 'update_plan_length',planDays: 14 },{ action: 'update_portion',portionMode: 'reduced' }]) {
-      const result = await f.actions[operation]!({ request: { subscriptionId: id(1),...input } },{ actor,config: configurations.supplements!,commandKey: 'editor-test-123456' });
+      const offset = f.calls.length;
+      const result = await f.actions[operation]!({ request: { subscriptionId: id(1),...input } },{ actor,config: configurations.supplements!,commandKey: key });
       assert.deepEqual(result,{ ok: false,code: 'starter_subscription_resize_unconfigured',status: 409 });
+      const calls = f.calls.slice(offset);
+      if (operation === 'subscription.preview') assert.deepEqual(calls.map(({ sql }) => editorStep(sql)), ['ownership']);
+      else assertApplySteps(calls, key, ['receipt','ownership','ROLLBACK']);
     }
   }
-  assert.equal(f.calls.length,4); assert.ok(f.calls.every(call => call.sql.includes('SELECT s.configured_offer_version'))); assert.equal(f.releases(),4);
+  assert.equal(f.releases(),4);
 });
 test('browser-supplied identity or quoted evidence is rejected by the route/package schema',async () => {
   const f = fixture(),context = { actor,config: configurations.supplements!,commandKey: 'editor-test-123456' };
@@ -166,32 +192,45 @@ test('the mounted HTTP action preserves the named resize status and requires a s
     outgoing.on('error',reject); outgoing.end(input);
   });
   try {
-    assert.equal((await call('subscription.preview',false)).body.code,'customer_session_required');
+    for (const operation of ['subscription.preview','subscription.command'] as const) {
+      assert.equal((await call(operation,false)).body.code,'customer_session_required');
+    }
+    assert.equal(f.calls.length,0);
+    assert.equal(f.releases(),0);
     for (const operation of ['subscription.preview','subscription.command'] as const) {
       const result = await call(operation,true); assert.equal(result.status,409); assert.equal(result.body.code,'starter_subscription_resize_unconfigured');
     }
+    assert.equal(editorStep(f.calls[0]!.sql), 'ownership');
+    assertApplySteps(f.calls.slice(1), 'editor-http-123456', ['receipt','ownership','ROLLBACK']);
   } finally { await new Promise<void>((resolve,reject) => server.close(error => error ? reject(error) : resolve())); }
 });
 
 
 test('the composed command retains editor and care ownership checks without falling through',async () => {
-  const calls: Array<{ sql: string; values: unknown[] }> = [];
-  let released = 0;
-  const query = async (sql: string,values: unknown[]) => { calls.push({ sql,values }); return { rows: [] }; };
-  const command = composeSubscriptionCommands({ query,async connect() { return { query,release() { released++; } }; } } as unknown as Pool);
+  const f = fixture(false), careCalls: EditorCall[] = [];
+  const query = async (sql: string,values: unknown[]) => {
+    careCalls.push({ sql,values });
+    assert.ok(sql.startsWith('SELECT s.id FROM public.subscriptions'));
+    return { rows: [] };
+  };
+  const command = composeSubscriptionCommands({ ...f.pool,query } as unknown as Pool);
   const context = { actor,config: configurations.supplements!,commandKey: 'composed-command-123456' };
   assert.deepEqual(await command({ request: { subscriptionId: id(1),action: 'update_plan_length',planDays: 14 } },context),
     { ok: false,code: 'subscription_command_forbidden',status: 403 });
+  assertApplySteps(f.calls, context.commandKey, ['ROLLBACK']);
+  assert.equal(f.releases(),1);
+  assert.equal(careCalls.length,0);
   assert.deepEqual(await command({ subscriptionRef: id(1),action: 'pause',pausePreset: '2_weeks' },context),
     { ok: false,code: 'starter_subscription_not_found' });
-  assert.equal(calls.length,2); assert.equal(released,1);
-  assert.ok(calls[0]!.sql.includes('SELECT s.configured_offer_version'));
-  assert.ok(calls[1]!.sql.includes('SELECT s.id'));
-  for (const call of calls) assert.deepEqual(call.values,[id(1),id(2),id(3)]);
+  assert.equal(careCalls.length,1);
+  assert.deepEqual(careCalls[0]!.values,[id(1),id(2),id(3)]);
+  assertApplySteps(f.calls, context.commandKey, ['ROLLBACK']);
   for (const input of [{ request: {} },{ action: 'pause',subscriptionRef: id(1) }]) {
     assert.equal((await command(input,{ ...context,actor: { customerRef: null,operatorRef: null } })).ok,false);
   }
-  assert.equal(calls.length,2);
+  assertApplySteps(f.calls, context.commandKey, ['ROLLBACK']);
+  assert.equal(careCalls.length,1);
+  assert.equal(f.releases(),1);
 });
 
 for (const capturedAmountBasis of ['provider_capture_v1', undefined] as const) {
@@ -278,60 +317,26 @@ for (const capturedAmountBasis of ['provider_capture_v1', undefined] as const) {
 }
 
 test('net_fixed active subscription reprice guard uses acceptedQuoteHash and refuses unaccepted or operator applies with 403', async () => {
-  const makePool = () => {
-    let sawEditorQuery = false;
-    const db = {
-      release() {},
-      async query(sql: string) {
-        if (sql.includes('SELECT s.configured_offer_version')) {
-          return { rows: [{ configured_offer_version: 'classic' }] };
-        }
-        if (sql.includes('subscription_renewal_purchase_terms')) {
-          return { rows: [{ pricing_mode: 'net_fixed' }] };
-        }
-        sawEditorQuery = true;
-        throw new Error('reached_editor_after_guard');
-      },
-    };
-    return {
-      pool: { async connect() { return db; } } as unknown as Pool,
-      sawEditor: () => sawEditorQuery,
-    };
-  };
-
-  // 1. Missing acceptedQuoteHash on net_fixed is refused with 403 before editor execution.
-  {
-    const { pool, sawEditor } = makePool();
-    const actions = composeSubscriptionEditors(pool);
-    const res = await actions['subscription.command']!(
-      { request: { subscriptionId: id(1), planDays: 30, base: [{ variantId: id(4), qty: 1 }] } },
-      { actor, config: configurations.supplements!, commandKey: 'reprice-case-one-0000' },
+  const config = configurations.supplements!;
+  for (const [commandKey, who, acceptedQuoteHash] of [
+    ['reprice-case-one-0000',actor,undefined],
+    ['reprice-case-two-0000',{ ...actor,operatorRef: id(9) },'a'.repeat(64)],
+  ] as const) {
+    const f = fixture(true, 'net_fixed');
+    const result = await f.actions['subscription.command']!(
+      { request: { subscriptionId: id(1), planDays: 30, base: [{ variantId: id(4), qty: 1 }],
+        ...(acceptedQuoteHash ? { acceptedQuoteHash } : {}) } },
+      { actor: who, config, commandKey },
     );
-    assert.deepEqual(res, { ok: false, code: 'subscription_active_reprice_forbidden', status: 403 });
-    assert.equal(sawEditor(), false);
+    assert.deepEqual(result, { ok: false, code: 'subscription_active_reprice_forbidden', status: 403 });
+    assertApplySteps(f.calls, commandKey, ['receipt','ownership','pricing terms','ROLLBACK']);
   }
 
-  // 2. Operator actor is refused with 403 even when acceptedQuoteHash is present.
-  {
-    const { pool, sawEditor } = makePool();
-    const actions = composeSubscriptionEditors(pool);
-    const res = await actions['subscription.command']!(
-      { request: { subscriptionId: id(1), planDays: 30, base: [{ variantId: id(4), qty: 1 }], acceptedQuoteHash: 'a'.repeat(64) } },
-      { actor: { ...actor, operatorRef: id(9) }, config: configurations.supplements!, commandKey: 'reprice-case-two-0000' },
-    );
-    assert.deepEqual(res, { ok: false, code: 'subscription_active_reprice_forbidden', status: 403 });
-    assert.equal(sawEditor(), false);
-  }
-
-  // 3. Customer-initiated apply carrying acceptedQuoteHash passes the reprice guard and reaches the editor.
-  {
-    const { pool, sawEditor } = makePool();
-    const actions = composeSubscriptionEditors(pool);
-    const res = await actions['subscription.command']!(
-      { request: { subscriptionId: id(1), planDays: 30, base: [{ variantId: id(4), qty: 1 }], acceptedQuoteHash: 'a'.repeat(64) } },
-      { actor, config: configurations.supplements!, commandKey: 'reprice-case-three-00' },
-    );
-    assert.equal(sawEditor(), true, 'expected customer apply with acceptedQuoteHash to pass guard into editor');
-    assert.notEqual(res.ok === false ? res.code : null, 'subscription_active_reprice_forbidden');
-  }
+  const f = fixture(true, 'net_fixed'), commandKey = 'reprice-case-three-00';
+  const result = await f.actions['subscription.command']!(
+    { request: { subscriptionId: id(1), planDays: 30, base: [{ variantId: id(4), qty: 1 }], acceptedQuoteHash: 'a'.repeat(64) } },
+    { actor, config, commandKey },
+  );
+  assert.notEqual(result.ok === false ? result.code : null, 'subscription_active_reprice_forbidden');
+  assertApplySteps(f.calls, commandKey, ['receipt','ownership','pricing terms','ownership','package editor ownership','ROLLBACK']);
 });

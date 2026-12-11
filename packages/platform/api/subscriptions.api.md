@@ -823,7 +823,7 @@ export { createPostgresRetryStore } from "./postgresRetryStore.js";
 export type { NativeRetryFailure, NativeRetryRequest, NativeRetryPositive, NativeRetryPreparation, NativeRetryRow } from "./postgresRetryStore.js";
 export { createPostgresRetryLifecycleBinding } from "./postgresRetryStore.js";
 export type { NativeRetryLifecycleBinding } from "./postgresRetryStore.js";
-export { createPostgresSubscriptionCommandStore, createPostgresSubscriptionCommands } from "./postgresCommandStore.js";
+export { createPostgresSubscriptionCommandStore, createPostgresSubscriptionCommands, pausePostgresSubscriptionAfterExhaustion } from "./postgresCommandStore.js";
 export { createPostgresSubscriptionSaveOfferAcceptor } from "./postgresCommandStore.js";
 export type { NativeSubscriptionCommand, NativeSubscriptionCommandBinding } from "./postgresCommandStore.js";
 export { resolveCancelOffers, slideTarget } from "./cancelOfferPolicy.js";
@@ -1272,6 +1272,7 @@ export declare function createPostgresSubscriptionAutoResume(executor: Subscript
 ```ts
 import type { SubscriptionCommand, SubscriptionCommandAdmission, SubscriptionCommandContext, SubscriptionCommandPort, SubscriptionCommandReceipt, SubscriptionCommandRefusal, SubscriptionLifecycleTerms, SubscriptionSaveOfferPresentation } from "./contracts/commands.js";
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+import { type SubscriptionRetrySchedulePolicy } from "./retrySchedulePolicy.js";
 export interface NativeSubscriptionCommand {
     actorId: string;
     clientId: string;
@@ -1321,6 +1322,17 @@ export declare function createPostgresSubscriptionCommands(binding: NativeSubscr
         action: "edit_future_terms";
     }>): Promise<Record<string, unknown> | SubscriptionCommandRefusal>;
 };
+/** @experimental Trusted host-only opt-in. The operation id owns the key; a
+ * successful exact replay bypasses the mutable exhaustion predicate. */
+export declare function pausePostgresSubscriptionAfterExhaustion(binding: Pick<NativeSubscriptionCommandBinding, "withTransaction" | "lifecycleTerms" | "retentionReasonCodes" | "admitSubscriptionCommand">, input: {
+    command: Omit<Extract<SubscriptionCommand, {
+        action: "pause";
+    }>, "idempotencyKey">;
+    operationId: string;
+    schedule: SubscriptionRetrySchedulePolicy;
+}): Promise<SubscriptionCommandReceipt | SubscriptionCommandRefusal | {
+    outcome: "not_exhausted";
+}>;
 type Presentation = SubscriptionSaveOfferPresentation;
 type OfferKind = Presentation["kind"];
 type PauseOption = Extract<Presentation, {
@@ -2367,6 +2379,7 @@ export declare function normalizeSizedEdit(request: SizedEditRequest, context: S
 import type { PackageEditActor } from "./packageEditContracts.js";
 import type { SizedEditApplyResult, SizedEditContext, SizedEditPreview, SizedEditRequest } from "./contracts/sizedEdit.js";
 import type { SizedEditorOptions } from "./sizedEditPorts.js";
+import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** The host composes this alongside its existing classic binding. One callback owns one connection through commit. */
 export declare function createPostgresSizedEditor(options: SizedEditorOptions): {
     candidates(actor: PackageEditActor, id: string, optIn?: boolean): Promise<{
@@ -2398,6 +2411,17 @@ export declare function createOfferDispatchedSubscriptionEditor(input: {
         apply(actor: PackageEditActor, key: string, request: never): Promise<unknown>;
     };
     sized: ReturnType<typeof createPostgresSizedEditor>;
+    /** Optional PostgreSQL apply boundary. Editors and readBinding must reuse this
+     * connection without a nested commit. authorize locks/verifies current ownership
+     * before any receipt can be read; present-day policy is checked in admitFresh. */
+    applyScope?: {
+        withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
+        authorize(db: SubscriptionQueryExecutor, actor: PackageEditActor, subscriptionId: string): Promise<void>;
+        admitFresh(db: SubscriptionQueryExecutor, request: {
+            subscriptionId: string;
+            action?: string;
+        }): Promise<void>;
+    };
 }): {
     preview(actor: PackageEditActor, request: {
         subscriptionId: string;

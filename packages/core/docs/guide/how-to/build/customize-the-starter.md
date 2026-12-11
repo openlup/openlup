@@ -1392,8 +1392,19 @@ entries or refuses with `starter_database_retry_budget`: database guards exhaust
 on attempt four. This does not install a provider ladder; provider-recorded
 failures retain the SQL default `[24,72,168]` hours described under
 [durable retry timing](../../concepts/subscriptions.md#durable-retry-timing).
-Renewal is disabled by default; paid-order mail still
-runs in that case. Keep renewal and care lease durations within the validator's
+Renewal is disabled by default. Paid-order mail runs in either configuration.
+From the application directory, find the owned switch with
+`npm run settings -- list --goal 'enable scheduled sandbox subscription renewal' --json`.
+Use `npm run settings -- show renewal.enabled --json` to check the selected
+configuration. Set `enabled: true` in the selected configuration's
+`owned/renewal.config.ts` before invoking the renewal command above. This
+changes sandbox processing on the next explicit invocation. A purchase must
+complete payment and reach its scheduled cycle before it is eligible.
+Use an isolated demonstration and a successful sandbox outcome to read back
+one paid renewal and its later cycle date. Running the pass again before that
+date must leave the count of renewal orders unchanged.
+
+Keep renewal and care lease durations within the validator's
 bounds. The native job ledger and session exclusion prevent overlapping renewal
 or care invocations for the same selection.
 

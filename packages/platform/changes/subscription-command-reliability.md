@@ -1,0 +1,3 @@
+- Native starter package edits acquire the same command-key lock as lifecycle commands before locking the subscription. A completed edit replays under verified ownership even after the active offer switches to the sized editor.
+- The optional PostgreSQL apply scope in `createOfferDispatchedSubscriptionEditor` keeps ownership, historical receipt replay and new edit admission on one transaction. Existing non-PostgreSQL or custom dispatcher bindings can keep their existing composition.
+- The experimental `pausePostgresSubscriptionAfterExhaustion` operation lets an authorized adoption host opt into pausing after the current native renewal exhausts its three-rung retry schedule. Existing renewal and dunning behavior stays in effect unless the host calls it.

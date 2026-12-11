@@ -4,7 +4,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { selectPlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
 import { qualifiedPostgresStartupOptions } from "../../server/adapters/postgres/qualifiedInstall.js";
-import { createPostgresSizedEditor, readSizedEditContext, quoteSizedEdit, createPostgresRenewalStore, createNativeRenewalCodec,
+import { createOfferDispatchedSubscriptionEditor, createPostgresSizedEditor, readSizedEditContext, quoteSizedEdit, createPostgresRenewalStore, createNativeRenewalCodec,
   SIZED_PARCEL_LEVER_KIND, createPostgresLifecycleMessages, createPostgresRenewalSettlementPort } from "@openlup/platform/subscriptions";
 import { createPostgresFulfillmentStockSyncPort } from "@openlup/platform/fulfillment";
 import type { SizedCatalogFact, SizedEditRequest, SizedEditorOptions, SizedQuoteLine, SizedRecurringQuote, SizedEditPolicy } from "@openlup/platform/subscriptions";
@@ -229,7 +229,29 @@ it("routes sized add-on edits through the existing exact writer without repricin
   const f = await fixture(); await bind(f); const opts = options(f);
   opts.assertCurrentFacts = async () => { throw new Error("exact add-on actions do not use the sized transaction guard"); };
   const update = await accepted(f, { subscriptionId: f.subscription, action: "update_addon_quantity", variantId: f.addon, qty: 2 }, opts);
-  await update.editor.apply(actor(f), randomUUID(), update.input); f.time = "2026-11-06T12:00:02.000Z";
+  const key = randomUUID(), result = await update.editor.apply(actor(f), key, update.input);
+  const mustNotRun = async () => { throw new Error("historical replay must finish before fresh work"); };
+  const dispatcher = createOfferDispatchedSubscriptionEditor({
+    readBinding: mustNotRun, classic: { preview: mustNotRun, apply: mustNotRun }, sized: update.editor,
+    applyScope: { withTransaction: opts.withTransaction,
+      async authorize(db, actor, id) {
+        const owned = await db.query("SELECT id FROM public.subscriptions WHERE id=$1 AND client_id=$2 FOR UPDATE", [id, actor.clientId]);
+        if (!owned.rows.length) throw new Error("subscription_command_forbidden");
+      }, admitFresh: mustNotRun },
+  });
+  const expected = { ...result, status: "replayed", originalStatus: "applied" };
+  expect(await dispatcher.apply(actor(f), key, update.input)).toEqual(expected);
+  for (const corruption of [{ subscriptionId: randomUUID() }, { action: "update_bundle" }, { status: "noop" }]) {
+    await owner.query("UPDATE public.subscription_command_receipts SET result=$3 WHERE actor_id=$1 AND idempotency_key=$2",
+      [f.actor, key, { ...result, ...corruption }]);
+    const before = await protectedState(f);
+    await expect(dispatcher.apply(actor(f), key, update.input)).rejects.toThrow("subscription_command_response_invalid");
+    await expect(update.editor.apply(actor(f), key, update.input)).rejects.toThrow("subscription_command_response_invalid");
+    expect(await protectedState(f)).toEqual(before);
+  }
+  await owner.query("UPDATE public.subscription_command_receipts SET result=$3 WHERE actor_id=$1 AND idempotency_key=$2", [f.actor, key, result]);
+  expect(await dispatcher.apply(actor(f), key, update.input)).toEqual(expected);
+  f.time = "2026-11-06T12:00:02.000Z";
   const remove = await accepted(f, { subscriptionId: f.subscription, action: "remove_addon", variantId: f.addon }, opts); await remove.editor.apply(actor(f), randomUUID(), remove.input);
   expect((await readSizedEditContext(runtime, f.client, f.subscription)).lines.map(line => line.quoteLine)).toEqual([quoteLine(f.a, 4)]);
   expect(f.quoted).toEqual([[f.addon], [f.addon]]);
@@ -502,6 +524,35 @@ it.each(["activation", "graduation", "classic-package"])("keeps the existing %s 
   }
   expect((await owner.query("SELECT configured_offer_version,status,next_cycle_at FROM public.subscriptions WHERE id=$1", [f.subscription])).rows[0])
     .toEqual({ configured_offer_version: "classic", status: "active", next_cycle_at: new Date(next) });
+});
+
+it("does not authenticate a lossy historical graduation rewrite by guessing the former request", async () => {
+  const f = await fixture(); await bind(f);
+  const past = await pastCycle(f);
+  await owner.query("INSERT INTO public.subscription_cycles(subscription_id,scheduled_at,status) VALUES($1,'2026-10-21T12:00:00Z','paid')", [f.subscription]);
+  const context = await readSizedEditContext(runtime, f.client, f.subscription);
+  const facts = { templateId: "introductory", shippingAmountMinor: 0, renewalTerms: { version: "native.renewal-terms.v1", minimumPayableMinor: 1,
+    normalCadenceDays: [10, 20, 30], starterPack: { schemaVersion: "1", starterIntervalDays: 20, basisTemplateVersion: context.templateVersion,
+      delivery2: { discountBps: 2500, discountMinor: 100, basisSubtotalMinor: 500 }, graduation: { cadenceDays: 30,
+        sizeConstraint: { kind: "unit_count", value: 4, dailyNeed: 4 },
+        lines: [{ sku: f.a, qty: 4, sortOrder: 0, isAddon: false, quoteLine: quoteLine(f.a, 4) }] } } } };
+  await owner.query("INSERT INTO public.subscription_renewal_attachments(order_id,subscription_id,purchase_facts,completed_at) VALUES($1,$2,$3,$4)", [past.order, f.subscription, facts, at]);
+  const first = await accepted(f, { subscriptionId: f.subscription, action: "update_base_mix", base: [{ variantId: f.b, qty: 4 }] });
+  const key = randomUUID();
+  expect(await first.editor.apply(actor(f), key, first.input)).toMatchObject({ status: "applied", action: "resize_bundle" });
+
+  const mustNotRun = async () => { throw new Error("historical mismatch must refuse before fresh work"); };
+  const dispatcher = createOfferDispatchedSubscriptionEditor({
+    readBinding: mustNotRun, classic: { preview: mustNotRun, apply: mustNotRun }, sized: first.editor,
+    applyScope: { withTransaction: options(f).withTransaction,
+      async authorize(db, actor, id) {
+        const owned = await db.query("SELECT id FROM public.subscriptions WHERE id=$1 AND client_id=$2 FOR UPDATE", [id, actor.clientId]);
+        if (!owned.rows.length) throw new Error("subscription_command_forbidden");
+      }, admitFresh: mustNotRun },
+  });
+  const before = await protectedState(f);
+  await expect(dispatcher.apply(actor(f), key, first.input)).rejects.toThrow("subscription_command_idempotency_conflict");
+  expect(await protectedState(f)).toEqual(before);
 });
 
 it("admits the full frozen sized result before any ledger write, rechecks apply and replays before narrowed policy", async () => {

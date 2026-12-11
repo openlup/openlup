@@ -1,5 +1,4 @@
 import { MAX_CADENCE_DAYS } from "@openlup/core/subscription";
-import { z } from "zod";
 import type { PackageEditActor, PackageEditBlockedReason } from "./packageEditContracts.js";
 import type { SizedEditApplyResult, SizedEditContext, SizedEditPreview, SizedEditRequest } from "./contracts/sizedEdit.js";
 import { SIZED_PARCEL_LEVER_KIND } from "./sizedParcelLever.js";
@@ -9,6 +8,9 @@ import { assertSizedPolicy } from "./sizedComposition.js";
 import { assertSizedSubjectFacts, quoteSizedEdit, sizedCandidateCompatibility } from "./sizedEditQuote.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import { mapPackageEditError } from "./packageEditErrors.js";
+import { assertPostgresEditResultIdentity, readCompletedPostgresEdit } from "./editReceipt.js";
+import { parseSizedEdit as parse } from "./editRequests.js";
+import { lockSubscriptionCommandKey } from "./commandLock.js";
 import { resolveSubscriptionEditQuoteTtlMinutes } from "./editQuoteTtlPolicy.js";
 
 /** The host composes this alongside its existing classic binding. One callback owns one connection through commit. */
@@ -16,27 +18,6 @@ export function createPostgresSizedEditor(options: SizedEditorOptions) {
   assertSizedPolicy(options.policy);
   const policy = options.policy;
   const quoteTtlMinutes = resolveSubscriptionEditQuoteTtlMinutes(options.quoteTtlMinutes);
-  const uuid = z.uuid().transform(value => value.toLowerCase());
-  const line = z.object({ variantId: uuid, qty: z.number().int().positive() }).strict();
-  const acceptance = { subscriptionId: uuid, expectedTemplateVersion: z.number().int().positive().optional(), acceptedQuoteHash: z.string().regex(/^[a-f0-9]{64}$/u).optional() };
-  const constraint = z.record(z.string(), z.unknown());
-  const parcel = z.object({ kind: z.literal(SIZED_PARCEL_LEVER_KIND), value: z.object({ coreLines: z.array(line).min(1), optInToSized: z.literal(true).optional() }).strict() }).strict();
-  const schema = z.discriminatedUnion("action", [
-    z.object({ ...acceptance, action: z.literal("resize_bundle"), cadenceDays: z.number().int().positive(), compositionConstraint: constraint,
-      resizeLever: z.union([parcel, z.object({ kind: z.literal("portionMode"), value: z.object({ portionMode: z.string().min(1), planDays: z.number().int().positive() }).strict() }).strict()]) }).strict(),
-    z.object({ ...acceptance, action: z.literal("update_bundle"), coreLines: z.array(line).min(1),
-      addonLines: z.array(line).optional(), cadenceDays: z.number().int().positive().optional(), compositionConstraint: constraint }).strict(),
-    z.object({ ...acceptance, action: z.literal("update_base_mix"), base: z.array(line).min(1) }).strict(),
-    z.object({ ...acceptance, action: z.literal("update_plan_length"), planDays: z.number().int().positive() }).strict(),
-    z.object({ ...acceptance, action: z.literal("update_portion"), portionMode: z.string().min(1) }).strict(),
-    z.object({ ...acceptance, action: z.literal("add_addon"), variantId: uuid, qty: z.number().int().positive() }).strict(),
-    z.object({ ...acceptance, action: z.literal("update_addon_quantity"), variantId: uuid, qty: z.number().int().positive() }).strict(),
-    z.object({ ...acceptance, action: z.literal("remove_addon"), variantId: uuid }).strict(),
-  ]);
-  const parse = (request: unknown): SizedEditRequest => {
-    const result = schema.safeParse(request);
-    if (!result.success) throw new Error("subscription_reprice_invalid_request"); return result.data;
-  };
   function assertRequestLimits(request: SizedEditRequest) {
     const core = "coreLines" in request ? request.coreLines : "base" in request ? request.base
       : request.action === "resize_bundle" && request.resizeLever.kind === SIZED_PARCEL_LEVER_KIND ? request.resizeLever.value.coreLines : [];
@@ -63,7 +44,7 @@ export function createPostgresSizedEditor(options: SizedEditorOptions) {
   }
   async function replay(db: SubscriptionQueryExecutor, actor: PackageEditActor, key: string, request: SizedEditRequest): Promise<SizedEditApplyResult | null> {
     const { subscriptionId, ...payload } = request;
-    const prior = (await db.query(`SELECT r.*,r.command=jsonb_build_object('clientId',$1::uuid,'subscriptionId',$2::uuid,
+    const prior = (await db.query(`SELECT r.*,r.client_id=$1::uuid AND r.subscription_id=$2::uuid AND r.command=jsonb_build_object('clientId',$1::uuid,'subscriptionId',$2::uuid,
       'action',$3::text,'payload',$4::jsonb) AND r.quote_hash IS NOT DISTINCT FROM ($4::jsonb->>'acceptedQuoteHash') AS matches
       FROM public.subscription_command_receipts r WHERE r.actor_id=$5::uuid AND r.idempotency_key=$6::text`,
     [actor.clientId, subscriptionId, request.action, payload, actor.actorId, key])).rows[0];
@@ -71,6 +52,7 @@ export function createPostgresSizedEditor(options: SizedEditorOptions) {
     if (!prior.matches || !["applied", "noop", "refused"].includes(String(prior.status))) throw new Error("subscription_command_idempotency_conflict");
     const result = subscriptionRecord(prior.result);
     if (prior.status === "refused") throw new Error(String(result.reason));
+    assertPostgresEditResultIdentity(result, prior.status, request.action, subscriptionId);
     return { ...result, status: "replayed", originalStatus: prior.status } as SizedEditApplyResult;
   }
   const scope = (db: SubscriptionQueryExecutor, actor: PackageEditActor) => createSizedEditContextScope((id, optIn) => readSizedEditContext(db, actor.clientId, id, optIn));
@@ -129,7 +111,7 @@ export function createPostgresSizedEditor(options: SizedEditorOptions) {
       if (key !== key.trim() || key.length < 8 || key.length > 180) throw new Error("subscription_command_invalid_input");
       return options.withTransaction(async db => {
         await owned(db, actor, parsed.subscriptionId);
-        await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text||':'||$2::text,0))", [actor.actorId, key]);
+        await lockSubscriptionCommandKey(db, actor.actorId, key);
         const stored = await replay(db, actor, key, parsed);
         if (stored) return stored;
         assertRequestLimits(parsed);
@@ -156,6 +138,14 @@ export function createOfferDispatchedSubscriptionEditor(input: {
   readBinding(actor: PackageEditActor, id: string): Promise<"classic" | "sized.v1" | null>;
   classic: { preview(actor: PackageEditActor, request: never): Promise<unknown>; apply(actor: PackageEditActor, key: string, request: never): Promise<unknown> };
   sized: ReturnType<typeof createPostgresSizedEditor>;
+  /** Optional PostgreSQL apply boundary. Editors and readBinding must reuse this
+   * connection without a nested commit. authorize locks/verifies current ownership
+   * before any receipt can be read; present-day policy is checked in admitFresh. */
+  applyScope?: {
+    withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
+    authorize(db: SubscriptionQueryExecutor, actor: PackageEditActor, subscriptionId: string): Promise<void>;
+    admitFresh(db: SubscriptionQueryExecutor, request: { subscriptionId: string; action?: string }): Promise<void>;
+  };
 }) {
   const content = new Set(["resize_bundle", "update_bundle", "update_base_mix", "update_plan_length", "update_portion", "update_package_template", "swap_base_line", "add_addon", "remove_addon", "update_addon_quantity"]);
   async function choose(actor: PackageEditActor, request: { subscriptionId: string; action?: string }) {
@@ -171,7 +161,20 @@ export function createOfferDispatchedSubscriptionEditor(input: {
       const editor = await choose(actor, request); return editor.preview(actor, request as never);
     },
     async apply(actor: PackageEditActor, key: string, request: { subscriptionId: string; action?: string }) {
-      const editor = await choose(actor, request); return editor.apply(actor, key, request as never);
+      const apply = async () => {
+        const editor = await choose(actor, request); return editor.apply(actor, key, request as never);
+      };
+      const scope = input.applyScope;
+      if (!scope) return apply();
+      return scope.withTransaction(async db => {
+        if (key !== key.trim() || key.length < 8 || key.length > 180) throw new Error("subscription_command_invalid_input");
+        await lockSubscriptionCommandKey(db, actor.actorId, key);
+        await scope.authorize(db, actor, request.subscriptionId);
+        const receipt = await readCompletedPostgresEdit(db, actor, key, request);
+        if (receipt) return receipt;
+        await scope.admitFresh(db, request);
+        return apply();
+      });
     },
   };
 }
