@@ -36,8 +36,14 @@ async function copyBaselineExtracted(target: string): Promise<void> {
     baselineExtractedPromise = (async () => {
       await mkdir(dirname(scratch), { recursive: true });
       const dir = await mkdtemp(resolve(dirname(scratch), 'extract-baseline-'));
-      await execFileAsync(process.execPath, ['extract.mjs', dir], { cwd: root });
-      return dir;
+      try {
+        await execFileAsync(process.execPath, ['extract.mjs', dir], { cwd: root });
+        return dir;
+      } catch (error) {
+        baselineExtractedPromise = undefined;
+        await rm(dir, { recursive: true, force: true });
+        throw error;
+      }
     })();
   }
   const baseline = await baselineExtractedPromise;
@@ -901,7 +907,7 @@ function runWithScaffoldFault(target: string, hook: string) {
     'lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
 }
 
-describe('concurrent extracted typecheck and runtime proofs', { concurrency: 3 }, () => {
+describe('concurrent extracted typecheck and runtime proofs', { concurrency: 2 }, () => {
 test('typechecks the extracted starter with an owned market and operation and starts after upgrade', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket(async (target, children: ChildScope) => {
   const owned = {
     'owned/operation-types.ts': `export type { StoreOperation } from '../host/store-operations.ts';
@@ -1005,7 +1011,7 @@ test('npm start reports mount repair guidance before opening a listener', { time
   } finally { await host.stop(); }
 }, childScope(t, extractedTestTimeoutMs)));
 
-test('the extracted client typecheck links the current optional operation registration', { timeout: 90_000 }, () => withExtractedMarket(async target => {
+test('the extracted client typecheck links the current optional operation registration', { timeout: extractedTestTimeoutMs }, () => withExtractedMarket(async target => {
   const unit = resolve(target, 'owned/client');
   await mkdir(unit, { recursive: true });
   await writeFile(resolve(unit, 'package.json'), '{"type":"module","scripts":{"typecheck":"tsc --noEmit"}}');
@@ -1024,8 +1030,8 @@ test('the extracted client typecheck links the current optional operation regist
     try {
       await execFileAsync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
     } catch (error) {
-      const failed = error as { status?: number; stdout?: string; stderr?: string };
-      assert.fail(`npm run typecheck exited ${failed.status}: ${failed.stderr ?? ''}${failed.stdout ?? ''}`);
+      const failed = error as { code?: number | string; status?: number; stdout?: string; stderr?: string };
+      assert.fail(`npm run typecheck exited ${failed.code ?? failed.status}: ${failed.stderr ?? ''}${failed.stdout ?? ''}`);
     }
   };
   await writeFile(registration, `export type { StoreOperation } from '../host/store-operations.ts';
