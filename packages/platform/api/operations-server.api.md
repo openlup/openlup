@@ -116,7 +116,7 @@ export * from "./controlPlaneWatchdog.js";
 export * from "./migrations.js";
 export type { SettingReader, SettingPreviewer } from "./settingsRead.js";
 export { settingDescriptorSchema, settingRefusalSchema, settingsToolOutputSchema, toolInputSchema } from "./toolSchema.js";
-export { runSettingsCommand, type SettingsAppBindings, type SettingsFileEntry } from "./settingsCommand.js";
+export { runSettingsCommand, type SettingsAppBindings, type SettingsFileEntry, type SettingWriter } from "./settingsCommand.js";
 ```
 ## dist/operations/server/migrations.d.ts
 
@@ -256,11 +256,119 @@ export declare function runPlatformWatchdog<Snapshot extends WatchdogSnapshot, C
     normalizeDecision?: (decision: AlertDecision<Channel>) => AlertDecision<Channel>;
 }): Promise<PlatformWatchdogResult<Channel>>;
 ```
+## dist/operations/server/settingsAppCheck.d.ts
+
+```ts
+import { z, type ZodType } from "zod";
+import type { SettingRefusal } from "../contracts/settings.js";
+import type { SettingsAppBindings, SettingsFileEntry } from "./settingsCommand.js";
+import type { AppValidation, FileValue, Validation } from "./settingsCommandSupport.js";
+import { settingDescriptorSchema } from "./toolSchema.js";
+type JsonValue = z.infer<ReturnType<typeof z.json>>;
+export type FileBinding = NonNullable<Extract<SettingsAppBindings, {
+    file?: unknown;
+}>["file"]>;
+type DeclaredFileEntry = Extract<SettingsFileEntry, {
+    descriptor: unknown;
+}>;
+export type AppSetting = {
+    setting: z.infer<typeof settingDescriptorSchema>;
+    entry: DeclaredFileEntry;
+    schema?: ZodType;
+};
+export type CheckDocument = Awaited<ReturnType<typeof checkDocument>>;
+export type LoadedAppBindings = {
+    status: "loaded";
+    bindings: Exclude<SettingsAppBindings, {
+        configurationIds: readonly string[];
+    }>;
+} | {
+    status: "missing";
+} | {
+    status: "failed";
+    error: unknown;
+} | {
+    status: "unknown-configuration";
+    configurationIds: readonly string[];
+};
+export declare function loadAppBindings(host: {
+    loadCheck?(input: {
+        app: string;
+        configuration?: string;
+    }): Promise<SettingsAppBindings | undefined>;
+} | undefined, app: string, configuration?: string): Promise<LoadedAppBindings>;
+export declare function appUnavailable(path: string[], hint: string, command: string): {
+    refusal: SettingRefusal;
+};
+export declare function declaredSettings(file?: FileBinding, warn?: (text: string) => void): {
+    refusal: SettingRefusal;
+} | {
+    declarations: Map<string, AppSetting>;
+};
+export declare function errorMessage(error: unknown, fallback?: string): string;
+export declare function checkErrorMessage(error: unknown): string;
+export declare function checkApp(file?: FileBinding): Promise<AppValidation>;
+export declare function reportedFileValue(entry: FileBinding["entries"][string] | undefined): FileValue;
+export declare function appFileValue(entry: DeclaredFileEntry): FileValue;
+export declare function validateFileValue(key: string, file: FileValue, schema: Record<string, JsonValue> | null, appSchema?: ZodType): Promise<Validation>;
+export declare function checkDocument(file: FileBinding | undefined, appValidation: AppValidation, declarations?: ReadonlyMap<string, AppSetting>): Promise<{
+    schemaVersion: 1;
+    configuration: string | null;
+    state: string;
+    appValidation: {
+        state: "passed";
+    } | {
+        state: "not-provided";
+        hint?: string | undefined;
+    } | {
+        state: "failed";
+        message: string;
+        phase?: "load" | undefined;
+    };
+    rows: {
+        store?: {
+            state: string;
+        } | undefined;
+        note?: string | undefined;
+        key: string;
+        file: {
+            state: "not-reported";
+        } | {
+            state: "present";
+            value: z.core.util.JSONType;
+            location?: {
+                file: string;
+                symbol: string;
+            } | undefined;
+        } | {
+            state: "unreportable";
+            message: string;
+            location?: {
+                file: string;
+                symbol: string;
+            } | undefined;
+        };
+        validation: {
+            state: "valid" | "not-validated";
+        } | {
+            state: "invalid";
+            paths: string[][];
+            messages?: string[] | undefined;
+        };
+        effect: string;
+        takesEffect: string;
+        kind: "code" | "installed" | "callback";
+    }[];
+}>;
+export {};
+```
 ## dist/operations/server/settingsCommand.d.ts
 
 ```ts
 import { type ZodType } from "zod";
-import type { SettingDescriptor } from "../contracts/settings.js";
+import type { SettingDescriptor, SettingRefusal } from "../contracts/settings.js";
+import { type FileBinding } from "./settingsAppCheck.js";
+import { type ApplyDocument, type DiffDocument } from "./settingsCommandSupport.js";
 import { type SettingPreviewer, type SettingReader } from "./settingsRead.js";
 type PreviewDocument = {
     schemaVersion: 1;
@@ -283,9 +391,22 @@ export type SettingsFileEntry = {
         schema?: ZodType;
     };
 };
-/** @experimental Read-only bindings supplied by an explicitly loaded settings app. */
+/** @experimental Host-bound writer callback invoked by CLI settings apply for host-scoped CAS keys. */
+export type SettingWriter = (input: {
+    value: unknown;
+    expectedRevision?: string | null;
+}) => Promise<{
+    action: "updated" | "unchanged";
+    revision?: string | null;
+} | {
+    refusal: string;
+    path?: readonly string[];
+    hint?: string;
+}>;
+/** @experimental Bindings supplied by an explicitly loaded settings app. */
 export type SettingsAppBindings = {
     readers?: Readonly<Record<string, SettingReader>>;
+    writers?: Readonly<Record<string, SettingWriter>>;
     previewers?: Readonly<Record<string, SettingPreviewer<PreviewDocument>>>;
     stockSourceKey?: string;
     file?: {
@@ -319,6 +440,33 @@ type SettingsHost = {
         app: string;
         configuration?: string;
     }): Promise<SettingsAppBindings | undefined>;
+    readDatabaseUrlFile?(path: string): Promise<string>;
+    diff?(input: {
+        database: SettingsDatabase;
+        app: string;
+        configuration?: string;
+        key?: string;
+        file?: FileBinding;
+        appInvalid?: boolean;
+    }): Promise<DiffDocument | {
+        refusal: SettingRefusal;
+    }>;
+    apply?(input: {
+        database?: SettingsDatabase;
+        app?: string;
+        configuration?: string;
+        dryRun: boolean;
+        exportSql?: {
+            rail: "native" | "managed";
+        };
+        expectedRevision?: string;
+        targets: readonly {
+            key: string;
+            value: unknown;
+        }[];
+    }): Promise<ApplyDocument | {
+        refusal: SettingRefusal;
+    }>;
     formatPreview?(result: PreviewDocument): string;
     previewResultSchema?: ZodType;
     runTool?(argv: readonly string[], stdin: string): Promise<{
@@ -334,6 +482,406 @@ type SettingsIo = {
 };
 /** @experimental Run the settings CLI without owning process I/O or application bindings. */
 export declare function runSettingsCommand(argv: readonly string[], io: SettingsIo, host?: SettingsHost): Promise<number>;
+export {};
+```
+## dist/operations/server/settingsCommandSupport.d.ts
+
+```ts
+import { z } from "zod";
+import type { SettingRefusal } from "../contracts/settings.js";
+import type { runSettingsCommand } from "./settingsCommand.js";
+export declare function refuseCoverageRead(cause: unknown, unbound?: boolean): {
+    refusal: SettingRefusal;
+};
+export declare function refuseMoneyLimitsRead(cause?: unknown, unbound?: boolean): {
+    refusal: SettingRefusal;
+};
+type SettingsDatabase = NonNullable<Parameters<NonNullable<Parameters<typeof runSettingsCommand>[2]>["bind"]>[0]["database"]>;
+export declare function admitDatabaseUrl(input: string, path?: string[]): SettingsDatabase | {
+    path: string[];
+    hint: string;
+};
+export declare function bindSettingsPasswordDescriptor(fd: 3): Promise<() => string>;
+declare const fileSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
+    state: z.ZodLiteral<"not-reported">;
+}, z.core.$strict>, z.ZodObject<{
+    state: z.ZodLiteral<"present">;
+    location: z.ZodOptional<z.ZodObject<{
+        file: z.ZodString;
+        symbol: z.ZodString;
+    }, z.core.$strict>>;
+    value: z.ZodJSONSchema;
+}, z.core.$strict>, z.ZodObject<{
+    state: z.ZodLiteral<"unreportable">;
+    location: z.ZodOptional<z.ZodObject<{
+        file: z.ZodString;
+        symbol: z.ZodString;
+    }, z.core.$strict>>;
+    message: z.ZodString;
+}, z.core.$strict>], "state">;
+declare const validationSchema: z.ZodUnion<readonly [z.ZodObject<{
+    state: z.ZodEnum<{
+        valid: "valid";
+        "not-validated": "not-validated";
+    }>;
+}, z.core.$strict>, z.ZodObject<{
+    state: z.ZodLiteral<"invalid">;
+    paths: z.ZodArray<z.ZodArray<z.ZodString>>;
+    messages: z.ZodOptional<z.ZodArray<z.ZodString>>;
+}, z.core.$strict>]>;
+declare const appValidationSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
+    state: z.ZodLiteral<"passed">;
+}, z.core.$strict>, z.ZodObject<{
+    state: z.ZodLiteral<"not-provided">;
+    hint: z.ZodOptional<z.ZodString>;
+}, z.core.$strict>, z.ZodObject<{
+    state: z.ZodLiteral<"failed">;
+    message: z.ZodString;
+    phase: z.ZodOptional<z.ZodLiteral<"load">>;
+}, z.core.$strict>], "state">;
+export declare const checkResultSchema: z.ZodObject<{
+    schemaVersion: z.ZodLiteral<1>;
+    configuration: z.ZodNullable<z.ZodString>;
+    state: z.ZodEnum<{
+        invalid: "invalid";
+        unknown: "unknown";
+        checked: "checked";
+    }>;
+    appValidation: z.ZodDiscriminatedUnion<[z.ZodObject<{
+        state: z.ZodLiteral<"passed">;
+    }, z.core.$strict>, z.ZodObject<{
+        state: z.ZodLiteral<"not-provided">;
+        hint: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>, z.ZodObject<{
+        state: z.ZodLiteral<"failed">;
+        message: z.ZodString;
+        phase: z.ZodOptional<z.ZodLiteral<"load">>;
+    }, z.core.$strict>], "state">;
+    rows: z.ZodArray<z.ZodDiscriminatedUnion<[z.ZodObject<{
+        key: z.ZodString;
+        file: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            state: z.ZodLiteral<"not-reported">;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"present">;
+            location: z.ZodOptional<z.ZodObject<{
+                file: z.ZodString;
+                symbol: z.ZodString;
+            }, z.core.$strict>>;
+            value: z.ZodJSONSchema;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"unreportable">;
+            location: z.ZodOptional<z.ZodObject<{
+                file: z.ZodString;
+                symbol: z.ZodString;
+            }, z.core.$strict>>;
+            message: z.ZodString;
+        }, z.core.$strict>], "state">;
+        validation: z.ZodUnion<readonly [z.ZodObject<{
+            state: z.ZodEnum<{
+                valid: "valid";
+                "not-validated": "not-validated";
+            }>;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"invalid">;
+            paths: z.ZodArray<z.ZodArray<z.ZodString>>;
+            messages: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        }, z.core.$strict>]>;
+        effect: z.ZodString;
+        takesEffect: z.ZodString;
+        kind: z.ZodLiteral<"code">;
+    }, z.core.$strict>, z.ZodObject<{
+        key: z.ZodString;
+        file: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            state: z.ZodLiteral<"not-reported">;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"present">;
+            location: z.ZodOptional<z.ZodObject<{
+                file: z.ZodString;
+                symbol: z.ZodString;
+            }, z.core.$strict>>;
+            value: z.ZodJSONSchema;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"unreportable">;
+            location: z.ZodOptional<z.ZodObject<{
+                file: z.ZodString;
+                symbol: z.ZodString;
+            }, z.core.$strict>>;
+            message: z.ZodString;
+        }, z.core.$strict>], "state">;
+        validation: z.ZodUnion<readonly [z.ZodObject<{
+            state: z.ZodEnum<{
+                valid: "valid";
+                "not-validated": "not-validated";
+            }>;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"invalid">;
+            paths: z.ZodArray<z.ZodArray<z.ZodString>>;
+            messages: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        }, z.core.$strict>]>;
+        effect: z.ZodString;
+        takesEffect: z.ZodString;
+        kind: z.ZodLiteral<"installed">;
+        store: z.ZodObject<{
+            state: z.ZodLiteral<"not-checked">;
+        }, z.core.$strict>;
+        note: z.ZodString;
+    }, z.core.$strict>], "kind">>;
+}, z.core.$strict>;
+export declare const allConfigurationsCheckResultSchema: z.ZodObject<{
+    schemaVersion: z.ZodLiteral<1>;
+    state: z.ZodEnum<{
+        invalid: "invalid";
+        unknown: "unknown";
+        checked: "checked";
+    }>;
+    configurations: z.ZodArray<z.ZodObject<{
+        schemaVersion: z.ZodLiteral<1>;
+        configuration: z.ZodNullable<z.ZodString>;
+        state: z.ZodEnum<{
+            invalid: "invalid";
+            unknown: "unknown";
+            checked: "checked";
+        }>;
+        appValidation: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            state: z.ZodLiteral<"passed">;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"not-provided">;
+            hint: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"failed">;
+            message: z.ZodString;
+            phase: z.ZodOptional<z.ZodLiteral<"load">>;
+        }, z.core.$strict>], "state">;
+        rows: z.ZodArray<z.ZodDiscriminatedUnion<[z.ZodObject<{
+            key: z.ZodString;
+            file: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                state: z.ZodLiteral<"not-reported">;
+            }, z.core.$strict>, z.ZodObject<{
+                state: z.ZodLiteral<"present">;
+                location: z.ZodOptional<z.ZodObject<{
+                    file: z.ZodString;
+                    symbol: z.ZodString;
+                }, z.core.$strict>>;
+                value: z.ZodJSONSchema;
+            }, z.core.$strict>, z.ZodObject<{
+                state: z.ZodLiteral<"unreportable">;
+                location: z.ZodOptional<z.ZodObject<{
+                    file: z.ZodString;
+                    symbol: z.ZodString;
+                }, z.core.$strict>>;
+                message: z.ZodString;
+            }, z.core.$strict>], "state">;
+            validation: z.ZodUnion<readonly [z.ZodObject<{
+                state: z.ZodEnum<{
+                    valid: "valid";
+                    "not-validated": "not-validated";
+                }>;
+            }, z.core.$strict>, z.ZodObject<{
+                state: z.ZodLiteral<"invalid">;
+                paths: z.ZodArray<z.ZodArray<z.ZodString>>;
+                messages: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            }, z.core.$strict>]>;
+            effect: z.ZodString;
+            takesEffect: z.ZodString;
+            kind: z.ZodLiteral<"code">;
+        }, z.core.$strict>, z.ZodObject<{
+            key: z.ZodString;
+            file: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                state: z.ZodLiteral<"not-reported">;
+            }, z.core.$strict>, z.ZodObject<{
+                state: z.ZodLiteral<"present">;
+                location: z.ZodOptional<z.ZodObject<{
+                    file: z.ZodString;
+                    symbol: z.ZodString;
+                }, z.core.$strict>>;
+                value: z.ZodJSONSchema;
+            }, z.core.$strict>, z.ZodObject<{
+                state: z.ZodLiteral<"unreportable">;
+                location: z.ZodOptional<z.ZodObject<{
+                    file: z.ZodString;
+                    symbol: z.ZodString;
+                }, z.core.$strict>>;
+                message: z.ZodString;
+            }, z.core.$strict>], "state">;
+            validation: z.ZodUnion<readonly [z.ZodObject<{
+                state: z.ZodEnum<{
+                    valid: "valid";
+                    "not-validated": "not-validated";
+                }>;
+            }, z.core.$strict>, z.ZodObject<{
+                state: z.ZodLiteral<"invalid">;
+                paths: z.ZodArray<z.ZodArray<z.ZodString>>;
+                messages: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            }, z.core.$strict>]>;
+            effect: z.ZodString;
+            takesEffect: z.ZodString;
+            kind: z.ZodLiteral<"installed">;
+            store: z.ZodObject<{
+                state: z.ZodLiteral<"not-checked">;
+            }, z.core.$strict>;
+            note: z.ZodString;
+        }, z.core.$strict>], "kind">>;
+    }, z.core.$strict>>;
+}, z.core.$strict>;
+declare const diffRowSchema: z.ZodObject<{
+    key: z.ZodString;
+    sqlKey: z.ZodNullable<z.ZodString>;
+    status: z.ZodEnum<{
+        unavailable: "unavailable";
+        default: "default";
+        "in-sync": "in-sync";
+        drift: "drift";
+        "store-only": "store-only";
+        "rail-unsupported": "rail-unsupported";
+    }>;
+    rail: z.ZodEnum<{
+        unsupported: "unsupported";
+        unknown: "unknown";
+        supported: "supported";
+    }>;
+    revisionDrift: z.ZodOptional<z.ZodBoolean>;
+    file: z.ZodDiscriminatedUnion<[z.ZodObject<{
+        state: z.ZodLiteral<"not-reported">;
+    }, z.core.$strict>, z.ZodObject<{
+        state: z.ZodLiteral<"present">;
+        location: z.ZodOptional<z.ZodObject<{
+            file: z.ZodString;
+            symbol: z.ZodString;
+        }, z.core.$strict>>;
+        value: z.ZodJSONSchema;
+    }, z.core.$strict>, z.ZodObject<{
+        state: z.ZodLiteral<"unreportable">;
+        location: z.ZodOptional<z.ZodObject<{
+            file: z.ZodString;
+            symbol: z.ZodString;
+        }, z.core.$strict>>;
+        message: z.ZodString;
+    }, z.core.$strict>], "state">;
+    store: z.ZodDiscriminatedUnion<[z.ZodObject<{
+        state: z.ZodLiteral<"override">;
+        value: z.ZodJSONSchema;
+        revision: z.ZodNullable<z.ZodString>;
+    }, z.core.$strict>, z.ZodObject<{
+        state: z.ZodLiteral<"fallback">;
+        value: z.ZodJSONSchema;
+    }, z.core.$strict>, z.ZodObject<{
+        state: z.ZodLiteral<"absent">;
+        value: z.ZodJSONSchema;
+    }, z.core.$strict>, z.ZodObject<{
+        state: z.ZodLiteral<"rail-unsupported">;
+        missingRequirements: z.ZodArray<z.ZodString>;
+    }, z.core.$strict>, z.ZodObject<{
+        state: z.ZodLiteral<"unavailable">;
+        code: z.ZodOptional<z.ZodString>;
+        message: z.ZodString;
+    }, z.core.$strict>], "state">;
+}, z.core.$strict>;
+export declare const diffResultSchema: z.ZodObject<{
+    schemaVersion: z.ZodLiteral<1>;
+    configuration: z.ZodNullable<z.ZodString>;
+    state: z.ZodEnum<{
+        unavailable: "unavailable";
+        invalid: "invalid";
+        "in-sync": "in-sync";
+        drift: "drift";
+    }>;
+    summary: z.ZodObject<{
+        inSync: z.ZodInt;
+        drift: z.ZodInt;
+        storeOnly: z.ZodInt;
+        default: z.ZodInt;
+        railUnsupported: z.ZodInt;
+        unavailable: z.ZodInt;
+    }, z.core.$strict>;
+    rows: z.ZodArray<z.ZodObject<{
+        key: z.ZodString;
+        sqlKey: z.ZodNullable<z.ZodString>;
+        status: z.ZodEnum<{
+            unavailable: "unavailable";
+            default: "default";
+            "in-sync": "in-sync";
+            drift: "drift";
+            "store-only": "store-only";
+            "rail-unsupported": "rail-unsupported";
+        }>;
+        rail: z.ZodEnum<{
+            unsupported: "unsupported";
+            unknown: "unknown";
+            supported: "supported";
+        }>;
+        revisionDrift: z.ZodOptional<z.ZodBoolean>;
+        file: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            state: z.ZodLiteral<"not-reported">;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"present">;
+            location: z.ZodOptional<z.ZodObject<{
+                file: z.ZodString;
+                symbol: z.ZodString;
+            }, z.core.$strict>>;
+            value: z.ZodJSONSchema;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"unreportable">;
+            location: z.ZodOptional<z.ZodObject<{
+                file: z.ZodString;
+                symbol: z.ZodString;
+            }, z.core.$strict>>;
+            message: z.ZodString;
+        }, z.core.$strict>], "state">;
+        store: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            state: z.ZodLiteral<"override">;
+            value: z.ZodJSONSchema;
+            revision: z.ZodNullable<z.ZodString>;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"fallback">;
+            value: z.ZodJSONSchema;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"absent">;
+            value: z.ZodJSONSchema;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"rail-unsupported">;
+            missingRequirements: z.ZodArray<z.ZodString>;
+        }, z.core.$strict>, z.ZodObject<{
+            state: z.ZodLiteral<"unavailable">;
+            code: z.ZodOptional<z.ZodString>;
+            message: z.ZodString;
+        }, z.core.$strict>], "state">;
+    }, z.core.$strict>>;
+}, z.core.$strict>;
+export declare const applyResultSchema: z.ZodObject<{
+    schemaVersion: z.ZodLiteral<1>;
+    mode: z.ZodEnum<{
+        live: "live";
+        "dry-run": "dry-run";
+        "export-sql": "export-sql";
+    }>;
+    configuration: z.ZodNullable<z.ZodString>;
+    rail: z.ZodEnum<{
+        managed: "managed";
+        native: "native";
+        unknown: "unknown";
+    }>;
+    dryRun: z.ZodBoolean;
+    results: z.ZodArray<z.ZodObject<{
+        key: z.ZodString;
+        sqlKey: z.ZodNullable<z.ZodString>;
+        action: z.ZodEnum<{
+            updated: "updated";
+            unchanged: "unchanged";
+            "sql-generated": "sql-generated";
+        }>;
+        revision: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        sql: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>>;
+    sql: z.ZodOptional<z.ZodString>;
+}, z.core.$strict>;
+export type FileValue = z.infer<typeof fileSchema>;
+export type Validation = z.infer<typeof validationSchema>;
+export type AppValidation = z.infer<typeof appValidationSchema>;
+export type AllConfigurationsCheckDocument = z.infer<typeof allConfigurationsCheckResultSchema>;
+export type DiffRowDocument = z.infer<typeof diffRowSchema>;
+export type DiffDocument = z.infer<typeof diffResultSchema>;
+export type ApplyDocument = z.infer<typeof applyResultSchema>;
+export declare function hasNonfiniteNumber(proposed: unknown): boolean;
 export {};
 ```
 ## dist/operations/server/settingsRead.d.ts

@@ -530,6 +530,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./operations/contracts` | `SettingRefusal` | experimental | no |
 | `./operations/server` | `SettingPreviewer` | experimental | no |
 | `./operations/server` | `SettingReader` | experimental | no |
+| `./operations/server` | `SettingWriter` | experimental | no |
 | `./operations/server` | `SettingsAppBindings` | experimental | no |
 | `./operations/server` | `SettingsFileEntry` | experimental | no |
 | `./operations/server` | `runSettingsCommand` | experimental | no |

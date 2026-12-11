@@ -6,12 +6,17 @@ import { admitDatabaseUrl, checkResultSchema, hasNonfiniteNumber } from "./setti
 import { commandFreeSettingsRefusalSchema, fileObservationSchema, loadSettingsCatalogue, settingsDocuments } from "./settingsCatalog.js";
 import { settingRefusalSchema, toolInputSchema } from "./toolSchema.js";
 
-const contextOptions = { app: { type: "string" }, configuration: { type: "string" }, "database-url": { type: "string" } } as const;
+const contextOptions = {
+  app: { type: "string" }, configuration: { type: "string" }, "database-url": { type: "string" }, "database-url-file": { type: "string" },
+} as const;
 export function settingsMcpContext(args: string[]) {
-  const usage = "Use openlup settings mcp [--app <module>] [--configuration <id>] [--database-url <url>].";
+  const usage = "Use openlup settings mcp [--app <module>] [--configuration <id>] [--database-url <url> | --database-url-file <path>].";
   try {
     const { values } = parseArgs({ args, options: contextOptions });
-    if (values.app === "" || (values.configuration !== undefined && !values.app)) return { hint: usage };
+    if (values.app === "" || (values.configuration !== undefined && !values.app)
+      || values["database-url-file"] === "" || (values["database-url"] !== undefined && values["database-url-file"] !== undefined)) {
+      return { hint: usage };
+    }
     const url = values["database-url"];
     const admitted = url === undefined ? undefined : admitDatabaseUrl(url);
     if (admitted && "hint" in admitted) return { hint: admitted.hint };
@@ -50,7 +55,7 @@ export async function callSettingsTool(tool: Tool, args: ToolArguments, context:
   const { command, output } = tool;
   const argv = [command, "--json"];
   for (const [flag, value] of Object.entries(context)) {
-    if (flag !== "database-url" || command === "show" || command === "preview") argv.push(`--${flag}=${value}`);
+    if ((flag !== "database-url" && flag !== "database-url-file") || command === "show" || command === "preview") argv.push(`--${flag}=${value}`);
   }
   if (args.goal !== undefined) argv.push(`--goal=${args.goal}`);
   if (args.asOf !== undefined) argv.push(`--as-of=${args.asOf}`);
