@@ -361,7 +361,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
       if ((await stat(resolve(target, file))).isFile()) candidateFiles.push(file);
     }
     assert.deepEqual(candidateFiles.sort(), [...ownership.owned, ...ownership.managed, '.starter-origin.json'].sort());
-    const managedJson = ['ownership.json', 'package.json', 'starter-release.json',
+    const managedJson = ['ownership.json', 'starter-release.json',
       'templates/owned-client/manifest.json', 'templates/owned-client/unit/tsconfig.json', 'tsconfig.client-types.json', 'tsconfig.json'];
     assert.deepEqual(ownership.managed.filter((path: string) => path.endsWith('.json')).sort(), managedJson);
     const index = Buffer.from('\n## Managed JSON files\n\n' + managedJson.map(path => `- \`${path}\` — ${managedHint}\n`).join(''));

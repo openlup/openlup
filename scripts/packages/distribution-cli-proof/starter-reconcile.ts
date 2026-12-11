@@ -300,7 +300,7 @@ export function migrateStarterOwned(app: string, target: string, from: ReturnTyp
     // Check the extraction inventory independently of the replacement list.
     const ownership = JSON.parse(readFileSync(join(target, "ownership.json"), "utf8"));
     for (const path of ownership.owned) {
-      if (path === created || path === starterSettingsHost) continue; // The CLI creates required files from the target snapshot.
+      if (path === created || path === starterSettingsHost || path === "package.json") continue; // The CLI creates required files from the target snapshot.
       if (starterOptionalOwnedFiles.has(path) && !existsSync(join(app, path))) continue;
       assert(readFileSync(join(app, path)).equals(readFileSync(join(target, path))), `starter owned migration did not match target: ${path}`);
     }

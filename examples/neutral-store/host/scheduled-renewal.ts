@@ -124,13 +124,19 @@ export async function runScheduledRenewal(
         }
       }
     }
+    const { loadStoreMount } = await import('./store-operations.ts');
+    const slot = (await loadStoreMount()).providerBindings;
     const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
-      ...(options.paymentAdapter ? { paymentAdapter: options.paymentAdapter } : {}),
+      ...(options.paymentAdapter
+        ? { paymentAdapter: options.paymentAdapter }
+        : slot?.paymentAdapter
+          ? { paymentAdapter: slot.paymentAdapter as NonNullable<typeof options.paymentAdapter> }
+          : {}),
     });
     let providerRail: ScheduledRenewalProviderRail | undefined = options.stripeRail
       ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
     if (!providerRail && configuredPaymentAdapter) {
-      const mode = options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
+      const mode = options.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
       const composed = composePortablePaymentRail({
         enabled: true,
         executor: pool,
@@ -214,7 +220,9 @@ export async function runScheduledRenewal(
     };
     let dynamicTax: RenewalDynamicTaxPort | undefined = options.dynamicTax;
     const ownedTaxAdapter = !dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
-      ? await loadOwnedTaxQuoteAdapter() : undefined;
+      ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
+        ?? await loadOwnedTaxQuoteAdapter()
+      : undefined;
     const effectiveTaxLifecycle = options.taxLifecycle
       ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined);
     if (!dynamicTax && effectiveTaxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
