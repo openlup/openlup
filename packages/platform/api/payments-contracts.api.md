@@ -484,6 +484,7 @@ export type PaymentAbsenceEnvelope = {
 } | {
     kind: "unsupported";
 });
+export type PaymentReadbackDiagnostic = "identity_mismatch" | "money_mismatch" | "capture_review";
 /** Unknown is neither absence nor unsupported. Timeout/truncation stays unknown. */
 export type PaymentReadbackEnvelope = {
     identity: PaymentAttemptIdentity;
@@ -500,6 +501,7 @@ export type PaymentReadbackEnvelope = {
 } | {
     kind: "unknown";
     reason: "timeout" | "truncated" | "indeterminate";
+    diagnostic?: PaymentReadbackDiagnostic;
 } | {
     kind: "absent";
     evidence: Extract<PaymentAbsenceEnvelope, {
@@ -514,6 +516,8 @@ export interface PaymentReadbackPort {
         identity: PaymentAttemptIdentity;
         expectedMoney: PaymentMoney;
         purpose: ProviderReadPurpose;
+        /** Opt in to allowlisted diagnostics on an inconclusive recovery read. */
+        includeDiagnostic?: true;
     }): Promise<PaymentReadbackEnvelope>;
     /** Present only when capabilities declare close supported; returns the post-close readback. */
     close?(input: {
@@ -543,7 +547,7 @@ export {};
 ```ts
 export type { PreparedAttemptPrepareInput, PreparedAttemptPersistenceResult, PreparedAttemptFinalizeInput, PreparedAttemptPersistencePort, PreparedAttemptExecutionPort, PreparedAttemptExecutionInput, PreparedAttemptFailurePolicy, PreparedAttemptExecutionResult, } from "./preparedAttempt.js";
 export type { TransientSecret, PaymentMethodFamily, PaymentMethodHandoff, PaymentRefusalEnvelope, PaymentExecutionEnvelope, PaymentAttemptPort, PaymentAdapterCapabilities, PaymentRefundCreateRequest, PaymentRefundCreateResult, PaymentAuthorizationCaptureRequest, PaymentAuthorizationCaptureResult, PaymentAdapter, AdapterCaptureHandoff, CoreCapabilityOverrides, PaymentProviderRegistry, } from "./adapter.js";
-export type { PaymentRefundObservation, RefundEvidencePolicy, VerifiedPaymentEvidence, VerifiedMethodEvidence, VerifiedReusableMethod, PaymentVerifyNormalizePort, ProviderReadPurpose, PaymentAbsenceEnvelope, PaymentReadbackEnvelope, PaymentMoney, PaymentAttemptIdentity, PaymentReadbackPort, PaymentAbsencePort, } from "./evidence.js";
+export type { PaymentRefundObservation, RefundEvidencePolicy, VerifiedPaymentEvidence, VerifiedMethodEvidence, VerifiedReusableMethod, PaymentVerifyNormalizePort, ProviderReadPurpose, PaymentAbsenceEnvelope, PaymentReadbackEnvelope, PaymentReadbackDiagnostic, PaymentMoney, PaymentAttemptIdentity, PaymentReadbackPort, PaymentAbsencePort, } from "./evidence.js";
 export type { PaymentAdapterConformanceSubject, PaymentAdapterConformanceEvidence, ExecutionCapability, ExecutionSubject, ExecutionProviderIdentity, ExecutionEvidence, DurableEventCounts, DurableEventAggregate, DurableEventFixtureCardinality, DurableEventWriteCardinality, DurableEventCardinalityExpectations, DurableEventSnapshot, EventReceipt, DurableEventCapability, DurableEventEvidence, } from "./conformance.js";
 export type { PaymentTruthOutcome, PaymentTruthRefusalClass, PaymentSourceEvidence, PaymentTruthEvent, PaymentReconciliationResult, PaymentTruthReadback, PaymentTruthPort, CanonicalPaymentSource, } from "./truth.js";
 export type { PaymentIngressPort } from "./evidence.js";

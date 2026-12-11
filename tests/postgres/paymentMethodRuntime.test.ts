@@ -207,7 +207,8 @@ it.each(lifecycleProfiles.flatMap(profile => [
     const prepareAbort = abortAtSecondLock(h, 'subscription_retry_prepare', subscription, paymentMethod);
     const dispatch = vi.fn<RenewalPaymentRail['execute']>(async () => ({ status: 'pending', externalAttemptRef: 'retry-attempt' }));
     const population = `lock1r:${f.subscription}`;
-    const tick = (executor: typeof prepareAbort.executor) => scheduledRenewal(h, executor, () => at, oldMethod, dispatch, population)();
+    const tick = (executor: typeof prepareAbort.executor, wrapTransaction?: typeof prepareAbort.wrapTransaction) =>
+      scheduledRenewal(h, executor, () => at, oldMethod, dispatch, population, wrapTransaction)();
     const effects = async () => (await owner.query(`SELECT
       (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.provider_method_ref) FROM public.payment_method_refs m WHERE subscription_id=$1) AS methods,
       (SELECT count(*)::int FROM public.payment_method_ref_receipts WHERE idempotency_key=$4) AS method_receipts,
@@ -229,7 +230,7 @@ it.each(lifecycleProfiles.flatMap(profile => [
       expect(await effects()).toEqual(before);
     }
 
-    expect(await tick(prepareAbort.executor)).toMatchObject({ retries: [{ operationId: operation, status: 'error' }] });
+    expect(await tick(prepareAbort.executor, prepareAbort.wrapTransaction)).toMatchObject({ retries: [{ operationId: operation, status: 'error' }] });
     expect(prepareAbort.cancelled).toEqual(['subscription_retry_prepare']);
     expect(await effects()).toEqual(before);
     expect(dispatch).not.toHaveBeenCalled();

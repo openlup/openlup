@@ -625,12 +625,12 @@ describe("reviewed native execution boundaries", () => {
   let local: ReturnType<typeof createPostgresProviderPaymentRail>, selected: ReturnType<typeof createPostgresProviderRenewalBinding>;
   let primary: string;
   const namedRefusals: string[] = [];
-  function compose(paymentRail = local) {
+  function compose(paymentRail = local, withTransaction = transaction) {
     const dialect = { ...codec, decode: (wire: Record<string, unknown>) => ({ ...wire, cycle: f.snapshot.cycle,
       settlementChannelKey: rail.provider }) as unknown as ReturnType<typeof codec.decode>,
       readback: (wire: Record<string, unknown>) => wire as unknown as ReturnType<typeof codec.readback> };
     return createPostgresProviderRenewalBinding({ enabled: true, channelKey: rail.provider, executor: env.runtime,
-      withTransaction: transaction, paymentRail, codec: dialect, truth, now: () => time,
+      withTransaction, paymentRail, codec: dialect, truth, now: () => time,
       settlement: db => createPostgresRenewalSettlementPort(db, dialect, transaction), search: async () => [] });
   }
   const input = () => ({ cycleIdempotencyKey: f.identity, executionIdempotencyKey: `review:${f.operation}`,
@@ -719,6 +719,51 @@ describe("reviewed native execution boundaries", () => {
       expect(replay).toMatchObject({ replayed: true }); expect(replay.occurredAt).toBeUndefined();
       expect((await env.owner.query("SELECT source_evidence FROM public.payment_provider_attempt_evidence WHERE id=$1", [row.id])).rows[0].source_evidence).toEqual(row.source_evidence);
     });
+  });
+  it("locks the exact prepared retry before applying interrupted SCA and refuses a switched active attempt", async () => {
+    const initialRef = `pi_initial_${f.operation}`;
+    fake.enqueue("create", { kind: "success", value: { ...payment(initialRef, "processing"), payment_method: primary } });
+    await compose().rail.execute(input());
+    const initial = (await local.readAttempt(prepared.settlementIntentId))!.paymentAttempt.id;
+    const failure = signed("payment_intent.payment_failed", { id: initialRef, amount: 200, currency: "xxx",
+      metadata: { paymentIntentId: prepared.settlementIntentId }, last_payment_error: { code: "card_declined", decline_code: "insufficient_funds" } });
+    expect(await local.ingress.receive(failure)).toMatchObject({ status: 200 });
+    const store = createPostgresRetryStore(env.runtime);
+    const obligation = await store.read(f.operation);
+    expect(obligation).toMatchObject({ state: "waiting", nextRetryAt: expect.any(String) });
+    time = new Date(Date.parse(obligation!.nextRetryAt!) + 1000).toISOString();
+    const retry = { ...input(), executionIdempotencyKey: `review-retry:${f.operation}`, externalIdempotencyKey: `review-retry-provider:${f.operation}` };
+    const receipt = await store.prepare(f.operation, retry.executionIdempotencyKey, { paymentIntentId: retry.paymentIntentId,
+      orderRef: retry.orderRef, amountMinor: retry.amountMinor, currency: retry.currency, idempotencyKey: retry.executionIdempotencyKey,
+      providerIdempotencyKey: retry.externalIdempotencyKey, providerRequestFingerprint: retry.requestFingerprint,
+      paymentMethodRef: retry.paymentMethodRef }, time);
+    expect(receipt.execute).toBe(true);
+    fake.enqueue("create", { kind: "success", value: { ...payment(`pi_retry_${f.operation}`, "requires_action"), payment_method: primary } });
+    const interrupted = compose({ ...local, control: { ...local.control, async applyPaymentResult() { throw new Error("synthetic_before_retry_apply"); } } });
+    await expect(interrupted.retryPayments.execute(retry)).rejects.toThrow("synthetic_before_retry_apply");
+    const active = (await local.readAttempt(prepared.settlementIntentId))!.paymentAttempt.id;
+    expect(active).not.toBe(initial);
+    const calls = fake.calls.length;
+    let duringSwitch: unknown;
+    const setActive = (id: string) => env.owner.query("UPDATE public.payment_provider_states SET active_attempt_id=$2 WHERE id=$1",
+      [prepared.settlementIntentId, id]);
+    // Deliberate persisted pointer switch in this disposable database, after prefetched read and before the owner lock.
+    const switchedTransaction: typeof transaction = async work => {
+      await setActive(initial);
+      duringSwitch = await state();
+      return transaction(work);
+    };
+    const replay = { ...receipt, execute: false, replayed: true };
+    try {
+      expect(await compose(local, switchedTransaction).retryPayments.readOutcome(replay, f.snapshot as never))
+        .toMatchObject({ status: "unknown", reason: "prepared_attempt_mismatch" });
+      expect(await state()).toEqual(duringSwitch);
+      expect((await local.readAttempt(prepared.settlementIntentId))!.paymentAttempt.id).toBe(initial);
+    } finally { await setActive(active); }
+    expect(await compose().retryPayments.readOutcome(replay, f.snapshot as never))
+      .toMatchObject({ status: "failed", disposition: "observed", reason: "off_session_sca_required" });
+    expect((await local.readAttempt(prepared.settlementIntentId))!.paymentAttempt).toMatchObject({ id: active, status: "failed" });
+    expect(fake.calls).toHaveLength(calls);
   });
   describe("finalized SCA interruption", () => {
     beforeEach(async () => {

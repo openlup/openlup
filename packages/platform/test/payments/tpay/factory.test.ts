@@ -608,7 +608,8 @@ it("keeps a native renewal awaiting provider when collected and configured money
       reconciliation: { ...paymentRail.reconciliation, applyTerminalResult, recordEvidence },
     },
   });
-  expect(await renewal.rail.readOutcome(request)).toMatchObject({ status: "unknown", disposition: "ambiguous" });
+  expect(await renewal.rail.readOutcome(request)).toMatchObject({ status: "unknown", disposition: "ambiguous",
+    reason: "provider_capture_manual_review" });
   expect(recordEvidence).not.toHaveBeenCalled();
   expect(applyTerminalResult).not.toHaveBeenCalled();
 });

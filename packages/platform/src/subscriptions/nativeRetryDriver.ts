@@ -5,9 +5,22 @@ import { createPostgresRetryStore } from "./postgresRetryStore.js";
 import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow, NativeRetryRequest } from "./postgresRetryStore.js";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
 
+export type NativeRetryDiagnosticReason =
+  | "provider_pending"
+  | "provider_evidence_unavailable"
+  | "provider_attempt_missing"
+  | "provider_capture_manual_review"
+  | "provider_money_mismatch"
+  | "prepared_receipt_missing"
+  | "prepared_attempt_mismatch"
+  | "recovery_requires_review"
+  | "retry_row_failed";
+
 export interface NativeRetryDriverOptions {
   /** Trusted timing only; cannot alter terminating failure classes. */
   retryCadence?: Pick<CycleRetryCadence, "backoffHours">;
+  /** Use the mounted job population when multiple scheduling scopes share a database. */
+  population?: string;
   executor: SubscriptionQueryExecutor;
   withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
   decode(snapshot: Record<string, unknown>): RenewalFrozenSnapshot;
@@ -67,14 +80,38 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       return { obligation, replayed: prior.replayed, caseAdvanced: progress.caseAdvanced };
     });
   }
-  async function run(now: string, limit: number) {
-    // Filter settled rows BEFORE limiting; they cannot starve unpaid obligations.
-    // Prepared attempts and interrupted failure propagation are reconciliation work.
-    const rows = (await options.executor.query(`SELECT o.*,op.cycle_snapshot,
-      latest.receipt_key AS failure_key,latest.input AS failure_input,
-      (latest.receipt_key IS NOT NULL
-        AND (c.id IS NULL OR COALESCE(c.retry_attempt<(latest.result->>'retry_attempt')::integer,true))) AS failure_propagation_pending,
-      prep.receipt_key AS prepare_key,prep.result AS preparation
+  // Reserve only the selected generation. A malformed receipt still needs a
+  // deadline so another prepared row can run.
+  async function claimReadback(executor: SubscriptionQueryExecutor, obligationId: string, attemptSequence: number, now: string) {
+    const claimed = await executor.query(`SELECT public.subscription_retry_job_claim_readback(
+      $1::uuid,$2::integer,$3::timestamptz)::text AS deadline`, [obligationId, attemptSequence, now]);
+    return typeof claimed.rows[0]?.deadline === "string" ? claimed.rows[0].deadline : null;
+  }
+  async function ownsReadback(prepared: NativeRetryPreparation, deadline: string) {
+    // A slow dispatcher can outlive its lease. The deadline identifies its
+    // claim because the next claimant must use a later as-of time.
+    return (await options.executor.query(`SELECT public.subscription_retry_job_current_deadline(
+      $1::uuid,$2::integer)=$3::timestamptz AS owned`, [prepared.obligationId, prepared.attemptSequence, deadline])).rows[0]?.owned === true;
+  }
+  let queueInstalled = false;
+  async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
+    // Classify before limiting. Prepared reconciliation must never consume the
+    // fresh queue, even when the caller can process only one row per invocation.
+    // A native driver can also operate against a supported predecessor. Retain
+    // a positive probe for this binding and recheck after a forward migration.
+    queueInstalled ||= (await options.executor.query(`SELECT
+      to_regprocedure('public.subscription_retry_job_candidates(timestamp with time zone,integer,text)') IS NOT NULL
+      AND to_regprocedure('public.subscription_retry_job_claim_readback(uuid,integer,timestamp with time zone)') IS NOT NULL
+      AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed`,
+    )).rows[0]?.installed === true;
+    const queued = queueInstalled;
+    const rows = (queued ? await options.executor.query(`SELECT * FROM public.subscription_retry_job_candidates(
+      $1::timestamptz,$2::integer,$3::text)`, [now, limit, options.population ?? "native"])
+      : await options.executor.query(`SELECT o.*,op.cycle_snapshot,
+        latest.receipt_key AS failure_key,latest.input AS failure_input,
+        (latest.receipt_key IS NOT NULL
+          AND (c.id IS NULL OR COALESCE(c.retry_attempt<(latest.result->>'retry_attempt')::integer,true))) AS failure_propagation_pending,
+        prep.receipt_key AS prepare_key,prep.result AS preparation
       FROM public.subscription_retry_obligations o
       JOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'
       JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id
@@ -85,15 +122,21 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         WHERE r.obligation_id=o.id AND r.kind='failure' ORDER BY r.attempt_sequence DESC LIMIT 1) latest ON true
       LEFT JOIN public.subscription_retry_receipts prep ON prep.obligation_id=o.id
         AND prep.kind='prepare' AND prep.attempt_sequence=o.attempt_sequence
-      WHERE o.state<>'recovered' AND (o.renewal_quarantined_until IS NULL OR o.renewal_quarantined_until<=$1::timestamptz)
+      WHERE (o.renewal_quarantined_until IS NULL OR o.renewal_quarantined_until<=$1::timestamptz)
         AND COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'pricingMode','gross_fixed')<>'net_fixed'
-        AND (o.state='prepared' OR o.next_retry_at<=$1::timestamptz
-        OR c.id IS NULL OR c.retry_attempt<(latest.result->>'retry_attempt')::integer)
+        AND (o.state='prepared'
+          OR (o.state='waiting' AND (o.next_retry_at<=$1::timestamptz
+            OR (latest.receipt_key IS NOT NULL AND (c.id IS NULL OR c.retry_attempt<(latest.result->>'retry_attempt')::integer)))))
       ORDER BY o.next_retry_at NULLS FIRST,o.id LIMIT $2::integer`, [now, limit])).rows;
-    const results: { operationId: string; status: string }[] = [];
+    const results: { operationId: string; status: string; reason?: NativeRetryDiagnosticReason }[] = [];
+    function addResult(operationId: string, status: string, reason?: NativeRetryDiagnosticReason) {
+      results.push({ operationId, status, ...(config.diagnostics && reason ? { reason } : {}) });
+    }
     for (const raw of rows) {
       const operationId = String(raw.renewal_operation_id);
       try {
+        const selectedPrepared = queued && raw.state === "prepared";
+        if (selectedPrepared && !await claimReadback(options.executor, String(raw.id), Number(raw.attempt_sequence), now)) continue;
         const preDecoded = options.decode(raw.cycle_snapshot as Record<string, unknown>);
         if (preDecoded.pricingSnapshot.pricingMode === "net_fixed") continue;
         if (raw.failure_propagation_pending !== false && raw.failure_key && raw.failure_input) {
@@ -101,6 +144,8 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         }
         const row = await store.read(operationId);
         if (!row || row.state === "recovered") continue;
+        if (queued && selectedPrepared !== (row.state === "prepared")) continue;
+        if (selectedPrepared && row.externalAttemptSequence !== Number(raw.attempt_sequence)) continue;
         const snapshot = preDecoded;
         if (snapshot.cycle.status !== "correlated" || snapshot.cycle.logicalCycleNumber !== row.logicalCycleNumber
           || snapshot.cycle.nativeRenewalCounter !== row.nativeRenewalCounter) throw new Error("subscription_renewal_cycle_correlation_required");
@@ -109,6 +154,11 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         if (row.state === "prepared") {
           if (!raw.preparation || !raw.prepare_key) throw new Error("subscription_retry_prepared_receipt_missing");
           prepared = { ...raw.preparation as NativeRetryPreparation, execute: false, replayed: true };
+          if (prepared.obligationId !== raw.id || prepared.attemptSequence !== row.externalAttemptSequence
+            || prepared.settlementIntentId !== row.settlementIntentId) {
+            addResult(operationId, "awaiting_provider", "prepared_attempt_mismatch");
+            continue;
+          }
           prepareKey = String(raw.prepare_key);
         } else {
           if (!row.nextRetryAt || nativeInstant(row.nextRetryAt) > nativeInstant(now)) continue;
@@ -136,18 +186,32 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
             providerIdempotencyKey: input.externalIdempotencyKey, providerRequestFingerprint: input.requestFingerprint,
             paymentMethodRef: input.paymentMethodRef };
           prepareKey = input.executionIdempotencyKey;
-          prepared = await store.prepare(operationId, prepareKey, request, now);
-          // A committed prepare is an irreversible execution fence. A replay or
-          // uncertain dispatch only reads the exact attempt through the host port.
+          const admission = queued ? await options.withTransaction(async db => {
+            // Make the preparation and poll deadline visible together. Commit
+            // both before dispatch, with no locks held during provider work.
+            const preparation = await createPostgresRetryStore(db, options.retryCadence).prepare(operationId, prepareKey, request, now);
+            const deadline = await claimReadback(db, preparation.obligationId, preparation.attemptSequence, now);
+            return { preparation, deadline };
+          }) : { preparation: await store.prepare(operationId, prepareKey, request, now), deadline: null };
+          prepared = admission.preparation;
+          // Only the prepare winner dispatches, including a synchronous decline.
           if (prepared.execute) await options.payments.execute(input);
+          if (queued && (!admission.deadline || (prepared.execute && !await ownsReadback(prepared, admission.deadline)))) continue;
         }
         const evidence = await options.payments.readOutcome(prepared, snapshot);
+        const wrongMoney = (evidence.amountMinor !== null && evidence.amountMinor !== snapshot.pricingSnapshot.totalAmountMinor)
+          || (evidence.currency !== null && evidence.currency !== snapshot.pricingSnapshot.currency);
         if (evidence.operationId !== operationId || evidence.requestFingerprint !== row.requestFingerprint
           || !evidence.verifiedEvidenceRef || !evidence.eventKey || !evidence.occurredAt || !evidence.externalAttemptRef
           || !evidence.firstRecordedAt || !evidence.observedAt || evidence.disposition === "ambiguous"
-          || (evidence.amountMinor !== null && evidence.amountMinor !== snapshot.pricingSnapshot.totalAmountMinor)
-          || (evidence.currency !== null && evidence.currency !== snapshot.pricingSnapshot.currency)) {
-          results.push({ operationId, status: "awaiting_provider" }); continue;
+          || wrongMoney) {
+          let reason: NativeRetryDiagnosticReason = "provider_evidence_unavailable";
+          if (wrongMoney) reason = "provider_money_mismatch";
+          else if (evidence.reason === "provider_capture_manual_review" || evidence.reason === "prepared_attempt_mismatch"
+            || evidence.reason === "provider_money_mismatch") reason = evidence.reason;
+          else if (evidence.status === "pending") reason = "provider_pending";
+          addResult(operationId, "awaiting_provider", reason);
+          continue;
         }
         if (evidence.status === "succeeded" && evidence.amountMinor === snapshot.pricingSnapshot.totalAmountMinor
           && evidence.currency === snapshot.pricingSnapshot.currency) {
@@ -157,18 +221,23 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           const recovered = current?.state === "recovered" ? current : await store.recordRecovery(operationId, evidence.eventKey, { ...evidence.sourceEvidence, ...(evidence.sourceEvidence ? { observedAt: nativeInstant(evidence.sourceEvidence.observedAt) } : {}), prepareKey, evidenceKey: evidence.verifiedEvidenceRef,
             occurredAt: nativeInstant(evidence.occurredAt), firstRecordedAt: nativeInstant(evidence.firstRecordedAt), externalRef: evidence.externalAttemptRef,
             amountMinor: evidence.amountMinor, currency: evidence.currency, template: options.recoveredTemplate });
-          results.push({ operationId, status: recovered.disposition === "paid" ? "succeeded" : "error" });
+          if (recovered.disposition === "paid") addResult(operationId, "succeeded");
+          else addResult(operationId, "error", "recovery_requires_review");
         } else if (evidence.status === "failed" && evidence.disposition === "observed") {
           await propagateFailure(operationId, evidence.eventKey, { attemptSequence: prepared.attemptSequence,
             logicalCycleNumber: row.logicalCycleNumber, occurredAt: nativeInstant(evidence.occurredAt),
             failureClass: options.classifyFailure(evidence.reason ?? "provider_failed"), reason: evidence.reason ?? "provider_failed",
             externalRef: evidence.externalAttemptRef, evidenceKey: evidence.verifiedEvidenceRef, firstRecordedAt: nativeInstant(evidence.firstRecordedAt) });
-          results.push({ operationId, status: "refused" });
-        } else results.push({ operationId, status: "awaiting_provider" });
+          addResult(operationId, "refused");
+        } else addResult(operationId, "awaiting_provider", "provider_pending");
       } catch (error) {
         // Keep each captured obligation available for reconciliation; never pause.
-        results.push({ operationId, status: error instanceof Error && error.message === "subscription_retry_frozen_mandate_mismatch"
-          ? "frozen_mandate_mismatch" : "error" });
+        const problem = error instanceof Error ? error.message : null;
+        if (problem === "subscription_retry_frozen_mandate_mismatch") addResult(operationId, "frozen_mandate_mismatch");
+        else addResult(operationId, "error",
+          problem === "subscription_retry_prepared_receipt_missing" ? "prepared_receipt_missing"
+            : problem === "subscription_renewal_provider_money_mismatch" ? "provider_money_mismatch"
+              : problem === "payment_control_result_active_attempt_not_found" ? "provider_attempt_missing" : "retry_row_failed");
       }
     }
     return results;

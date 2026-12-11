@@ -1483,6 +1483,12 @@ order before rotating links. Actor issuance retains rotation. Checkout issuance
 refuses pending renewal-cycle orders; cancellation, recovery and retry
 authorization keep their existing order-scoped or token-scoped revocation.
 
+The subscription retry queue forward adds owner-only tables for admission
+turns and generation-specific readback leases. The native worker uses three
+service-only routines to select work, claim a deadline and check that deadline.
+The lease commits before a provider call. Both tables are rebuildable scheduler
+state. The existing financial writers keep their dispatch fence and receipts.
+
 The operator-order-link forward adds the owner-only
 `commerce_operator_link_receipts` table and five service-only definer routines.
 Receipts retain logical operator, request, order and token identities, with no

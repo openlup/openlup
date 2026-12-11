@@ -34,7 +34,7 @@ export type {
   PaymentVerifyNormalizePort,
   ProviderReadPurpose,
   PaymentAbsenceEnvelope,
-  PaymentReadbackEnvelope,
+  PaymentReadbackEnvelope, PaymentReadbackDiagnostic,
   PaymentMoney,
   PaymentAttemptIdentity,
   PaymentReadbackPort,

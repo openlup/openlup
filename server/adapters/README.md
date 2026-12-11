@@ -343,6 +343,9 @@ method/evidence, rung and consumption linkage), `commerce_checkout_recovery_toke
 basket, deficits, reservation/recovery bindings and notice state). Snapshots,
 method/evidence references, event keys and failure text may identify customers;
 these rows share the existing aggregate limits and erasure-coverage limit.
+Retry polling deadlines and queue turns are rebuildable scheduler state. The
+transfer reports their counts and reconstructs scheduling from the retained
+obligations and immutable preparation receipts on the target.
 Token hashes are verifier records, not raw bearer tokens. Retaining them preserves
 the authority of an unexpired, unrevoked bearer on the destination; neither expiry
 nor revocation resets. Source retirement and exclusive target activation remain

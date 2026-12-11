@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPostgresProviderRenewalBinding, type ProviderRenewalPaymentPorts } from "../../src/subscriptions/postgresProviderRenewalBinding.js";
+import type { NativeRetryPreparation } from "../../src/subscriptions/postgresRetryStore.js";
 import type { NativeRenewalCodec, SubscriptionQueryExecutor } from "../../src/subscriptions/postgresRenewalStore.js";
 
 const intentId = "11111111-1111-4111-8111-111111111111";
@@ -11,7 +12,20 @@ const clientId = "66666666-6666-4666-8666-666666666666";
 const attemptId = "77777777-7777-4777-8777-777777777777";
 const paymentId = "88888888-8888-4888-8888-888888888888";
 
-function createFixture(attemptStatus: "failed" | "pending" | null = "failed") {
+const prepared: NativeRetryPreparation = {
+  execute: false, replayed: true, obligationId: operationId, attemptSequence: 2,
+  cycleId, orderId, settlementIntentId: intentId, identityKey: "renewal-key-1",
+  operationFingerprint: "op-fp-1", snapshot: {},
+  request: { paymentIntentId: intentId, orderRef: orderId, amountMinor: 4900, currency: "XXX",
+    idempotencyKey: "retry-execution-2", providerIdempotencyKey: "provider-key-2",
+    providerRequestFingerprint: "provider-fingerprint", paymentMethodRef: "method" },
+};
+
+function createFixture(
+  attemptStatus: "failed" | "pending" | "requires_action" | null = "failed",
+  key = prepared.request.idempotencyKey,
+  generationCurrent = true,
+) {
   const executedSql: string[] = [];
   const query = vi.fn<SubscriptionQueryExecutor["query"]>(async sql => {
     executedSql.push(sql);
@@ -32,6 +46,11 @@ function createFixture(attemptStatus: "failed" | "pending" | null = "failed") {
         }],
       };
     }
+    if (sql.includes("FROM public.subscription_retry_obligations")) {
+      return { rows: generationCurrent ? [{ id: prepared.obligationId }] : [] };
+    }
+    if (sql.includes("public.payment_provider_lock_aggregate")) return { rows: [] };
+    if (sql.includes("public.payment_provider_attempt_read")) return { rows: [{ exact: false }] };
     if (sql.includes("FROM public.subscription_retry_receipts r")) {
       return {
         rows: [{
@@ -66,13 +85,15 @@ function createFixture(attemptStatus: "failed" | "pending" | null = "failed") {
       settlementStatus: "failed",
       amountMinor: 4900,
       currency: "XXX",
-      requestPayload: {},
+      requestPayload: { providerIdempotencyKey: prepared.request.providerIdempotencyKey,
+        providerRequestFingerprint: prepared.request.providerRequestFingerprint },
       responsePayload: {},
       paymentAttempt: {
         id: attemptId,
         paymentId,
         provider: "provider_x",
         status: attemptStatus,
+        idempotencyKey: key,
         providerAttemptId: "ext-attempt-1",
       },
     };
@@ -125,7 +146,7 @@ function createFixture(attemptStatus: "failed" | "pending" | null = "failed") {
     now: () => "2026-09-01T12:05:00.000Z",
   });
 
-  return { binding, executedSql, readAttempt };
+  return { binding, executedSql, readAttempt, paymentRail };
 }
 
 describe("postgresProviderRenewalBinding read deduplication", () => {
@@ -160,16 +181,7 @@ describe("postgresProviderRenewalBinding read deduplication", () => {
   it("reuses prefetched attempt in retryPayments.readOutcome without calling readAttempt twice", async () => {
     const { binding, executedSql, readAttempt } = createFixture("failed");
 
-    const evidence = await binding.retryPayments.readOutcome({
-      operationId,
-      subscriptionId,
-      cycleId,
-      orderId,
-      settlementIntentId: intentId,
-      amountMinor: 4900,
-      currency: "XXX",
-      externalAttemptRef: "ext-attempt-1",
-    });
+    const evidence = await binding.retryPayments.readOutcome(prepared, {} as never);
 
     expect(evidence).toMatchObject({ status: "failed", disposition: "observed", eventKey: "retry-receipt-1" });
     expect(readAttempt).toHaveBeenCalledTimes(1);
@@ -177,20 +189,42 @@ describe("postgresProviderRenewalBinding read deduplication", () => {
     expect(executedSql.filter(sql => sql.includes("FROM public.subscription_retry_receipts r"))).toHaveLength(1);
   });
 
-  it("reuses null attempt in retryPayments.readOutcome without a second readAttempt", async () => {
-    const { binding, readAttempt } = createFixture(null);
-
-    await expect(binding.retryPayments.readOutcome({
-      operationId,
-      subscriptionId,
-      cycleId,
-      orderId,
-      settlementIntentId: intentId,
-      amountMinor: 4900,
-      currency: "XXX",
-      externalAttemptRef: null,
-    })).rejects.toThrow("payment_control_result_active_attempt_not_found");
-
+  it("retains the missing active attempt error without provider I/O or a second local read", async () => {
+    const { binding, readAttempt, paymentRail } = createFixture(null);
+    await expect(binding.retryPayments.readOutcome(prepared, {} as never))
+      .rejects.toThrow("payment_control_result_active_attempt_not_found");
     expect(readAttempt).toHaveBeenCalledTimes(1);
+    expect(paymentRail.adapter.readbackPort.readPayment).not.toHaveBeenCalled();
   });
+
+  it.each(["retry-execution-1", "retry-execution-3"])("does not observe another rung with key %s", async key => {
+    const { binding, executedSql, paymentRail } = createFixture("pending", key);
+    await expect(binding.retryPayments.readOutcome(prepared, {} as never)).resolves.toMatchObject({
+      status: "unknown", reason: "prepared_attempt_mismatch",
+    });
+    expect(paymentRail.adapter.readbackPort.readPayment).not.toHaveBeenCalled();
+    expect(executedSql.some(sql => sql.includes("payment_reconciliation_open_dunning_from_failed_result"))).toBe(false);
+  });
+
+  it.each([true, false])("does not observe an exact attempt after its generation moves (replayed: %s)", async replayed => {
+    const { binding, paymentRail } = createFixture("pending", prepared.request.idempotencyKey, false);
+    await expect(binding.retryPayments.readOutcome({ ...prepared, replayed, execute: !replayed }, {} as never)).resolves.toMatchObject({
+      status: "unknown", reason: "prepared_attempt_mismatch",
+    });
+    expect(paymentRail.adapter.readbackPort.readPayment).not.toHaveBeenCalled();
+  });
+
+  it("does not apply an SCA failure when the active attempt moves before the aggregate lock", async () => {
+    const { binding, executedSql, paymentRail } = createFixture("requires_action");
+    await expect(binding.retryPayments.readOutcome(prepared, {} as never)).resolves.toMatchObject({
+      status: "unknown", reason: "prepared_attempt_mismatch",
+    });
+    expect(executedSql.filter(sql => /payment_provider_(?:lock_aggregate|attempt_read)/u.test(sql))).toEqual([
+      expect.stringContaining("payment_provider_lock_aggregate"), expect.stringContaining("payment_provider_attempt_read"),
+    ]);
+    expect(paymentRail.controlFor).not.toHaveBeenCalled();
+    expect(paymentRail.control.applyPaymentResult).not.toHaveBeenCalled();
+    expect(executedSql.some(sql => sql.includes("payment_reconciliation_open_dunning_from_failed_result"))).toBe(false);
+  });
+
 });

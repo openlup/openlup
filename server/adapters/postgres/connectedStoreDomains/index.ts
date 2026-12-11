@@ -17,6 +17,7 @@ const outsideProfileRelations = {
   "public.customer_identity_challenges": { disposition: "intentionally-not-carried", preserveTarget: false },
   "public.catalog_attribute_projection": { disposition: "rebuildable", preserveTarget: false },
   ...paymentsDomain.outsideProfile,
+  ...subscriptionsDomain.outsideProfile,
 } as const;
 
 type OutsideProfileRelation = typeof outsideProfileRelations[keyof typeof outsideProfileRelations];

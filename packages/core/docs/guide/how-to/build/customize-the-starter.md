@@ -1408,6 +1408,21 @@ Keep renewal and care lease durations within the validator's
 bounds. The native job ledger and session exclusion prevent overlapping renewal
 or care invocations for the same selection.
 
+Append `--diagnostics` to the renewal command to see `disabled`, `busy`, `idle`,
+`completed`, `refused` or `row_failure` and the existing run counts. A retry
+result can also include a `reason` and `nextStep`.
+
+| Retry reason | Next step |
+| --- | --- |
+| `provider_pending` | Wait for the provider result or the next eligible readback. |
+| `provider_evidence_unavailable` | Check provider readback availability and the configured adapter. |
+| `provider_capture_manual_review` | Review the recorded capture and local settlement before retrying. |
+| `provider_money_mismatch` | Compare the pinned payment identity, amount and currency against the provider record. |
+| `prepared_receipt_missing` | Check the stored preparation receipt on the renewal operation. |
+| `provider_attempt_missing` or `prepared_attempt_mismatch` | Review the prepared and active attempt identities before applying any provider result. |
+| `recovery_requires_review` | Review the existing recovery before authorizing a new attempt. |
+| `retry_row_failed` | Inspect the local renewal-job failure and rerun after resolving its cause. |
+
 For recovery links, pass `--port` when the host uses a nondefault port;
 a configured `publicOrigin` takes precedence. Care links also use that configured
 origin when present. Keep the [retention and consent limits](../../reference/limits.md#subscription-care)
