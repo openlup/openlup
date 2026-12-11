@@ -40,7 +40,7 @@ const skeletonBrowserFiles = new Set([
 ]);
 
 const rootConfigFiles = new Set([
-  '.dockerignore', '.gitattributes', '.gitignore', '.npmrc', 'Dockerfile', 'README.md', 'compose.yaml',
+  '.dockerignore', '.gitattributes', '.gitignore', '.npmrc', 'Dockerfile', 'README.md', 'artifacts/README.md', 'compose.yaml',
 ]);
 
 const ownedBundles = {
