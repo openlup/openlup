@@ -116,7 +116,7 @@ test('replays a classic receipt through the mounted route after a real sized opt
   const replay = await f.action('subscription.command', { request: first.request }, first.key);
   expect(replay.body.ok).toBe(true);
   expect(replay.body.value).toEqual({ ...first.result, status: 'replayed', originalStatus: first.result.status });
-  const changed = { ...first.request, planDays: first.request.planDays + 1 };
+  const changed = { ...first.request, planDays: request.planDays + 1 };
   expect((await f.action('subscription.command', { request: changed }, first.key)).body)
     .toMatchObject({ ok: false, code: 'subscription_command_idempotency_conflict' });
   expect(counts()).toEqual(after);
@@ -163,6 +163,8 @@ test('mounted edit then pause serialize on the same subscription with distinct c
   const request = await f.classicRequest();
   request.base[0]!.qty++;
   const accepted = await f.accepted(request);
+  const { expectedTemplateVersion } = request;
+  if (expectedTemplateVersion === undefined) throw new Error('fixture_template_version_required');
   const editKey = f.uuid(accepted.key), pauseKey = randomUUID();
   const actor = f.uuid(String(f.rows(`SELECT c.principal_id FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id WHERE s.id='${f.id}'`)[0]!.principal_id));
   const receipts = () => f.rows(`SELECT idempotency_key,status,result->>'eventId' AS event_id FROM public.subscription_command_receipts
@@ -214,7 +216,7 @@ SELECT pg_backend_pid() FROM locked;
   expect(events()).toHaveLength(before.events.length + 2);
   expect(windows()).toEqual([{ event_id: paused?.body.value.eventId,pause_preset: '2_weeks' }]);
   expect(f.rows(`SELECT status,template_version FROM public.subscriptions WHERE id='${f.id}'`))
-    .toEqual([{ status: 'paused',template_version: request.expectedTemplateVersion + 1 }]);
+    .toEqual([{ status: 'paused',template_version: expectedTemplateVersion + 1 }]);
 });
 
 test('mounted edit receipt refuses exact replay from a second signed-in customer', async ({ browser,page,baseURL,composeProject }) => {
