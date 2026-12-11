@@ -269,6 +269,10 @@ export function assertConfig(config: StoreConfig): void {
       throw starterDiagnostic('starter_order_controls_configuration_invalid');
     }
   }
+  if (config.returns.reasons.length > 64 || config.returns.reasons.some(choice =>
+    !/^[a-z][a-z0-9_]{1,63}$/.test(choice.code))) {
+    throw starterDiagnostic('starter_order_controls_configuration_invalid');
+  }
   const seen = new Set<string>();
   const slugs = new Set<string>();
   if (offer.products.length === 0) throw starterDiagnostic('starter_catalog_empty');

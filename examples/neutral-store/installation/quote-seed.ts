@@ -9,7 +9,7 @@ import { demoIdentifier, type buildDemoSeed } from '../owned/demo-seed.ts';
 
 export const documentDigest = (value: unknown) => createHash('sha256').update(canonicalCatalogDraftJson(value)).digest('hex');
 
-/** Install-only composition on the caller's existing transaction. Never rotates an initialized revision. */
+/** Install-only composition on the caller's existing transaction; rotates subscription price policy only when revisionNo and effectiveFrom strictly advance. */
 export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<typeof buildDemoSeed>, connection: DemonstrationInstallation['connection']) {
   const policy = { id: demoIdentifier(config, 'subscription-policy', String(config.quote.policy.revisionNo)),
     revisionNo: config.quote.policy.revisionNo, priceListId: seed.priceLists[0]!.id,
@@ -18,8 +18,25 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
     discountBps: config.offer.subscriptionDiscountBps, roundingQuantumMinor: config.offer.subscriptionRoundingQuantumMinor,
     roundingRule: 'FLOOR_TO_QUANTUM' as const };
   const digest = await digestSubscriptionPricePolicy(policy);
-  const history = (await connection.query('SELECT id,digest FROM public.subscription_price_policy_revisions WHERE price_list_id=$1 FOR SHARE', [policy.priceListId])).rows;
-  if (history.length && (history.length !== 1 || history[0]!.id !== policy.id || history[0]!.digest !== digest)) throw starterDiagnostic('starter_policy_seed_conflict');
+  const history = (await connection.query(
+    'SELECT id,digest,revision_no,effective_from FROM public.subscription_price_policy_revisions WHERE price_list_id=$1 ORDER BY revision_no ASC FOR UPDATE',
+    [policy.priceListId],
+  )).rows;
+  const latest = history.at(-1);
+  if (latest) {
+    const matchesLatest = latest.id === policy.id && latest.digest === digest;
+    const validRotation = !matchesLatest
+      && latest.revision_no !== undefined && latest.effective_from !== undefined
+      && policy.revisionNo > Number(latest.revision_no)
+      && Date.parse(policy.effectiveFrom) > Date.parse(new Date(latest.effective_from as string | Date).toISOString());
+    if (!matchesLatest && !validRotation) throw starterDiagnostic('starter_policy_seed_conflict');
+    if (validRotation) {
+      await connection.query(
+        'UPDATE public.subscription_price_policy_revisions SET effective_to=$1 WHERE id=$2 AND effective_to IS NULL',
+        [policy.effectiveFrom, latest.id],
+      );
+    }
+  }
   await connection.query(`INSERT INTO public.subscription_price_policy_revisions
     (id,revision_no,price_list_id,region_code,currency,channel,effective_from,effective_to,discount_bps,rounding_quantum_minor,rounding_rule,digest)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO NOTHING`,

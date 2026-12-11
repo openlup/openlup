@@ -1796,3 +1796,48 @@ test('default sandbox composition retains the pinned extraction bytes', async ()
       'fc40caeaee0b879c45e665bc38ec4b565e59031d1f7f0cf5cc9f3609174cb275');
   } finally { await rm(target, { recursive: true, force: true }); }
 });
+
+test('settings check accepts custom snake_case returns.reasons and rejects malformed codes', async () => {
+  for (const configuration of Object.keys(configurations)) {
+    const checked = await starterSettings(configuration, ['check']);
+    for (const [key, file, symbol, takesEffect] of [
+      ['subscriptions.rescheduleTimeZone', 'owned/store.config.ts', 'market.timezone', 'installSubscriptionRescheduleTimeZonePolicy'],
+      ['subscriptions.retrySchedule', 'owned/renewal.config.ts', 'retryBackoffHours', 'installSubscriptionRetrySchedulePolicy'],
+      ['commerce.returnReasons', 'owned/store.config.ts', 'returns.reasons', 'installCommerceReturnReasonsPolicy'],
+    ] as const) {
+      const row = checked.rows.find((entry: { key: string }) => entry.key === key);
+      assert.ok(row, key);
+      assert.equal(row.kind, 'installed', key);
+      assert.equal(row.takesEffect, takesEffect, key);
+      assert.equal(row.file.state, 'present', key);
+      assert.deepEqual(row.file.location, { file, symbol }, key);
+      assert.equal(row.validation.state, 'valid', key);
+    }
+  }
+  const configuration = 'custom-returns-reasons-scratch';
+  const scratchConfig = structuredClone(configurations.supplements!);
+  scratchConfig.id = configuration;
+  scratchConfig.returns.reasons = [
+    { code: 'custom_reason_a', label: { en: 'Custom A', pl: 'Powód A' } },
+    { code: 'custom_reason_b', label: { en: 'Custom B', pl: 'Powód B' } },
+  ];
+  configurations[configuration] = scratchConfig;
+  try {
+    const valid = await starterSettings(configuration, ['check']);
+    assert.equal(valid.state, 'checked');
+    assert.equal(valid.appValidation.state, 'passed');
+    assert.equal(valid.rows.find((row: { key: string }) => row.key === 'returns.reasons')?.validation.state, 'valid');
+    assert.deepEqual(
+      valid.rows.find((row: { key: string }) => row.key === 'commerce.returnReasons')?.file.value,
+      { revision: 'starter-1', reasons: ['custom_reason_a', 'custom_reason_b'] },
+    );
+
+    scratchConfig.returns.reasons = [{ code: 'Bad-Code', label: { en: 'Bad', pl: 'Zły' } }];
+    const invalid = await starterSettings(configuration, ['check'], 1);
+    assert.equal(invalid.state, 'invalid');
+    assert.equal(invalid.appValidation.state, 'failed');
+    assert.equal(invalid.rows.find((row: { key: string }) => row.key === 'returns.reasons')?.validation.state, 'invalid');
+  } finally {
+    delete configurations[configuration];
+  }
+});

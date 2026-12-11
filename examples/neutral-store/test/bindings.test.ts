@@ -28,6 +28,7 @@ import { isRecord } from '../shared/offer.ts';
 import { uncertainAction } from '../shared/transport.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
+import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import { managedOperations, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 
 const context: ActionContext = {
@@ -1436,4 +1437,46 @@ test('resolveOwnedPaymentComposition picks up ownedPaymentAdapters and ownedPaym
     () => resolveOwnedPaymentComposition({ ownedPaymentAdapters: [adapter, adapter] }),
     /starter_multiple_payment_adapters_unsupported/,
   );
+});
+
+test('checkout.recoveryStart reads sandboxRecoveryPolicy.buyerLifetimeMs for token expiry', async t => {
+  const originalLifetimeMs = sandboxRecoveryPolicy.buyerLifetimeMs;
+  const createdAt = new Date().toISOString();
+  let issuedExpiresAt: string | undefined;
+  const settings = { inventory_renewal_protection: config.inventory.renewalProtection,
+    checkout_recovery_reminders: config.checkoutRecoveryReminders };
+  const query = async (sql: string, values?: unknown[]) => {
+    if (sql.includes('pg_roles')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
+    if (sql.includes('commerce_record_checkout_attempt')) return { rows: [{ present: true, executable: true }] };
+    if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };
+    if (sql.includes('invoicing_capture_duty_with_buyer')) return { rows: [{ ready: true }] };
+    if (sql.includes('pg_has_role')) return { rows: [{ allowed: true }] };
+    if (sql.includes('customer_checkout_recovery_find_as_actor')) {
+      return { rows: [{ result: { orderId: reference, mode: 'one_time_order', subscriptionId: null, createdAt, clientHasLiveOrPendingSubscription: false } }] };
+    }
+    if (sql.includes('customer_checkout_recovery_token_issue_as_actor')) {
+      issuedExpiresAt = String(values?.[2]);
+      return { rows: [{ result: reference }] };
+    }
+    return { rows: [] };
+  };
+  t.mock.method(pg.Pool.prototype, 'query', query);
+  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  const nativeConfig = structuredClone(config);
+  nativeConfig.features.normalizedIngest = false;
+  nativeConfig.features.partners = false;
+  sandboxRecoveryPolicy.buyerLifetimeMs = 1_800_000;
+  const bindings = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null }, nativeConfig);
+  try {
+    const result = await bindings.actions['checkout.recoveryStart']!({ orderRef: reference }, {
+      ...context,
+      config: nativeConfig,
+      actor: { principalRef: reference, customerRef: reference, operatorRef: null },
+    });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(Date.parse(issuedExpiresAt ?? ''), Date.parse(createdAt) + 1_800_000);
+  } finally {
+    sandboxRecoveryPolicy.buyerLifetimeMs = originalLifetimeMs;
+    await bindings.close?.();
+  }
 });
