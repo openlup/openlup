@@ -18,7 +18,9 @@ export {
   areaGuardTests,
   coreSmokeTypecheckTrigger,
   coreSmokeTypecheckVerdict,
+  hostedTestsVerdict,
   separateTestFiles,
+  skippedCases,
   testDiscoveryVerdict,
   vitestFiles,
 } from "./preflight/checks.ts";
@@ -32,8 +34,12 @@ export {
   nearDates,
   neutralityVerdict,
   releasedPackageSource,
+  removedLines,
   shortExpiries,
+  skipMarkers,
   sqlTreeChanges,
+  testChangeCheck,
+  testRemovals,
 } from "./preflight/diff-checks.ts";
 export { parseNameStatus } from "./preflight/exec.ts";
 export {
