@@ -8334,6 +8334,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/storefrontPublishGate.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/storefrontVerdict.ts",
       "class": "public-output"
     },
@@ -12167,6 +12171,10 @@
     },
     {
       "path": "packages/platform/test/lifecycle/storefrontProofFile.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/storefrontPublishGate.test.ts",
       "class": "public-output"
     },
     {

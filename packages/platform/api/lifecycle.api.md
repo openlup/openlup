@@ -126,6 +126,7 @@ export { storefrontSellStatus, type StorefrontSellStatus, type StorefrontVerific
 export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 export { quoteSessionFlow } from "./quoteSessionFlow.js";
 export { evaluateStorefrontFlow, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+export { evaluateStorefrontPublishGate, type StorefrontPublishGateFinding, type StorefrontPublishGateInput, type StorefrontPublishGateReport, } from "./storefrontPublishGate.js";
 ```
 ## dist/lifecycle/postgresInstallQualification.d.ts
 
@@ -441,6 +442,51 @@ export declare function parseStorefrontProofFile(text: string): {
  * @experimental
  */
 export declare const storefrontProofFileJsonSchema: Readonly<Record<string, unknown>>;
+```
+## dist/lifecycle/storefrontPublishGate.d.ts
+
+```ts
+import type { StorefrontFlowDescriptor } from "./storefrontContracts.js";
+import { type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+import { type StorefrontVerdict } from "./storefrontVerdict.js";
+/** Actionable finding returned when external storefront publish-gate checks refuse a build. @experimental */
+export interface StorefrontPublishGateFinding {
+    readonly code: "publish_gate_verdict_invalid" | "publish_gate_build_source_untrusted" | "publish_gate_build_mismatch" | "publish_gate_custom_adapter_forbidden" | "publish_gate_observer_untrusted" | "publish_gate_flow_unmet" | (string & {});
+    readonly scenario?: string;
+    readonly tier?: string;
+    readonly width?: number;
+    readonly observed: string;
+    readonly cause: string;
+    readonly fix: string;
+    readonly recheck: string;
+}
+/** Trusted build and verdict inputs evaluated by an external publish gate without merchant code imports. @experimental */
+export interface StorefrontPublishGateInput {
+    readonly verdicts: readonly unknown[];
+    readonly expectedBuild: StorefrontVerdict["build"];
+    readonly configuration: string;
+    readonly tiers?: readonly ("fixture_preview" | "postgres_sandbox" | (string & {}))[];
+    readonly flows?: readonly StorefrontFlowDescriptor[];
+    readonly declaredOperations?: Readonly<Record<string, string>>;
+    readonly boundOperations?: readonly string[];
+    readonly widths?: Readonly<Partial<Record<string, readonly number[]>>>;
+}
+/** Trust-isolation and flow-readiness evaluation report for one external storefront publish gate run. @experimental */
+export interface StorefrontPublishGateReport {
+    readonly ok: boolean;
+    readonly state: "admitted" | "refused";
+    readonly configuration: string;
+    readonly tiers: readonly string[];
+    readonly findings: readonly StorefrontPublishGateFinding[];
+    readonly flows: readonly StorefrontFlowReadiness[];
+}
+/**
+ * Verify externally collected browser verdicts against a trusted CI build identity,
+ * package-owned observation invariants, and required flow readiness without importing store modules.
+ *
+ * @experimental
+ */
+export declare function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput): StorefrontPublishGateReport;
 ```
 ## dist/lifecycle/storefrontVerdict.d.ts
 
