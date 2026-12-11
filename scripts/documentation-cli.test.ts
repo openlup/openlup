@@ -559,6 +559,8 @@ describe("strict documentation base attribution", () => {
 
 describe("HTTP endpoint catalogue", () => {
   const starterHost = "examples/neutral-store/host/server.ts";
+  const starterFixture = "examples/neutral-store/host/fixture-mode.ts";
+  const starterFixtureStates = "examples/neutral-store/host/fixture-states.ts";
   const staticHost = "server/runtime/public-reference/serve-static.ts";
   const capabilityManifest = "config/public-reference-capability-manifest.json";
   const siteManifest = "config/public-reference-site-routes.json";
@@ -602,6 +604,7 @@ describe("HTTP endpoint catalogue", () => {
     }
     expect(catalogue).toContain("Requires host registration, cron bearer authorization and `COMMERCE_SUBSCRIPTION_SWEEP_ENABLED` before sweep work");
     expect(catalogue).toMatch(/\| `GET \/` \| Redirect [^\n]+fixture-mode\.ts[^\n]+fixture-host\.test\.ts/u);
+    expect(catalogue).toMatch(/\| `GET \/api\/fixtures\/observer` [^\n]+fixture-mode\.ts[^\n]+fixture-states\.ts/u);
     expect(catalogue).toMatch(/\| `POST \/api\/actions\/<operation>` [^\n]+store-operations\.ts[^\n]+store-operations\.test\.ts/u);
   });
 
@@ -617,6 +620,8 @@ describe("HTTP endpoint catalogue", () => {
     [siteManifest, '"/items/field-notes"', '"/items/handbook"', "Public reference capability reference-catalog disagrees"],
     [starterHost, "url.pathname === '/api/config' && request.method === 'GET'",
       "request.method === 'POST' && url.pathname === '/api/config-v2'", "Missing or duplicate HTTP catalogue entry: POST /api/config-v2"],
+    [starterFixtureStates, "`${prefix}observer`", "`${prefix}ledger`", "Missing or duplicate HTTP catalogue entry: GET /api/fixtures/ledger"],
+    [starterFixture, "url.pathname === fixtureObserverAddress", "url.pathname === replacementAddress", "Stale HTTP catalogue notes: GET /api/fixtures/observer"],
   ])("detects source drift in %s", (file, before, after, diagnostic) => {
     const root = catalogueFixture();
     replace(root, file, before, after);

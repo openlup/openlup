@@ -1337,6 +1337,45 @@ describe('PostgreSQL suite closures registry', () => {
     expect(replay).not.toContain(cutover);
   });
 
+  it('excludes newly registered non-control PostgreSQL suites on unrelated changes while retaining them on exact closure inputs', () => {
+    const newlyRegistered = [
+      'tests/postgres/ageSubjectRecords.test.ts',
+      'tests/postgres/neutralStoreOwnedAdapters.test.ts',
+      'tests/postgres/orderDraftCreatedV2Claim.test.ts',
+      'tests/postgres/paidOrderMoneyV2Read.test.ts',
+      'tests/postgres/paidOrderMoneyV2ReadPgtap.test.ts',
+      'tests/postgres/settingsWave3bPolicies.test.ts',
+      'tests/postgres/settingsWave4aPolicies.test.ts',
+      'tests/postgres/subscriptionExpiredDunningAndStockWait.test.ts',
+      'tests/postgres/subscriptionRetentionFacts.test.ts',
+      'tests/postgres/taxCalculationAdapterMoneyV1.test.ts',
+    ];
+    for (const unrelated of ['docs/platform/README.md', 'src/pages/Home.tsx', 'api/bff/example.ts']) {
+      const excluded = excludedToolingTests([unrelated]);
+      for (const suite of newlyRegistered) expect(excluded, `${unrelated} -> ${suite}`).toContain(suite);
+      expect(excluded, unrelated).not.toContain('tests/postgres/catalogPublicationTaxAssignments.test.ts');
+    }
+
+    const starterEdit = excludedToolingTests(['examples/neutral-store/owned/store.config.ts']);
+    expect(starterEdit).not.toContain('tests/postgres/ageSubjectRecords.test.ts');
+    expect(starterEdit).not.toContain('tests/postgres/neutralStoreOwnedAdapters.test.ts');
+    expect(starterEdit).toContain('tests/postgres/settingsWave3bPolicies.test.ts');
+
+    const supabaseEdit = excludedToolingTests(['supabase/migrations/20990101000000_example.sql']);
+    expect(supabaseEdit).not.toContain('tests/postgres/paidOrderMoneyV2ReadPgtap.test.ts');
+    expect(supabaseEdit).not.toContain('tests/postgres/subscriptionExpiredDunningAndStockWait.test.ts');
+    expect(supabaseEdit).not.toContain('tests/postgres/subscriptionRetentionFacts.test.ts');
+    expect(supabaseEdit).toContain('tests/postgres/paidOrderMoneyV2Read.test.ts');
+
+    expect(excludedToolingTests(['tests/postgres/fixtures/paidOrderMoneyV2Read/replayed.sql']))
+      .not.toContain('tests/postgres/paidOrderMoneyV2ReadPgtap.test.ts');
+
+    const guardsEdit = excludedToolingTests(['tests/postgres/orderMoneyV2Guards.fixture.ts']);
+    expect(guardsEdit).not.toContain('tests/postgres/paidOrderMoneyV2Read.test.ts');
+    expect(guardsEdit).toContain('tests/postgres/orderDraftCreatedV2Claim.test.ts');
+    expect(guardsEdit).toContain('tests/postgres/taxCalculationAdapterMoneyV1.test.ts');
+  });
+
   it('stores valid canonical JSON, keeps control suites hardcoded, and retains agent-review-registry.test.ts on edits', () => {
     expect(POSTGRES_SUITE_CLOSURES_PATH).toBe('config/ci-postgres-suite-closures.json');
     const raw = readFileSync(POSTGRES_SUITE_CLOSURES_PATH, 'utf8');

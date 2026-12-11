@@ -6,7 +6,7 @@ for a first runnable example, or [add OpenLup to an existing application](../how
 
 ## Select the packages
 
-Use the toolchain declared in the [source manifest](https://github.com/openlup/openlup/blob/openlup-core-v1.10.0/package.json). From your application's root, set
+Use the toolchain declared in the [source manifest](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/package.json). From your application's root, set
 `OPENLUP_VERSION` to the exact release you selected and install only the packages
 you use. For the core package alone:
 
@@ -23,22 +23,20 @@ package's `AGENTS.md`, `README.md` and `CHANGELOG.md`. Use its public exports,
 declarations and shipped source when checking an option or port. The [upgrade procedure](../upgrade/README.md)
 owns package, database and application-file upgrades.
 
-Installing packages requires no OpenLup clone. For a starter application, start
-from the demo store (`openlup/demo-store` on GitHub) or from your
-release's starter carrier. A carrier is the directory
-`examples/neutral-store/release-inputs/openlup-core-v<version>/` on the
-default branch of `openlup/openlup`. Release 0.43.0 and every release from
-1.1.0 have one; 1.0.0 and releases before 0.43.0 do not. A carrier holds
-`snapshot.json`, the managed starter files of that release. Its extraction
-inputs, `manifest.json` and `package-lock.json`, are committed only after the
-release is published and never change once added; until both are present, the
-carrier cannot be extracted. If your release has no carrier, or its carrier
-holds only `snapshot.json`, use the demo store instead. The extractor checks that the manifest names the source revision and
-that the lock pins each package's exact integrity, and `npm ci` verifies every
-installed package against the lock. The
+Installing packages requires no OpenLup clone. For an exact-version starter,
+use the release's source archive and qualified extraction inputs. The carrier
+at `examples/neutral-store/release-inputs/openlup-core-v<version>/` on the
+default branch of `openlup/openlup` holds the managed-file snapshot. Check for
+both `manifest.json` and `package-lock.json` to see whether the installation
+inputs are retained there. Packages can already be on npm while the carrier
+still holds only `snapshot.json`. The inputs can also be available in the
+successful registry qualification run's `starter-carrier` artifact. The demo
+store uses the versions pinned in its own lockfile.
+
+The extractor verifies the source revision and package integrity pins.
+`npm ci` checks the installed packages against the lock. See the
 [starter guide](../how-to/build/customize-the-starter.md#prepare-the-application)
-retains the historical 0.43.0 recipe and input pair. Local candidate archives
-are a contributor workflow.
+for the source archive and the historical 0.43.0 recipe.
 
 After installing dependencies, discover store settings by goal with
 `./node_modules/.bin/openlup settings list --goal "<goal>"` (or pass
@@ -57,7 +55,7 @@ Use the [extension seams](../how-to/extend/choose-an-extension-seam.md) for ordi
 application handlers, policies and compatible adapters. They need no upstream
 nomination or release. For a service adapter, follow
 [provider adapters](../how-to/extend/provider-adapters.md).
-The source [market composition example](https://github.com/openlup/openlup/blob/openlup-core-v1.10.0/server/adapters/market-packs/marketRecipe.ts)
+The source [market composition example](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/server/adapters/market-packs/marketRecipe.ts)
 keeps language, settlement, company rules and optional directory inputs explicit;
 importing it mounts no runtime or UI. Your host supplies provider configuration
 and missing-input policy; keep manual address entry useful without lookup.
@@ -148,10 +146,10 @@ guidance. A template change does not change an already published package.
 
 | Source file | Application destination | Purpose |
 | --- | --- | --- |
-| [Agent rules](https://github.com/openlup/openlup/blob/openlup-core-v1.10.0/docs/platform/adopter-kit/AGENTS.template.md) | `AGENTS.md` | Application instructions with an OpenLup managed block |
-| [Agent import](https://github.com/openlup/openlup/blob/openlup-core-v1.10.0/docs/platform/adopter-kit/CLAUDE.template.md) | `CLAUDE.md` | Imports `AGENTS.md` |
-| [Editor permissions](https://github.com/openlup/openlup/blob/openlup-core-v1.10.0/docs/platform/adopter-kit/claude-settings.template.json) | `.claude/settings.json` | Denies the named `Edit` tool under `node_modules/` |
-| [Dependency updates](https://github.com/openlup/openlup/blob/openlup-core-v1.10.0/docs/platform/adopter-kit/dependabot.template.yml) | `.github/dependabot.yml` | Groups ordinary package updates |
+| [Agent rules](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/docs/platform/adopter-kit/AGENTS.template.md) | `AGENTS.md` | Application instructions with an OpenLup managed block |
+| [Agent import](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/docs/platform/adopter-kit/CLAUDE.template.md) | `CLAUDE.md` | Imports `AGENTS.md` |
+| [Editor permissions](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/docs/platform/adopter-kit/claude-settings.template.json) | `.claude/settings.json` | Denies the named `Edit` tool under `node_modules/` |
+| [Dependency updates](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/docs/platform/adopter-kit/dependabot.template.yml) | `.github/dependabot.yml` | Groups ordinary package updates |
 
 Merge with existing files. Keep local rules outside the managed block, preserve
 the `@AGENTS.md` import and retain existing permission rules when adding deny
@@ -163,7 +161,7 @@ A later template update may replace the block between
 ## Group dependency updates
 
 Keep all `@openlup/*` updates together, including security-driven pin changes.
-The [versioning policy](https://github.com/openlup/openlup/blob/openlup-core-v1.10.0/.github/VERSIONING_AND_EOL.md#package-releases)
+The [versioning policy](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/.github/VERSIONING_AND_EOL.md#package-releases)
 permits breaking minor updates in the current channel; do not filter the update group
 to patch releases alone. The supplied template groups all ordinary updates with
 no update-type filter. For another dependency-update service, use an equivalent

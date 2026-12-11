@@ -8,7 +8,7 @@ import { findAffectedTests } from "../affected-tests.mjs";
 import { TOOLING_INPUTS, excludedToolingTests } from "../ci-test-scope.mjs";
 import { SCRIPT, isTestEntry, sqlTreeChanges } from "./diff-checks.ts";
 import { execute, executeAsync, git } from "./exec.ts";
-import { lastLine, tail, type Change, type CheckResult, type SeparateTest, type TestSelection } from "./types.ts";
+import { lastLine, tail, type Change, type CheckResult, type Outcome, type SeparateTest, type TestSelection } from "./types.ts";
 
 export const CORE_SMOKE_TSCONFIG = "packages/core/tsconfig.smoke.json";
 export const GUIDE_TRIGGER = /^(?:AGENTS\.md$|CONTRIBUTING\.md$|packages\/[^/]+\/(?:api\/|src\/|sql\/.*\.sql$|(?:AGENTS|README)\.md$|(?:package|release-gates)\.json$)|packages\/core\/(?:docs\/guide\/|scripts\/(?:documentation[^/]*|public-api-config)\.ts$)|packages\/platform\/settings-refusals\.json$|packages\/ui\/smoke\/neutrality\.ts$|config\/(?:environment-variables|documentation-guide-allowlist)\.json$)/u;
@@ -249,9 +249,20 @@ export async function hostedTests(selection: TestSelection | undefined, built: b
   const { files } = selection;
   if (files.length === 0) return { check: "hosted tests", status: "SKIP", detail: "no changed root Vitest file; see test discovery for separate runners and missing proof" };
   const result = await executeAsync(process.execPath, ["scripts/test-hosted.mjs", ...(built ? ["--skip-pretest"] : []), ...files]);
-  return result.code === 0
-    ? { check: "hosted tests", status: "PASS", detail: `${files.length} file(s) passed in hosted parity (${result.seconds} s)` }
-    : { check: "hosted tests", status: "FAIL", detail: `npm run test:hosted -- ${files.join(" ")} exited ${result.code ?? "on a signal"}`, notes: tail(result.output, 60) };
+  return hostedTestsVerdict(files, result);
+}
+
+/** Skipped and todo cases in Vitest's `Tests` summary lines. */
+export const skippedCases = (output: string): number =>
+  [...output.matchAll(/^\s*Tests\s+(.*)$/gmu)].reduce((sum, [, summary]) =>
+    sum + [...summary.matchAll(/(\d+) (?:skipped|todo)\b/gu)].reduce((count, [, value]) => count + Number(value), 0), 0);
+
+export function hostedTestsVerdict(files: readonly string[], result: Pick<Outcome, "code" | "output" | "seconds">): CheckResult {
+  if (result.code !== 0) return { check: "hosted tests", status: "FAIL", detail: `npm run test:hosted -- ${files.join(" ")} exited ${result.code ?? "on a signal"}`, notes: tail(result.output, 60) };
+  const skipped = skippedCases(result.output);
+  return skipped > 0
+    ? { check: "hosted tests", status: "WARN", detail: `${files.length} file(s) passed in hosted parity with ${skipped} skipped or todo case(s) (${result.seconds} s); a skipped case proves nothing, so run it with its prerequisite or record the missing proof` }
+    : { check: "hosted tests", status: "PASS", detail: `${files.length} file(s) passed in hosted parity (${result.seconds} s)` };
 }
 
 export async function runTriggeredGuard(

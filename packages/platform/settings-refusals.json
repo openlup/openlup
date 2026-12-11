@@ -89,6 +89,84 @@
       }
     },
     {
+      "code": "commerce_setting_apply_rail_unsupported",
+      "path": [
+        "key"
+      ],
+      "rule": "Applying an installed setting requires the target database rail to provide its SQL table and validation routines.",
+      "hint": "The target PostgreSQL rail does not install the SQL consumer or validator required by this setting.",
+      "remediation": {
+        "retry": false,
+        "action": "Use a qualified native PostgreSQL rail for native-only policies, or target only settings supported by the connected rail.",
+        "command": "npm --silent run settings -- diff --app <module> --database-url <read-capable-url> --json"
+      }
+    },
+    {
+      "code": "commerce_setting_revision_unchanged",
+      "path": [
+        "revision"
+      ],
+      "rule": "Changing an installed policy payload requires a new revision identifier.",
+      "hint": "The proposed policy value differs from the installed row, but keeps the same revision string.",
+      "remediation": {
+        "retry": true,
+        "action": "Increment or rotate the revision field when changing the policy payload, then rerun settings apply.",
+        "command": "npm --silent run settings -- show <key> --database-url <read-capable-url> --json"
+      }
+    },
+    {
+      "code": "commerce_setting_revision_conflict",
+      "path": [
+        "expectedRevision"
+      ],
+      "rule": "Optimistic concurrency requires the installed setting's current revision to match --expected-revision.",
+      "hint": "The installed row's current revision did not match the expected revision supplied to settings apply.",
+      "remediation": {
+        "retry": true,
+        "action": "Inspect the current installed revision with settings show or settings diff, reconcile your change, and retry with the current revision.",
+        "command": "npm --silent run settings -- show <key> --database-url <read-capable-url> --json"
+      }
+    },
+    {
+      "code": "operational_control_forbidden",
+      "path": [
+        "key"
+      ],
+      "rule": "Live operational kill-switches cannot be overwritten through settings apply or SQL export.",
+      "hint": "communications.nativeDeliveryControls is an emergency operational control managed exclusively through operator-authorized communications_set_delivery_control.",
+      "remediation": {
+        "retry": false,
+        "action": "Remove communications.nativeDeliveryControls from settings apply inputs and use the operator delivery-control routine when authorized.",
+        "command": "npm --silent run settings -- show communications.nativeDeliveryControls --json"
+      }
+    },
+    {
+      "code": "commerce_setting_apply_unsupported",
+      "path": [
+        "key"
+      ],
+      "rule": "Settings apply supports only writable installed policies on their qualified execution path.",
+      "hint": "Code/callback/cap/invariant entries, append-only price ledgers (pricing.subscriptionPricePolicy), and host-scoped CAS registries in offline --export-sql cannot be written through settings apply.",
+      "remediation": {
+        "retry": false,
+        "action": "Inspect the setting's documented change mechanism with settings show.",
+        "command": "npm --silent run settings -- show <key> --json"
+      }
+    },
+    {
+      "code": "commerce_setting_apply_unavailable",
+      "path": [
+        "key"
+      ],
+      "rule": "Applying an installed setting requires an accessible write-capable database connection and satisfied domain preconditions.",
+      "hint": "The database write could not complete due to connection, permission, or active-episode guard refusal.",
+      "remediation": {
+        "retry": true,
+        "action": "Check write privileges, database connectivity, and blocking preconditions, then retry settings apply.",
+        "command": "npm --silent run settings -- apply --help"
+      }
+    },
+    {
       "code": "commerce_setting_preview_input_invalid",
       "path": [],
       "rule": "The preview arguments are invalid.",

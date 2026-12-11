@@ -45,6 +45,8 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
   "owned/fulfillment-adapter.test.ts",
   "owned/invoice-provider.ts",
   "owned/invoice-provider.test.ts",
+  "owned/tax-adapter.ts",
+  "owned/tax-adapter.test.ts",
   // The storefront proof file: an upgraded store without it is proven with the kit's shipped values.
   "owned/storefront-proof.json",
   "owned/host-policy.json",
@@ -470,6 +472,21 @@ export function reconcileCheckoutQuotaCopy(current: string, predecessor: string,
 }
 
 export const attemptLimitEffect = /(^ {4}'purchase\.attemptLimits': \{\n(?:(?!^ {4}\},).)*?^ {10}appliesTo: )([^\n]+)/msu;
+
+const renewalEnablementEntry = /^ {4}'renewal\.enabled': \{\n[\s\S]+?^ {4}\},\n/mu;
+
+export function targetRenewalEnablementEntry(settingsHost: string | undefined, guide: string | undefined): string | undefined {
+  const entry = settingsHost && renewalEnablementEntry.exec(settingsHost)?.[0];
+  if (guide?.includes("renewal.enabled")) assert(entry, "the target guide documents renewal.enabled but the starter settings host does not register it");
+  return entry;
+}
+
+export function reconcileRenewalEnablement(current: string, entry: string): string {
+  if (renewalEnablementEntry.test(current)) return current;
+  const anchor = "    'renewal.retryBackoffHours': {";
+  assert(current.includes(anchor), "starter renewal settings registry anchor missing");
+  return current.replace(anchor, entry + anchor);
+}
 
 export const starterSubscriptionOffer = "shared/subscription-offer.ts";
 

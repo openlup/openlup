@@ -47,3 +47,9 @@ export { storefrontSellStatus, type StorefrontSellStatus, type StorefrontVerific
 export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 export { quoteSessionFlow } from "./quoteSessionFlow.js";
 export { evaluateStorefrontFlow, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+export {
+  evaluateStorefrontPublishGate,
+  type StorefrontPublishGateFinding,
+  type StorefrontPublishGateInput,
+  type StorefrontPublishGateReport,
+} from "./storefrontPublishGate.js";

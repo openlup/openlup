@@ -45,9 +45,10 @@ the starter carrier of the selected release,
 branch, once it holds the released `manifest.json` and `package-lock.json`.
 Release 0.43.0 and every release from 1.1.0 have a carrier directory; 1.0.0
 and releases before 0.43.0 have none. That pair is committed only after the
-release is published, so a carrier can hold `snapshot.json` alone. Without a
-carrier or its pair, use the demo store. This repository retains the
-historical 0.43.0 pair described below.
+release is published, so a carrier can hold `snapshot.json` alone. An exact
+starter install needs the qualified pair from the default branch or the
+retained `starter-carrier` artifact. The demo store follows its own version
+pins. This repository retains the historical 0.43.0 pair described below.
 
 The source-only pairs under `examples/neutral-store/release-inputs/<tag>/`
 retain the exact `manifest.json` and `package-lock.json` bytes from
@@ -130,9 +131,13 @@ the released `manifest.json` and `package-lock.json`:
   at the tag and retains the qualified `manifest.json`, `package-lock.json` and
   `snapshot.json` as the `starter-carrier` artifact for 90 days, the receipt's
   retention. A tag that predates its carrier records its comparison with the
-  default branch's backfilled snapshot in the receipt instead. An ordinary
-  contribution then commits the pair beside the snapshot, with the hosted
-  extraction proof described under trust root.
+  default branch's backfilled snapshot in the receipt instead. The workflow
+  prepares a reviewable `starter-inputs-patch` against the default branch
+  after publication-triggered qualification.
+  An ordinary contribution commits the pair beside the snapshot, with the
+  hosted extraction proof described under trust root. A fast self-check
+  compares committed snapshot blobs with their published tags without
+  installing dependencies.
 
 The [0.43.0 manifest](../../examples/neutral-store/release-inputs/openlup-core-v0.43.0/manifest.json)
 and [lock](../../examples/neutral-store/release-inputs/openlup-core-v0.43.0/package-lock.json)
@@ -146,6 +151,10 @@ records `mode: released` and a supplied archive revision, commits the lock, and
 performs no installation. Package provenance verification and the broader
 qualification result remain separate below. No publisher or producer behavior
 changes, and this does not close M19 A5 or the separate P1-SF DEMO conditions.
+
+After an input handoff lands, Published Tree CI reads the changed pairs at the
+pushed commit, extracts each tag and compares its snapshot. An isolated
+`npm ci --ignore-scripts` verifies that the public inputs install the exact package set.
 
 ## Exact published-set qualification
 

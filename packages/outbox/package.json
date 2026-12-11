@@ -1,6 +1,6 @@
 {
   "name": "@openlup/outbox",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "private": false,
   "description": "Transactional PostgreSQL outbox for Node.js: enqueue events with your writes, dispatch them at least once, and run lease-bound scheduled jobs.",
   "keywords": [
@@ -58,7 +58,7 @@
     "test:consumer": "node --experimental-strip-types ./scripts/consumer-proof.ts"
   },
   "peerDependencies": {
-    "@openlup/core": "1.10.0"
+    "@openlup/core": "1.11.0"
   },
   "exports": {
     "./package.json": "./package.json",

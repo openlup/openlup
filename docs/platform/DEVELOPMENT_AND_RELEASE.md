@@ -523,12 +523,16 @@ determines the publishable set. Source snapshots are separate. The sequence is:
 6. Observe package-workflow success and verify the exact registry version,
    integrity and provenance before offering adoption. A release success alone
    cannot prove npm success.
-7. After exact-set qualification passes, download its `starter-carrier`
-   artifact and commit the qualified `manifest.json` and `package-lock.json`
-   beside the committed snapshot in an ordinary PR, with the hosted extraction
-   proof the carrier check describes. Add their `sourceOnly` rows in the same
-   PR. Never regenerate either file. The next set's upgrade page names the
-   commit that added the pair as the previous carrier's input commit.
+7. After a publication-triggered qualification passes, download
+   `starter-inputs-patch` from the same run and apply it with `git apply` in a fresh contribution worktree
+   based on `main`. The patch contains the original manifest and lock plus
+   both inventory updates. If the branch has moved and the patch no longer
+   applies, or if you ran qualification manually, use the original
+   `starter-carrier` artifact and run
+   `node --experimental-strip-types scripts/packages/starter-carrier.ts prepare-release-inputs <artifact-directory>/<tag>`
+   with the published tag fetched. Submit the files in an ordinary PR with
+   the hosted extraction proof. Link the input commit from a later upgrade
+   page once the pair lands.
 
 After a successful core publication, the separate
 [Guide tutorial against the npm registry](../../.github/workflows/registry-tutorial.yml)

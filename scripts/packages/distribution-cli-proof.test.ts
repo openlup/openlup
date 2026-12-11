@@ -17,7 +17,7 @@ import { serializeStorefrontVerdict } from "@openlup/platform/storefront/testing
 import { encodeStarterSnapshot, readStarterCarrierSnapshot } from "./starter-snapshot.ts";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
 import { retainedVerdictSlotArgs, retainedVerdictSlotPass } from "./distribution-cli-proof/consumer-proof.ts";
-import { migrateStarterOwned, reconcileClientBoundaryCustomization, starterFixtureCheckoutFiles, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
+import { migrateStarterOwned, reconcileClientBoundaryCustomization, reconcileRenewalEnablement, starterFixtureCheckoutFiles, starterFixtureQuoteFiles, targetRenewalEnablementEntry } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
   includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
@@ -82,6 +82,31 @@ it("requires a named retained-verdict test pass even when the runner exits zero"
   };
   expect(run("predecessor proof")).not.toMatch(retainedOwnedVerdictPass);
   expect(run(name)).toMatch(retainedOwnedVerdictPass);
+});
+
+it("reconciles sandbox renewal discovery in pristine and customized starter settings", () => {
+  const candidate = `  entries: {
+    'renewal.enabled': {
+      key: 'renewal.enabled',
+    },
+    'renewal.retryBackoffHours': {
+      key: 'renewal.retryBackoffHours',
+    },
+  },
+`;
+  const guide = "Run the installed settings CLI to show renewal.enabled.";
+  const entry = targetRenewalEnablementEntry(candidate, guide);
+  expect(entry).toBeDefined();
+  const previous = candidate.replace(entry!, "");
+  expect(targetRenewalEnablementEntry(previous, undefined)).toBeUndefined();
+  expect(() => targetRenewalEnablementEntry(previous, guide)).toThrow("does not register it");
+  expect(() => targetRenewalEnablementEntry(undefined, guide)).toThrow("does not register it");
+  expect(reconcileRenewalEnablement(previous, entry!)).toBe(candidate);
+  const localSetting = "// This host has its own renewal policy.\n";
+  const customized = previous + localSetting;
+  const reconciled = reconcileRenewalEnablement(customized, entry!);
+  expect(reconciled.replace(entry!, "")).toBe(customized);
+  expect(reconcileRenewalEnablement(reconciled, entry!)).toBe(reconciled);
 });
 
 it("requires the candidate's retained storefront slot witness to pass", () => {

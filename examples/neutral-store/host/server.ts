@@ -71,8 +71,10 @@ const contentTypes: Record<string, string> = {
   '.map': 'application/json',
 };
 const staticAssetExtensions = new Set([...Object.keys(contentTypes), '.wasm', '.txt', '.xml', '.webmanifest', '.pdf']);
+const moduleSourceExtensions = new Set(['.ts', '.tsx', '.jsx', '.mts', '.cts', '.cjs']);
 
-const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const fixtureDefaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const allowedCspSource = /^https:\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::([1-9]\d{0,4}))?$/;
 
 function hostOptionRefusal(code: string, observed: string, cause: string, fix: string, recheck: string): Error {
@@ -139,8 +141,13 @@ function validateCspSources(items: unknown): string[] {
   return out;
 }
 
-export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirectives): string {
-  if (paymentCsp === undefined) return defaultCsp;
+export function buildContentSecurityPolicy(
+  paymentCsp?: PaymentElementCspDirectives,
+  options?: { allowDataUris?: boolean },
+): string {
+  const allowDataUris = options?.allowDataUris === true;
+  const fallbackCsp = allowDataUris ? fixtureDefaultCsp : defaultCsp;
+  if (paymentCsp === undefined) return fallbackCsp;
   if (!isRecord(paymentCsp)) throw invalidCspSources('The payment form CSP must be supplied as an object of source lists.');
   const script = validateCspSources(paymentCsp.scriptSrc);
   const style = validateCspSources(paymentCsp.styleSrc);
@@ -148,13 +155,13 @@ export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirecti
   const child = validateCspSources(paymentCsp.childSrc);
   const connect = validateCspSources(paymentCsp.connectSrc);
   const img = validateCspSources(paymentCsp.imgSrc);
-  if (!script.length && !style.length && !frame.length && !child.length && !connect.length && !img.length) return defaultCsp;
+  if (!script.length && !style.length && !frame.length && !child.length && !connect.length && !img.length) return fallbackCsp;
   const directives = [
     "default-src 'self'",
     `script-src ${["'self'", ...script].join(' ')}`,
     `style-src ${["'self'", "'unsafe-inline'", ...style].join(' ')}`,
-    `img-src ${["'self'", ...img, 'data:'].join(' ')}`,
-    "font-src 'self' data:",
+    `img-src ${["'self'", ...img, ...(allowDataUris ? ['data:'] : [])].join(' ')}`,
+    allowDataUris ? "font-src 'self' data:" : "font-src 'self'",
     `connect-src ${["'self'", ...connect].join(' ')}`,
     ...(frame.length ? [`frame-src ${frame.join(' ')}`] : []),
     ...(child.length ? [`child-src ${child.join(' ')}`] : []),
@@ -194,7 +201,10 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
       'Set modulePath in owned/payment-rail.ts to the path of a JavaScript asset under public/.',
       'Start the host again and load the payment form.');
   }
-  const baseCsp = addHostPolicy(buildContentSecurityPolicy(paymentElement?.csp), hostPolicy);
+  const baseCsp = addHostPolicy(
+    buildContentSecurityPolicy(paymentElement?.csp, { allowDataUris: mode.dataMode === 'fixture' }),
+    hostPolicy,
+  );
   const activeCsp = allowedFrame ? baseCsp.replace("frame-ancestors 'none'", `frame-ancestors ${allowedFrame}`) : baseCsp;
   const activePort = overridePort ?? configuredPort;
   const overridden = overrideConfig || overridePort !== undefined;
@@ -493,12 +503,21 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
     return;
   }
+  const ownedSourcePrefix = ['', 'src', ''].join('/');
   const isStaticAssetRequest = (candidatePath: string, urlPath: string) =>
     urlPath.startsWith('/assets/')
     || matchesClientPrefix(urlPath, '/_owned-client/assets')
     || staticAssetExtensions.has(extname(candidatePath).toLowerCase());
+  const isModuleOrAssetRequest = (candidatePath: string, urlPath: string) =>
+    isStaticAssetRequest(candidatePath, urlPath)
+    || moduleSourceExtensions.has(extname(candidatePath).toLowerCase())
+    || urlPath.startsWith('/@')
+    || urlPath.startsWith('/node_modules/')
+    || urlPath.startsWith('/client/')
+    || urlPath.startsWith(ownedSourcePrefix)
+    || request.headers['sec-fetch-dest'] === 'script';
   const isViteRoute = viteDev && !isFixtureAsset
-    && (path.startsWith('/@') || path.startsWith('/src/') || path.startsWith('/node_modules/') || !unit || name === 'owned');
+    && (path.startsWith('/@') || path.startsWith(ownedSourcePrefix) || path.startsWith('/node_modules/') || !unit || name === 'owned');
   if (isViteRoute) {
     const unhandled = await new Promise<boolean>((resolveNext, rejectNext) => {
       let settled = false;
@@ -517,7 +536,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       });
     });
     if (!unhandled || response.writableEnded) return;
-    if (isStaticAssetRequest(path, path) && path !== '/index.html') {
+    if (isModuleOrAssetRequest(path, path) && path !== '/index.html') {
       sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
       return;
     }
@@ -550,7 +569,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   const assetInfo = resolvedAsset ? await stat(resolvedAsset).catch(() => undefined) : undefined;
   if (!assetInfo?.isFile()) {
-    if (isFixtureAsset || isStaticAssetRequest(candidate, path)) {
+    if (isFixtureAsset || isModuleOrAssetRequest(candidate, path)) {
       sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' }); return;
     }
     target = resolve(directory, 'index.html');
@@ -636,8 +655,20 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       : undefined;
     const connectionString = options.databaseUrlFile === undefined
       ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
-    if (connectionString) bindings = await (await import('./native-composition.ts')).composeNativeBindings(connectionString, originPolicy, config,
-      options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined, publicationPassword, { readinessJobs: true });
+    if (connectionString) {
+      const { composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
+      const configuredTaxAdapter = typeof loadOwnedTaxQuoteAdapter === 'function'
+        ? await loadOwnedTaxQuoteAdapter()
+        : undefined;
+      const taxBindingOption = configuredTaxAdapter
+        ? config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
+          ? { taxLifecycle: (await import('./us-exclusive-tax.ts')).createUsTaxLifecycleBridge({ config, adapter: configuredTaxAdapter }) }
+          : { taxAdapter: configuredTaxAdapter }
+        : {};
+      bindings = await composeNativeBindings(connectionString, originPolicy, config,
+        options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
+        publicationPassword, { readinessJobs: true, ...taxBindingOption });
+    }
     mode = { dataMode: connectionString ? 'database' : 'preview' };
   }
   const viteDevSlot: ViteDevSlot | undefined = attachViteDev ? {} : undefined;

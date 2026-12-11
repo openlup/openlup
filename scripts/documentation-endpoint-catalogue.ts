@@ -7,6 +7,7 @@ const starter = "examples/neutral-store";
 const contracts = `${starter}/shared/operation-types.ts`;
 const starterHost = `${starter}/host/server.ts`;
 const starterFixture = `${starter}/host/fixture-mode.ts`;
+const starterFixtureStates = `${starter}/host/fixture-states.ts`;
 const native = `${starter}/host/native-composition.ts`;
 const reference = "server/runtime/public-reference";
 const referenceHost = `${reference}/serve.ts`;
@@ -16,7 +17,7 @@ const siteRoutes = "config/public-reference-site-routes.json";
 const identityPolicy = "server/runtime/auth/referenceIdentityPolicy.ts";
 
 type Note = { purpose: string; condition?: string };
-type Route = { address: string; method: string; source: string; witness?: string };
+type Route = { address: string; method: string; source: string; declaration?: string; witness?: string };
 
 function notes(text: string): Map<string, Note> {
   const result = new Map<string, Note>();
@@ -166,8 +167,8 @@ const entryNotes = notes(`
 const starterExtras = notes(`
 GET / | Redirect a visitor without a fixture session into the initial fixture state | Fixture
 GET /api/config | Read browser configuration and probe the starter HTTP listener
-GET /api/payment-element.js | Load the browser payment form binding, or an empty export in sandbox
-POST /api/webhooks/{provider} | Receive payment events | Requires a selected provider adapter
+GET /api/payment-element.js | Load the browser payment form module, or an empty export when no module is supplied
+POST /api/webhooks/{provider} | Receive payment events | PostgreSQL composition with a provider payment rail
 GET /api/fixtures/states | List test states | Fixture
 POST /api/fixtures/state | Select a test state for the browser session | Fixture
 GET /api/fixtures/state/{id} | Open a test state | Fixture
@@ -282,7 +283,8 @@ function starterExtraRows(root: string): string[] {
   for (const [, path] of read(root, native).matchAll(/path: `(\/api\/webhooks\/\$\{[^}]+\})`/gu)) {
     entries.push({ address: path!.replace(/\$\{[^}]+\}/u, "{provider}"), method: "POST", source: native });
   }
-  const prefix = /^const prefix = '([^']+)';/mu.exec(fixtureSource)?.[1];
+  const fixturePrefix = /^const prefix = '([^']+)';/mu;
+  const prefix = fixturePrefix.exec(fixtureSource)?.[1];
   if (!prefix) throw new Error("Missing fixture route prefix in HTTP catalogue");
   const initial = /if \(request\.method === '([A-Z]+)' && url\.pathname === '([^']+)' && !readSession\(/u.exec(fixtureSource);
   if (initial) {
@@ -291,14 +293,23 @@ function starterExtraRows(root: string): string[] {
   for (const [, path, method] of fixtureSource.matchAll(/if \(url\.pathname === `\$\{prefix\}([\w-]+)`\) \{\s+if \(request\.method !== '(\w+)'\)/gu)) {
     entries.push({ address: prefix + path, method: method!, source: starterFixture });
   }
+  const readMethod = /if \(request\.method !== '([A-Z]+)'\) \{\s+response\.writeHead\(405, [^\n]+\n\s+return true;\s+\}\s+const path = url\.pathname\.slice\(prefix\.length\);/u.exec(fixtureSource)?.[1];
+  if (!readMethod) throw new Error(`Missing HTTP catalogue fixture route method in ${starterFixture}`);
   for (const [, path] of fixtureSource.matchAll(/if \(id && extra\.length === 0 && kind === '(state|scenario)'\)/gu)) {
-    entries.push({ address: `${prefix}${path}/{id}`, method: "GET", source: starterFixture });
+    entries.push({ address: `${prefix}${path}/{id}`, method: readMethod, source: starterFixture });
   }
-  const observer = /export const fixtureObserverAddress = `\$\{prefix\}([^`]+)`/u.exec(fixtureSource)?.[1];
-  if (observer) entries.push({ address: prefix + observer, method: "GET", source: starterFixture });
+  const stateSource = read(root, starterFixtureStates);
+  const observer = /export const fixtureObserverAddress = `\$\{prefix\}([^`]+)`/u.exec(stateSource)?.[1];
+  if (observer && fixtureSource.includes("if (url.pathname === fixtureObserverAddress)")) {
+    if (fixturePrefix.exec(stateSource)?.[1] !== prefix) {
+      throw new Error(`HTTP catalogue fixture route prefix in ${starterFixtureStates} disagrees with ${starterFixture}`);
+    }
+    entries.push({ address: prefix + observer, method: readMethod, source: starterFixture, declaration: starterFixtureStates });
+  }
   return inventoryRows(entries, (entry) => `${entry.method} ${entry.address}`, starterExtras, (entry, note) => {
+    const declaration = entry.declaration ? ` · ${link(entry.declaration, "address declaration")}` : "";
     const witness = entry.witness ? ` · ${link(entry.witness, "test")}` : "";
-    return `| \`${entry.method} ${entry.address}\` | ${note.purpose} | ${note.condition ?? "Standard starter"} | ${link(entry.source)}${witness} |`;
+    return `| \`${entry.method} ${entry.address}\` | ${note.purpose} | ${note.condition ?? "Standard starter"} | ${link(entry.source)}${declaration}${witness} |`;
   });
 }
 

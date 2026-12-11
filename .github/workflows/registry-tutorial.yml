@@ -236,8 +236,7 @@ jobs:
             ${{ runner.temp }}/exact-set-qualification.json
           if-no-files-found: error
           retention-days: 1
-      # Only a completed qualification hands over its manifest, lock and snapshot; an ordinary
-      # contribution commits them under examples/neutral-store/release-inputs/<tag>/.
+      # Only a completed qualification hands over its manifest, lock and snapshot.
       - name: Retain the qualified starter carrier
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -269,6 +268,55 @@ jobs:
           docker volume ls --filter label=com.docker.compose.project --format '{{.Name}} {{.Label "com.docker.compose.project"}}' | awk '$2 ~ /^canary-/ {print $1}' | xargs -r docker volume rm
           docker ps -aq --filter name=^exact-set-postgres$ | xargs -r docker rm -f
           rm -rf "$RUNNER_TEMP/exact-set-qualification.json.applications"
+
+  prepare-starter-inputs:
+    needs: exact-set-qualification
+    if: github.event_name == 'workflow_run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {contents: read}
+    env:
+      RELEASE_TAG: ${{ needs.exact-set-qualification.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: starter-carrier
+          path: ${{ runner.temp }}/qualified-starter-carrier
+      - name: Prepare the ordinary starter-input contribution
+        id: patch
+        run: |
+          [[ "$RELEASE_TAG" =~ ^openlup-core-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          carrier="examples/neutral-store/release-inputs/$RELEASE_TAG"
+          if ! git cat-file -e "refs/tags/$RELEASE_TAG:$carrier/snapshot.json"; then
+            echo "Starter input preparation requires a snapshot in the published tag $RELEASE_TAG." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          node --experimental-strip-types scripts/packages/starter-carrier.ts prepare-release-inputs \
+            "$RUNNER_TEMP/qualified-starter-carrier/$RELEASE_TAG"
+          git add --intent-to-add -- "$carrier/manifest.json" "$carrier/package-lock.json"
+          git diff --binary HEAD > "$RUNNER_TEMP/starter-inputs.patch"
+          if [[ -s "$RUNNER_TEMP/starter-inputs.patch" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "Starter inputs for $RELEASE_TAG are ready for an ordinary PR. Download starter-inputs-patch." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Starter inputs for $RELEASE_TAG are already on the default branch." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.patch.outputs.ready == 'true'
+        with:
+          name: starter-inputs-patch
+          path: ${{ runner.temp }}/starter-inputs.patch
+          if-no-files-found: error
+          retention-days: 90
 
   publish-qualified-image:
     needs: exact-set-qualification

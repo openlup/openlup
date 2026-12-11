@@ -45,7 +45,9 @@ installed package version.
 - `operator.hold` goes to the starter action registry and the Commerce
   binding. An authenticated operator also needs a Commerce operator record.
 - `offer.validate` goes to the starter's purchase binding and preview
-  estimate. `tracking.read` goes to the starter's declared refusal.
+  estimate. In database mode, tax-exclusive quotes can use the configured
+  [store-owned tax adapter](../../examples/neutral-store/owned/tax-adapter.ts).
+  `tracking.read` goes to the starter's declared refusal.
 - `/api/bff/admin/platform/pipeline` goes to the operations reference mount.
   The public policy blocks it before operator authorization. Its witness
   exercises that denial and the admitted alerts read.
@@ -177,8 +179,8 @@ Use POST for the starter paths below. The general admission class comes from the
 | --- | --- | --- | --- |
 | `POST /api/actions/<operation>` | Dispatch an adopter-supplied `store.*` operation | Declared in the adopter's `owned/host-mount.ts`. The mount selects public, customer or operator admission. | [dispatch](../../examples/neutral-store/host/server.ts) · [mount guide](../../examples/neutral-store/docs/customization.md#add-a-store-operation) · [mount and admission](../../examples/neutral-store/host/store-operations.ts) · [test](../../examples/neutral-store/test/store-operations.test.ts) |
 | `GET /api/config` | Read browser configuration and probe the starter HTTP listener | Standard starter | [source](../../examples/neutral-store/host/server.ts) |
-| `GET /api/payment-element.js` | Load the browser payment form binding, or an empty export in sandbox | Standard starter | [source](../../examples/neutral-store/host/server.ts) |
-| `POST /api/webhooks/{provider}` | Receive payment events | Requires a selected provider adapter | [source](../../examples/neutral-store/host/native-composition.ts) |
+| `GET /api/payment-element.js` | Load the browser payment form module, or an empty export when no module is supplied | Standard starter | [source](../../examples/neutral-store/host/server.ts) |
+| `POST /api/webhooks/{provider}` | Receive payment events | PostgreSQL composition with a provider payment rail | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `GET /` | Redirect a visitor without a fixture session into the initial fixture state | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) · [test](../../examples/neutral-store/test/fixture-host.test.ts) |
 | `GET /api/fixtures/states` | List test states | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
 | `POST /api/fixtures/state` | Select a test state for the browser session | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
@@ -186,7 +188,7 @@ Use POST for the starter paths below. The general admission class comes from the
 | `POST /api/fixtures/resolve` | Resolve a scripted action | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
 | `GET /api/fixtures/state/{id}` | Open a test state | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
 | `GET /api/fixtures/scenario/{id}` | Open a complete test scenario | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
-| `GET /api/fixtures/observer` | Read fixture evidence for a test subject | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
+| `GET /api/fixtures/observer` | Read fixture evidence for a test subject | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) · [address declaration](../../examples/neutral-store/host/fixture-states.ts) |
 
 Examples with their own listeners include `POST /drafts` in [own-stack](../../examples/own-stack/app.mjs) ([witness](../../examples/own-stack/verify.test.mjs)) and temporary `GET /{id}/start`, `GET /{id}/return` and `GET /{id}/done` in the [payment qualification tool](../../examples/neutral-store/host/provider-qualification.ts). These listeners belong to the examples.
 

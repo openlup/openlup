@@ -22,6 +22,14 @@ Run `npm run dev -- --data-mode fixture` and open
 The managed cart opens the owned checkout on that origin. Fixture pages label
 orders and payments as simulated. Run `npm run proof:fixture` before editing.
 
+Pass `--single-port` to serve the Vite development middleware, SSR rendering, and
+`/api` routes through the single loopback host listener instead of starting a
+separate Vite dev proxy port. Supplying `--public-origin` or
+`--fixture-frame-ancestor` activates single-port mode automatically so framed or
+public-origin previews share one origin and session cookie; unresolved module
+requests in single-port mode return HTTP `404` (`starter_asset_unavailable`)
+rather than falling back to HTML.
+
 Use exclusive access for in-place edits during scaffold and while resolving
 retained directory entries. If activation stops after copying, follow the
 recovery command and retain `owned/.scaffold-<id>/` until proof passes. The

@@ -1063,4 +1063,73 @@ test.describe(() => {
       action: { kind: 'redirect', url: expect.stringMatching(/^https:\/\/fixture\.invalid\//u) },
     } });
   });
+
+  test('single-port Vite dev loads starter modules and refuses unresolved module requests with 404', async ({ page }) => {
+    const child = spawn(process.execPath, [
+      '--experimental-strip-types', 'dev.mjs', '--serve-single-port',
+      '--configuration', config.id, '--port', '0', '--data-mode', 'fixture',
+    ]);
+    const closed = once(child, 'close');
+    const lines = createInterface({ input: child.stdout });
+    try {
+      const singleOrigin = await new Promise<string>((resolveOrigin, rejectOrigin) => {
+        let stderr = '';
+        child.stderr.on('data', chunk => { stderr += String(chunk); });
+        child.once('error', rejectOrigin);
+        child.once('close', code => rejectOrigin(new Error(`Single-port host exited (${code}): ${stderr}`)));
+        lines.on('line', line => {
+          const match = /^Fixture preview: (http:\/\/127\.0\.0\.1:[0-9]+)$/u.exec(line);
+          if (match?.[1]) resolveOrigin(match[1]);
+        });
+      });
+      const pageErrors: string[] = [];
+      page.on('pageerror', error => pageErrors.push(error.message));
+      const paymentElementRes = page.waitForResponse(res => res.url().endsWith('/api/payment-element.js'));
+      await page.goto(`${singleOrigin}/api/fixtures/state/checkout.payment_form_ready`);
+      expect((await paymentElementRes).status()).toBe(200);
+      await expect(page.locator('[data-card-payment-element] [data-payment-element-mount]')).toBeVisible();
+      expect(pageErrors).toEqual([]);
+
+      const missingModuleRes = page.waitForResponse(res => res.url().endsWith('/client/missing-module.ts'));
+      const importError = await page.evaluate(async () => {
+        const missingUrl = '/client/missing-module.ts';
+        try {
+          await import(/* @vite-ignore */ missingUrl);
+          return null;
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error);
+        }
+      });
+      expect(importError).not.toBeNull();
+      const missingRes = await missingModuleRes;
+      expect(missingRes.status()).toBe(404);
+      expect(missingRes.headers()['content-type'] ?? '').toContain('application/json');
+
+      const tsFetch = await page.evaluate(async () => {
+        const tsRes = await fetch('/client/missing-module.ts');
+        return { status: tsRes.status, contentType: tsRes.headers.get('content-type'), body: await tsRes.json() };
+      });
+      expect(tsFetch).toEqual({
+        status: 404,
+        contentType: 'application/json; charset=utf-8',
+        body: { ok: false, code: 'starter_asset_unavailable' },
+      });
+
+      const scriptTagResPromise = page.waitForResponse(res => res.url().endsWith('/missing-script-entry'));
+      await page.evaluate(() => new Promise<void>(resolveTag => {
+        const script = document.createElement('script');
+        script.type = 'module';
+        script.src = '/missing-script-entry';
+        script.addEventListener('error', () => resolveTag(), { once: true });
+        script.addEventListener('load', () => resolveTag(), { once: true });
+        document.head.append(script);
+      }));
+      const scriptTagRes = await scriptTagResPromise;
+      expect(scriptTagRes.status()).toBe(404);
+      expect(scriptTagRes.headers()['content-type'] ?? '').toContain('application/json');
+    } finally {
+      child.kill('SIGTERM');
+      await Promise.race([closed, new Promise(resolveTimeout => setTimeout(resolveTimeout, 3000))]);
+    }
+  });
 });

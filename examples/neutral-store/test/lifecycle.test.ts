@@ -1377,7 +1377,7 @@ test('up_json_installed_starter_recipe', { skip: !recipeApp, timeout: 600_000 },
 function proofApplication(prefix: string, timeout = 30_000, scratch = join(root, '.context')) {
   mkdirSync(scratch, { recursive: true });
   const app = mkdtempSync(join(scratch, prefix));
-  for (const path of ['lifecycle', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs', 'host', 'shared', 'owned', 'installation', 'browser/storefront-proof-kit.ts'])
+  for (const path of ['lifecycle', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs', 'host', 'shared', 'owned', 'installation', 'browser/storefront-proof-kit.ts', 'browser/external-gate-guard.ts'])
     cpSync(join(root, path), join(app, path), { recursive: true });
   writeFileSync(join(app, 'package.json'), '{"type":"module"}');
   for (const tool of ['docker', 'npx']) writeFileSync(join(app, tool), `#!/bin/sh\nprintf "${tool}\\n" >> io\nexit 70\n`, { mode: 0o755 });
@@ -1477,7 +1477,7 @@ test('proof postgres T5 rows 1 and 9: refusals of the proof file, the scenario o
     const extra = invoke('proof', 'postgres', '--width', '1280');
     assert.equal(extra.status, 2);
     assert.equal(fourParts.exec(extra.stderr)?.[1], 'starter_argument_unknown');
-    assert.match(extra.stderr, /Fix: Use \.\/lifecycle proof postgres \[--scenario <id>\] \[--database-url <url>\] \[--static-root <directory>\]\./u);
+    assert.match(extra.stderr, /Fix: Use \.\/lifecycle proof postgres \[--scenario <id>\] \[--database-url <url>\] \[--static-root <directory>\] \[--target-url <url>\]\./u);
     const invalidUrl = invoke('proof', 'postgres', '--database-url', 'not-a-database-url');
     assert.equal(invalidUrl.status, 2);
     assert.equal(fourParts.exec(invalidUrl.stderr)?.[1], 'starter_proof_database_url_invalid');

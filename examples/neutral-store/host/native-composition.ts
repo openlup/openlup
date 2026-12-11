@@ -55,7 +55,7 @@ import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/se
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
-import type { UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
+import { createUsTaxLifecycleBridge, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
@@ -186,6 +186,41 @@ export function resolveOwnedPaymentComposition(
   return { configuredPaymentAdapter, paymentElement };
 }
 
+/** Loads optional `owned/payment-rail.ts` without static import coupling when absent in upgraded stores. */
+export async function loadOwnedPaymentRailModule(): Promise<OwnedPaymentRailModuleLike | undefined> {
+  const ownedRail = new URL('../owned/payment-rail.ts', import.meta.url);
+  return existsSync(ownedRail)
+    ? await import(ownedRail.href) as OwnedPaymentRailModuleLike
+    : undefined;
+}
+
+/** Loads optional `owned/tax-adapter.ts` without static import coupling when absent in upgraded stores. */
+export async function loadOwnedTaxQuoteAdapter(): Promise<TaxCalculationPortV1 | undefined> {
+  const ownedTax = new URL('../owned/tax-adapter.ts', import.meta.url);
+  if (!existsSync(ownedTax)) return undefined;
+  const mod = await import(ownedTax.href) as {
+    taxQuoteAdapter?: TaxCalculationPortV1 | undefined;
+    createOwnedTaxQuoteAdapter?: (input?: { adapter?: TaxCalculationPortV1 | undefined }) => { adapter: TaxCalculationPortV1 | null };
+  };
+  if (mod.createOwnedTaxQuoteAdapter) {
+    return mod.createOwnedTaxQuoteAdapter({ adapter: mod.taxQuoteAdapter }).adapter ?? undefined;
+  }
+  const candidate = mod.taxQuoteAdapter;
+  if (!candidate) return undefined;
+  if (
+    candidate.contractVersion !== 'platform.tax-calculation.v1'
+    || typeof candidate.capabilities !== 'function'
+    || typeof candidate.quote !== 'function'
+    || typeof candidate.readFiscalValidity !== 'function'
+    || typeof candidate.closeCalculation !== 'function'
+    || typeof candidate.commit !== 'function'
+    || typeof candidate.reverse !== 'function'
+  ) {
+    throw new TypeError('owned_tax_adapter_methods_required');
+  }
+  return candidate;
+}
+
 /** Local demonstration only. Publication uses a private credential on the same database. */
 export async function composeNativeBindings(connectionString: string, origin: OriginPolicy, config: StoreConfig, quoteAcceptanceKeyring?: PromotionAcceptanceKeyring,
   publicationPassword?: string, options?: {
@@ -213,11 +248,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       + 'Recheck: Rerun the same readiness check or startup after correcting the call.');
   }
   // Computed specifiers let upgraded stores typecheck without optional owned seam modules.
-  const ownedRail = new URL('../owned/payment-rail.ts', import.meta.url);
-  const ownedRailModule = existsSync(ownedRail)
-    ? await import(ownedRail.href) as OwnedPaymentRailModuleLike
-    : undefined;
+  const ownedRailModule = await loadOwnedPaymentRailModule();
   const { configuredPaymentAdapter, paymentElement } = resolveOwnedPaymentComposition(ownedRailModule, options);
+  const ownedTaxAdapter = options?.taxAdapter || options?.taxLifecycle ? undefined : await loadOwnedTaxQuoteAdapter();
   const ownedFulfillment = new URL('../owned/fulfillment-adapter.ts', import.meta.url);
   const ownedFulfillmentComposition = existsSync(ownedFulfillment)
     ? (await import(ownedFulfillment.href) as {
@@ -350,25 +383,29 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const personalData = createStarterPersonalDataRegistry();
   const destinationV2 = destinationV2Capabilities({ rail: 'native', installed: true, issuanceEnabled: true, privacyRegistry: personalData });
   const taxLane = createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
-  const effectiveTaxAdapter = options?.taxAdapter ?? options?.taxLifecycle?.taxAdapter;
+  const effectiveTaxLifecycle = options?.taxLifecycle
+    ?? (!options?.taxAdapter && ownedTaxAdapter && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
+      ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter })
+      : undefined);
+  const effectiveTaxAdapter = options?.taxAdapter ?? effectiveTaxLifecycle?.taxAdapter ?? ownedTaxAdapter;
   const exclusiveTax = effectiveTaxAdapter && destinationV2.destinationAddressV2.available
     ? {
       pool,
       lane: taxLane,
       privacyRegistry: personalData,
       taxAdapter: effectiveTaxAdapter,
-      ...(options?.taxLifecycle
+      ...(effectiveTaxLifecycle
         ? {
-          linkCalculationId: options.taxLifecycle.linkCalculationId,
-          getPostingSnapshot: options.taxLifecycle.getPostingSnapshot,
+          linkCalculationId: effectiveTaxLifecycle.linkCalculationId,
+          getPostingSnapshot: effectiveTaxLifecycle.getPostingSnapshot,
         }
         : {}),
     }
     : undefined;
-  const taxProcessor = options?.taxLifecycle
+  const taxProcessor = effectiveTaxLifecycle
     ? createTaxTransactionWebhookProcessor({
       db: pool,
-      taxLifecycle: options.taxLifecycle,
+      taxLifecycle: effectiveTaxLifecycle,
       includeSubscriptions: config.purchase.taxBasis === 'tax_exclusive',
     })
     : undefined;

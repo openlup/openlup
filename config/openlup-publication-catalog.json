@@ -1726,6 +1726,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/external-gate-guard.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/fixture-mode.spec.ts",
       "class": "public-output"
     },
@@ -2074,6 +2078,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/fixture-states.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/healthcheck.ts",
       "class": "public-output"
     },
@@ -2346,6 +2354,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/owned/tax-adapter.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/owned/tax-adapter.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/ownership.json",
       "class": "public-output"
     },
@@ -2414,7 +2430,19 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.10.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.10.0/package-lock.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.10.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.11.0/snapshot.json",
       "class": "public-output"
     },
     {
@@ -2450,11 +2478,35 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.7.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.7.0/package-lock.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.7.0/snapshot.json",
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.8.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.8.0/package-lock.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.8.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.9.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.9.0/package-lock.json",
       "class": "public-output"
     },
     {
@@ -2583,6 +2635,10 @@
     },
     {
       "path": "examples/neutral-store/shared/rosca-disclosure.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/route-table.ts",
       "class": "public-output"
     },
     {
@@ -2935,6 +2991,10 @@
     },
     {
       "path": "examples/neutral-store/test/provider-qualification.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/publish-gate.test.ts",
       "class": "public-output"
     },
     {
@@ -8298,6 +8358,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/storefrontPublishGate.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/storefrontVerdict.ts",
       "class": "public-output"
     },
@@ -12131,6 +12195,10 @@
     },
     {
       "path": "packages/platform/test/lifecycle/storefrontProofFile.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/storefrontPublishGate.test.ts",
       "class": "public-output"
     },
     {
@@ -32523,6 +32591,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreCataloguePacks.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreOwnedAdapters.test.ts",
       "class": "public-output"
     },
     {

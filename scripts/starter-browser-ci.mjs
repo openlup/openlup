@@ -1692,7 +1692,8 @@ ${error.cause?.stderr ?? ''}` };
         const { proven: ready, proof: capability, summary } = await purchaseReadiness(app, command, env);
         assertFixtureReadiness(ready);
         if (capability !== 'proven' || ready.state !== 'met' || ready.configurations.length !== 1 || ready.configurations[0] !== proof.configuration
-          || ready.tiers.find(tier => tier.id === 'postgres_sandbox')?.state !== 'met')
+          || ready.tiers.find(tier => tier.id === 'postgres_sandbox')?.state !== 'met'
+          || ready.findings.length !== 0)
           throw new Error('starter_browser_combined_readiness_unmet');
         const rendered = await purchaseReadiness(app, command, env, false);
         if (!rendered.includes(summary) || !rendered.includes(activationGap))

@@ -8,7 +8,7 @@ import type { Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { supportedLocales } from './locales.ts';
 import { emptyCart, isRecord, validateCart, type Cart, type CartLine, type OfferIssue } from './offer.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
-import { routes } from './routes.ts';
+import { routes } from './route-table.ts';
 import { actWithNewKey } from './transport.ts';
 
 /**
