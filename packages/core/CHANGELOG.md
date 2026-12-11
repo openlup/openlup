@@ -10,6 +10,15 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.12.0]
+
+- Publishable on the npm `latest` dist-tag as `1.12.0`, from tag
+  `openlup-core-v1.12.0`.
+
+- Updated the reader guide (`configure-settings.md`, `settings-catalogue.md`, `cli.md`, `maturity.md`, `adopt-from-npm.md`, `customize-the-starter.md`, `resume-checkout-in-the-browser.md`) for `openlup settings diff`, CLI-only `openlup settings apply`, `defineAppSetting`/`bindInstalledSettings`, promoted `@openlup/platform/storefront` and `@openlup/platform/marketing` exports, and the starter's `owned/package.json` and host provider-slot layout. No `@openlup/core` runtime export or schema change.
+
+Migration: None for `@openlup/core` imports. Starters upgraded from `1.11.0` move `package.json` to `owned` ownership and gain the host provider slot and installed-settings bindings (`examples/neutral-store/owned/settings-host.ts`).
+
 ## [1.11.0]
 
 - Publishable on the npm `latest` dist-tag as `1.11.0`, from tag
@@ -76,27 +85,3 @@ upgrade described in the starter ownership guide.
 ### Added
 
 - OpenLup source checkouts can use `openlup-context repo` to locate current repository code, tests, SQL and documentation. Experimental hybrid lookup uses an explicitly prepared local cache.
-
-## [1.9.0]
-
-- Publishable on the npm `latest` dist-tag as `1.9.0`, from tag
-  `openlup-core-v1.9.0`.
-- `@openlup/core/payment`: fail closed with `amount_mismatch` on amountless
-  `payment.refunded` events (`amountMinor === undefined`).
-- `openlup-context`: improved guide ranking, exact public symbol lookup, and
-  opt-in navigation from guide sections to installed source (`--package-code`).
-- Reader guide: document the 3-tier provider recipe architecture, `--registry
-  official` verification, and `openlup recipe` CLI/MCP workflow in
-  `docs/guide/how-to/extend/provider-recipes.md`, and fold browser checkout-flow
-  guidance into `docs/guide/how-to/build/resume-checkout-in-the-browser.md`.
-
-### Starter application (examples/neutral-store)
-
-Wire `ownedPaymentAdapters` into native composition, strengthen recovery lineage
-and action fences (including enforcing the replacement `attemptRef` redirect
-guard regardless of `methodKey`), honor all `paidStatuses` (`paid`,
-`fulfillment_pending`, `fulfilled`) across `checkout-flow.ts`,
-`storefront-bindings.ts`, `purchase-composition.ts`, and `checkout-recovery.ts`,
-add the default buyer UI stylesheet (`src/style.css`) with review terms/subscription
-disclosure and `SafeOrder` totals across payment status and recovery views,
-and move maintainer source-extraction notes out of the extracted starter README.

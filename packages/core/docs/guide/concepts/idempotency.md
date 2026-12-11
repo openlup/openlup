@@ -55,7 +55,7 @@ uncertain, reconcile its recorded effect before starting a new logical operation
 
 ### Handler effects across retries
 
-[`buildOutboxEnqueue`](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/outbox/src/enqueue.ts)
+[`buildOutboxEnqueue`](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/outbox/src/enqueue.ts)
 from `@openlup/outbox` builds the insert; it does not commit
 it. Execute it in the same transaction as the domain write so that the write and
 its event commit together. The worker store uses separate operations that commit
@@ -76,7 +76,7 @@ request already sent or forcibly stop code that ignores cancellation.
 
 ## Related reading
 
-See the [outbox worker](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/outbox/src/worker.ts)
-and [catalog draft command protocol](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/platform/sql/20260908100000_catalog_draft_foundation.sql).
+See the [outbox worker](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/outbox/src/worker.ts)
+and [catalog draft command protocol](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/platform/sql/20260908100000_catalog_draft_foundation.sql).
 [Marketing sync](marketing-sync.md#replay-and-uncertainty) explains its generation
 fence and unresolved dispatch behavior.

@@ -27,6 +27,23 @@ The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
+The prepared 1.12.0 set adds read-only `openlup settings diff` and CLI-only
+`openlup settings apply` (with `pg_catalog` rail probing, `--dry-run`,
+`--export-sql --rail native|managed`, `--expected-revision`, `--database-url-file`,
+`check --all-configurations`, and kill-switch protection while keeping
+`openlup settings mcp` strictly read-only), adds `@experimental defineAppSetting`
+and `bindInstalledSettings` on `@openlup/platform/operations/server`, adds
+`AutomaticRenewalRunDeps.taxDeferralCapMs`, `"2_months"` parity on save-offer
+pause presets, and two packaged `code` catalogue entries
+(`subscriptions.renewalTaxDeferralCapHours`, `identity.operatorInvitationTtlSeconds`),
+promotes `@openlup/platform/storefront` display-amount, quote and subscription
+action-availability exports plus `@openlup/platform/marketing`'s
+`productWithOffersLd` to stable, adds experimental `evaluateStorefrontPublishGate`
+on `@openlup/platform/lifecycle`, admits optional declared channel widths in
+`evaluateStorefrontFlow`, and moves starter `package.json` to `owned` ownership
+with a host provider slot and installed-settings bindings (shipping no SQL migration).
+See the [1.12.0 upgrade notes](packages/core/docs/guide/upgrade/v1-12-0.md).
+
 The prepared 1.11.0 set adds the optional `retryAttempt` on `HostedRenewalDue`
 so the hosted renewal mechanism refuses a stale due selection
 (`renewal_selection_stale`) before any write instead of preparing the next
