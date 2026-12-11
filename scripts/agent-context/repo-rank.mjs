@@ -34,33 +34,6 @@ export function exactPathHits(entries, query, limit) {
     });
 }
 
-const endpointPattern = /^(?:(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) )?(\/[^\s`]*)$/u;
-
-// The catalogue supplies navigation evidence. A row is not a running route.
-export function endpointCatalogueHit(entries, literal) {
-  const match = endpointPattern.exec(literal);
-  const action = /^[a-z]+\.[A-Za-z][A-Za-z0-9]*$/u.test(literal) ? literal : null;
-  if (!match && !action) return undefined;
-  const catalogue = entries.find(entry => entry.path === "docs/platform/HTTP_ENDPOINTS.md");
-  if (!catalogue) return undefined;
-  const path = match ? match[2] : `/api/actions/${action}`;
-  const method = match?.[1];
-  const matches = (line) => {
-    const row = /^\| `([^`]+)` \|(?: ([^|]+) \|)?/u.exec(line);
-    if (!row) return false;
-    const [, route, methods] = row;
-    if (route === path) {
-      if (!method) return true;
-      if (path.startsWith("/api/actions/")) return method === "POST";
-      return methods?.split(", ").includes(method) ?? false;
-    }
-    const combined = endpointPattern.exec(route);
-    return combined?.[2] === path && (!method || combined[1] === method);
-  };
-  const span = catalogue.spans.find(span => span.text.split("\n").some(matches));
-  return span && spanHit(span, "exact HTTP endpoint in the source catalogue; verify host activation", 1);
-}
-
 function exactPatterns(symbol, indentation = "[ \\t]*") {
   const literal = escapePattern(symbol);
   const boundary = "[\\p{L}\\p{N}_$]";

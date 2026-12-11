@@ -15,7 +15,7 @@ import { createEcommerceEventPrivacyContributor } from '@openlup/platform/commun
 import { destinationV2Capabilities } from '@openlup/platform/commerce/server/destinations';
 import type { TaxCalculationPortV1 } from '@openlup/platform/tax';
 import type { PgQueryExecutor } from '@openlup/platform/data';
-import { customerAccountPolicy } from '../owned/acquisition-policy.ts';
+import { customerAccountPolicy, sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import type { SubscriptionCommand } from '@openlup/platform/subscriptions/contracts';
 import {
   createNativeRenewalCodec,
@@ -612,7 +612,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       const response = { result: refused('starter_recovery_unavailable') as Awaited<ReturnType<ActionBinding>> };
       const handler = createCheckoutRecoveryStartHandler<typeof response>({ recoveryEnabled: () => true,
         authenticateUser: async () => ({ ok: true, userId: context.actor.principalRef! }),
-        createPort: () => createPostgresCustomerCheckoutRecoveryStartPort(db), respond: portalResponder, lifetimeMs: 86400000 });
+        createPort: () => createPostgresCustomerCheckoutRecoveryStartPort(db), respond: portalResponder, lifetimeMs: sandboxRecoveryPolicy.buyerLifetimeMs });
       await handler({ method: 'POST', body: { ...(payload.orderRef !== undefined ? { orderId: payload.orderRef } : {}),
         ...(payload.subscriptionRef !== undefined ? { subscriptionId: payload.subscriptionRef } : {}) } }, response);
       return response.result;

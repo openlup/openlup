@@ -1,17 +1,21 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join, posix, sep } from "node:path";
+import { documentationDigest } from "./documentation-git.ts";
 
 export const HTTP_ENDPOINTS_PATH = "docs/platform/HTTP_ENDPOINTS.md";
 
 const starter = "examples/neutral-store";
 const contracts = `${starter}/shared/operation-types.ts`;
 const starterHost = `${starter}/host/server.ts`;
+const storeMount = `${starter}/host/store-operations.ts`;
 const starterFixture = `${starter}/host/fixture-mode.ts`;
 const starterFixtureStates = `${starter}/host/fixture-states.ts`;
 const native = `${starter}/host/native-composition.ts`;
 const reference = "server/runtime/public-reference";
 const referenceHost = `${reference}/serve.ts`;
 const staticHost = `${reference}/serve-static.ts`;
+const subscriptionProfile = `${reference}/subscriptionProfile.ts`;
+const communicationsMount = `${reference}/communications.ts`;
 const capabilities = "config/public-reference-capability-manifest.json";
 const siteRoutes = "config/public-reference-site-routes.json";
 const identityPolicy = "server/runtime/auth/referenceIdentityPolicy.ts";
@@ -128,8 +132,8 @@ const referenceNotes = notes(`
 /api/bff/admin/platform/admin-users/remove | Remove operator access
 /api/bff/admin/identity/privacy/export | Request personal data export
 /api/bff/admin/identity/privacy/erase | Request personal data erasure
-/api/bff/admin/platform/alerts | Read operational alerts | Requires operations ports and operator access
-/api/bff/admin/platform/pipeline | Read the operational pipeline | The public route policy returns 503 before authorization when mounted
+/api/bff/admin/platform/alerts | Read operational alerts | Requires operations ports, a Host matching \`APP_BASE_URL\` and operator access
+/api/bff/admin/platform/pipeline | Read the operational pipeline | Requires operations ports and a Host matching \`APP_BASE_URL\`. The public route policy returns 503 before authorization when mounted
 `);
 
 const entryNotes = notes(`
@@ -168,7 +172,6 @@ const starterExtras = notes(`
 GET / | Redirect a visitor without a fixture session into the initial fixture state | Fixture
 GET /api/config | Read browser configuration and probe the starter HTTP listener
 GET /api/payment-element.js | Load the browser payment form module, or an empty export when no module is supplied
-POST /api/webhooks/{provider} | Receive payment events | PostgreSQL composition with a provider payment rail
 GET /api/fixtures/states | List test states | Fixture
 POST /api/fixtures/state | Select a test state for the browser session | Fixture
 GET /api/fixtures/state/{id} | Open a test state | Fixture
@@ -182,6 +185,10 @@ const relativeLink = (path: string) => posix.relative(posix.dirname(HTTP_ENDPOIN
 const link = (path: string, label = "source") => `[${label}](${relativeLink(path)})`;
 const read = (root: string, path: string) => readFileSync(join(root, path), "utf8");
 const methodLiterals = (expression: string) => [...expression.matchAll(/"([A-Z]+)"/gu)].map(([, method]) => method!);
+
+function methodList(literals: string | undefined): string[] {
+  return literals && /^\s*"[A-Z]+"(?:\s*,\s*"[A-Z]+")*\s*,?\s*$/u.test(literals) ? methodLiterals(literals) : [];
+}
 
 function inventoryRows<T>(entries: T[], key: (entry: T) => string, metadata: Map<string, Note>, render: (entry: T, note: Note) => string): string[] {
   const seen = new Set<string>();
@@ -197,6 +204,11 @@ function inventoryRows<T>(entries: T[], key: (entry: T) => string, metadata: Map
   return rows;
 }
 
+function staticReferenceMethods(source: string): string[] {
+  const gate = /if \(((?:request\.method === "[A-Z]+"(?:\s*\|\|\s*)?)+)\) return true;/u.exec(source)?.[1];
+  return methodLiterals(gate ?? "");
+}
+
 function staticReferenceRows(root: string): string[] {
   const { capabilities: declared } = JSON.parse(read(root, capabilities)) as {
     capabilities: { id: string; methods: string[]; routes: string[] }[];
@@ -204,8 +216,7 @@ function staticReferenceRows(root: string): string[] {
   const site = JSON.parse(read(root, siteRoutes)) as { routes: { path: string }[] };
   const source = read(root, staticHost);
   const healthPath = /if \(pathname === "([^"]+)"\) \{\s+const body = health\(current\.env\)/u.exec(source)?.[1];
-  const gate = /if \(((?:request\.method === "[A-Z]+"(?:\s*\|\|\s*)?)+)\) return true;/u.exec(source)?.[1];
-  const methods = methodLiterals(gate ?? "");
+  const methods = staticReferenceMethods(source);
   const witness = `${link(staticHost)} · ${link(`${reference}/serve.test.ts`, "test")}`;
   return inventoryRows(declared, (entry) => entry.id, notes(`
 reference-catalog | Serve the built HTML page
@@ -224,31 +235,96 @@ runtime-health | Report liveness
   });
 }
 
-function referenceRows(root: string): string[] {
-  const profiles = [
-    { name: "Subscription", source: `${reference}/subscriptionProfile.ts`, witness: `${reference}/subscriptionProfile.test.ts`,
-      pattern: /\["(\/api\/bff\/[^"]+)", \{ method: "(\w+)"/gu },
-    { name: "Identity", source: identityPolicy, witness: "server/runtime/auth/identityReadiness.test.ts",
-      pattern: /\["(\/api\/bff\/[^"]+)", "(\w+)"\]/gu },
-    { name: "Operations", source: referenceHost, witness: `${reference}/m14OperationsBinding.test.ts`,
-      pattern: /pathname === "(\/api\/bff\/[^"]+)" \? options\.operations\?\.(\w+)/gu },
-  ];
-  const entries = new Map<string, Route & { mounts: string[] }>();
-  for (const profile of profiles) {
-    for (const [, address, method] of read(root, profile.source).matchAll(profile.pattern)) {
-      const httpMethod = profile.name === "Operations" ? "GET" : method!;
-      const mount = `${profile.name} ${link(profile.source, "source")} · ${link(profile.witness, "test")}`;
-      const entry = entries.get(address!);
-      if (entry && entry.method !== httpMethod) throw new Error(`Reference methods differ for ${address}`);
-      if (entry) entry.mounts.push(mount);
-      else entries.set(address!, { source: profile.source, address: address!, method: httpMethod, mounts: [mount] });
-    }
+function operationsRoutes(source: string) {
+  const block = /const operationsRead = ([\s\S]+?)\bvoid observed\(/u.exec(source)?.[1] ?? "";
+  const routes = [...block.matchAll(/pathname === "(\/api\/[^"]+)" \? options\.operations\?\.\w+/gu)]
+    .map(([, address]) => address!);
+  const [, dispatchPrefix, alternatives] = /pattern: \/\^((?:\\\/[a-z-]+)+)\\\/\(\?:([a-z|-]+)\)\$\//u.exec(block) ?? [];
+  const dispatchPaths = alternatives?.split("|").map((name) => dispatchPrefix!.replaceAll("\\/", "/") + "/" + name);
+  const predicate = /if \(((?:req\.method !== "[A-Z]+"(?:\s*&&\s*)?)+)\) return sendMethodNotAllowed\(decorated, \[([^\]]+)\]\);/u.exec(block);
+  const methods = methodLiterals(predicate?.[1] ?? "").sort().join(", ");
+  const allow = methodList(predicate?.[2]).sort().join(", ");
+  if (!routes.length || routes.toSorted().join() !== dispatchPaths?.sort().join() || !methods || methods !== allow) {
+    throw new Error(`HTTP catalogue operations paths, method predicate or Allow disagree in ${referenceHost}`);
   }
-  return inventoryRows([...entries.values()], (route) => route.address, referenceNotes, (route, note) =>
-    `| \`${route.method} ${route.address}\` | ${note.purpose}${note.condition ? `. ${note.condition}.` : ""} | ${route.mounts.join("<br>")} |`);
+  return routes.map((address) => ({ address, method: methods }));
 }
 
-function starterRows(root: string): string[] {
+function optionalReferencePageRows(root: string, host: string): string[] {
+  const sharedMethods = staticReferenceMethods(read(root, staticHost));
+  const sharedGate = host.indexOf("if (!allowStaticMethod(request, res)) return;");
+  const rows = new Map<string, string[]>();
+  const add = (path: string, methods: string[], mount: string) => {
+    for (const method of methods) {
+      const key = `${method} ${path}`;
+      const mounts = rows.get(key) ?? [];
+      mounts.push(mount);
+      rows.set(key, mounts);
+    }
+  };
+  const sharedProfiles = [
+    { name: "Identity", variable: "IDENTITY_PAGES", selection: "identity", source: identityPolicy,
+      admission: "Selected disposable identity profile, owned startup admission, matching Host and identity build",
+      witness: "server/runtime/auth/referenceIdentity.test.ts" },
+    { name: "Subscription", variable: "SUBSCRIPTION_PAGES", selection: "subscription", source: subscriptionProfile,
+      admission: "Selected disposable subscription profile, startup admission, matching Host and subscription build",
+      witness: `${reference}/browserIdentity.test.ts` },
+  ];
+  for (const profile of sharedProfiles) {
+    const branch = host.indexOf(`if (${profile.selection} && ${profile.variable}.has(pathname))`);
+    const declaration = read(root, profile.source).split("\n").find((line) => line.startsWith(`export const ${profile.variable} = new Set([`));
+    const paths = [...(declaration ?? "").matchAll(/"(\/[^"]*)"/gu)].map(([, path]) => path!);
+    if (!paths.length || !sharedMethods.length || sharedGate === -1 || branch <= sharedGate) {
+      throw new Error(`Missing HTTP catalogue mount for ${profile.variable} in ${profile.source} or ${referenceHost}`);
+    }
+    const mount = `${profile.name}: ${profile.admission}. ${link(profile.source, "page set")} · ${link(staticHost, "method guard")} · ${link(profile.witness, "test")}`;
+    for (const path of paths) add(path, sharedMethods, mount);
+  }
+  const communicationsPath = /return Object\.freeze\(\{[^\n]*\bpage:\s*"(\/[^"]+)"/u.exec(read(root, communicationsMount))?.[1];
+  const communicationsMethods = methodList(/if\s*\(pathname\s*===\s*communications\.page\)\s*\{\s*if\s*\(!\[([^\]]+)\]\.includes\(request\.method\s*\?\?\s*""\)\)/u.exec(host)?.[1] ?? "");
+  if (!communicationsPath || !communicationsMethods.length) {
+    throw new Error(`Missing HTTP catalogue communications page in ${communicationsMount} or ${referenceHost}`);
+  }
+  add(communicationsPath, communicationsMethods,
+    `Communications: Selected profile, current module admission, matching Host and communications build. ${link(communicationsMount, "mount")} · ${link(`${reference}/communications.test.ts`, "admission test")}`);
+  return [...rows].map(([route, mounts]) => `| \`${route}\` | ${mounts.join("<br>")} |`);
+}
+
+function referenceRows(root: string, host: string): string[] {
+  const profiles = [
+    { name: "Subscription", source: subscriptionProfile, witness: `${reference}/subscriptionProfile.test.ts`,
+      routes: [...read(root, subscriptionProfile).matchAll(/\["(\/api\/bff\/[^"]+)", \{ method: "(\w+)"/gu)]
+        .map(([, address, method]) => ({ address: address!, method: method! })) },
+    { name: "Identity", source: identityPolicy, witness: "server/runtime/auth/identityReadiness.test.ts",
+      routes: [...read(root, identityPolicy).matchAll(/\["(\/api\/bff\/[^"]+)", "(\w+)"\]/gu)]
+        .map(([, address, method]) => ({ address: address!, method: method! })) },
+    { name: "Operations", source: referenceHost, witness: `${reference}/m14OperationsBinding.test.ts`,
+      routes: operationsRoutes(host) },
+  ];
+  const entries = new Map<string, Map<string, string[]>>();
+  for (const profile of profiles) {
+    for (const { address, method } of profile.routes) {
+      const byMethod = entries.get(address) ?? new Map<string, string[]>();
+      const mounts = byMethod.get(method) ?? [];
+      mounts.push(`${profile.name} ${link(profile.source, "source")} · ${link(profile.witness, "test")}`);
+      byMethod.set(method, mounts);
+      entries.set(address, byMethod);
+    }
+  }
+  return inventoryRows([...entries], ([address]) => address, referenceNotes, ([address, byMethod], note) =>
+    [...byMethod].map(([method, mounts]) =>
+      `| \`${method} ${address}\` | ${note.purpose}${note.condition ? `. ${note.condition}.` : ""} | ${mounts.join("<br>")} |`).join("\n"));
+}
+
+function starterActionDispatch(source: string) {
+  const [, prefix, method, slicePrefix] = /if \(url\.pathname\.startsWith\('([^']+)'\)\) \{\s*if \(request\.method !== '([A-Z]+)'\) \{[^\n]+\}\s*const operation = url\.pathname\.slice\('([^']+)'\.length\);/u.exec(source) ?? [];
+  if (!prefix || !method || prefix !== slicePrefix) {
+    throw new Error(`HTTP catalogue starter action prefix, dispatch slice or method disagree in ${starterHost}`);
+  }
+  return { prefix, method };
+}
+
+function starterRows(root: string, actionPrefix: string): string[] {
   const source = read(root, contracts);
   const declarations = [...source.matchAll(/^ {2}\['([\w.]+)', checked(?:AtBinding)?\('([\w]+)'/gmu)]
     .map(([, action, admission]) => ({ action: action!, admission: admission! }));
@@ -263,12 +339,11 @@ function starterRows(root: string): string[] {
       : action === "storefront.catalogue" ? native
       : producer?.file ?? `${starter}/host/bindings.ts`;
     const availability = [note.condition ?? "PostgreSQL binding", ...(fixture.includes(`actions['${action}'] =`) || action === "application.status" ? ["Fixture"] : [])].join(" · ");
-    return `| \`/api/actions/${action}\` | ${note.purpose} | ${admission} | ${availability} | ${link(owner)} |`;
+    return `| \`${actionPrefix}${action}\` | ${note.purpose} | ${admission} | ${availability} | ${link(owner)} |`;
   });
 }
 
-function starterExtraRows(root: string): string[] {
-  const hostSource = read(root, starterHost);
+function starterExtraRows(root: string, hostSource: string): string[] {
   const fixtureSource = read(root, starterFixture);
   const entries: Route[] = [];
   const apiPaths = new Map([...hostSource.matchAll(/^const (\w+) = ['"](\/api\/[^'"]+)['"];/gmu)]
@@ -280,9 +355,6 @@ function starterExtraRows(root: string): string[] {
     if (address) entries.push({ address, method: (method ?? reversedMethod)!, source: starterHost });
   }
   entries.sort((left, right) => left.address.localeCompare(right.address, "en"));
-  for (const [, path] of read(root, native).matchAll(/path: `(\/api\/webhooks\/\$\{[^}]+\})`/gu)) {
-    entries.push({ address: path!.replace(/\$\{[^}]+\}/u, "{provider}"), method: "POST", source: native });
-  }
   const fixturePrefix = /^const prefix = '([^']+)';/mu;
   const prefix = fixturePrefix.exec(fixtureSource)?.[1];
   if (!prefix) throw new Error("Missing fixture route prefix in HTTP catalogue");
@@ -313,6 +385,24 @@ function starterExtraRows(root: string): string[] {
   });
 }
 
+function starterWebhookRows(root: string, host: string): string[] {
+  const method = /async function readWebhookBuffer\([^\n]+\{\s*if \(request\.method !== '([A-Z]+)'\)/u.exec(host)?.[1];
+  const paymentPath = /path: `(\/[^`]*\$\{activePaymentRail\.provider\})`/u.exec(read(root, native))?.[1];
+  const mount = read(root, storeMount);
+  const mountPath = /readonly path: `(\/[^\x60]*\$\{string\})`/u.exec(mount)?.[1];
+  const validatedPrefix = /const webhookPathPattern = \/\^((?:\\\/[a-z-]+)+\\\/)/u.exec(mount)?.[1]?.replaceAll("\\/", "/");
+  if (!method || !paymentPath || !mountPath || mountPath.replace("${string}", "") !== validatedPrefix
+    || !host.includes("const customWebhook = providerWebhookRoutes.find(route => route.path === parsedUrl.pathname);")
+    || !/if \(customWebhook\) \{\s*const rawBody = await readWebhookBuffer\(request, response\);/u.test(host)
+    || !/if \(bindings\.paymentWebhook && parsedUrl\.pathname === bindings\.paymentWebhook\.path\) \{\s*const rawBody = await readWebhookBuffer\(request, response\);/u.test(host)) {
+    throw new Error(`Missing HTTP catalogue webhook path or dispatch guard in ${starterHost}, ${native} or ${storeMount}`);
+  }
+  return [
+    `| \`${method} ${paymentPath.replace("${activePaymentRail.provider}", "{provider}")}\` | Receive payment events | PostgreSQL composition with a provider payment rail | ${link(native, "path")} · ${link(starterHost, "dispatch")} |`,
+    `| \`${method} ${mountPath.replace("${string}", "<provider>")}\` | Dispatch an adopter-supplied webhook with the raw body | Adopter's \`owned/host-mount.ts\` exports \`providerWebhookRoutes\` | ${link(storeMount, "mount and validation")} · ${link(starterHost, "dispatch")} · ${link(`${starter}/test/provider-slot.test.ts`, "test")} |`,
+  ];
+}
+
 const delegatedMethodGuards = new Map([
   ["/api/auth-send-email", "packages/platform/src/communications/authSendEmailHook.ts"],
   ["/api/ops/cron-audit", "server/ops/cronAudit.ts"],
@@ -320,6 +410,21 @@ const delegatedMethodGuards = new Map([
 ]);
 
 const deniedMethodGuard = /\bif \(((?:req\.method !== "[A-Z]+"\s*&&\s*)*req\.method !== "[A-Z]+")\)/u;
+
+function managedSweepMethods(root: string, sourcePath: string, source: string): string[] {
+  const runner = "api/_cron/managedSweepCron.ts";
+  const implementation = read(root, runner);
+  const override = /\ballowedMethods\s*:\s*\[([^\]]+)\]/u.exec(source)?.[1];
+  if (/\ballowedMethods\s*:/u.test(source) && !override) {
+    throw new Error(`Missing HTTP catalogue method list in ${sourcePath}`);
+  }
+  const allowed = override ?? /const allowedMethods = options\.allowedMethods \?\? \[([^\]]+)\]/u.exec(implementation)?.[1];
+  const methods = methodList(allowed);
+  if (!methods.length || !implementation.includes("!allowedMethods.includes(options.req.method")) {
+    throw new Error(`Missing HTTP catalogue method list or guard in ${sourcePath} or ${runner}`);
+  }
+  return methods;
+}
 
 function standaloneMethods(root: string, address: string, sourcePath: string): string {
   const owner = delegatedMethodGuards.get(address) ?? sourcePath;
@@ -330,14 +435,7 @@ function standaloneMethods(root: string, address: string, sourcePath: string): s
     throw new Error(`Missing HTTP catalogue method guard in ${owner}`);
   }
   if (!address.startsWith("/api/cron/")) return "Host-defined";
-  if (source.includes("runManagedSweepCron")) {
-    const runner = "api/_cron/managedSweepCron.ts";
-    const allowed = /allowedMethods:\s*\[([^\]]+)\]/u.exec(source)?.[1]
-      ?? /const allowedMethods = options\.allowedMethods \?\? \[([^\]]+)\]/u.exec(read(root, runner))?.[1];
-    const methods = methodLiterals(allowed ?? "");
-    if (methods.length) return methods.join(", ");
-    throw new Error(`Missing HTTP catalogue method list in ${sourcePath} or ${runner}`);
-  }
+  if (source.includes("runManagedSweepCron({")) return managedSweepMethods(root, sourcePath, source).join(", ");
   if (source.includes("runAccountingCron")) {
     const runner = "api/_cron/accountingJobRunner.ts";
     const kind = /runAccountingCron\(req, "([^"]+)"\)/u.exec(source)?.[1];
@@ -354,18 +452,54 @@ function standaloneMethods(root: string, address: string, sourcePath: string): s
   return methodLiterals(cronMethods).join(", ");
 }
 
-// Keep adapter-specific names in their owning source files. The documentation
-// describes those entrypoints by purpose, and checkout search can open the file
-// from its exact request path.
+// Published notes use roles. Exact entrypoint names stay in the source tree.
 const adapterEntryNotes = notes(`
-tracking | Refresh carrier shipment tracking | GET, POST
-dispatch | Send fulfillment work to an external provider | GET, POST
-product-sync | Sync products with a fulfillment provider | GET, POST
-reconciliation | Reconcile fulfillment with its provider | GET, POST
-stock-sync | Sync stock levels with a fulfillment provider | GET, POST
-delivery-reconciliation | Reconcile email delivery state with its transport | GET, POST
-webhook | Receive delivery events from an email transport | POST, OPTIONS
+tracking | Refresh carrier shipment tracking
+dispatch | Send fulfillment work to an external provider
+product-sync | Sync products with a fulfillment provider
+reconciliation | Reconcile fulfillment with its provider
+stock-sync | Sync stock levels with a fulfillment provider
+delivery-reconciliation | Reconcile email delivery state with its transport
+webhook | Receive delivery events from an email transport
 `);
+
+function importedAdapterOwner(source: string, entry: string, symbol: string | undefined, directory: string): string {
+  const imports = [...source.matchAll(/import\s*\{([^{}]+)\}\s*from "([.][^"]+)\.js";/gu)];
+  const relative = imports.find(([, names, path]) => path?.startsWith(directory)
+    && names?.split(",").some((name) => name.trim() === symbol))?.[2];
+  if (!relative) throw new Error(`Missing HTTP catalogue method owner in ${entry}`);
+  return posix.join(posix.dirname(entry), relative + ".ts");
+}
+
+function providerWebhookMethods(root: string, entry: string, witness: string, source: string) {
+  const factory = /const handle = (create\w+WebhookHandler)\(\{/u.exec(source)?.[1];
+  const owner = importedAdapterOwner(source, entry, factory, "../server/domains/communications/");
+  const routeEarly = /if \(req\.method === "([A-Z]+)"\) return send\(res, 200, "ok"\);/u.exec(source)?.[1];
+  const handler = read(root, owner);
+  const handlerEarly = /if \(request\.method === "([A-Z]+)"\) return \{ status: 200, body: "ok" \};/u.exec(handler)?.[1];
+  const delivery = /Object\.assign\(req, \{ method: "([A-Z]+)", headers: \{/u.exec(read(root, witness))?.[1];
+  if (!routeEarly || !handlerEarly || !delivery || [routeEarly, handlerEarly].includes(delivery)
+    || [...source.matchAll(/\breq\.method\b/gu)].length !== 2 || [...handler.matchAll(/\brequest\.method\b/gu)].length !== 1
+    || !/await handle\(\{\s*method: req\.method,/u.test(source)) {
+    throw new Error(`Missing or inconsistent HTTP catalogue webhook methods in ${entry}, ${owner} or ${witness}`);
+  }
+  return { delivery, routeEarly, handlerEarly };
+}
+
+function adapterCronMethods(root: string, entry: string, source: string): string[] {
+  if (source.includes("return runManagedSweepCron({")) {
+    importedAdapterOwner(source, entry, "runManagedSweepCron", "../_cron/managedSweepCron");
+    return managedSweepMethods(root, entry, source).sort();
+  }
+  const runner = /const result = await (run\w+Cron)\(req\);/u.exec(source)?.[1];
+  const owner = importedAdapterOwner(source, entry, runner, "../_cron/");
+  const declaration = read(root, owner).split(`export async function ${runner}(`)[1] ?? "";
+  const firstStatement = /^\): Promise<[^\n]+> \{\s*([^\n]+)/mu.exec(declaration)?.[1] ?? "";
+  const methodGuard = deniedMethodGuard.exec(firstStatement)?.[1];
+  const methods = methodLiterals(methodGuard ?? "").sort();
+  if (!methods.length) throw new Error(`Missing HTTP catalogue method guard in ${owner}`);
+  return methods;
+}
 
 function sourceInventory(root: string) {
   const files = readdirSync(join(root, "api"), { recursive: true, encoding: "utf8" })
@@ -381,15 +515,27 @@ function sourceInventory(root: string) {
     const methods = standaloneMethods(root, entry.address, entry.source);
     return `| \`${entry.address}\` | ${methods} | ${note.purpose}${note.condition ? `. ${note.condition}.` : ""} | ${link(entry.source)}${evidence} |`;
   });
-  const adapterEntries = entries.filter((entry) => !entryNotes.has(entry.address)).map(({ address }) => {
+  const adapterEntries = entries.filter((entry) => !entryNotes.has(entry.address)).map(({ address, source, witness }) => {
     const suffix = [...adapterEntryNotes.keys()].filter((name) => address.endsWith(`-${name}`))
       .sort((left, right) => right.length - left.length)[0];
     if (!suffix) throw new Error(`Missing HTTP catalogue note for source entrypoint: ${address}`);
-    return { suffix, parent: `${posix.dirname(address).slice(1)}/` };
+    const implementation = read(root, source);
+    const parent = `${posix.dirname(address).slice(1)}/`;
+    if (suffix === "webhook") {
+      const semantics = providerWebhookMethods(root, source, witness, implementation);
+      const methods = `${semantics.delivery} witnessed for delivery · ${semantics.routeEarly} early response at entrypoint · ${semantics.handlerEarly} early response in handler`;
+      return { address, suffix, parent, methods, semantics };
+    }
+    const semantics = adapterCronMethods(root, source, implementation);
+    return { address, suffix, parent, methods: semantics.join(", "), semantics };
   });
-  const adapterRows = inventoryRows(adapterEntries, (entry) => entry.suffix, adapterEntryNotes,
-    (entry, note) => `| ${note.purpose} | ${note.condition} | ${link(entry.parent, "Source directory")} |`);
-  return { sourceRows, adapterRows };
+  const roles = [...adapterEntryNotes.keys()];
+  const rowsByRole = adapterEntries.toSorted((left, right) => roles.indexOf(left.suffix) - roles.indexOf(right.suffix));
+  const adapterRows = inventoryRows(rowsByRole, (entry) => entry.suffix, adapterEntryNotes,
+    (entry, note) => `| ${note.purpose} | ${entry.methods} | ${link(entry.parent, "Source directory")} |`);
+  // entries already use canonical path order, and the cron method lists are sorted.
+  const adapterDigest = documentationDigest(JSON.stringify(adapterEntries.map(({ address, semantics }) => [address, semantics])));
+  return { sourceRows, adapterRows, adapterDigest };
 }
 
 export function renderHttpEndpointCatalogue(root: string): string {
@@ -400,33 +546,42 @@ export function renderHttpEndpointCatalogue(root: string): string {
   const [generated, after] = content?.split(end) ?? [];
   if (generated === undefined || after === undefined || current.split(start).length !== 2 || current.split(end).length !== 2)
     throw new Error(`Expected one HTTP catalogue region in ${HTTP_ENDPOINTS_PATH}`);
-  const actions = starterRows(root);
-  const { sourceRows, adapterRows } = sourceInventory(root);
+  const host = read(root, starterHost);
+  const { prefix: actionPrefix, method: actionMethod } = starterActionDispatch(host);
+  const actions = starterRows(root, actionPrefix);
+  const referenceSource = read(root, referenceHost);
+  const { sourceRows, adapterRows, adapterDigest } = sourceInventory(root);
   const lines = [
     "## Public reference and optional profiles", "",
     `The public OCI rows come from the ${link(capabilities, "capability manifest")} and ${link(siteRoutes, "site route manifest")}. The ${link(`${reference}/serve.test.ts`, "static-host tests")} exercise HTML, health and excluded API paths.`,
     "The BFF rows below are opt-in. For the disposable subscription and identity hosts, selection uses `OPENLUP_REFERENCE_PROFILE` and the profile's startup admission. Operations takes host-supplied bindings. Communications takes routes from its supplied admission object.", "",
     "| HTTP route | Purpose and conditions | Profile and witness |", "| --- | --- | --- |",
     ...staticReferenceRows(root),
-    ...referenceRows(root), "",
+    ...referenceRows(root, referenceSource), "",
+    "### Optional browser pages", "",
+    `The ${link(referenceHost, "reference host")} serves these pages only for the selected profile.`, "",
+    "| HTTP route | Profile, conditions and witness |", "| --- | --- |",
+    ...optionalReferencePageRows(root, referenceSource), "",
     "## Starter actions", "",
     `The registry declares **${actions.length}** managed actions.`, "",
-    `Use POST for the starter paths below. The general admission class comes from the ${link(contracts, "action registry")}. The named handler can impose narrower conditions. With configured data, the starter's ${link(native, "PostgreSQL composition")} and ${link(`${starter}/browser/native-intake-contract.ts`, "binding witness")} expose the runtime bindings. The ${link(`${starter}/test/bindings.test.ts`, "action contract tests")} cover request and response behavior. The ${link(`${starter}/test/fixture-host.test.ts`, "fixture host tests")} exercise local scenarios.`, "",
-    "| POST path | Purpose | Admission class | Availability | Handler or dispatch |", "| --- | --- | --- | --- | --- |",
+    `Use ${actionMethod} for the starter paths below. The general admission class comes from the ${link(contracts, "action registry")}. The named handler can impose narrower conditions. With configured data, the starter's ${link(native, "PostgreSQL composition")} and ${link(`${starter}/browser/native-intake-contract.ts`, "binding witness")} expose the runtime bindings. The ${link(`${starter}/test/bindings.test.ts`, "action contract tests")} cover request and response behavior. The ${link(`${starter}/test/fixture-host.test.ts`, "fixture host tests")} exercise local scenarios.`, "",
+    `| ${actionMethod} path | Purpose | Admission class | Availability | Handler or dispatch |`, "| --- | --- | --- | --- | --- |",
     ...actions, "",
     "### Other starter routes", "",
     "| Method and path | Purpose | Availability | Host |", "| --- | --- | --- | --- |",
-    `| \`POST /api/actions/<operation>\` | Dispatch an adopter-supplied \`store.*\` operation | Declared in the adopter's \`owned/host-mount.ts\`. The mount selects public, customer or operator admission. | ${link(starterHost, "dispatch")} · ${link(`${starter}/docs/customization.md#add-a-store-operation`, "mount guide")} · ${link(`${starter}/host/store-operations.ts`, "mount and admission")} · ${link(`${starter}/test/store-operations.test.ts`, "test")} |`,
-    ...starterExtraRows(root), "",
+    `| \`${actionMethod} ${actionPrefix}<operation>\` | Dispatch an adopter-supplied \`store.*\` operation | Declared in the adopter's \`owned/host-mount.ts\`. The mount selects public, customer or operator admission. | ${link(starterHost, "dispatch")} · ${link(`${starter}/docs/customization.md#add-a-store-operation`, "mount guide")} · ${link(`${starter}/host/store-operations.ts`, "mount and admission")} · ${link(`${starter}/test/store-operations.test.ts`, "test")} |`,
+    ...starterWebhookRows(root, host),
+    ...starterExtraRows(root, host), "",
     `Examples with their own listeners include \`POST /drafts\` in ${link("examples/own-stack/app.mjs", "own-stack")} (${link("examples/own-stack/verify.test.mjs", "witness")}) and temporary \`GET /{id}/start\`, \`GET /{id}/return\` and \`GET /{id}/done\` in the ${link(`${starter}/host/provider-qualification.ts`, "payment qualification tool")}. These listeners belong to the examples.`, "",
     "## Standalone source entrypoints", "",
     "These paths identify source entrypoints. The default OCI does not mount them. Read the handler for its allowed methods, job gates and authorization. Cron schedule selection belongs to the host.", "",
     "| Source path | Methods | Purpose | Handler and adjacent witness |", "| --- | --- | --- | --- |",
     ...sourceRows, "",
     "### Provider-specific source entrypoints", "",
-    "These source entrypoints also require explicit host binding. Their exact names live in the source files. Search an exact request path with `openlup-context repo search` to open its handler, or inspect the linked directory.", "",
+    "These source entrypoints require explicit host binding. Find the exact request path in the linked source directory.", "",
     "| Purpose | Methods | Source inventory |", "| --- | --- | --- |",
     ...adapterRows, "",
+    `<!-- Provider entrypoint path and method inventory: ${adapterDigest} -->`, "",
   ];
   return `${before}${start}\n${lines.join("\n")}\n${end}${after}`;
 }

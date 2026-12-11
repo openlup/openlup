@@ -1,6 +1,6 @@
 import { basename, isAbsolute, posix } from "node:path";
 import { createRepositoryCorpus } from "./repo-corpus.mjs";
-import { endpointCatalogueHit, exactPathHits, hasExactDeclaration, rankLexical, selectEvidence } from "./repo-rank.mjs";
+import { exactPathHits, hasExactDeclaration, rankLexical, selectEvidence } from "./repo-rank.mjs";
 
 const defaultLimit = 8;
 const maxLimit = 50;
@@ -31,15 +31,6 @@ function queryIntent(entries, task) {
   const filename = !path.includes("/");
   const matches = entries.filter(entry => entry.path === path || (filename && basename(entry.path) === path));
   if (matches.length) return { type: "path", entries: matches };
-  const endpoint = endpointCatalogueHit(entries, literal);
-  if (endpoint) return { type: "endpoint", hit: endpoint };
-  // The source entrypoint naming convention also covers provider-specific
-  // handlers documented by purpose. This locates code, not a mounted route.
-  if (/^\/api\/(?:[a-z0-9][\w-]*\/)*[a-z0-9][\w-]*$/iu.test(literal)) {
-    const sourcePath = `${literal.slice(1)}.ts`;
-    const entry = entries.find(candidate => candidate.path === sourcePath);
-    if (entry) return { type: "path", entries: [entry], sourcePath };
-  }
   const parts = literal.split(".");
   const qualified = parts.length > 1 && parts.every(part => /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(part));
   if (qualified || (quoted && !literal.includes("/")) || looksLikeSymbol(literal)) return { type: "symbol", literal };
@@ -126,8 +117,8 @@ export function createRepositorySearch(root, { createSemantic = defaultSemantic(
       const intent = queryIntent(snapshot.entries, query);
       const exact = intent.type !== "prose";
       const entries = new Map(snapshot.entries.map(entry => [entry.path, entry]));
-      const candidates = intent.type === "endpoint" ? [intent.hit]
-        : intent.type === "path" ? exactPathHits(intent.entries.filter(entry => !unavailablePaths.has(entry.disposition)), intent.sourcePath ?? query, limit)
+      const candidates = intent.type === "path"
+        ? exactPathHits(intent.entries.filter(entry => !unavailablePaths.has(entry.disposition)), query, limit)
         : rankLexical(snapshot.entries, query, intent, limit);
       const vectors = hybrid && !exact ? await semantic(snapshot, { query, limit }) : undefined;
       const result = selectEvidence(candidates, vectors?.hits, snapshot.entries, limit, intent);

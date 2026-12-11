@@ -31,10 +31,10 @@ and `checked: false` records that the host did not exercise the action.
 In `fixture`, a binding can depend on the selected state. In `database`,
 a binding can require extra authority or integration.
 
-Search this page for the exact URL or action. For checkout-wide navigation,
-search the same text with [`openlup-context repo`](../../packages/core/docs/guide/upgrade/v1-10-0.md).
-For a concrete adopter application, inspect its route declarations and
-installed package version.
+Search this page for the exact URL or action name and follow its source links.
+Provider-specific handlers are listed by purpose and source directory. For a
+concrete adopter application, inspect its route declarations and installed
+package version.
 
 ## Find the owner
 
@@ -82,8 +82,37 @@ The BFF rows below are opt-in. For the disposable subscription and identity host
 | `POST /api/bff/admin/platform/admin-users/remove` | Remove operator access | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
 | `POST /api/bff/admin/identity/privacy/export` | Request personal data export | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
 | `POST /api/bff/admin/identity/privacy/erase` | Request personal data erasure | Identity [source](../../server/runtime/auth/referenceIdentityPolicy.ts) · [test](../../server/runtime/auth/identityReadiness.test.ts) |
-| `GET /api/bff/admin/platform/alerts` | Read operational alerts. Requires operations ports and operator access. | Operations [source](../../server/runtime/public-reference/serve.ts) · [test](../../server/runtime/public-reference/m14OperationsBinding.test.ts) |
-| `GET /api/bff/admin/platform/pipeline` | Read the operational pipeline. The public route policy returns 503 before authorization when mounted. | Operations [source](../../server/runtime/public-reference/serve.ts) · [test](../../server/runtime/public-reference/m14OperationsBinding.test.ts) |
+| `GET /api/bff/admin/platform/alerts` | Read operational alerts. Requires operations ports, a Host matching `APP_BASE_URL` and operator access. | Operations [source](../../server/runtime/public-reference/serve.ts) · [test](../../server/runtime/public-reference/m14OperationsBinding.test.ts) |
+| `GET /api/bff/admin/platform/pipeline` | Read the operational pipeline. Requires operations ports and a Host matching `APP_BASE_URL`. The public route policy returns 503 before authorization when mounted. | Operations [source](../../server/runtime/public-reference/serve.ts) · [test](../../server/runtime/public-reference/m14OperationsBinding.test.ts) |
+
+### Optional browser pages
+
+The [reference host](../../server/runtime/public-reference/serve.ts) serves these pages only for the selected profile.
+
+| HTTP route | Profile, conditions and witness |
+| --- | --- |
+| `GET /sign-in` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts)<br>Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `HEAD /sign-in` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts)<br>Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `GET /account` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts)<br>Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `HEAD /account` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts)<br>Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `GET /account/auth/callback` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts)<br>Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `HEAD /account/auth/callback` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts)<br>Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `GET /admin` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts) |
+| `HEAD /admin` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts) |
+| `GET /admin/login` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts) |
+| `HEAD /admin/login` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts) |
+| `GET /admin/auth/callback` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts) |
+| `HEAD /admin/auth/callback` | Identity: Selected disposable identity profile, owned startup admission, matching Host and identity build. [page set](../../server/runtime/auth/referenceIdentityPolicy.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/auth/referenceIdentity.test.ts) |
+| `GET /subscribe` | Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `HEAD /subscribe` | Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `GET /konto` | Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `HEAD /konto` | Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `GET /zaloguj-sie` | Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `HEAD /zaloguj-sie` | Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `GET /konto/auth/callback` | Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `HEAD /konto/auth/callback` | Subscription: Selected disposable subscription profile, startup admission, matching Host and subscription build. [page set](../../server/runtime/public-reference/subscriptionProfile.ts) · [method guard](../../server/runtime/public-reference/serve-static.ts) · [test](../../server/runtime/public-reference/browserIdentity.test.ts) |
+| `GET /admin/communications` | Communications: Selected profile, current module admission, matching Host and communications build. [mount](../../server/runtime/public-reference/communications.ts) · [admission test](../../server/runtime/public-reference/communications.test.ts) |
+| `HEAD /admin/communications` | Communications: Selected profile, current module admission, matching Host and communications build. [mount](../../server/runtime/public-reference/communications.ts) · [admission test](../../server/runtime/public-reference/communications.test.ts) |
 
 ## Starter actions
 
@@ -178,9 +207,10 @@ Use POST for the starter paths below. The general admission class comes from the
 | Method and path | Purpose | Availability | Host |
 | --- | --- | --- | --- |
 | `POST /api/actions/<operation>` | Dispatch an adopter-supplied `store.*` operation | Declared in the adopter's `owned/host-mount.ts`. The mount selects public, customer or operator admission. | [dispatch](../../examples/neutral-store/host/server.ts) · [mount guide](../../examples/neutral-store/docs/customization.md#add-a-store-operation) · [mount and admission](../../examples/neutral-store/host/store-operations.ts) · [test](../../examples/neutral-store/test/store-operations.test.ts) |
+| `POST /api/webhooks/{provider}` | Receive payment events | PostgreSQL composition with a provider payment rail | [path](../../examples/neutral-store/host/native-composition.ts) · [dispatch](../../examples/neutral-store/host/server.ts) |
+| `POST /api/webhooks/<provider>` | Dispatch an adopter-supplied webhook with the raw body | Adopter's `owned/host-mount.ts` exports `providerWebhookRoutes` | [mount and validation](../../examples/neutral-store/host/store-operations.ts) · [dispatch](../../examples/neutral-store/host/server.ts) · [test](../../examples/neutral-store/test/provider-slot.test.ts) |
 | `GET /api/config` | Read browser configuration and probe the starter HTTP listener | Standard starter | [source](../../examples/neutral-store/host/server.ts) |
 | `GET /api/payment-element.js` | Load the browser payment form module, or an empty export when no module is supplied | Standard starter | [source](../../examples/neutral-store/host/server.ts) |
-| `POST /api/webhooks/{provider}` | Receive payment events | PostgreSQL composition with a provider payment rail | [source](../../examples/neutral-store/host/native-composition.ts) |
 | `GET /` | Redirect a visitor without a fixture session into the initial fixture state | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) · [test](../../examples/neutral-store/test/fixture-host.test.ts) |
 | `GET /api/fixtures/states` | List test states | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
 | `POST /api/fixtures/state` | Select a test state for the browser session | Fixture | [source](../../examples/neutral-store/host/fixture-mode.ts) |
@@ -230,7 +260,7 @@ These paths identify source entrypoints. The default OCI does not mount them. Re
 
 ### Provider-specific source entrypoints
 
-These source entrypoints also require explicit host binding. Their exact names live in the source files. Search an exact request path with `openlup-context repo search` to open its handler, or inspect the linked directory.
+These source entrypoints require explicit host binding. Find the exact request path in the linked source directory.
 
 | Purpose | Methods | Source inventory |
 | --- | --- | --- |
@@ -240,7 +270,9 @@ These source entrypoints also require explicit host binding. Their exact names l
 | Reconcile fulfillment with its provider | GET, POST | [Source directory](../../api/cron/) |
 | Sync stock levels with a fulfillment provider | GET, POST | [Source directory](../../api/cron/) |
 | Reconcile email delivery state with its transport | GET, POST | [Source directory](../../api/cron/) |
-| Receive delivery events from an email transport | POST, OPTIONS | [Source directory](../../api/) |
+| Receive delivery events from an email transport | POST witnessed for delivery · OPTIONS early response at entrypoint · OPTIONS early response in handler | [Source directory](../../api/) |
+
+<!-- Provider entrypoint path and method inventory: sha256-e3c6d64d6444b15194ac5ed414c15b7ecc9cf412643926eaa33c165ebbc7f953 -->
 
 <!-- http-endpoints:end -->
 

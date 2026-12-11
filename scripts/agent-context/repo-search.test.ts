@@ -58,57 +58,6 @@ describe("checkout repository search", () => {
     expect(status.coverage).toMatchObject({ trackedPaths: 4, lexical: { eligibleFiles: 3, eligibleSpans: 3 } });
   });
 
-  it("resolves exact HTTP paths and managed action names through catalogue rows", async () => {
-    const root = newRepo();
-    mkdirSync(join(root, "docs/platform"), { recursive: true });
-    const path = "docs/platform/HTTP_ENDPOINTS.md";
-    mkdirSync(join(root, "api/cron"), { recursive: true });
-    put(root, "api/cron/example-tracking.ts", "export default invalidate;\n");
-    put(root, "api/cron/example-tracking.test.ts", "// test only\n");
-    mkdirSync(join(root, "api/_jobs"));
-    put(root, "api/_jobs/example.ts", "// helper only\n");
-    put(root, path, [
-      "# HTTP endpoints",
-      "`/api/mentioned-only` appears in prose.",
-      "| `GET /` | Default reference page |",
-      "| `HEAD /` | Page headers |",
-      "| `GET /healthz` | Liveness |",
-      "| `/api/cron/subscription-sweep` | GET, POST | Close stale provisional subscriptions |",
-      "| `/api/unsubscribe` | GET | Apply an unsubscribe link |",
-      "| `/api/actions/operator.hold` | Hold an order |",
-      "| `GET /api/bff/admin/platform/pipeline` | Optional read |",
-    ].join("\n"));
-    git(root, "add", ".");
-    const repo = createRepositorySearch(root);
-
-    for (const task of [
-      "/", "GET /", "HEAD /", "/healthz", "GET /healthz",
-      "/api/cron/subscription-sweep", "GET /api/cron/subscription-sweep", "POST /api/cron/subscription-sweep",
-      "/api/unsubscribe", "GET /api/unsubscribe",
-      "operator.hold", "/api/actions/operator.hold", "POST /api/actions/operator.hold", "/api/bff/admin/platform/pipeline",
-    ]) {
-      expect(await repo.search(task), task).toMatchObject({
-        mode: "exact", hits: [{ path, reason: expect.stringContaining("exact HTTP endpoint") }],
-      });
-    }
-    for (const task of ["/api/actions/operator.hol", "/api/mentioned-only", "/api/_jobs/example", "/api/cron/example-tracking.test"]) {
-      expect((await repo.search(task)).hits, task).toEqual([]);
-    }
-    expect(await repo.search("/api/cron/example-tracking")).toMatchObject({
-      mode: "exact", hits: [{ path: "api/cron/example-tracking.ts", reason: "exact path" }],
-    });
-    for (const task of ["POST /", "POST /api/unsubscribe", "HEAD /api/cron/subscription-sweep", "GET /api/actions/operator.hold"]) {
-      expect((await repo.search(task)).mode, task).toBe("lexical");
-    }
-
-    renameSync(join(root, "api/cron/example-tracking.ts"), join(root, "api/cron/other-tracking.ts"));
-    git(root, "add", "-A");
-    expect(await repo.search("/api/cron/other-tracking")).toMatchObject({
-      mode: "exact", hits: [{ path: "api/cron/other-tracking.ts", reason: "exact path" }],
-    });
-    expect((await repo.search("/api/cron/example-tracking")).hits).toEqual([]);
-  });
-
   it("uses exact lookup for bare declarations and leaves prose off the model path by default", async () => {
     const root = newRepo();
     put(root, "implementation.ts", "export function renew() {}\nexport class Buffer {}\nfunction makeShipment() {\n  const courier = 1;\n}\n");

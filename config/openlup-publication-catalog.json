@@ -2994,6 +2994,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/provider-slot.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/publish-gate.test.ts",
       "class": "public-output"
     },

@@ -1,7 +1,7 @@
 # HTTP endpoint orientation and refactoring
 
-Status: 2026-12-10 implementation plan. Wave 1 is the current delivery scope.
-Waves 2–4 are proposed follow-up work.
+Status: 2026-12-11 implementation plan. Wave 1 has two dependent delivery
+slices. Waves 2–4 are proposed follow-up work.
 
 The starting audit used source revision `96facfe96`. The neutral starter
 declared 79 actions, with 75 verified in at least one successful scenario
@@ -17,6 +17,8 @@ host, activation requirements, implementation and witness. Put the
 [source map](../SOURCE_MAP.md), [self-hosting guide](../RUNTIME_AND_SELF_HOSTING.md)
 and [starter](../../../examples/neutral-store/README.md).
 
+### First slice — Catalogue and drift check
+
 - Generate action and route rows from the startup and declaration sources for
   the reference profiles, starter and source entrypoints. Keep short purpose
   notes and installation conditions in the catalogue's documentation inputs.
@@ -25,7 +27,7 @@ and [starter](../../../examples/neutral-store/README.md).
   Document `application.status` as a report on bindings. Explain the estimated
   quote that preview can return with `bound: false` and the optional path for
   store-owned operations.
-- Use repo search and direct catalogue search for exact route and action names.
+- Use direct page lookup and source links to find named routes and actions.
   Add the generated catalogue to the existing documentation check.
 
 Acceptance: links for `/healthz`, `/api/cron/subscription-sweep`,
@@ -36,6 +38,14 @@ The candidate diff preserves all runtime source, schemas and HTTP behavior.
 The documentation owner is the endpoint catalogue. Runtime owners retain
 authority over route declarations and grants. This wave has documentation and
 tooling risk only.
+
+### Second slice — Checkout search
+
+After the catalogue slice lands, extend `openlup-context repo search` to
+resolve exact route paths and action names through the same inventory and owner
+paths. Exercise the six acceptance lookups above and provider entrypoint paths.
+The checkout search change retains the existing command and general search
+behavior for other queries.
 
 ## Wave 2 — Remove repeated work within requests
 

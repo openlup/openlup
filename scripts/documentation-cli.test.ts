@@ -561,7 +561,15 @@ describe("HTTP endpoint catalogue", () => {
   const starterHost = "examples/neutral-store/host/server.ts";
   const starterFixture = "examples/neutral-store/host/fixture-mode.ts";
   const starterFixtureStates = "examples/neutral-store/host/fixture-states.ts";
+  const referenceHost = "server/runtime/public-reference/serve.ts";
   const staticHost = "server/runtime/public-reference/serve-static.ts";
+  const identityPolicy = "server/runtime/auth/referenceIdentityPolicy.ts";
+  const communications = "server/runtime/public-reference/communications.ts";
+  const adapterTracking = "api/cron/dhl-tracking.ts";
+  const adapterTrackingOwner = "api/_cron/dhlTrackingJob.ts";
+  const adapterReconciliation = "api/cron/resend-delivery-reconciliation.ts";
+  const adapterWebhook = "api/resend-webhook.ts";
+  const adapterWebhookOwner = "server/domains/communications/resendWebhookHandler.ts";
   const capabilityManifest = "config/public-reference-capability-manifest.json";
   const siteManifest = "config/public-reference-site-routes.json";
   const unsubscribe = "api/unsubscribe.ts";
@@ -577,7 +585,7 @@ describe("HTTP endpoint catalogue", () => {
     for (const file of [
       HTTP_ENDPOINTS_PATH, "examples/neutral-store/shared/operation-types.ts",
       "examples/neutral-store/host", "server/runtime/public-reference",
-      "server/runtime/auth/referenceIdentityPolicy.ts", "server/ops/cronAudit.ts", "server/ops/platformWatchdog.ts",
+      identityPolicy, "server/ops/cronAudit.ts", "server/ops/platformWatchdog.ts", adapterWebhookOwner,
       capabilityManifest, siteManifest, "api",
       "packages/platform/src/communications/authSendEmailHook.ts", "packages/platform/src/scheduler/cronGuard.ts",
     ]) {
@@ -597,11 +605,13 @@ describe("HTTP endpoint catalogue", () => {
     expect(catalogue).toBe(readFileSync(join(ROOT, HTTP_ENDPOINTS_PATH), "utf8"));
     for (const address of [
       "GET /healthz", "HEAD /healthz", "GET /", "HEAD /", "GET /items/field-notes", "HEAD /items/field-notes",
-      "POST /api/actions/<operation>", "/api/cron/subscription-sweep", "/api/actions/operator.hold",
+      "GET /admin", "HEAD /admin", "GET /subscribe", "HEAD /subscribe", "GET /admin/communications", "HEAD /admin/communications",
+      "POST /api/actions/<operation>", "POST /api/webhooks/<provider>", "/api/cron/subscription-sweep", "/api/actions/operator.hold",
       "/api/actions/offer.validate", "/api/actions/tracking.read", "GET /api/bff/admin/platform/pipeline",
     ]) {
       expect(catalogue).toContain(`\`${address}\``);
     }
+    expect(catalogue).toMatch(/\| `HEAD \/account` \| Identity:[^\n]+referenceIdentityPolicy\.ts[^\n]+<br>Subscription:[^\n]+subscriptionProfile\.ts/u);
     expect(catalogue).toContain("Requires host registration, cron bearer authorization and `COMMERCE_SUBSCRIPTION_SWEEP_ENABLED` before sweep work");
     expect(catalogue).toMatch(/\| `GET \/` \| Redirect [^\n]+fixture-mode\.ts[^\n]+fixture-host\.test\.ts/u);
     expect(catalogue).toMatch(/\| `GET \/api\/fixtures\/observer` [^\n]+fixture-mode\.ts[^\n]+fixture-states\.ts/u);
@@ -620,6 +630,12 @@ describe("HTTP endpoint catalogue", () => {
     [siteManifest, '"/items/field-notes"', '"/items/handbook"', "Public reference capability reference-catalog disagrees"],
     [starterHost, "url.pathname === '/api/config' && request.method === 'GET'",
       "request.method === 'POST' && url.pathname === '/api/config-v2'", "Missing or duplicate HTTP catalogue entry: POST /api/config-v2"],
+    [referenceHost, 'req.method !== "GET"', 'req.method !== "POST"', "operations paths, method predicate or Allow disagree"],
+    [referenceHost, 'sendMethodNotAllowed(decorated, ["GET"])', 'sendMethodNotAllowed(decorated, ["POST"])', "operations paths, method predicate or Allow disagree"],
+    [referenceHost, 'pathname === "/api/bff/admin/platform/alerts"', 'pathname === "/api/bff/admin/platform/health"', "operations paths, method predicate or Allow disagree"],
+    [referenceHost, "identity && IDENTITY_PAGES.has(pathname)", "identity && SUBSCRIPTION_PAGES.has(pathname)", "Missing HTTP catalogue mount for IDENTITY_PAGES"],
+    [starterHost, "startsWith('/api/actions/')", "startsWith('/api/commands/')", "starter action prefix, dispatch slice or method disagree"],
+    [starterHost, "slice('/api/actions/'.length)", "slice('/api/commands/'.length)", "starter action prefix, dispatch slice or method disagree"],
     [starterFixtureStates, "`${prefix}observer`", "`${prefix}ledger`", "Missing or duplicate HTTP catalogue entry: GET /api/fixtures/ledger"],
     [starterFixture, "url.pathname === fixtureObserverAddress", "url.pathname === replacementAddress", "Stale HTTP catalogue notes: GET /api/fixtures/observer"],
   ])("detects source drift in %s", (file, before, after, diagnostic) => {
@@ -637,6 +653,92 @@ describe("HTTP endpoint catalogue", () => {
     expect(catalogue).toContain("| `GET /ready` |");
     expect(catalogue).toContain("| `HEAD /items/handbook` |");
     expect(catalogue).not.toContain("| `GET /healthz` |");
+  });
+
+  it("keeps the surviving profile when a shared page leaves one mount", () => {
+    const root = catalogueFixture();
+    replace(root, identityPolicy, '"/account",', '"/profile",');
+    const catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue).toMatch(/\| `HEAD \/profile` \| Identity:[^\n]+referenceIdentityPolicy\.ts/u);
+    expect(catalogue).toMatch(/\| `HEAD \/account` \| Subscription:[^\n]+subscriptionProfile\.ts/u);
+  });
+
+  it("derives the communications page path and method independently", () => {
+    const root = catalogueFixture();
+    replace(root, communications, 'page:"/admin/communications"', 'page:"/admin/inbox"');
+    replace(root, referenceHost, '["GET","HEAD"].includes(request.method', '["GET"].includes(request.method');
+    const catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue).toMatch(/\| `GET \/admin\/inbox` \| Communications:[^\n]+communications\.ts/u);
+    expect(catalogue).not.toContain("`HEAD /admin/inbox`");
+    expect(catalogue).toContain("`HEAD /subscribe`");
+  });
+
+  it("lists separate BFF methods when profiles share a path and purpose", () => {
+    const root = catalogueFixture();
+    replace(root, identityPolicy, '["/api/bff/customers/me", "GET"]', '["/api/bff/customers/me", "POST"]');
+    const catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue).toMatch(/\| `GET \/api\/bff\/customers\/me` \| Read the current customer identity \| Subscription[^\n]+ \|/u);
+    expect(catalogue).toMatch(/\| `POST \/api\/bff\/customers\/me` \| Read the current customer identity \| Identity[^\n]+ \|/u);
+  });
+
+  it("uses changed operations methods when the predicate and Allow agree", () => {
+    const root = catalogueFixture();
+    replace(root, referenceHost, 'req.method !== "GET"', 'req.method !== "POST"');
+    replace(root, referenceHost, 'sendMethodNotAllowed(decorated, ["GET"])', 'sendMethodNotAllowed(decorated, ["POST"])');
+    expect(renderHttpEndpointCatalogue(root)).toContain("`POST /api/bff/admin/platform/pipeline`");
+  });
+
+  it("uses the host prefix for every managed and store-owned action", () => {
+    const root = catalogueFixture();
+    replace(root, starterHost, "'/api/actions/'", "'/api/commands/'");
+    const catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue.match(/^\| `\/api\/commands\/[\w.]+` \|/gmu)).toHaveLength(79);
+    expect(catalogue).toContain("`POST /api/commands/<operation>`");
+    expect(catalogue).not.toMatch(/^\| `(?:POST )?\/api\/actions\//mu);
+  });
+
+  it("derives action and webhook verbs from their separate server guards", () => {
+    const root = catalogueFixture();
+    replace(root, starterHost, "if (request.method !== 'POST') { sendJson", "if (request.method !== 'PATCH') { sendJson");
+    let catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue).toContain("| PATCH path |");
+    expect(catalogue).toContain("`PATCH /api/actions/<operation>`");
+    expect(catalogue).toContain("`POST /api/webhooks/<provider>`");
+
+    replace(root, starterHost, "if (request.method !== 'POST') {\n", "if (request.method !== 'PUT') {\n");
+    catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue).toContain("`PUT /api/webhooks/{provider}`");
+    expect(catalogue).toContain("`PUT /api/webhooks/<provider>`");
+  });
+
+  it("tracks a provider entrypoint rename even when its neutral row is unchanged", () => {
+    const root = catalogueFixture();
+    const catalogue = renderHttpEndpointCatalogue(root);
+    renameSync(join(root, adapterTracking), join(root, "api/cron/replacement-tracking.ts"));
+    const renamed = renderHttpEndpointCatalogue(root);
+    expect(renamed).not.toBe(catalogue);
+    const digest = /sha256-[a-f0-9]{64}/u;
+    expect(renamed.replace(digest, "")).toBe(catalogue.replace(digest, ""));
+  });
+
+  it("derives provider cron guards from the delegated job and the managed sweep", () => {
+    const root = catalogueFixture();
+    replace(root, adapterTrackingOwner, 'req.method !== "GET" && req.method !== "POST"', 'req.method !== "PATCH"');
+    replace(root, adapterReconciliation, "return runManagedSweepCron({", 'return runManagedSweepCron({ allowedMethods: ["POST"],');
+    const catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue).toContain("| Refresh carrier shipment tracking | PATCH |");
+    expect(catalogue).toContain("| Reconcile email delivery state with its transport | POST |");
+    replace(root, adapterTrackingOwner, 'req.method !== "PATCH"', "false");
+    expect(() => renderHttpEndpointCatalogue(root)).toThrow(`Missing HTTP catalogue method guard in ${adapterTrackingOwner}`);
+  });
+
+  it.each([
+    [adapterWebhook, 'req.method === "OPTIONS"', 'req.method === "GET"', "GET early response at entrypoint · OPTIONS early response in handler"],
+    [adapterWebhookOwner, 'request.method === "OPTIONS"', 'request.method === "GET"', "OPTIONS early response at entrypoint · GET early response in handler"],
+  ])("reads the webhook early-return method in %s separately from signed delivery", (file, before, after, methods) => {
+    const root = catalogueFixture();
+    replace(root, file, before, after);
+    expect(renderHttpEndpointCatalogue(root)).toContain(`| Receive delivery events from an email transport | POST witnessed for delivery · ${methods} |`);
   });
 
   it("derives standalone methods and requires a note for a renamed neutral entrypoint", () => {
