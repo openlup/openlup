@@ -812,25 +812,12 @@ it.each(baseline.settings)("preserves starter discovery bytes for $key with only
   }
 });
 
-it("finds the existing sandbox renewal switch and observes its shipped disabled default", () => {
-  const goal = "enable scheduled sandbox subscription renewal";
-  const listed = runStarterSettings(starter, ["list", "--goal", goal, "--json"]);
-  expect(listed).toMatchObject({ exit: 0, stderr: "" });
-  expect(JSON.parse(listed.stdout).entries.map(({ key }: { key: string }) => key)).toEqual(["renewal.enabled"]);
-  const shown = runStarterSettings(starter, ["show", "renewal.enabled", "--json"]);
-  expect(shown).toMatchObject({ exit: 0, stderr: "" });
-  expect(JSON.parse(shown.stdout)).toMatchObject({
-    setting: { key: "renewal.enabled", change: { file: "owned/renewal.config.ts", symbol: "enabled" } },
-    observation: { state: "file", configuration: "supplements", value: false },
-  });
-});
-
 const newStarterCheckKeys = [
   "checkout.initialPaymentWindow", "checkout.recoveryLinkPolicy", "checkout.waveWindows",
   "legal.returnsDays", "market", "market.localePolicy", "offer.maxUnits", "offer.minUnits", "offer.shippingMinor",
   "offer.subscriptionRoundingQuantumMinor", "orderControls.holdReasons", "pricing.minimumProductPayableMinor",
   "purchase.attemptLimits", "purchase.contact", "purchase.tax.vatRateBps",
-  "quote.acquisition.graduationCadenceDays", "renewal.enabled", "renewal.notices.localePolicy", "renewal.recovery",
+  "quote.acquisition.graduationCadenceDays", "renewal.notices.localePolicy", "renewal.recovery",
   "renewal.retryBackoffHours", "renewal.subscriptionCare.actions", "renewal.subscriptionCare.notices",
   "renewal.subscriptionCare.pausePresets", "renewal.subscriptionCare.recovered.windowSeconds",
   "renewal.subscriptionCare.retention", "renewal.subscriptionCare.terms", "returns.reasons",

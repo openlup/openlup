@@ -133,20 +133,6 @@ export function createSettingsBindings({ db, configuration }: {
         },
       },
     },
-    'renewal.enabled': {
-      value: config.renewal?.enabled,
-      location: { file: 'owned/renewal.config.ts', symbol: 'enabled' },
-      descriptor: {
-        domain: 'subscriptions',
-        goal: 'Enable scheduled sandbox subscription renewal to run the first renewal after a subscription purchase.',
-        schema: z.boolean(),
-        effect: {
-          appliesTo: 'An explicit renewal invocation may process due sandbox renewals in this configuration. Paid-order mail runs whether renewal is enabled or disabled.',
-          frozenOn: [],
-          impact: 'operations',
-        },
-      },
-    },
     'renewal.retryBackoffHours': {
       value: config.renewal?.retryBackoffHours,
       location: { file: 'owned/renewal.config.ts', symbol: 'retryBackoffHours' },

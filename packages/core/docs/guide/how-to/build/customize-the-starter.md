@@ -1395,17 +1395,10 @@ entries or refuses with `starter_database_retry_budget`: database guards exhaust
 on attempt four. This does not install a provider ladder; provider-recorded
 failures retain the SQL default `[24,72,168]` hours described under
 [durable retry timing](../../concepts/subscriptions.md#durable-retry-timing).
-Renewal is disabled by default. Paid-order mail runs in either configuration.
-From the application directory, find the owned switch with
-`npm run settings -- list --goal 'enable scheduled sandbox subscription renewal' --json`.
-Use `npm run settings -- show renewal.enabled --json` to check the selected
-configuration. Set `enabled: true` in the selected configuration's
-`owned/renewal.config.ts` before invoking the renewal command above. This
-changes sandbox processing on the next explicit invocation. A purchase must
-complete payment and reach its scheduled cycle before it is eligible.
-Use an isolated demonstration and a successful sandbox outcome to read back
-one paid renewal and its later cycle date. Running the pass again before that
-date must leave the count of renewal orders unchanged.
+Renewal is disabled by default; paid-order mail still
+runs in that case. Keep renewal and care lease durations within the validator's
+bounds. The native job ledger and session exclusion prevent overlapping renewal
+or care invocations for the same selection.
 
 Append `--diagnostics` to the renewal command to see `disabled`, `busy`, `idle`,
 `completed`, `refused` or `row_failure` and the existing run counts. A retry
@@ -1421,9 +1414,6 @@ result can also include a `reason` and `nextStep`.
 | `provider_attempt_missing` or `prepared_attempt_mismatch` | Review the prepared and active attempt identities before applying any provider result. |
 | `recovery_requires_review` | Review the existing recovery before authorizing a new attempt. |
 | `retry_row_failed` | Inspect the local renewal-job failure and rerun after resolving its cause. |
-
-Keep renewal and care lease durations within the validator's bounds. The native job ledger and session exclusion prevent overlapping renewal
-or care invocations for the same selection.
 
 For recovery links, pass `--port` when the host uses a nondefault port;
 a configured `publicOrigin` takes precedence. Care links also use that configured
