@@ -2,11 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { argv, env, execPath, stdin, stdout, stderr } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
-import { applicationRoot } from '../client-unit.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   accountId, CardRejection, credentialRefusal, integrityRefusal, openTestProvider, sdkVersion,
   type VerifiedTestProvider,
@@ -287,7 +286,9 @@ export async function runChild(args: string[], { interactive = stdin.isTTY === t
   try {
     const provider = await open({ secretKey, accountRef }, { record: entry => witness.note(entry) });
     version = field(provider, 'apiVersion', text);
-    const origin = JSON.parse(await readFile(resolve(applicationRoot, '.starter-origin.json'), 'utf8'));
+    const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+    const appDir = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;
+    const origin = JSON.parse(await readFile(resolve(appDir, '.starter-origin.json'), 'utf8'));
     requireCard(origin.mode === 'candidate' && /^\d+\.\d+\.\d+$/u.test(origin.setVersion));
     release = origin.setVersion;
     await qualifyCard(provider.card, witness, url => output('Open ' + url + ' in your browser.\n'), signal.signal);

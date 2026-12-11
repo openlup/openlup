@@ -11,8 +11,8 @@ import { CatalogDefinitionInstallError, catalogPackInstallIssues, catalogPackIss
   installCatalogDefinitions, withCatalogPublicationRules, type CatalogPackInput, type CatalogProductTypeInput } from '@openlup/platform/catalog';
 import { constants, readFileSync } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
-import { applicationRoot } from '../client-unit.mjs';
+import { basename, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readQuoteAcceptanceKeyring } from '../host/quote-secret.ts';
 import { mountedRuntimeLine, runtimeMounted } from '../host/runtime-database.ts';
 import { demonstrationMarker, demonstrationMarkerQuery, isDemonstrationMarker } from '../host/demonstration-marker.ts';
@@ -617,8 +617,10 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
     const status = await runner.status();
     if (status.pending.length) throw new Error('starter_installation_incomplete');
     if (runtimePassword) await provisionRuntimeVerifier(bootstrap, runtimePassword);
+    const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+    const appDir = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;
     await provisionDemonstrationPublicationPassword(bootstrap,
-      resolve(applicationRoot, '.context/catalogue-builds/.publication-password'));
+      resolve(appDir, '.context/catalogue-builds/.publication-password'));
     progress.write(JSON.stringify({ migrations: status.applied.length, newlyApplied: applied.applied.length }) + '\n');
   }, () => bootstrap.end());
   const connection = new pg.Client({ host: socket, database, user: installRole });

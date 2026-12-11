@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -284,6 +285,11 @@ function skeletonManagedContent(path, content) {
       "new URL('../../owned/client/dist-server/entry-server.js', import.meta.url)",
     );
   }
+  if (path === 'Dockerfile') {
+    return content
+      .replaceAll('node client-unit.mjs', 'node _managed/client-unit.mjs')
+      .replaceAll('"host/server.ts"', '"_managed/host/server.ts"');
+  }
   if (path === 'client/main.ts') return operatorOnlyClientMain;
   if (path === 'vite.config.ts') {
     return content.replace(
@@ -425,7 +431,8 @@ export async function extractSkeleton({ source, target, provenance, application,
   }
 
   // 3. Copy AGENTS.md and public/media/*
-  const agentsSource = ownership.sourceMappings?.['AGENTS.md'] ?? 'AGENTS.md';
+  const mappedAgents = ownership.sourceMappings?.['AGENTS.md'];
+  const agentsSource = mappedAgents && existsSync(resolve(source, mappedAgents)) ? mappedAgents : 'AGENTS.md';
   await copyFile(resolve(source, agentsSource), resolve(target, 'AGENTS.md'));
   for (const media of ownership.owned.filter(item => item.startsWith('public/media/'))) {
     const dest = resolve(target, media);
@@ -460,7 +467,8 @@ export async function extractSkeleton({ source, target, provenance, application,
   // 5. Materialize _managed/** and root wrappers through the same projection used by upgrades
   const rawManagedFiles = {};
   for (const path of ownership.managed) {
-    const originPath = ownership.sourceMappings?.[path] ?? path;
+    const mapped = ownership.sourceMappings?.[path];
+    const originPath = mapped && existsSync(resolve(source, mapped)) ? mapped : path;
     const origin = resolve(source, originPath);
     rawManagedFiles[path] = readManagedFile
       ? await readManagedFile(path, origin)
