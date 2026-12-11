@@ -125,6 +125,7 @@ export function evaluateObservedStorefrontFlow(
     return (template?.replaceAll("{width}", String(width ?? "")) ?? recheck).replaceAll("{scenario}", scenario);
   };
   const evidence = new Map<string, Evidence>();
+  const admittedExpectedSlots = new Set<string>();
   for (const [id, verdict] of newest) {
     const { scenario, tier, profile, channel, width, result, control, harness } = verdict;
     const observers = compatibleObservers(tier);
@@ -132,7 +133,13 @@ export function evaluateObservedStorefrontFlow(
     const expected = requiredTier?.scenarios.find(item => item.id === scenario);
     const requiredChannel = descriptor.channels.find(item => item.id === channel);
     const effectiveWidths = requiredTier?.widths ?? requiredChannel?.widths;
-    const requiredWidth = requiredChannel && (effectiveWidths ?? [undefined]).some(value => value === width);
+    const admittedWidths = requiredChannel?.widths || requiredTier?.widths
+      ? [...new Set([...(requiredChannel?.widths ?? []), ...(requiredTier?.widths ?? [])])]
+      : undefined;
+    const requiredWidth = requiredChannel && (admittedWidths ?? [undefined]).some(value => value === width);
+    if (expected && requiredChannel && requiredWidth && configurations.includes(profile)) {
+      admittedExpectedSlots.add(id);
+    }
     const freshness = !build?.clients.length || !build.packages.length ? "unknown" : sameStorefrontBuild(verdict.build, build) ? "current" : "stale";
     const place = `${scenario} at ${tier} for ${profile} via ${channel}${width === undefined ? "" : ` at ${width}px`}`;
     const refuse = (observed: string, cause: string, fix: string, recheckWidth = width): Finding =>
@@ -243,7 +250,7 @@ export function evaluateObservedStorefrontFlow(
   }
   const plantedDefects: StorefrontFlowReadiness["plantedDefects"] = [...evidence.entries()].flatMap(([id, item]) => {
     const { scenario, tier, profile, channel, width, control } = item;
-    if (!requiredSlots.has(id) || item.freshness !== "current" || control.kind === "none") return [];
+    if ((!requiredSlots.has(id) && !admittedExpectedSlots.has(id)) || item.freshness !== "current" || control.kind === "none") return [];
     const controlResult = !control.applied ? "not_planted"
       : vacuousProgress(newest.get(id)!) ? "not_caught" : item.refusal ? "unconfirmed" : "caught";
     return [{ scenario, tier, profile, channel, ...(width === undefined ? {} : { width }), control, result: controlResult }];
