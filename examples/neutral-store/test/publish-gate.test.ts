@@ -8,9 +8,86 @@ import { join, resolve } from 'node:path';
 import { env } from 'node:process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { chromium } from '@playwright/test';
 import { loadProofConfigurations, readStorefrontProof, startFixtureHost } from '../browser/storefront-proof-kit.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+
+function hasPlaywrightChromium(): boolean {
+  try {
+    return existsSync(chromium.executablePath());
+  } catch {
+    return false;
+  }
+}
+
+async function writeBrowserlessPlaywrightCliShim(targetCliJs: string): Promise<void> {
+  const shim = [
+    "'use strict';",
+    "const assert = require('node:assert/strict');",
+    "const { createRequire } = require('node:module');",
+    "const { join } = require('node:path');",
+    "const { argv, cwd, env } = require('node:process');",
+    "const { pathToFileURL } = require('node:url');",
+    "(async () => {",
+    "  const appRoot = cwd();",
+    "  const targetUrl = env.OPENLUP_STOREFRONT_TARGET_URL;",
+    "  assert.ok(targetUrl, 'expected OPENLUP_STOREFRONT_TARGET_URL');",
+    "  const { installExternalGateImportGuard } = await import(pathToFileURL(join(appRoot, 'browser/external-gate-guard.ts')).href);",
+    "  installExternalGateImportGuard(appRoot, true);",
+    "  const [configRes, statesRes] = await Promise.all([fetch(targetUrl + '/api/config'), fetch(targetUrl + '/api/fixtures/states')]);",
+    "  assert.equal(configRes.status, 200);",
+    "  assert.equal(statesRes.status, 200);",
+    "  const grepFlag = argv.indexOf('--grep');",
+    "  const pattern = grepFlag >= 0 ? (argv[grepFlag + 1] || '') : '';",
+    "  const match = /^storefront proof ([a-z0-9_]+) at ([0-9]+)\\$$/u.exec(pattern);",
+    "  assert.ok(match, 'expected --grep storefront proof <scenario> at <width>, got: ' + pattern);",
+    "  const scenarioId = match[1];",
+    "  const width = Number(match[2]);",
+    "  const kit = await import(pathToFileURL(join(appRoot, 'browser/storefront-proof-kit.ts')).href);",
+    "  const testingPath = createRequire(join(appRoot, 'package.json')).resolve('@openlup/platform/storefront/testing');",
+    "  const { storefrontScenarios } = await import(pathToFileURL(testingPath).href);",
+    "  const scenario = storefrontScenarios.find((item) => item.id === scenarioId);",
+    "  assert.ok(scenario, 'unknown scenario: ' + scenarioId);",
+    "  const expected = kit.expectedStorefrontResult(scenario, kit.fixtureOutcomes);",
+    "  const proof = await kit.readStorefrontProof(appRoot, 'fixture_preview', undefined, targetUrl);",
+    "  const identity = await kit.storefrontBuildIdentity(appRoot, proof, undefined, 'fixture_preview');",
+    "  const runId = 'browserless-gate-' + scenarioId;",
+    "  const verdict = {",
+    "    formatVersion: 1, runId, completedAt: '2029-01-15T00:00:00.000Z',",
+    "    scenario: scenarioId, tier: 'fixture_preview', profile: proof.configuration, channel: 'browser_ui', width,",
+    "    result: expected.result,",
+    "    control: { kind: scenario.control.kind, ...(scenario.control.kind === 'omit_action' ? { action: scenario.control.action } : {}), negates: scenario.control.negates ?? null, applied: scenario.control.kind !== 'none' },",
+    "    stimulus: {}, steps: [], findings: [],",
+    "    build: identity.build,",
+    "    harness: { runnerVersion: identity.harness.runnerVersion, catalogueVersion: 1, adapter: { kind: 'default', fields: [], digest: null }, autoProgress: proof.proofFile.autoProgress ?? [], observer: 'fixture', declaredOutcomes: expected.declared },",
+    "    durations: { totalMs: 10, byPhase: {} },",
+    "  };",
+    "  await kit.writeStorefrontVerdict(appRoot, verdict);",
+    "  await kit.recordStorefrontRun(appRoot, env.OPENLUP_STOREFRONT_PROOF_RUN, { runId, scenario: scenarioId, width, configuration: proof.configuration, tier: 'fixture_preview' });",
+    "})().catch((error) => { console.error(error); process.exitCode = 1; });",
+  ].join('\n') + '\n';
+  await writeFile(targetCliJs, shim, { mode: 0o755 });
+}
+
+async function linkRunnerNodeModules(rootModules: string, runnerApp: string, browserlessShim: boolean): Promise<void> {
+  const targetModules = join(runnerApp, 'node_modules');
+  if (!browserlessShim) {
+    await symlink(rootModules, targetModules, 'dir');
+    return;
+  }
+  await mkdir(join(targetModules, '@playwright', 'test'), { recursive: true });
+  for (const entry of await readdir(rootModules)) {
+    if (entry !== '@playwright') await symlink(join(rootModules, entry), join(targetModules, entry));
+  }
+  for (const entry of await readdir(join(rootModules, '@playwright'))) {
+    if (entry !== 'test') await symlink(join(rootModules, '@playwright', entry), join(targetModules, '@playwright', entry));
+  }
+  for (const entry of await readdir(join(rootModules, '@playwright', 'test'))) {
+    if (entry !== 'cli.js') await symlink(join(rootModules, '@playwright', 'test', entry), join(targetModules, '@playwright', 'test', entry));
+  }
+  await writeBrowserlessPlaywrightCliShim(join(targetModules, '@playwright', 'test', 'cli.js'));
+}
 
 test('external publish gate CLI refuses malformed --target-url and missing --database-url', () => {
   for (const invalid of ['ftp://127.0.0.1:4321', 'http://user:pass@127.0.0.1:4321', 'https://preview.example.com/path?a=1']) {
@@ -79,7 +156,8 @@ test('external --target-url fixture gate proves a live running host even when ru
         await cp(join(root, dir), join(runnerApp, dir), { recursive: true });
       }
       const rootModules = existsSync(join(root, 'node_modules', 'pg')) ? join(root, 'node_modules') : resolve(root, '../../node_modules');
-      await symlink(rootModules, join(runnerApp, 'node_modules'), 'dir');
+      const useBrowser = hasPlaywrightChromium();
+      await linkRunnerNodeModules(rootModules, runnerApp, !useBrowser);
 
       const poison = "throw new Error('poisoned_merchant_code_imported');\n";
       for (const file of ['store.config.ts', 'market.config.ts', 'acquisition-addresses.ts', 'copy.ts', 'payment-rail.ts']) {
@@ -124,6 +202,25 @@ test('external --target-url fixture gate proves a live running host even when ru
       });
       assert.equal(nonFlowRun.status, 0, `${nonFlowRun.stdout}\n${nonFlowRun.stderr}`);
       assert.match(nonFlowRun.stdout, /Publish gate \(fixture_preview\): admitted \(supplements\)/u);
+
+      if (useBrowser) {
+        // Also exercise the browserless CI fallback path locally so bare-runner environments stay verified.
+        await rm(join(runnerApp, 'node_modules'), { recursive: true, force: true });
+        await linkRunnerNodeModules(rootModules, runnerApp, true);
+        const shimRun = spawnSync(process.execPath, [
+          'lifecycle.mjs', 'proof', 'fixture',
+          '--scenario', 'stale_quote',
+          '--width', '1280',
+          '--target-url', host.origin,
+        ], {
+          cwd: runnerApp,
+          env: { ...env },
+          encoding: 'utf8',
+          timeout: 60_000,
+        });
+        assert.equal(shimRun.status, 0, `${shimRun.stdout}\n${shimRun.stderr}`);
+        assert.match(shimRun.stdout, /Publish gate \(fixture_preview\): admitted \(supplements\)/u);
+      }
     } finally {
       await host.close();
     }
