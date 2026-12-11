@@ -13,26 +13,26 @@ The foundation of OpenLup: open-source, subscription-first commerce for physical
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/AGENTS.md)
 
-## What's new in 1.9.0
+## What's new in 1.12.0
 
-- `@openlup/core/payment` fails closed with `amount_mismatch` on amountless `payment.refunded` events, and `openlup-context` improves guide ranking, exact public symbol lookup, and opt-in guide-to-source navigation (`--package-code`).
-- The reader guide documents the 3-tier provider recipe architecture and folds browser checkout-flow guidance into `resume-checkout-in-the-browser.md`; the starter wires `ownedPaymentAdapters`, strengthens recovery lineage and action fences, honors all `paidStatuses`, ships a default buyer UI stylesheet with review disclosures and `SafeOrder` payment/recovery totals, and trims maintainer-only sections from its README.
+- The reader guide documents `openlup settings diff`, CLI-only `openlup settings apply`, the experimental `defineAppSetting` and `bindInstalledSettings` helpers, the promoted stable `@openlup/platform/storefront` and `@openlup/platform/marketing` exports, and the starter's `owned` `package.json`, host provider slot (`owned/host-mount.ts`), and installed-settings bindings.
+- `@openlup/core` keeps its stable runtime exports and SQL unchanged as part of the matching `1.12.0` set.
 
-Read [Upgrading to 1.9.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-9-0.md) before you upgrade.
+Read [Upgrading to 1.12.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-12-0.md) before you upgrade.
 
-## What's new in 1.8.0
+## What's new in 1.11.0
 
-- The starter validates the input and serialized success contracts for all managed actions and runs the owned checkout client through the shared checkout flow.
-- `@openlup/core` keeps its stable 1.7.0 runtime and kernel exports unchanged as part of the matching 1.8.0 set.
+- The reader guide updates the managed-SQL restore runbook (`run-managed-sql-on-plain-postgresql.md`) to use libpq service names, Auth ledger admission, collation-version/extension/provider-setting/routine-body checks, and documents account timeline anchors and fixture states; the starter serves owned account, sign-in, repair and terms views and a buyer-clean checkout summary.
+- `@openlup/core` keeps its stable runtime exports unchanged as part of the matching `1.11.0` set.
 
-Read [Upgrading to 1.8.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-8-0.md) before you upgrade.
+Read [Upgrading to 1.11.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-11-0.md) before you upgrade.
 
-## What's new in 1.7.0
+## What's new in 1.10.0
 
-- The starter validates its typed account, catalogue, quote and checkout action contracts.
-- A store-owned React and Vite client can build and run from the application root install, and `./lifecycle scaffold client` copies checkout, payment status and recovery into it.
+- `openlup-context repo` adds offline context lookup for source checkouts, and the reader guide documents pre-checkout quote views, `@openlup/platform/blob/gcs`, and the starter's quote flow UI.
+- `@openlup/core` keeps its stable runtime exports unchanged as part of the matching `1.10.0` set.
 
-Read [Upgrading to 1.7.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-7-0.md) before you upgrade.
+Read [Upgrading to 1.10.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-10-0.md) before you upgrade.
 
 ## Which `@openlup/*` package do I need?
 

@@ -14,35 +14,28 @@ The server runtime of OpenLup, open-source subscription-first commerce for physi
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/platform/AGENTS.md)
 
-## What's new in 1.9.0
+## What's new in 1.12.0
 
-- **External fraud, dispute, returns & helpdesk ports:** Vendor-neutral `ExternalFraudPort` and `DisputeAutomationPort` on `./risk*`, `ReturnsPort` on `./fulfillment*` (`./commerce/server`), and `HelpdeskPort` on `./account-support*`, each with offline conformance runners.
-- **Storefront anchors, tier widths & owned handoff:** `storefrontAnchor.value`, `StorefrontValueName`, `PurchaseContinuationBindings`, and `isLateCreatePending` on `./storefront`, per-tier viewport `widths` on `StorefrontFlowDescriptor`, and managed-to-owned preservation in `planAppUpgrade`/`applyAppUpgrade`.
-- **Reliability, blob pagination & SQL fixes:** Full multi-page `VercelBlobStorage.listDetailed(prefix)` pagination, three additive native platform SQL migrations (`20261207120000`, `20261207130000`, `20261207140000`) and two managed forwards (`20261207120001`, `20261207140001`), plus fixes across inventory settlement reservations, catalogue tax-class withdrawals and tax-exclusive pricing, subscription dunning/stock-wait/clocks, Node HTTP malformed URL containment, customer recovery conflicts, and promotion-code sub-floor carts.
+- **Declarative self-service settings CLI & DX helpers:** Added read-only `openlup settings diff`, CLI-only `openlup settings apply` (`--dry-run`, `--expected-revision`, `--export-sql --rail native|managed`, `pg_catalog` rail probing, and kill-switch protection while keeping `openlup settings mcp` strictly read-only), `--database-url-file`, `check --all-configurations`, and `@experimental defineAppSetting`, `bindInstalledSettings`, and `SettingWriter` on `./operations/server`.
+- **Subscriptions & settings catalogue coverage:** Added `@experimental AutomaticRenewalRunDeps.taxDeferralCapMs`, widened `SubscriptionSaveOfferPresentation` `pausePreset` with `"2_months"`, and added `subscriptions.renewalTaxDeferralCapHours` and `identity.operatorInvitationTtlSeconds` to `settings-catalog.json` (84 packaged entries).
+- **Promoted storefront/marketing contracts & publish gate:** Promoted display-amount, quote-view/session, and subscription action-availability exports on `./storefront` plus `productWithOffersLd` on `./marketing` to stable; added `@experimental evaluateStorefrontPublishGate` on `./lifecycle` and admitted optional declared channel widths in `evaluateStorefrontFlow`. Ships no SQL migration.
 
-Read [Upgrading to 1.9.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-9-0.md) before you upgrade.
+Read [Upgrading to 1.12.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-12-0.md) before you upgrade.
 
-## What's new in 1.8.0
+## What's new in 1.11.0
 
-- **Mixed-VAT catalogue & invoicing:** Governed catalogue drafts (`schemaVersion: 4`) and publications (`schemaVersion: 3`) support optional per-product `taxClass` and per-SKU `taxClassOverride` after applying `20261206194000_catalog_sku_product_tax_class_override.sql`. `postgresInvoiceStore` adds opt-in `localDocumentTaxMode: "captured_inclusive_vat"` and `projectPostgresTaxInclusiveInvoicePositions` for tax-inclusive single-rate and mixed-VAT invoice projection.
-- **Server-side conversion events:** Vendor-neutral `ConversionEventPort`, browser-safe consent/payload helpers, SHA-256 PII normalization helpers (`./marketing/server`), and the new `@openlup/platform/marketing/testing` conformance runner.
-- **SMS & marketing sync:** `SmsTransport` contract, E.164 guards, `MarketingSync` SMS/phone extensions (`ProfileProjection.phone`, `ConsentPushRequest.payload.channel`), and offline conformance runners on `./communications/testing`.
-- **Payment adapter US hardening:** `"ach"` in `PaymentMethodFamily`, widened `refundCreate` and `authorizationCaptureSplit` capabilities with optional `createRefund?` / `captureAuthorization?`, `event-delta` refund conformance, and `"hmac-sha1"` in `RECIPE_SCHEMA_V1`.
-- **Carrier tracking & address validation:** `CarrierTrackingPort` and `AddressValidationPort` on `./shipping` / `./shipping/contracts` with offline conformance runners on `./shipping/testing`.
-- **Recipe CLI:** `openlup recipe doctor` and read-only `openlup recipe mcp` for recipe provenance, seam verification and provider planning.
+- **Stale hosted renewal protection:** Added optional `HostedRenewalDue.retryAttempt` and `RENEWAL_SELECTION_STALE_REASON` so hosted renewal refuses stale due selections before any write.
+- **Account timeline states, storefront anchors & decimal formatting:** Added canonical account timeline states/anchors on `./storefront/testing`, `formatDecimalAmount` and open lifecycle/action unions on `./storefront`, and made `createQuoteSession().getSnapshot()` a pure projection.
+- **Settings catalogue & MCP hardening:** Added `market.minimumProductPayableMinor`, connected `show` reader for `subscriber_winback_policy`, and detached POSIX process-group teardown in `openlup settings mcp`. Ships no SQL migration.
 
-Read [Upgrading to 1.8.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-8-0.md) before you upgrade.
+Read [Upgrading to 1.11.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-11-0.md) before you upgrade.
 
-## What's new in 1.7.0
+## What's new in 1.10.0
 
-- The experimental `@openlup/platform/subscriptions/retention` entry gives browser code the cancellation-offer policy, pause vocabularies and strict parsing of managed account retention rows.
-- `buildSubscriptionInventoryForecast` restores its 1.5.1 input read order.
-- Fulfillment dispatch recipients accept an optional `subdivision` for state, province or region codes.
-- The experimental `@openlup/platform/recipe-guardrails` entry validates provider recipe manifests (v1.1) and CSP manifests and ships the recipe lint rules.
-- Inclusive composed quotes (`DbBackedCommerceQuotePortV2Deps`) can pin per-SKU VAT class rates after you apply the matching platform migration.
-- Mixed-VAT order drafts and order history accept order-total discounts after you apply the matching forward migration; quotes allocate them only when you pass `mixedVatOrderDiscounts: "allocate"`.
+- **Signed Cloud Storage uploads:** Added experimental `@openlup/platform/blob/gcs` for create-only, exact-length, or capped signed GCS uploads (`blob.signedUploadConstraints`).
+- **Pre-checkout quote sessions & continuation stability:** Promoted purchase continuation to stable, added quote sessions/views and display amounts on `./storefront`, and refused stale request clocks in subscription pause writes (one additive native SQL migration and one managed forward).
 
-Read [Upgrading to 1.7.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-7-0.md) for storefront test-support and starter changes.
+Read [Upgrading to 1.10.0](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-10-0.md) before you upgrade.
 
 ## Which `@openlup/*` package do I need?
 

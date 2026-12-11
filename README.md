@@ -20,7 +20,7 @@ boundaries, typed ports and executable contract checks.
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.9.0.
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.11.0.
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath classifications.
 The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
@@ -44,7 +44,7 @@ on `@openlup/platform/lifecycle`, admits optional declared channel widths in
 with a host provider slot and installed-settings bindings (shipping no SQL migration).
 See the [1.12.0 upgrade notes](packages/core/docs/guide/upgrade/v1-12-0.md).
 
-The prepared 1.11.0 set adds the optional `retryAttempt` on `HostedRenewalDue`
+The 1.11.0 set adds the optional `retryAttempt` on `HostedRenewalDue`
 so the hosted renewal mechanism refuses a stale due selection
 (`renewal_selection_stale`) before any write instead of preparing the next
 dunning retry rung early, adds account timeline states, storefront anchors and
@@ -58,7 +58,7 @@ subscription offer prices on the product page and a buyer-clean checkout and
 payment status in the starter (shipping no SQL migration).
 See the [1.11.0 upgrade notes](packages/core/docs/guide/upgrade/v1-11-0.md).
 
-The prepared 1.10.0 set adds the experimental `@openlup/platform/blob/gcs`
+The 1.10.0 set adds the experimental `@openlup/platform/blob/gcs`
 entry for create-only, exact-length or capped signed Cloud Storage uploads,
 adds experimental quote sessions, quote views and display amounts on
 `@openlup/platform/storefront`, promotes purchase continuation to stable, adds

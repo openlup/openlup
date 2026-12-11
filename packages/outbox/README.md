@@ -13,17 +13,17 @@ The durable event rail of OpenLup, open-source subscription-first commerce for p
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/outbox/AGENTS.md)
 
-## What's new in 1.9.0
+## What's new in 1.12.0
 
-Outbox ships the same API, runtime and SQL as 1.8.0. Install it at the same exact version as the other OpenLup packages you use. Follow the [1.9.0 upgrade guide](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-9-0.md) for set-wide changes.
+Outbox ships the same API, runtime and SQL as 1.11.0. Install it at the same exact version as the other OpenLup packages you use. Follow the [1.12.0 upgrade guide](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-12-0.md) for set-wide changes.
 
-## What's new in 1.8.0
+## What's new in 1.11.0
 
-Outbox ships the same API, runtime and SQL as 1.7.0. Install it at the same exact version as the other OpenLup packages you use. Follow the [1.8.0 upgrade guide](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-8-0.md) for set-wide changes.
+Outbox ships the same API, runtime and SQL as 1.10.0. Install it at the same exact version as the other OpenLup packages you use. Follow the [1.11.0 upgrade guide](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-11-0.md) for set-wide changes.
 
-## What's new in 1.7.0
+## What's new in 1.10.0
 
-Outbox ships the same API, runtime and SQL as 1.6.0. Install it at the same exact version as the other OpenLup packages you use. Follow the [1.7.0 upgrade guide](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-7-0.md) for set-wide changes.
+Outbox ships the same API, runtime and SQL as 1.9.0. Install it at the same exact version as the other OpenLup packages you use. Follow the [1.10.0 upgrade guide](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/docs/guide/upgrade/v1-10-0.md) for set-wide changes.
 
 ## Which `@openlup/*` package do I need?
 
