@@ -127,6 +127,7 @@ export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 export { quoteSessionFlow } from "./quoteSessionFlow.js";
 export { evaluateStorefrontFlow, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
 export { evaluateStorefrontPublishGate, type StorefrontPublishGateFinding, type StorefrontPublishGateInput, type StorefrontPublishGateReport, } from "./storefrontPublishGate.js";
+export { STOREFRONT_AST_GREP_RULES, createStorefrontEslintConfig, type StorefrontAstGrepRule, type StorefrontEslintConfigOptions, type StorefrontEslintFlatConfigEntry, type StorefrontEslintRule, } from "./storefrontGuardrails.js";
 ```
 ## dist/lifecycle/postgresInstallQualification.d.ts
 
@@ -362,6 +363,106 @@ export declare function evaluateStorefrontFlow(descriptor: StorefrontFlowDescrip
 }): StorefrontFlowReadiness;
 /** @internal */
 export declare function evaluateObservedStorefrontFlow(descriptor: StorefrontFlowDescriptor, input: Parameters<typeof evaluateStorefrontFlow>[1], judged: boolean): StorefrontFlowReadiness;
+```
+## dist/lifecycle/storefrontGuardrails.d.ts
+
+```ts
+/**
+ * Declarative ast-grep rule descriptor for merchant storefront client source.
+ *
+ * @experimental
+ */
+export interface StorefrontAstGrepRule {
+    readonly id: string;
+    readonly language: "typescript" | "tsx";
+    readonly severity: "error" | "warning";
+    readonly message: string;
+    readonly pattern: string;
+}
+/**
+ * Minimal ESTree node shape inspected by the packaged storefront ESLint rules.
+ *
+ * @experimental
+ */
+interface EstreeNode {
+    readonly type: string;
+    readonly name?: string;
+    readonly value?: unknown;
+    readonly operator?: string;
+    readonly source?: EstreeNode | null;
+    readonly callee?: EstreeNode;
+    readonly object?: EstreeNode;
+    readonly property?: EstreeNode;
+    readonly computed?: boolean;
+    readonly left?: EstreeNode;
+    readonly right?: EstreeNode;
+    readonly arguments?: readonly EstreeNode[];
+    readonly quasis?: readonly {
+        readonly value?: {
+            readonly cooked?: string;
+            readonly raw?: string;
+        };
+    }[];
+}
+interface EslintRuleContext {
+    report(descriptor: {
+        node: EstreeNode;
+        message: string;
+    }): void;
+}
+/**
+ * Pure ESTree ESLint rule compatible with ESLint 9 flat configuration.
+ *
+ * @experimental
+ */
+export interface StorefrontEslintRule {
+    readonly meta: {
+        readonly type: "problem" | "suggestion";
+        readonly docs: {
+            readonly description: string;
+        };
+    };
+    create(context: EslintRuleContext): Record<string, (node: EstreeNode) => void>;
+}
+/**
+ * Single ESLint 9 flat-configuration entry returned by {@link createStorefrontEslintConfig}.
+ *
+ * @experimental
+ */
+export interface StorefrontEslintFlatConfigEntry {
+    readonly name: string;
+    readonly files: readonly string[];
+    readonly ignores?: readonly string[];
+    readonly plugins: Readonly<Record<string, {
+        readonly rules: Readonly<Record<string, StorefrontEslintRule>>;
+    }>>;
+    readonly rules: Readonly<Record<string, "error" | "warn" | "off">>;
+}
+/**
+ * Options for {@link createStorefrontEslintConfig}.
+ *
+ * @experimental
+ */
+export interface StorefrontEslintConfigOptions {
+    readonly files?: readonly string[];
+    readonly ignores?: readonly string[];
+    readonly severity?: "error" | "warn";
+}
+/**
+ * Packaged deny-list ast-grep rules for merchant storefront client source.
+ *
+ * @experimental
+ */
+export declare const STOREFRONT_AST_GREP_RULES: readonly StorefrontAstGrepRule[];
+/**
+ * Build an ESLint 9 flat-configuration array enforcing deny-list storefront client boundaries.
+ *
+ * Allows `React.lazy(...)`, third-party UI packages, and ordinary non-monetary UI arithmetic.
+ *
+ * @experimental
+ */
+export declare function createStorefrontEslintConfig(options?: StorefrontEslintConfigOptions): readonly StorefrontEslintFlatConfigEntry[];
+export {};
 ```
 ## dist/lifecycle/storefrontProofFile.d.ts
 
