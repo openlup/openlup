@@ -161,16 +161,21 @@ export function resolveStoreMountInput(source: unknown): {
 }
 
 export async function loadStoreMount(
-  mountUrl: URL = new URL('../owned/host-mount.ts', import.meta.url),
+  loader?: () => Promise<{
+    storeOperations?: unknown;
+    providerBindings?: unknown;
+    providerWebhookRoutes?: unknown;
+  }>,
 ): Promise<StoreMount> {
   // The URL import lets stores typecheck without the optional owned mount.
-  if (!existsSync(mountUrl)) return { storeOperations: [], providerWebhookRoutes: [] };
+  const ownedMount = new URL('../owned/host-mount.ts', import.meta.url);
+  if (!loader && !existsSync(ownedMount)) return { storeOperations: [], providerWebhookRoutes: [] };
   try {
-    const mounted = await import(mountUrl.href) as {
+    const mounted = await (loader ? loader() : import(ownedMount.href) as Promise<{
       storeOperations?: unknown;
       providerBindings?: unknown;
       providerWebhookRoutes?: unknown;
-    };
+    }>);
     return {
       storeOperations: mounted.storeOperations,
       providerBindings: validateProviderBindings(mounted.providerBindings),

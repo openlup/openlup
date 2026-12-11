@@ -499,27 +499,21 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   });
   if (Object.hasOwn(from.files, "package.json") && !Object.hasOwn(to.files, "package.json")) phase("owned-manifest-reconciliation", () => {
     const manifestPath = join(app, "package.json");
-    if (pair.pristine) {
-      const targetBytes = Buffer.from(targetManifest);
-      writeFileSync(manifestPath, targetBytes);
-      owned["package.json"] = targetBytes;
-    } else {
-      const current = JSON.parse(readFileSync(manifestPath, "utf8"));
-      const target = JSON.parse(targetManifest);
-      for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const) {
-        if (target[section] || current[section]) {
-          const merged = { ...(current[section] ?? {}) };
-          for (const [pkg, version] of Object.entries(target[section] ?? {})) {
-            if (pkg.startsWith("@openlup/") || !Object.hasOwn(merged, pkg)) merged[pkg] = version;
-          }
-          current[section] = merged;
-        }
-      }
-      if (target.scripts || current.scripts) current.scripts = { ...(target.scripts ?? {}), ...(current.scripts ?? {}) };
-      const bytes = Buffer.from(JSON.stringify(current, null, 2) + "\n");
-      writeFileSync(manifestPath, bytes);
-      recordCustomization({ path: "package.json", bytes });
+    assert.equal(readFileSync(manifestPath, "utf8"), from.files["package.json"]);
+    if (!pair.pristine) {
+      const customized = JSON.parse(from.files["package.json"]!);
+      customized.scripts = { ...customized.scripts, "local:check": "node --version" };
+      const localBytes = Buffer.from(JSON.stringify(customized, null, 2) + "\n");
+      writeFileSync(manifestPath, localBytes);
+      assert.deepEqual(run("apply").applied, []);
+      assert.deepEqual(readFileSync(manifestPath), localBytes);
+      mkdirSync(join(app, "owned/upgrade-notes"), { recursive: true });
+      writeFileSync(join(app, "owned/upgrade-notes/client-package.json.txt"), localBytes);
+      recordCustomization({ path: "owned/upgrade-notes/client-package.json.txt", bytes: localBytes });
     }
+    const targetBytes = Buffer.from(targetManifest);
+    writeFileSync(manifestPath, targetBytes);
+    owned["package.json"] = targetBytes;
     assert.deepEqual(run("apply").applied, []);
     checkUpgradeFiles();
   });

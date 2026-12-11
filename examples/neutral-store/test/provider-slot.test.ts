@@ -130,7 +130,7 @@ test('providerWebhookRoutes receives exact rawBuffer without CSRF headers and va
     '',
   ].join('\n'));
   await assert.rejects(
-    () => loadStoreMount(pathToFileURL(badMountPath)),
+    () => loadStoreMount(() => import(pathToFileURL(badMountPath).href)),
     error => starterDiagnosticCode(error) === 'starter_store_mount_invalid' && /providerWebhookRoutes\[0\]/u.test(String(error)),
   );
 
