@@ -2414,6 +2414,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.10.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.10.0/package-lock.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.10.0/snapshot.json",
       "class": "public-output"
     },
@@ -2454,11 +2462,35 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.7.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.7.0/package-lock.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.7.0/snapshot.json",
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.8.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.8.0/package-lock.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.8.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.9.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.9.0/package-lock.json",
       "class": "public-output"
     },
     {

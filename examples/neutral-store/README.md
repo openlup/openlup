@@ -121,12 +121,17 @@ Start from the [demo store](https://github.com/openlup/demo-store) or use
 the starter carrier of your selected release:
 `release-inputs/openlup-core-v<version>/` beside this README on the default
 branch. Release 0.43.0 and every release from 1.1.0 have a carrier; 1.0.0 and
-releases before 0.43.0 do not. Its `manifest.json` and `package-lock.json` are
-committed only after the release is published and never change once added; a
-directory that holds only `snapshot.json` cannot be extracted. Without a
-carrier or its pair, start from the demo store. Fetch them from that default-branch path
-or from the input commit named in the next release's upgrade page or in the
-recipe below; never use a regenerated lock. The recipe below is historical. It
+releases before 0.43.0 do not. Check the carrier on the default branch for
+both `manifest.json` and `package-lock.json` before choosing an exact starter
+version. Packages can already be on npm while the starter directory still
+holds only the upgrade snapshot. The two installation files are committed
+after qualification and remain fixed. You can also use the original pair
+from the successful registry qualification run's `starter-carrier` artifact
+while it is retained. The demo store follows its own version pins.
+
+Fetch the pair from the default-branch path, the qualification artifact, or
+the input commit named in a later upgrade page or in the recipe below. Use
+the exact pair with the source archive of the release tag. The recipe below is historical. It
 selects `openlup-core-v0.43.0`, source commit
 `6facc3e72441ade5813397f65ac7edbe34fd1d0f`, and input commit
 `87dadb251b27b72a18718b08ac39951dd4f1fdd0`. The exact

@@ -1,11 +1,12 @@
 /** Builds and verifies starter carriers under release-inputs/ and preserves released carrier files. */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { documentationGit, resolveDocumentationBase } from "../documentation-git.ts";
+import { resolveNpmCli } from "../local-toolchain.mjs";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { decodeStrictUtf8, encodeStarterSnapshot, isStarterSnapshotPath, readStarterCarrierSnapshot, STARTER_SET_VERSION,
   starterSnapshotPaths } from "./starter-snapshot.ts";
@@ -18,6 +19,7 @@ const COMMAND = "node --experimental-strip-types scripts/packages/starter-carrie
 const REFRESH = `${COMMAND} refresh-prepared`;
 const VERIFY = `${COMMAND} verify-committed`;
 const VERIFY_PREPARED = `${VERIFY} --if-prepared`;
+const VERIFY_PUBLISHED_PAIRS = `${COMMAND} verify-published-pairs`;
 const CORE_MANIFEST = "packages/core/package.json";
 const EXTRACTION_INPUTS = [
   "examples/neutral-store", ":(exclude)examples/neutral-store/release-inputs", "scripts/packages/pack-manifest-input.ts",
@@ -173,6 +175,103 @@ function taggedSnapshotBlob(root: string, path: string): string | undefined {
     return match?.[1];
   } catch {
     return undefined;
+  }
+}
+
+export function assertTaggedStarterSnapshots(root: string): void {
+  const committed = carrierTree(root, "HEAD");
+  const tags = git(root, ["for-each-ref", "--format=%(refname:strip=2)", "refs/tags/openlup-core-v*"]);
+  for (const tag of tags.split("\n").filter(name => CARRIER_NAME.test(name))) {
+    const path = `${STARTER_CARRIER_ROOT}/${tag}/${SNAPSHOT}`;
+    const tagged = taggedSnapshotBlob(root, path);
+    const entry = committed.get(path);
+    if (tagged && (!entry || !regularBlob(entry) || tagged !== entry.oid))
+      refuse("starter_snapshot_differs", path, "the committed snapshot differs from its published tag",
+        "restore the snapshot and Platform digest from the published tag", `${COMMAND} check-tagged`);
+  }
+}
+
+/** Adds the original qualification bytes and their inventory entries in a contribution checkout. */
+export function prepareReleasedInputs(root: string, directory: string): boolean {
+  const name = basename(directory);
+  const match = CARRIER_NAME.exec(name);
+  if (!match) throw new Error(`Invalid starter-carrier artifact directory: ${name}`);
+  const destination = join(STARTER_CARRIER_ROOT, name);
+  const snapshot = join(destination, SNAPSHOT);
+  const tagged = taggedSnapshotBlob(root, snapshot);
+  const tagCommit = git(root, ["rev-parse", "--verify", `refs/tags/${name}^{commit}`]);
+  const published = readFileSync(join(root, snapshot));
+  if (!tagged || !published.equals(documentationGit(root, ["cat-file", "blob", tagged])) ||
+      !published.equals(readFileSync(join(directory, SNAPSHOT))))
+    throw new Error(`${name}: artifact and checkout must carry the exact snapshot from the published tag`);
+
+  const files = PAIR.map((file) => ({ path: join(destination, file), bytes: readFileSync(join(directory, file)) }));
+  const manifest = JSON.parse(files[0]!.bytes.toString("utf8"));
+  if (manifest.schemaVersion !== 2 || manifest.commit !== tagCommit)
+    throw new Error(`${name}: artifact manifest does not identify the published tag commit`);
+  const ownershipPath = join(root, "examples/neutral-store/ownership.json");
+  const cataloguePath = join(root, "config/openlup-publication-catalog.json");
+  const ownershipText = readFileSync(ownershipPath, "utf8");
+  const ownership = JSON.parse(ownershipText) as { sourceOnly: string[] };
+  const catalogueText = readFileSync(cataloguePath, "utf8");
+  const catalogue = JSON.parse(catalogueText) as { publicPaths: { path: string; class: string }[] };
+  const sourceOnly = (path: string) => path.slice("examples/neutral-store/".length);
+  const ownRows = (path: string) => ownership.sourceOnly.filter((entry) => entry === sourceOnly(path));
+  const publicRows = (path: string) => catalogue.publicPaths.filter((entry) => entry.path === path);
+  const hasInventory = (path: string) => ownRows(path).length === 1 &&
+    publicRows(path).length === 1 && publicRows(path)[0]!.class === "public-output";
+  const inventoryError = () => new Error(`${name}: release-input inventories disagree with the checkout`);
+
+  const present = files.filter(({ path }) => existsSync(join(root, path)));
+  if (present.length > 0) {
+    if (present.length !== files.length || present.some(({ path, bytes }) => !readFileSync(join(root, path)).equals(bytes)))
+      throw new Error(`${name}: existing release inputs differ from the qualified pair`);
+    if (![snapshot, ...files.map(({ path }) => path)].every(hasInventory)) throw inventoryError();
+    checkStarterCarrier(root, name);
+    return false;
+  }
+
+  if (!hasInventory(snapshot) || files.some(({ path }) => ownRows(path).length || publicRows(path).length))
+    throw inventoryError();
+  checkStarterCarrier(root, name);
+  const catalogueIndex = catalogue.publicPaths.findIndex(({ path }) => path === snapshot);
+  const snapshotLine = `    ${JSON.stringify(sourceOnly(snapshot))}`;
+  if (ownershipText.split(snapshotLine).length !== 2)
+    throw new Error(`${name}: expected a single source-only snapshot line in the starter inventory`);
+  const addedLines = files.map(({ path }) => `    ${JSON.stringify(sourceOnly(path))},\n`).join("");
+  const updatedOwnership = ownershipText.replace(snapshotLine, () => addedLines + snapshotLine);
+  catalogue.publicPaths.splice(catalogueIndex, 0, ...files.map(({ path }) => ({ path, class: "public-output" })));
+  const inventories = [
+    { path: ownershipPath, before: ownershipText, after: updatedOwnership },
+    { path: cataloguePath, before: catalogueText, after: `${JSON.stringify(catalogue, null, 2)}\n` },
+  ];
+  for (const { path } of inventories) accessSync(path, constants.W_OK);
+  const temporary = mkdtempSync(join(root, ".starter-inputs-"));
+  const undo: (() => void)[] = [];
+  try {
+    for (const { path, before, after } of inventories) {
+      const file = basename(path), mode = lstatSync(path).mode & 0o777;
+      writeFileSync(join(temporary, `${file}.old`), before, { mode });
+      writeFileSync(join(temporary, file), after, { mode });
+    }
+    for (const { path, bytes } of files) {
+      const staged = join(temporary, basename(path));
+      writeFileSync(staged, bytes);
+      linkSync(staged, join(root, path));
+      undo.push(() => unlinkSync(join(root, path)));
+    }
+    for (const { path } of inventories) {
+      const file = basename(path);
+      renameSync(join(temporary, file), path);
+      undo.push(() => renameSync(join(temporary, `${file}.old`), path));
+    }
+    checkStarterCarrier(root, name);
+    return true;
+  } catch (error) {
+    for (const restore of undo.reverse()) restore();
+    throw error;
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
   }
 }
 
@@ -627,11 +726,83 @@ export function verifyCommittedSnapshots(repository: string, log: (line: string)
 
 // ---------------------------------------------------------------------------------------------
 
+async function readPublishedCarrier(head: string, path: string): Promise<Buffer> {
+  const url = `https://raw.githubusercontent.com/openlup/openlup/${head}/${path}`;
+  const download = async () => {
+    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) throw new Error(`Public starter input ${path} at ${head}: HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  };
+  return download().catch(() => download());
+}
+
+function installPublishedStarter(app: string, work: string): void {
+  const userConfig = join(work, "empty-user.npmrc"), globalConfig = join(work, "empty-global.npmrc");
+  writeFileSync(userConfig, "");
+  writeFileSync(globalConfig, "");
+  execFileSync(process.execPath, [resolveNpmCli(), "ci", "--ignore-scripts", "--no-audit", "--fund=false", "--registry=https://registry.npmjs.org/"], {
+    cwd: app, timeout: 300_000, stdio: ["ignore", "pipe", "pipe"],
+    env: { PATH: isolatedConsumerEnv().PATH, npm_config_cache: join(work, "npm-cache"),
+      npm_config_userconfig: userConfig, npm_config_globalconfig: globalConfig },
+  });
+}
+
+/** Check the newly handed-off public pairs from the immutable pushed GitHub revision. */
+export async function verifyPublishedPairs(repository: string, base: string,
+  readPublished: (head: string, path: string) => Buffer | Promise<Buffer> = readPublishedCarrier,
+  install = installPublishedStarter): Promise<string[]> {
+  const comparison = resolveCarrierComparison(repository, base, VERIFY_PUBLISHED_PAIRS);
+  const paths = documentationGit(repository, ["diff", "--name-only", "-z", comparison.base, comparison.head, "--", STARTER_CARRIER_ROOT])
+    .toString("utf8").split("\0").filter(Boolean);
+  const tags = new Set<string>();
+  for (const path of paths) {
+    const [tag, file, extra] = path.slice(STARTER_CARRIER_ROOT.length + 1).split("/");
+    if (tag && extra === undefined && (file === MANIFEST || file === LOCK) && CARRIER_NAME.test(tag)) tags.add(tag);
+  }
+  for (const tag of tags) {
+    checkStarterCarrier(repository, tag);
+    const version = CARRIER_NAME.exec(tag)![1]!;
+    const revision = git(repository, ["rev-parse", "--verify", `refs/tags/${tag}^{commit}`]);
+    const work = mkdtempSync(join(tmpdir(), "openlup-public-starter-pair-"));
+    try {
+      for (const file of PAIR) {
+        const path = `${STARTER_CARRIER_ROOT}/${tag}/${file}`;
+        const committed = documentationGit(repository, ["show", `${comparison.head}:${path}`]);
+        const downloaded = await readPublished(comparison.head, path);
+        if (!downloaded.equals(committed))
+          refuse("starter_carrier_public_bytes_mismatch", path, "the public input differs from the pushed Git blob",
+            "check the exact pushed revision and restore its bytes", `${VERIFY_PUBLISHED_PAIRS} --base <commit>`);
+        writeFileSync(join(work, file), downloaded);
+      }
+      const archive = join(work, "archive");
+      archiveRevision(repository, revision, archive);
+      const snapshot = extract(work, archive, "released", version, revision, join(work, MANIFEST), join(work, LOCK));
+      const committedSnapshot = documentationGit(repository, ["show", `${comparison.head}:${STARTER_CARRIER_ROOT}/${tag}/${SNAPSHOT}`]);
+      const difference = snapshotBytesDifference(committedSnapshot, snapshot);
+      if (difference !== undefined) refuse("starter_snapshot_differs", `${tag}: ${difference}`, "the public pair must reproduce the committed tagged snapshot",
+        "restore the exact qualified release inputs", `${VERIFY_PUBLISHED_PAIRS} --base <commit>`);
+      const app = join(work, "store");
+      install(app, work);
+      const manifest = JSON.parse(readFileSync(join(work, MANIFEST), "utf8")) as { packages: { name: string; version: string }[] };
+      for (const { name, version: expected } of manifest.packages) {
+        const installed = JSON.parse(readFileSync(join(app, "node_modules", name, "package.json"), "utf8")) as { name?: string; version?: string };
+        if (installed.name !== name || installed.version !== expected)
+          refuse("starter_carrier_installed_set_mismatch", `${name}@${String(installed.version)}`, "npm ci must install the qualified set",
+            "check the published lock and package integrity", `${VERIFY_PUBLISHED_PAIRS} --base <commit>`);
+      }
+    } finally { rmSync(work, { recursive: true, force: true }); }
+  }
+  return [...tags];
+}
+
 const USAGE = `usage:
   starter-carrier.ts snapshot --tag openlup-core-v<version> (--out <file> | --check <file>)
   starter-carrier.ts snapshot --tree <dir> --manifest <file> --lockfile <file> [--candidate <packs-manifest>] (--out <file> | --check <file>)
   starter-carrier.ts check [<release-inputs directory>...]
+  starter-carrier.ts check-tagged
+  starter-carrier.ts prepare-release-inputs <qualified-artifact-carrier-directory>
   starter-carrier.ts verify-committed [--if-prepared [--base <commit>]]
+  starter-carrier.ts verify-published-pairs --base <commit>
   starter-carrier.ts refresh-prepared [--base <commit>]
 
 Stacked branches pass --base <commit> when selecting a prepared carrier.
@@ -654,7 +825,7 @@ function snapshotOptions(argv: string[]): Map<string, string> {
   return options;
 }
 
-export function main(argv: string[], cwd: string): number {
+export async function main(argv: string[], cwd: string): Promise<number> {
   const [command, ...rest] = argv;
   if (command === "snapshot") {
     const options = snapshotOptions(rest);
@@ -674,6 +845,15 @@ export function main(argv: string[], cwd: string): number {
     }
     return 0;
   }
+  if (command === "check-tagged" && rest.length === 0) {
+    assertTaggedStarterSnapshots(cwd);
+    return 0;
+  }
+  if (command === "prepare-release-inputs" && rest.length === 1) {
+    const changed = prepareReleasedInputs(cwd, resolve(cwd, rest[0]!));
+    process.stdout.write(changed ? "Added the qualified release inputs.\n" : "The qualified release inputs are already present.\n");
+    return 0;
+  }
   const ifPrepared = command === "verify-committed" && rest[0] === "--if-prepared";
   const baseArgs = ifPrepared ? rest.slice(1) : rest;
   const validBaseArgs = baseArgs.length === 0 || (baseArgs.length === 2 && baseArgs[0] === "--base");
@@ -689,12 +869,17 @@ export function main(argv: string[], cwd: string): number {
     else verifyCommittedSnapshots(root, (line) => process.stdout.write(`${line}\n`), prepared);
     return 0;
   }
+  if (command === "verify-published-pairs" && rest.length === 2 && rest[0] === "--base" && rest[1]) {
+    const root = git(cwd, ["rev-parse", "--show-toplevel"]);
+    for (const name of await verifyPublishedPairs(root, rest[1])) process.stdout.write(`${name}: installed from its public pair\n`);
+    return 0;
+  }
   process.stderr.write(USAGE);
   return 2;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  try { process.exitCode = main(process.argv.slice(2), process.cwd()); } catch (error) {
+  try { process.exitCode = await main(process.argv.slice(2), process.cwd()); } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;
   }
