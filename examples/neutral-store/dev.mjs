@@ -2,8 +2,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { delimiter, resolve } from 'node:path';
 import { env } from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { admitApplicationClient, applicationRoot as root, clientRefusal, readClientUnit, runClientTask } from './client-unit.mjs';
+import { admitApplicationClient, applicationRoot as root, clientRefusal, managedRoot, readClientUnit, runClientTask } from './client-unit.mjs';
 import { parseHostArguments } from './shared/config.ts';
+
+const isManagedLayout = managedRoot !== root;
+const devScript = isManagedLayout ? '_managed/dev.mjs' : 'dev.mjs';
+const viteConfig = resolve(managedRoot, 'vite.config.ts');
 
 const rawArgs = process.argv.slice(2);
 if (!['darwin', 'linux'].includes(process.platform)) throw clientRefusal('starter_dev_platform_unsupported',
@@ -118,19 +122,19 @@ try {
   let status = runClientTask(root, 'build', unit);
   if (!status && useSinglePort && (!unit || unit.paths !== 'all')) {
     const [file, buildArgs] = tools
-      ? [process.execPath, [tools.vite, 'build', '--configLoader', 'runner']]
+      ? [process.execPath, [tools.vite, 'build', '--config', viteConfig, '--configLoader', 'runner']]
       : ['npm', ['run', 'build']];
     status = spawnSync(file, buildArgs, { cwd: root, stdio: 'inherit' }).status ?? 1;
   }
   if (!status && options.dataMode === 'fixture') {
     const [file, buildArgs] = tools
-      ? [process.execPath, [tools.vite, 'build', '--mode', 'fixture', '--configLoader', 'runner']]
+      ? [process.execPath, [tools.vite, 'build', '--config', viteConfig, '--mode', 'fixture', '--configLoader', 'runner']]
       : ['npm', ['run', 'build:fixture']];
     status = spawnSync(file, buildArgs, { cwd: root, stdio: 'inherit' }).status ?? 1;
   }
   if (status !== 0) process.exit(status);
   if (useSinglePort) {
-    child = spawn(process.execPath, ['--watch', '--watch-preserve-output', '--experimental-strip-types', 'dev.mjs', '--serve-single-port', ...hostArgs], {
+    child = spawn(process.execPath, ['--watch', '--watch-preserve-output', '--experimental-strip-types', devScript, '--serve-single-port', ...hostArgs], {
       cwd: root, detached: true, stdio: 'inherit', env: { ...env, OPENLUP_DEV_DATA_MODE: 'preview' },
     });
     child.on('error', error => { console.error(error); void shutdown(1); });
@@ -139,7 +143,7 @@ try {
     });
   } else {
     const { build } = await import(tools ? pathToFileURL(tools.viteModule).href : 'vite');
-    watcher = await build({ root, ...(tools ? { configLoader: 'runner' } : {}),
+    watcher = await build({ root: managedRoot, configFile: viteConfig, ...(tools ? { configLoader: 'runner' } : {}),
       build: { watch: { chokidar: { usePolling: true, interval: 100 } } } });
     if (shuttingDown) {
       await watcher.close();
@@ -155,7 +159,7 @@ try {
           console.error(event.error);
         }
         if (event.code === 'END' && successfulBundle && !cycleFailed && !child && !shuttingDown) {
-          child = spawn(process.execPath, ['--watch', '--watch-preserve-output', '--experimental-strip-types', 'dev.mjs', '--serve-host', ...hostArgs], {
+          child = spawn(process.execPath, ['--watch', '--watch-preserve-output', '--experimental-strip-types', devScript, '--serve-host', ...hostArgs], {
             cwd: root, detached: true, stdio: 'inherit',
           });
           if (development) {

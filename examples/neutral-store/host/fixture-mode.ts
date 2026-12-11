@@ -1,18 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseStorefrontProofFile } from '@openlup/platform/lifecycle';
 import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios,
   type StorefrontFixtureState, type StorefrontScenario } from '@openlup/platform/storefront/testing';
+import { applicationRoot } from '../client-unit.mjs';
 import { fixtureRefusal, fixtureStartupError, type StoreConfig } from '../shared/config.ts';
 import { checkoutCompletionUrl, resolveRoute, routes } from '../shared/routes.ts';
+import { fixtureObserverAddress, fixtureScenarioAddress, fixtureStateList } from './fixture-states.ts';
 import { fixtureActions } from './fixture-actions.ts';
 import { fixtureQuote } from './fixture-quote.ts';
 import { pendingBindings } from './bindings.ts';
 
 const prefix = '/api/fixtures/';
-export const fixtureObserverAddress = `${prefix}observer`;
-export const fixtureScenarioAddress = (id: string) => `${prefix}scenario/${id}`;
+export { fixtureObserverAddress, fixtureScenarioAddress, fixtureStateList };
 const sessionCookie = 'openlup_fixture';
 const sessionLimit = 256;
 const proofPath = 'owned/storefront-proof.json';
@@ -20,11 +23,6 @@ const proofRecheck = 'Correct the proof file and restart the fixture host.';
 const checkoutSelection = (state: StorefrontFixtureState) =>
   state.id === 'checkout.consent_required' || state.id === 'checkout.price_changed' || state.id === 'checkout.tax_added';
 const openRecheck = 'Open the corrected fixture address.';
-export function fixtureStateList() {
-  return storefrontFixtureStates.map(({ id, surface, anchor, reach, scenarios, obligations, supersededBy }) => ({
-    id, address: `${prefix}state/${id}`, surface, anchor, reach, scenarios, obligations, ...(supersededBy ? { supersededBy } : {}),
-  }));
-}
 const member = (kind: 'state' | 'scenario', id: string) =>
   fixtureRefusal(kind === 'state' ? 'starter_fixture_state_unknown' : 'starter_fixture_scenario_unknown',
   `No fixture ${kind} has id ${JSON.stringify(id.slice(0, 100))}.`, 'The fixture host accepts published fixture names.',
@@ -37,7 +35,7 @@ function cookieFrom(request: IncomingMessage, name: string) {
   return values?.length === 1 ? values[0]!.slice(name.length + 1) : undefined;
 }
 
-export async function readFixtureProof(proofFile = new URL(`../${proofPath}`, import.meta.url)) {
+export async function readFixtureProof(proofFile: URL | string = pathToFileURL(resolve(applicationRoot, proofPath))) {
   const bytes = await readFile(proofFile, 'utf8').catch(() => {
     throw fixtureStartupError(fixtureRefusal('starter_fixture_proof_unreadable', `${proofPath} could not be read.`,
       'Fixture addresses use the routes in the store proof file.', `Make ${proofPath} readable.`, proofRecheck));

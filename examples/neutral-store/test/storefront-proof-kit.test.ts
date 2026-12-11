@@ -1864,9 +1864,9 @@ test('parallel proof workers retain every run record', async () => {
     entries.sort((a, b) => a.runId.localeCompare(b.runId)));
 });
 
-test('only the fixture proof overrides the runner quiet window', () => {
+test('sets the runner quiet window per proof tier', () => {
   assert.deepEqual(storefrontRunnerOptions('fixture_preview'), { quietMs: 200 });
-  assert.deepEqual(storefrontRunnerOptions('postgres_sandbox'), {});
+  assert.deepEqual(storefrontRunnerOptions('postgres_sandbox'), { quietMs: 500 });
 });
 
 test('fixture verdicts require an explicit tier and fixture observer', () => {

@@ -47,3 +47,17 @@ export { storefrontSellStatus, type StorefrontSellStatus, type StorefrontVerific
 export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 export { quoteSessionFlow } from "./quoteSessionFlow.js";
 export { evaluateStorefrontFlow, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+export {
+  evaluateStorefrontPublishGate,
+  type StorefrontPublishGateFinding,
+  type StorefrontPublishGateInput,
+  type StorefrontPublishGateReport,
+} from "./storefrontPublishGate.js";
+export {
+  STOREFRONT_AST_GREP_RULES,
+  createStorefrontEslintConfig,
+  type StorefrontAstGrepRule,
+  type StorefrontEslintConfigOptions,
+  type StorefrontEslintFlatConfigEntry,
+  type StorefrontEslintRule,
+} from "./storefrontGuardrails.js";

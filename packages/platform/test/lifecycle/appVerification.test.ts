@@ -427,11 +427,23 @@ describe("storefront verification", () => {
     const another = { ...purchaseContinuationFlow, id: "another_flow" };
     const flows = [purchaseContinuationFlow, another].map(descriptor => evaluateStorefrontFlow(descriptor, { ...storefront, verdicts: evidence }));
     expect(flows[0]).toEqual(parsed.storefront.flows[0]);
+    const withOptionalPg320 = evaluateStorefrontFlow(purchaseContinuationFlow, {
+      ...storefront,
+      verdicts: [...evidence, {
+        ...evidence.find(item => item.tier === "postgres_sandbox")!,
+        width: 320,
+        control: { kind: "block_read", applied: true, negates: "awaiting_payment" },
+      }],
+    });
+    expect(withOptionalPg320.proven.findings).toEqual([]);
+    expect(withOptionalPg320.plantedDefects).toContainEqual(expect.objectContaining({
+      scenario: "lost_response_reload", tier: "postgres_sandbox", width: 320, result: "caught",
+    }));
     expect(evaluateStorefrontFlow(purchaseContinuationFlow, {
       ...storefront,
-      verdicts: [...evidence, { ...evidence.find(item => item.tier === "postgres_sandbox")!, width: 320 }],
+      verdicts: [...evidence, { ...evidence.find(item => item.tier === "postgres_sandbox")!, width: 500 }],
     }).proven.findings).toContainEqual(expect.objectContaining({
-      observed: expect.stringContaining("at 320px has an incompatible width"),
+      observed: expect.stringContaining("at 500px has an incompatible width"),
       fix: expect.stringContaining("1280px"),
       recheck: "npm run proof -- --scenario lost_response_reload",
     }));

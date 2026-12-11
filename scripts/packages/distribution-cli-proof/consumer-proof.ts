@@ -28,6 +28,8 @@ import {
   reconcileEditorCustomization,
   reconcileLifecycleCustomization,
   reconcileManagedCustomization,
+  reconcileRenewalEnablement,
+  targetRenewalEnablementEntry,
   reconcileReminderInstallationTest,
   reconcileStarterAgentGuide,
   reconcileStarterLocalPort,
@@ -86,6 +88,7 @@ export type UpgradePair = {
 
 function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const app = pair.from, from = starterUpgradeSnapshot(app, pair.fromVersion), to = starterUpgradeSnapshot(pair.to, pair.toVersion);
+  const targetManifest = to.files["package.json"] ?? readFileSync(join(pair.to, "package.json"), "utf8");
   const ownership = JSON.parse(readFileSync(join(app, "ownership.json"), "utf8"));
   const careUpgrade = needsStarterCareUpgrade(app, pair.to);
   const catalogueUpgrade = !pair.pristine && !Object.hasOwn(from.files, "lifecycle-refusals.mjs")
@@ -99,7 +102,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     owned[local.path] = local.bytes;
     pair.evidence.customizations![local.path] = hash(local.bytes);
   };
-  const retireCatalogue = retiresStarterCatalogue(from.files["package.json"], to.files["package.json"]);
+  const retireCatalogue = retiresStarterCatalogue(from.files["package.json"], targetManifest);
   if (retireCatalogue) {
     assert(ownership.owned.includes(retiredCatalogueFile));
     assert(!existsSync(join(pair.to, retiredCatalogueFile)));
@@ -125,7 +128,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const previousQuotaCopy = reconcileQuotaCopy ? readFileSync(copyPath, "utf8") : undefined;
   const pauseSettingsBefore = owned[starterSettingsHost];
   const pauseSettingsAfter = !careUpgrade && pauseSettingsBefore && existsSync(targetSettings)
-    ? managedPauseSettingsTarget(pauseSettingsBefore.toString("utf8"), readFileSync(targetSettings, "utf8"), pair.to)
+    ? managedPauseSettingsTarget(pauseSettingsBefore.toString("utf8"), undefined, pair.to)
     : undefined;
   const predecessorSettings = careUpgrade ? owned[starterSettingsHost] : undefined;
   const predecessorCopy = careUpgrade ? readFileSync(join(app, careCopy)) : undefined;
@@ -470,9 +473,47 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     assert.deepEqual(run("apply").applied, []);
     checkUpgradeFiles();
   });
+  const targetGuide = join(pair.to, "node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md");
+  const renewalEntry = targetRenewalEnablementEntry(
+    existsSync(targetSettings) ? readFileSync(targetSettings, "utf8") : undefined,
+    existsSync(targetGuide) ? readFileSync(targetGuide, "utf8") : undefined,
+  );
+  if (renewalEntry) phase("renewal-enabled-settings-reconciliation", () => {
+    const current = readFileSync(settingsHost, "utf8");
+    // Upgrades keep owned files. Apply just the entry as documented in the migration note.
+    const updated = reconcileRenewalEnablement(current, renewalEntry);
+    if (updated !== current) {
+      const reconciled = Buffer.from(updated);
+      writeFileSync(settingsHost, reconciled);
+      if (pair.pristine) owned[starterSettingsHost] = reconciled;
+      else recordCustomization({ path: starterSettingsHost, bytes: reconciled });
+    }
+    assert.deepEqual(run("apply").applied, []);
+    checkUpgradeFiles();
+  });
   if (physicalUpgrade) phase("starter-owned-physical-reconciliation", () => {
     owned[starterStoreConfig] = migrateStarterPhysical(app, pair.to, pair.pristine === true);
     if (!pair.pristine) pair.evidence.customizations![starterStoreConfig] = hash(owned[starterStoreConfig]);
+    assert.deepEqual(run("apply").applied, []);
+    checkUpgradeFiles();
+  });
+  if (Object.hasOwn(from.files, "package.json") && !Object.hasOwn(to.files, "package.json")) phase("owned-manifest-reconciliation", () => {
+    const manifestPath = join(app, "package.json");
+    assert.equal(readFileSync(manifestPath, "utf8"), from.files["package.json"]);
+    if (!pair.pristine) {
+      const customized = JSON.parse(from.files["package.json"]!);
+      customized.scripts = { ...customized.scripts, "local:check": "node --version" };
+      const localBytes = Buffer.from(JSON.stringify(customized, null, 2) + "\n");
+      writeFileSync(manifestPath, localBytes);
+      assert.deepEqual(run("apply").applied, []);
+      assert.deepEqual(readFileSync(manifestPath), localBytes);
+      mkdirSync(join(app, "owned/upgrade-notes"), { recursive: true });
+      writeFileSync(join(app, "owned/upgrade-notes/client-package.json.txt"), localBytes);
+      recordCustomization({ path: "owned/upgrade-notes/client-package.json.txt", bytes: localBytes });
+    }
+    const targetBytes = Buffer.from(targetManifest);
+    writeFileSync(manifestPath, targetBytes);
+    owned["package.json"] = targetBytes;
     assert.deepEqual(run("apply").applied, []);
     checkUpgradeFiles();
   });
@@ -483,6 +524,16 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   rmSync(workspace, { recursive: true, force: true });
   return () => phase("installed-application-and-owned-bytes", () => {
     assertCompleteStarter(app, to); checkUpgradeFiles();
+    if (renewalEntry) phase("installed-renewal-enable-setting", () => {
+      const output = execFileSync(join(app, "node_modules/.bin/openlup"),
+        ["settings", "--app", "./owned/settings-host.ts", "show", "renewal.enabled", "--json"],
+        { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+      const { setting, observation } = JSON.parse(output);
+      assert.equal(setting.key, "renewal.enabled");
+      assert.deepEqual(setting.change, { file: "owned/renewal.config.ts", symbol: "enabled" });
+      assert.equal(observation.state, "file");
+      assert.equal(typeof observation.value, "boolean");
+    });
     if (Object.hasOwn(to.files, "verification-input.ts")) phase("installed-storefront-readiness", () => {
       const result = spawnSync(process.execPath, [starterLifecycle, "verify", "--json"],
         { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
@@ -512,16 +563,16 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       phase("installed-starter-mount-guidance", () => proveStarterMountCollision(app));
       checkUpgradeFiles();
     }
-    if (to.files["package.json"]?.includes('"proof:fixture"')) proveStarterFixtureCommands(app);
+    if (targetManifest.includes('"proof:fixture"')) proveStarterFixtureCommands(app);
     if (to.files[starterLifecycle]?.includes("function markDisposable("))
       phase("starter-disposable-proof-options", () => proveStarterDisposableProofOptions(app));
     if (catalogue130) phase("starter-1.3.0-installer-admission", () => {
       // Target packages are installed here. The role refusal witnesses a completed catalogue admission.
       assertStarterCatalogueAdmission(app, "starter_seed_runtime_role_forbidden", 3, catalogueUpgrade);
     });
-    if (to.files["package.json"]?.includes('"catalogue:check:source"'))
-      proveStarterCatalogueWrappers(app, dirname(app), to.files["package.json"]);
-    if (readStarterScripts(to.files["package.json"])["catalogue:apply"]) {
+    if (targetManifest.includes('"catalogue:check:source"'))
+      proveStarterCatalogueWrappers(app, dirname(app), targetManifest);
+    if (readStarterScripts(targetManifest)["catalogue:apply"]) {
       const result = spawnSync(process.execPath, [starterLifecycle, "catalogue", "apply", "--approve", "--json"],
         { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
       assert.ifError(result.error);

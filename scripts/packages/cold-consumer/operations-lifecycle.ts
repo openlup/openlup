@@ -4,6 +4,7 @@ import { buildSync } from "esbuild";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PORTABILITY_CONSUMER_PROOF } from "../portability-consumer-proof.ts";
+import { consumerTsBuildInfo } from "./compiler.ts";
 import { command, consumerNode } from "./harness.ts";
 
 export const RISK_WORKFLOW_PROOFS = ["admin", "NodeNext", "Bundler", "isolation"] as const;
@@ -112,7 +113,7 @@ import {promises as fs} from "node:fs";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 import * as lifecycle from "@openlup/platform/lifecycle";
-assert.deepEqual(Object.keys(lifecycle).sort(),["APP_VERIFICATION_BOUNDARY","AppUpgradeConflictError","applyAppUpgrade","digestStorefrontFiles","evaluateStorefrontFlow","inspectLegacyPostgresInstallRoles","parseStorefrontProofFile","parseStorefrontVerdict","planAppUpgrade","purchaseContinuationFlow","quoteSessionFlow","storefrontCapabilities","storefrontProofFileJsonSchema","storefrontSellStatus","storefrontVerdictJsonSchema","verifyApp"]);
+assert.deepEqual(Object.keys(lifecycle).sort(),["APP_VERIFICATION_BOUNDARY","AppUpgradeConflictError","STOREFRONT_AST_GREP_RULES","applyAppUpgrade","createStorefrontEslintConfig","digestStorefrontFiles","evaluateStorefrontFlow","evaluateStorefrontPublishGate","inspectLegacyPostgresInstallRoles","parseStorefrontProofFile","parseStorefrontVerdict","planAppUpgrade","purchaseContinuationFlow","quoteSessionFlow","storefrontCapabilities","storefrontProofFileJsonSchema","storefrontSellStatus","storefrontVerdictJsonSchema","verifyApp"]);
 assert.ok(Object.isFrozen(lifecycle.storefrontCapabilities)&&lifecycle.storefrontCapabilities.length>0&&lifecycle.storefrontCapabilities.every((entry)=>typeof entry.level==="string"));
 const roleRequest={migrationLogin:"migration",runtimeLogin:"migration",roleMode:"installer-managed"};
 const role={name:"migration",login:true,superuser:true,inherit:false,createRole:false,createDatabase:false,replication:false,bypassRls:false};
@@ -320,6 +321,7 @@ void [handled, slot, trusted, untrusted, missingActor, contribution];
   writeFileSync(configuration, JSON.stringify({ compilerOptions: {
     target: "ES2022", module: proof === "NodeNext" ? "NodeNext" : "ESNext", moduleResolution: proof,
     strict: true, skipLibCheck: true, noEmit: true, types: ["node"], typeRoots: [join(consumer, "node_modules/@types")],
+    incremental: true, tsBuildInfoFile: consumerTsBuildInfo(consumer, `risk-workflow-${proof}`),
   }, files: [file] }));
   process.stdout.write(command(process.execPath, [compiler, "-p", configuration], consumer));
 }

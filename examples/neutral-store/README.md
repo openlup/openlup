@@ -17,6 +17,8 @@ Use [starter customization](../../packages/core/docs/guide/how-to/build/customiz
 [limits](../../packages/core/docs/guide/reference/limits.md) and
 [ownership](../../packages/core/docs/guide/concepts/starter-ownership.md) for reader guidance.
 The [verification recipe](docs/proof.md) links current checks and archived development evidence.
+The [HTTP endpoint catalogue](../../docs/platform/HTTP_ENDPOINTS.md#starter-actions)
+links actions to their handlers, host modes and admission conditions.
 
 The headings below preserve existing links to moved guidance.
 
@@ -121,12 +123,17 @@ Start from the [demo store](https://github.com/openlup/demo-store) or use
 the starter carrier of your selected release:
 `release-inputs/openlup-core-v<version>/` beside this README on the default
 branch. Release 0.43.0 and every release from 1.1.0 have a carrier; 1.0.0 and
-releases before 0.43.0 do not. Its `manifest.json` and `package-lock.json` are
-committed only after the release is published and never change once added; a
-directory that holds only `snapshot.json` cannot be extracted. Without a
-carrier or its pair, start from the demo store. Fetch them from that default-branch path
-or from the input commit named in the next release's upgrade page or in the
-recipe below; never use a regenerated lock. The recipe below is historical. It
+releases before 0.43.0 do not. Check the carrier on the default branch for
+both `manifest.json` and `package-lock.json` before choosing an exact starter
+version. Packages can already be on npm while the starter directory still
+holds only the upgrade snapshot. The two installation files are committed
+after qualification and remain fixed. You can also use the original pair
+from the successful registry qualification run's `starter-carrier` artifact
+while it is retained. The demo store follows its own version pins.
+
+Fetch the pair from the default-branch path, the qualification artifact, or
+the input commit named in a later upgrade page or in the recipe below. Use
+the exact pair with the source archive of the release tag. The recipe below is historical. It
 selects `openlup-core-v0.43.0`, source commit
 `6facc3e72441ade5813397f65ac7edbe34fd1d0f`, and input commit
 `87dadb251b27b72a18718b08ac39951dd4f1fdd0`. The exact
@@ -610,10 +617,10 @@ reads. Catalogue, builder, cart and checkout projections read `offer.validate` o
 native host. Failed refreshes withhold the previous money. The local preview
 estimator remains available only for explicit database-less one-time estimates
 and configuration characterization; it delegates unit arithmetic to the package. The install seed
-retains compatibility mode-price entries for every seeded SKU and adds one immutable
+retains compatibility mode-price entries for every seeded SKU and adds or forward-rotates the subscription
 policy revision, current shared product-document pointers, physical trade-item facts and one standalone
-acquisition definition. Conflicting policy, document or promotion initialization
-refuses and rolls back. This is a fresh demonstration install, not policy rotation.
+acquisition definition. Forward policy rotation requires strictly advancing both `revisionNo` and
+`effectiveFrom`; conflicting policy, document or promotion initialization refuses and rolls back.
 
 `owned/quote.config.ts` supplies neutral acquisition rates, effective dates,
 document identity and graduation cadence. Product physical facts remain owned

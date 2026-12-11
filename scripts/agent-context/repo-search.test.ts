@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EXAMPLE_LISTENER_LINE } from "../documentation-endpoint-catalogue.ts";
 import { createRepositorySearch } from "./repo-search.mjs";
 
 const temporary: string[] = [];
@@ -56,6 +58,211 @@ describe("checkout repository search", () => {
     const status = await repo.status({ directory: "new-domain", reason: "binary" });
     expect(status.entries).toEqual([{ path: "new-domain/diagram", tracked: true, role: "source", disposition: "binary", spans: 0 }]);
     expect(status.coverage).toMatchObject({ trackedPaths: 4, lexical: { eligibleFiles: 3, eligibleSpans: 3 } });
+  });
+
+  it("returns each matching catalogue row once and limits distinct rows", async () => {
+    const root = newRepo();
+    mkdirSync(join(root, "docs/platform"), { recursive: true });
+    const path = "docs/platform/HTTP_ENDPOINTS.md";
+    const rows = [
+      "# HTTP endpoint catalogue",
+      "| `GET /` | Non-generated illustration |",
+      "<!-- http-endpoints:start -->",
+      "## Public reference and optional profiles",
+      "| HTTP route | Purpose and conditions | Profile and witness |",
+      ...Array.from({ length: 28 }, (_, index) => `| \`GET /item-${index}\` | unrelated row |`),
+      "| `GET /` | Public OCI |",
+      "| `HEAD /` | Public OCI |",
+      "| `POST /account` | Subscription<br>Identity |",
+      "## Other starter routes",
+      "| `GET /` | Fixture |",
+      "| `GET /<page>` | Adopter's configured browser paths |",
+      "| `HEAD /<page>` | Adopter's configured browser paths |",
+      "| `GET /_owned-client/<asset>` | Adopter build assets |",
+      "<!-- http-endpoints:end -->",
+    ];
+    put(root, path, rows.join("\n"));
+    git(root, "add", ".");
+    const repo = createRepositorySearch(root);
+    const expectRows = async (task: string, evidence: string[], limit = 8) => {
+      const result = await repo.search(task, { limit, hybrid: true });
+      expect(result.mode).toBe("exact");
+      expect(result.hits).toHaveLength(evidence.length);
+      for (const [index, hit] of result.hits.entries()) {
+        expect(hit).toMatchObject({ path, start: rows.indexOf(evidence[index]!) + 1, end: rows.indexOf(evidence[index]!) + 1 });
+        expect(hit.reason).toContain("verify host activation");
+      }
+    };
+    const publicGet = "| `GET /` | Public OCI |";
+    const publicHead = "| `HEAD /` | Public OCI |";
+    const fixture = "| `GET /` | Fixture |";
+    await expectRows("/", [publicGet, publicHead, fixture]);
+    await expectRows("GET /", [publicGet, fixture]);
+    await expectRows("HEAD /", [publicHead]);
+    await expectRows("GET /", [publicGet], 1);
+    await expectRows("POST /account", ["| `POST /account` | Subscription<br>Identity |"]);
+    await expectRows("GET /<page>", ["| `GET /<page>` | Adopter's configured browser paths |"]);
+    await expectRows("HEAD /<page>", ["| `HEAD /<page>` | Adopter's configured browser paths |"]);
+    await expectRows("GET /_owned-client/<asset>", ["| `GET /_owned-client/<asset>` | Adopter build assets |"]);
+    await expectRows("POST /<page>", []);
+    await expectRows("POST /", []);
+    await expectRows("BREW /", []);
+  });
+
+  it("finds the generated example listeners at their owner and witness line", async () => {
+    const root = newRepo();
+    mkdirSync(join(root, "docs/platform"), { recursive: true });
+    const path = "docs/platform/HTTP_ENDPOINTS.md";
+    put(root, path, [
+      "<!-- http-endpoints:start -->",
+      EXAMPLE_LISTENER_LINE,
+      "An illustration outside the listener inventory mentions `GET /other-example`.",
+      "<!-- http-endpoints:end -->",
+    ].join("\n"));
+    git(root, "add", ".");
+    const repo = createRepositorySearch(root);
+    for (const [method, address] of [
+      ["POST", "/drafts"],
+      ["GET", "/{id}/start"],
+      ["GET", "/{id}/return"],
+      ["GET", "/{id}/done"],
+    ]) {
+      for (const task of [address, `${method} ${address}`]) {
+        const result = await repo.search(task, { hybrid: true });
+        expect(result.mode, task).toBe("exact");
+        expect(result.hits, task).toHaveLength(1);
+        expect(result.hits[0], task).toMatchObject({ path, start: 2, end: 2 });
+      }
+      const wrongMethod = method === "GET" ? "POST" : "GET";
+      expect(await repo.search(`${wrongMethod} ${address}`, { hybrid: true })).toMatchObject({ mode: "exact", hits: [] });
+    }
+    expect(await repo.search("GET /other-example")).toMatchObject({ mode: "exact", hits: [] });
+  });
+
+  it("derives managed dispatch and standalone methods from the catalogue tables", async () => {
+    const root = newRepo();
+    mkdirSync(join(root, "docs/platform"), { recursive: true });
+    const path = "docs/platform/HTTP_ENDPOINTS.md";
+    put(root, path, [
+      "<!-- http-endpoints:start -->",
+      "## Starter actions",
+      "| PATCH path | Purpose | Admission class | Availability | Handler or dispatch |",
+      "| --- | --- | --- | --- | --- |",
+      "| `/alternate/dispatch/operator.hold` | Hold an order | operator | Fixture | source |",
+      "",
+      "## Standalone source entrypoints",
+      "| Source path | Methods | Purpose | Handler and adjacent witness |",
+      "| `/api/cron/example` | GET, POST | Run an example | source |",
+      "| `/api/robots` | Host-defined | Application-owned | source |",
+      "<!-- http-endpoints:end -->",
+    ].join("\n"));
+    git(root, "add", ".");
+    const repo = createRepositorySearch(root);
+    for (const task of ["operator.hold", "`operator.hold`", "/alternate/dispatch/operator.hold", "PATCH /alternate/dispatch/operator.hold", "GET /api/cron/example", "POST /api/cron/example", "/api/robots"]) {
+      expect(await repo.search(task), task).toMatchObject({ mode: "exact", hits: [{ path }] });
+    }
+    for (const task of ["POST /alternate/dispatch/operator.hold", "HEAD /api/cron/example", "GET /api/robots", "operator.hol", "/api/actions/operator.hold"]) {
+      expect(await repo.search(task), task).toMatchObject({ mode: "exact", hits: [] });
+    }
+    put(root, "operator.hold", "ordinary Git file\n");
+    git(root, "add", "operator.hold");
+    expect(await repo.search("operator.hold")).toMatchObject({ mode: "exact", hits: [{ path: "operator.hold", reason: "exact path" }] });
+  });
+
+  it("locates live tracked HTTP source paths and excludes helpers, tests and untracked files", async () => {
+    const root = newRepo();
+    mkdirSync(join(root, "api/cron"), { recursive: true });
+    mkdirSync(join(root, "api/_jobs"));
+    put(root, "api/cron/example-tracking.ts", "export default tracking;\n");
+    put(root, "api/cron/example-tracking.test.ts", "// test\n");
+    put(root, "api/_jobs/example.ts", "// helper\n");
+    git(root, "add", ".");
+    put(root, "api/draft-webhook.ts", "export default webhook;\n");
+    const reconcile = vi.fn(() => ({ hits: [], coverage: {} }));
+    const repo = createRepositorySearch(root, { createSemantic: async () => ({ reconcile }) });
+    const path = "/api/cron/example-tracking";
+    expect(await repo.search(path)).toMatchObject({
+      mode: "exact", hits: [{ path: `${path.slice(1)}.ts`, reason: expect.stringContaining("verify host activation") }],
+    });
+    for (const task of [
+      `GET ${path}`,
+      "/api/_jobs/example", "GET /api/_jobs/example",
+      "/api/cron/example-tracking.test", "POST /api/cron/example-tracking.test",
+      "/api/draft-webhook", "POST /api/draft-webhook",
+      "GET /api/cron/example-trackin", "`GET /api/cron/example-trackin`",
+      "M-SEARCH /api/cron/example-trackin",
+    ]) {
+      const result = await repo.search(task, { includeWorkingFiles: true, hybrid: true });
+      expect(result, task).toMatchObject({ mode: "exact", hits: [] });
+      expect(result.notes, task).toContain("No live exact match in the selected checkout scope.");
+    }
+    expect(reconcile).not.toHaveBeenCalled();
+    const prose = await repo.search("API /api/cron/example-trackin", { hybrid: true });
+    expect(prose.mode).toBe("lexical");
+    expect(reconcile).toHaveBeenCalledOnce();
+    renameSync(join(root, "api/cron/example-tracking.ts"), join(root, "api/cron/other-tracking.ts"));
+    git(root, "add", "-A", "api/cron");
+    expect((await repo.search(path)).hits).toEqual([]);
+    expect(await repo.search("/api/cron/other-tracking")).toMatchObject({ mode: "exact", hits: [{ path: "api/cron/other-tracking.ts" }] });
+  });
+
+  it("returns provider method evidence only while the tracked source matches the checked digest", async () => {
+    const root = newRepo();
+    mkdirSync(join(root, "docs/platform"), { recursive: true });
+    mkdirSync(join(root, "api/cron"), { recursive: true });
+    mkdirSync(join(root, "api/_cron"));
+    mkdirSync(join(root, "server/domains/communications"), { recursive: true });
+    const cron = "/api/cron/example-tracking";
+    const webhook = "/api/example-webhook";
+    const owner = "api/_cron/exampleRunner.ts";
+    const guard = [
+      "export async function runExampleCron(",
+      "  req: Request,",
+      "): Promise<Response> {",
+      '  if (req.method !== "GET" && req.method !== "POST") return denied;',
+      "}",
+    ].join("\n");
+    put(root, `${cron.slice(1)}.ts`, [
+      'import { runExampleCron } from "../_cron/exampleRunner.js";',
+      "const result = await runExampleCron(req);",
+    ].join("\n"));
+    put(root, owner, guard);
+    put(root, `${webhook.slice(1)}.ts`, [
+      'import { createExampleWebhookHandler } from "../server/domains/communications/exampleWebhook.js";',
+      "const handle = createExampleWebhookHandler({});",
+      'if (req.method === "OPTIONS") return send(res, 200, "ok");',
+      "await handle({ method: req.method, headers: {} });",
+    ].join("\n"));
+    put(root, "server/domains/communications/exampleWebhook.ts", 'if (request.method === "OPTIONS") return { status: 200, body: "ok" };');
+    put(root, `${webhook.slice(1)}.test.ts`, 'Object.assign(req, { method: "POST", headers: {} });');
+    const semantics = [[cron, ["GET", "POST"]], [webhook, { delivery: "POST", routeEarly: "OPTIONS", handlerEarly: "OPTIONS" }]];
+    const digest = createHash("sha256").update(JSON.stringify(semantics)).digest("hex");
+    put(root, "docs/platform/HTTP_ENDPOINTS.md", [
+      "<!-- http-endpoints:start -->",
+      `<!-- Provider entrypoint path and method inventory: sha256-${digest} -->`,
+      "<!-- http-endpoints:end -->",
+    ].join("\n"));
+    git(root, "add", ".");
+    const repo = createRepositorySearch(root);
+    const checked = [
+      [`GET ${cron}`, cron, "cron method guard"],
+      [`POST ${cron}`, cron, "cron method guard"],
+      [`POST ${webhook}`, webhook, "witnessed for webhook delivery"],
+      [`OPTIONS ${webhook}`, webhook, "early webhook response at entrypoint and handler"],
+    ] as const;
+    for (const [task, path, evidence] of checked) {
+      expect(await repo.search(task), task).toMatchObject({
+        mode: "exact", hits: [{ path: `${path.slice(1)}.ts`, reason: expect.stringContaining(evidence) }],
+      });
+    }
+    for (const task of [`DELETE ${cron}`, `GET ${webhook}`]) {
+      expect(await repo.search(task), task).toMatchObject({ mode: "exact", hits: [] });
+    }
+    put(root, owner, guard.replace('"POST"', '"PUT"'));
+    for (const task of [`GET ${cron}`, `PUT ${cron}`]) {
+      expect(await repo.search(task), task).toMatchObject({ mode: "exact", hits: [] });
+    }
+    expect(await repo.search(cron)).toMatchObject({ mode: "exact", hits: [{ path: `${cron.slice(1)}.ts` }] });
   });
 
   it("uses exact lookup for bare declarations and leaves prose off the model path by default", async () => {

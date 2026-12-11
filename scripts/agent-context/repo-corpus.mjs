@@ -193,6 +193,19 @@ function chunkText(text, member, role, contentId) {
   return spans;
 }
 
+// Spans overlap for lexical context. A source line has a single address.
+export function* repositoryLines(entry) {
+  let consumedThrough = 0;
+  for (const span of entry.spans) {
+    for (const [offset, line] of span.text.split("\n").entries()) {
+      const number = span.start + offset;
+      if (number <= consumedThrough) continue;
+      consumedThrough = number;
+      yield { line, number, span };
+    }
+  }
+}
+
 function classifyBytes(bytes, member, role) {
   let text;
   try {

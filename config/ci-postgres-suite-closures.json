@@ -27,6 +27,13 @@
     ],
     "tests/postgres/acquisitionEvidenceParity.test.ts": [],
     "tests/postgres/adminMembershipAuthority.test.ts": [],
+    "tests/postgres/ageSubjectRecords.test.ts": [
+      "@starter",
+      "tests/postgres/catalogAdmissionOwnerWrite.fixture.ts",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
     "tests/postgres/bundleEffectiveParity.test.ts": [],
     "tests/postgres/bundleNative.test.ts": [],
     "tests/postgres/catalogAdmissionOwnerWrite.test.ts": [
@@ -677,6 +684,9 @@
     "tests/postgres/neutralStoreCataloguePacks.test.ts": [
       "@starter"
     ],
+    "tests/postgres/neutralStoreOwnedAdapters.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/neutralStorePaidMail.test.ts": [
       "@starter"
     ],
@@ -737,6 +747,23 @@
       "@starter",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
+    ],
+    "tests/postgres/orderDraftCreatedV2Claim.test.ts": [
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts"
+    ],
+    "tests/postgres/paidOrderMoneyV2Read.test.ts": [
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts"
+    ],
+    "tests/postgres/paidOrderMoneyV2ReadPgtap.test.ts": [
+      "@managedCompat",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/fixtures/paidOrderMoneyV2Read/replayed.sql"
     ],
     "tests/postgres/partnerAcquisition.test.ts": [],
     "tests/postgres/paymentCaptureTime.test.ts": [
@@ -910,6 +937,10 @@
     "tests/postgres/settingsWave3aPolicies.test.ts": [
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/settingsWave3bPolicies.test.ts": [],
+    "tests/postgres/settingsWave4aPolicies.test.ts": [
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
     "tests/postgres/shippingConsumer.test.tsx": [
       "@src",
       "packages/core/",
@@ -968,6 +999,10 @@
     ],
     "tests/postgres/subscriptionContinuityBaseline.test.ts": [],
     "tests/postgres/subscriptionExactEditor.test.ts": [],
+    "tests/postgres/subscriptionExpiredDunningAndStockWait.test.ts": [
+      "@managedCompat",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
     "tests/postgres/subscriptionLifecycleClosure.test.ts": [
       "@starter",
       "tests/postgres/postgresLockWitness.ts",
@@ -1068,6 +1103,9 @@
       "tests/postgres/subscriptionPublicRenewalFixture.ts",
       "tests/postgres/subscriptionStockWaitCases.ts"
     ],
+    "tests/postgres/subscriptionRetentionFacts.test.ts": [
+      "@managedCompat"
+    ],
     "tests/postgres/subscriptionRetryResume.test.ts": [
       "@src",
       "@starter",
@@ -1093,6 +1131,12 @@
     ],
     "tests/postgres/subscriptionStockWaitReads.test.ts": [],
     "tests/postgres/subscriptionWinback.test.ts": [],
+    "tests/postgres/taxCalculationAdapterMoneyV1.test.ts": [
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts"
+    ],
     "tests/postgres/taxCalculationsV2.test.ts": [
       "@src",
       "tests/postgres/destinationDocumentFixture.ts",

@@ -2,22 +2,16 @@ import { displayAmountCurrency, displayAmountSchema, toDisplayAmount, toReportin
 
 /**
  * Open set of structured quote disclosure kinds (`renewal`, `cancellation`, `returns`, etc.).
- *
- * @experimental
  */
 export type QuoteDisclosureKind = "renewal" | "cancellation" | "returns" | (string & {});
 
 /**
  * Open set of server reasons a displayed quote cannot be accepted yet (e.g. `estimate`).
- *
- * @experimental
  */
 export type QuoteNotAcceptableReason = "estimate" | (string & {});
 
 /**
  * One required disclosure carried on a `QuoteView`.
- *
- * @experimental
  */
 export interface QuoteDisclosure {
   readonly kind: QuoteDisclosureKind;
@@ -31,8 +25,6 @@ export interface QuoteDisclosure {
 /**
  * Browser-safe quote contract mapped on the server from host quotes.
  * Amounts use opaque `DisplayAmount` values; rails never derive pricing math in the browser.
- *
- * @experimental
  */
 export interface QuoteView {
   readonly mode: "one_time" | "subscription" | (string & {});
@@ -160,8 +152,6 @@ function parseDisclosure(input: unknown, expectedCurrency: string): QuoteDisclos
 
 /**
  * Structural validator for host-mapped `QuoteView` responses.
- *
- * @experimental
  */
 export const quoteViewSchema = Object.freeze({
   parse(input: unknown): QuoteView {
@@ -250,8 +240,6 @@ export const quoteViewSchema = Object.freeze({
 /**
  * Server-side projection helper that maps authoritative host quote values into a validated `QuoteView`.
  * Hosts run this before serialization so view derivation stays out of browser code.
- *
- * @experimental
  */
 export function projectQuoteView(input: {
   readonly mode: QuoteView["mode"];

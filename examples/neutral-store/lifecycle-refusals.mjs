@@ -238,6 +238,16 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Specify the login and database in the URL itself and omit startup options.',
     recheck: 'Run the same command with the corrected --database-url.',
   },
+  starter_proof_target_url_invalid: {
+    cause: 'An external storefront proof requires a clean HTTP or HTTPS origin URL without credentials, query parameters, or path suffixes.',
+    fix: 'Pass --target-url with a canonical origin such as http://127.0.0.1:4321 or https://preview.example.com.',
+    recheck: 'Run the external storefront proof again with the corrected --target-url.',
+  },
+  starter_publish_gate_refused: {
+    cause: 'The external publish gate requires CI build provenance, matching built artifact digests, default zero-adapter observation, and package-owned observers.',
+    fix: 'Fix the reported trust or scenario finding and rerun the proof against --target-url.',
+    recheck: 'Run the external storefront proof again.',
+  },
   starter_proof_database_marker_required: {
     cause: 'The storefront proof requires explicit admission of the disposable database.',
     fix: 'Provision a fresh disposable PostgreSQL cluster and register its empty database with `./lifecycle mark-disposable`.',

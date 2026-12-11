@@ -4,6 +4,44 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.9.0]
+
+- Publishable on the npm `latest` dist-tag as `1.9.0`, from tag
+  `openlup-platform-v1.9.0`.
+
+### Storefront value anchors, controller bindings type, pure late-create helper, tier-scoped widths, and managed-to-owned upgrade handoff
+
+- Added `storefrontAnchor.value` (`payable_total`, `recurring_total`, `delivery_amount`, `tax_amount`, `first_order_total`, `cadence`, `terms_revision`) and `StorefrontValueName` (`@experimental`) to `@openlup/platform/storefront`.
+- Exported `PurchaseContinuationBindings` and pure clock-injected `isLateCreatePending` (`@experimental`) from `@openlup/platform/storefront`.
+- Added per-tier `widths` on `StorefrontFlowDescriptor` (`postgres_sandbox: [1280]`, `fixture_preview: [320, 1280]`), enforced across `evaluateStorefrontFlow` / `evaluateObservedStorefrontFlow`.
+- Moved `Finding`, `StorefrontCapability`, and `StorefrontFlowDescriptor` type definitions into `packages/platform/src/lifecycle/storefrontContracts.ts` so `packages/platform/api/lifecycle.api.md` no longer leaks internal `dist/storefront/registry/*` declaration sections (while `StorefrontFixtureState` and `StorefrontScenario` remain defined in `packages/platform/src/storefront/registry/types.ts` and exported from `@openlup/platform/storefront/testing`).
+- Updated `planAppUpgrade` and `applyAppUpgrade` to preserve starter-relinquished files that move from predecessor `managed` snapshots into candidate `ownership.json#owned`.
+
+Migration: Public types `StorefrontFlowDescriptor`, `StorefrontCapability`, and `Finding` continue to be exported from `@openlup/platform/lifecycle`, and `StorefrontFlowDescriptor`, `StorefrontScenario`, and `StorefrontFixtureState` continue to be exported from `@openlup/platform/storefront/testing` with unchanged consumer imports; `StorefrontFlowDescriptor["tiers"][number]` adds optional `widths?: readonly number[]` and `purchaseContinuationFlow` sets `widths: [1280]` on `postgres_sandbox` (no SQL migration required).
+
+- Fixed `VercelBlobStorage.listDetailed(prefix)` to return blobs and their
+  upload timestamps from every page in provider order. Invalid pagination
+  rejects with `blob_list_pagination_invalid`.
+
+### Vendor-neutral `ExternalFraudPort`, `DisputeAutomationPort`, and conformance runners
+
+Added `ExternalFraudPort` (`capabilities`, `evaluateOrder`, optional `reportOutcome`) and `DisputeAutomationPort` (`capabilities`, `submitDispute`, `getDisputeStatus`) to `@openlup/platform/risk/contracts` and browser-safe offline conformance runners `runExternalFraudPortConformance` and `runDisputeAutomationPortConformance` to `@openlup/platform/risk`.
+
+### Vendor-neutral `ReturnsPort` and `runReturnsPortConformance`
+
+Added `ReturnsPort` (`capabilities`, idempotent `createReturn`, `getReturnStatus`, optional `cancelReturn`) to `@openlup/platform/fulfillment/contracts` (re-exported from `@openlup/platform/fulfillment` and `@openlup/platform/commerce/server`) and `runReturnsPortConformance` to `@openlup/platform/fulfillment/testing`.
+
+### Vendor-neutral `HelpdeskPort` and `runHelpdeskPortConformance`
+
+Added `HelpdeskPort` (`capabilities`, idempotent `createTicket`, `getTicket`, optional `syncCustomerContext`) to `@openlup/platform/account-support/contracts` (re-exported from `@openlup/platform/account-support`) and `runHelpdeskPortConformance` to `@openlup/platform/account-support`.
+
+### Reliability, data-integrity, and runtime fixes
+
+- Inventory settlement (`20261207120000_purchase_order_commit_reservations.sql`): commit `purchase_order_id` reservations on native settlement, prevent expiring paid/fulfillment holds (`FOR SHARE SKIP LOCKED`), guard release, and release committed holds on full refund.
+- Catalogue tax-class withdrawals & tax-exclusive pricing (`20261207130000_catalog_mv5_withdrawal_and_price_v2_tax_class.sql`): eliminate retired-tax-class deadlocks on `withdrawalOnly` publications, withdrawn sibling SKUs, and overridden type defaults, and resolve per-SKU tax-class overrides in `tax_exclusive` governed price publications.
+- Subscriptions & clocks (`20261207140000_subscription_expired_dunning_and_stock_wait_closure.sql`, plus managed forwards `20261207120001_payment_recovery_server_clock.sql` and `20261207140001_managed_cancel_expired_dunning.sql`): enforce server `now()` in managed payment recovery while preserving idempotency fingerprints, close historical `expired` dunning cases on `resume`/`cancel`/`reactivate`, defer expired `net_fixed` tax quotes before acquiring ATP holds on stock-wait recovery, close stock-wait cases on 72h preflight refusal, and propagate injected clocks in renewal batch preflight.
+- HTTP runtime, customer recovery & promotion quotes: contain malformed request URLs in `createNodeHttpRuntime` as HTTP 400 JSON; map `23505` principal conflicts in `postgresCustomerRecovery.redeem` to `null` (HTTP 401); guard legacy-discounted sub-floor carts in `quotePromotionCodeAdjustments` while preserving strict raw sub-floor refusal in `quotePromotionV2`.
+
 ## [1.8.0]
 
 - Publishable on the npm `latest` dist-tag as `1.8.0`, from tag

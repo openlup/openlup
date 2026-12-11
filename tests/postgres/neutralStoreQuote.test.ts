@@ -1576,6 +1576,59 @@ describe.sequential('installed quote proofs', () => {
       // About 4x the slowest hosted run (23,351 ms), rounded up to 5 s.
       // The child measured at most 2.703 s; retain its separate 20 s deadline.
       it(multiSize ? 'multi-size checkout selects its SKU and refuses a SKU absent from the shared product document' : `${configuration}: installed seed, strict quotes, capability refusal and retained-promise acceptance`, () => runQuoteProof(fixture), 95_000);
+
+      if (configuration === 'supplements' && !multiSize) {
+        it('rotates the installed subscription price policy cleanly when both revisionNo and effectiveFrom advance', () => {
+          const rotationScript = String.raw`
+            import assert from 'node:assert/strict';
+            import pg from 'pg';
+            import { configurations } from './application/owned/store.config.ts';
+            import { applyDemoSeed } from './application/installation/install.ts';
+            const owner = new pg.Pool({ connectionString: fixture.ownerUrl });
+            const runtime = new pg.Pool({ connectionString: fixture.runtimeUrl });
+            try {
+              const rotated = structuredClone(configurations[fixture.configuration]);
+              rotated.offer.products[0].unitPrice.amountMinor = 1499;
+              rotated.quote.policy.revisionNo = 2;
+              rotated.quote.policy.effectiveFrom = '2020-01-01T00:00:00.000Z';
+              rotated.offer.subscriptionDiscountBps = 1500;
+              const install = {
+                connection: owner,
+                installRole: 'postgres',
+                runtimeRole: 'starter_runtime',
+                stock: (await import('@openlup/platform/fulfillment')).createPostgresFulfillmentStockSyncPort(runtime, {
+                  sourceKey: 'starter-demo:' + rotated.id,
+                  readLocalInventoryStock: async () => [],
+                }),
+                close: async () => {},
+              };
+              await applyDemoSeed(rotated, install);
+              await applyDemoSeed(rotated, install);
+              const rows = (await owner.query(
+                'SELECT revision_no, discount_bps, effective_from, effective_to FROM public.subscription_price_policy_revisions ORDER BY revision_no ASC',
+              )).rows;
+              assert.equal(rows.length, 2);
+              assert.equal(Number(rows[0].revision_no), 1);
+              assert.equal(new Date(rows[0].effective_to).toISOString(), '2020-01-01T00:00:00.000Z');
+              assert.equal(Number(rows[1].revision_no), 2);
+              assert.equal(Number(rows[1].discount_bps), 1500);
+              assert.equal(new Date(rows[1].effective_from).toISOString(), '2020-01-01T00:00:00.000Z');
+              assert.equal(rows[1].effective_to, null);
+              const nonAdvancingDate = structuredClone(rotated);
+              nonAdvancingDate.quote.policy.revisionNo = 3;
+              await assert.rejects(applyDemoSeed(nonAdvancingDate, install), /starter_policy_seed_conflict/);
+              const rolledBack = structuredClone(rotated);
+              rolledBack.quote.policy.revisionNo = 1;
+              await assert.rejects(applyDemoSeed(rolledBack, install), /starter_policy_seed_conflict/);
+            } finally { await runtime.end(); await owner.end(); }
+          `;
+          const file = join(consumer, 'policy-rotation-proof.mjs');
+          writeFileSync(file, `const fixture = ${JSON.stringify(fixture)};\n${rotationScript}`);
+          execFileSync(process.execPath, ['--experimental-strip-types', file], {
+            cwd: consumer, encoding: 'utf8', timeout: 30_000, stdio: 'pipe',
+          });
+        }, 60_000);
+      }
     });
   }
 });

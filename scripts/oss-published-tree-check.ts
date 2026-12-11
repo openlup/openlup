@@ -16,6 +16,7 @@ import { evaluatePlatformMigrationManifest, evaluatePlatformMigrationManifestHis
 import { UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST } from "./migrations/types.ts";
 import { assertAdmittedPlatformForward, deriveSourceReleaseContract } from "./oss-source-release-contract.ts";
 import { AGENT_GUIDE_PATH, renderAgentGuide, renderDocumentationSourceMap, SOURCE_MAP_PATH } from "./documentation-navigation.ts";
+import { HTTP_ENDPOINTS_PATH, renderHttpEndpointCatalogue } from "./documentation-endpoint-catalogue.ts";
 import { assertMaterializedOutputInventory } from "./oss-published-tree-output.ts";
 import { isChangelogFragment, isChangelogFragmentArea } from "./packages/changelog-fragments.ts";
 import { PACKAGES_CONFIG_PATH } from "./packages/package-manifest-policy.ts";
@@ -521,6 +522,13 @@ function assertDocumentationAndMigrations(root: string, options: ReadonlyMap<str
   if (!existsSync(join(root, SOURCE_MAP_PATH)) || readFileSync(join(root, SOURCE_MAP_PATH), "utf8") !== renderDocumentationSourceMap(state)) throw new Error("documentation source map is stale; run --policy --docs-update");
   if (!existsSync(join(root, AGENT_GUIDE_PATH)) || readFileSync(join(root, AGENT_GUIDE_PATH), "utf8") !== agentGuide)
     throw new Error(`${AGENT_GUIDE_PATH} differs from its generated form; run --policy --docs-update to restore the pointer page`);
+  const endpointPath = join(root, HTTP_ENDPOINTS_PATH);
+  if (existsSync(endpointPath)) {
+    const catalogue = renderHttpEndpointCatalogue(root);
+    if (options.has("--docs-update")) writeFileSync(endpointPath, catalogue);
+    else if (readFileSync(endpointPath, "utf8") !== catalogue)
+      throw new Error("HTTP endpoint catalogue is stale; run --policy --docs-update");
+  }
   assertDocumentationNavigation(state);
   const ok = runVerdict();
   const carriers = checkStarterCarriers(root);

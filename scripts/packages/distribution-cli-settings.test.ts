@@ -1092,3 +1092,147 @@ export async function createSettingsBindings() {
     expect(alive).toBe(false);
   }
 }, 15_000);
+
+it("supports --all-configurations, --export-sql rails, operational kill-switch fence, and --database-url-file via openlup binary", () => {
+  const cli = resolve("packages/platform/src/lifecycle/openlup.mjs");
+  const allConfigs = spawnSync(process.execPath, [
+    cli, "settings", "check", "--app", "examples/neutral-store/owned/settings-host.ts", "--all-configurations", "--json",
+  ], { encoding: "utf8" });
+  expect(allConfigs.status, allConfigs.stderr).toBe(0);
+  const parsedAll = JSON.parse(allConfigs.stdout) as { state: string; configurations: { configuration: string; state: string }[] };
+  expect(parsedAll.state).toBe("checked");
+  expect(parsedAll.configurations.length).toBeGreaterThanOrEqual(2);
+  expect(parsedAll.configurations.every(item => item.state === "checked")).toBe(true);
+
+  const exportNative = spawnSync(process.execPath, [
+    cli, "settings", "apply", "inventory_renewal_protection", "--value", '{"revision":"v2","renewalProtectionDays":21}',
+    "--export-sql", "--rail", "native", "--json",
+  ], { encoding: "utf8" });
+  expect(exportNative.status, exportNative.stderr).toBe(0);
+  const nativeJson = JSON.parse(exportNative.stdout) as { mode: string; rail: string; sql: string };
+  expect(nativeJson.mode).toBe("export-sql");
+  expect(nativeJson.rail).toBe("native");
+  expect(nativeJson.sql).toContain("public.inventory_renewal_protection_validate");
+
+  const exportManagedNativeOnly = spawnSync(process.execPath, [
+    cli, "settings", "apply", "inventory_renewal_protection", "--value", '{"revision":"v2","renewalProtectionDays":21}',
+    "--export-sql", "--rail", "managed", "--json",
+  ], { encoding: "utf8" });
+  expect(exportManagedNativeOnly.status).toBe(1);
+  expect(JSON.parse(exportManagedNativeOnly.stdout).refusal.code).toBe("commerce_setting_apply_rail_unsupported");
+
+  const exportManagedFlat = spawnSync(process.execPath, [
+    cli, "settings", "apply", "shipping_flat_minor", "--value", "900", "--export-sql", "--rail", "managed",
+  ], { encoding: "utf8" });
+  expect(exportManagedFlat.status, exportManagedFlat.stderr).toBe(0);
+  expect(exportManagedFlat.stdout).toContain("INSERT INTO public.commerce_settings (key, value_minor, value_text, updated_at)");
+  expect(exportManagedFlat.stdout).toContain("VALUES ('shipping_flat_minor', 900, NULL, now())");
+
+  const killSwitchExport = spawnSync(process.execPath, [
+    cli, "settings", "apply", "communications.nativeDeliveryControls", "--value", "[]",
+    "--export-sql", "--rail", "native", "--json",
+  ], { encoding: "utf8" });
+  expect(killSwitchExport.status).toBe(1);
+  expect(JSON.parse(killSwitchExport.stdout).refusal.code).toBe("operational_control_forbidden");
+
+  const { directory, write } = fixture();
+  write("missing-url.txt", "");
+  const badUrlFile = spawnSync(process.execPath, [
+    cli, "settings", "show", "inventory_renewal_protection", "--database-url-file", join(directory, "absent.txt"), "--json",
+  ], { encoding: "utf8" });
+  expect(badUrlFile.status).toBe(64);
+  expect(JSON.parse(badUrlFile.stdout).refusal.path).toEqual(["database-url-file"]);
+});
+
+it("refuses full settings diff with exit 74 when database reads fail, stored rows are corrupt, or declared readers are unbound", () => {
+  const runDiffWithPreload = (mode: "clean" | "permission-denied" | "corrupt-row" | "driver-error" | "present-unbound") => {
+    const { directory, write } = fixture();
+    const pgModule = JSON.stringify(import.meta.resolve("pg"));
+    const appEntries = mode === "present-unbound"
+      ? {
+          "tax.coverage": {
+            value: {
+              schemaVersion: 1,
+              accountRef: "account-a",
+              revision: "coverage-1",
+              declarations: [],
+            },
+          },
+        }
+      : {};
+    write("app.mjs", `export function createSettingsBindings() {
+      return { file: { configuration: "default", entries: ${JSON.stringify(appEntries)} } };
+    }\n`);
+    write("preload-diff.mjs", `import pg from ${pgModule};
+      const mode = ${JSON.stringify(mode)};
+      const client = {
+        async query(sql, params) {
+          if (/pg_catalog\\.to_regclass/u.test(sql)) {
+            const [tables, routines] = params;
+            return {
+              rows: [{
+                tables: Object.fromEntries(tables.map(t => [t, true])),
+                routines: Object.fromEntries(routines.map(r => [r, true])),
+              }],
+            };
+          }
+          if (/FROM public\\.commerce_settings/u.test(sql)) {
+            if (mode === "permission-denied") {
+              throw Object.assign(new Error("permission denied for table commerce_settings"), { code: "42501" });
+            }
+            if (mode === "driver-error" && (params?.[0] === "inventory_renewal_protection" || sql.includes("inventory_renewal_protection"))) {
+              throw new Error("connection lost to pg-replica-internal:5432");
+            }
+            if (mode === "corrupt-row" && (params?.[0] === "inventory_renewal_protection" || sql.includes("inventory_renewal_protection"))) {
+              return { rows: [{ value_text: "{not-valid-json", value_minor: null }] };
+            }
+          }
+          return { rows: [] };
+        },
+        release() {},
+      };
+      pg.Pool.prototype.connect = async () => client;
+      pg.Pool.prototype.end = async () => {};`);
+    return spawnSync(process.execPath, [
+      "--import", join(directory, "preload-diff.mjs"),
+      resolve("packages/platform/src/lifecycle/openlup.mjs"),
+      "settings", "diff",
+      "--app", join(directory, "app.mjs"),
+      "--database-url", "postgresql://sample@unused.invalid/shop",
+      "--json",
+    ], { cwd: directory, encoding: "utf8" });
+  };
+
+  const cleanResult = runDiffWithPreload("clean");
+  expect(cleanResult.status, cleanResult.stderr || cleanResult.stdout).toBe(0);
+  expect(JSON.parse(cleanResult.stdout)).toMatchObject({ state: "in-sync" });
+
+  const deniedResult = runDiffWithPreload("permission-denied");
+  expect(deniedResult.status, deniedResult.stderr || deniedResult.stdout).toBe(74);
+  const deniedJson = JSON.parse(deniedResult.stdout);
+  expect(deniedJson.state).toBe("unavailable");
+  expect(deniedJson.rows.find((row: { key: string }) => row.key === "inventory_renewal_protection")?.store)
+    .toMatchObject({ state: "unavailable", code: "permission_denied" });
+
+  const corruptResult = runDiffWithPreload("corrupt-row");
+  expect(corruptResult.status, corruptResult.stderr || corruptResult.stdout).toBe(74);
+  const corruptJson = JSON.parse(corruptResult.stdout);
+  expect(corruptJson.state).toBe("unavailable");
+  expect(corruptJson.rows.find((row: { key: string }) => row.key === "inventory_renewal_protection")?.store)
+    .toMatchObject({ state: "unavailable", code: "inventory_renewal_protection_policy_invalid" });
+
+  const driverResult = runDiffWithPreload("driver-error");
+  expect(driverResult.status, driverResult.stderr || driverResult.stdout).toBe(74);
+  const driverJson = JSON.parse(driverResult.stdout);
+  expect(driverJson.state).toBe("unavailable");
+  expect(driverJson.rows.find((row: { key: string }) => row.key === "inventory_renewal_protection")?.store)
+    .toMatchObject({ state: "unavailable", code: "read_failed" });
+  expect(driverResult.stdout).not.toContain("pg-replica-internal");
+
+  const presentUnboundResult = runDiffWithPreload("present-unbound");
+  expect(presentUnboundResult.status, presentUnboundResult.stderr || presentUnboundResult.stdout).toBe(74);
+  const presentUnboundJson = JSON.parse(presentUnboundResult.stdout);
+  expect(presentUnboundJson.state).toBe("unavailable");
+  expect(presentUnboundJson.rows.find((row: { key: string }) => row.key === "tax.coverage")?.store)
+    .toMatchObject({ state: "unavailable", code: "tax_coverage_reader_unbound" });
+});

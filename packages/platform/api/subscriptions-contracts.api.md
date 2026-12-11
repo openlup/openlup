@@ -40,7 +40,7 @@ export interface SubscriptionSaveOffer {
     accepted: boolean;
     externalOfferRef?: string | null;
 }
-type SaveOfferPausePreset = "2_weeks" | "1_month" | "indefinite";
+type SaveOfferPausePreset = "2_weeks" | "1_month" | "2_months" | "indefinite";
 type SaveOfferPauseDuration = {
     unit: "days" | "months";
     value: number;

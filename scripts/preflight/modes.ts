@@ -26,7 +26,9 @@ import {
   fragments,
   gitleaks,
   neutrality,
+  removedTestLines,
   settingsCandidateGuard,
+  testChangeCheck,
   testLineChecks,
 } from "./diff-checks.ts";
 import {
@@ -176,7 +178,10 @@ export async function fastPreflight(now: Date, started: number, timings: CheckTi
     }),
     runTimedCheck("fragments", () => fragments(requireChanges())),
     runTimedCheck("settings-candidates", () => settingsCandidateGuard(requireFork(), requireChanges(), new Set(), "HEAD")),
-    runTimedCheck("test-lines", () => testLineChecks(changedTestLines(requireFork(), requireChanges(), new Set(), "HEAD"), now)),
+    runTimedCheck("test-lines", () => {
+      const added = changedTestLines(requireFork(), requireChanges(), new Set(), "HEAD");
+      return [...testLineChecks(added, now), testChangeCheck(removedTestLines(requireFork(), requireChanges(), new Set(), "HEAD"), added)];
+    }),
     runTimedCheck("gitleaks", () => gitleaks(requireFork(), [])),
     runTimedCheck("guide-check", () => requireChanges().some(({ path }) => GUIDE_TRIGGER.test(path))
       ? command("guide-check", process.execPath, ["--experimental-strip-types", "packages/core/scripts/documentation-contract.ts", "--check-guide", "packages/core"], offlineNpm)
@@ -282,7 +287,10 @@ export async function defaultPreflight(
         ])] as const] : []),
         ["fragments", () => fragments(changes)],
         ["settings-candidates", () => settingsCandidateGuard(base, changes, new Set(untrackedPaths))],
-        ["test lines", () => testLineChecks(changedTestLines(base, changes, new Set(untrackedPaths)), now)],
+        ["test lines", () => {
+          const added = changedTestLines(base, changes, new Set(untrackedPaths));
+          return [...testLineChecks(added, now), testChangeCheck(removedTestLines(base, changes, new Set(untrackedPaths)), added)];
+        }],
         ["gitleaks", () => gitleaks(base, untrackedPaths)],
         ["test discovery", () => { selection = discoverTests(changes, affected); return testDiscoveryVerdict(selection); }],
         ["eslint changed", () => eslintChanged(changes)],

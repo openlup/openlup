@@ -1,36 +1,8 @@
-import type { Locale, LocaleMarket, LocaleCopy } from './locales.ts';
+import type { Locale, LocaleMarket } from './locales.ts';
 import { market as defaultMarket } from '../owned/market.config.ts';
+import { exactClientPrefixes, matchesOwnedClientPrefix, productPath, routes, type RouteKey } from './route-table.ts';
 
-export const routes = {
-  home: { en: '/', pl: '/pl' },
-  catalog: { en: '/products', pl: '/produkty' },
-  builder: { en: '/build-your-box', pl: '/skomponuj-pakiet' },
-  cart: { en: '/cart', pl: '/koszyk' },
-  checkout: { en: '/checkout', pl: '/zamowienie' },
-  account: { en: '/account', pl: '/konto' },
-  classicEdit: { en: '/account/edit-package', pl: '/konto/edytuj-pakiet' },
-  sizedEdit: { en: '/account/edit-sizes', pl: '/konto/edytuj-rozmiary' },
-  repair: { en: '/account/payment/recover', pl: '/konto/platnosc/napraw' },
-  completion: { en: '/account/complete-payment', pl: '/konto/dokoncz-platnosc' },
-  returns: { en: '/returns', pl: '/zwroty' },
-  terms: { en: '/terms', pl: '/regulamin' },
-  invoices: { en: '/account/orders', pl: '/konto/zamowienia' },
-  admin: { en: '/admin', pl: '/pl/admin' },
-  unsubscribe: { en: '/unsubscribe', pl: '/pl/unsubscribe' },
-  legacyUnsubscribe: { en: '/unsubscribe/legacy', pl: '/pl/unsubscribe/legacy' },
-  auth: { en: '/auth/sign-in', pl: '/pl/auth/sign-in' },
-  callback: { en: '/auth/callback', pl: '/pl/auth/callback' },
-  support: { en: '/support', pl: '/pomoc' },
-  tracking: { en: '/tracking', pl: '/przesylka' },
-  review: { en: '/review', pl: '/opinia' },
-  acquisition: { en: '/participate', pl: '/zgloszenie' },
-  research: { en: '/research', pl: '/badanie' },
-  partners: { en: '/partners', pl: '/partnerzy' },
-  limits: { en: '/limits', pl: '/ograniczenia' },
-  destinations: { en: '/destinations', pl: '/linki' },
-} as const satisfies Record<string, LocaleCopy<string>>;
-
-export type RouteKey = keyof typeof routes;
+export { exactClientPrefixes, matchesOwnedClientPrefix, productPath, routes, type RouteKey };
 
 export interface ResolvedRoute {
   key: RouteKey | 'product' | 'notFound';
@@ -56,24 +28,6 @@ export function resolveRoute(path: string, market: LocaleMarket = defaultMarket)
     }
   }
   return { key: 'notFound', locale: market.locales.find(locale => routes.home[locale].length > 1 && clean.startsWith(routes.home[locale])) ?? market.defaultLocale };
-}
-
-export function productPath(slug: string, locale: Locale): string {
-  return `${routes.catalog[locale]}/${encodeURIComponent(slug)}`;
-}
-
-const allExactClientPrefixes: readonly string[] = [
-  ...new Set([...Object.values(routes.home), ...Object.values(routes.account)]),
-];
-
-export function exactClientPrefixes(): readonly string[] {
-  return allExactClientPrefixes;
-}
-
-export function matchesOwnedClientPrefix(path: string, prefix: string): boolean {
-  const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
-  if (allExactClientPrefixes.includes(prefix)) return clean === prefix;
-  return clean === prefix || clean.startsWith(`${prefix}/`);
 }
 
 export function nonSsrOwnedPaths(market: LocaleMarket = defaultMarket): readonly string[] {

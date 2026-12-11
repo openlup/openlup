@@ -39,6 +39,8 @@ export interface AutomaticRenewalRunDeps {
   policy: AutomaticRenewalPolicy;
   dynamicTax?: RenewalDynamicTaxPort;
   withTax?: (snapshot: RenewalFrozenSnapshot, tax: RenewalDynamicTaxQuote) => RenewalFrozenSnapshot;
+  /** @experimental Override the 72-hour dynamic-tax deferral ceiling in milliseconds (defaults to RENEWAL_TAX_DEFERRAL_CAP_MS). */
+  taxDeferralCapMs?: number;
   workerId: string; now?: () => string;
 }
 export async function runAutomaticSubscriptionRenewals(deps: AutomaticRenewalRunDeps, limit = 50): Promise<AutomaticRenewalRunResult[]> {
@@ -101,7 +103,7 @@ export async function runOneAutomaticSubscriptionRenewal(deps: AutomaticRenewalR
         taxOutcome = { kind: "unavailable", reason: "tax_calculation_unavailable" };
       }
       if (taxOutcome.kind === "unavailable") {
-        if (isRenewalTaxDeferralCapExceeded(schedule.scheduledInstant, occurredAt)) {
+        if (isRenewalTaxDeferralCapExceeded(schedule.scheduledInstant, occurredAt, deps.taxDeferralCapMs)) {
           return {
             subscriptionId: due.subscriptionId,
             identityKey,
@@ -121,7 +123,7 @@ export async function runOneAutomaticSubscriptionRenewal(deps: AutomaticRenewalR
         };
       }
       if (isRenewalTaxQuoteExpired(taxOutcome.tax.taxCalculationExpiresAt, occurredAt)) {
-        if (isRenewalTaxDeferralCapExceeded(schedule.scheduledInstant, occurredAt)) {
+        if (isRenewalTaxDeferralCapExceeded(schedule.scheduledInstant, occurredAt, deps.taxDeferralCapMs)) {
           return {
             subscriptionId: due.subscriptionId,
             identityKey,
@@ -152,7 +154,7 @@ export async function runOneAutomaticSubscriptionRenewal(deps: AutomaticRenewalR
   if (claim.cycleSnapshot.pricingSnapshot.pricingMode === "net_fixed") {
     const expiresAt = claim.cycleSnapshot.pricingSnapshot.taxCalculationExpiresAt;
     if (!expiresAt || isRenewalTaxQuoteExpired(expiresAt, occurredAt)) {
-      if (isRenewalTaxDeferralCapExceeded(schedule.scheduledInstant, occurredAt)) {
+      if (isRenewalTaxDeferralCapExceeded(schedule.scheduledInstant, occurredAt, deps.taxDeferralCapMs)) {
         return refuseRenewalBeforePayment({ store: deps.store, operation: claim, reason: "tax_deferral_cap_exceeded", occurredAt });
       }
       return automaticRenewalResult(claim, "deferred", "tax_calculation_expired");

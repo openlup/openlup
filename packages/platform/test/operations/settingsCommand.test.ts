@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { z, type ZodType } from "zod";
-import { runSettingsCommand, type SettingsAppBindings } from "../../src/operations/server/settingsCommand.js";
+import { bindInstalledSettings, defineAppSetting, runSettingsCommand, type SettingsAppBindings } from "../../src/operations/server/index.js";
 import * as settingsCommandSupport from "../../src/operations/server/settingsCommandSupport.js";
 import { explainSetting, invalidSettingsCommand, listSettings, previewSetting, refuseSettingsPreview, showSetting } from "../../src/operations/server/settingsRead.js";
 
@@ -824,6 +824,7 @@ it("checks every packaged schema against its default and valid examples", async 
     "commerce.money_limits.v2",
     "commerce.returnReasons",
     "communications.terminalPayloadRetentionDays",
+    "identity.operatorInvitationTtlSeconds",
     "inventory.offerLowStockThreshold",
     key,
     "market.fiscalProfile",
@@ -838,6 +839,7 @@ it("checks every packaged schema against its default and valid examples", async 
     "subscription_edit_quote_ttl_minutes",
     "subscription_minimum_base_units",
     "subscription_sized_intro_phase",
+    "subscriptions.renewalTaxDeferralCapHours",
     "subscriptions.rescheduleTimeZone",
     "subscriptions.retrySchedule",
     "tax.coverage",
@@ -1173,9 +1175,9 @@ async function settingsParity() {
     const { exit, output } = await run(json ? [...args, "--json"] : args);
     liveBytes.push([exit, output]);
   }
-  // Current package output includes the winback policy's optional exclusion list, refusal details, pricing.mixedTaxRates, updated cap reasons, catalog.optionalGtin search terms, and market.minimumProductPayableMinor.
+  // Current package output includes the winback policy's optional exclusion list, refusal details, pricing.mixedTaxRates, updated cap reasons, catalog.optionalGtin search terms, market.minimumProductPayableMinor, subscriptions.renewalTaxDeferralCapHours, and identity.operatorInvitationTtlSeconds.
   expect(createHash("sha256").update(JSON.stringify(liveBytes)).digest("hex"))
-    .toBe("c29e9d9d2877e78f70861d366476044c2f9cf47ca44d0a321dd7c600d65886db");
+    .toBe("068fb093debdabdd7d609fa3998284b4354a8a964f4d9c6d01dd1cfeec203ba2");
   const checkKeys = liveData.entries.filter(({ kind }) => kind === "code" || kind === "installed").map(({ key }) => key);
   const representatives = bound.filter(({ args, fixture }) => fixture !== undefined &&
     (args[0] === "check" || args[1] === key || args[1] === "checkout_recovery_reminders" && args[0] === "show" ||
@@ -1671,3 +1673,423 @@ it("reads and validates subscriber_winback_policy through bindSettings", async (
 
 // This case resets the module cache to replay the fixed package-data capture.
 it("keeps N3a and current package invocation bytes and exits with no app, a healthy app or a throwing app", settingsParity);
+
+it("validates CLI syntax for diff, apply, --database-url-file, and --all-configurations", async () => {
+  for (const [argv, field] of [
+    [["diff"], "app"],
+    [["diff", "--app", "./app.ts"], "database-url"],
+    [["diff", "--app", "./app.ts", "--database-url", url, "--dry-run"], "dry-run"],
+    [["apply", key, "--value", "{}"], "database-url"],
+    [["apply", "--app", "./app.ts", "--export-sql"], "rail"],
+    [["apply", "--app", "./app.ts", "--export-sql", "--rail", "other"], "rail"],
+    [["apply", "--app", "./app.ts", "--export-sql", "--rail", "native", "--database-url", url], "export-sql"],
+    [["apply", "--app", "./app.ts", "--export-sql", "--rail", "native", "--dry-run"], "dry-run"],
+    [["apply", "--app", "./app.ts", "--export-sql", "--rail", "native", "--expected-revision", "r1"], "expected-revision"],
+    [["apply", "--database-url", url], "app"],
+    [["apply", "--value", "{}", "--database-url", url], "key"],
+    [["apply", "--app", "./app.ts", "--database-url", url, "--expected-revision", "r1"], "expected-revision"],
+    [["show", key, "--database-url", url, "--database-url-file", "./url.txt"], "database-url-file"],
+    [["check", "--app", "./app.ts", "--configuration", "sample", "--all-configurations"], "configuration"],
+    [["check", "--app", "./app.ts", "--all-configurations", "--database-url-file", "./url.txt"], "database-url-file"],
+    [["list", "--all-configurations"], "all-configurations"],
+  ] as const) {
+    const { exit, output } = await run([...argv, "--json"]);
+    expect(exit, argv.join(" ")).toBe(64);
+    expect(JSON.parse(output).refusal.path, argv.join(" ")).toEqual([field]);
+  }
+
+  for (const cmd of ["diff", "apply"] as const) {
+    const help = await run([cmd, "--help"]);
+    expect(help.exit).toBe(0);
+    expect(help.output.split("\n")[0]).toContain(`openlup settings (experimental) ${cmd} `);
+  }
+});
+
+it("resolves --database-url-file securely on connected show, preview, and mcp", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "settings-url-file-"));
+  try {
+    const file = join(dir, "db.url");
+    writeFileSync(file, "postgresql://sample:top-secret-password@read.invalid/shop\n");
+    const bind = vi.fn(async ({ database }) => ({
+      readers: { [key]: async () => ({ present: false as const }) },
+      close: async () => { expect(typeof database?.password === "function" ? database.password() : database?.password).toBe("top-secret-password"); },
+    }));
+    const readDatabaseUrlFile = vi.fn(async (path: string) => readFileSync(path, "utf8").trim());
+    const ok = await run(["show", key, "--database-url-file", file, "--json"], {
+      host: { bind, readDatabaseUrlFile },
+    });
+    expect(ok.exit).toBe(0);
+    expect(JSON.parse(ok.output).observation.state).toBe("fallback");
+    expect(readDatabaseUrlFile).toHaveBeenCalledExactlyOnceWith(file);
+
+    const unreadable = await run(["show", key, "--database-url-file", join(dir, "missing"), "--json"], {
+      host: {
+        bind,
+        readDatabaseUrlFile: async () => { throw new Error("ENOENT: top-secret-password"); },
+      },
+    });
+    expect(unreadable.exit).toBe(64);
+    expect(unreadable.output).not.toContain("top-secret-password");
+    expect(JSON.parse(unreadable.output).refusal.path).toEqual(["database-url-file"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("runs check --all-configurations across multi-configuration and single-configuration bindings", async () => {
+  const configs: Record<string, SettingsAppBindings> = {
+    alpha: { file: { configuration: "alpha", validate() {}, entries: {} } },
+    beta: { file: { configuration: "beta", validate() { throw new Error("bad beta config"); }, entries: {} } },
+  };
+  const loadCheck = vi.fn(async ({ configuration }: { configuration?: string }) => (
+    configuration && Object.hasOwn(configs, configuration) ? configs[configuration]! : { configurationIds: ["alpha", "beta"] }
+  ));
+  const multi = await run(["check", "--app", "./app.ts", "--all-configurations", "--json"], {
+    host: { bind: vi.fn(), loadCheck },
+  });
+  expect(multi.exit).toBe(1);
+  const parsed = JSON.parse(multi.output);
+  expect(parsed).toMatchObject({
+    schemaVersion: 1,
+    state: "invalid",
+    configurations: [
+      { configuration: "alpha", state: "checked" },
+      { configuration: "beta", state: "invalid", appValidation: { state: "failed", message: "bad beta config" } },
+    ],
+  });
+
+  const single = await run(["check", "--app", "./app.ts", "--all-configurations", "--json"], {
+    host: {
+      bind: vi.fn(),
+      loadCheck: async () => ({ file: { configuration: "solo", entries: {} } }),
+    },
+  });
+  expect(single.exit).toBe(0);
+  expect(JSON.parse(single.output)).toMatchObject({
+    schemaVersion: 1,
+    state: "checked",
+    configurations: [{ configuration: "solo", state: "checked" }],
+  });
+});
+
+it("keeps openlup settings mcp strictly read-only without diff or apply tools", async () => {
+  const tools = settingsMcpTools(renewalStockProtectionPreviewResult);
+  expect(tools.map(({ definition }) => definition.name)).toEqual([
+    "settings_list", "settings_show", "settings_explain", "settings_check", "settings_preview",
+  ]);
+  for (const { definition } of tools) {
+    expect(definition.annotations).toEqual({ readOnlyHint: true });
+  }
+  const input = (async function* () {
+    yield Buffer.from('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"settings_apply","arguments":{}}}\n');
+    yield Buffer.from('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"settings_diff","arguments":{}}}\n');
+  })();
+  const write = vi.fn<(line: string) => void>();
+  expect(await runSettingsCommand(["mcp"], { write, input, readStdin: async () => "" }, {
+    bind: vi.fn(), previewResultSchema: renewalStockProtectionPreviewResult,
+  })).toBe(0);
+  expect(write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+    { jsonrpc: "2.0", id: 1, error: { code: -32602, message: "Invalid tool or arguments. See tools/list." } },
+    { jsonrpc: "2.0", id: 2, error: { code: -32602, message: "Invalid tool or arguments. See tools/list." } },
+  ]);
+});
+
+it("proves diff rail probing, savepoint permission isolation, apply CAS/revision-reuse guards, dry-run rollback, and batch atomicity via CLI", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "settings-cli-e2e-"));
+  const appPath = join(dir, "app.mjs");
+  const initialEntries: Record<string, { value: unknown }> = {
+    inventory_renewal_protection: { value: { revision: "r1", renewalProtectionDays: 21 } },
+    shipping_flat_minor: { value: 750 },
+  };
+  writeFileSync(appPath, `export async function createSettingsBindings() {
+    return globalThis.__testSettingsApp;
+  }\n`);
+
+  const kvStore = new Map<string, { value_text: string | null; value_minor: number | null }>([
+    ["inventory_renewal_protection", { value_text: JSON.stringify({ revision: "r1", renewalProtectionDays: 14 }), value_minor: null }],
+  ]);
+  let managedMode = false;
+  let denyDeliveryControls = false;
+  let lastTransactionAction = "";
+  let committedSnapshot = new Map(kvStore);
+  let workingStore = new Map(kvStore);
+
+  vi.resetModules();
+  vi.doMock("pg", () => {
+    class MockClient {}
+    (MockClient.prototype as { getStartupConf?: () => Record<string, string> }).getStartupConf = () => ({ user: "u", database: "d" });
+    class MockPool {
+      on() {}
+      async end() {}
+      async connect() {
+        workingStore = new Map([...committedSnapshot.entries()].map(([k, v]) => [k, { ...v }]));
+        return {
+          release() {},
+          async query(sql: string, params: unknown[] = []) {
+            if (sql.startsWith("BEGIN")) return { rows: [] };
+            if (sql.startsWith("SAVEPOINT") || sql.startsWith("RELEASE SAVEPOINT") || sql.startsWith("ROLLBACK TO SAVEPOINT")) return { rows: [] };
+            if (sql === "COMMIT") {
+              committedSnapshot = new Map([...workingStore.entries()].map(([k, v]) => [k, { ...v }]));
+              lastTransactionAction = "COMMIT";
+              return { rows: [] };
+            }
+            if (sql === "ROLLBACK") {
+              workingStore = new Map(committedSnapshot);
+              lastTransactionAction = "ROLLBACK";
+              return { rows: [] };
+            }
+            if (sql.includes("pg_catalog.to_regclass")) {
+              const reqTables = (params[0] as string[]) ?? [];
+              const reqRoutines = (params[1] as string[]) ?? [];
+              return {
+                rows: [{
+                  tables: Object.fromEntries(reqTables.map(t => [t, !managedMode || t === "public.commerce_settings" || t === "public.communication_delivery_controls" || t === "public.subscription_price_policy_revisions"])),
+                  routines: Object.fromEntries(reqRoutines.map(r => [r, !managedMode])),
+                }],
+              };
+            }
+            if (sql.includes("FROM public.communication_delivery_controls")) {
+              if (denyDeliveryControls) throw Object.assign(new Error("permission denied"), { code: "42501" });
+              return { rows: [] };
+            }
+            if (sql.includes("FROM public.subscription_price_policy_revisions")) return { rows: [] };
+            if (/FROM public\.commerce_settings WHERE key\s*=\s*\$1/u.test(sql)) {
+              const row = workingStore.get(String(params[0]));
+              return { rows: row ? [{ ...row }] : [] };
+            }
+            const singleMatch = /FROM public\.commerce_settings WHERE key ?= ?'([^']+)'/u.exec(sql);
+            if (singleMatch) {
+              const row = workingStore.get(singleMatch[1]!);
+              return { rows: row ? [{ ...row }] : [] };
+            }
+            if (sql.includes("INSERT INTO public.commerce_settings")) {
+              const sqlKey = String(params[0]);
+              if (sql.includes("VALUES ($1, $2, NULL, now())") && sql.includes("(key, value_minor")) {
+                workingStore.set(sqlKey, { value_minor: Number(params[1]), value_text: null });
+              } else {
+                workingStore.set(sqlKey, { value_text: String(params[1]), value_minor: null });
+              }
+              return { rows: [] };
+            }
+            if (sql.includes("commerce_install_checkout_recovery_reminder_schedule")) {
+              workingStore.set(String(params[0]), { value_text: String(params[1]), value_minor: null });
+              return { rows: [] };
+            }
+            throw new Error(`Unexpected mock SQL: ${sql}`);
+          },
+        };
+      }
+    }
+    return { Pool: MockPool, Client: MockClient };
+  });
+
+  const invokeCli = async (args: string[], entries = initialEntries) => {
+    (globalThis as Record<string, unknown>).__testSettingsApp = {
+      file: { configuration: "sample", validate() {}, entries },
+    };
+    const { runSettingsCli } = await import("../../src/lifecycle/openlup-cli/settings.mjs");
+    const chunks: string[] = [];
+    const origWrite = process.stdout.write.bind(process.stdout);
+    const origErr = process.stderr.write.bind(process.stderr);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stdout.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      const exit = await runSettingsCli(["settings", ...args, "--json"], { cliEntrypointPath: "openlup.mjs" });
+      return { exit, body: JSON.parse(chunks.join("")) };
+    } finally {
+      process.stdout.write = origWrite;
+      process.stderr.write = origErr;
+    }
+  };
+
+  try {
+    // 1. diff on native with permission denied isolated by savepoint
+    denyDeliveryControls = true;
+    const diffNative = await invokeCli(["diff", "--app", appPath, "--database-url", url]);
+    expect(diffNative.exit).toBe(1);
+    expect(diffNative.body.state).toBe("drift");
+    expect(diffNative.body.summary).toMatchObject({ drift: 2, unavailable: 3 });
+    expect(diffNative.body.rows.find((r: { key: string }) => r.key === "inventory_renewal_protection")).toMatchObject({
+      status: "drift", rail: "supported",
+    });
+    expect(diffNative.body.rows.find((r: { key: string }) => r.key === "communications.nativeDeliveryControls")).toMatchObject({
+      status: "unavailable", store: { state: "unavailable", code: "permission_denied" },
+    });
+
+    // 2. diff on managed rail flags native-only settings rail-unsupported
+    managedMode = true;
+    denyDeliveryControls = false;
+    const diffManaged = await invokeCli(["diff", "--app", appPath, "--database-url", url]);
+    expect(diffManaged.exit).toBe(1);
+    expect(diffManaged.body.rows.find((r: { key: string }) => r.key === "inventory_renewal_protection")).toMatchObject({
+      status: "rail-unsupported", rail: "unsupported",
+    });
+
+    // 3. live apply on managed rail refuses native-only key
+    const applyManagedRefused = await invokeCli([
+      "apply", "inventory_renewal_protection", "--value", '{"revision":"r2","renewalProtectionDays":21}', "--database-url", url,
+    ]);
+    expect(applyManagedRefused.exit).toBe(1);
+    expect(applyManagedRefused.body.refusal.code).toBe("commerce_setting_apply_rail_unsupported");
+
+    // 4. operational kill-switch and append-only ledger always refuse
+    managedMode = false;
+    const killSwitch = await invokeCli(["apply", "communications.nativeDeliveryControls", "--value", "[]", "--database-url", url]);
+    expect(killSwitch.exit).toBe(1);
+    expect(killSwitch.body.refusal.code).toBe("operational_control_forbidden");
+
+    const priceLedger = await invokeCli(["apply", "pricing.subscriptionPricePolicy", "--value", "[]", "--database-url", url]);
+    expect(priceLedger.exit).toBe(1);
+    expect(priceLedger.body.refusal.code).toBe("commerce_setting_apply_unsupported");
+
+    // 5. revision-reuse guard blocks modified payload with same revision, while identical payload is unchanged
+    const reusedRev = await invokeCli([
+      "apply", "inventory_renewal_protection", "--value", '{"revision":"r1","renewalProtectionDays":21}', "--database-url", url,
+    ]);
+    expect(reusedRev.exit).toBe(1);
+    expect(reusedRev.body.refusal.code).toBe("commerce_setting_revision_unchanged");
+
+    const idempotent = await invokeCli([
+      "apply", "inventory_renewal_protection", "--value", '{"revision":"r1","renewalProtectionDays":14}', "--database-url", url,
+    ]);
+    expect(idempotent.exit).toBe(0);
+    expect(idempotent.body.results[0].action).toBe("unchanged");
+
+    // 6. --expected-revision conflict fails without commit
+    const conflict = await invokeCli([
+      "apply", "inventory_renewal_protection", "--value", '{"revision":"r2","renewalProtectionDays":21}',
+      "--expected-revision", "wrong", "--database-url", url,
+    ]);
+    expect(conflict.exit).toBe(1);
+    expect(conflict.body.refusal.code).toBe("commerce_setting_revision_conflict");
+
+    // 7. --dry-run rolls back changes cleanly
+    const dryRun = await invokeCli([
+      "apply", "shipping_flat_minor", "--value", "900", "--expected-revision", "null", "--dry-run", "--database-url", url,
+    ]);
+    expect(dryRun.exit).toBe(0);
+    expect(dryRun.body.mode).toBe("dry-run");
+    expect(lastTransactionAction).toBe("ROLLBACK");
+    expect(committedSnapshot.has("shipping_flat_minor")).toBe(false);
+
+    // 8. batch --app atomicity: 1st key updates, 2nd key hits revision_unchanged -> whole transaction rolls back
+    const batchFail = await invokeCli(["apply", "--app", appPath, "--database-url", url], {
+      shipping_flat_minor: { value: 750 },
+      inventory_renewal_protection: { value: { revision: "r1", renewalProtectionDays: 21 } },
+    });
+    expect(batchFail.exit).toBe(1);
+    expect(batchFail.body.refusal.code).toBe("commerce_setting_revision_unchanged");
+    expect(committedSnapshot.has("shipping_flat_minor")).toBe(false);
+
+    // 9. valid batch apply commits and subsequent diff reports in-sync for those keys
+    const batchOk = await invokeCli(["apply", "--app", appPath, "--database-url", url], {
+      shipping_flat_minor: { value: 750 },
+      inventory_renewal_protection: { value: { revision: "r2", renewalProtectionDays: 21 } },
+    });
+    expect(batchOk.exit).toBe(0);
+    expect(batchOk.body.results).toEqual([
+      { key: "shipping_flat_minor", sqlKey: "shipping_flat_minor", action: "updated" },
+      { key: "inventory_renewal_protection", sqlKey: "inventory_renewal_protection", action: "updated", revision: "r2" },
+    ]);
+    expect(lastTransactionAction).toBe("COMMIT");
+
+    // 10. corrupt stored row is repaired cleanly by apply without crashing
+    committedSnapshot.set("subscriber_winback_policy", { value_text: "{broken-json", value_minor: null });
+    const repaired = await invokeCli([
+      "apply", "subscriber_winback_policy", "--value", '{"minCancellationAgeDays":10,"maxCancellationAgeDays":90}', "--database-url", url,
+    ]);
+    expect(repaired.exit).toBe(0);
+    expect(repaired.body.results[0].action).toBe("updated");
+  } finally {
+    delete (globalThis as Record<string, unknown>).__testSettingsApp;
+    vi.doUnmock("pg");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("builds compact app settings and declarative installed bindings via defineAppSetting and bindInstalledSettings", async () => {
+  const customReader = vi.fn(async () => ({ present: true as const, value: 450, revision: null }));
+  const customWriter = vi.fn(async () => ({ action: "updated" as const, revision: "rev-2" }));
+  expect(bindInstalledSettings({
+    zero: { value: 0 },
+    off: { value: false },
+    empty: { value: null },
+    omitted: { value: undefined },
+  }).entries).toEqual({
+    zero: { value: 0 },
+    off: { value: false },
+    empty: { value: null },
+  });
+
+  const installed = bindInstalledSettings(
+    {
+      shipping_flat_minor: { value: 450, reader: customReader, writer: customWriter },
+      subscription_minimum_base_units: { value: undefined, reader: async () => ({ present: false as const }) },
+      subscriber_winback_policy: {
+        value: { minCancellationAgeDays: 7, maxCancellationAgeDays: 90 },
+        file: "owned/winback.config.ts",
+        symbol: "winbackPolicy",
+      },
+      ignored_null_entry: undefined,
+    },
+    { file: "owned/store.config.ts" },
+  );
+
+  expect(installed.entries).toEqual({
+    shipping_flat_minor: { value: 450, location: { file: "owned/store.config.ts", symbol: "shipping_flat_minor" } },
+    subscriber_winback_policy: {
+      value: { minCancellationAgeDays: 7, maxCancellationAgeDays: 90 },
+      location: { file: "owned/winback.config.ts", symbol: "winbackPolicy" },
+    },
+  });
+  expect(Object.keys(installed.readers).sort()).toEqual(["shipping_flat_minor", "subscription_minimum_base_units"]);
+  expect(Object.keys(installed.writers)).toEqual(["shipping_flat_minor"]);
+
+  const appEntry = defineAppSetting({
+    value: 120,
+    file: "owned/gift.config.ts",
+    symbol: "gift.wrapFeeMinor",
+    domain: "gift",
+    goal: "Set gift wrapping fee in minor units.",
+    appliesTo: "Quotes apply this fee.",
+    impact: "money",
+    schema: z.number().int().min(0),
+    examples: [{ value: 120 }],
+  });
+
+  const bindings: SettingsAppBindings = {
+    readers: installed.readers,
+    writers: installed.writers,
+    file: {
+      configuration: "default",
+      entries: {
+        ...installed.entries,
+        "gift.wrapFeeMinor": appEntry,
+      },
+    },
+  };
+
+  const out: string[] = [];
+  const io = {
+    write: (line: string) => out.push(line),
+    readStdin: async () => "",
+  };
+  const checkExit = await runSettingsCommand(["check", "--app", "./app.ts", "--json"], io, {
+    loadCheck: async () => bindings,
+  });
+  expect(checkExit).toBe(0);
+  expect(JSON.parse(out.join(""))).toMatchObject({ state: "checked" });
+
+  out.length = 0;
+  const showExit = await runSettingsCommand(
+    ["show", "shipping_flat_minor", "--app", "./app.ts", "--database-url", url, "--json"],
+    io,
+    { bind: async () => bindings },
+  );
+  expect(showExit).toBe(0);
+  expect(JSON.parse(out.join(""))).toMatchObject({ observation: { state: "override", value: 450 } });
+  expect(customReader).toHaveBeenCalledTimes(1);
+});

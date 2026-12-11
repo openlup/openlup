@@ -155,4 +155,31 @@ describe('native renewal effect ordering through the P1 port',()=>{
   expect(()=>createNativeSubscriptionBinding({...base,concurrency:2})).toThrow('subscription_renewal_concurrency_requires_pool');
   expect(()=>createNativeSubscriptionBinding({...base,concurrency:17})).toThrow('subscription_renewal_concurrency_invalid');
  });
+ it('enforces taxDeferralCapMs across unavailable, pre-claim expired, and post-claim expired dynamic tax paths',async()=>{
+  const scheduledAt='2024-01-10T10:00:00.000Z';
+  const occurredAt='2024-01-10T12:00:00.000Z';
+  const makeNetFixed=(mode:'unavailable'|'pre-claim-expired'|'post-claim-expired',capMs?:number)=>{
+   const f=effectsFixture();
+   f.due.scheduledAt=scheduledAt;
+   f.due.scheduledInstant=Date.parse(scheduledAt);
+   f.snapshot.pricingSnapshot={currency:'XXX',pricingMode:'net_fixed',totalAmountMinor:100,shippingAmountMinor:0,agreementPolicy:'lock_until_edit',proration:'none'};
+   f.deps.store.readRenewal=async()=>null;
+   if(mode==='post-claim-expired'){
+    f.op.cycleSnapshot={...f.snapshot,pricingSnapshot:{...f.snapshot.pricingSnapshot,taxAmountMinor:15,taxCalculationRef:'ref-1',taxCalculationExpiresAt:'2024-01-10T11:00:00.000Z',taxEvidenceDigest:'e'.repeat(64)}};
+   }
+   f.deps.withTax=(snap,tax)=>({...snap,pricingSnapshot:{...snap.pricingSnapshot,taxAmountMinor:tax.taxAmountMinor,taxCalculationRef:tax.taxCalculationRef,taxCalculationExpiresAt:tax.taxCalculationExpiresAt,taxEvidenceDigest:tax.taxEvidenceDigest}});
+   f.deps.dynamicTax={quote:async()=>{
+    if(mode==='unavailable')return {kind:'unavailable',reason:'provider_down'};
+    return {kind:'quoted',tax:{taxAmountMinor:15,taxCalculationRef:'ref-2',taxCalculationExpiresAt:mode==='pre-claim-expired'?'2024-01-10T11:00:00.000Z':'2024-01-10T13:00:00.000Z',taxEvidenceDigest:'e'.repeat(64)}};
+   }};
+   if(capMs!==undefined)f.deps.taxDeferralCapMs=capMs;
+   return f;
+  };
+  for(const mode of ['unavailable','pre-claim-expired','post-claim-expired'] as const){
+   const defaultCap=makeNetFixed(mode);
+   expect(await runOneAutomaticSubscriptionRenewal(defaultCap.deps,defaultCap.due,occurredAt)).toMatchObject({status:'deferred'});
+   const tightCap=makeNetFixed(mode,60*60*1000);
+   expect(await runOneAutomaticSubscriptionRenewal(tightCap.deps,tightCap.due,occurredAt)).toMatchObject({status:'refused',reason:'tax_deferral_cap_exceeded'});
+  }
+ });
 });

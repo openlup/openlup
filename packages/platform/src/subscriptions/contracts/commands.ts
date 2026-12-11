@@ -16,7 +16,7 @@ export interface SubscriptionSaveOffer {
   offerId: string; kind: ManagedRetentionOfferKind;
   accepted: boolean; externalOfferRef?: string | null;
 }
-type SaveOfferPausePreset = "2_weeks" | "1_month" | "indefinite";
+type SaveOfferPausePreset = "2_weeks" | "1_month" | "2_months" | "indefinite";
 type SaveOfferPauseDuration = { unit: "days" | "months"; value: number } | { unit: "indefinite" };
 
 /** @experimental Server-derived terms to display and echo on acceptance. */

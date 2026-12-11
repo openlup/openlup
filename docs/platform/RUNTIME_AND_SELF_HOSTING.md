@@ -2,6 +2,9 @@
 
 Status: maintainer page: how to change OpenLup. Reader guidance lives in the [OpenLup guide](../../packages/core/docs/guide/README.md); sections marked "Evidence" are frozen historical records.
 
+For HTTP paths, ownership and mount conditions, start with the
+[HTTP endpoint catalogue](HTTP_ENDPOINTS.md).
+
 ## PostgreSQL connection recipe
 
 Evidence (historical record, 2026-11-13):

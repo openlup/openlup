@@ -21,7 +21,7 @@ import type { ActionResult } from '../shared/api.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
-import { composeStoreOperations, loadStoreOperations, storeMountPath } from './store-operations.ts';
+import { composeStoreOperations, loadStoreMount, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
@@ -29,9 +29,9 @@ import type { createFixtureHost } from './fixture-mode.ts';
 
 const paymentElementPath = '/api/payment-element.js';
 const fixturePaymentElement = '/assets/fixture-payment-element.js';
-const fixturePaymentRoot = fileURLToPath(new URL('../.context/fixture-browser', import.meta.url));
+const fixturePaymentRoot = resolve(applicationRoot, '.context/fixture-browser');
 const fixturePaymentFile = resolve(fixturePaymentRoot, 'fixture-payment-element.js');
-const defaultStaticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
+const defaultStaticRoot = resolve(applicationRoot, 'dist');
 type ApplicationMode = { dataMode: 'preview' | 'database' }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
 const rawHostArgs = process.argv.slice(2);
@@ -55,7 +55,7 @@ const hostPolicy = await readHostPolicy(applicationRoot);
 const managedRoot = clientBuilds.find(build => build.name === 'managed')?.root ?? defaultStaticRoot;
 const config = selectConfiguration(options.configuration);
 assertConfig(config);
-const ownedStoreOperations = await loadStoreOperations();
+const ownedStoreMount = await loadStoreMount();
 const configuredPort = options.port;
 // Listening on the container bridge is an explicit argument; Compose publishes loopback only.
 const host = options.listen;
@@ -71,8 +71,10 @@ const contentTypes: Record<string, string> = {
   '.map': 'application/json',
 };
 const staticAssetExtensions = new Set([...Object.keys(contentTypes), '.wasm', '.txt', '.xml', '.webmanifest', '.pdf']);
+const moduleSourceExtensions = new Set(['.ts', '.tsx', '.jsx', '.mts', '.cts', '.cjs']);
 
-const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const fixtureDefaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const allowedCspSource = /^https:\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::([1-9]\d{0,4}))?$/;
 
 function hostOptionRefusal(code: string, observed: string, cause: string, fix: string, recheck: string): Error {
@@ -125,6 +127,12 @@ function invalidCspSources(observed = 'A payment form CSP source list is invalid
     'Start the host again and check the Content-Security-Policy header.');
 }
 
+function isLoopbackHttpOrigin(entry: string): boolean {
+  const parsed = URL.parse(entry);
+  return Boolean(parsed && parsed.origin === entry && parsed.protocol === 'http:'
+    && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname));
+}
+
 function validateCspSources(items: unknown): string[] {
   if (items === undefined) return [];
   if (!Array.isArray(items)) throw invalidCspSources();
@@ -133,14 +141,46 @@ function validateCspSources(items: unknown): string[] {
   for (const entry of entries) {
     if (typeof entry !== 'string') throw invalidCspSources();
     const match = allowedCspSource.exec(entry);
-    if (!match || Number(match[1] ?? 0) > 65535) throw invalidCspSources();
+    if ((!match || Number(match[1] ?? 0) > 65535) && !isLoopbackHttpOrigin(entry)) throw invalidCspSources();
     if (!out.includes(entry)) out.push(entry);
   }
   return out;
 }
 
-export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirectives): string {
-  if (paymentCsp === undefined) return defaultCsp;
+function mergePaymentElementCsp(base?: PaymentElementCspDirectives, extra?: PaymentElementCspDirectives): PaymentElementCspDirectives | undefined {
+  if (base === undefined) return extra;
+  if (extra === undefined) return base;
+  if (!isRecord(base) || !isRecord(extra)) throw invalidCspSources('The payment form CSP must be supplied as an object of source lists.');
+  const combine = (a: unknown, b: unknown): readonly string[] | undefined => {
+    if (a === undefined && b === undefined) return undefined;
+    if ((a !== undefined && !Array.isArray(a)) || (b !== undefined && !Array.isArray(b))) throw invalidCspSources();
+    return [...new Set([...(a ?? []), ...(b ?? [])] as string[])];
+  };
+  const left = base as PaymentElementCspDirectives;
+  const right = extra as PaymentElementCspDirectives;
+  const scriptSrc = combine(left.scriptSrc, right.scriptSrc);
+  const styleSrc = combine(left.styleSrc, right.styleSrc);
+  const frameSrc = combine(left.frameSrc, right.frameSrc);
+  const childSrc = combine(left.childSrc, right.childSrc);
+  const connectSrc = combine(left.connectSrc, right.connectSrc);
+  const imgSrc = combine(left.imgSrc, right.imgSrc);
+  return {
+    ...(scriptSrc === undefined ? {} : { scriptSrc }),
+    ...(styleSrc === undefined ? {} : { styleSrc }),
+    ...(frameSrc === undefined ? {} : { frameSrc }),
+    ...(childSrc === undefined ? {} : { childSrc }),
+    ...(connectSrc === undefined ? {} : { connectSrc }),
+    ...(imgSrc === undefined ? {} : { imgSrc }),
+  };
+}
+
+export function buildContentSecurityPolicy(
+  paymentCsp?: PaymentElementCspDirectives,
+  options?: { allowDataUris?: boolean },
+): string {
+  const allowDataUris = options?.allowDataUris === true;
+  const fallbackCsp = allowDataUris ? fixtureDefaultCsp : defaultCsp;
+  if (paymentCsp === undefined) return fallbackCsp;
   if (!isRecord(paymentCsp)) throw invalidCspSources('The payment form CSP must be supplied as an object of source lists.');
   const script = validateCspSources(paymentCsp.scriptSrc);
   const style = validateCspSources(paymentCsp.styleSrc);
@@ -148,13 +188,13 @@ export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirecti
   const child = validateCspSources(paymentCsp.childSrc);
   const connect = validateCspSources(paymentCsp.connectSrc);
   const img = validateCspSources(paymentCsp.imgSrc);
-  if (!script.length && !style.length && !frame.length && !child.length && !connect.length && !img.length) return defaultCsp;
+  if (!script.length && !style.length && !frame.length && !child.length && !connect.length && !img.length) return fallbackCsp;
   const directives = [
     "default-src 'self'",
     `script-src ${["'self'", ...script].join(' ')}`,
     `style-src ${["'self'", "'unsafe-inline'", ...style].join(' ')}`,
-    `img-src ${["'self'", ...img, 'data:'].join(' ')}`,
-    "font-src 'self' data:",
+    `img-src ${["'self'", ...img, ...(allowDataUris ? ['data:'] : [])].join(' ')}`,
+    allowDataUris ? "font-src 'self' data:" : "font-src 'self'",
     `connect-src ${["'self'", ...connect].join(' ')}`,
     ...(frame.length ? [`frame-src ${frame.join(' ')}`] : []),
     ...(child.length ? [`child-src ${child.join(' ')}`] : []),
@@ -178,13 +218,24 @@ export interface ViteDevSlot {
 }
 
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
-  mode: ApplicationMode = { dataMode: 'preview' }, mount = ownedStoreOperations, viteDevSlot?: ViteDevSlot) {
+  mode: ApplicationMode = { dataMode: 'preview' }, mount: unknown = ownedStoreMount, viteDevSlot?: ViteDevSlot) {
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
-  const storeOperations = composeStoreOperations(mount, activeBindings.actions);
+  const { operations: mountOperations, providerBindings, providerWebhookRoutes } = resolveStoreMountInput(mount);
+  if (activeBindings.paymentWebhook && providerWebhookRoutes.some(route => route.path === activeBindings.paymentWebhook!.path)) {
+    throw hostOptionRefusal('starter_store_mount_invalid',
+      `providerWebhookRoutes duplicates active webhook ${activeBindings.paymentWebhook.path}.`,
+      'A mounted provider webhook path cannot collide with the active payment rail webhook path.',
+      'Choose a unique /api/webhooks/<provider> path in owned/host-mount.ts.',
+      'Run `npm start` again.');
+  }
+  const storeOperations = composeStoreOperations(mountOperations, activeBindings.actions);
   const allowedFrame = mode.dataMode === 'fixture' ? mode.fixture.frameAncestor : undefined;
-  const paymentElement = activeBindings.paymentElement;
+  const paymentElement = mode.dataMode === 'fixture'
+    ? activeBindings.paymentElement
+    : (providerBindings?.paymentElement ?? activeBindings.paymentElement);
+  const providerCsp = mergePaymentElementCsp(paymentElement?.csp, providerBindings?.csp);
   const modulePath = mode.dataMode === 'fixture' ? fixturePaymentElement : paymentElement?.modulePath;
   if (paymentElement && (typeof modulePath !== 'string' || modulePath === paymentElementPath
     || modulePath.toLowerCase() === fixturePaymentElement || !/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:m?js)$/u.test(modulePath))) {
@@ -194,13 +245,16 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
       'Set modulePath in owned/payment-rail.ts to the path of a JavaScript asset under public/.',
       'Start the host again and load the payment form.');
   }
-  const baseCsp = addHostPolicy(buildContentSecurityPolicy(paymentElement?.csp), hostPolicy);
+  const baseCsp = addHostPolicy(
+    buildContentSecurityPolicy(providerCsp, { allowDataUris: mode.dataMode === 'fixture' }),
+    hostPolicy,
+  );
   const activeCsp = allowedFrame ? baseCsp.replace("frame-ancestors 'none'", `frame-ancestors ${allowedFrame}`) : baseCsp;
   const activePort = overridePort ?? configuredPort;
   const overridden = overrideConfig || overridePort !== undefined;
   let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort, undefined, undefined, Boolean(allowedFrame)) : originPolicy;
   const server = createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -298,9 +352,27 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   return { status: rendered.status, html: doc };
 }
 
+async function readWebhookBuffer(request: IncomingMessage, response: ServerResponse): Promise<Buffer | undefined> {
+  if (request.method !== 'POST') {
+    sendJson(response, 405, { ok: false, code: 'method_not_allowed' });
+    return undefined;
+  }
+  try {
+    return Buffer.from(await readRawBody(request as unknown as Parameters<typeof readRawBody>[0]), 'utf8');
+  } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) {
+      sendJson(response, 413, { ok: false, code: 'webhook_body_too_large' });
+      return undefined;
+    }
+    sendJson(response, 400, { ok: false, code: 'starter_request_invalid' });
+    return undefined;
+  }
+}
+
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
   activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode,
-  storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined, viteDev?: ViteDevHandle): Promise<void> {
+  storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined, viteDev?: ViteDevHandle,
+  providerWebhookRoutes: readonly ProviderWebhookRoute[] = []): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -320,24 +392,19 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   const hostOrigin = hostAdmission.origin;
   const parsedUrl = new URL(request.url ?? '/', hostOrigin);
   if (parsedUrl.origin !== hostOrigin) { sendJson(response, 400, { ok: false, code: 'starter_request_invalid' }); return; }
+  const customWebhook = providerWebhookRoutes.find(route => route.path === parsedUrl.pathname);
+  if (customWebhook) {
+    const rawBody = await readWebhookBuffer(request, response);
+    if (rawBody === undefined) return;
+    const result = await customWebhook.handle({ rawBody, headers: request.headers, receivedAt: new Date().toISOString() });
+    sendJson(response, result.status, result.body ?? { ok: result.status < 400 });
+    return;
+  }
   if (bindings.paymentWebhook && parsedUrl.pathname === bindings.paymentWebhook.path) {
-    if (request.method !== 'POST') {
-      sendJson(response, 405, { ok: false, code: 'method_not_allowed' });
-      return;
-    }
-    let rawText: string;
-    try {
-      rawText = await readRawBody(request as unknown as Parameters<typeof readRawBody>[0]);
-    } catch (error) {
-      if (error instanceof WebhookBodyTooLargeError) {
-        sendJson(response, 413, { ok: false, code: 'webhook_body_too_large' });
-        return;
-      }
-      sendJson(response, 400, { ok: false, code: 'starter_request_invalid' });
-      return;
-    }
+    const rawBody = await readWebhookBuffer(request, response);
+    if (rawBody === undefined) return;
     const result = await bindings.paymentWebhook.receive({
-      rawBody: Buffer.from(rawText, 'utf8'),
+      rawBody,
       headers: request.headers,
       receivedAt: new Date().toISOString(),
     });
@@ -493,12 +560,21 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
     return;
   }
+  const ownedSourcePrefix = ['', 'src', ''].join('/');
   const isStaticAssetRequest = (candidatePath: string, urlPath: string) =>
     urlPath.startsWith('/assets/')
     || matchesClientPrefix(urlPath, '/_owned-client/assets')
     || staticAssetExtensions.has(extname(candidatePath).toLowerCase());
+  const isModuleOrAssetRequest = (candidatePath: string, urlPath: string) =>
+    isStaticAssetRequest(candidatePath, urlPath)
+    || moduleSourceExtensions.has(extname(candidatePath).toLowerCase())
+    || urlPath.startsWith('/@')
+    || urlPath.startsWith('/node_modules/')
+    || urlPath.startsWith('/client/')
+    || urlPath.startsWith(ownedSourcePrefix)
+    || request.headers['sec-fetch-dest'] === 'script';
   const isViteRoute = viteDev && !isFixtureAsset
-    && (path.startsWith('/@') || path.startsWith('/src/') || path.startsWith('/node_modules/') || !unit || name === 'owned');
+    && (path.startsWith('/@') || path.startsWith(ownedSourcePrefix) || path.startsWith('/node_modules/') || !unit || name === 'owned');
   if (isViteRoute) {
     const unhandled = await new Promise<boolean>((resolveNext, rejectNext) => {
       let settled = false;
@@ -517,7 +593,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       });
     });
     if (!unhandled || response.writableEnded) return;
-    if (isStaticAssetRequest(path, path) && path !== '/index.html') {
+    if (isModuleOrAssetRequest(path, path) && path !== '/index.html') {
       sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
       return;
     }
@@ -550,7 +626,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   const assetInfo = resolvedAsset ? await stat(resolvedAsset).catch(() => undefined) : undefined;
   if (!assetInfo?.isFile()) {
-    if (isFixtureAsset || isStaticAssetRequest(candidate, path)) {
+    if (isFixtureAsset || isModuleOrAssetRequest(candidate, path)) {
       sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' }); return;
     }
     target = resolve(directory, 'index.html');
@@ -636,12 +712,31 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       : undefined;
     const connectionString = options.databaseUrlFile === undefined
       ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
-    if (connectionString) bindings = await (await import('./native-composition.ts')).composeNativeBindings(connectionString, originPolicy, config,
-      options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined, publicationPassword, { readinessJobs: true });
+    if (connectionString) {
+      const { composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
+      const slot = ownedStoreMount.providerBindings;
+      const configuredTaxAdapter = (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
+        ?? (typeof loadOwnedTaxQuoteAdapter === 'function' ? await loadOwnedTaxQuoteAdapter() : undefined);
+      const taxBindingOption = configuredTaxAdapter
+        ? config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
+          ? { taxLifecycle: (await import('./us-exclusive-tax.ts')).createUsTaxLifecycleBridge({ config, adapter: configuredTaxAdapter }) }
+          : { taxAdapter: configuredTaxAdapter }
+        : {};
+      const slotOptions: Record<string, unknown> = {};
+      if (slot?.paymentAdapter !== undefined) slotOptions.paymentAdapter = slot.paymentAdapter;
+      if (slot?.paymentRailMode !== undefined) slotOptions.paymentRailMode = slot.paymentRailMode;
+      if (slot?.paymentElement !== undefined) slotOptions.paymentElement = slot.paymentElement;
+      if (slot?.fulfillmentAdapters !== undefined) slotOptions.fulfillmentAdapters = slot.fulfillmentAdapters;
+      if (slot?.emailTransport !== undefined) slotOptions.emailTransport = slot.emailTransport;
+      if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
+      bindings = await composeNativeBindings(connectionString, originPolicy, config,
+        options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
+        publicationPassword, { readinessJobs: true, ...slotOptions, ...taxBindingOption });
+    }
     mode = { dataMode: connectionString ? 'database' : 'preview' };
   }
   const viteDevSlot: ViteDevSlot | undefined = attachViteDev ? {} : undefined;
-  const server = createApplication(bindings, undefined, undefined, mode, ownedStoreOperations, viteDevSlot);
+  const server = createApplication(bindings, undefined, undefined, mode, ownedStoreMount, viteDevSlot);
   if (attachViteDev && viteDevSlot) {
     const allowedHosts = origins.length ? [...new Set(origins.map(origin => origin.hostname))] : ['127.0.0.1', 'localhost'];
     viteDevSlot.current = await attachViteDev({ server, allowedHosts, unit, applicationRoot });

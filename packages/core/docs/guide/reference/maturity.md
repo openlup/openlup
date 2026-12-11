@@ -14,7 +14,7 @@ is scheduled for removal. Each package section lists these symbols after its sub
 | `stable` | `stable` |
 | `testing` | `testing` |
 
-[Compatibility policy mapping](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/core/scripts/public-api-config.ts)
+[Compatibility policy mapping](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/core/scripts/public-api-config.ts)
 <!-- /generated:compatibility-policies -->
 
 ## Reading the symbol tables
@@ -223,7 +223,7 @@ No symbol of this package differs from its subpath's maturity or is deprecated.
 | `./tax` | capability | experimental |
 | `./tax/contracts` | capability | experimental |
 
-5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/platform/AGENTS.md#subpath-maturity).
+5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/platform/AGENTS.md#subpath-maturity).
 <!-- /generated:maturity:platform -->
 
 Symbols whose maturity differs from their subpath, or that are deprecated:
@@ -516,10 +516,6 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./inventory` | `previewRenewalStockProtection` | experimental | no |
 | `./inventory` | `readRenewalStockProtectionOverride` | experimental | no |
 | `./kernel` | `DEFAULT_PLATFORM_BUNDLE` | stable | yes |
-| `./marketing` | `ProductOfferFacts` | experimental | no |
-| `./marketing` | `ProductOfferLd` | experimental | no |
-| `./marketing` | `UnitPriceSpecificationLd` | experimental | no |
-| `./marketing` | `productWithOffersLd` | experimental | no |
 | `./marketing/testing` | `ConversionEventScenarioHarness` | experimental | no |
 | `./migrations` | `applyPlatformCheckoutOwnerGrant` | experimental | no |
 | `./observability` | `__resetDeprecationNoticeRegistryForTests` | experimental | yes |
@@ -530,8 +526,11 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./operations/contracts` | `SettingRefusal` | experimental | no |
 | `./operations/server` | `SettingPreviewer` | experimental | no |
 | `./operations/server` | `SettingReader` | experimental | no |
+| `./operations/server` | `SettingWriter` | experimental | no |
 | `./operations/server` | `SettingsAppBindings` | experimental | no |
 | `./operations/server` | `SettingsFileEntry` | experimental | no |
+| `./operations/server` | `bindInstalledSettings` | experimental | no |
+| `./operations/server` | `defineAppSetting` | experimental | no |
 | `./operations/server` | `runSettingsCommand` | experimental | no |
 | `./operations/server` | `settingDescriptorSchema` | experimental | no |
 | `./operations/server` | `settingRefusalSchema` | experimental | no |
@@ -665,37 +664,14 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./shipping` | `validateDestinationAddressV2` | experimental | no |
 | `./shipping` | `validateShippingPaymentMethodPreferences` | experimental | no |
 | `./shipping/testing` | `runShippingRateAdapterConformance` | experimental | no |
-| `./storefront` | `DisplayAmount` | experimental | no |
 | `./storefront` | `PaymentElementBinding` | experimental | no |
 | `./storefront` | `PaymentElementHandle` | experimental | no |
 | `./storefront` | `PaymentElementResult` | experimental | no |
 | `./storefront` | `PaymentElementView` | experimental | no |
-| `./storefront` | `QuoteDisclosure` | experimental | no |
-| `./storefront` | `QuoteDisclosureKind` | experimental | no |
-| `./storefront` | `QuoteNotAcceptableReason` | experimental | no |
-| `./storefront` | `QuoteSession` | experimental | no |
-| `./storefront` | `QuoteSessionBindings` | experimental | no |
-| `./storefront` | `QuoteSessionSnapshot` | experimental | no |
-| `./storefront` | `QuoteView` | experimental | no |
 | `./storefront` | `StorefrontAnchor` | experimental | no |
 | `./storefront` | `StorefrontValueName` | experimental | no |
-| `./storefront` | `SubscriptionActionAvailability` | experimental | no |
-| `./storefront` | `SubscriptionActionName` | experimental | no |
-| `./storefront` | `SubscriptionActionPolicy` | experimental | no |
-| `./storefront` | `SubscriptionFacts` | experimental | no |
-| `./storefront` | `SubscriptionLifecycleStatus` | experimental | no |
 | `./storefront` | `attachPaymentElement` | experimental | no |
-| `./storefront` | `createQuoteSession` | experimental | no |
-| `./storefront` | `displayAmountSchema` | experimental | no |
-| `./storefront` | `evaluateSubscriptionActionAvailability` | experimental | no |
-| `./storefront` | `formatAmount` | experimental | no |
-| `./storefront` | `formatDecimalAmount` | experimental | no |
-| `./storefront` | `projectQuoteView` | experimental | no |
-| `./storefront` | `quoteViewSchema` | experimental | no |
 | `./storefront` | `storefrontAnchor` | experimental | no |
-| `./storefront` | `subscriptionFactsSchema` | experimental | no |
-| `./storefront` | `toDisplayAmount` | experimental | no |
-| `./storefront` | `toReportingNumber` | experimental | no |
 | `./storefront/testing` | `AgePostgresSubjectOptions` | experimental | no |
 | `./storefront/testing` | `AgePostgresSubjectResult` | experimental | no |
 | `./storefront/testing` | `PageHandle` | experimental | no |
@@ -775,6 +751,6 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 
 68 symbols are not listed because their declarations are not in this package's API reports.
 
-5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/platform/AGENTS.md#subpath-maturity).
+5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/platform/AGENTS.md#subpath-maturity).
 <!-- /generated:maturity-symbols:platform -->
 
