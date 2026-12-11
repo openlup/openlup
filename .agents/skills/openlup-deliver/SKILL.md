@@ -39,9 +39,9 @@ description: Use when writing, checking, or handing off a repository contributio
    After a fix, rerun it once on the new HEAD. Require exit zero, act on
    `FAIL <check>` and its indented diagnostics, and explain each `WARN` in the
    task record. For `test removals`, name the surviving assertion's `file:line`
-   or the retired criterion. If the item was the only witness of a money,
-   subscription, authorization or durable-state rule, show that the survivor
-   fails on a deliberate local break. A skipped case is not evidence.
+   or the retired criterion. If the removed item witnessed a money,
+   subscription, authorization or durable-state rule, show that the named
+   survivor fails on a deliberate local break. A skipped case is not evidence.
    Report the total and longest check from `preflight: wall time`.
    Within submission authority, run
    `npm run pr:open -- create --title "$TITLE" --body-file "$TASK_RECORD"`

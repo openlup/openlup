@@ -144,7 +144,8 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   markers; these simple patterns can misfire, so explain a false positive
   instead of contorting the test;
 - `test removals`: test cases and `expect` lines that changed or deleted test
-  files remove or rewrite, unless the same line is added elsewhere in the change.
+  files remove or rewrite, unless the same trimmed line is added in a test file
+  of the change.
   Explain each in the task record with its surviving assertion or retired
   requirement; a renamed case or consolidated table is a one-line explanation;
 - `gitleaks` with the repository configuration, when it is on `PATH`;
