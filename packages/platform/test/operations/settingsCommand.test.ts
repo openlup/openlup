@@ -1177,7 +1177,7 @@ async function settingsParity() {
   }
   // Current package output includes the winback policy's optional exclusion list, refusal details, pricing.mixedTaxRates, updated cap reasons, catalog.optionalGtin search terms, market.minimumProductPayableMinor, subscriptions.renewalTaxDeferralCapHours, and identity.operatorInvitationTtlSeconds.
   expect(createHash("sha256").update(JSON.stringify(liveBytes)).digest("hex"))
-    .toBe("f6f0e6e361f3967131040b4b9d008515b3071944491b6bead3df2b110e5c7615");
+    .toBe("068fb093debdabdd7d609fa3998284b4354a8a964f4d9c6d01dd1cfeec203ba2");
   const checkKeys = liveData.entries.filter(({ kind }) => kind === "code" || kind === "installed").map(({ key }) => key);
   const representatives = bound.filter(({ args, fixture }) => fixture !== undefined &&
     (args[0] === "check" || args[1] === key || args[1] === "checkout_recovery_reminders" && args[0] === "show" ||
@@ -2013,6 +2013,17 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
 it("builds compact app settings and declarative installed bindings via defineAppSetting and bindInstalledSettings", async () => {
   const customReader = vi.fn(async () => ({ present: true as const, value: 450, revision: null }));
   const customWriter = vi.fn(async () => ({ action: "updated" as const, revision: "rev-2" }));
+  expect(bindInstalledSettings({
+    zero: { value: 0 },
+    off: { value: false },
+    empty: { value: null },
+    omitted: { value: undefined },
+  }).entries).toEqual({
+    zero: { value: 0 },
+    off: { value: false },
+    empty: { value: null },
+  });
+
   const installed = bindInstalledSettings(
     {
       shipping_flat_minor: { value: 450, reader: customReader, writer: customWriter },

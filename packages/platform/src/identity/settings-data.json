@@ -21,11 +21,11 @@
     "defaultBasis": {"kind": "reference-code"},
     "whyThisDefault": "Seven days (604,800 seconds in parseOperatorInvitationTtl) give invited operators a full week to accept while bounding unaccepted invitation lifetime between 60 seconds and 30 days (2,592,000 seconds).",
     "effect": {
-      "appliesTo": "ttlSeconds passed to createInviteAdminUserUseCase and OperatorInvitationStore.issue (@openlup/platform/identity), validated by assertOperatorInvitationTtl (60 through 2592000 seconds; parseOperatorInvitationTtl defaults to 604800).",
+      "appliesTo": "ttlSeconds passed to runInviteAdminUserUseCase and OperatorInvitationStore.issue (@openlup/platform/identity), validated by assertOperatorInvitationTtl (60 through 2592000 seconds; parseOperatorInvitationTtl defaults to 604800).",
       "frozenOn": ["Issued operator invitations keep their recorded expires_at timestamp until accepted, revoked, or reissued."],
       "impact": "operations"
     },
-    "runtime": {"level": "read-only", "reason": "Pass ttlSeconds (or parseOperatorInvitationTtl) when composing createInviteAdminUserUseCase (@openlup/platform/identity)."},
+    "runtime": {"level": "read-only", "reason": "Pass ttlSeconds (or parseOperatorInvitationTtl) when composing runInviteAdminUserUseCase (@openlup/platform/identity)."},
     "change": {"reference": "docs/guide/concepts/identity.md"},
     "rules": []
   }
