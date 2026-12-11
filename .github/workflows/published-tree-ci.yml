@@ -36,7 +36,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: published-tree-ci-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'merge_group' && github.sha || '' }}
+  # The public starter proof compares each push with its own immediate predecessor.
+  group: published-tree-ci-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.sha || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -648,6 +649,8 @@ jobs:
         run: node scripts/public-ci-neutrality.mjs --base-commit "$NEUTRALITY_BASE_COMMIT"
       - name: Check starter carrier digests
         run: node scripts/packages/starter-carrier-digests.mjs --check
+      - name: Compare published starter snapshots with their tags
+        run: node --experimental-strip-types scripts/packages/starter-carrier.ts check-tagged
       # Carrier, owner or workflow changes verify every snapshot. Source-only changes
       # verify the prepared snapshot while its release tag and released pair are absent.
       - name: Regenerate committed starter snapshots from their tags
@@ -661,6 +664,12 @@ jobs:
           else
             echo "No starter carrier input changed since $CARRIER_BASE_COMMIT."
           fi
+
+      - name: Install newly public starter carrier pairs
+        if: ${{ github.event_name == 'push' && github.repository == 'openlup/openlup' }}
+        env:
+          CARRIER_BASE_COMMIT: ${{ github.event.before }}
+        run: node --experimental-strip-types scripts/packages/starter-carrier.ts verify-published-pairs --base "$CARRIER_BASE_COMMIT"
 
   gitleaks:
     name: gitleaks
