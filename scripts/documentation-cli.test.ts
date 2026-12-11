@@ -1,7 +1,7 @@
 import { createSourceReleaseContract } from "./oss-source-release-contract.ts";
 import { execFileSync, spawnSync, type ExecFileSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -565,11 +565,18 @@ describe("HTTP endpoint catalogue", () => {
   const staticHost = "server/runtime/public-reference/serve-static.ts";
   const identityPolicy = "server/runtime/auth/referenceIdentityPolicy.ts";
   const communications = "server/runtime/public-reference/communications.ts";
-  const adapterTracking = "api/cron/dhl-tracking.ts";
-  const adapterTrackingOwner = "api/_cron/dhlTrackingJob.ts";
-  const adapterReconciliation = "api/cron/resend-delivery-reconciliation.ts";
-  const adapterWebhook = "api/resend-webhook.ts";
-  const adapterWebhookOwner = "server/domains/communications/resendWebhookHandler.ts";
+  function uniqueSource(directory: string, suffix: string): string {
+    const matching = readdirSync(join(ROOT, directory)).filter((name) => name.endsWith(suffix));
+    if (matching.length !== 1) throw new Error(`Expected one ${suffix} source in ${directory}`);
+    return posix.join(directory, matching[0]!);
+  }
+  const adapterTracking = uniqueSource("api/cron", "-tracking.ts");
+  const adapterTrackingOwner = uniqueSource("api/_cron", "TrackingJob.ts");
+  const adapterReconciliation = uniqueSource("api/cron", "-delivery-reconciliation.ts");
+  const adapterWebhook = uniqueSource("api", "-webhook.ts");
+  const domainImport = /from "\.\.\/(server\/domains\/communications\/[^"/]+WebhookHandler)\.js";/u.exec(readFileSync(join(ROOT, adapterWebhook), "utf8"))?.[1];
+  if (!domainImport) throw new Error(`Expected a communication handler in ${adapterWebhook}`);
+  const adapterWebhookOwner = `${domainImport}.ts`;
   const capabilityManifest = "config/public-reference-capability-manifest.json";
   const siteManifest = "config/public-reference-site-routes.json";
   const unsubscribe = "api/unsubscribe.ts";
