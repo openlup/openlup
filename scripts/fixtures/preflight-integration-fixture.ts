@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { expect } from "vitest";
 
 import { carrierLocale } from "../agent-review-landing.mjs";
@@ -44,6 +44,7 @@ export function createPreflightIntegrationFixture() {
     for (const file of [
       "scripts/preflight.ts",
       "scripts/preflight",
+      "scripts/public-ci-neutrality.mjs",
       "scripts/local-toolchain.mjs",
       "scripts/settings-candidate-guard.ts",
       "scripts/agent-review-landing.mjs",
@@ -63,6 +64,13 @@ export function createPreflightIntegrationFixture() {
     git("remote", "set-url", "origin", ".");
     git("update-ref", "refs/remotes/origin/main", fork);
     linkFixtureInstallation(source, root);
+    try {
+      const commonDir = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: source, env, encoding: "utf8" }).trim();
+      const sourceCache = join(resolve(source, commonDir), "openlup-cache", "neutrality-v1");
+      if (existsSync(sourceCache)) {
+        cpSync(sourceCache, join(root, ".git", "openlup-cache", "neutrality-v1"), { recursive: true });
+      }
+    } catch { /* Missing or unavailable neutrality cache falls back to scanning inside the fixture. */ }
   }
 
   function teardown() {
