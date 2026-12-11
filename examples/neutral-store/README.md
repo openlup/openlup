@@ -615,10 +615,10 @@ reads. Catalogue, builder, cart and checkout projections read `offer.validate` o
 native host. Failed refreshes withhold the previous money. The local preview
 estimator remains available only for explicit database-less one-time estimates
 and configuration characterization; it delegates unit arithmetic to the package. The install seed
-retains compatibility mode-price entries for every seeded SKU and adds one immutable
+retains compatibility mode-price entries for every seeded SKU and adds or forward-rotates the subscription
 policy revision, current shared product-document pointers, physical trade-item facts and one standalone
-acquisition definition. Conflicting policy, document or promotion initialization
-refuses and rolls back. This is a fresh demonstration install, not policy rotation.
+acquisition definition. Forward policy rotation requires strictly advancing both `revisionNo` and
+`effectiveFrom`; conflicting policy, document or promotion initialization refuses and rolls back.
 
 `owned/quote.config.ts` supplies neutral acquisition rates, effective dates,
 document identity and graduation cadence. Product physical facts remain owned

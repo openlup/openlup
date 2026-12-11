@@ -2250,7 +2250,14 @@ const managedRetentionSchema = `        schema: z.strictObject({
 `;
 
 const pauseSettingsPath = `examples/neutral-store/${starterSettingsHost}`;
-const pauseSettings = readFileSync(pauseSettingsPath, "utf8");
+const predecessorPauseSettings = (version: string) => {
+  const revision = `openlup-core-v${version}`;
+  const paths = execFileSync("git", ["ls-tree", "--name-only", revision, "--", pauseSettingsPath], {
+    encoding: "utf8", timeout: 5_000,
+  });
+  return paths ? execFileSync("git", ["show", `${revision}:${pauseSettingsPath}`], { encoding: "utf8", timeout: 5_000 }) : "";
+};
+const pauseSettings = predecessorPauseSettings("1.6.0");
 const managedPauseHost = pauseSettings.replace(nativePausePresetsSchema, managedPausePresetsSchema);
 const nativePauseHost = managedPauseHost.replace(managedPausePresetsSchema, nativePausePresetsSchema);
 const publishedPausePresetsSchema = managedPausePresetsSchema
@@ -2403,14 +2410,6 @@ it("refuses pause settings when the registry lacks a key or a schema assignment 
   }
 });
 
-const predecessorPauseSettings = (version: string) => {
-  const revision = `openlup-core-v${version}`;
-  const paths = execFileSync("git", ["ls-tree", "--name-only", revision, "--", pauseSettingsPath], {
-    encoding: "utf8", timeout: 5_000,
-  });
-  return paths ? execFileSync("git", ["show", `${revision}:${pauseSettingsPath}`], { encoding: "utf8", timeout: 5_000 }) : "";
-};
-
 it.each([
   ["0.43.0", false], ["1.1.0", false], ["1.2.0", false], ["1.3.0", false],
   ["1.4.0", true], ["1.5.0", true], ["1.5.1", true],
@@ -2481,4 +2480,11 @@ it.each([false, true])("upgrades the managed-only pause descriptor to native acc
   expect(result).toBe(local.replace(managedDescription, nativeDescription));
   expect(managedPauseSettingsTarget(result, pauseSettings)).toBeUndefined();
   expect(managedPauseSettingsTarget(previous.replaceAll("\n", "\r\n"), pauseSettings)).toBe(target!.replaceAll("\n", "\r\n"));
+});
+
+it("uses pinned 1.6.0 native pause schemas when candidate is omitted", () => {
+  expect(managedPauseSettingsTarget(publishedPauseHost)).toBe(nativePauseHost);
+  expect(managedPauseSettingsTarget(managedPauseHost)).toBe(nativePauseHost);
+  expect(managedPauseSettingsTarget(nativePauseHost)).toBeUndefined();
+  expect(managedPauseSettingsTarget(pauseTestLineEndings(publishedPauseHost, "CRLF"))).toBe(pauseTestLineEndings(nativePauseHost, "CRLF"));
 });

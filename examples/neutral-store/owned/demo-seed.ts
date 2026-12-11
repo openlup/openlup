@@ -35,6 +35,9 @@ export function buildDemoSeed(config: StoreConfig) {
     { key: 'subscription_sized_intro_phase', value: JSON.stringify({ fixedThroughCycle: config.subscriptionEditing.sized.fixedThroughCycle,
       graduationCycle: config.subscriptionEditing.sized.graduationCycle }) },
     { key: `starter_sized_subject:${config.id}`, value: JSON.stringify(config.subscriptionEditing.subject) },
+    { key: 'subscription_reschedule_timezone', value: JSON.stringify({ revision: 'starter-1', timeZone: config.market.timezone }) },
+    { key: 'subscription_retry_schedule', value: JSON.stringify({ revision: 'starter-1', backoffHours: config.renewal.retryBackoffHours }) },
+    { key: 'commerce_return_reasons', value: JSON.stringify({ revision: 'starter-1', reasons: config.returns.reasons.map(reason => reason.code) }) },
   ];
   return { products, skus, priceLists, prices, documents, settings };
 }

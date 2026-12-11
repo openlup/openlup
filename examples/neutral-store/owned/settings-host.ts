@@ -1,9 +1,9 @@
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { readCheckoutRecoveryReminderObservation } from '@openlup/platform/commerce/server';
-import type { SettingsAppBindings, SettingsFileEntry } from '@openlup/platform/operations/server';
+import { bindInstalledSettings, type SettingsAppBindings, type SettingsFileEntry } from '@openlup/platform/operations/server';
 import { checkoutLinkPolicy, checkoutRecoverySchedule, checkoutWavePolicy, sandboxRecoveryPolicy } from './acquisition-policy.ts';
-import { assertConfig } from '../shared/config.ts';
+import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';
 import { configurations, selectConfiguration } from './store.config.ts';
 
 export function createSettingsBindings({ db, configuration }: {
@@ -143,7 +143,7 @@ export function createSettingsBindings({ db, configuration }: {
           "assertRenewalConfig checks exactly three whole-hour delays from 1 through 2147483647.",
         ),
         effect: {
-          appliesTo: "The starter's renewal retry driver passes the deployed 3-step ladder as retryCadence when scheduling retries after a failed charge. Provider-recorded payment failures applied in SQL without explicit p_cadence (and 3-argument subscription_retry_apply_failure) read the installed subscription_retry_schedule policy in public.commerce_settings (defaulting to [24, 72, 168]); see subscriptions.retrySchedule.",
+          appliesTo: "The starter's renewal retry driver passes the deployed 3-step ladder as retryCadence when scheduling retries after a failed charge. Provider-recorded payment failures applied in SQL without explicit p_cadence (and 3-argument subscription_retry_apply_failure) read the installed subscription_retry_schedule policy in public.commerce_settings (defaulting to [24, 72, 168]); see subscriptions.retrySchedule. Demo installation seeds subscription_retry_schedule from retryBackoffHours.",
           frozenOn: ["A waiting retry obligation keeps its scheduled retry time."],
           impact: 'operations',
         },
@@ -348,12 +348,12 @@ export function createSettingsBindings({ db, configuration }: {
         schema: z.looseObject({
           country: z.string().regex(/^[A-Z]{2}$/),
           currency: z.string().regex(/^[A-Z]{3}$/),
-          timezone: z.string().regex(/\S/),
+          timezone: z.string().refine(isValidMarketTimeZone, 'Expected a canonical IANA time zone or UTC.'),
         }).describe(
-          "assertConfig checks uppercase country and currency codes and a nonblank time zone, then checks whether Intl recognizes the time zone and the product currencies match.",
+          "assertConfig checks uppercase country and currency codes and a canonical IANA time zone (or UTC), and checks that product currencies match.",
         ),
         effect: {
-          appliesTo: "New quotes use the deployed country and currency, and new subscription editor renders format dates in the deployed time zone.",
+          appliesTo: "New quotes use the deployed country and currency, new subscription editor renders format dates in the deployed time zone, and demo installation seeds subscription_reschedule_timezone (subscriptions.rescheduleTimeZone) from market.timezone.",
           frozenOn: ["Saved checkout quotes retain their line tax country and currency."],
           impact: 'customer-promise',
         },
@@ -405,12 +405,15 @@ export function createSettingsBindings({ db, configuration }: {
       location: { file, symbol: 'returns.reasons' },
       descriptor: {
         domain: 'commerce',
-        goal: "Choose the subset of return reason codes offered to customers (return reasons, RMA reasons, withdrawal reasons).",
-        schema: z.array(z.enum(['damaged', 'wrong_item', 'not_as_described', 'pet_refused', 'changed_mind', 'other'])).min(1).max(6).describe(
-          "assertConfig checks a nonempty list of distinct nonblank return reason codes. Native SQL return creation enforces the fixed six-code vocabulary (damaged, wrong_item, not_as_described, pet_refused, changed_mind, other); see commerce.returnReasons.",
+        goal: "Choose the return reason codes offered to customers (return reasons, RMA reasons, withdrawal reasons).",
+        schema: z.array(z.string().regex(/^[a-z][a-z0-9_]{1,63}$/)).min(1).max(64).refine(
+          codes => new Set(codes).size === codes.length,
+          'Return reason codes must be distinct.',
+        ).describe(
+          "assertConfig checks 1 through 64 distinct snake_case return reason codes (/^[a-z][a-z0-9_]{1,63}$/), matching commerce.returnReasons (commerce_return_reasons in public.commerce_settings).",
         ),
         effect: {
-          appliesTo: "The storefront returns form and starter return request schema admit only the deployed subset of return reason codes for new return requests.",
+          appliesTo: "The storefront returns form and starter return request schema admit only the deployed return reason codes for new return requests, and demo installation seeds commerce_return_reasons (commerce.returnReasons) from returns.reasons.",
           frozenOn: ["Submitted return requests keep the reason code recorded at creation."],
           impact: 'customer-promise',
         },
@@ -461,9 +464,9 @@ export function createSettingsBindings({ db, configuration }: {
         schema: z.strictObject({
           operatorLifetimeMs: z.number().int().min(1),
           recoveryWindowMs: z.number().int().min(1),
-          buyerLifetimeMs: z.number().int().min(1),
+          buyerLifetimeMs: z.number().int().min(1).max(86400000),
         }).describe(
-          "Positive safe integers in milliseconds: checkoutLinkPolicy supplies operatorLifetimeMs and recoveryWindowMs, while sandboxRecoveryPolicy.buyerLifetimeMs supplies the buyer link lifetime.",
+          "Positive safe integers in milliseconds: checkoutLinkPolicy supplies operatorLifetimeMs and recoveryWindowMs, while sandboxRecoveryPolicy.buyerLifetimeMs supplies the buyer link lifetime (1 through 86400000 ms).",
         ),
         effect: {
           appliesTo: "New operator recovery links and expired-checkout recovery checks read checkoutLinkPolicy (operatorLifetimeMs, recoveryWindowMs), while new buyer continuation links read sandboxRecoveryPolicy.buyerLifetimeMs.",
@@ -675,17 +678,40 @@ export function createSettingsBindings({ db, configuration }: {
         },
       },
     },
-    inventory_renewal_protection: { value: config.inventory?.renewalProtection, location: { file, symbol: 'inventory.renewalProtection' } },
-    checkout_recovery_reminders: { value: config.checkoutRecoveryReminders, location: { file, symbol: 'checkoutRecoveryReminders' } },
-    subscription_minimum_base_units: { value: config.subscriptionOffers?.classic?.minimumBaseUnits, location: { file, symbol: 'subscriptionOffers.classic.minimumBaseUnits' } },
+  };
+  const installed = bindInstalledSettings({
+    inventory_renewal_protection: { value: config.inventory?.renewalProtection, symbol: 'inventory.renewalProtection' },
+    checkout_recovery_reminders: {
+      value: config.checkoutRecoveryReminders,
+      symbol: 'checkoutRecoveryReminders',
+      ...(db ? { reader: () => readCheckoutRecoveryReminderObservation(db, checkoutWavePolicy) } : {}),
+    },
+    subscription_minimum_base_units: {
+      value: config.subscriptionOffers?.classic?.minimumBaseUnits,
+      symbol: 'subscriptionOffers.classic.minimumBaseUnits',
+    },
     subscription_sized_intro_phase: {
       value: config.subscriptionEditing?.sized ? {
         fixedThroughCycle: config.subscriptionEditing.sized.fixedThroughCycle,
         graduationCycle: config.subscriptionEditing.sized.graduationCycle,
       } : undefined,
-      location: { file: 'owned/subscription-editing.ts', symbol: 'subscriptionEditing' },
+      file: 'owned/subscription-editing.ts',
+      symbol: 'subscriptionEditing',
     },
-  };
+    'subscriptions.rescheduleTimeZone': {
+      value: config.market?.timezone ? { revision: 'starter-1', timeZone: config.market.timezone } : undefined,
+      symbol: 'market.timezone',
+    },
+    'subscriptions.retrySchedule': {
+      value: config.renewal?.retryBackoffHours ? { revision: 'starter-1', backoffHours: config.renewal.retryBackoffHours } : undefined,
+      file: 'owned/renewal.config.ts',
+      symbol: 'retryBackoffHours',
+    },
+    'commerce.returnReasons': {
+      value: config.returns?.reasons ? { revision: 'starter-1', reasons: config.returns.reasons.map(reason => reason.code) } : undefined,
+      symbol: 'returns.reasons',
+    },
+  }, { file });
   return {
     stockSourceKey: `starter-demo:${config.id}`,
     file: {
@@ -694,10 +720,12 @@ export function createSettingsBindings({ db, configuration }: {
         assertConfig(config);
         selectConfiguration(config.id);
       },
-      entries: Object.fromEntries(Object.entries(entries).filter(([, entry]) => entry.descriptor !== undefined || entry.value !== undefined)),
+      entries: {
+        ...Object.fromEntries(Object.entries(entries).filter(([, entry]) => entry.descriptor !== undefined || entry.value !== undefined)),
+        ...installed.entries,
+      },
     },
-    readers: db ? {
-      checkout_recovery_reminders: () => readCheckoutRecoveryReminderObservation(db, checkoutWavePolicy),
-    } : {},
+    readers: installed.readers,
+    writers: installed.writers,
   };
 }
