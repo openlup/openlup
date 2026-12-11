@@ -262,7 +262,7 @@ export async function runScheduledRenewal(
         policy,
         ...(dynamicTax ? { dynamicTax } : {}),
         retry: providerRail ? providerRail.subscriptionPorts.retry : sandbox.retry,
-        retryDiagnostics: options.diagnostics,
+        ...(options.diagnostics === undefined ? {} : { retryDiagnostics: options.diagnostics }),
         failureTemplate: config.purchase.sandbox.dunningTemplateSlug,
         recoveryPath: config.purchase.sandbox.recoveryUrlPath,
         workerId: `starter:${config.id}`,
