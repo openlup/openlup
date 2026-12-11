@@ -12,8 +12,9 @@ policies for administrative roles.
 Use the replay, service checks and [managed-dump restore](#restore-a-managed-dump)
 to evaluate your own deployment on plain PostgreSQL. The managed-services CI
 lane runs these checks on disposable PostgreSQL 17 and exercises Auth and
-PostgREST. The [Cloud SQL replay profile](#first-target-cloud-sql-and-cloud-storage)
-accounts for that provider's role-grant rules. Configure and verify your
+PostgREST. Use the [Cloud SQL replay profile](#first-target-cloud-sql-and-cloud-storage)
+for Cloud SQL role grants and the [Amazon RDS replay profile](#amazon-rds) for
+RDS administrator row security. Configure and verify your
 [storage binding](self-host.md#supply-configuration-and-storage) separately.
 
 ## SQL blocks
@@ -1198,8 +1199,40 @@ under the [install support policy](https://github.com/openlup/openlup/blob/openl
   client calls use `WHEN_REQUIRED` checksum calculation and validation
   compatible with the Cloud Storage XML API (presigned uploads already force
   `WHEN_REQUIRED`).
+- **Signed upload constraints.** Cloud Storage's XML API ignores
+  `If-None-Match: *` on signed `PUT` requests. On 2026-12-06, an overwrite
+  returned HTTP `200` and `content_length` passed. Enable only `content_length`
+  in `BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS` for this endpoint. Leave `no_overwrite`
+  disabled.
 - **Bucket CORS:** Configure a CORS policy on the Cloud Storage bucket for your
   storefront and admin origins allowing the methods (`GET`, `HEAD`, `PUT`) and
   headers (such as `Content-Type`) required by signed reads and signed browser
   uploads. Do not list `OPTIONS`; Cloud Storage answers the preflight itself and
   matches the requested method.
+
+## Amazon RDS
+
+On 2026-12-06, Amazon RDS for PostgreSQL 17.12 (`db.t4g.micro`, `eu-central-1`)
+replayed all 39 managed migrations from `openlup-core-v1.6.0` as the `postgres`
+master user. The `rds` profile is a source-checkout verification tool subject to
+the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/.github/INSTALL_SUPPORT_POLICY.md).
+
+From the repository root with Docker running, point `ADMIN_DATABASE_URL` at a
+fresh, empty database on a disposable RDS instance. The replay creates an
+extension, cluster roles and database objects. It requires `--database-url`.
+
+```bash
+node scripts/public-ci-managed-services.mjs --database-url "$ADMIN_DATABASE_URL" --provider-profile rds
+```
+
+RDS exempts the master user from row-level security (RLS) through
+`rds_superuser` membership, even on tables with forced RLS. Bypass policies
+are optional for the master user. RLS still governs `authenticator`, `anon`,
+`authenticated`, `service_role`, and `supabase_auth_admin`. Never grant these
+runtime roles direct or indirect membership in `rds_superuser`. The replay
+checks for those memberships and still verifies the `service_role` bypass policy.
+
+Amazon S3 met the blob contract in the 2026-12-06 measurement, including both
+signed upload constraints. With `no_overwrite`, S3 refused an overwrite with
+HTTP `412`. With `content_length`, it refused an upload of the wrong length
+with HTTP `403`.

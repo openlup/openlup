@@ -40,7 +40,7 @@ export const DATABASE_URL_PARAM_TO_PG_ENV = Object.freeze({
 });
 export const ALLOWED_DATABASE_URL_PARAMS = Object.freeze(Object.keys(DATABASE_URL_PARAM_TO_PG_ENV));
 export const ALLOWED_SSLMODES = Object.freeze(["disable", "require"]);
-export const ALLOWED_PROVIDER_PROFILES = Object.freeze(["stock", "cloudsql"]);
+export const ALLOWED_PROVIDER_PROFILES = Object.freeze(["stock", "cloudsql", "rds"]);
 export const DATABASE_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,62}$/u;
 const ALLOWED_DATABASE_URL_PARAM_SET = new Set(ALLOWED_DATABASE_URL_PARAMS);
 const ALLOWED_SSLMODE_SET = new Set(ALLOWED_SSLMODES);
@@ -124,6 +124,21 @@ export function declaredEmptyDatabaseCheckSql(addresses) {
 export const EXISTING_MANAGED_ROLES_CHECK_SQL = `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN (${MANAGED_CLUSTER_ROLES.map((role) => `'${role}'`).join(", ")}) ORDER BY rolname;${NL}`;
 
 export const ADMIN_ROLE_ATTRIBUTES_CHECK_SQL = `SELECT current_user, rolsuper, rolreplication, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_catalog.pg_roles WHERE rolname = current_user;${NL}`;
+
+const RDS_ADMIN_RLS_CHECK_SQL = `SELECT pg_catalog.row_security_active('public.notification_recipients'::regclass),
+  EXISTS (SELECT 1 FROM pg_catalog.pg_roles AS rds
+    WHERE rds.rolname = 'rds_superuser' AND pg_catalog.pg_has_role(admin.oid, rds.oid, 'MEMBER')),
+  admin.rolbypassrls
+FROM pg_catalog.pg_roles AS admin WHERE admin.rolname = current_user;
+`;
+
+const RDS_RUNTIME_ROLE_CHECK_SQL = `SELECT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_roles AS runtime
+  JOIN pg_catalog.pg_roles AS rds ON rds.rolname = 'rds_superuser'
+  WHERE runtime.rolname IN ('authenticator', 'anon', 'authenticated', 'service_role', 'supabase_auth_admin')
+    AND pg_catalog.pg_has_role(runtime.oid, rds.oid, 'MEMBER')
+);
+`;
 
 const PG_TRGM_SCHEMA_SQL = `SELECT n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';${NL}`;
 
@@ -240,7 +255,7 @@ export function adaptChannelPurchasedSourceForCloudSql(sourceSql, spec = CLOUDSQ
 
 export function applyProviderProfileToMigrations(migrations, providerProfile = "stock", spec = CLOUDSQL_ENVELOPE_ADAPTATION) {
   if (!ALLOWED_PROVIDER_PROFILE_SET.has(providerProfile)) throw new SuppliedFixedDiagnosticError("cli_invalid: unsupported --provider-profile value");
-  if (providerProfile === "stock") return { migrations, adaptation: null };
+  if (providerProfile !== "cloudsql") return { migrations, adaptation: null };
   const matches = migrations.map((entry, index) => (entry?.name === spec.migrationName ? index : -1)).filter((index) => index >= 0);
   if (matches.length !== 1) throw new SuppliedFixedDiagnosticError("provider_profile_adaptation_failed: target migration missing or duplicated");
   const targetIndex = matches[0];
@@ -286,8 +301,8 @@ export function parseCliArgs(argv) {
     } else throw new Error(arg.startsWith("-") ? "cli_invalid: unknown CLI option" : "cli_invalid: unexpected CLI positional argument");
   }
   const resolvedProfile = providerProfile ?? "stock";
-  if (resolvedProfile === "cloudsql" && databaseUrl === null) {
-    throw new Error("cli_invalid: cloudsql profile requires --database-url");
+  if (resolvedProfile !== "stock" && databaseUrl === null) {
+    throw new Error(`cli_invalid: ${resolvedProfile} profile requires --database-url`);
   }
   return { databaseUrl, adopterRoles: adopterRoles ?? [], providerProfile: resolvedProfile };
 }
@@ -1240,7 +1255,18 @@ async function runBypassAndServiceWitnesses(ctx, {
   authContainerName, pgrstContainerName, authDbUrl, pgrstDbUri, jwtSecret, userPassword,
   networkArgs, useHostNetworking = false, secrets = [],
 }) {
-  const { blocks, authImage, authPin, postgrestImage, postgrestPin, labels, tracker, elapsed, suppliedMode = false, runSubprocess = run } = ctx;
+  const { blocks, authImage, authPin, postgrestImage, postgrestPin, labels, tracker, elapsed, providerProfile, suppliedMode = false, runSubprocess = run } = ctx;
+  const isRds = providerProfile === "rds";
+
+  if (isRds) {
+    const runtimeMembership = db.exec({
+      user: adminUser, password: adminPassword, tuplesOnly: true,
+      step: "RDS runtime role membership check", input: RDS_RUNTIME_ROLE_CHECK_SQL,
+    }).trim();
+    if (runtimeMembership !== "f") {
+      throw new SuppliedFixedDiagnosticError("rds_runtime_role_unsafe: revoke direct or indirect rds_superuser membership from authenticator, anon, authenticated, service_role, and supabase_auth_admin");
+    }
+  }
 
   // Witness 1: empty bypass_role table — fix mode changes no catalogue row; check mode raises bypass_roles_empty.
   const emptyWitness = db.exec({
@@ -1303,10 +1329,28 @@ ROLLBACK;
     assert(superClients === "2", `[${label}] expected superuser clients count 2, got ${superClients}`, secrets);
   }
 
-  assert(queryCounts(adminUser, adminPassword) !== "2", `[${label}] expected pre-fix owner notification_recipients count to differ from 2`, secrets);
+  const preFixAdminCount = queryCounts(adminUser, adminPassword);
+  if (preFixAdminCount === "2" && (isRds || (suppliedMode && providerProfile === "stock"))) {
+    const adminRls = db.exec({
+      user: adminUser, password: adminPassword, tuplesOnly: true,
+      step: "RDS administrator row security check", input: RDS_ADMIN_RLS_CHECK_SQL,
+    }).trim();
+    if (adminRls === "f|t|f" && !isRds) {
+      throw new SuppliedFixedDiagnosticError("rds_profile_required: postgres is exempt from row security through rds_superuser; run with --provider-profile rds against a fresh disposable instance");
+    }
+    if (isRds && adminRls !== "f|t|f") {
+      throw new SuppliedFixedDiagnosticError("rds_admin_rls_mismatch: expected postgres in rds_superuser, without BYPASSRLS, and exempt from row security; connect as the RDS master user");
+    }
+  }
+  if (isRds) {
+    assert(preFixAdminCount === "2", `[${label}] expected pre-fix RDS administrator notification_recipients count 2`, secrets);
+  } else {
+    assert(preFixAdminCount !== "2", `[${label}] expected pre-fix owner notification_recipients count to differ from 2`, secrets);
+  }
   assert(queryCounts(adminUser, adminPassword, true) !== "2", `[${label}] expected pre-fix service_role clients count to differ from 2`, secrets);
+  // The SECURITY DEFINER evaluator runs as the administrator and can already see the active recipient on RDS.
   const preFixEval = evalAdminEmailPolicy(db, { adminUser, adminPassword, recipientId });
-  assert(preFixEval.allowed === false && preFixEval.reason === "admin_recipient_inactive", `[${label}] unexpected pre-fix eval: ${JSON.stringify(preFixEval)}`, secrets);
+  assert(preFixEval.allowed === isRds && preFixEval.reason === (isRds ? "allowed" : "admin_recipient_inactive"), `[${label}] unexpected pre-fix eval: ${JSON.stringify(preFixEval)}`, secrets);
 
   db.exec({ user: adminUser, password: adminPassword, step: "bypass policy fix apply", input: `SELECT openlup_admin.apply_bypass_policies(true);${NL}` });
   assert(queryCounts(adminUser, adminPassword) === "2", `[${label}] expected post-fix owner notification_recipients count 2`, secrets);
