@@ -368,7 +368,8 @@ export declare function evaluateObservedStorefrontFlow(descriptor: StorefrontFlo
 
 ```ts
 /**
- * Declarative ast-grep rule descriptor for merchant storefront client source.
+ * Declarative ast-grep rule descriptor (compatible with ast-grep YAML rules)
+ * for merchant storefront client source.
  *
  * @experimental
  */
@@ -377,13 +378,11 @@ export interface StorefrontAstGrepRule {
     readonly language: "typescript" | "tsx";
     readonly severity: "error" | "warning";
     readonly message: string;
-    readonly pattern: string;
+    readonly rule: Readonly<Record<string, unknown>>;
+    readonly constraints?: Readonly<Record<string, {
+        readonly regex: string;
+    }>>;
 }
-/**
- * Minimal ESTree node shape inspected by the packaged storefront ESLint rules.
- *
- * @experimental
- */
 interface EstreeNode {
     readonly type: string;
     readonly name?: string;
@@ -393,6 +392,7 @@ interface EstreeNode {
     readonly callee?: EstreeNode;
     readonly object?: EstreeNode;
     readonly property?: EstreeNode;
+    readonly expression?: EstreeNode;
     readonly computed?: boolean;
     readonly left?: EstreeNode;
     readonly right?: EstreeNode;
@@ -457,7 +457,8 @@ export declare const STOREFRONT_AST_GREP_RULES: readonly StorefrontAstGrepRule[]
 /**
  * Build an ESLint 9 flat-configuration array enforcing deny-list storefront client boundaries.
  *
- * Allows `React.lazy(...)`, third-party UI packages, and ordinary non-monetary UI arithmetic.
+ * Allows `React.lazy(...)`, third-party UI packages, browser-safe `@openlup/platform/pricing/browser`
+ * and `@openlup/platform/pricing/contracts`, and ordinary non-monetary UI arithmetic.
  *
  * @experimental
  */
