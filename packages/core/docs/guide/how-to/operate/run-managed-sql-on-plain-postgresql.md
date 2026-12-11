@@ -888,8 +888,10 @@ optionally ending with `pg_temp`, which PostgreSQL recommends for
 `SECURITY DEFINER` routines. `pg_temp` in any other position refuses as
 `unpinned search_path`. Besides the path, a routine may set only
 `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`,
-`TimeZone` and `pg_trgm.similarity_threshold`. The first four take the role
-setting value grammar. The trigram threshold must be a number from 0 to 1 and
+`TimeZone`, `client_encoding` and `pg_trgm.similarity_threshold`. The first four
+take the role setting value grammar. `client_encoding` passes only as `UTF8`:
+the archive is streamed in UTF8 and the target database encoding must equal the
+source's, so the clause keeps the source behaviour. The trigram threshold must be a number from 0 to 1 and
 passes only when the restore itself creates `pg_trgm`, because a non-superuser
 can set that name only after the module is loaded; with a declared
 target-provided `pg_trgm` it refuses. Any other name or value
