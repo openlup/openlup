@@ -21,7 +21,7 @@ listing before running a proof.
 Keep one purchase in your own UI when the buyer reloads the page, a response
 is lost on the way back, or the buyer presses "Place order" twice. The browser
 resumes the same purchase instead of creating a duplicate order. This page
-binds the [purchase-continuation controller](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/platform/src/storefront/purchaseContinuation.ts) of `@openlup/platform/storefront`
+binds the [purchase-continuation controller](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/platform/src/storefront/purchaseContinuation.ts) of `@openlup/platform/storefront`
 in any browser UI. Recovering abandoned checkouts on the server, with
 reminders and payment links, is a separate page:
 [Recover abandoned checkouts and payments](checkout-recovery.md).
@@ -71,8 +71,8 @@ of another, does not type-check. `toContinuationId`, `toCommandKey` and
 `toAttemptNumber` brand a value your code already accepted; they never
 validate or throw. The first stored attempt is `0`.
 
-See [ambiguous submit replay](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/platform/src/storefront/ambiguousSubmit.ts)
-and the [continuation controller](https://github.com/openlup/openlup/blob/openlup-core-v1.11.0/packages/platform/src/storefront/purchaseContinuation.ts).
+See [ambiguous submit replay](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/platform/src/storefront/ambiguousSubmit.ts)
+and the [continuation controller](https://github.com/openlup/openlup/blob/openlup-core-v1.12.0/packages/platform/src/storefront/purchaseContinuation.ts).
 For server effects, see [handler replay](../../concepts/idempotency.md#handler-effects-across-retries)
 and the [outbox producer transaction](outbox.md#postgresql-installation-and-transactions).
 
@@ -614,13 +614,21 @@ changed-payload-policy, client-event-reporter and `StorageFailurePolicy` binding
 functions (`checkPendingResume`, `decidePendingResume`, `applyPendingResume`) with
 `PendingResumeDecision`, and the controller (`createPurchaseContinuation`,
 `isLateCreatePending`, `PurchaseContinuation`, `PurchaseContinuationBindings`,
-`PurchaseContinuationSnapshot`) follow the stable policy.
+`PurchaseContinuationSnapshot`), the display amounts (`DisplayAmount`,
+`toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `formatDecimalAmount`,
+`toReportingNumber`), quote projections and sessions (`QuoteView`,
+`quoteViewSchema`, `QuoteDisclosure`, `QuoteDisclosureKind`,
+`QuoteNotAcceptableReason`, `projectQuoteView`, `createQuoteSession`,
+`QuoteSession`, `QuoteSessionBindings`, `QuoteSessionSnapshot`), and
+subscription action availability (`evaluateSubscriptionActionAvailability`,
+`subscriptionFactsSchema`, `SubscriptionFacts`, `SubscriptionActionPolicy`,
+`SubscriptionActionAvailability`, `SubscriptionLifecycleStatus`,
+`SubscriptionActionName`) follow the stable policy.
 Every other symbol of the entry is tagged `@experimental` and may still change
-in a minor release, among them `storefrontAnchor`, the payment-element
-bindings (`attachPaymentElement`, `PaymentElementBinding` and its view/result
-types), display amounts (`DisplayAmount`, `toDisplayAmount`, `displayAmountSchema`,
-`formatAmount`, `toReportingNumber`), quote projections (`QuoteView`,
-`quoteViewSchema`, `projectQuoteView`), and quote sessions (`createQuoteSession`). `@openlup/platform/lifecycle` is an
+in a minor release, namely `storefrontAnchor` (`StorefrontAnchor`,
+`StorefrontValueName`) and the payment-element bindings (`attachPaymentElement`,
+`PaymentElementBinding`, `PaymentElementHandle`, `PaymentElementView`,
+`PaymentElementResult`). `@openlup/platform/lifecycle` is an
 experimental subpath, and `@openlup/platform/storefront/testing` is a testing
 subpath whose symbols are experimental. Read the
 [maturity reference](../../reference/maturity.md) of the installed version

@@ -1,16 +1,24 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { MIGRATION_REGISTRIES } from './agent-review-derived.mjs';
+import { INVENTORY_PATH, MIGRATION_REGISTRIES } from './agent-review-derived.mjs';
 import { syncSqlReference } from './agent-review-generators.mjs';
 import { landingMerge } from './agent-review-landing.mjs';
 import { admit, coverageRequirement, integrationReviewContext, prepareCandidate, receiptSummary, recordReport, verdict } from './agent-review-decide.mjs';
 import { captureCommittedReviewCandidate, captureCoverageEdge, captureReviewRules, validateEconomySession } from './agent-review-session.mjs';
 import { extractSqlObjects } from './agent-review/sql-objects.mjs';
 import { mergeSqlObjects, sqlObjectsOverlap } from './agent-review/sql-tokenize.mjs';
+import { renderDocumentationSourceMap } from './documentation-navigation.ts';
+import { readDocumentationState } from './documentation-routing.ts';
 import { checkPlatformMigrationProjection } from './packages/platform-migration-projection.ts';
 import {
+  CATALOGUE,
   SQL_REFERENCE,
   createDerivedFixture,
+  fixtureEnvironment,
   json,
   npmCli,
   type DerivedFixture,
@@ -86,13 +94,64 @@ const SQL_OVERLAP_CASES = [
 ] as const;
 
 let f: DerivedFixture;
+let fullRoot: string | undefined;
 
 beforeAll(async () => {
   vi.stubEnv('npm_execpath', npmCli);
   f = await createDerivedFixture({ runInitialLanding: false, stubNpmEnv: false });
+  fullRoot = f.root;
+  f.root = realpathSync(mkdtempSync(join(tmpdir(), 'openlup-reslot-objects-')));
+  execFileSync('/usr/bin/git', ['clone', '--shared', '--no-checkout', '-q', fullRoot, f.root], {
+    env: fixtureEnvironment, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000,
+  });
+  f.git('config', 'user.name', 'Fixture');
+  f.git('config', 'user.email', 'fixture@example.invalid');
+  f.git('remote', 'set-url', 'origin', '.');
+  const retained = [
+    INVENTORY_PATH, ...MIGRATION_REGISTRIES, CATALOGUE, SQL_REFERENCE,
+    'package.json', '.nvmrc',
+    'README.md', 'CONTRIBUTING.md', 'AGENTS.md', 'docs/platform/AGENT_GUIDE.md', '.github', '.agents',
+    'config/openlup-packages.json', 'config/ci-postgres-suite-closures.json', 'config/vitest-shard-weights.json',
+    'db/platform/migrations', 'supabase/migrations', 'packages/platform/sql', 'packages/outbox/sql',
+    'packages/core/package.json', 'packages/outbox/package.json', 'packages/platform/package.json',
+    'packages/core/release-gates.json', 'packages/outbox/release-gates.json', 'packages/platform/release-gates.json',
+    'packages/core/scripts',
+    'packages/platform/src/migrations/catalog.ts',
+    'scripts/local-toolchain.mjs', 'scripts/build-packages-incremental.mjs', 'scripts/oss-strict-json.mts',
+    'scripts/documentation-git.ts', 'scripts/documentation-routing.ts', 'scripts/documentation-navigation.ts',
+    'scripts/migration-slots.mjs', 'scripts/migrations', 'scripts/reviewed-platform-forward.ts',
+    'scripts/resource-gate.mjs',
+    'scripts/platform-migration-manifest.ts', 'scripts/oss-publication-policy.ts',
+    'scripts/packages/platform-migration-projection.ts', 'scripts/packages/system-git.ts', 'scripts/packages/changelog-fragments.ts',
+    'scripts/agent-review-decide.mjs', 'scripts/agent-review-session.mjs',
+    'scripts/agent-review-derived.mjs', 'scripts/agent-review-generators.mjs', 'scripts/agent-review-landing.mjs',
+    'scripts/agent-review-registry.mjs', 'scripts/agent-review',
+  ];
+  const sourceMap = 'docs/platform/SOURCE_MAP.md';
+  const route = (id: string, selector: string) => ({ id, when: 'Fixture routing', paths: [selector], doc: 'README.md', anchor: '' });
+  f.git('read-tree', '--empty');
+  f.git('restore', `--source=${f.base}`, '--staged', '--worktree', '--', ...retained);
+  f.write('src/lib/coreDomains.ts', 'export const CORE_DOMAINS = Object.freeze(["fixture"] as const);\n');
+  f.write('src/domains/fixture/index.ts', 'export const fixture = 1;\n');
+  f.write('config/doc-routing.json', json({ version: 2, surfaces: [route('fixture-root', '**'), route('domain-fixture', 'src/domains/fixture/**')] }));
+  f.write(sourceMap, '');
+  f.git('add', '-A');
+  const paths = f.git('ls-files', '-z').split('\0').filter(Boolean);
+  f.write(sourceMap, renderDocumentationSourceMap(readDocumentationState(f.root, paths)));
+  f.git('add', '--', sourceMap);
+  const projected = f.git('commit-tree', f.git('write-tree'), '-m', 'Project reslot fixture proof objects');
+  f.base = projected;
+  f.merged = projected;
+  f.main = projected;
+  f.checkout(projected);
+  f.setMain(projected);
 }, 180_000);
 
 afterAll(() => {
+  if (f && fullRoot && f.root !== fullRoot) {
+    rmSync(f.root, { recursive: true, force: true });
+    f.root = fullRoot;
+  }
   f?.cleanup();
   vi.unstubAllEnvs();
 });

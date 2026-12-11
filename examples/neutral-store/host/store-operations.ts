@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs';
+import type { IncomingHttpHeaders } from 'node:http';
 import { z } from 'zod';
 import { isStoreOperation, operations, type ActionInput, type ActionResult, type StoreOperationName } from '../shared/api.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
-import { starterDiagnostic } from '../shared/refusals.ts';
+import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
+import { starterDiagnostic, starterDiagnosticCode } from '../shared/refusals.ts';
 import { actionAdmission, dispatchAction, hostFailure, inspectActionEnvelope, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
@@ -79,16 +81,114 @@ function invalidMount(explanation: string, fix: string, subject?: string, cause?
   return mountRefusal('starter_store_mount_invalid', subject, { cause: explanation, fix }, cause);
 }
 
-export async function loadStoreOperations(): Promise<unknown> {
+const webhookPathPattern = /^\/api\/webhooks\/[a-z0-9][a-z0-9_-]*$/u;
+
+export interface ProviderWebhookRoute {
+  readonly path: `/api/webhooks/${string}`;
+  handle(input: {
+    readonly rawBody: Buffer;
+    readonly headers: IncomingHttpHeaders;
+    readonly receivedAt: string;
+  }): Promise<{ status: number; body?: unknown }> | { status: number; body?: unknown };
+}
+
+export interface StoreProviderBindings {
+  readonly paymentAdapter?: unknown;
+  readonly paymentRailMode?: 'test' | 'live';
+  readonly paymentElement?: ApplicationBindings['paymentElement'];
+  readonly fulfillmentAdapters?: readonly unknown[];
+  readonly taxAdapter?: unknown;
+  readonly emailTransport?: unknown;
+  readonly invoiceProvider?: unknown;
+  readonly csp?: PaymentElementCspDirectives;
+}
+
+export interface StoreMount {
+  readonly storeOperations: unknown;
+  readonly providerBindings?: StoreProviderBindings | undefined;
+  readonly providerWebhookRoutes?: readonly ProviderWebhookRoute[] | undefined;
+}
+
+function validateProviderBindings(value: unknown): StoreProviderBindings | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value) || Array.isArray(value)) {
+    throw invalidMount('The providerBindings export must be a plain object when defined.',
+      'Export an object (or undefined) as providerBindings from owned/host-mount.ts.', 'providerBindings');
+  }
+  return value as StoreProviderBindings;
+}
+
+function validateWebhookRoutes(value: unknown): readonly ProviderWebhookRoute[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw invalidMount('The providerWebhookRoutes export must be an array when defined.',
+      'Export an array of webhook route handlers from owned/host-mount.ts.', 'providerWebhookRoutes');
+  }
+  const seen = new Set<string>();
+  const routes: ProviderWebhookRoute[] = [];
+  for (const [index, entry] of value.entries()) {
+    if (!isRecord(entry) || typeof entry.path !== 'string' || !webhookPathPattern.test(entry.path)) {
+      throw invalidMount('A provider webhook route has a missing or invalid path.',
+        'Use paths matching /api/webhooks/<provider> in providerWebhookRoutes.', `providerWebhookRoutes[${index}]`);
+    }
+    if (seen.has(entry.path)) {
+      throw invalidMount('Duplicate provider webhook path.',
+        'Give each entry in providerWebhookRoutes a unique /api/webhooks/<provider> path.', entry.path);
+    }
+    if (typeof entry.handle !== 'function') {
+      throw invalidMount('A provider webhook route lacks a handle function.',
+        'Provide a handle({ rawBody, headers, receivedAt }) function.', entry.path);
+    }
+    seen.add(entry.path);
+    routes.push(entry as unknown as ProviderWebhookRoute);
+  }
+  return routes;
+}
+
+export function resolveStoreMountInput(source: unknown): {
+  operations: unknown;
+  providerBindings?: StoreProviderBindings | undefined;
+  providerWebhookRoutes: readonly ProviderWebhookRoute[];
+} {
+  if (isRecord(source) && !Array.isArray(source) && 'storeOperations' in source) {
+    return {
+      operations: source.storeOperations,
+      providerBindings: validateProviderBindings(source.providerBindings),
+      providerWebhookRoutes: validateWebhookRoutes(source.providerWebhookRoutes),
+    };
+  }
+  return { operations: source, providerWebhookRoutes: [] };
+}
+
+export async function loadStoreMount(
+  loader?: () => Promise<{
+    storeOperations?: unknown;
+    providerBindings?: unknown;
+    providerWebhookRoutes?: unknown;
+  }>,
+): Promise<StoreMount> {
   // The URL import lets stores typecheck without the optional owned mount.
   const ownedMount = new URL('../owned/host-mount.ts', import.meta.url);
-  if (!existsSync(ownedMount)) return [];
+  if (!loader && !existsSync(ownedMount)) return { storeOperations: [], providerWebhookRoutes: [] };
   try {
-    const mounted: { storeOperations?: unknown } = await import(ownedMount.href);
-    return mounted.storeOperations;
+    const mounted = await (loader ? loader() : import(ownedMount.href) as Promise<{
+      storeOperations?: unknown;
+      providerBindings?: unknown;
+      providerWebhookRoutes?: unknown;
+    }>);
+    return {
+      storeOperations: mounted.storeOperations,
+      providerBindings: validateProviderBindings(mounted.providerBindings),
+      providerWebhookRoutes: validateWebhookRoutes(mounted.providerWebhookRoutes),
+    };
   } catch (cause) {
+    if (starterDiagnosticCode(cause) === 'starter_store_mount_invalid') throw cause;
     throw invalidMount('The owned mount failed to load.', 'Correct the reported module error in owned/host-mount.ts or its imports.', undefined, cause);
   }
+}
+
+export async function loadStoreOperations(): Promise<unknown> {
+  return (await loadStoreMount()).storeOperations;
 }
 
 export function composeStoreOperations(source: unknown, managed: ApplicationBindings['actions']) {

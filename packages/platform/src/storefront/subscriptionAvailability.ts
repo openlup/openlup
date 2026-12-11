@@ -3,15 +3,11 @@ import { parseIsoInstantMs } from "./quoteView.js";
 
 /**
  * Open lifecycle status union accepted by subscription action availability evaluation.
- *
- * @experimental
  */
 export type SubscriptionLifecycleStatus = "active" | "paused" | "cancelled" | (string & {});
 
 /**
  * Open self-service action union accepted by subscription action availability evaluation.
- *
- * @experimental
  */
 export type SubscriptionActionName =
   | "pause" | "resume" | "skip" | "slide" | "reschedule" | "order_now"
@@ -19,8 +15,6 @@ export type SubscriptionActionName =
 
 /**
  * Subscription facts projected on the host/server before evaluating UI action availability.
- *
- * @experimental
  */
 export interface SubscriptionFacts {
   readonly status: SubscriptionLifecycleStatus;
@@ -39,8 +33,6 @@ export interface SubscriptionFacts {
 /**
  * Host-declared subscription action policy defining permitted actions per lifecycle status,
  * blocked/expired payment exceptions, edit-window actions, and optional actor authorities.
- *
- * @experimental
  */
 export interface SubscriptionActionPolicy {
   readonly actionsByStatus: Readonly<Record<string, readonly string[]>>;
@@ -53,8 +45,6 @@ export interface SubscriptionActionPolicy {
 
 /**
  * Evaluated availability for one subscription UI action.
- *
- * @experimental
  */
 export interface SubscriptionActionAvailability {
   readonly visible: boolean;
@@ -88,8 +78,6 @@ const parseOptionalAmount = (value: unknown, field: string): DisplayAmount | nul
 
 /**
  * Schema validating host-projected subscription facts into a frozen `SubscriptionFacts` record.
- *
- * @experimental
  */
 export const subscriptionFactsSchema = Object.freeze({
   parse(input: unknown): SubscriptionFacts {
@@ -151,8 +139,6 @@ function ownEntry<T>(record: Readonly<Record<string, T>> | undefined, key: strin
 /**
  * Evaluate visibility, enabled state, open refusal reason, and repair-route applicability
  * for a single self-service subscription action against host policy and optional actor authority.
- *
- * @experimental
  */
 export function evaluateSubscriptionActionAvailability(
   facts: SubscriptionFacts,

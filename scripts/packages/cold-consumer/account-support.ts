@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { PLATFORM_MODULE_GRAPH } from "../../../eslint.config.js";
+import { consumerTsBuildInfo } from "./compiler.ts";
 import { command, consumerNode } from "./harness.ts";
 
 export const ACCOUNT_SUPPORT_COMPOSITION_PROOFS = ["NodeNext", "Bundler", "disabled", "unknown", "ready", "null-record", "null-member", "owner-unsupported"] as const;
@@ -33,7 +34,8 @@ createAccountSupportBindings({ graph: "automatic", capabilities, operations: {} 
     const mode = proof;
     const configuration = join(consumer, "account-support-composition.json");
     writeFileSync(configuration, JSON.stringify({ compilerOptions: { target: "ES2022", module: mode === "NodeNext" ? "NodeNext" : "ESNext",
-      moduleResolution: mode, strict: true, skipLibCheck: false, noEmit: true, types: ["node"], typeRoots: [join(consumer, "node_modules/@types")] }, files: [file] }));
+      moduleResolution: mode, strict: true, skipLibCheck: false, noEmit: true, types: ["node"], typeRoots: [join(consumer, "node_modules/@types")],
+      incremental: true, tsBuildInfoFile: consumerTsBuildInfo(consumer, `account-support-${mode}`) }, files: [file] }));
     try { process.stdout.write(command(process.execPath, [compiler, "-p", configuration], consumer)); }
     catch (error) {
       const output = (error as { stdout?: string; stderr?: string });

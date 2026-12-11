@@ -8,8 +8,6 @@ import { parseIsoInstantMs, quoteViewSchema, type QuoteView } from "./quoteView.
  * - `quote`: non-null only when validated for the active request and not discarded/failed/changed.
  * - `consentAccepted`: bound strictly to `quote` terms; clears on terms change, expiry, request change, or submit refusal.
  * - `canSubmit`: true only when `status === "current"`, `quote.notAcceptableReason === null`, unexpired at check, and consent rules hold.
- *
- * @experimental
  */
 export interface QuoteSessionSnapshot {
   readonly status: "idle" | "loading" | "current" | "refreshing" | "expired" | "unavailable";
@@ -23,8 +21,6 @@ export interface QuoteSessionSnapshot {
 
 /**
  * Bindings supplied by a host to drive one independent quote session.
- *
- * @experimental
  */
 export interface QuoteSessionBindings<TRequest> {
   readonly clock: { readonly now: () => number };
@@ -38,8 +34,6 @@ export interface QuoteSessionBindings<TRequest> {
 
 /**
  * Controller for one independent browser quote review lifecycle.
- *
- * @experimental
  */
 export interface QuoteSession<TRequest> {
   readonly getSnapshot: () => QuoteSessionSnapshot;
@@ -113,8 +107,6 @@ function isExpired(quote: QuoteView, nowMs: number): boolean {
  * withholding (never zero/free on error or malformed payloads), identical-request reuse, terms-bound
  * consent clearing on change/expiry/refusal, submit withholding unless reviewed/acceptable, and no
  * automatic submit retry after a price-moved refusal.
- *
- * @experimental
  */
 export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TRequest>): QuoteSession<TRequest> {
   const listeners = new Set<() => void>();

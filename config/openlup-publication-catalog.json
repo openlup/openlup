@@ -982,6 +982,10 @@
       "class": "platform-documentation"
     },
     {
+      "path": "docs/platform/HTTP_ENDPOINTS.md",
+      "class": "platform-documentation"
+    },
+    {
       "path": "docs/platform/IDENTITY.md",
       "class": "public-output"
     },
@@ -1163,6 +1167,10 @@
     },
     {
       "path": "docs/platform/plans/early-package-gates.md",
+      "class": "platform-documentation"
+    },
+    {
+      "path": "docs/platform/plans/http-endpoint-orientation-and-refactoring.md",
       "class": "platform-documentation"
     },
     {
@@ -1718,6 +1726,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/external-gate-guard.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/fixture-mode.spec.ts",
       "class": "public-output"
     },
@@ -2063,6 +2075,10 @@
     },
     {
       "path": "examples/neutral-store/host/fixture-quote.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/fixture-states.ts",
       "class": "public-output"
     },
     {
@@ -2426,7 +2442,19 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.11.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.11.0/package-lock.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.11.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.12.0/snapshot.json",
       "class": "public-output"
     },
     {
@@ -2622,6 +2650,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/route-table.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/routes.ts",
       "class": "public-output"
     },
@@ -2655,6 +2687,10 @@
     },
     {
       "path": "examples/neutral-store/shared/transport.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/skeleton-extract.mjs",
       "class": "public-output"
     },
     {
@@ -2974,6 +3010,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/provider-slot.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/publish-gate.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/quote-acceptance.test.ts",
       "class": "public-output"
     },
@@ -3011,6 +3055,10 @@
     },
     {
       "path": "examples/neutral-store/test/sessions.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/skeleton-extract.test.ts",
       "class": "public-output"
     },
     {
@@ -8330,7 +8378,15 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/storefrontGuardrails.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/storefrontProofFile.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/storefrontPublishGate.ts",
       "class": "public-output"
     },
     {
@@ -12178,7 +12234,15 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/lifecycle/storefrontGuardrails.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/lifecycle/storefrontProofFile.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/storefrontPublishGate.test.ts",
       "class": "public-output"
     },
     {
@@ -13991,6 +14055,10 @@
     },
     {
       "path": "scripts/documentation-cli.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/documentation-endpoint-catalogue.ts",
       "class": "public-output"
     },
     {

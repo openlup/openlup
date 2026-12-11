@@ -24,9 +24,12 @@ describe("real fast preflight (cold API and publication path)", () => {
   }, 360000);
 
   it("accepts the API owner's repaired report", () => {
-    stageStaleApiReport(fixture);
-    fixture.run(process.execPath, fixture.npmCli, "run", "build", "--workspace=@openlup/core");
+    stageStaleApiReport(fixture, true);
     fixture.run(process.execPath, fixture.npmCli, "run", "api:update", "--workspace=@openlup/platform");
+    fixture.cold();
+    for (const owner of PREFLIGHT_INTEGRATION_OWNERS) {
+      expect(existsSync(fixture.path(`packages/${owner}/dist`))).toBe(false);
+    }
     fixture.commit("Regenerate the API report");
     fixture.fast("API repaired (cold)", []);
   }, 360000);

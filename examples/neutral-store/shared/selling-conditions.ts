@@ -1,8 +1,10 @@
+import { env } from 'node:process';
+import type { StoreConfig } from './config.ts';
 import { configurations } from '../owned/store.config.ts';
 
 /** Conditions selected by the starter's sandbox profiles. */
-export function starterSellingConditions(): Record<string, boolean> {
-  const profiles = Object.values(configurations);
+export function starterSellingConditions(supplied?: readonly StoreConfig[]): Record<string, boolean> {
+  const profiles = supplied ?? (env.OPENLUP_STOREFRONT_TARGET_URL ? [] : Object.values(configurations));
   return {
     subscriptions: true,
     uses_purchase_continuation: true,

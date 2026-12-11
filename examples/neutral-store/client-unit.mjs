@@ -2,12 +2,13 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, appendFileSync, constants, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readdirSync,
   readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { delimiter, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-export const applicationRoot = fileURLToPath(new URL('.', import.meta.url));
+export const managedRoot = dirname(fileURLToPath(import.meta.url));
+export const applicationRoot = basename(managedRoot) === '_managed' ? dirname(managedRoot) : managedRoot;
 export const proofPath = 'owned/storefront-proof.json';
 export const ownedAssetPrefix = '/_owned-client';
 const unitPath = 'owned/client';
@@ -283,7 +284,12 @@ function compileClient(root, task, unit, tools) {
     writeFileSync(registration, 'export {};\n');
   }
   // An isolated client sees the augmentation only when its declaration is reachable from transport.
-  appendFileSync(resolve(staging, 'shared/operation-types.d.ts'), "\nimport type {} from '../owned/operation-types.js';\n");
+  const isManagedLayout = existsSync(resolve(staging, '_managed/shared/operation-types.d.ts'));
+  const opTypesDecl = isManagedLayout
+    ? resolve(staging, '_managed/shared/operation-types.d.ts')
+    : resolve(staging, 'shared/operation-types.d.ts');
+  const opImport = isManagedLayout ? '../../owned/host-mount.js' : '../owned/operation-types.js';
+  appendFileSync(opTypesDecl, `\nimport type {} from '${opImport}';\n`);
   // Stage on the same filesystem and replace complete files while other client tasks read them.
   publishDeclarations(staging, output);
   if (tools) {
@@ -318,7 +324,8 @@ function main([task, ...args]) {
     // Keep building the managed fallback, including its provider module and the preview proofs.
     const typecheck = task === 'typecheck';
     const fixture = task === 'build:fixture';
-    const managedArgs = typecheck ? ['--noEmit', ...args] : ['build', ...(fixture ? ['--mode', 'fixture'] : []), ...args];
+    const viteConfigArgs = managedRoot !== root ? ['--config', resolve(managedRoot, 'vite.config.ts')] : [];
+    const managedArgs = typecheck ? ['--noEmit', ...args] : ['build', ...viteConfigArgs, ...(fixture ? ['--mode', 'fixture'] : []), ...args];
     const status = tools ? run(root, process.execPath, typecheck
       ? [tools.tsc, ...managedArgs] : [tools.vite, ...managedArgs, '--configLoader', 'runner'])
       : run(root, typecheck ? 'tsc' : 'vite', managedArgs);

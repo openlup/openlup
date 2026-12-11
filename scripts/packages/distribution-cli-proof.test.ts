@@ -1431,9 +1431,13 @@ it.each([true, false])("upgrades the managed client boundary and preserves owned
   const app = join(directory, "app");
   execFileSync(process.execPath, ["examples/neutral-store/extract.mjs", app], { stdio: "pipe" });
   symlinkSync(resolve("node_modules"), join(app, "node_modules"), "dir");
-  const next = Object.fromEntries(starterClientBoundaryFiles.map(path => [path, readFileSync(join(app, path), "utf8")]));
-  const previous = Object.fromEntries(starterClientBoundaryFiles.map(path => [path, next[path] + "\n"]));
+  const managedBoundaryFiles = starterClientBoundaryFiles.filter(path => path !== "package.json");
+  const next = Object.fromEntries(managedBoundaryFiles.map(path => [path, readFileSync(join(app, path), "utf8")]));
+  const previous = Object.fromEntries(managedBoundaryFiles.map(path => [path, next[path] + "\n"]));
   for (const [path, bytes] of Object.entries(previous)) write(`app/${path}`, bytes);
+  const manifest = JSON.parse(readFileSync(join(app, "package.json"), "utf8"));
+  manifest.scripts = { ...manifest.scripts, "local:check": "node --version" };
+  write("app/package.json", JSON.stringify(manifest, null, 2) + "\n");
   const localRegistration = "// Private operation types belong to this store.\nexport {};\n";
   const localMount = "// This store has its own mount.\nexport const storeOperations = [];\n";
   write("app/owned/operation-types.ts", localRegistration);
@@ -1448,23 +1452,20 @@ it.each([true, false])("upgrades the managed client boundary and preserves owned
     expect(run.status, run.stderr || run.stdout).toBe(status);
     return JSON.parse(run.stdout);
   };
-  const dispatch = ["client-unit.mjs", "dev.mjs", "package.json"] as const;
+  const dispatch = ["client-unit.mjs", "dev.mjs"] as const;
   for (const path of dispatch) expect(next).toHaveProperty([path]);
   const locals = pristine ? [] : dispatch.map(path =>
     reconcileClientBoundaryCustomization(app, previous[path]!, () => {
       const report = apply(1);
-      for (const sibling of starterClientBoundaryFiles.filter(file => file !== path))
+      for (const sibling of managedBoundaryFiles.filter(file => file !== path))
         expect(readFileSync(join(app, sibling), "utf8")).toBe(previous[sibling]);
       return report;
     }, path));
-  expect(apply(0).applied).toEqual([...starterClientBoundaryFiles].sort());
+  expect(apply(0).applied).toEqual([...managedBoundaryFiles].sort());
   expect(apply(0).applied).toEqual([]);
   for (const [path, bytes] of Object.entries(next)) expect(readFileSync(join(app, path), "utf8")).toBe(bytes);
   for (const local of locals) expect(readFileSync(join(app, local.path))).toEqual(local.bytes);
-  if (!pristine) {
-    const savedManifest = readFileSync(join(app, "owned/upgrade-notes/client-package.json.txt"), "utf8");
-    expect(JSON.parse(savedManifest).scripts["local:check"]).toBe("node --version");
-  }
+  expect(JSON.parse(readFileSync(join(app, "package.json"), "utf8")).scripts["local:check"]).toBe("node --version");
   write("shadow-bin/npm", "#!/bin/sh\nexit 91\n");
   chmodSync(join(directory, "shadow-bin/npm"), 0o755);
   const originalPath = env.PATH;
@@ -1945,7 +1946,10 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     [marketPath]: readFileSync(join(target, marketPath), "utf8"),
     [starterSettingsHost]: readFileSync(join(target, starterSettingsHost), "utf8"),
   });
-  for (const path of targetOwnership.owned) expect(Object.hasOwn(from.files, path), path).toBe(false);
+  for (const path of targetOwnership.owned) expect(Object.hasOwn(from.files, path), path).toBe(path === "package.json");
+  expect(Object.hasOwn(to.files, "package.json")).toBe(false);
+  const manifestEdit: readonly [string, string] = ['"private": true,', '"private": true,\n  "description": "Local store manifest",'];
+  if (customized) edit("package.json", ...manifestEdit);
   writeFileSync(join(directory, "from.json"), JSON.stringify(from)); writeFileSync(join(directory, "to.json"), JSON.stringify(to));
   const run = () => spawnSync(process.execPath, [resolve("packages/platform/src/lifecycle/openlup.mjs"), "upgrade", "apply", "--root", app,
     "--from", join(directory, "from.json"), "--to", join(directory, "to.json"), "--schema-version", "0", "--json"], { encoding: "utf8", timeout: 10_000 });
@@ -2012,6 +2016,13 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   for (const path of ownedCreations) expect(applied).not.toContain(path);
   checkUpgradedFiles();
   replay();
+  expect(read("package.json")).toBe(customized ? from.files["package.json"]!.replaceAll(...manifestEdit) : from.files["package.json"]);
+  if (customized) {
+    customizations.set("package.json", manifestEdit);
+    execFileSync("git", ["merge-file", join(app, "package.json"), join(source, "package.json"), join(target, "package.json")], { stdio: "pipe", timeout: 5_000 });
+  } else {
+    writeFileSync(join(app, "package.json"), readFileSync(join(target, "package.json")));
+  }
   expect(readFileSync(join(app, "owned/catalogue.json"))).toEqual(legacyCatalogue);
   // Expected bytes come from the target inventory, including contracts that
   // have no runtime refusal. The customized expectation adds each local edit.
@@ -2258,7 +2269,14 @@ const managedRetentionSchema = `        schema: z.strictObject({
 `;
 
 const pauseSettingsPath = `examples/neutral-store/${starterSettingsHost}`;
-const pauseSettings = readFileSync(pauseSettingsPath, "utf8");
+const predecessorPauseSettings = (version: string) => {
+  const revision = `openlup-core-v${version}`;
+  const paths = execFileSync("git", ["ls-tree", "--name-only", revision, "--", pauseSettingsPath], {
+    encoding: "utf8", timeout: 5_000,
+  });
+  return paths ? execFileSync("git", ["show", `${revision}:${pauseSettingsPath}`], { encoding: "utf8", timeout: 5_000 }) : "";
+};
+const pauseSettings = predecessorPauseSettings("1.6.0");
 const managedPauseHost = pauseSettings.replace(nativePausePresetsSchema, managedPausePresetsSchema);
 const nativePauseHost = managedPauseHost.replace(managedPausePresetsSchema, nativePausePresetsSchema);
 const publishedPausePresetsSchema = managedPausePresetsSchema
@@ -2431,14 +2449,6 @@ it("refuses pause settings when the registry lacks a key or a schema assignment 
   }
 });
 
-const predecessorPauseSettings = (version: string) => {
-  const revision = `openlup-core-v${version}`;
-  const paths = execFileSync("git", ["ls-tree", "--name-only", revision, "--", pauseSettingsPath], {
-    encoding: "utf8", timeout: 5_000,
-  });
-  return paths ? execFileSync("git", ["show", `${revision}:${pauseSettingsPath}`], { encoding: "utf8", timeout: 5_000 }) : "";
-};
-
 it.each([
   ["0.43.0", false], ["1.1.0", false], ["1.2.0", false], ["1.3.0", false],
   ["1.4.0", true], ["1.5.0", true], ["1.5.1", true],
@@ -2509,4 +2519,11 @@ it.each([false, true])("upgrades the managed-only pause descriptor to native acc
   expect(result).toBe(local.replace(managedDescription, nativeDescription));
   expect(managedPauseSettingsTarget(result, pauseSettings)).toBeUndefined();
   expect(managedPauseSettingsTarget(previous.replaceAll("\n", "\r\n"), pauseSettings)).toBe(target!.replaceAll("\n", "\r\n"));
+});
+
+it("uses pinned 1.6.0 native pause schemas when candidate is omitted", () => {
+  expect(managedPauseSettingsTarget(publishedPauseHost)).toBe(nativePauseHost);
+  expect(managedPauseSettingsTarget(managedPauseHost)).toBe(nativePauseHost);
+  expect(managedPauseSettingsTarget(nativePauseHost)).toBeUndefined();
+  expect(managedPauseSettingsTarget(pauseTestLineEndings(publishedPauseHost, "CRLF"))).toBe(pauseTestLineEndings(nativePauseHost, "CRLF"));
 });

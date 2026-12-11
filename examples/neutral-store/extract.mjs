@@ -8,7 +8,9 @@ import { readCurrentPackManifest } from '../../scripts/packages/pack-manifest-in
 const releasedExtractionSchemaVersion = 2;
 /** Run this file from an exact downloaded source archive, not from an installed package. */
 const options = new Map();
-const [directory, ...extra] = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const skeleton = rawArgs.includes('--skeleton');
+const [directory, ...extra] = rawArgs.filter(arg => arg !== '--skeleton');
 for (let i = 0; i < extra.length; i += 2) {
   const flag = extra[i], value = extra[i + 1];
   if (!['--mode', '--set-version', '--source-revision', '--manifest', '--lockfile', '--source', '--reason', '--provider-qualification'].includes(flag)
@@ -86,6 +88,44 @@ let identity;
 let lockBytes;
 const applicationPath = resolve(source, 'package.json');
 const application = await json(applicationPath);
+const indexed = ownership.managed.filter(path => typeof path === 'string' && path.endsWith('.json')).sort();
+const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+async function readManagedBytes(path, origin) {
+  const bytes = await readFile(origin);
+  if (!managedEditRoutes || !ownership.managed.includes(path) || path.endsWith('.json') || path.startsWith('templates/owned-client/')) {
+    return bytes;
+  }
+  if (bytes.subarray(0, bom.length).equals(bom)) throw new Error(`starter_managed_file_bom: ${path}`);
+  const [header, afterPrefix] = managedHeader(path, managedHint(path), bytes);
+  const shebang = (path === 'lifecycle' || header.startsWith('//')) && bytes[0] === 35 && bytes[1] === 33;
+  let afterShebang = 0;
+  if (shebang && path === 'lifecycle') afterShebang = bytes.indexOf(10) + 1;
+  else if (shebang) {
+    // Match U+2028 and U+2029 as UTF-8 bytes to preserve the original offset.
+    const terminator = /\r\n|[\r\n]|\xe2\x80[\xa8\xa9]/.exec(bytes.toString('latin1'));
+    if (terminator) afterShebang = terminator.index + terminator[0].length;
+  }
+  const offset = shebang ? afterShebang || bytes.length : afterPrefix;
+  const separator = shebang && afterShebang === 0 ? '\n' : '';
+  const parts = [bytes.subarray(0, offset), Buffer.from(separator + header + '\n'), bytes.subarray(offset)];
+  if (path === 'docs/ownership.md' && indexed.length) {
+    const entries = indexed.map(file => `- \`${file}\` — ${managedHint(file)}`);
+    const gap = bytes.at(-1) === 10 ? '\n' : '\n\n';
+    parts.push(Buffer.from(`${gap}## Managed JSON files\n\n${entries.join('\n')}\n`));
+  }
+  return Buffer.concat(parts);
+}
+if (skeleton) {
+  if (mode || qualification) throw new Error('starter_extract_arguments_invalid');
+  const { extractSkeleton } = await import('./skeleton-extract.mjs');
+  await extractSkeleton({
+    source, target, provenance, application,
+    readManagedFile: async (path, origin) => (await readManagedBytes(path, origin)).toString('utf8'),
+  });
+  console.log(`Created thin storefront skeleton: ${relative(process.cwd(), target) || target}`);
+  console.log('Read README.md before installing. Local candidates are not published releases.');
+  process.exit(0);
+}
 const profile = application.providerQualification;
 delete application.providerQualification;
 if (qualification) {
@@ -184,8 +224,6 @@ if (mode) {
     ...(packs ? { verificationSource: 'candidate, local digest-verified' } : {}),
     ...(mode === 'reconstructed' ? { reason: options.get('--reason') } : {}), lockfileSha256: hash(lockBytes) };
 }
-const indexed = ownership.managed.filter(path => typeof path === 'string' && path.endsWith('.json')).sort();
-const bom = Buffer.from([0xef, 0xbb, 0xbf]);
 for (const path of files) {
   const sourcePath = ownership.sourceMappings?.[path] ?? path;
   if (!validPath(path) || !validPath(sourcePath)) throw new Error('starter_ownership_path_invalid');
@@ -202,26 +240,7 @@ for (const path of files) {
   await mkdir(dirname(destination), { recursive: true });
   // Scaffold assets are copied verbatim into store-owned source.
   if (managedEditRoutes && ownership.managed.includes(path) && !path.endsWith('.json') && !path.startsWith('templates/owned-client/')) {
-    const bytes = await readFile(origin);
-    if (bytes.subarray(0, bom.length).equals(bom)) throw new Error(`starter_managed_file_bom: ${path}`);
-    const [header, afterPrefix] = managedHeader(path, managedHint(path), bytes);
-    const shebang = (path === 'lifecycle' || header.startsWith('//')) && bytes[0] === 35 && bytes[1] === 33;
-    let afterShebang = 0;
-    if (shebang && path === 'lifecycle') afterShebang = bytes.indexOf(10) + 1;
-    else if (shebang) {
-      // Match U+2028 and U+2029 as UTF-8 bytes to preserve the original offset.
-      const terminator = /\r\n|[\r\n]|\xe2\x80[\xa8\xa9]/.exec(bytes.toString('latin1'));
-      if (terminator) afterShebang = terminator.index + terminator[0].length;
-    }
-    const offset = shebang ? afterShebang || bytes.length : afterPrefix;
-    const separator = shebang && afterShebang === 0 ? '\n' : '';
-    const parts = [bytes.subarray(0, offset), Buffer.from(separator + header + '\n'), bytes.subarray(offset)];
-    if (path === 'docs/ownership.md' && indexed.length) {
-      const entries = indexed.map(file => `- \`${file}\` — ${managedHint(file)}`);
-      const gap = bytes.at(-1) === 10 ? '\n' : '\n\n';
-      parts.push(Buffer.from(`${gap}## Managed JSON files\n\n${entries.join('\n')}\n`));
-    }
-    await writeFile(destination, Buffer.concat(parts));
+    await writeFile(destination, await readManagedBytes(path, origin));
   } else if (path === 'ownership.json' && optionalFiles) {
     await writeFile(destination, JSON.stringify(ownership, null, 2) + '\n');
   } else if (path === 'package.json' && profile && !mode) {

@@ -163,7 +163,7 @@ const FIXTURE_BUILD_FILES = [
   'tsconfig.installation.json', 'vite.config.ts', 'playwright.config.ts',
   'playwright.fixture.config.ts', 'index.html', 'client-unit.mjs', 'lifecycle.mjs',
 ] as const;
-const FIXTURE_BUILD_DIRS = ['client', 'shared', 'owned', 'host', 'fixture-browser', 'public'] as const;
+const FIXTURE_BUILD_DIRS = ['_managed', 'client', 'shared', 'owned', 'host', 'fixture-browser', 'public'] as const;
 
 export function fixtureBuildInputDigest(
   rootDir: string,

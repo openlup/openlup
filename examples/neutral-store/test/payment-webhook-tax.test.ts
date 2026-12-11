@@ -228,10 +228,18 @@ test('CSP header keeps strict sandbox defaults when payment rail is inactive and
   const strict = buildContentSecurityPolicy();
   assert.equal(
     strict,
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   );
   assert.equal(strict.includes('frame-src'), false);
+  assert.equal(strict.includes('data:'), false);
   assert.equal(buildContentSecurityPolicy({}), strict);
+
+  const fixtureStrict = buildContentSecurityPolicy(undefined, { allowDataUris: true });
+  assert.equal(
+    fixtureStrict,
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  );
+  assert.equal(buildContentSecurityPolicy({}, { allowDataUris: true }), fixtureStrict);
 
   const activeDirectives = {
     scriptSrc: ['https://js.gateway.example'],
@@ -247,8 +255,10 @@ test('CSP header keeps strict sandbox defaults when payment rail is inactive and
   assert.match(active, /frame-src https:\/\/js\.gateway\.example https:\/\/hooks\.gateway\.example/);
   assert.match(active, /child-src https:\/\/child\.gateway\.example/);
   assert.match(active, /connect-src 'self' https:\/\/api\.gateway\.example https:\/\/telemetry\.gateway\.example/);
-  assert.match(active, /img-src 'self' https:\/\/\*\.gateway\.example/);
+  assert.match(active, /img-src 'self' https:\/\/\*\.gateway\.example; font-src 'self';/);
   assert.match(active, /frame-ancestors 'none'; base-uri 'none'; form-action 'self'$/);
+  assert.equal(active.includes('data:'), false);
+  assert.match(buildContentSecurityPolicy(activeDirectives, { allowDataUris: true }), /img-src 'self' https:\/\/\*\.gateway\.example data:; font-src 'self' data:;/);
 
   const port = await loopbackPort();
   const server = createApplication({ ...pendingBindings(), paymentElement: { modulePath: '/assets/card.js', csp: activeDirectives } }, baseConfig(), port);

@@ -93,7 +93,8 @@
         "config/openlup-source-release-contract.json",
         "scripts/documentation-routing.ts",
         "scripts/documentation-git*.ts",
-        "scripts/documentation-navigation*.ts"
+        "scripts/documentation-navigation*.ts",
+        "scripts/documentation-endpoint-catalogue.ts"
       ],
       "doc": "docs/platform/DOCUMENTATION.md",
       "anchor": "#ownership"

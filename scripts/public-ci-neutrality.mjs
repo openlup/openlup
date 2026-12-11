@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { closeSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { env as processEnvironment } from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DuplicateJsonKeyError, parseStrictJson } from "./oss-strict-json.mts";
 
@@ -635,6 +636,143 @@ function parseBaseline(bytes) {
 function report(increases, paths) {
   for (const row of increases) console.error(`${label(paths[row.path] ?? row.path)}: ${row.category} increased ${row.before} -> ${row.after}`);
 }
+function entryCacheKey(path, bytes) {
+  return hash(Buffer.concat([Buffer.from(`${path}\0`, "utf8"), bytes]));
+}
+function isValidCachedEntry(value) {
+  if (!record(value)) return false;
+  for (const key of Object.keys(value)) {
+    if (key !== "b" && key !== "c") return false;
+  }
+  if (value.b !== undefined && value.b !== 1) return false;
+  if (value.c !== undefined) {
+    if (value.b === 1 || !record(value.c)) return false;
+    for (const [category, count] of Object.entries(value.c)) {
+      if (!categoryPattern.test(category) || !Number.isSafeInteger(count) || count <= 0) return false;
+    }
+  }
+  return true;
+}
+function readNeutralityCache(cacheFile) {
+  const cached = new Map();
+  try {
+    const parsed = JSON.parse(readFileSync(cacheFile, "utf8"));
+    if (!record(parsed) || parsed.version !== 1 || !record(parsed.entries)) return cached;
+    for (const [key, entry] of Object.entries(parsed.entries)) {
+      if (/^[a-f0-9]{64}$/.test(key) && isValidCachedEntry(entry)) cached.set(key, entry);
+    }
+  } catch { /* Missing, unreadable or corrupt cache falls back to scanning. */ }
+  return cached;
+}
+function writeNeutralityCache(cacheDir, cacheFile, entries) {
+  try {
+    mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    const tempPath = `${cacheFile}.${process.pid}.${randomUUID()}.tmp`;
+    writeFileSync(tempPath, JSON.stringify({ version: 1, entries: Object.fromEntries(entries) }), { mode: 0o600 });
+    renameSync(tempPath, cacheFile);
+  } catch { /* Best-effort cache write must never fail neutrality verification. */ }
+}
+function projectCachedSnapshot(snapshots, cached) {
+  const rows = {};
+  const binary = [];
+  let textFiles = 0;
+  const paths = Object.fromEntries([...snapshots.keys()].map((path) => [hash(path), path]));
+  for (const [path, bytes] of snapshots) {
+    const entry = cached.get(entryCacheKey(path, bytes));
+    if (!entry) throw new Error(`missing cached neutrality entry: ${label(path)}`);
+    if (entry.b === 1) {
+      binary.push(path);
+    } else {
+      textFiles += 1;
+      if (entry.c && Object.keys(entry.c).length) rows[hash(path)] = { ...entry.c };
+    }
+  }
+  return { rows: Object.fromEntries(Object.entries(rows).sort()), paths, textFiles, binaryFiles: binary.length, binary };
+}
+function projectIncrementalSnapshot(currentBytes, measuredBase, scannedDelta, baseBytes) {
+  const rows = {};
+  const binary = [];
+  let textFiles = 0;
+  const baseBinary = new Set(measuredBase.binary);
+  const deltaBinary = new Set(scannedDelta.binary);
+  const paths = Object.fromEntries([...currentBytes.keys()].map((path) => [hash(path), path]));
+  for (const [path, bytes] of currentBytes) {
+    const unchanged = baseBytes.get(path)?.equals(bytes) === true;
+    const isBinary = unchanged ? baseBinary.has(path) : deltaBinary.has(path);
+    if (isBinary) {
+      binary.push(path);
+    } else {
+      textFiles += 1;
+      const key = hash(path);
+      const counts = unchanged ? measuredBase.rows[key] : scannedDelta.rows[key];
+      if (counts && Object.keys(counts).length) rows[key] = { ...counts };
+    }
+  }
+  return { rows: Object.fromEntries(Object.entries(rows).sort()), paths, textFiles, binaryFiles: binary.length, binary };
+}
+function scanVerifiedPair(baseBytes, currentBytes, scannerPins) {
+  const rawCacheSetting = processEnvironment.OPENLUP_NEUTRALITY_CACHE_DIR?.trim();
+  if (rawCacheSetting === "off") {
+    const measuredBase = scanSnapshots(baseBytes);
+    const identicalSnapshots = baseBytes.size === currentBytes.size
+      && [...baseBytes].every(([path, bytes]) => currentBytes.get(path)?.equals(bytes));
+    if (identicalSnapshots) return { measuredBase, current: measuredBase };
+    const changedCurrent = new Map();
+    for (const [path, bytes] of currentBytes) {
+      if (!baseBytes.get(path)?.equals(bytes)) changedCurrent.set(path, bytes);
+    }
+    const scannedDelta = scanSnapshots(changedCurrent);
+    return {
+      measuredBase,
+      current: projectIncrementalSnapshot(currentBytes, measuredBase, scannedDelta, baseBytes),
+    };
+  }
+  const selfBytes = readFileSync(fileURLToPath(import.meta.url));
+  const cacheNamespace = hash(Buffer.concat([selfBytes, Buffer.from(JSON.stringify(scannerPins))]));
+  const cacheDir = rawCacheSetting || join(resolve(root, git(["rev-parse", "--git-common-dir"], { encoding: "utf8" }).trim()), "openlup-cache", "neutrality-v1");
+  const cacheFile = join(cacheDir, `${cacheNamespace}.json`);
+  const cached = readNeutralityCache(cacheFile);
+
+  const batches = [];
+  const queuedKeys = new Set();
+  const queueIfMissing = (snapshots) => {
+    for (const [path, bytes] of snapshots) {
+      const key = entryCacheKey(path, bytes);
+      if (cached.has(key) || queuedKeys.has(key)) continue;
+      queuedKeys.add(key);
+      let batch = batches.find((candidate) => !candidate.has(path));
+      if (!batch) {
+        batch = new Map();
+        batches.push(batch);
+      }
+      batch.set(path, bytes);
+    }
+  };
+  queueIfMissing(baseBytes);
+  queueIfMissing(currentBytes);
+
+  let updated = false;
+  for (const batch of batches) {
+    if (batch.size === 0) continue;
+    const scanned = scanSnapshots(batch);
+    const binarySet = new Set(scanned.binary);
+    for (const [path, bytes] of batch) {
+      const key = entryCacheKey(path, bytes);
+      if (binarySet.has(path)) {
+        cached.set(key, { b: 1 });
+      } else {
+        const counts = scanned.rows[hash(path)];
+        cached.set(key, counts && Object.keys(counts).length ? { c: counts } : {});
+      }
+      updated = true;
+    }
+  }
+  if (updated) writeNeutralityCache(cacheDir, cacheFile, cached);
+  return {
+    measuredBase: projectCachedSnapshot(baseBytes, cached),
+    current: projectCachedSnapshot(currentBytes, cached),
+  };
+}
 function main() {
   const options = process.argv.slice(2);
   const base = baseCommit(options);
@@ -643,12 +781,7 @@ function main() {
   const parent = baseBytes.has(baselinePath) ? parseBaseline(baseBytes.get(baselinePath)) : undefined;
   const currentBytes = workingBytes();
   const scannerPins = verifyPins(parent, currentBytes, baseBytes);
-  const measuredBase = scanSnapshots(baseBytes);
-  // Pinned counts-mode scanners are deterministic for these complete path/byte inputs.
-  // Reuse only this invocation's measured base after both inventories and pins passed.
-  const identicalSnapshots = baseBytes.size === currentBytes.size
-    && [...baseBytes].every(([path, bytes]) => currentBytes.get(path)?.equals(bytes));
-  const current = identicalSnapshots ? measuredBase : scanSnapshots(currentBytes);
+  const { measuredBase, current } = scanVerifiedPair(baseBytes, currentBytes, scannerPins);
   for (const path of current.binary) if (Object.keys(measuredBase.rows[hash(path)] ?? {}).length) throw new Error(`contaminated text became binary: ${label(path)}`);
   const baseIncreases = unreviewedPinnedIntroductionIncreases(neutralityIncreases(measuredBase.rows, current.rows), currentBytes);
   if (options[0] === "--write-baseline") {

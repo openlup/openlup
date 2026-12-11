@@ -13,9 +13,9 @@ vi.mock("node:child_process", async (original) => {
 
 import {
   CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, MIGRATION_MANIFEST_TRIGGER, SITE_ROUTES_TRIGGER,
-  addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, coreSmokeTypecheckTrigger, formatCheckLine, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, nearDates,
-  parseNameStatus, main, neutralityVerdict, releasedPackageSource, separateTestFiles, shortExpiries,
-  sqlTreeChanges, testDiscoveryVerdict, vitestFiles, type AddedLine, type Change,
+  addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, coreSmokeTypecheckTrigger, formatCheckLine, hostedTestsVerdict, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, nearDates,
+  parseNameStatus, main, neutralityVerdict, releasedPackageSource, removedLines, separateTestFiles, shortExpiries, skipMarkers, skippedCases,
+  sqlTreeChanges, testChangeCheck, testDiscoveryVerdict, testRemovals, vitestFiles, type AddedLine, type Change,
 } from "./preflight.ts";
 import {
   assertCarrierBuildOutputs, assertCarrierToolchain, assertLockedInstall, carrierPlan, readReportOwners, runUnselectedBuild,
@@ -331,6 +331,8 @@ describe("fast preflight", () => {
       "settings-candidates": "settings-candidates: skip no packages/platform/src/**/*.ts files changed",
       "test dates": "test dates: skip no new or changed test files",
       "test expiries": "test expiries: skip no new or changed test files",
+      "test skips": "test skips: skip no new or changed test files",
+      "test removals": "test removals: skip no new, changed or deleted test files",
       gitleaks: "gitleaks: skip gitleaks is not on PATH; the required gitleaks job still scans the pull request",
       "eslint-changed": "eslint-changed: skip no changed JS/TS files",
       "client-secret-boundary": "client-secret-boundary: skip no client-secret-boundary inputs changed",
@@ -353,7 +355,7 @@ describe("fast preflight", () => {
         "clean", "merge-clean", "neutrality", "ui-neutrality", "ast-grep", "ast-grep-hygiene",
         "eslint-changed", "client-secret-boundary", "site-routes",
         "publication", "carriers", "migration projection",
-        "fragments", "settings-candidates", "test dates", "test expiries", "gitleaks", "guide-check", "package-manifest", "dco",
+        "fragments", "settings-candidates", "test dates", "test expiries", "test skips", "test removals", "gitleaks", "guide-check", "package-manifest", "dco",
       ].map((name) => skipLines[name] ?? `${name}: ${failures.includes(name) ? `FAIL ${reasons[name]}` : "ok"}`));
     expect(lines.filter((line) => line.startsWith("    "))).toEqual(
       failures.includes("publication") ? [conflict, increase, mismatch, closing].map((line) => `    ${line}`) : [],
@@ -498,6 +500,8 @@ describe("fast preflight", () => {
     expect(lines).toContain("test dates: warn 1 added line(s) with a calendar date within 400 days of now; prefer an injected clock or a far date");
     expect(lines).toContain('    scripts/example.test.ts:7: 2040-03-01 within 400 days of now: const at = "2040-03-01";');
     expect(lines).toContain("test expiries: ok");
+    expect(lines).toContain("test skips: ok");
+    expect(lines).toContain("test removals: ok");
     expect(lines).toContain("gitleaks: ok");
     expect(lines).toContain("guide-check: ok");
     expect(lines).toContain("package-manifest: ok");
@@ -551,6 +555,7 @@ describe("fast preflight", () => {
 describe("area preflight", () => {
   const excludedHeavyOrDocker = [
     "scripts/agent-review-derived-inventory.test.ts",
+    "scripts/agent-review-derived-reslot-overlap.test.ts",
     "scripts/packages/outbox-consumer-proof.test.ts",
     "scripts/packages/distribution-cli-proof.test.ts",
     "scripts/packages/distribution-cli-settings.test.ts",
@@ -1217,6 +1222,61 @@ describe("short expiries", () => {
     "token_expiry = 1500 ms",
   ])("does not warn on %s", (text) => {
     expect(shortExpiries(line(text))).toEqual([]);
+  });
+});
+
+describe("test skips and removals", () => {
+  it.each([
+    'it.skip("x", () => {});', 'describe.skipIf(!available)("y", () => {});', 'test.todo("later");',
+    'it.runIf(flag)("z", () => {});', 'xit("old", () => {});', "if (!ready) return ctx.skip();",
+  ])("warns on the added marker %s", (text) => {
+    expect(skipMarkers(line(text))).toHaveLength(1);
+  });
+
+  it.each(["const skipped = items.filter(skip);", 'it("skips nothing", () => {});', "options.skip(3)"])("does not warn on %s", (text) => {
+    expect(skipMarkers(line(text))).toEqual([]);
+  });
+
+  it("reads removed lines with their old line numbers from a zero-context diff", () => {
+    const diff = ["--- a/x.test.ts", "+++ b/x.test.ts", "@@ -3,2 +3 @@", "-  it(\"a\", () => {", "---x;", "+new", "@@ -9 +8,0 @@", "-  expect(a).toBe(1);"].join("\n");
+    expect(removedLines("x.test.ts", diff)).toEqual([
+      { path: "x.test.ts", line: 3, text: '  it("a", () => {' },
+      { path: "x.test.ts", line: 4, text: "--x;" },
+      { path: "x.test.ts", line: 9, text: "  expect(a).toBe(1);" },
+    ]);
+  });
+
+  it("reports removed cases and removed or weakened assertions, but not moved lines", () => {
+    const at = (path: string, number: number, text: string): AddedLine => ({ path, line: number, text });
+    const removed = [
+      at("a.test.ts", 10, '  it("refuses a denied recipient", async () => {'),
+      at("a.test.ts", 12, "    expect(port.charge).toHaveBeenCalledOnce();"),
+      at("a.test.ts", 20, '  it("moves to another file", () => {'),
+      at("a.test.ts", 21, "    expect(x).toBe(1);"),
+      at("a.test.ts", 22, "    const fixture = build();"),
+    ];
+    const added = [
+      at("a.test.ts", 12, "    expect(port.charge).toHaveBeenCalled();"),
+      at("b.test.ts", 3, 'it("moves to another file", () => {'),
+      at("b.test.ts", 4, "  expect(x).toBe(1);"),
+    ];
+    expect(testRemovals(removed, added).map(({ line, reason }) => [line, reason])).toEqual([
+      [10, "removed test case"], [12, "removed or changed assertion"],
+    ]);
+    expect(testChangeCheck(null, null).status).toBe("SKIP");
+    expect(testChangeCheck(removed.slice(2), added).status).toBe("PASS");
+    expect(testChangeCheck(removed, added)).toMatchObject({ status: "WARN", notes: [
+      'a.test.ts:10: removed test case: it("refuses a denied recipient", async () => {',
+      "a.test.ts:12: removed or changed assertion: expect(port.charge).toHaveBeenCalledOnce();",
+    ] });
+  });
+
+  it("warns when hosted tests pass with skipped or todo cases", () => {
+    const run = (output: string, code: number | null = 0) => hostedTestsVerdict(["a.test.ts"], { code, output, seconds: 1 });
+    expect(skippedCases(" Test Files  2 passed (2)\n      Tests  10 passed | 2 skipped | 1 todo (13)\n")).toBe(3);
+    expect(run("      Tests  10 passed (10)").status).toBe("PASS");
+    expect(run("      Tests  10 passed | 2 skipped (12)")).toMatchObject({ status: "WARN", detail: expect.stringContaining("2 skipped or todo case(s)") });
+    expect(run("      Tests  1 failed | 2 skipped (3)", 1).status).toBe("FAIL");
   });
 });
 

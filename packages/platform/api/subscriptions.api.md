@@ -79,6 +79,8 @@ export interface AutomaticRenewalRunDeps {
     policy: AutomaticRenewalPolicy;
     dynamicTax?: RenewalDynamicTaxPort;
     withTax?: (snapshot: RenewalFrozenSnapshot, tax: RenewalDynamicTaxQuote) => RenewalFrozenSnapshot;
+    /** @experimental Override the 72-hour dynamic-tax deferral ceiling in milliseconds (defaults to RENEWAL_TAX_DEFERRAL_CAP_MS). */
+    taxDeferralCapMs?: number;
     workerId: string;
     now?: () => string;
 }
