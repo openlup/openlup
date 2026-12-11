@@ -88,7 +88,23 @@ describe('conservative tooling scope', () => {
     expect(excludedToolingTests(['config/doc-routing.json'])).toEqual(all.filter(test =>
       test !== 'scripts/agent-review-derived-inventory.test.ts'));
     expect(excludedToolingTests(['config/openlup-packages.json'])).toEqual(all.filter(test =>
-      !['agent-review-derived-inventory', 'distribution-cli-proof', 'distribution-cli-settings', 'outbox-consumer-proof', 'package-manifest-policy', 'package-size-policy', 'packages-check', 'starter-carrier'].some(name => test.endsWith(`${name}.test.ts`))));
+      ![
+        'agent-review-derived-carriers',
+        'agent-review-derived-inventory',
+        'agent-review-derived-notes',
+        'agent-review-derived-reslot-overlap',
+        'agent-review-derived-slots',
+        'distribution-cli-proof',
+        'distribution-cli-settings',
+        'outbox-consumer-proof',
+        'package-manifest-policy',
+        'package-size-policy',
+        'packages-check',
+        'preflight-integration-cold-api',
+        'preflight-integration-settings',
+        'preflight-integration-settings-cold',
+        'starter-carrier',
+      ].some(name => test.endsWith(`${name}.test.ts`))));
   });
   it.each(ROOT_DOC_FILES)(
     'does not disable all exclusions for root doc %s while retaining doc and policy checks',
@@ -147,6 +163,13 @@ describe('conservative tooling scope', () => {
       'scripts/packages/distribution-cli-settings.test.ts',
       'scripts/packages/reference-delegation-consumer.test.ts',
       'scripts/packages/release-docs-pass.test.ts',
+      'scripts/agent-review-derived-carriers.test.ts',
+      'scripts/agent-review-derived-notes.test.ts',
+      'scripts/agent-review-derived-reslot-overlap.test.ts',
+      'scripts/agent-review-derived-slots.test.ts',
+      'scripts/preflight-integration-cold-api.test.ts',
+      'scripts/preflight-integration-settings-cold.test.ts',
+      'scripts/preflight-integration-settings.test.ts',
       'tests/postgres/nativeStoreForwardCatalog.serviceRole.test.ts',
       'tests/postgres/nativeStoreForwardCatalog.noServiceRole.test.ts',
       'tests/postgres/reviewedBatchForwards.test.ts',

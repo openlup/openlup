@@ -281,12 +281,19 @@ export async function runTriggeredGuard(
 }
 
 const AREA_EXCLUDED_TESTS = new Set([
+  "scripts/agent-review-derived-carriers.test.ts",
   "scripts/agent-review-derived-inventory.test.ts",
+  "scripts/agent-review-derived-notes.test.ts",
+  "scripts/agent-review-derived-reslot-overlap.test.ts",
+  "scripts/agent-review-derived-slots.test.ts",
   "scripts/packages/outbox-consumer-proof.test.ts",
   "scripts/packages/distribution-cli-proof.test.ts",
   "scripts/packages/distribution-cli-settings.test.ts",
   "scripts/packages/platform-cold-consumer.test.ts",
   "scripts/packages/reference-delegation-consumer.test.ts",
+  "scripts/preflight-integration-cold-api.test.ts",
+  "scripts/preflight-integration-settings-cold.test.ts",
+  "scripts/preflight-integration-settings.test.ts",
 ]);
 const CATALOG_BOUNDARY_TEST = "scripts/catalog-document-boundary.test.ts";
 const CATALOG_BOUNDARY_PREFIXES = [
