@@ -1,6 +1,8 @@
+import { METHODS } from "node:http";
 import { basename, isAbsolute, posix } from "node:path";
-import { createRepositoryCorpus } from "./repo-corpus.mjs";
-import { exactPathHits, hasExactDeclaration, rankLexical, selectEvidence } from "./repo-rank.mjs";
+import { checkedProviderMethod, isSourceEntrypoint } from "../documentation-endpoint-catalogue.ts";
+import { createRepositoryCorpus, repositoryLines } from "./repo-corpus.mjs";
+import { endpointCatalogueHits, endpointPattern, exactPathHits, hasExactDeclaration, rankLexical, selectEvidence } from "./repo-rank.mjs";
 
 const defaultLimit = 8;
 const maxLimit = 50;
@@ -24,13 +26,46 @@ function normalizePath(path) {
   return path.replace(/^\.\//u, "");
 }
 
-function queryIntent(entries, task) {
+function sourceEndpointHits(entries, source, address, method) {
+  let evidence = "check the source for methods";
+  if (method) {
+    const tracked = new Map(entries.filter(entry => entry.tracked).map(entry => [entry.path, entry]));
+    const readSource = path => {
+      const entry = tracked.get(path);
+      if (entry?.disposition !== "text") throw new Error("Unavailable catalogue source");
+      return Array.from(repositoryLines(entry), row => row.line).join("\n");
+    };
+    try {
+      evidence = checkedProviderMethod(address, method, [...tracked.keys()], readSource);
+    } catch {
+      // A missing, changed or unreadable method owner leaves the method unverified.
+      return [];
+    }
+    if (!evidence) return [];
+    evidence = `${method} ${evidence}`;
+  }
+  return exactPathHits([source], source.path, 1)
+    .map(hit => ({ ...hit, reason: `exact HTTP source entrypoint; ${evidence}; verify host activation` }));
+}
+
+function queryIntent(entries, task, limit) {
   const quoted = task.match(/^`([^`]+)`$/u)?.[1];
   const literal = quoted ?? task;
   const path = normalizePath(literal);
   const filename = !path.includes("/");
   const matches = entries.filter(entry => entry.path === path || (filename && basename(entry.path) === path));
   if (matches.length) return { type: "path", entries: matches };
+  const catalogueHits = endpointCatalogueHits(entries, literal, limit);
+  if (catalogueHits) return { type: "endpoint", hits: catalogueHits };
+  const endpoint = endpointPattern.exec(literal);
+  if (endpoint) {
+    const [, method, address] = endpoint;
+    const sourcePath = `${address.slice(1)}.ts`;
+    const source = isSourceEntrypoint(sourcePath) && entries.find(entry => entry.path === sourcePath && entry.tracked
+      && entry.role === "source" && entry.disposition === "text");
+    if (source) return { type: "endpoint", hits: sourceEndpointHits(entries, source, address, method) };
+    if (method && METHODS.includes(method)) return { type: "endpoint", hits: [] };
+  }
   const parts = literal.split(".");
   const qualified = parts.length > 1 && parts.every(part => /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(part));
   if (qualified || (quoted && !literal.includes("/")) || looksLikeSymbol(literal)) return { type: "symbol", literal };
@@ -114,10 +149,11 @@ export function createRepositorySearch(root, { createSemantic = defaultSemantic(
     const query = task.trim();
     for (let attempt = 0; attempt < 2; attempt++) {
       const snapshot = corpus.snapshot({ includeWorkingFiles });
-      const intent = queryIntent(snapshot.entries, query);
+      const intent = queryIntent(snapshot.entries, query, limit);
       const exact = intent.type !== "prose";
       const entries = new Map(snapshot.entries.map(entry => [entry.path, entry]));
-      const candidates = intent.type === "path"
+      const candidates = intent.type === "endpoint" ? intent.hits
+        : intent.type === "path"
         ? exactPathHits(intent.entries.filter(entry => !unavailablePaths.has(entry.disposition)), query, limit)
         : rankLexical(snapshot.entries, query, intent, limit);
       const vectors = hybrid && !exact ? await semantic(snapshot, { query, limit }) : undefined;
