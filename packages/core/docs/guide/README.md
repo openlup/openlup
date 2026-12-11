@@ -35,6 +35,7 @@ Pin exact versions and upgrade all `@openlup/*` packages together.
 - [Compose native fulfillment](how-to/build/fulfillment.md)
 - [Compose invoicing](how-to/build/invoicing.md)
 - [Compose marketing handlers](how-to/build/marketing.md)
+- [Migrate to the thin storefront skeleton](how-to/build/migrate-to-storefront-skeleton.md)
 - [Compose order management stores](how-to/build/oms-stores.md)
 - [Deliver events with the outbox](how-to/build/outbox.md)
 - [Own the client](how-to/build/own-the-client.md)

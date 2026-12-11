@@ -379,6 +379,14 @@ export function projectToSkeletonSnapshot(snapshot) {
   projected['lifecycle.mjs'] = "import './_managed/lifecycle.mjs';\n";
   projected['tsconfig.json'] = skeletonTsconfig();
   projected['tsconfig.client-types.json'] = skeletonClientTypesTsconfig();
+  projected['eslint.config.mjs'] = [
+    "import { createStorefrontEslintConfig } from '@openlup/platform/lifecycle';",
+    "const tsParser = await import('typescript-eslint').then(m => m.default?.parser).catch(() => undefined);",
+    'export default createStorefrontEslintConfig().map(entry => (',
+    '  tsParser ? { ...entry, languageOptions: { parser: tsParser, parserOptions: { ecmaFeatures: { jsx: true } } } } : entry',
+    '));',
+    '',
+  ].join('\n');
   const rawOwnership = snapshot.files['ownership.json'] ? JSON.parse(snapshot.files['ownership.json']) : {};
   const mediaFiles = (rawOwnership.owned ?? []).filter(item => item.startsWith('public/media/'));
   const managedPaths = [...Object.keys(projected), 'ownership.json'].sort();
@@ -445,6 +453,11 @@ export async function extractSkeleton({ source, target, provenance, application,
   delete pkg.providerQualification;
   const inheritedScripts = { ...pkg.scripts };
   delete inheritedScripts['provider:qualify'];
+  pkg.devDependencies = {
+    ...pkg.devDependencies,
+    eslint: '^10.8.0',
+    'typescript-eslint': '^8.65.0',
+  };
   pkg.scripts = {
     ...inheritedScripts,
     dev: 'node _managed/dev.mjs',
@@ -453,6 +466,7 @@ export async function extractSkeleton({ source, target, provenance, application,
     build: 'node _managed/client-unit.mjs build',
     'build:fixture': 'node _managed/client-unit.mjs build:fixture',
     typecheck: 'node _managed/client-unit.mjs typecheck',
+    lint: 'eslint',
     test: 'node _managed/client-unit.mjs test',
     'test:browser': 'playwright test --config _managed/playwright.config.ts',
     settings: 'openlup settings --app ./_managed/owned/settings-host.ts',

@@ -1,9 +1,11 @@
 import type { StoreConfig } from './config.ts';
 
 import { managedOperations, operations } from './operation-types.ts';
+import type { OperationInput, OperationValue, StoreOperationTypes, TypedOperation, TypedStoreOperation } from './operation-types.ts';
 import { checkoutScopeHeader, isStoreOperation } from './route-table.ts';
 
 export { checkoutScopeHeader, isStoreOperation, operations };
+export type { OperationInput, OperationValue, StoreOperationTypes, TypedOperation, TypedStoreOperation };
 export type ManagedOperation = typeof operations[number];
 export type StoreOperationName = `store.${string}`;
 export type Operation = ManagedOperation | StoreOperationName;

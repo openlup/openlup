@@ -1524,6 +1524,16 @@
       "anchor": "#own-the-client"
     },
     {
+      "id": "starter-thin-skeleton",
+      "when": "Thin storefront skeleton extraction, guardrails and migration",
+      "paths": [
+        "examples/neutral-store/skeleton-extract.mjs",
+        "packages/platform/src/lifecycle/storefrontGuardrails.ts"
+      ],
+      "doc": "packages/core/docs/guide/how-to/build/migrate-to-storefront-skeleton.md",
+      "anchor": "#migrate-to-the-thin-storefront-skeleton"
+    },
+    {
       "id": "native-offer-policy-inputs",
       "when": "Native offer-policy marking, audited baseline capture and read-only input evidence",
       "paths": [
