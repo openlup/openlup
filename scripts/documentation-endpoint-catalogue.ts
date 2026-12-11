@@ -7,6 +7,8 @@ export const HTTP_ENDPOINTS_PATH = "docs/platform/HTTP_ENDPOINTS.md";
 const starter = "examples/neutral-store";
 const contracts = `${starter}/shared/operation-types.ts`;
 const starterHost = `${starter}/host/server.ts`;
+const starterClientUnit = `${starter}/client-unit.mjs`;
+const starterClientBuilds = `${starter}/host/client-builds.ts`;
 const storeMount = `${starter}/host/store-operations.ts`;
 const starterFixture = `${starter}/host/fixture-mode.ts`;
 const starterFixtureStates = `${starter}/host/fixture-states.ts`;
@@ -403,6 +405,25 @@ function starterWebhookRows(root: string, host: string): string[] {
   ];
 }
 
+function starterBrowserRows(root: string, host: string): string[] {
+  const gate = /if \(url\.pathname\.startsWith\('\/api\/'\)\) \{[^\n]+return; \}\s*if \(((?:request\.method !== '[A-Z]+'\s*&&\s*)*request\.method !== '[A-Z]+')\) \{\s*sendJson\(response, 405,/u.exec(host)?.[1];
+  const unit = read(root, starterClientUnit);
+  const builds = read(root, starterClientBuilds);
+  const proofPath = /^export const proofPath = '([^']+)';/mu.exec(unit)?.[1];
+  const assetPrefix = /^export const ownedAssetPrefix = '(\/[^']+)';/mu.exec(unit)?.[1];
+  const hostSelection = /const name = [^\n]+clientForPath\(unit, path\);\s*const build = clientBuilds\.find\(item => item\.name === name\);/u;
+  const unitSelection = /export function clientForPath\([^\n]+\{\s*return clientServes\(unit, path\) \|\| \(unit && matchesClientPrefix\(path, ownedAssetPrefix\)\) \? 'owned' : 'managed';/u;
+  if (!gate || !proofPath || !assetPrefix || !hostSelection.test(host) || !unitSelection.test(builds)) {
+    throw new Error(`Missing HTTP catalogue browser method guard or client selection in ${starterHost}, ${starterClientUnit} or ${starterClientBuilds}`);
+  }
+  const methods = [...gate.matchAll(/'([A-Z]+)'/gu)].map(([, method]) => method);
+  const evidence = `${link(starterHost, "dispatch and method guard")} · ${link(starterClientUnit, "client declaration")} · ${link(starterClientBuilds, "build selection")} · ${link(`${starter}/test/extract.test.ts`, "extraction test")}`;
+  return [
+    ...methods.map((method) => `| \`${method} /<page>\` | Serve pages from the adopter-owned client on configured non-API paths | Build \`owned/client/\` and set \`host.client.outputDirectory\` in \`${proofPath}\`. Set \`host.client.paths\` to \`"all"\` or to a list of path prefixes. Other page paths use the managed client. | ${evidence} |`),
+    ...methods.map((method) => `| \`${method} ${assetPrefix}/<asset>\` | Serve assets from the adopter-owned client build | The selected owned build serves this asset prefix when \`host.client\` is configured, independently of its page paths. | ${evidence} |`),
+  ];
+}
+
 const delegatedMethodGuards = new Map([
   ["/api/auth-send-email", "packages/platform/src/communications/authSendEmailHook.ts"],
   ["/api/ops/cron-audit", "server/ops/cronAudit.ts"],
@@ -411,17 +432,33 @@ const delegatedMethodGuards = new Map([
 
 const deniedMethodGuard = /\bif \(((?:req\.method !== "[A-Z]+"\s*&&\s*)*req\.method !== "[A-Z]+")\)/u;
 
-function managedSweepMethods(root: string, sourcePath: string, source: string): string[] {
-  const runner = "api/_cron/managedSweepCron.ts";
-  const implementation = read(root, runner);
-  const override = /\ballowedMethods\s*:\s*\[([^\]]+)\]/u.exec(source)?.[1];
-  if (/\ballowedMethods\s*:/u.test(source) && !override) {
-    throw new Error(`Missing HTTP catalogue method list in ${sourcePath}`);
+function managedSweepMethods(root: string, sourcePath: string, source: string): string[] | undefined {
+  if (!/\brunManagedSweepCron\b/u.test(source)) return undefined;
+  const runner = importedAdapterOwner(source, sourcePath, "runManagedSweepCron", "../_cron/managedSweepCron");
+  // The publication check runs on bare Node. Read the returned options block
+  // for both call forms and require review when its method policy is indirect.
+  const [, indent, options] = /^([ \t]*)return\s+runManagedSweepCron\s*(?:<[\s\S]+?>\s*)?\(\s*\{([\s\S]+?)^\1\}\s*\);/mu.exec(source) ?? [];
+  const calls = [...source.matchAll(/\brunManagedSweepCron\s*[<(]/gu)].length;
+  if (calls !== 1 || indent === undefined || !options) {
+    throw new Error(`Missing or unsupported HTTP catalogue managed sweep call in ${sourcePath}`);
   }
-  const allowed = override ?? /const allowedMethods = options\.allowedMethods \?\? \[([^\]]+)\]/u.exec(implementation)?.[1];
-  const methods = methodList(allowed);
-  if (!methods.length || !implementation.includes("!allowedMethods.includes(options.req.method")) {
-    throw new Error(`Missing HTTP catalogue method list or guard in ${sourcePath} or ${runner}`);
+  const propertyIndent = indent + "  ";
+  const topLevel = new RegExp(`^${propertyIndent}(?:\\.\\.\\.|\\[)`, "mu");
+  if (topLevel.test(options) || /^\s*(?:\.\.\.|\[)/u.test(options)) {
+    throw new Error(`Missing or unsupported HTTP catalogue managed sweep method list in ${sourcePath}`);
+  }
+  const property = String.raw`(?:allowedMethods|"allowedMethods"|'allowedMethods')\s*:\s*\[([^\]]+)\]\s*(?:,|$)`;
+  const override = new RegExp(`^${propertyIndent}${property}`, "mu").exec(options)?.[1]
+    ?? new RegExp(`^\\s*${property}`, "u").exec(options)?.[1];
+  const mentions = [...options.matchAll(/\ballowedMethods\b/gu)].length;
+  const implementation = read(root, runner);
+  const policy = /const allowedMethods\s*=\s*options\.allowedMethods\s*\?\?\s*\[([^\]]+)\];\s*if\s*\(!options\.req\.method\s*\|\|\s*!allowedMethods\.includes\(options\.req\.method as "[A-Z]+"(?:\s*\|\s*"[A-Z]+")*\)\)\s*\{\s*return \{ status: 405, headers: \{ allow: allowedMethods\.join\(", "\) \}/u.exec(implementation);
+  const defaults = methodList(policy?.[1]);
+  if (!defaults.length) throw new Error(`Missing HTTP catalogue managed sweep default or guard in ${runner}`);
+  if (!mentions) return defaults;
+  const methods = methodList(override);
+  if (mentions !== 1 || !methods.length) {
+    throw new Error(`Missing or unsupported HTTP catalogue managed sweep method list in ${sourcePath}`);
   }
   return methods;
 }
@@ -429,13 +466,14 @@ function managedSweepMethods(root: string, sourcePath: string, source: string): 
 function standaloneMethods(root: string, address: string, sourcePath: string): string {
   const owner = delegatedMethodGuards.get(address) ?? sourcePath;
   const source = read(root, owner);
+  const sweep = managedSweepMethods(root, owner, source);
+  if (sweep) return sweep.join(", ");
   const guard = deniedMethodGuard.exec(source)?.[1];
   if (guard) return methodLiterals(guard).join(", ");
   if (owner !== sourcePath || ["/api/csp-report", "/api/unsubscribe", "/api/cron/promotion-claim-sweep"].includes(address)) {
     throw new Error(`Missing HTTP catalogue method guard in ${owner}`);
   }
   if (!address.startsWith("/api/cron/")) return "Host-defined";
-  if (source.includes("runManagedSweepCron({")) return managedSweepMethods(root, sourcePath, source).join(", ");
   if (source.includes("runAccountingCron")) {
     const runner = "api/_cron/accountingJobRunner.ts";
     const kind = /runAccountingCron\(req, "([^"]+)"\)/u.exec(source)?.[1];
@@ -487,10 +525,8 @@ function providerWebhookMethods(root: string, entry: string, witness: string, so
 }
 
 function adapterCronMethods(root: string, entry: string, source: string): string[] {
-  if (source.includes("return runManagedSweepCron({")) {
-    importedAdapterOwner(source, entry, "runManagedSweepCron", "../_cron/managedSweepCron");
-    return managedSweepMethods(root, entry, source).sort();
-  }
+  const sweep = managedSweepMethods(root, entry, source);
+  if (sweep) return sweep.sort();
   const runner = /const result = await (run\w+Cron)\(req\);/u.exec(source)?.[1];
   const owner = importedAdapterOwner(source, entry, runner, "../_cron/");
   const declaration = read(root, owner).split(`export async function ${runner}(`)[1] ?? "";
@@ -571,7 +607,8 @@ export function renderHttpEndpointCatalogue(root: string): string {
     "| Method and path | Purpose | Availability | Host |", "| --- | --- | --- | --- |",
     `| \`${actionMethod} ${actionPrefix}<operation>\` | Dispatch an adopter-supplied \`store.*\` operation | Declared in the adopter's \`owned/host-mount.ts\`. The mount selects public, customer or operator admission. | ${link(starterHost, "dispatch")} · ${link(`${starter}/docs/customization.md#add-a-store-operation`, "mount guide")} · ${link(`${starter}/host/store-operations.ts`, "mount and admission")} · ${link(`${starter}/test/store-operations.test.ts`, "test")} |`,
     ...starterWebhookRows(root, host),
-    ...starterExtraRows(root, host), "",
+    ...starterExtraRows(root, host),
+    ...starterBrowserRows(root, host), "",
     `Examples with their own listeners include \`POST /drafts\` in ${link("examples/own-stack/app.mjs", "own-stack")} (${link("examples/own-stack/verify.test.mjs", "witness")}) and temporary \`GET /{id}/start\`, \`GET /{id}/return\` and \`GET /{id}/done\` in the ${link(`${starter}/host/provider-qualification.ts`, "payment qualification tool")}. These listeners belong to the examples.`, "",
     "## Standalone source entrypoints", "",
     "These paths identify source entrypoints. The default OCI does not mount them. Read the handler for its allowed methods, job gates and authorization. Cron schedule selection belongs to the host.", "",

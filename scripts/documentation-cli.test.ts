@@ -559,6 +559,8 @@ describe("strict documentation base attribution", () => {
 
 describe("HTTP endpoint catalogue", () => {
   const starterHost = "examples/neutral-store/host/server.ts";
+  const starterClientUnit = "examples/neutral-store/client-unit.mjs";
+  const starterClientBuilds = "examples/neutral-store/host/client-builds.ts";
   const starterFixture = "examples/neutral-store/host/fixture-mode.ts";
   const starterFixtureStates = "examples/neutral-store/host/fixture-states.ts";
   const referenceHost = "server/runtime/public-reference/serve.ts";
@@ -580,6 +582,8 @@ describe("HTTP endpoint catalogue", () => {
   const capabilityManifest = "config/public-reference-capability-manifest.json";
   const siteManifest = "config/public-reference-site-routes.json";
   const unsubscribe = "api/unsubscribe.ts";
+  const managedSweep = "api/_cron/managedSweepCron.ts";
+  const paymentReconciliation = "api/cron/payment-provider-reconciliation.ts";
   const roots: string[] = [];
 
   afterEach(() => {
@@ -591,7 +595,7 @@ describe("HTTP endpoint catalogue", () => {
     roots.push(root);
     for (const file of [
       HTTP_ENDPOINTS_PATH, "examples/neutral-store/shared/operation-types.ts",
-      "examples/neutral-store/host", "server/runtime/public-reference",
+      starterClientUnit, "examples/neutral-store/host", "server/runtime/public-reference",
       identityPolicy, "server/ops/cronAudit.ts", "server/ops/platformWatchdog.ts", adapterWebhookOwner,
       capabilityManifest, siteManifest, "api",
       "packages/platform/src/communications/authSendEmailHook.ts", "packages/platform/src/scheduler/cronGuard.ts",
@@ -623,6 +627,12 @@ describe("HTTP endpoint catalogue", () => {
     expect(catalogue).toMatch(/\| `GET \/` \| Redirect [^\n]+fixture-mode\.ts[^\n]+fixture-host\.test\.ts/u);
     expect(catalogue).toMatch(/\| `GET \/api\/fixtures\/observer` [^\n]+fixture-mode\.ts[^\n]+fixture-states\.ts/u);
     expect(catalogue).toMatch(/\| `POST \/api\/actions\/<operation>` [^\n]+store-operations\.ts[^\n]+store-operations\.test\.ts/u);
+    for (const method of ["GET", "HEAD"]) {
+      expect(catalogue).toContain(`| \`${method} /<page>\` | Serve pages`);
+      expect(catalogue).toContain(`| \`${method} /_owned-client/<asset>\` | Serve assets`);
+    }
+    expect(catalogue).toMatch(/\| `GET \/<page>` [^\n]+host\.client\.paths[^\n]+server\.ts[^\n]+client-unit\.mjs[^\n]+client-builds\.ts[^\n]+extract\.test\.ts/u);
+    expect(catalogue).toMatch(/\| `GET \/_owned-client\/<asset>` [^\n]+host\.client[^\n]+extract\.test\.ts/u);
   });
 
   it("requires a purpose note when a declaration changes", () => {
@@ -643,6 +653,9 @@ describe("HTTP endpoint catalogue", () => {
     [referenceHost, "identity && IDENTITY_PAGES.has(pathname)", "identity && SUBSCRIPTION_PAGES.has(pathname)", "Missing HTTP catalogue mount for IDENTITY_PAGES"],
     [starterHost, "startsWith('/api/actions/')", "startsWith('/api/commands/')", "starter action prefix, dispatch slice or method disagree"],
     [starterHost, "slice('/api/actions/'.length)", "slice('/api/commands/'.length)", "starter action prefix, dispatch slice or method disagree"],
+    [starterHost, "clientForPath(unit, path);", "'managed';", "Missing HTTP catalogue browser method guard or client selection"],
+    [starterClientBuilds, "clientServes(unit, path) || (unit && matchesClientPrefix(path, ownedAssetPrefix))",
+      "clientServes(unit, path)", "Missing HTTP catalogue browser method guard or client selection"],
     [starterFixtureStates, "`${prefix}observer`", "`${prefix}ledger`", "Missing or duplicate HTTP catalogue entry: GET /api/fixtures/ledger"],
     [starterFixture, "url.pathname === fixtureObserverAddress", "url.pathname === replacementAddress", "Stale HTTP catalogue notes: GET /api/fixtures/observer"],
   ])("detects source drift in %s", (file, before, after, diagnostic) => {
@@ -718,6 +731,17 @@ describe("HTTP endpoint catalogue", () => {
     expect(catalogue).toContain("`PUT /api/webhooks/<provider>`");
   });
 
+  it("derives the adopter page and asset methods from the non-API gate", () => {
+    const root = catalogueFixture();
+    replace(root, starterHost, "request.method !== 'GET' && request.method !== 'HEAD'", "request.method !== 'GET' && request.method !== 'POST'");
+    const catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue).toContain("| `POST /<page>` |");
+    expect(catalogue).toContain("| `POST /_owned-client/<asset>` |");
+    expect(catalogue).not.toContain("`HEAD /<page>`");
+    expect(catalogue).not.toContain("`HEAD /_owned-client/<asset>`");
+    expect(catalogue).toContain("| `GET /api/config` |");
+  });
+
   it("tracks a provider entrypoint rename even when its neutral row is unchanged", () => {
     const root = catalogueFixture();
     const catalogue = renderHttpEndpointCatalogue(root);
@@ -739,6 +763,23 @@ describe("HTTP endpoint catalogue", () => {
     expect(() => renderHttpEndpointCatalogue(root)).toThrow(`Missing HTTP catalogue method guard in ${adapterTrackingOwner}`);
   });
 
+  it("derives managed sweep overrides from generic calls without falling back to the cron guard", () => {
+    const root = catalogueFixture();
+    const optionsStart = "}>({";
+    replace(root, paymentReconciliation, optionsStart, `${optionsStart} allowedMethods: ["POST"],`);
+    const catalogue = renderHttpEndpointCatalogue(root);
+    expect(catalogue).toContain("| `/api/cron/payment-provider-reconciliation` | POST |");
+    expect(catalogue).toContain("| `/api/cron/subscription-sweep` | GET, POST |");
+    replace(root, paymentReconciliation, 'allowedMethods: ["POST"]', "allowedMethods: acceptedMethods");
+    expect(() => renderHttpEndpointCatalogue(root)).toThrow(`Missing or unsupported HTTP catalogue managed sweep method list in ${paymentReconciliation}`);
+  });
+
+  it("refuses drift in the shared managed sweep admission predicate", () => {
+    const root = catalogueFixture();
+    replace(root, managedSweep, "!options.req.method || !allowedMethods.includes", "!options.req.method && !allowedMethods.includes");
+    expect(() => renderHttpEndpointCatalogue(root)).toThrow(`Missing HTTP catalogue managed sweep default or guard in ${managedSweep}`);
+  });
+
   it.each([
     [adapterWebhook, 'req.method === "OPTIONS"', 'req.method === "GET"', "GET early response at entrypoint · OPTIONS early response in handler"],
     [adapterWebhookOwner, 'request.method === "OPTIONS"', 'request.method === "GET"', "OPTIONS early response at entrypoint · GET early response in handler"],
@@ -751,10 +792,12 @@ describe("HTTP endpoint catalogue", () => {
   it("derives standalone methods and requires a note for a renamed neutral entrypoint", () => {
     const root = catalogueFixture();
     replace(root, unsubscribe, 'req.method !== "GET"', 'req.method !== "POST"');
-    replace(root, "api/_cron/managedSweepCron.ts", 'options.allowedMethods ?? ["GET", "POST"]', 'options.allowedMethods ?? ["POST"]');
+    replace(root, managedSweep, 'options.allowedMethods ?? ["GET", "POST"]', 'options.allowedMethods ?? ["POST"]');
     const catalogue = renderHttpEndpointCatalogue(root);
     expect(catalogue).toContain("| `/api/unsubscribe` | POST |");
     expect(catalogue).toContain("| `/api/cron/subscription-sweep` | POST |");
+    expect(catalogue).toContain("| `/api/cron/payment-provider-reconciliation` | POST |");
+    expect(catalogue).toContain("| Reconcile email delivery state with its transport | POST |");
     renameSync(join(root, unsubscribe), join(root, "api/opt-out.ts"));
     expect(() => renderHttpEndpointCatalogue(root)).toThrow("Stale HTTP catalogue notes: /api/unsubscribe");
   });
