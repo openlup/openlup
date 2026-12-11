@@ -1,9 +1,9 @@
-import { describe, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, lstat, readlink, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { delimiter, resolve, dirname, posix, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { z, type ZodType } from 'zod';
@@ -14,6 +14,7 @@ import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { env } from 'node:process';
+import { promisify } from 'node:util';
 import ts from 'typescript';
 import { proveStarterCatalogueWrappers, starterOptionalOwnedFiles, starterUpgradeSnapshot } from '../../../scripts/packages/distribution-cli-proof.ts';
 import { readCurrentPackManifest } from '../../../scripts/packages/pack-manifest-input.ts';
@@ -29,6 +30,31 @@ const scratch = resolve(root, '.context', 'extract-');
 const hostBanner = /^Neutral store local candidate: (http:\/\/127\.0\.0\.1:\d+)$/u;
 // Extraction, typecheck and nested suites run before a child starts; the children's guard fires inside this bound.
 const extractedTestTimeoutMs = 600_000;
+const execFileAsync = promisify(execFile);
+let baselineExtractedPromise: Promise<string> | undefined;
+async function copyBaselineExtracted(target: string): Promise<void> {
+  if (!baselineExtractedPromise) {
+    baselineExtractedPromise = (async () => {
+      await mkdir(dirname(scratch), { recursive: true });
+      const dir = await mkdtemp(resolve(dirname(scratch), 'extract-baseline-'));
+      try {
+        await execFileAsync(process.execPath, ['extract.mjs', dir], { cwd: root });
+        return dir;
+      } catch (error) {
+        baselineExtractedPromise = undefined;
+        await rm(dir, { recursive: true, force: true });
+        throw error;
+      }
+    })();
+  }
+  const baseline = await baselineExtractedPromise;
+  await cp(baseline, target, { recursive: true, verbatimSymlinks: true });
+}
+after(async () => {
+  if (!baselineExtractedPromise) return;
+  const dir = await baselineExtractedPromise.catch(() => undefined);
+  if (dir) await rm(dir, { recursive: true, force: true });
+});
 
 /** Run an extracted application's default test discovery with an empty environment and report its failing tests. */
 async function passExtractedSuite(target: string, signal?: AbortSignal): Promise<string> {
@@ -253,7 +279,7 @@ test('settings check names the offer member when zero cadence prevents configura
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);
   try {
-    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    await copyBaselineExtracted(target);
     const store = resolve(target, 'owned/store.config.ts');
     const source = await readFile(store, 'utf8');
     assert.ok(source.includes('offers(set(28, 56), 28,'));
@@ -482,7 +508,7 @@ async function withExtractedMarket<Children>(check: (target: string, children: C
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);
   try {
-    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    await copyBaselineExtracted(target);
     await writeFile(resolve(target, 'owned/market.config.ts'),
       "export const market = { locales: ['pl'], defaultLocale: 'pl' } as const;\n");
     await check(target, children as Children);
@@ -500,7 +526,7 @@ test('a Polish-only owned market typechecks the extracted starter', () => withEx
 async function withScaffold(check: (target: string, run: (...args: string[]) => SpawnSyncReturns<string>) => Promise<void>) {
   const target = await realpath(await mkdtemp(resolve(tmpdir(), 'scaffold-')));
   try {
-    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    await copyBaselineExtracted(target);
     const run = (...args: string[]) => spawnSync('./lifecycle', ['scaffold', 'client', ...args], { cwd: target, encoding: 'utf8' });
     await check(target, run);
   } finally { await rm(target, { recursive: true, force: true }); }
@@ -882,6 +908,7 @@ function runWithScaffoldFault(target: string, hook: string) {
     'lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
 }
 
+describe('concurrent extracted typecheck and runtime proofs', { concurrency: 2 }, () => {
 test('typechecks the extracted starter with an owned market and operation and starts after upgrade', { timeout: extractedTestTimeoutMs }, t => withExtractedMarket(async (target, children: ChildScope) => {
   const owned = {
     'owned/operation-types.ts': `export type { StoreOperation } from '../host/store-operations.ts';
@@ -943,7 +970,7 @@ export async function witness() {
   assert.deepEqual((await applyAppUpgrade(upgrade)).applied.sort(), [managed, ...schemas].sort());
   for (const [path, bytes] of Object.entries(owned)) assert.deepEqual(await readFile(resolve(target, path)), Buffer.from(bytes));
 
-  execFileSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8', stdio: 'pipe' });
+  await execFileAsync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
   const child = children.watch(process.execPath, ['host/server.ts', '--port', '0', '--listen', '127.0.0.1'], { cwd: target });
   try {
     const origin = hostBanner.exec(await child.line(hostBanner))?.[1];
@@ -985,7 +1012,7 @@ test('npm start reports mount repair guidance before opening a listener', { time
   } finally { await host.stop(); }
 }, childScope(t, extractedTestTimeoutMs)));
 
-test('the extracted client typecheck links the current optional operation registration', { timeout: 90_000 }, () => withExtractedMarket(async target => {
+test('the extracted client typecheck links the current optional operation registration', { timeout: extractedTestTimeoutMs }, () => withExtractedMarket(async target => {
   const unit = resolve(target, 'owned/client');
   await mkdir(unit, { recursive: true });
   await writeFile(resolve(unit, 'package.json'), '{"type":"module","scripts":{"typecheck":"tsc --noEmit"}}');
@@ -1000,9 +1027,13 @@ test('the extracted client typecheck links the current optional operation regist
   const registration = resolve(target, 'owned/operation-types.ts');
   const source = resolve(unit, 'src/action.ts');
   await mkdir(dirname(source));
-  const check = () => {
-    const run = spawnSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
-    assert.equal(run.status, 0, run.stderr + run.stdout);
+  const check = async () => {
+    try {
+      await execFileAsync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
+    } catch (error) {
+      const failed = error as { code?: number | string; status?: number; stdout?: string; stderr?: string };
+      assert.fail(`npm run typecheck exited ${failed.code ?? failed.status}: ${failed.stderr ?? ''}${failed.stdout ?? ''}`);
+    }
   };
   await writeFile(registration, `export type { StoreOperation } from '../host/store-operations.ts';
 declare module '../shared/operation-types.ts' {
@@ -1023,7 +1054,7 @@ export async function checkout(input: OperationInput<'checkout.create'>) {
   if (result.ok) return result.value.orderRef.toUpperCase();
 }
 `);
-  check();
+  await check();
   const compiler = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
   const shim = resolve(unit, 'overlap-bin');
   await mkdir(shim);
@@ -1044,7 +1075,7 @@ process.exitCode = runClientTask(fileURLToPath(new URL('../..', import.meta.url)
 `);
   const manifest = resolve(unit, 'package.json');
   await writeFile(manifest, '{"type":"module","scripts":{"typecheck":"node overlap.mjs"}}');
-  check();
+  await check();
   await writeFile(manifest, '{"type":"module","scripts":{"typecheck":"tsc --noEmit"}}');
   await rm(registration);
   await writeFile(source, `import { act } from '@starter/shared/transport';
@@ -1054,7 +1085,7 @@ if (answer.ok) {
   answer.value.proposal.toUpperCase();
 }
 `);
-  check();
+  await check();
 }));
 
 const clientUnitTimeoutMs = 120_000;
@@ -1064,14 +1095,22 @@ test('an extracted client unit owns its dependencies, build and served paths', {
   const target = await mkdtemp(scratch);
   const testEnvironment = { ...env };
   delete testEnvironment.NODE_TEST_CONTEXT;
-  const npm = (...args: string[]) => spawnSync('npm', args, { cwd: target, encoding: 'utf8', env: testEnvironment });
+  const npm = async (...args: string[]) => {
+    try {
+      const { stdout, stderr } = await execFileAsync('npm', args, { cwd: target, encoding: 'utf8', env: testEnvironment });
+      return { status: 0, stdout, stderr };
+    } catch (error) {
+      const failed = error as { code?: number | null; status?: number | null; stdout?: string; stderr?: string };
+      return { status: typeof failed.code === 'number' ? failed.code : (failed.status ?? 1), stdout: failed.stdout ?? '', stderr: failed.stderr ?? '' };
+    }
+  };
   const start = (...args: string[]) => children.run(process.execPath, ['host/server.ts', ...args], { cwd: target });
   const diagnostic = (code: string) => new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+`, 'u');
-  const success = (result: ReturnType<typeof npm>) => assert.equal(result.status, 0, result.stderr + result.stdout);
+  const success = (result: Awaited<ReturnType<typeof npm>>) => assert.equal(result.status, 0, result.stderr + result.stdout);
   const unit = resolve(target, 'owned/client');
   let host: WatchedChild | undefined;
   try {
-    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    await copyBaselineExtracted(target);
     assert.equal(sha256(await readFile(resolve(target, 'package.json'))), ordinaryPackageHash);
     const from = starterUpgradeSnapshot(target, '1.0.0');
     await cp(resolve(root, 'test/fixtures/client-unit'), unit, { recursive: true });
@@ -1089,26 +1128,26 @@ test('an extracted client unit owns its dependencies, build and served paths', {
     const client = { directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths: ['/configure'] };
     const declare = () => writeFile(proofPath, JSON.stringify({ ...proof, host: { client } }));
     await declare();
-    const missing = npm('run', 'typecheck');
+    const missing = await npm('run', 'typecheck');
     assert.equal(missing.status, 1, missing.stderr + missing.stdout);
     assert.match(missing.stderr, diagnostic('starter_client_dependencies_missing'));
     // The fixture uses dependencies cached by the checkout's locked install.
-    success(npm('--prefix', 'owned/client', 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'));
-    success(npm('run', 'typecheck'));
-    success(npm('run', 'build'));
-    success(npm('test', 'test/import-boundary.test.ts'));
+    success(await npm('--prefix', 'owned/client', 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'));
+    success(await npm('run', 'typecheck'));
+    success(await npm('run', 'build'));
+    success(await npm('test', 'test/import-boundary.test.ts'));
     const manifestPath = resolve(unit, 'package.json');
     const manifest = await readFile(manifestPath, 'utf8');
     const altered = JSON.parse(manifest);
     altered.dependencies.coreAlias = 'npm:@openlup/core@1.0.0';
     await writeFile(manifestPath, JSON.stringify(altered));
-    const duplicated = npm('run', 'build');
+    const duplicated = await npm('run', 'build');
     assert.equal(duplicated.status, 1, duplicated.stdout);
     assert.match(duplicated.stderr, diagnostic('starter_client_platform_dependency'));
     await writeFile(manifestPath, manifest);
     const outside = resolve(target, 'owned/outside.tsx');
     await writeFile(outside, 'export const page = <main />;');
-    const baseline = npm('run', 'typecheck');
+    const baseline = await npm('run', 'typecheck');
     assert.notEqual(baseline.status, 0);
     assert.match(baseline.stdout, /outside\.tsx.*Cannot use JSX/u);
     await rm(outside);
@@ -1158,11 +1197,12 @@ test('an extracted client unit owns its dependencies, build and served paths', {
     await rm(target, { recursive: true, force: true });
   }
 });
+});
 
 test('extraction and upgrade reserve the owned client directory', async () => {
   const target = await mkdtemp(resolve(tmpdir(), 'openlup-owned-client-'));
   try {
-    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    await copyBaselineExtracted(target);
     const guide = await readFile(resolve(target, 'AGENTS.md'), 'utf8');
     assert.match(guide, /^\| New route or whole-page change \| `owned\/client\/`/mu);
     assert.doesNotMatch(guide, /Changes that need a page copy|owned source copy/u);
@@ -1540,7 +1580,7 @@ describe('concurrent extracted market suites', { concurrency: 2 }, () => {
   const target = await mkdtemp(scratch);
   let host: WatchedChild | undefined;
   try {
-    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    await copyBaselineExtracted(target);
     const inventory = JSON.parse(await readFile(resolve(target, 'ownership.json'), 'utf8'));
     const managed = new Map<string, Buffer>();
     for (const path of inventory.managed) managed.set(path, await readFile(resolve(target, path)));
@@ -1631,7 +1671,7 @@ test('RP2 source wrapper checks the independent registry from packed dependencie
   const target = resolve(directory, 'app'), checkout = resolve(root, '../..');
   const scoped = resolve(target, 'node_modules/@openlup'), bin = resolve(target, 'node_modules/.bin');
   try {
-    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    await copyBaselineExtracted(target);
     await mkdir(bin, { recursive: true });
     const { OPENLUP_PACK_MANIFEST: packManifest, OPENLUP_PACK_COMMIT: commit } = env;
     assert.equal(packManifest !== undefined, commit !== undefined, 'Expected both candidate pack inputs');
@@ -1792,7 +1832,7 @@ test('default sandbox composition retains the pinned extraction bytes', async ()
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);
   try {
-    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    await copyBaselineExtracted(target);
     assert.equal(sha256(await readFile(resolve(target, 'host/renewal-sandbox.ts'))),
       'fc40caeaee0b879c45e665bc38ec4b565e59031d1f7f0cf5cc9f3609174cb275');
   } finally { await rm(target, { recursive: true, force: true }); }

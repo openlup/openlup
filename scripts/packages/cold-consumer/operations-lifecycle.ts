@@ -4,6 +4,7 @@ import { buildSync } from "esbuild";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PORTABILITY_CONSUMER_PROOF } from "../portability-consumer-proof.ts";
+import { consumerTsBuildInfo } from "./compiler.ts";
 import { command, consumerNode } from "./harness.ts";
 
 export const RISK_WORKFLOW_PROOFS = ["admin", "NodeNext", "Bundler", "isolation"] as const;
@@ -320,6 +321,7 @@ void [handled, slot, trusted, untrusted, missingActor, contribution];
   writeFileSync(configuration, JSON.stringify({ compilerOptions: {
     target: "ES2022", module: proof === "NodeNext" ? "NodeNext" : "ESNext", moduleResolution: proof,
     strict: true, skipLibCheck: true, noEmit: true, types: ["node"], typeRoots: [join(consumer, "node_modules/@types")],
+    incremental: true, tsBuildInfoFile: consumerTsBuildInfo(consumer, `risk-workflow-${proof}`),
   }, files: [file] }));
   process.stdout.write(command(process.execPath, [compiler, "-p", configuration], consumer));
 }
