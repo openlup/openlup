@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +32,7 @@ const debt = String.fromCharCode(118, 101, 108, 105, 112, 101, 116);
 // The two counted store terms, built the same way.
 const storeWord = String.fromCharCode(112, 101, 116), donorWord = String.fromCharCode(100, 111, 110, 111, 114);
 const fixtureEnvironment = { ...Reflect.get(process, "env") } as NodeJS.ProcessEnv;
+delete fixtureEnvironment.OPENLUP_NEUTRALITY_CACHE_DIR;
 for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_CONFIG", "GIT_CONFIG_COUNT"]) delete fixtureEnvironment[name];
 
 function put(root: string, path: string, bytes: string | Buffer) {
@@ -47,6 +49,16 @@ function commit(root: string) {
 }
 function cli(root: string, base: string, ...options: string[]) {
   const result = spawnSync(process.execPath, ["scripts/public-ci-neutrality.mjs", "--base-commit", base, ...options], { cwd: root, env: fixtureEnvironment, encoding: "utf8", timeout: 20_000 });
+  expect(result.error).toBeUndefined();
+  return { status: result.status, output: result.stdout + result.stderr };
+}
+function cliWithEnv(root: string, base: string, extraEnv: Record<string, string>, ...options: string[]) {
+  const result = spawnSync(process.execPath, ["scripts/public-ci-neutrality.mjs", "--base-commit", base, ...options], {
+    cwd: root,
+    env: { ...fixtureEnvironment, ...extraEnv },
+    encoding: "utf8",
+    timeout: 20_000,
+  });
   expect(result.error).toBeUndefined();
   return { status: result.status, output: result.stdout + result.stderr };
 }
@@ -87,7 +99,9 @@ function installed(files: Record<string, string | Buffer> = {}) {
   return { root, base: installedBase };
 }
 afterEach(() => { for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true }); });
-afterAll(() => { if (installedSeed) rmSync(installedSeed.root, { recursive: true, force: true }); });
+afterAll(() => {
+  if (installedSeed) rmSync(installedSeed.root, { recursive: true, force: true });
+});
 
 function validBaseline() {
   return { schemaVersion: 2, sourceCommit: "a".repeat(40), scannerPins: Object.fromEntries(scannerPaths.map((path) => [path, "c".repeat(40)])), counts: { ["b".repeat(64)]: { brand: 1 } } };
@@ -926,7 +940,7 @@ describe("neutrality scan reuse", () => {
     const pair = [scannerPaths[3], scannerPaths[2]];
     const run = (expected: string[], label: string, ...options: string[]) => {
       put(root, log, "");
-      const result = cli(root, base, ...options);
+      const result = cliWithEnv(root, base, { OPENLUP_NEUTRALITY_CACHE_DIR: "off" }, ...options);
       expect(result.status, `${label}: ${result.output}`).toBe(0);
       const calls = readFileSync(join(root, log), "utf8").trim().split("\n").map((line) => JSON.parse(line));
       expect(calls, label).toEqual(expected);
@@ -950,6 +964,50 @@ describe("neutrality scan reuse", () => {
       for (const path of ["added.txt", "renamed.txt", "replacement.txt"]) rmSync(join(root, path), { force: true });
       change();
       run([...pair, ...pair], difference);
+    }
+  }, 35_000);
+
+  it("caches verified per-path blob results across invocations in .git/openlup-cache and scans only uncached (path, bytes) pairs", () => {
+    const { root } = fixture({ "ordinary.txt": "alpha\n", "binary.dat": Buffer.from([0, 1, 2]) });
+    const checker = "scripts/public-ci-neutrality.mjs";
+    const source = readFileSync(join(root, checker), "utf8");
+    const anchor = "const invoke = (path, input, args = []) => {";
+    expect(source.split(anchor)).toHaveLength(2);
+    const log = ".git/neutrality-invocations";
+    put(root, checker, source.replace(anchor, `${anchor}\n    writeFileSync(join(root, ${JSON.stringify(log)}), JSON.stringify(path) + "\\n", { flag: "a" });`));
+    const instrumentedBase = commit(root);
+    const bootstrap = cli(root, instrumentedBase, "--write-baseline");
+    expect(bootstrap.status, bootstrap.output).toBe(0);
+    const base = commit(root);
+    const pair = [scannerPaths[3], scannerPaths[2]];
+    const run = (expected: string[], label: string, ...options: string[]) => {
+      put(root, log, "");
+      const result = cli(root, base, ...options);
+      expect(result.status, `${label}: ${result.output}`).toBe(0);
+      const raw = readFileSync(join(root, log), "utf8").trim();
+      const calls = raw ? raw.split("\n").map((line) => JSON.parse(line)) : [];
+      expect(calls, label).toEqual(expected);
+    };
+    run(pair, "initial check with newly committed baseline");
+    run([], "warm identical check");
+    run([], "warm identical regeneration", "--write-baseline");
+    const expectations: Array<[string, string[], () => void]> = [
+      ["same-length clean content", pair, () => put(root, "ordinary.txt", "omega\n")],
+      ["addition", pair, () => put(root, "added.txt", "new\n")],
+      ["deletion", [], () => rmSync(join(root, "ordinary.txt"))],
+      ["same-byte rename", pair, () => renameSync(join(root, "ordinary.txt"), join(root, "renamed.txt"))],
+      ["same-size replaced path", pair, () => {
+        rmSync(join(root, "ordinary.txt"));
+        put(root, "replacement.txt", "other\n");
+      }],
+      ["binary-only content", pair, () => put(root, "binary.dat", Buffer.from([0, 1, 3]))],
+      ["baseline-only formatting", pair, () => put(root, baselinePath, `${JSON.stringify(baseline(root))}\n\n`)],
+    ];
+    for (const [difference, expected, change] of expectations) {
+      git(root, ["checkout", "--", "."]);
+      for (const path of ["added.txt", "renamed.txt", "replacement.txt"]) rmSync(join(root, path), { force: true });
+      change();
+      run(expected, difference);
     }
   }, 35_000);
 
@@ -1279,4 +1337,60 @@ it("pins only the two declaration carriers to final bytes and one occurrence per
     const extra=rows.filter(row=>row.path===hash(path)).map(row=>({...row,after:2}));
     expect(unreviewedPinnedIntroductionIncreases(extra,sources)).toEqual(extra);
   }
+});
+
+describe("content-addressed neutrality blob cache", () => {
+  it("matches cold runs on warm hits across pass, new debt, binary transition, and --write-baseline", () => {
+    const { root, base } = installed({ "src/legacy.ts": `export const legacy = "${debt}";\n`, "src/clean.ts": "export const ok = 1;\n" });
+    const cacheDir = mkdtempSync(join(tmpdir(), "openlup-neutrality-warm-"));
+    fixtures.push(cacheDir);
+    const run = (...args: string[]) => cliWithEnv(root, base, { OPENLUP_NEUTRALITY_CACHE_DIR: cacheDir }, ...args);
+
+    const coldPass = run();
+    expect(coldPass.status, coldPass.output).toBe(0);
+    const cacheFiles = readdirSync(cacheDir).filter(name => name.endsWith(".json"));
+    expect(cacheFiles).toHaveLength(1);
+
+    const warmPass = run();
+    expect(warmPass.status, warmPass.output).toBe(0);
+    expect(warmPass.output).toBe(coldPass.output);
+
+    put(root, "src/clean.ts", `export const bad = "${debt}";\n`);
+    const debtHit = run();
+    expect(debtHit.status, debtHit.output).toBe(1);
+    expect(debtHit.output).toContain('"src/clean.ts": brand increased 0 -> 1');
+
+    put(root, "src/clean.ts", "export const ok = 1;\n");
+    put(root, "src/legacy.ts", Buffer.from([0x00, 0x01, 0x02]));
+    const binaryTransition = run();
+    expect(binaryTransition.status, binaryTransition.output).toBe(1);
+    expect(binaryTransition.output).toContain('contaminated text became binary: "src/legacy.ts"');
+
+    put(root, "src/legacy.ts", "export const cleaned = 1;\n");
+    const regen = run("--write-baseline");
+    expect(regen.status, regen.output).toBe(0);
+    expect(baseline(root).counts[hash("src/legacy.ts")]).toBeUndefined();
+  });
+
+  it("falls back to full scanning when cache JSON or entry schema is corrupted", () => {
+    const { root, base } = installed({ "src/clean.ts": "export const ok = 1;\n" });
+    const cacheDir = mkdtempSync(join(tmpdir(), "openlup-neutrality-corrupt-"));
+    fixtures.push(cacheDir);
+    const run = () => cliWithEnv(root, base, { OPENLUP_NEUTRALITY_CACHE_DIR: cacheDir });
+
+    expect(run().status).toBe(0);
+    const [cacheFile] = readdirSync(cacheDir).filter(name => name.endsWith(".json"));
+    expect(cacheFile).toBeTruthy();
+
+    writeFileSync(join(cacheDir, cacheFile!), "{not valid json");
+    expect(run().status).toBe(0);
+
+    writeFileSync(join(cacheDir, cacheFile!), JSON.stringify({
+      version: 1,
+      entries: { [hash("src/clean.ts\0export const ok = 1;\n")]: { c: { unknownCategory: 99 } } },
+    }));
+    const repaired = run();
+    expect(repaired.status, repaired.output).toBe(0);
+    expect(JSON.parse(readFileSync(join(cacheDir, cacheFile!), "utf8")).version).toBe(1);
+  });
 });
