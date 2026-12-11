@@ -1,4 +1,4 @@
-import { act, actWithNewKey } from '@starter/shared/transport';
+import { act } from '@starter/shared/transport';
 import { createBrowserCheckoutFlow, type BrowserCheckoutFlowOptions } from '@starter/shared/checkout-browser';
 export type {
   OperationInput,
@@ -7,7 +7,6 @@ export type {
   TypedOperation,
   TypedStoreOperation,
 } from '@starter/shared/api';
-export { actWithNewKey };
 
 /**
  * The client's composition root for the starter checkout flow: it passes the bound action transport and nothing

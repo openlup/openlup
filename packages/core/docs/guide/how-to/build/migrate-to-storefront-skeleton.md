@@ -34,7 +34,7 @@ node _managed/client-unit.mjs build:fixture
 
 ## Move an existing starter store
 
-1. Upgrade your existing store to starter `1.12.0` or later (`./lifecycle upgrade --apply`) and verify `.starter-origin.json` reports `setVersion` `>= 1.12.0`.
+1. Upgrade your existing store to starter `1.12.0` or later (`./lifecycle upgrade --to 1.12.0`) and verify `.starter-origin.json` reports `setVersion` `>= 1.12.0`.
 2. Extract a fresh thin skeleton beside your current store (`./lifecycle scaffold skeleton ../my-store-skeleton`).
 3. Port your customizations from the previous `owned/*` files into the 8 consolidated `owned/*` files:
    - `owned/store.config.ts`: store, renewal, quote, acquisition addresses, and subscription editing configuration.
@@ -46,13 +46,13 @@ node _managed/client-unit.mjs build:fixture
    - `owned/host-mount.ts`: custom `store.*` operations and `providerBindings` / `providerWebhookRoutes`.
    - `owned/storefront-proof.json`: owned client mount declaration and proof configurations.
 4. Copy your `owned/client/**` components and any custom `public/media/**` assets into the skeleton, and merge your extra dependencies into the skeleton's merchant-owned `package.json`.
-5. Run the skeleton's `lint`, `typecheck`, `build`, `proof:fixture`, and `states:sheet` scripts, then verify against an external publish gate (`./lifecycle proof fixture --target-url <origin>` and `./lifecycle proof postgres --target-url <origin>`).
+5. Run the skeleton's `lint`, `typecheck`, `build`, `proof:fixture`, and `states:sheet` scripts, then verify against an external publish gate (`./lifecycle proof fixture --target-url <origin>` and `./lifecycle proof postgres --target-url <origin> --database-url <url>`).
 
 ## Guardrails and typed operations
 
 The skeleton ships an `eslint.config.mjs` powered by `createStorefrontEslintConfig` from `@openlup/platform/lifecycle` (`@experimental`). It forbids server/database/host/Node imports, direct `fetch('/api/actions/...')` calls, and minor-unit monetary arithmetic (`* 100` / `/ 100`) in `owned/client/src/**`, while allowing `React.lazy`, browser-safe `@openlup/platform/pricing/browser`, third-party UI libraries, and ordinary UI math.
 
-Use the typed `act` and `actWithNewKey` helpers exported from `@starter/shared/transport` (and re-exported from `owned/client/src/bindings.ts`) together with `OperationInput` and `OperationValue` for compile-time checking across all managed starter operations and `StoreOperationTypes` augmentations.
+Use the typed `act` and `actWithNewKey` helpers exported from `@starter/shared/transport` together with `OperationInput` and `OperationValue` (exported from `@starter/shared/api` and re-exported as types from `owned/client/src/bindings.ts`) for compile-time checking across all managed starter operations and `StoreOperationTypes` augmentations.
 
 ## Upgrades
 
