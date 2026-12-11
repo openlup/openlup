@@ -8370,6 +8370,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/storefrontGuardrails.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/storefrontProofFile.ts",
       "class": "public-output"
     },
@@ -12207,6 +12211,10 @@
     },
     {
       "path": "packages/platform/test/lifecycle/storefrontDigest.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/storefrontGuardrails.test.ts",
       "class": "public-output"
     },
     {

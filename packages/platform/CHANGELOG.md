@@ -10,6 +10,10 @@ in the source repository.
 
 ## [Unreleased]
 
+- `@openlup/platform/lifecycle`: Added `@experimental` storefront client deny-list guardrails (`STOREFRONT_AST_GREP_RULES`, `createStorefrontEslintConfig`, and associated types) for forbidding server/database/host/Node imports, direct `/api/actions/*` `fetch()` calls, and minor-unit monetary arithmetic (`* 100` / `/ 100`) while permitting `React.lazy`, third-party UI libraries, and ordinary UI math.
+
+Migration: None required; all additions to `@openlup/platform/lifecycle` are additive `@experimental` exports.
+
 ## [1.12.0]
 
 - Publishable on the npm `latest` dist-tag as `1.12.0`, from tag
