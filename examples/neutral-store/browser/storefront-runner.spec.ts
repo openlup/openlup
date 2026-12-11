@@ -12,24 +12,20 @@ import { createPostgresOperatorIdentityStore } from '@openlup/platform/identity'
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
+import { installExternalGateImportGuard } from './external-gate-guard.ts';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
-  failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes, storefrontProofWidths,
+  failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, loadProofConfigurations, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes, storefrontProofWidths,
   starterStorefrontCommands, starterStorefrontKeyHeader, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
   type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
-import { purchaseRecordKey, sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
 import { matchesClientPrefix, ownedAssetPrefix } from '../client-unit.mjs';
-import { fixtureScenarioAddress, fixtureStateList } from '../host/fixture-mode.ts';
+import { fixtureScenarioAddress, fixtureStateList } from '../host/fixture-states.ts';
 import { clientBuildHeader } from '../host/client-builds.ts';
-import { configurations } from '../owned/store.config.ts';
-import { parseSelectionEntry } from '../shared/selection-entry.ts';
-import { routes } from '../shared/routes.ts';
-import { actionPath } from '../shared/transport.ts';
-import { checkoutScopeHeader, type ManagedOperation } from '../shared/api.ts';
-import { managedOperations, operationTypes } from '../shared/operation-types.ts';
-import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
-import { expectNativeBindings } from './native-intake-contract.ts';
+import type { StoreConfig } from '../shared/config.ts';
+import { checkoutScopeHeader, purchaseRecordKey, routes, sandboxOutcomeAttribute } from '../shared/route-table.ts';
+import { actionPath } from '../shared/action-path.ts';
+import type { ManagedOperation } from '../shared/api.ts';
 import {
   assertFocusVisibleRing, assertHeadingFocusedWithoutRing, assertOrderTotalPresented, assertQuoteTermsPresented,
   assertServedScaffoldStyle, assertViewportReflow, tabToLocator,
@@ -37,6 +33,8 @@ import {
 
 interface Material { id: string; baseURL: string; ownerUrl: string; state: string; runtimeUrl?: string }
 const root = process.cwd();
+const externalTarget = env.OPENLUP_STOREFRONT_TARGET_URL;
+installExternalGateImportGuard(root, Boolean(externalTarget));
 
 /**
  * Widths name the tests before any proof file is judged. A file that cannot be read here still names the shipped
@@ -51,6 +49,7 @@ function declaredWidths(): readonly number[] {
 }
 
 let proof: StorefrontProof;
+let configurations: Record<string, StoreConfig>;
 let identity: Awaited<ReturnType<typeof storefrontBuildIdentity>>;
 let material: Material;
 let observer: { observer: StorefrontObserver; close(): Promise<void> } | undefined;
@@ -65,7 +64,8 @@ test.beforeAll(async ({ baseURL, browser }, info) => {
   const fixture = info.project.metadata.dataMode === 'fixture';
   const tier = fixture ? 'fixture_preview' : 'postgres_sandbox';
   try {
-    const declared = await readStorefrontProof(root, tier);
+    configurations = await loadProofConfigurations(root, externalTarget);
+    const declared = await readStorefrontProof(root, tier, undefined, externalTarget);
     const profile = fixture ? info.project.metadata.configuration : info.project.name;
     proof = typeof profile === 'string' && declared.proofFile.configurations.includes(profile)
       ? { ...declared, configuration: profile } : declared;
@@ -75,21 +75,30 @@ test.beforeAll(async ({ baseURL, browser }, info) => {
   const probe = await browser.newPage();
   try { assertRunnerIsolates(createPageHandle(probe), identity.harness.runnerVersion); } catch (error) { throw withFourParts(error); } finally { await probe.close(); }
   if (fixture) return;
-  const entries: (Omit<Material, 'ownerUrl'> & { ownerUrl?: string; ownerUrlFile?: string })[] = JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
-  const found = entries.find(row => row.id === proof.configuration);
-  const ownerUrl = found?.ownerUrlFile ? (await readFile(found.ownerUrlFile, 'utf8')).trim() : found?.ownerUrl;
-  if (!found || found.baseURL !== baseURL || !ownerUrl) throw new Error('starter_care_browser_fixture_required');
-  material = { ...found, ownerUrl };
+  if (externalTarget) {
+    const ownerUrlFile = env.OPENLUP_STOREFRONT_OWNER_URL_FILE;
+    const ownerUrl = ownerUrlFile ? (await readFile(ownerUrlFile, 'utf8')).trim() : '';
+    if (!ownerUrl) throw new Error('starter_care_browser_fixture_required');
+    material = { id: proof.configuration, baseURL: externalTarget, ownerUrl, state: root };
+  } else {
+    const entries: (Omit<Material, 'ownerUrl'> & { ownerUrl?: string; ownerUrlFile?: string })[] = JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
+    const found = entries.find(row => row.id === proof.configuration);
+    const ownerUrl = found?.ownerUrlFile ? (await readFile(found.ownerUrlFile, 'utf8')).trim() : found?.ownerUrl;
+    if (!found || found.baseURL !== baseURL || !ownerUrl) throw new Error('starter_care_browser_fixture_required');
+    material = { ...found, ownerUrl };
+  }
   // No scenario depends on the quota that earlier specs left in this installation.
-  const owner = new pg.Client({ connectionString: ownerUrl });
+  const owner = new pg.Client({ connectionString: material.ownerUrl });
   await owner.connect();
   try { await owner.query('TRUNCATE public.commerce_checkout_attempt_ledger'); } finally { await owner.end(); }
-  observer = await openStorefrontObserver(ownerUrl);
+  observer = await openStorefrontObserver(material.ownerUrl);
 });
 test.afterAll(async () => { await observer?.close(); observer = undefined; });
 
 const fixtureProject = env.OPENLUP_STOREFRONT_FIXTURE_PROJECT === '1';
-if (!fixtureProject) test('storefront proof preserves native intake and operator authority', async ({ request }, info) => {
+if (!fixtureProject && !externalTarget) test('storefront proof preserves native intake and operator authority', async ({ request }, info) => {
+  const { expectNativeBindings } = await import('./native-intake-contract.ts');
+  const { acquisitionAddresses } = await import('../owned/acquisition-addresses.ts');
   test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
   const post = async (operation: ManagedOperation, data: Record<string, unknown> = {}, key = randomUUID()) => {
     const response = await request.post(new URL(actionPath(operation), material.baseURL).href, { data,
@@ -156,14 +165,15 @@ if (!fixtureProject) test('storefront proof preserves native intake and operator
   expect((await post('ingest.submit', { reference: randomUUID() })).body).toEqual({ ok: false, code: 'host_binding_required' });
 });
 
-for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) {
+for (const mode of fixtureProject || externalTarget ? [] : ['one_time', 'subscription'] as const) {
   test(`storefront proof price parity ${mode}`, async ({ baseURL, playwright }, info) => {
     test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
     const config = configurations[proof.configuration]!;
     test.skip(config.purchase.taxBasis === 'tax_exclusive', 'needs_provider: exclusive fixture tax is fictional and has no native destination-tax parity');
     const entry = proof.proofFile.routes?.selectionEntry?.[mode];
     expect(entry, `Set routes.selectionEntry.${mode} in the store proof file`).toBeDefined();
-    const parsed = parseSelectionEntry(config, new URL(entry!, baseURL).searchParams);
+    const parsed = (await import('../shared/selection-entry.ts'))
+      .parseSelectionEntry(config, new URL(entry!, baseURL).searchParams);
     expect(parsed.kind === 'read' && parsed.candidate.mode, `The ${mode} selection entry must select ${mode} lines`).toBe(mode);
     if (parsed.kind !== 'read') return;
     const cart = parsed.candidate;
@@ -183,6 +193,7 @@ for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) 
         expect(response.status(), `${mode} quote for ${cart.lines.map(({ sku }) => sku).join(', ')}`).toBe(200);
         const answer = await response.json();
         expect(answer.ok).toBe(true);
+        const { managedOperations } = await import('../shared/operation-types.ts');
         const parsed = managedOperations['offer.validate'].wire.options[0].parse(answer.value, { jitless: true });
         return { parsed, originalQuote: answer.value.quote as unknown };
       };
@@ -221,12 +232,13 @@ for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) 
   });
 }
 
-if (!fixtureProject) test('storefront proof replays a historical checkout without a reviewed total', async ({ request, baseURL }, info) => {
+if (!fixtureProject && !externalTarget) test('storefront proof replays a historical checkout without a reviewed total', async ({ request, baseURL }, info) => {
   test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
   const config = configurations[proof.configuration]!;
   const entry = proof.proofFile.routes?.selectionEntry?.one_time;
   expect(entry).toBeDefined();
-  const selection = parseSelectionEntry(config, new URL(entry!, baseURL).searchParams);
+  const selection = (await import('../shared/selection-entry.ts'))
+    .parseSelectionEntry(config, new URL(entry!, baseURL).searchParams);
   if (selection.kind !== 'read' || selection.candidate.mode !== 'one_time') throw new Error('invalid one-time proof selection');
   const input = {
     cart: selection.candidate, locale: config.market.defaultLocale, configuration: config.id,
@@ -467,7 +479,7 @@ for (const scenario of storefrontScenarios) {
   }
 }
 
-if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
+if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarget) {
   test('scaffold sends a host-valid subscription create after displaying renewal terms', async ({ page, baseURL }) => {
     const { action, attribute, field } = storefrontAnchor;
     const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
@@ -535,6 +547,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     // The shared flow sends a quote without an acceptance as null, as the managed page does; the host's request admits it.
     const { quoteAcceptance, ...created } = sent.postDataJSON();
     expect(quoteAcceptance ?? null).toBeNull();
+    const { operationTypes } = await import('../shared/operation-types.ts');
     const body = operationTypes['checkout.create'].input.parse(created);
     expect(body.cart.mode).toBe('subscription');
     expect(body.acquisitionCapability).toBe(ACQUISITION_TERMS_CAPABILITY);

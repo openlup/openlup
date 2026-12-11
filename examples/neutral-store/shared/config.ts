@@ -1,4 +1,6 @@
 import { hostPortFix, starterDiagnostic } from './refusals.ts';
+import { isConfigurationId } from './route-table.ts';
+export { isConfigurationId };
 import type { CheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/contracts';
 import type { RenewalStockProtectionPolicy } from '@openlup/platform/inventory/contracts';
 import { MAX_CADENCE_DAYS } from '@openlup/core/subscription';
@@ -162,10 +164,6 @@ export interface StoreConfig {
     risk: false;
     normalizedIngest: boolean;
   };
-}
-
-export function isConfigurationId(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 80 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
 }
 
 export function assertConfig(config: StoreConfig): void {

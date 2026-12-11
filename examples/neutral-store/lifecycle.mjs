@@ -22,7 +22,7 @@ const [command, ...args] = process.argv.slice(npmSilent ? 3 : 2);
 const packageNames = ['core', 'outbox', 'platform'];
 const installationHintLimit = 240;
 const json = args.includes('--json');
-const proofUsage = './lifecycle proof postgres [--scenario <id>] [--database-url <url>] [--static-root <directory>]';
+const proofUsage = './lifecycle proof postgres [--scenario <id>] [--database-url <url>] [--static-root <directory>] [--target-url <url>]';
 const markDisposableUsage = './lifecycle mark-disposable --database-url <url>';
 
 function run(executable, argv, input, toStderr = false) {
@@ -1070,6 +1070,70 @@ async function completeStorefrontProof(directory, tag, reports) {
   return 0;
 }
 
+function parseTargetOrigin(value, createRefusal) {
+  try {
+    const url = new URL(value);
+    if (['http:', 'https:'].includes(url.protocol) && url.hostname && !url.username && !url.password
+      && url.pathname === '/' && !url.search && !url.hash) {
+      return url.origin;
+    }
+  } catch { /* Handled uniformly below. */ }
+  throw createRefusal('starter_proof_target_url_invalid', `The target URL ${JSON.stringify(String(value).slice(0, 80))} is not a canonical HTTP or HTTPS origin.`);
+}
+
+function parseFixtureProofArgs(argv) {
+  let scenario, width, targetUrl;
+  for (let index = 0; index < argv.length; index += 2) {
+    const [flag, value] = [argv[index], argv[index + 1]];
+    if (!['--scenario', '--width', '--target-url'].includes(flag) || !value || value.startsWith('--')) return null;
+    if (flag === '--scenario') {
+      if (scenario !== undefined) return null;
+      scenario = value;
+    } else if (flag === '--width') {
+      if (width !== undefined || !/^[1-9][0-9]*$/u.test(value)) return null;
+      width = value;
+    } else if (targetUrl !== undefined) {
+      return null;
+    } else {
+      targetUrl = value;
+    }
+  }
+  if (width !== undefined && scenario === undefined) return null;
+  return { scenario, width, targetUrl };
+}
+
+async function runPublishGate({ verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
+  const { evaluateStorefrontPublishGate, purchaseContinuationFlow, quoteSessionFlow } = await import('@openlup/platform/lifecycle');
+  const verdicts = await Promise.all(verdictFiles.map(async file =>
+    JSON.parse(await readFile(resolve(root, verdictDirectory, file), 'utf8'))));
+  const flows = [purchaseContinuationFlow, quoteSessionFlow].flatMap(flow => {
+    const filtered = flow.tiers
+      .filter(entry => entry.id === tier)
+      .map(entry => !scenarioId ? entry : {
+        ...entry,
+        scenarios: entry.scenarios.filter(item => item.id === scenarioId),
+      });
+    return filtered.some(entry => entry.scenarios.length > 0) ? [{ ...flow, tiers: filtered }] : [];
+  });
+  const report = evaluateStorefrontPublishGate({
+    verdicts,
+    expectedBuild: identity.build,
+    configuration,
+    tiers: [tier],
+    flows,
+    ...(widths?.length ? { widths: { [tier]: widths } } : {}),
+  });
+  if (!report.ok) {
+    const first = report.findings[0];
+    throw refusal('starter_publish_gate_refused', first?.scenario ?? tier,
+      first?.observed ?? 'External storefront publish gate refused the build.',
+      first?.cause ?? starterGuidance('starter_publish_gate_refused').cause,
+      first?.fix ?? starterGuidance('starter_publish_gate_refused').fix,
+      first?.recheck ?? starterGuidance('starter_publish_gate_refused').recheck);
+  }
+  process.stdout.write(`Publish gate (${tier}): admitted (${configuration})\n`);
+}
+
 async function storefrontProofFixture(argv) {
   const command = 'Run `npm run proof:fixture`.';
   const tier = 'fixture_preview';
@@ -1079,16 +1143,25 @@ async function storefrontProofFixture(argv) {
     process.stdout.write(`storefront proof phase ${name}: ${Math.round(performance.now() - start)} ms\n`);
     return result.status ?? 1;
   };
-  let kit, scenarios, proof, widths;
-  const [, scenario, , width] = argv;
+  let kit, scenarios, proof, widths, targetUrl;
+  const parsedArgs = parseFixtureProofArgs(argv);
+  const scenario = parsedArgs?.scenario;
+  const width = parsedArgs?.width;
   try {
     if (!['darwin', 'linux'].includes(process.platform))
       throw fixtureProofRefusal('starter_fixture_proof_platform_unsupported', `The fixture proof received platform ${process.platform}.`,
         'The starter fixture proof supports macOS and Linux.', 'Use a macOS or Linux store checkout.', command);
-    if (argv.length && (![2, 4].includes(argv.length) || argv[0] !== '--scenario' || !scenario || scenario.startsWith('--')
-      || (argv.length === 4 && (argv[2] !== '--width' || !/^[1-9][0-9]*$/u.test(width)))))
+    if (!parsedArgs)
       throw fixtureProofRefusal('starter_argument_unknown', 'The fixture proof received invalid options.',
-        'The inner loop selects one catalogue scenario and one proof width.', 'Use `npm run proof:fixture -- --scenario <id> --width <pixels>`.', command);
+        'The inner loop selects one catalogue scenario, one proof width, or an external --target-url.', 'Use `npm run proof:fixture -- [--scenario <id> [--width <pixels>]] [--target-url <url>]`.', command);
+    if (parsedArgs.targetUrl !== undefined) {
+      targetUrl = parseTargetOrigin(parsedArgs.targetUrl, (code, observed) =>
+        fixtureProofRefusal(code, observed, starterGuidance(code).cause, starterGuidance(code).fix, starterGuidance(code).recheck));
+      env.OPENLUP_STOREFRONT_TARGET_URL = targetUrl;
+      env.OPENLUP_STOREFRONT_BUILD_SOURCE = 'ci';
+      const { installExternalGateImportGuard } = await import('./browser/external-gate-guard.ts');
+      installExternalGateImportGuard(root, true);
+    }
     kit = await import('./browser/storefront-proof-kit.ts');
     ({ storefrontScenarios: scenarios } = await import('@openlup/platform/storefront/testing'));
     if (scenario) {
@@ -1096,7 +1169,7 @@ async function storefrontProofFixture(argv) {
       if (!scenarios.length) throw fixtureProofRefusal('starter_storefront_scenario_unknown', 'The scenario id is absent from the installed catalogue.',
         'The fixture proof uses the installed storefront scenario catalogue.', 'Choose a scenario available in the installed storefront testing entry.', command);
     }
-    proof = await kit.readStorefrontProof(root, tier);
+    proof = await kit.readStorefrontProof(root, tier, undefined, targetUrl);
     widths = kit.storefrontProofWidths(tier, proof.proofFile.widths);
     if (width !== undefined) {
       if (!widths.includes(Number(width))) throw fixtureProofRefusal('starter_fixture_proof_width_unknown', 'The width is absent from the fixture proof.',
@@ -1108,46 +1181,73 @@ async function storefrontProofFixture(argv) {
     process.exitCode = 2;
     return;
   }
-  const { fixtureBuildInputDigest, fixtureBuildOutputsPresent } = await import('./host/client-builds.ts');
-  const stampDir = resolve(root, '.context');
-  const stampFile = join(stampDir, 'fixture-build-stamp.json');
-  const buildDigest = fixtureBuildInputDigest(root, proof.proofFile);
-  let cachedBuild = false;
-  if (scenario && fixtureBuildOutputsPresent(root, proof.proofFile)) {
+  const childEnv = {
+    ...env,
+    OPENLUP_STOREFRONT_FIXTURE_ONLY: '1',
+    OPENLUP_STOREFRONT_PROOF_RUN: proofRunTag(),
+    ...(targetUrl ? { OPENLUP_STOREFRONT_TARGET_URL: targetUrl, OPENLUP_STOREFRONT_BUILD_SOURCE: 'ci' } : {}),
+  };
+  const tag = childEnv.OPENLUP_STOREFRONT_PROOF_RUN;
+  let identity;
+  if (targetUrl) {
     try {
-      const prior = JSON.parse(await readFile(stampFile, 'utf8'));
-      cachedBuild = prior?.digest === buildDigest;
-    } catch { cachedBuild = false; }
-  }
-  if (cachedBuild) {
-    for (const phase of ['typecheck', 'build', 'build:fixture']) process.stdout.write(`storefront proof phase ${phase}: 0 ms\n`);
-  } else {
-    for (const phase of ['typecheck', 'build', 'build:fixture']) {
-      process.exitCode = runPhase(phase, 'npm', ['run', phase]);
-      if (process.exitCode !== 0) return;
+      identity = await kit.storefrontBuildIdentity(root, proof, undefined, tier);
+    } catch (error) {
+      writeProofRefusal(error);
+      process.exitCode = 2;
+      return;
     }
-    await mkdir(stampDir, { recursive: true });
-    await writeFile(stampFile, `${JSON.stringify({ digest: buildDigest })}\n`);
+  } else {
+    const { fixtureBuildInputDigest, fixtureBuildOutputsPresent } = await import('./host/client-builds.ts');
+    const stampDir = resolve(root, '.context');
+    const stampFile = join(stampDir, 'fixture-build-stamp.json');
+    const buildDigest = fixtureBuildInputDigest(root, proof.proofFile);
+    let cachedBuild = false;
+    if (scenario && fixtureBuildOutputsPresent(root, proof.proofFile)) {
+      try {
+        const prior = JSON.parse(await readFile(stampFile, 'utf8'));
+        cachedBuild = prior?.digest === buildDigest;
+      } catch { cachedBuild = false; }
+    }
+    if (cachedBuild) {
+      for (const phase of ['typecheck', 'build', 'build:fixture']) process.stdout.write(`storefront proof phase ${phase}: 0 ms\n`);
+    } else {
+      for (const phase of ['typecheck', 'build', 'build:fixture']) {
+        process.exitCode = runPhase(phase, 'npm', ['run', phase]);
+        if (process.exitCode !== 0) return;
+      }
+      await mkdir(stampDir, { recursive: true });
+      await writeFile(stampFile, `${JSON.stringify({ digest: buildDigest })}\n`);
+    }
   }
-  const tag = proofRunTag();
   const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', 'browser/storefront-runner.spec.ts'] : [];
   const reporters = env.PLAYWRIGHT_JSON_OUTPUT_FILE ? ['--reporter', 'dot,json'] : [];
   const profiles = proof.proofFile.configurations;
   const projects = profiles.flatMap(id => ['--project', profiles.length === 1 ? tier : `${tier}-${id}`]);
   const playwrightExit = runPhase('browser', process.execPath, ['node_modules/@playwright/test/cli.js', 'test', ...projects,
-    '--output', `.context/storefront-verdicts/browser-${tag}`, ...reporters, ...select],
-  { ...env, OPENLUP_STOREFRONT_FIXTURE_ONLY: '1', OPENLUP_STOREFRONT_PROOF_RUN: tag });
+    '--output', `.context/storefront-verdicts/browser-${tag}`, ...reporters, ...select], childEnv);
   const started = performance.now();
   try {
     const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
-      proof: { ...proof, configuration }, scenarios, playwrightExit, widths, tier,
+      proof: { ...proof, configuration }, ...(identity ? { identity } : {}), scenarios, playwrightExit, widths, tier,
     })));
     process.stdout.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n${reports.map(report => report.text).join('\n')}\n`);
     process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
+    if (targetUrl && process.exitCode === 0) {
+      await runPublishGate({
+        verdictDirectory: kit.verdictDirectory,
+        verdictFiles: reports.flatMap(report => report.verdictFiles),
+        identity,
+        configuration: proof.configuration,
+        tier,
+        scenarioId: scenario,
+        widths,
+      });
+    }
   } catch (error) {
     process.stdout.write(`storefront proof: Playwright exited with status ${playwrightExit}.\n`);
     writeProofRefusal(error);
-    process.exitCode = 2;
+    process.exitCode = error.code === 'starter_publish_gate_refused' ? 1 : 2;
   }
 }
 
@@ -1211,12 +1311,31 @@ async function markDisposable(argv) {
 
 /** Install the configurations named by the storefront proof. */
 async function storefrontProofPostgres(argv) {
+  let options;
+  let targetUrl;
+  try {
+    options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root', '--target-url']);
+    if (options['--target-url'] !== undefined) {
+      targetUrl = parseTargetOrigin(options['--target-url'], (code, observed) =>
+        refusal(code, '--target-url', observed, starterGuidance(code).cause, starterGuidance(code).fix, starterGuidance(code).recheck));
+      if (!options['--database-url']) throw proofDatabaseRefusal('starter_proof_database_url_invalid', 'Supply --database-url with --target-url for package-owned observation.');
+      if (options['--static-root']) throw refusal('starter_argument_unknown', '--static-root', 'Cannot combine --static-root with --target-url.',
+        'An external storefront proof inspects built outputs from the workspace and hits the live target URL.', `Use ${proofUsage}.`, 'Run the corrected command again.');
+      env.OPENLUP_STOREFRONT_TARGET_URL = targetUrl;
+      env.OPENLUP_STOREFRONT_BUILD_SOURCE = 'ci';
+      const { installExternalGateImportGuard } = await import('./browser/external-gate-guard.ts');
+      installExternalGateImportGuard(root, true);
+    }
+  } catch (error) {
+    writeProofRefusal(error);
+    process.exitCode = 2;
+    return;
+  }
   const kit = await import('./browser/storefront-proof-kit.ts');
   const { createPageHandle, storefrontScenarios } = await import('@openlup/platform/storefront/testing');
   let scenarios = storefrontScenarios;
-  let proof, scenarioId, databaseUrl, staticRoot;
+  let proof, scenarioId, databaseUrl, staticRoot, identity;
   try {
-    const options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root']);
     scenarioId = options['--scenario'];
     if (scenarioId) {
       scenarios = storefrontScenarios.filter(scenario => scenario.id === scenarioId);
@@ -1228,13 +1347,15 @@ async function storefrontProofPostgres(argv) {
           recheck: 'Run `npm run proof:postgres` again.' });
       }
     }
-    proof = await kit.readStorefrontProof(root);
+    proof = await kit.readStorefrontProof(root, 'postgres_sandbox', undefined, targetUrl);
     if (options['--database-url'] && proof.proofFile.configurations.length > 1)
       throw proofDatabaseRefusal('starter_proof_database_configuration_count', 'A supplied disposable database can prove one configuration per run.');
     if (options['--database-url']) databaseUrl = proofDatabaseUrl(options['--database-url']);
     if (options['--static-root']) {
       staticRoot = resolve(root, options['--static-root']);
       await kit.storefrontBuildIdentity(root, proof, staticRoot);
+    } else if (targetUrl) {
+      identity = await kit.storefrontBuildIdentity(root, proof, undefined, 'postgres_sandbox');
     }
   } catch (error) {
     writeProofRefusal(error);
@@ -1250,22 +1371,62 @@ async function storefrontProofPostgres(argv) {
   const tag = proofRunTag();
   const phases = { build: 0, install: 0, migrate: 0, seed: 0, run: 0 };
   let playwrightExit;
-  try {
-    playwrightExit = await databaseBrowserRecipe(storefrontProofPlaywrightArguments(scenarioId), false,
-      { configurations: proof.proofFile.configurations, environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag },
-        databaseUrl, staticRoot, phases, returnTestExit: true });
-  } catch (error) {
-    if (!databaseUrl && !error.observed) throw error;
-    writeProofRefusal(error.observed ? error : proofDatabaseRefusal('starter_proof_database_failed',
-      'The supplied database proof stopped before it could report a verdict.'));
-    process.exitCode = error.observed ? 2 : 1;
-    return;
+  if (targetUrl) {
+    const urlDir = await mkdtemp(resolve(root, '.context', 'external-pg-'));
+    const ownerUrlFile = join(urlDir, 'owner-url');
+    try {
+      await writeFile(ownerUrlFile, databaseUrl.href + '\n', { mode: 0o600, flag: 'wx' });
+      const result = spawnSync('npx', ['--no', '--', 'playwright', 'test', '--config', 'playwright.database.config.ts',
+        '--workers', '1', ...storefrontProofPlaywrightArguments(scenarioId)], {
+        cwd: root,
+        stdio: 'inherit',
+        env: {
+          ...env,
+          OPENLUP_STOREFRONT_PROOF_RUN: tag,
+          OPENLUP_STOREFRONT_TARGET_URL: targetUrl,
+          OPENLUP_STOREFRONT_BUILD_SOURCE: 'ci',
+          OPENLUP_STOREFRONT_OWNER_URL_FILE: ownerUrlFile,
+        },
+      });
+      if (result.error) throw result.error;
+      playwrightExit = result.status ?? 1;
+    } finally {
+      await rm(urlDir, { recursive: true, force: true });
+    }
+  } else {
+    try {
+      playwrightExit = await databaseBrowserRecipe(storefrontProofPlaywrightArguments(scenarioId), false,
+        { configurations: proof.proofFile.configurations, environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag },
+          databaseUrl, staticRoot, phases, returnTestExit: true });
+    } catch (error) {
+      if (!databaseUrl && !error.observed) throw error;
+      writeProofRefusal(error.observed ? error : proofDatabaseRefusal('starter_proof_database_failed',
+        'The supplied database proof stopped before it could report a verdict.'));
+      process.exitCode = error.observed ? 2 : 1;
+      return;
+    }
   }
   const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
-    proof: { ...proof, configuration }, staticRoot, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot),
+    proof: { ...proof, configuration }, ...(identity ? { identity } : {}), staticRoot, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot),
   })));
   process.stdout.write(`${Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join('')}${reports.map(report => report.text).join('\n')}\n`);
   process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
+  if (targetUrl && process.exitCode === 0) {
+    try {
+      await runPublishGate({
+        verdictDirectory: kit.verdictDirectory,
+        verdictFiles: reports.flatMap(report => report.verdictFiles),
+        identity,
+        configuration: proof.configuration,
+        tier: 'postgres_sandbox',
+        scenarioId,
+        widths: proof.proofFile.widths,
+      });
+    } catch (error) {
+      writeProofRefusal(error);
+      process.exitCode = 1;
+    }
+  }
 }
 
 /**
