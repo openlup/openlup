@@ -435,6 +435,8 @@ const delegatedMethodGuards = new Map([
 
 const deniedMethodGuard = /\bif \(((?:req\.method !== "[A-Z]+"\s*&&\s*)*req\.method !== "[A-Z]+")\)/u;
 
+type ReadSource = (path: string) => string;
+
 function managedSweepOptionEntries(options: string): string[] | undefined {
   // Split only top-level commas. Keep callback bodies, comments and literals opaque.
   const tokens = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\x60(?:\\[\s\S]|\$\{[A-Za-z_$][\w$]*\}|[^\x60\\$]|\$(?!\{))*\x60|[()[\]{},/"'\x60]/gu;
@@ -459,7 +461,7 @@ function managedSweepOptionEntries(options: string): string[] | undefined {
   return closers.length ? undefined : entries;
 }
 
-function managedSweepMethods(root: string, sourcePath: string, source: string): string[] | undefined {
+function managedSweepMethods(readSource: ReadSource, sourcePath: string, source: string): string[] | undefined {
   if (!/\brunManagedSweepCron\b/u.test(source)) return undefined;
   const runner = importedAdapterOwner(source, sourcePath, "runManagedSweepCron", "../_cron/managedSweepCron");
   // The publication check runs on bare Node. Read the returned options block
@@ -477,7 +479,7 @@ function managedSweepMethods(root: string, sourcePath: string, source: string): 
     throw new Error(`Missing or unsupported HTTP catalogue managed sweep method list in ${sourcePath}`);
   }
   const override = entries[names.indexOf("allowedMethods")];
-  const implementation = read(root, runner);
+  const implementation = readSource(runner);
   const policy = /const allowedMethods\s*=\s*options\.allowedMethods\s*\?\?\s*\[([^\]]+)\];\s*if\s*\(!options\.req\.method\s*\|\|\s*!allowedMethods\.includes\(options\.req\.method as "[A-Z]+"(?:\s*\|\s*"[A-Z]+")*\)\)\s*\{\s*return \{ status: 405, headers: \{ allow: allowedMethods\.join\(", "\) \}/u.exec(implementation);
   const defaults = methodList(policy?.[1]);
   if (!defaults.length) throw new Error(`Missing HTTP catalogue managed sweep default or guard in ${runner}`);
@@ -492,7 +494,7 @@ function managedSweepMethods(root: string, sourcePath: string, source: string): 
 function standaloneMethods(root: string, address: string, sourcePath: string): string {
   const owner = delegatedMethodGuards.get(address) ?? sourcePath;
   const source = read(root, owner);
-  const sweep = managedSweepMethods(root, owner, source);
+  const sweep = managedSweepMethods(path => read(root, path), owner, source);
   if (sweep) return sweep.join(", ");
   const guard = deniedMethodGuard.exec(source)?.[1];
   if (guard) return methodLiterals(guard).join(", ");
@@ -535,13 +537,13 @@ function importedAdapterOwner(source: string, entry: string, symbol: string | un
   return posix.join(posix.dirname(entry), relative + ".ts");
 }
 
-function providerWebhookMethods(root: string, entry: string, witness: string, source: string) {
+function providerWebhookMethods(readSource: ReadSource, entry: string, witness: string, source: string) {
   const factory = /const handle = (create\w+WebhookHandler)\(\{/u.exec(source)?.[1];
   const owner = importedAdapterOwner(source, entry, factory, "../server/domains/communications/");
   const routeEarly = /if \(req\.method === "([A-Z]+)"\) return send\(res, 200, "ok"\);/u.exec(source)?.[1];
-  const handler = read(root, owner);
+  const handler = readSource(owner);
   const handlerEarly = /if \(request\.method === "([A-Z]+)"\) return \{ status: 200, body: "ok" \};/u.exec(handler)?.[1];
-  const delivery = /Object\.assign\(req, \{ method: "([A-Z]+)", headers: \{/u.exec(read(root, witness))?.[1];
+  const delivery = /Object\.assign\(req, \{ method: "([A-Z]+)", headers: \{/u.exec(readSource(witness))?.[1];
   if (!routeEarly || !handlerEarly || !delivery || [routeEarly, handlerEarly].includes(delivery)
     || [...source.matchAll(/\breq\.method\b/gu)].length !== 2 || [...handler.matchAll(/\brequest\.method\b/gu)].length !== 1
     || !/await handle\(\{\s*method: req\.method,/u.test(source)) {
@@ -550,12 +552,12 @@ function providerWebhookMethods(root: string, entry: string, witness: string, so
   return { delivery, routeEarly, handlerEarly };
 }
 
-function adapterCronMethods(root: string, entry: string, source: string): string[] {
-  const sweep = managedSweepMethods(root, entry, source);
+function adapterCronMethods(readSource: ReadSource, entry: string, source: string): string[] {
+  const sweep = managedSweepMethods(readSource, entry, source);
   if (sweep) return sweep.sort();
   const runner = /const result = await (run\w+Cron)\(req\);/u.exec(source)?.[1];
   const owner = importedAdapterOwner(source, entry, runner, "../_cron/");
-  const declaration = read(root, owner).split(`export async function ${runner}(`)[1] ?? "";
+  const declaration = readSource(owner).split(`export async function ${runner}(`)[1] ?? "";
   const firstStatement = /^\): Promise<[^\n]+> \{\s*([^\n]+)/mu.exec(declaration)?.[1] ?? "";
   const methodGuard = deniedMethodGuard.exec(firstStatement)?.[1];
   const methods = methodLiterals(methodGuard ?? "").sort();
@@ -563,41 +565,71 @@ function adapterCronMethods(root: string, entry: string, source: string): string
   return methods;
 }
 
+export function isSourceEntrypoint(file: string): boolean {
+  return file.startsWith("api/") && file.endsWith(".ts") && !file.endsWith(".test.ts")
+    && !file.split("/").some(part => part.startsWith("_"));
+}
+
+function sourceEntrypoints(files: string[]) {
+  return files
+    .filter(isSourceEntrypoint)
+    .sort()
+    .map(source => ({ address: `/${source.slice(0, -3)}`, source, witness: `${source.slice(0, -3)}.test.ts` }));
+}
+
+function providerEntries(entries: ReturnType<typeof sourceEntrypoints>, readSource: ReadSource) {
+  return entries.filter(entry => !entryNotes.has(entry.address)).map(({ address, source, witness }) => {
+    const suffix = [...adapterEntryNotes.keys()].filter(name => address.endsWith(`-${name}`))
+      .sort((left, right) => right.length - left.length)[0];
+    if (!suffix) throw new Error(`Missing HTTP catalogue note for source entrypoint: ${address}`);
+    const implementation = readSource(source);
+    const parent = `${posix.dirname(address).slice(1)}/`;
+    if (suffix === "webhook") {
+      const semantics = providerWebhookMethods(readSource, source, witness, implementation);
+      const methods = `${semantics.delivery} witnessed for delivery · ${semantics.routeEarly} early response at entrypoint · ${semantics.handlerEarly} early response in handler`;
+      return { address, suffix, parent, methods, semantics };
+    }
+    const semantics = adapterCronMethods(readSource, source, implementation);
+    return { address, suffix, parent, methods: semantics.join(", "), semantics };
+  });
+}
+
+function providerDigest(entries: ReturnType<typeof providerEntries>): string {
+  // Entry paths and cron method lists are already in canonical order.
+  return documentationDigest(JSON.stringify(entries.map(({ address, semantics }) => [address, semantics])));
+}
+
+export function checkedProviderMethod(address: string, method: string, files: string[], readSource: ReadSource): string | undefined {
+  const expected = /^<!-- Provider entrypoint path and method inventory: (sha256-[a-f0-9]{64}) -->$/mu.exec(readSource(HTTP_ENDPOINTS_PATH))?.[1];
+  if (!expected) return undefined;
+  const entries = providerEntries(sourceEntrypoints(files), readSource);
+  if (providerDigest(entries) !== expected) return undefined;
+  const entry = entries.find(candidate => candidate.address === address);
+  if (!entry) return undefined;
+  const { semantics } = entry;
+  if (Array.isArray(semantics)) return semantics.includes(method) ? "listed in the cron method guard" : undefined;
+  if (method === semantics.delivery) return "witnessed for webhook delivery";
+  const early = [method === semantics.routeEarly ? "entrypoint" : "", method === semantics.handlerEarly ? "handler" : ""].filter(Boolean);
+  return early.length ? `early webhook response at ${early.join(" and ")}` : undefined;
+}
+
 function sourceInventory(root: string) {
   const files = readdirSync(join(root, "api"), { recursive: true, encoding: "utf8" })
-    .map(file => file.replaceAll(sep, "/"));
-  const entries = files
-    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.split("/").some((part) => part.startsWith("_")))
-    .sort()
-    .map((file) => ({ address: `/api/${file.slice(0, -3)}`, source: `api/${file}`, witness: `api/${file.slice(0, -3)}.test.ts` }));
-  const filesByPath = new Set(files.map((file) => `api/${file}`));
-  const direct = entries.filter((entry) => entryNotes.has(entry.address));
-  const sourceRows = inventoryRows(direct, (entry) => entry.address, entryNotes, (entry, note) => {
+    .map(file => `api/${file.replaceAll(sep, "/")}`);
+  const entries = sourceEntrypoints(files);
+  const filesByPath = new Set(files);
+  const direct = entries.filter(entry => entryNotes.has(entry.address));
+  const sourceRows = inventoryRows(direct, entry => entry.address, entryNotes, (entry, note) => {
     const evidence = filesByPath.has(entry.witness) ? ` · ${link(entry.witness, "test")}` : "";
     const methods = standaloneMethods(root, entry.address, entry.source);
     return `| \`${entry.address}\` | ${methods} | ${note.purpose}${note.condition ? `. ${note.condition}.` : ""} | ${link(entry.source)}${evidence} |`;
   });
-  const adapterEntries = entries.filter((entry) => !entryNotes.has(entry.address)).map(({ address, source, witness }) => {
-    const suffix = [...adapterEntryNotes.keys()].filter((name) => address.endsWith(`-${name}`))
-      .sort((left, right) => right.length - left.length)[0];
-    if (!suffix) throw new Error(`Missing HTTP catalogue note for source entrypoint: ${address}`);
-    const implementation = read(root, source);
-    const parent = `${posix.dirname(address).slice(1)}/`;
-    if (suffix === "webhook") {
-      const semantics = providerWebhookMethods(root, source, witness, implementation);
-      const methods = `${semantics.delivery} witnessed for delivery · ${semantics.routeEarly} early response at entrypoint · ${semantics.handlerEarly} early response in handler`;
-      return { address, suffix, parent, methods, semantics };
-    }
-    const semantics = adapterCronMethods(root, source, implementation);
-    return { address, suffix, parent, methods: semantics.join(", "), semantics };
-  });
+  const adapterEntries = providerEntries(entries, path => read(root, path));
   const roles = [...adapterEntryNotes.keys()];
   const rowsByRole = adapterEntries.toSorted((left, right) => roles.indexOf(left.suffix) - roles.indexOf(right.suffix));
   const adapterRows = inventoryRows(rowsByRole, (entry) => entry.suffix, adapterEntryNotes,
     (entry, note) => `| ${note.purpose} | ${entry.methods} | ${link(entry.parent, "Source directory")} |`);
-  // entries already use canonical path order, and the cron method lists are sorted.
-  const adapterDigest = documentationDigest(JSON.stringify(adapterEntries.map(({ address, semantics }) => [address, semantics])));
-  return { sourceRows, adapterRows, adapterDigest };
+  return { sourceRows, adapterRows, adapterDigest: providerDigest(adapterEntries) };
 }
 
 export function renderHttpEndpointCatalogue(root: string): string {

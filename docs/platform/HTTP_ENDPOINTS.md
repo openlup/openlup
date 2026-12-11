@@ -31,10 +31,12 @@ and `checked: false` records that the host did not exercise the action.
 In `fixture`, a binding can depend on the selected state. In `database`,
 a binding can require extra authority or integration.
 
-Search this page for the exact URL or action name and follow its source links.
-Provider-specific handlers are listed by purpose and source directory. For a
-concrete adopter application, inspect its route declarations and installed
-package version.
+Search this page for the exact URL path or action name and follow its source
+links. From a checkout, use [`openlup-context repo search`](DEVELOPMENT_AND_RELEASE.md#repository-context-search)
+with a path, a method and path, or a managed action name. Provider-specific
+handlers are listed here by purpose. Checkout search also finds their exact
+source paths. For an adopter application, inspect its route declarations and
+installed package version.
 
 ## Find the owner
 
