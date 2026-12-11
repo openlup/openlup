@@ -4,8 +4,6 @@ declare const displayAmountBrand: unique symbol;
  * Opaque buyer-facing money value carried by storefront view contracts.
  * Use `formatAmount` for display and `toReportingNumber` only as an explicit
  * searchable numeric escape.
- *
- * @experimental
  */
 export interface DisplayAmount {
   readonly [displayAmountBrand]: true;
@@ -38,8 +36,6 @@ function readAmount(amount: DisplayAmount): StoredDisplayAmount {
 
 /**
  * Constructs an opaque `DisplayAmount` from integer minor units and an ISO currency code.
- *
- * @experimental
  */
 export function toDisplayAmount(amountMinor: number, currency: string): DisplayAmount {
   if (!Number.isSafeInteger(amountMinor)) {
@@ -57,8 +53,6 @@ export function toDisplayAmount(amountMinor: number, currency: string): DisplayA
 
 /**
  * Structural schema validator for serialized `DisplayAmount` payloads.
- *
- * @experimental
  */
 export const displayAmountSchema = Object.freeze({
   parse(input: unknown): DisplayAmount {
@@ -79,8 +73,6 @@ export const displayAmountSchema = Object.freeze({
 
 /**
  * Formats an opaque `DisplayAmount` for display using `Intl.NumberFormat`.
- *
- * @experimental
  */
 export function formatAmount(amount: DisplayAmount, options?: { readonly locale?: string }): string {
   const { amountMinor, currency } = readAmount(amount);
@@ -102,8 +94,6 @@ export function formatAmount(amount: DisplayAmount, options?: { readonly locale?
 /**
  * Formats an opaque `DisplayAmount` as an unlocalized dot-decimal major-unit string
  * suitable for structured-data `Offer` prices without browser floating-point arithmetic.
- *
- * @experimental
  */
 export function formatDecimalAmount(amount: DisplayAmount): string {
   const { amountMinor, currency } = readAmount(amount);
@@ -120,8 +110,6 @@ export function formatDecimalAmount(amount: DisplayAmount): string {
 
 /**
  * Explicit numeric escape returning integer minor units for reporting or protocol boundaries.
- *
- * @experimental
  */
 export function toReportingNumber(amount: DisplayAmount): number {
   return readAmount(amount).amountMinor;

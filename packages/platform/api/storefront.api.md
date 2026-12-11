@@ -507,22 +507,16 @@ declare const displayAmountBrand: unique symbol;
  * Opaque buyer-facing money value carried by storefront view contracts.
  * Use `formatAmount` for display and `toReportingNumber` only as an explicit
  * searchable numeric escape.
- *
- * @experimental
  */
 export interface DisplayAmount {
     readonly [displayAmountBrand]: true;
 }
 /**
  * Constructs an opaque `DisplayAmount` from integer minor units and an ISO currency code.
- *
- * @experimental
  */
 export declare function toDisplayAmount(amountMinor: number, currency: string): DisplayAmount;
 /**
  * Structural schema validator for serialized `DisplayAmount` payloads.
- *
- * @experimental
  */
 export declare const displayAmountSchema: Readonly<{
     parse(input: unknown): DisplayAmount;
@@ -536,8 +530,6 @@ export declare const displayAmountSchema: Readonly<{
 }>;
 /**
  * Formats an opaque `DisplayAmount` for display using `Intl.NumberFormat`.
- *
- * @experimental
  */
 export declare function formatAmount(amount: DisplayAmount, options?: {
     readonly locale?: string;
@@ -545,14 +537,10 @@ export declare function formatAmount(amount: DisplayAmount, options?: {
 /**
  * Formats an opaque `DisplayAmount` as an unlocalized dot-decimal major-unit string
  * suitable for structured-data `Offer` prices without browser floating-point arithmetic.
- *
- * @experimental
  */
 export declare function formatDecimalAmount(amount: DisplayAmount): string;
 /**
  * Explicit numeric escape returning integer minor units for reporting or protocol boundaries.
- *
- * @experimental
  */
 export declare function toReportingNumber(amount: DisplayAmount): number;
 /**
@@ -1043,8 +1031,6 @@ import { type QuoteView } from "./quoteView.js";
  * - `quote`: non-null only when validated for the active request and not discarded/failed/changed.
  * - `consentAccepted`: bound strictly to `quote` terms; clears on terms change, expiry, request change, or submit refusal.
  * - `canSubmit`: true only when `status === "current"`, `quote.notAcceptableReason === null`, unexpired at check, and consent rules hold.
- *
- * @experimental
  */
 export interface QuoteSessionSnapshot {
     readonly status: "idle" | "loading" | "current" | "refreshing" | "expired" | "unavailable";
@@ -1057,8 +1043,6 @@ export interface QuoteSessionSnapshot {
 }
 /**
  * Bindings supplied by a host to drive one independent quote session.
- *
- * @experimental
  */
 export interface QuoteSessionBindings<TRequest> {
     readonly clock: {
@@ -1078,8 +1062,6 @@ export interface QuoteSessionBindings<TRequest> {
 }
 /**
  * Controller for one independent browser quote review lifecycle.
- *
- * @experimental
  */
 export interface QuoteSession<TRequest> {
     readonly getSnapshot: () => QuoteSessionSnapshot;
@@ -1105,8 +1087,6 @@ export interface QuoteSession<TRequest> {
  * withholding (never zero/free on error or malformed payloads), identical-request reuse, terms-bound
  * consent clearing on change/expiry/refusal, submit withholding unless reviewed/acceptable, and no
  * automatic submit retry after a price-moved refusal.
- *
- * @experimental
  */
 export declare function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TRequest>): QuoteSession<TRequest>;
 ```
@@ -1116,20 +1096,14 @@ export declare function createQuoteSession<TRequest>(bindings: QuoteSessionBindi
 import { type DisplayAmount } from "./displayAmount.js";
 /**
  * Open set of structured quote disclosure kinds (`renewal`, `cancellation`, `returns`, etc.).
- *
- * @experimental
  */
 export type QuoteDisclosureKind = "renewal" | "cancellation" | "returns" | (string & {});
 /**
  * Open set of server reasons a displayed quote cannot be accepted yet (e.g. `estimate`).
- *
- * @experimental
  */
 export type QuoteNotAcceptableReason = "estimate" | (string & {});
 /**
  * One required disclosure carried on a `QuoteView`.
- *
- * @experimental
  */
 export interface QuoteDisclosure {
     readonly kind: QuoteDisclosureKind;
@@ -1142,8 +1116,6 @@ export interface QuoteDisclosure {
 /**
  * Browser-safe quote contract mapped on the server from host quotes.
  * Amounts use opaque `DisplayAmount` values; rails never derive pricing math in the browser.
- *
- * @experimental
  */
 export interface QuoteView {
     readonly mode: "one_time" | "subscription" | (string & {});
@@ -1175,8 +1147,6 @@ export interface QuoteView {
 export declare function parseIsoInstantMs(value: string): number | null;
 /**
  * Structural validator for host-mapped `QuoteView` responses.
- *
- * @experimental
  */
 export declare const quoteViewSchema: Readonly<{
     parse(input: unknown): QuoteView;
@@ -1191,8 +1161,6 @@ export declare const quoteViewSchema: Readonly<{
 /**
  * Server-side projection helper that maps authoritative host quote values into a validated `QuoteView`.
  * Hosts run this before serialization so view derivation stays out of browser code.
- *
- * @experimental
  */
 export declare function projectQuoteView(input: {
     readonly mode: QuoteView["mode"];
@@ -1229,20 +1197,14 @@ export declare function projectQuoteView(input: {
 import { type DisplayAmount } from "./displayAmount.js";
 /**
  * Open lifecycle status union accepted by subscription action availability evaluation.
- *
- * @experimental
  */
 export type SubscriptionLifecycleStatus = "active" | "paused" | "cancelled" | (string & {});
 /**
  * Open self-service action union accepted by subscription action availability evaluation.
- *
- * @experimental
  */
 export type SubscriptionActionName = "pause" | "resume" | "skip" | "slide" | "reschedule" | "order_now" | "cancel" | "reactivate" | "edit" | "manage_addons" | (string & {});
 /**
  * Subscription facts projected on the host/server before evaluating UI action availability.
- *
- * @experimental
  */
 export interface SubscriptionFacts {
     readonly status: SubscriptionLifecycleStatus;
@@ -1260,8 +1222,6 @@ export interface SubscriptionFacts {
 /**
  * Host-declared subscription action policy defining permitted actions per lifecycle status,
  * blocked/expired payment exceptions, edit-window actions, and optional actor authorities.
- *
- * @experimental
  */
 export interface SubscriptionActionPolicy {
     readonly actionsByStatus: Readonly<Record<string, readonly string[]>>;
@@ -1273,8 +1233,6 @@ export interface SubscriptionActionPolicy {
 }
 /**
  * Evaluated availability for one subscription UI action.
- *
- * @experimental
  */
 export interface SubscriptionActionAvailability {
     readonly visible: boolean;
@@ -1284,8 +1242,6 @@ export interface SubscriptionActionAvailability {
 }
 /**
  * Schema validating host-projected subscription facts into a frozen `SubscriptionFacts` record.
- *
- * @experimental
  */
 export declare const subscriptionFactsSchema: Readonly<{
     parse(input: unknown): SubscriptionFacts;
@@ -1300,8 +1256,6 @@ export declare const subscriptionFactsSchema: Readonly<{
 /**
  * Evaluate visibility, enabled state, open refusal reason, and repair-route applicability
  * for a single self-service subscription action against host policy and optional actor authority.
- *
- * @experimental
  */
 export declare function evaluateSubscriptionActionAvailability(facts: SubscriptionFacts, action: SubscriptionActionName, options: {
     readonly policy: SubscriptionActionPolicy;

@@ -1294,8 +1294,6 @@ export declare function productLd(origin: string, product: ProductFacts): {
  * Pre-formatted server quote offer facts for Schema.org `Offer` structured data.
  * Callers pass formatted strings derived from the server quote/view so marketing SEO
  * helpers remain pure and free of pricing math.
- *
- * @experimental
  */
 export interface ProductOfferFacts {
     mode: "one_time" | "subscription";
@@ -1310,8 +1308,6 @@ export interface ProductOfferFacts {
 }
 /**
  * Schema.org `UnitPriceSpecification` node emitted for subscription offer pricing.
- *
- * @experimental
  */
 export interface UnitPriceSpecificationLd {
     "@type": "UnitPriceSpecification";
@@ -1327,8 +1323,6 @@ export interface UnitPriceSpecificationLd {
 }
 /**
  * Schema.org `Offer` node emitted by `productWithOffersLd`.
- *
- * @experimental
  */
 export interface ProductOfferLd {
     "@type": "Offer";
@@ -1347,8 +1341,6 @@ export interface ProductOfferLd {
 }
 /**
  * Build a Schema.org `Product` node carrying quoted `Offer` entries per purchase mode.
- *
- * @experimental
  */
 export declare function productWithOffersLd(origin: string, product: ProductFacts, offers: readonly ProductOfferFacts[]): ReturnType<typeof productLd> & {
     offers: ProductOfferLd[];
