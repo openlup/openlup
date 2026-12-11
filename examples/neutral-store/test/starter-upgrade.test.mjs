@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { env } from 'node:process';
 import test from 'node:test';
 import * as lifecycle from '@openlup/platform/lifecycle';
+import { storefrontProofMatrix as computeRealProofMatrix } from '../browser/storefront-proof-kit.ts';
 import { evidenceDiff, starterUpgrade } from '../starter-upgrade.mjs';
 
 const block = line => `<!-- BEGIN:openlup-agent-rules -->\n${line}\n<!-- END:openlup-agent-rules -->`;
@@ -16,6 +17,31 @@ const source = 'https://raw.githubusercontent.com/openlup/openlup';
 const tag = version => `openlup-core-v${version}`;
 const snapshotUrl = (version, ref = tag(version)) => `${source}/${ref}/examples/neutral-store/release-inputs/${tag(version)}/snapshot.json`;
 const rulesUrl = version => `${source}/${tag(version)}/examples/neutral-store/AGENTS.template.md`;
+
+let cachedMatricesPromise;
+async function defaultProofMatrices(shippedProofBytes) {
+  if (!cachedMatricesPromise) {
+    cachedMatricesPromise = (async () => {
+      const scratchDir = await realpath(await mkdtemp(join(tmpdir(), 'openlup-proof-matrix-cache-')));
+      try {
+        const absent = {
+          fixture_preview: await computeRealProofMatrix(scratchDir, 'fixture_preview'),
+          postgres_sandbox: await computeRealProofMatrix(scratchDir, 'postgres_sandbox'),
+        };
+        await mkdir(join(scratchDir, 'owned'), { recursive: true });
+        await writeFile(join(scratchDir, 'owned/storefront-proof.json'), shippedProofBytes);
+        const shipped = {
+          fixture_preview: await computeRealProofMatrix(scratchDir, 'fixture_preview'),
+          postgres_sandbox: await computeRealProofMatrix(scratchDir, 'postgres_sandbox'),
+        };
+        return { shippedSha: hash(shippedProofBytes), absent, shipped };
+      } finally {
+        await rm(scratchDir, { recursive: true, force: true });
+      }
+    })();
+  }
+  return await cachedMatricesPromise;
+}
 
 async function store(t, oldVersion = '1.6.0', backfilled = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'openlup-starter-upgrade-test-')));
@@ -36,11 +62,27 @@ async function store(t, oldVersion = '1.6.0', backfilled = false) {
     schemaVersion: 1, owned: ['AGENTS.md'], managed: ['ownership.json', 'lifecycle.mjs'], generated: [],
   }));
   const proofKit = new URL('../browser/storefront-proof-kit.ts', import.meta.url).href;
+  const shippedProofBytes = await readFile(new URL('../owned/storefront-proof.json', import.meta.url));
+  const cachedMatrices = await defaultProofMatrices(shippedProofBytes);
   await put('browser/storefront-proof-kit.ts', `
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { cwd } from 'node:process';
-import { storefrontProofMatrix as matrix } from ${JSON.stringify(proofKit)};
-export function storefrontProofMatrix(root, tier) {
+const cached = ${JSON.stringify(cachedMatrices)};
+export async function storefrontProofMatrix(root, tier) {
   if (cwd() !== root) throw new Error('proof matrix must run in the target directory');
+  if (tier === 'fixture_preview' || tier === 'postgres_sandbox') {
+    try {
+      const bytes = await readFile(join(root, 'owned/storefront-proof.json'));
+      if (createHash('sha256').update(bytes).digest('hex') === cached.shippedSha) {
+        return structuredClone(cached.shipped[tier]);
+      }
+    } catch (error) {
+      if (error?.code === 'ENOENT') return structuredClone(cached.absent[tier]);
+    }
+  }
+  const { storefrontProofMatrix: matrix } = await import(${JSON.stringify(proofKit)});
   return matrix(root, tier);
 }
 `);
