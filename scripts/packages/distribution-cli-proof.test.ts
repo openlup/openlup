@@ -2274,6 +2274,23 @@ it.each(["LF", "CRLF"] as const)("reconciles an inline managed-only pause host a
   expect(managedPauseSettingsTarget(upgraded!, target)).toBeUndefined();
 });
 
+it.each(["LF", "CRLF"] as const)("admits only the pinned renewal descriptor in the expanded pause host (%s)", endings => {
+  const entry = targetRenewalEnablementEntry(managedPauseHost, "renewal.enabled");
+  expect(entry).toBeDefined();
+  const eol = (text: string) => pauseTestLineEndings(text, endings);
+  const legacyManaged = managedPauseHost.replace(entry!, "");
+  const legacyNative = nativePauseHost.replace(entry!, "");
+  expect(managedPauseSettingsTarget(eol(legacyManaged), eol(nativePauseHost))).toBe(eol(legacyNative));
+  expect(managedPauseSettingsTarget(eol(managedPauseHost), eol(legacyNative))).toBe(eol(nativePauseHost));
+
+  const changedEntry = entry!.replace("Paid-order mail runs whether renewal is enabled or disabled.", "Edited descriptor text.");
+  expect(changedEntry).not.toBe(entry);
+  const customManaged = managedPauseHost.replace(entry!, changedEntry);
+  const customNative = nativePauseHost.replace(entry!, changedEntry);
+  expect(managedPauseSettingsTarget(eol(customManaged), eol(nativePauseHost))).toBeUndefined();
+  expect(managedPauseSettingsTarget(eol(legacyManaged), eol(customNative))).toBeUndefined();
+});
+
 it.each(["pausePresets", "retention"] as const)("leaves an inline managed-only pause host with a customized %s schema untouched", setting => {
   const previous = setting === "pausePresets"
     ? managedPauseHost.replace(".min(1).max(4)", ".min(1).max(3)")
