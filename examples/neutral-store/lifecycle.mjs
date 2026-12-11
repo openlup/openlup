@@ -1115,6 +1115,16 @@ async function runPublishGate({ verdictDirectory, verdictFiles, identity, config
       });
     return filtered.some(entry => entry.scenarios.length > 0) ? [{ ...flow, tiers: filtered }] : [];
   });
+  if (flows.length === 0 && scenarioId) {
+    const result = verdicts[0]?.result === 'safety_only' ? 'safety_only' : 'passed';
+    flows.push({
+      id: `scenario_${scenarioId}`,
+      supported: true,
+      operations: [],
+      channels: [{ id: 'browser_ui', ...(widths?.length ? { widths } : {}) }],
+      tiers: [{ id: tier, ...(widths?.length ? { widths } : {}), scenarios: [{ id: scenarioId, result }] }],
+    });
+  }
   const report = evaluateStorefrontPublishGate({
     verdicts,
     expectedBuild: identity.build,
@@ -1372,6 +1382,7 @@ async function storefrontProofPostgres(argv) {
   const phases = { build: 0, install: 0, migrate: 0, seed: 0, run: 0 };
   let playwrightExit;
   if (targetUrl) {
+    await mkdir(resolve(root, '.context'), { recursive: true });
     const urlDir = await mkdtemp(resolve(root, '.context', 'external-pg-'));
     const ownerUrlFile = join(urlDir, 'owner-url');
     try {

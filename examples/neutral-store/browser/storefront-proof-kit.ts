@@ -31,7 +31,7 @@ import { assertSurfaceClients, inspectClientBuild, inspectClientBuilds, proofCli
 import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-states.ts';
 import { installationFinding, refusal } from '../shared/refusals.ts';
 import { actionPath } from '../shared/action-path.ts';
-import { isConfigurationId, isRecord, isStoreOperation, purchaseRecordKey, routes, sandboxOutcomeAttribute } from '../shared/route-table.ts';
+import { buildSelectionEntryPath, isConfigurationId, isRecord, isStoreOperation, purchaseRecordKey, routes, sandboxOutcomeAttribute } from '../shared/route-table.ts';
 import type { Operation } from '../shared/api.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { installExternalGateImportGuard } from './external-gate-guard.ts';
@@ -101,13 +101,12 @@ const minimalShippedProof: StorefrontProofFile = deepFreeze({
   recheck: 'npm run proof:postgres -- --scenario {scenario}',
 });
 
-async function buildLocalShippedProof(): Promise<StorefrontProofFile> {
-  const configurations = await readLocalStoreConfigurations();
+async function buildShippedProofFromConfigurations(configurations: Record<string, StoreConfig>): Promise<StorefrontProofFile> {
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
-  const { selectionEntryPath } = await import('../shared/selection-entry.ts');
   const locale = config.market.defaultLocale;
-  const line = { sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits };
+  const firstProduct = config.offer.products.at(0)!;
+  const units = config.offer.minUnits;
   return deepFreeze({
     formatVersion: 1 as const,
     configurations: [id],
@@ -115,14 +114,18 @@ async function buildLocalShippedProof(): Promise<StorefrontProofFile> {
     routes: {
       surfaces: { product: routes.catalog[locale], cart: routes.cart[locale], checkout: routes.checkout[locale], account: routes.account[locale] },
       selectionEntry: {
-        one_time: selectionEntryPath(locale, { mode: 'one_time', lines: [line] }),
-        subscription: selectionEntryPath(locale, { mode: 'subscription', lines: [line] }),
+        one_time: buildSelectionEntryPath(locale, 'one_time', firstProduct.sku, units),
+        subscription: buildSelectionEntryPath(locale, 'subscription', firstProduct.sku, units),
       },
     },
     changedPayloadPolicy: 'refuse_changed',
     autoProgress: [],
     recheck: 'npm run proof:postgres -- --scenario {scenario}',
   });
+}
+
+async function buildLocalShippedProof(): Promise<StorefrontProofFile> {
+  return await buildShippedProofFromConfigurations(await readLocalStoreConfigurations());
 }
 
 /**
@@ -135,9 +138,7 @@ export const shippedStorefrontProof: StorefrontProofFile = env.OPENLUP_STOREFRON
 
 async function resolveShippedStorefrontProof(root: string, targetUrl: string | undefined): Promise<StorefrontProofFile> {
   if (!targetUrl) return shippedStorefrontProof;
-  const configurations = await loadProofConfigurations(root, targetUrl);
-  const id = Object.keys(configurations)[0]!;
-  return { ...minimalShippedProof, configurations: [id] };
+  return await buildShippedProofFromConfigurations(await loadProofConfigurations(root, targetUrl));
 }
 
 /** The proof this run uses: the owned file, or the shipped values when the store has no file. */

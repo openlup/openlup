@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { env } from 'node:process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { startFixtureHost } from '../browser/storefront-proof-kit.ts';
+import { loadProofConfigurations, readStorefrontProof, startFixtureHost } from '../browser/storefront-proof-kit.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -77,7 +78,7 @@ test('external --target-url fixture gate proves a live running host even when ru
       for (const dir of ['browser', 'shared', 'host', 'installation', 'dist', 'owned']) {
         await cp(join(root, dir), join(runnerApp, dir), { recursive: true });
       }
-      const rootModules = existsSync(join(root, 'node_modules')) ? join(root, 'node_modules') : resolve(root, '../../node_modules');
+      const rootModules = existsSync(join(root, 'node_modules', 'pg')) ? join(root, 'node_modules') : resolve(root, '../../node_modules');
       await symlink(rootModules, join(runnerApp, 'node_modules'), 'dir');
 
       const poison = "throw new Error('poisoned_merchant_code_imported');\n";
@@ -108,10 +109,135 @@ test('external --target-url fixture gate proves a live running host even when ru
       assert.equal(verdict.build.source, 'ci');
       assert.equal(verdict.harness.adapter.kind, 'default');
       assert.equal(verdict.harness.observer, 'fixture');
+
+      // Single-scenario proof outside the required flow tier also completes the publish gate cleanly.
+      const nonFlowRun = spawnSync(process.execPath, [
+        'lifecycle.mjs', 'proof', 'fixture',
+        '--scenario', 'client_action_pending_reload_return',
+        '--width', '1280',
+        '--target-url', host.origin,
+      ], {
+        cwd: runnerApp,
+        env: { ...env },
+        encoding: 'utf8',
+        timeout: 120_000,
+      });
+      assert.equal(nonFlowRun.status, 0, `${nonFlowRun.stdout}\n${nonFlowRun.stderr}`);
+      assert.match(nonFlowRun.stdout, /Publish gate \(fixture_preview\): admitted \(supplements\)/u);
     } finally {
       await host.close();
     }
   } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('external proof postgres creates .context when absent and ships full routes without storefront-proof.json', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'openlup-pg-gate-context-'));
+  const runnerApp = join(temp, 'clean-runner');
+  const stubBin = join(temp, 'bin');
+  let mode: 'ok' | 'http500' | 'badpayload' = 'ok';
+  const server = createServer((req, res) => {
+    if (req.url === '/api/config') {
+      if (mode === 'http500') { res.writeHead(500).end(); return; }
+      if (mode === 'badpayload') { res.writeHead(200, { 'content-type': 'application/json' }).end('{}'); return; }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        config: {
+          id: 'supplements',
+          market: { defaultLocale: 'en', locales: ['en'] },
+          offer: { products: [{ sku: 'ASTER-DAWN-60' }], minUnits: 1 },
+        },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>(resolveReady => server.listen(0, '127.0.0.1', resolveReady));
+  const addr = server.address() as { port: number };
+  const origin = `http://127.0.0.1:${addr.port}`;
+  try {
+    await assert.rejects(() => { mode = 'http500'; return loadProofConfigurations(root, origin); }, /starter_target_config_unavailable/u);
+    await assert.rejects(() => { mode = 'badpayload'; return loadProofConfigurations(root, origin); }, /starter_target_config_invalid/u);
+    mode = 'ok';
+
+    await mkdir(runnerApp, { recursive: true });
+    await mkdir(join(runnerApp, 'owned'), { recursive: true });
+    for (const entry of [
+      'package.json', 'lifecycle.mjs', 'lifecycle-refusals.mjs',
+      'client-unit.mjs', 'client-unit.d.mts', 'browser-groups.mjs', 'browser-groups.d.mts',
+      'playwright.database.config.ts', 'verification-input.ts', 'tsconfig.json',
+    ]) {
+      await cp(join(root, entry), join(runnerApp, entry));
+    }
+    for (const dir of ['browser', 'shared', 'host', 'installation', 'dist']) {
+      await cp(join(root, dir), join(runnerApp, dir), { recursive: true });
+    }
+    await writeFile(join(runnerApp, 'owned/store.config.ts'), "throw new Error('poisoned_merchant_code_imported');\n");
+    const rootModules = existsSync(join(root, 'node_modules', 'pg')) ? join(root, 'node_modules') : resolve(root, '../../node_modules');
+    await symlink(rootModules, join(runnerApp, 'node_modules'), 'dir');
+
+    const absentProof = await readStorefrontProof(runnerApp, 'postgres_sandbox', undefined, origin);
+    assert.equal(absentProof.source, 'shipped');
+    assert.equal(absentProof.configuration, 'supplements');
+    assert.equal(absentProof.proofFile.routes?.surfaces?.checkout, '/checkout');
+    assert.match(absentProof.proofFile.routes?.selectionEntry?.one_time ?? '', /^\/cart\?mode=one_time&line=ASTER-DAWN-60%3A1$/u);
+
+    // Ensure .context does not exist prior to `proof postgres --target-url`, verify owner-url handoff,
+    // and prove runPublishGate fails closed with `starter_publish_gate_refused` when build.source is `'claimed'`.
+    await mkdir(stubBin, { recursive: true });
+    const capturedFile = join(temp, 'captured-owner-url');
+    const stubRunner = join(temp, 'stub-npx.mjs');
+    const stubLines = [
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "import { createRequire } from 'node:module';",
+      "import { join } from 'node:path';",
+      "import { cwd, env as runnerEnv } from 'node:process';",
+      "import { pathToFileURL } from 'node:url';",
+      `writeFileSync(${JSON.stringify(capturedFile)}, readFileSync(runnerEnv.OPENLUP_STOREFRONT_OWNER_URL_FILE, 'utf8'));`,
+      "const kit = await import(pathToFileURL(join(cwd(), 'browser/storefront-proof-kit.ts')).href);",
+      "const { storefrontScenarios } = await import(pathToFileURL(createRequire(join(cwd(), 'package.json')).resolve('@openlup/platform/storefront/testing')).href);",
+      "const scenario = storefrontScenarios.find(item => item.id === 'lost_response_reload');",
+      "const expected = kit.expectedStorefrontResult(scenario, Object.keys(kit.starterSandboxOutcomes));",
+      "const proof = await kit.readStorefrontProof(cwd(), 'postgres_sandbox', undefined, runnerEnv.OPENLUP_STOREFRONT_TARGET_URL);",
+      "const identity = await kit.storefrontBuildIdentity(cwd(), proof, undefined, 'postgres_sandbox');",
+      "const runId = 'claimed-source-gate-refusal';",
+      "const verdict = {",
+      "  formatVersion: 1, runId, completedAt: '2029-01-15T00:00:00.000Z',",
+      "  scenario: 'lost_response_reload', tier: 'postgres_sandbox', profile: 'supplements', channel: 'browser_ui', width: 1280,",
+      "  result: expected.result,",
+      "  control: { kind: scenario.control.kind, ...(scenario.control.kind === 'omit_action' ? { action: scenario.control.action } : {}), negates: scenario.control.negates ?? null, applied: scenario.control.kind !== 'none' },",
+      "  stimulus: {}, steps: [], findings: [],",
+      "  build: { ...identity.build, source: 'claimed' },",
+      "  harness: { runnerVersion: identity.harness.runnerVersion, catalogueVersion: 1, adapter: { kind: 'default', fields: [], digest: null }, autoProgress: [], observer: 'package', declaredOutcomes: expected.declared },",
+      "  durations: { totalMs: 10, byPhase: {} },",
+      "};",
+      "await kit.writeStorefrontVerdict(cwd(), verdict);",
+      "await kit.recordStorefrontRun(cwd(), runnerEnv.OPENLUP_STOREFRONT_PROOF_RUN, { runId, scenario: 'lost_response_reload', width: 1280, configuration: 'supplements', tier: 'postgres_sandbox' });",
+    ];
+    await writeFile(stubRunner, stubLines.join('\n'));
+    await writeFile(join(stubBin, 'npx'),
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} --experimental-strip-types ${JSON.stringify(stubRunner)}\n`,
+      { mode: 0o755 });
+    const pgRun = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
+      const child = spawn(process.execPath, [
+        'lifecycle.mjs', 'proof', 'postgres',
+        '--scenario', 'lost_response_reload',
+        '--target-url', origin,
+        '--database-url', 'postgresql://u@127.0.0.1:5432/db',
+      ], { cwd: runnerApp, env: { ...env, PATH: `${stubBin}:${env.PATH ?? ''}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '', stderr = '';
+      child.stdout.on('data', chunk => { stdout += String(chunk); });
+      child.stderr.on('data', chunk => { stderr += String(chunk); });
+      child.on('error', rejectRun);
+      child.on('close', status => resolveRun({ status, stdout, stderr }));
+    });
+    assert.equal(pgRun.status, 1, `${pgRun.stdout}\n${pgRun.stderr}`);
+    assert.doesNotMatch(pgRun.stderr, /ENOENT/u);
+    assert.match(pgRun.stderr, /^starter_publish_gate_refused/u);
+    assert.equal((await readFile(capturedFile, 'utf8')).trim(), 'postgresql://u@127.0.0.1:5432/db');
+    assert.equal(existsSync(join(runnerApp, '.context')), true);
+  } finally {
+    server.close();
     await rm(temp, { recursive: true, force: true });
   }
 });

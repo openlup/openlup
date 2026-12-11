@@ -69,3 +69,8 @@ export function matchesOwnedClientPrefix(path: string, prefix: string): boolean 
   if (allExactClientPrefixes.includes(prefix)) return clean === prefix;
   return clean === prefix || clean.startsWith(`${prefix}/`);
 }
+
+export function buildSelectionEntryPath(locale: Locale, mode: 'one_time' | 'subscription', sku: string, units: number): string {
+  const query = new URLSearchParams([['mode', mode], ['line', `${sku}:${units}`]]);
+  return `${routes.cart[locale]}?${query}`;
+}
