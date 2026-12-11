@@ -1321,10 +1321,14 @@ it("accepts uppercase prepare ids, replays once, and preserves a historical raw 
   expect(await driver.run(row.nextRetryAt!, 50)).toEqual([{ operationId: first.operationId, status: "awaiting_provider" }]);
   const receipt = (await runtime.query("SELECT receipt_key,input FROM public.subscription_retry_receipts WHERE obligation_id=(SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1) AND kind='prepare'", [first.operationId])).rows[0];
   expect(receipt.input).toMatchObject({ paymentIntentId: row.settlementIntentId, orderRef: row.orderId });
-  expect(await driver.run(row.nextRetryAt!, 50)).toEqual([{ operationId: first.operationId, status: "awaiting_provider" }]);
   const before = await allPublicRows(admin);
   expect(await driver.run(row.nextRetryAt!, 50)).toEqual([]);
-  expect(await allPublicRows(admin)).toEqual(before); expect(recovery.execute).toHaveBeenCalledTimes(1);
+  expect(await allPublicRows(admin)).toEqual(before);
+  const readbackAt = new Date(Date.parse(row.nextRetryAt!) + 30_000).toISOString();
+  expect(await driver.run(readbackAt, 50)).toEqual([{ operationId: first.operationId, status: "awaiting_provider" }]);
+  const observed = await allPublicRows(admin);
+  expect(await driver.run(readbackAt, 50)).toEqual([]);
+  expect(await allPublicRows(admin)).toEqual(observed); expect(recovery.execute).toHaveBeenCalledTimes(1);
   const historical = { ...receipt.input, paymentMethodRef: randomUUID().toUpperCase() };
   await admin.query("UPDATE public.subscription_retry_receipts SET input=$2::jsonb WHERE receipt_key=$1", [receipt.receipt_key, historical]);
   const saved = await allPublicRows(admin);

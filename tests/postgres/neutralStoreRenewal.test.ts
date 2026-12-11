@@ -232,14 +232,19 @@ it('keeps an ambiguous prepared attempt through an actual process restart and co
   const driver = api.createNativeRetryDriver({ executor, withTransaction: transaction, decode: d.codec.decode,
     ...host.retry, validateInput: host.policy.validateInput, classifyFailure: host.policy.classifyFailure,
     failureTemplate: 'failed', recoveryPath: '/recover' });
-  expect(await driver.run(row.nextRetryAt!, 10)).toEqual([{ operationId: initial.operationId, status: 'awaiting_provider' }]);
-  expect(await restartedRetry(row.nextRetryAt!, 'supplements')).toEqual([{ operationId: initial.operationId, status: 'awaiting_provider' }]);
+  const prepareAt = row.nextRetryAt!;
+  const firstReadbackAt = new Date(Date.parse(prepareAt) + 30_000).toISOString();
+  const recoveryAt = new Date(Date.parse(firstReadbackAt) + 30_000).toISOString();
+  expect(await driver.run(prepareAt, 10)).toEqual([{ operationId: initial.operationId, status: 'awaiting_provider' }]);
+  expect(await restartedRetry(prepareAt, 'supplements')).toEqual([]);
+  expect(await restartedRetry(firstReadbackAt, 'supplements')).toEqual([{ operationId: initial.operationId, status: 'awaiting_provider' }]);
   const simulator = payments.createPostgresSandboxPaymentSimulator(executor, {
     dunningTemplateSlug: 'failed', recoveryTemplateSlug: 'recovered', recoveryUrlPath: '/recover' });
   const attempt = (await simulator.readAttempt({ settlementIntentId: row.settlementIntentId }))!;
-  await simulator.recordObservation({ attemptId: attempt.id, idempotencyKey: `late:${attempt.id}`, outcome: 'captured', occurredAt: row.nextRetryAt! });
-  expect(await restartedRetry(row.nextRetryAt!, 'supplements')).toEqual([{ operationId: initial.operationId, status: 'succeeded' }]);
-  expect(await restartedRetry(row.nextRetryAt!, 'supplements')).toEqual([]);
+  await simulator.recordObservation({ attemptId: attempt.id, idempotencyKey: `late:${attempt.id}`, outcome: 'captured', occurredAt: prepareAt });
+  expect(await restartedRetry(firstReadbackAt, 'supplements')).toEqual([]);
+  expect(await restartedRetry(recoveryAt, 'supplements')).toEqual([{ operationId: initial.operationId, status: 'succeeded' }]);
+  expect(await restartedRetry(recoveryAt, 'supplements')).toEqual([]);
   expect((await admin.query('SELECT count(*)::int AS n FROM public.payment_simulator_attempts WHERE settlement_intent_id=$1', [row.settlementIntentId])).rows[0].n).toBe(1);
 }, 30000);
 

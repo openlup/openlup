@@ -258,15 +258,15 @@ async function rollback(db: PoolClient | undefined) {
 
 export function abortAtSecondLock(h: LifecycleInstallation, rpc: string, first: LockRow, second: LockRow) {
   const cancelled: string[] = [];
-  const executor: SubscriptionQueryExecutor = {
+  const matches = (sql: string) => sql.includes(`${rpc}(`);
+  const wrapTransaction = (victim: PoolClient): SubscriptionQueryExecutor => ({
     async query(sql, values) {
-      if (!sql.includes(`${rpc}(`)) return h.runtime.query(sql, values);
+      if (!matches(sql)) return victim.query(sql, values);
       const blocker = await h.owner.connect();
-      let victim: PoolClient | undefined, pending: Promise<unknown> | undefined;
+      let pending: Promise<unknown> | undefined;
       try {
-        victim = await h.runtime.connect();
+        await blocker.query('BEGIN');
         for (const db of [blocker, victim]) {
-          await db.query('BEGIN');
           await db.query("SET LOCAL lock_timeout = '10s'; SET LOCAL statement_timeout = '15s'");
         }
         expect((await blocker.query(`${second[0]} FOR UPDATE`, [second[1]])).rowCount).toBe(1);
@@ -287,13 +287,23 @@ export function abortAtSecondLock(h: LifecycleInstallation, rpc: string, first: 
         cancelled.push(rpc);
         throw error;
       } finally {
-        // Release the barrier before draining, then roll back even if the RPC completed.
+        // Release the barrier before draining. The victim's caller rolls back.
         try { await rollback(blocker); }
-        finally { try { await pending; } finally { await rollback(victim); } }
+        finally { await pending; }
       }
     },
+  });
+  const executor: SubscriptionQueryExecutor = {
+    async query(sql, values) {
+      if (!matches(sql)) return h.runtime.query(sql, values);
+      const victim = await h.runtime.connect();
+      try {
+        await victim.query('BEGIN');
+        return await wrapTransaction(victim).query(sql, values);
+      } finally { await rollback(victim); }
+    },
   };
-  return { executor, cancelled };
+  return { executor, wrapTransaction, cancelled };
 }
 
 export async function dueSubject(h: LifecycleInstallation, channel: string) {
@@ -324,7 +334,7 @@ export async function dueSubject(h: LifecycleInstallation, channel: string) {
 }
 
 export function scheduledRenewal(h: LifecycleInstallation, executor: SubscriptionQueryExecutor, now: () => string,
-  method: string, execute: RenewalPaymentRail['execute'], population: string) {
+  method: string, execute: RenewalPaymentRail['execute'], population: string, wrapTransaction?: (db: PoolClient) => SubscriptionQueryExecutor) {
   const readOutcome = async (): Promise<RenewalPaymentEvidence> => ({
     status: 'pending', disposition: 'ambiguous', operationId: '', eventKey: '', requestFingerprint: '', verifiedEvidenceRef: '',
     externalAttemptRef: null, occurredAt: null, observedAt: now(), firstRecordedAt: now(), reason: null, amountMinor: null, currency: null,
@@ -342,7 +352,7 @@ export function scheduledRenewal(h: LifecycleInstallation, executor: Subscriptio
         const db = await h.runtime.connect();
         try {
           await db.query('BEGIN');
-          const result = await work(db);
+          const result = await work(wrapTransaction?.(db) ?? db);
           await db.query('COMMIT');
           return result;
         } finally { await rollback(db); }
