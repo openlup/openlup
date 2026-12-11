@@ -8,8 +8,9 @@ import { createPostgresCommerceOmsPort } from '@openlup/platform/commerce/server
 import { createPostgresBillingInvoiceStore, runNativeInvoiceIssueJob } from '@openlup/platform/invoicing';
 import { createCapturedPostgresInvoiceProvider } from '@openlup/platform/invoicing/postgres';
 import { runCheckoutRecovery } from '../host/paid-mail.ts';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { cp, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { env } from 'node:process';
 import pg from 'pg';
@@ -104,13 +105,18 @@ test('starter renewal CLI separates disabled, busy and idle before settling one 
   const readStates = async () => (await runtime.query(
     'SELECT state FROM public.subscription_renewal_operations WHERE subscription_id=$1', [subject.subscriptionId],
   )).rows.map(row => row.state);
+  // Hosted Chromium sees the installed application read-only. Reconfigure an
+  // independent copy while retaining the same installed package bytes.
+  const source = process.cwd();
+  const application = await mkdtemp(resolve(tmpdir(), 'openlup-renewal-cli-'));
+  const excluded = new Set(['node_modules', '.context', '.git', 'dist', 'artifacts']);
   async function runCli(diagnostics: boolean) {
     if (!material.runtimeUrl) throw new Error('starter_care_browser_fixture_required');
     const database = new URL(material.runtimeUrl), password = decodeURIComponent(database.password);
     database.password = '';
     const child = spawn(process.execPath, ['lifecycle.mjs', 'renewal', '--configuration', material.id,
       '--database-url', database.href, ...(diagnostics ? ['--diagnostics'] : [])], {
-      env: { PGPASSWORD: password }, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: application, env: { PGPASSWORD: password }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     const closed = once(child, 'close');
     let body = '';
@@ -118,18 +124,24 @@ test('starter renewal CLI separates disabled, busy and idle before settling one 
     child.stderr.resume();
     const [exit] = await closed;
     expect(exit).toBe(0);
-    return JSON.parse(body);
+    let result;
+    try { result = JSON.parse(body); }
+    catch { throw new Error('starter_renewal_cli_invalid_output'); }
+    return { kind: result.kind, code: result.code, hasPaidMail: result.paidMail !== null && result.paidMail !== undefined,
+      diagnostics: result.diagnostics && { state: result.diagnostics.state, updated: result.diagnostics.updated } };
   }
-  expect(await runCli(false)).toMatchObject({ kind: 'refused', code: 'disabled', paidMail: expect.anything() });
-  expect(await runCli(true)).toMatchObject({ diagnostics: { state: 'disabled' } });
-  expect(await readStates()).toEqual([]);
-
-  const configFile = resolve('owned/renewal.config.ts');
-  const original = await readFile(configFile, 'utf8');
-  const optedIn = original.replace('enabled: false, retryBackoffHours', 'enabled: true, retryBackoffHours')
-    .replace("initial: 'declined', retry: 'succeeded'", "initial: 'succeeded', retry: 'succeeded'");
-  expect(optedIn).not.toEqual(original);
   try {
+    await cp(source, application, { recursive: true, filter: path => !excluded.has(relative(source, path).split(sep)[0]!) });
+    await symlink(resolve(source, 'node_modules'), resolve(application, 'node_modules'), 'dir');
+    expect(await runCli(false)).toMatchObject({ kind: 'refused', code: 'disabled', hasPaidMail: true });
+    expect(await runCli(true)).toMatchObject({ diagnostics: { state: 'disabled' } });
+    expect(await readStates()).toEqual([]);
+
+    const configFile = resolve(application, 'owned/renewal.config.ts');
+    const original = await readFile(configFile, 'utf8');
+    const optedIn = original.replace('enabled: false, retryBackoffHours', 'enabled: true, retryBackoffHours')
+      .replace("initial: 'declined', retry: 'succeeded'", "initial: 'succeeded', retry: 'succeeded'");
+    expect(optedIn).not.toEqual(original);
     await writeFile(configFile, optedIn);
     const lease = await owner.connect();
     try {
@@ -150,7 +162,7 @@ test('starter renewal CLI separates disabled, busy and idle before settling one 
     expect((await state(subject)).next_cycle_at.getTime()).toBeGreaterThan(Date.now());
     await runCli(false);
     expect(await readStates()).toEqual(['succeeded']);
-  } finally { await writeFile(configFile, original); }
+  } finally { await rm(application, { recursive: true, force: true }); }
 });
 
 test('publishes and recovers an installed catalogue issue under human authority', async ({ page, browser }) => {

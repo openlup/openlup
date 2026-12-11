@@ -60,7 +60,9 @@ test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is g
     assert.deepEqual(groupsOf(title), [remainderGroupIndex], title);
   }
   const pinned: Array<[string, number]> = [['database subscription care pause', 0], ['database subscription care en: portal recovery', 1],
-    ['database subscription care en: recovery extension payment', 2], ['database subscription care en: returns portal request', 3],
+    ['database subscription care en: recovery extension payment', 2],
+    ['database subscription care starter renewal CLI separates disabled, busy and idle before settling one due renewal', 2],
+    ['database subscription care en: returns portal request', 3],
     ['database subscription care pl: embedded browser handoff', 4], ['database subscription care en: payment retry replay', 5]];
   for (const [title, index] of pinned) assert.deepEqual(groupsOf(title), [index], title);
 });
