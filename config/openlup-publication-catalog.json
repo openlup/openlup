@@ -2690,6 +2690,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/skeleton-extract.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/starter-release.json",
       "class": "public-output"
     },
@@ -3051,6 +3055,10 @@
     },
     {
       "path": "examples/neutral-store/test/sessions.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/skeleton-extract.test.ts",
       "class": "public-output"
     },
     {

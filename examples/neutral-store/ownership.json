@@ -53,6 +53,7 @@
   ],
   "managed": [
     "scaffold-client.mjs",
+    "skeleton-extract.mjs",
     "templates/owned-client/manifest.json",
     "templates/owned-client/unit/index.html",
     "templates/owned-client/unit/src/account.tsx",
@@ -399,6 +400,7 @@
     "test/subscription-models.test.ts",
     "test/subscription-routes.test.ts",
     "test/provider-slot.test.ts",
+    "test/skeleton-extract.test.ts",
     "release-inputs/openlup-core-v0.43.0/manifest.json",
     "release-inputs/openlup-core-v0.43.0/package-lock.json",
     "release-inputs/openlup-core-v0.43.0/snapshot.json",

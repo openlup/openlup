@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, writeFile, access, lstat, mkdtemp, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
-import { resolve, dirname, join } from 'node:path';
+import { basename, resolve, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { env } from 'node:process';
@@ -16,7 +16,9 @@ import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browser
 import { catalogueApplyFix, catalogueApplyRefusal, isSkuLocalPriceRefusal, localPortFix, operatorChallengeGuidance, repriceRecovery, starterGuidance, starterRefusals } from './lifecycle-refusals.mjs';
 import { installationFailure, installationFinding, installationReport, refusal } from './installation/refusals.ts';
 
-const root = dirname(fileURLToPath(import.meta.url));
+const moduleDir = dirname(fileURLToPath(import.meta.url));
+const root = basename(moduleDir) === '_managed' ? dirname(moduleDir) : moduleDir;
+const managedPrefix = moduleDir === root ? '' : '_managed/';
 const npmSilent = process.argv[2] === '--npm-silent';
 const [command, ...args] = process.argv.slice(npmSilent ? 3 : 2);
 const packageNames = ['core', 'outbox', 'platform'];
@@ -394,7 +396,7 @@ if (command === 'refusals') {
     const { prepareDemonstrationQuoteKey } = await import('./installation/install.ts');
     const keyFile = await freshRuntimeRead(runtimeConnectionString(options.databaseUrl),
       connection => prepareDemonstrationQuoteKey(connection, resolve(root, '.context')));
-    process.argv = [process.execPath, resolve(root, 'host/server.ts'), ...args,
+    process.argv = [process.execPath, resolve(moduleDir, 'host/server.ts'), ...args,
       '--quote-acceptance-key-file', keyFile];
     await import('./host/server.ts');
   } catch (error) {
@@ -454,11 +456,38 @@ if (command === 'refusals') {
 } else if (command === 'browser') {
   await databaseBrowserRecipe(args);
 } else if (command === 'scaffold') {
-  const { scaffoldClient, writeScaffoldGuidance } = await import('./scaffold-client.mjs');
-  try { await scaffoldClient(root, args); }
-  catch (error) {
-    writeProofRefusal(error, writeScaffoldGuidance);
-    process.exitCode = 2;
+  if (args[0] === 'skeleton') {
+    const destination = args[1];
+    if (!destination || args.length !== 2 || destination.startsWith('--')) {
+      process.stderr.write('Usage: ./lifecycle scaffold skeleton <empty-directory>\n');
+      process.exitCode = 1;
+    } else {
+      const target = resolve(root, destination);
+      await mkdir(target, { recursive: true });
+      if ((await readdir(target)).length > 0) {
+        process.stderr.write('starter_extract_directory_not_empty\n');
+        process.exitCode = 1;
+      } else if (await access(resolve(moduleDir, 'extract.mjs')).then(() => true, () => false)) {
+        const res = spawnSync(process.execPath, [resolve(moduleDir, 'extract.mjs'), target, '--skeleton'], {
+          cwd: moduleDir,
+          stdio: 'inherit',
+        });
+        process.exitCode = res.status ?? 1;
+      } else {
+        const { extractSkeleton } = await import('./skeleton-extract.mjs');
+        const provenance = JSON.parse(await readFile(resolve(moduleDir, 'starter-release.json'), 'utf8'));
+        const application = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
+        await extractSkeleton({ source: moduleDir, target, provenance, application });
+        process.stdout.write(`Created thin storefront skeleton: ${target}\n`);
+      }
+    }
+  } else {
+    const { scaffoldClient, writeScaffoldGuidance } = await import('./scaffold-client.mjs');
+    try { await scaffoldClient(root, args); }
+    catch (error) {
+      writeProofRefusal(error, writeScaffoldGuidance);
+      process.exitCode = 2;
+    }
   }
 } else if (command === 'preview') {
   if (args.length === 2 && args.includes('--states') && json) {
@@ -485,7 +514,7 @@ if (command === 'refusals') {
       if (args.slice(1).some(arg => /^--(?:app|database-url|database-password-fd)(?:=|$)/u.test(arg)))
         throw starterDiagnostic('starter_argument_unknown');
       const child = spawn(resolve(root, 'node_modules/.bin/openlup'),
-        ['settings', ...args, '--app', './owned/settings-host.ts', '--database-url', runtimeUrl, '--database-password-fd', '3'],
+        ['settings', ...args, '--app', `./${managedPrefix}owned/settings-host.ts`, '--database-url', runtimeUrl, '--database-password-fd', '3'],
         { cwd: root, stdio: ['inherit', 'inherit', 'inherit', 'pipe'] });
       child.stdio[3].on('error', () => {});
       child.stdio[3].end(line);
@@ -561,7 +590,7 @@ if (command === 'refusals') {
   try { await access(binary); }
   catch { throw new Error('starter_installed_verify_unavailable'); }
   const explicitApp = args.some(arg => arg === '--app' || arg.startsWith('--app='));
-  delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', './verification-input.ts'])]);
+  delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', `./${managedPrefix}verification-input.ts`])]);
 } else if (command === 'upgrade') {
   if (['plan', 'apply', 'impact'].includes(args[0])) {
     const binary = resolve(root, 'node_modules/.bin/openlup');
@@ -1239,11 +1268,12 @@ async function storefrontProofFixture(argv) {
       await writeFile(stampFile, `${JSON.stringify({ digest: buildDigest })}\n`);
     }
   }
-  const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', 'browser/storefront-runner.spec.ts'] : [];
+  const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', `${managedPrefix}browser/storefront-runner.spec.ts`] : [];
   const reporters = env.PLAYWRIGHT_JSON_OUTPUT_FILE ? ['--reporter', 'dot,json'] : [];
   const profiles = proof.proofFile.configurations;
   const projects = profiles.flatMap(id => ['--project', profiles.length === 1 ? tier : `${tier}-${id}`]);
-  const playwrightExit = runPhase('browser', process.execPath, ['node_modules/@playwright/test/cli.js', 'test', ...projects,
+  const playwrightConfig = managedPrefix ? ['--config', `${managedPrefix}playwright.config.ts`] : [];
+  const playwrightExit = runPhase('browser', process.execPath, ['node_modules/@playwright/test/cli.js', 'test', ...playwrightConfig, ...projects,
     '--output', `.context/storefront-verdicts/browser-${tag}`, ...reporters, ...select], childEnv);
   const started = performance.now();
   try {
@@ -1396,8 +1426,8 @@ async function storefrontProofPostgres(argv) {
     const ownerUrlFile = join(urlDir, 'owner-url');
     try {
       await writeFile(ownerUrlFile, databaseUrl.href + '\n', { mode: 0o600, flag: 'wx' });
-      const result = spawnSync('npx', ['--no', '--', 'playwright', 'test', '--config', 'playwright.database.config.ts',
-        '--workers', '1', ...storefrontProofPlaywrightArguments(scenarioId)], {
+      const result = spawnSync('npx', ['--no', '--', 'playwright', 'test', '--config', `${managedPrefix}playwright.database.config.ts`,
+        '--workers', '1', ...storefrontProofPlaywrightArguments(scenarioId).map(arg => arg === 'browser/storefront-runner.spec.ts' ? `${managedPrefix}${arg}` : arg)], {
         cwd: root,
         stdio: 'inherit',
         env: {
@@ -1560,7 +1590,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     } else if (!options.staticRoot) {
       enter('build');
       // Name the store's config explicitly so Vite uses its payment-element mapping.
-      await child('npx', ['--no', '--', 'vite', 'build', '--config', resolve(application, 'vite.config.ts')]);
+      await child('npx', ['--no', '--', 'vite', 'build', '--config', resolve(moduleDir, 'vite.config.ts')]);
     }
     const entries = [];
     const installed = Object.values(configurations).filter(config => !options.configurations || options.configurations.includes(config.id));
@@ -1651,7 +1681,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
         throw new Error('starter_database_browser_port_required');
       const port = address.port;
       await new Promise(done => probe.close(() => done()));
-      const host = spawn(process.execPath, ['--experimental-strip-types', resolve(application, 'host/server.ts'),
+      const host = spawn(process.execPath, ['--experimental-strip-types', resolve(moduleDir, 'host/server.ts'),
         '--configuration', config.id, '--port', String(port),
         ...(databaseUrlFile ? ['--database-url-file', databaseUrlFile] : ['--database-url', runtimeUrl]),
         ...(options.staticRoot ? ['--static-root', options.staticRoot] : []),
@@ -1683,7 +1713,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     await writeFile(resolve(application, '.context/database-ui-hosts.json'), JSON.stringify(entries.map(({ id, baseURL }) => ({ id, baseURL }))), { mode: 0o600 });
     await writeFile(resolve(directory, 'fixtures.json'), JSON.stringify(entries), { mode: 0o600 });
     try {
-      await child('npx', ['--no', '--', 'playwright', 'test', '--config', 'playwright.database.config.ts', '--workers', '1', ...argv],
+      await child('npx', ['--no', '--', 'playwright', 'test', '--config', `${managedPrefix}playwright.database.config.ts`, '--workers', '1', ...argv.map(arg => arg === 'browser/storefront-runner.spec.ts' ? `${managedPrefix}${arg}` : arg)],
         { ...options.environment, OPENLUP_STOREFRONT_PROOF_STATIC_ROOT: options.staticRoot ?? '' });
     } catch (error) {
       if (!options.returnTestExit || error.exitCode === undefined) throw error;

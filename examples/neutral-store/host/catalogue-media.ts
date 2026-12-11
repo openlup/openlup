@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { PRODUCT_MEDIA_LIMITS, type CatalogDraftMediaClaimV3 } from '@openlup/platform/catalog/contracts';
 import { starterMediaReferenceSchema } from '../shared/catalogue-presentation.ts';
 
-const publicDirectory = fileURLToPath(new URL('../public/', import.meta.url));
+const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const publicDirectory = resolve(basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir, 'public');
 
 export async function digestStarterMedia(reference: unknown, directory = publicDirectory): Promise<string | false | null> {
   const admitted = starterMediaReferenceSchema.safeParse(reference);

@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseStorefrontProofFile } from '@openlup/platform/lifecycle';
 import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios,
   type StorefrontFixtureState, type StorefrontScenario } from '@openlup/platform/storefront/testing';
+import { applicationRoot } from '../client-unit.mjs';
 import { fixtureRefusal, fixtureStartupError, type StoreConfig } from '../shared/config.ts';
 import { checkoutCompletionUrl, resolveRoute, routes } from '../shared/routes.ts';
 import { fixtureObserverAddress, fixtureScenarioAddress, fixtureStateList } from './fixture-states.ts';
@@ -32,7 +35,7 @@ function cookieFrom(request: IncomingMessage, name: string) {
   return values?.length === 1 ? values[0]!.slice(name.length + 1) : undefined;
 }
 
-export async function readFixtureProof(proofFile = new URL(`../${proofPath}`, import.meta.url)) {
+export async function readFixtureProof(proofFile: URL | string = pathToFileURL(resolve(applicationRoot, proofPath))) {
   const bytes = await readFile(proofFile, 'utf8').catch(() => {
     throw fixtureStartupError(fixtureRefusal('starter_fixture_proof_unreadable', `${proofPath} could not be read.`,
       'Fixture addresses use the routes in the store proof file.', `Make ${proofPath} readable.`, proofRecheck));

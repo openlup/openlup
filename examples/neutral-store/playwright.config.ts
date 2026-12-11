@@ -1,6 +1,8 @@
 import { defineConfig } from '@playwright/test';
 import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { env } from 'node:process';
+import { applicationRoot } from './client-unit.mjs';
 import { isConfigurationId } from './shared/route-table.ts';
 import { installExternalGateImportGuard } from './browser/external-gate-guard.ts';
 import { loadProofConfigurations, readStorefrontProof, storefrontHostAddress, storefrontHostArgs } from './browser/storefront-proof-kit.ts';
@@ -19,8 +21,8 @@ if (fixtureProof) for (const id of fixtureProof.proofFile.configurations) {
   hosts.push({ id, key: multiple ? `fixture_${id}` : 'fixture', project, fixture: true });
 }
 const urlKey = (key: string) => `OPENLUP_BROWSER_${key.toUpperCase().replaceAll('-', '_')}_URL`;
-const runner = 'browser/storefront-runner.spec.ts';
-const testRoot = process.cwd().replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+const runner = existsSync(resolve(applicationRoot, '_managed/browser/storefront-runner.spec.ts')) ? '_managed/browser/storefront-runner.spec.ts' : 'browser/storefront-runner.spec.ts';
+const testRoot = applicationRoot.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
 export default defineConfig({
   workers: standaloneProof ? 4 : 1,
@@ -34,13 +36,13 @@ export default defineConfig({
       metadata: { dataMode: fixture ? 'fixture' : 'preview', configuration: id },
       use: { ...(baseURL ? { baseURL } : {}) },
       ...(fixture ? {
-        testDir: '.',
+        testDir: applicationRoot,
         testMatch: targetUrl ? [runner] : [runner, 'owned/browser/**/*.spec.ts', ...(standaloneProof || fixtureProof?.client ? [] : ['browser/fixture-mode.spec.ts'])],
         // The extracted store itself can live under a scratch directory with one of these names.
         testIgnore: ['**/node_modules/**', new RegExp('^' + testRoot + '/(?:\\.context|dist|artifacts)/', 'u')],
         fullyParallel: standaloneProof,
       } : {
-        testDir: '.',
+        testDir: applicationRoot,
         testMatch: fixtureProof?.client ? ['owned/browser/**/*.spec.ts'] : ['browser/**/*.spec.ts', 'owned/browser/**/*.spec.ts'],
         testIgnore: ['**/editor-components.spec.ts', '**/subscription-journeys.spec.ts', '**/subscription-api.spec.ts', '**/catalogue-products.spec.ts', '**/us-exclusive-tax.spec.ts', '**/card-payment-webhook-tax.spec.ts', '**/us-subscription-rosca-cx1.spec.ts', '**/us-renewal-full-loop.spec.ts', '**/checkout-expected-total.spec.ts', '**/lost-response.spec.ts', '**/page-handle.spec.ts', '**/storefront-anchors.spec.ts', '**/checkout-controller.spec.ts', '**/fixture-mode.spec.ts', runner],
         grepInvert: /database subscription care/,
@@ -50,6 +52,7 @@ export default defineConfig({
   ...(targetUrl ? {} : {
     webServer: hosts.map(({ id, key, fixture }) => ({
       command: `node ${storefrontHostArgs(id, fixture).join(' ')}`,
+      cwd: applicationRoot,
       wait: { stdout: new RegExp(`(?<${urlKey(key)}>${storefrontHostAddress})\\n`) },
       stdout: fixture ? 'pipe' : 'ignore',
       timeout: 30_000,

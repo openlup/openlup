@@ -1,6 +1,5 @@
 import { readFile, readdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/core/readiness';
 import { parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import { storefrontScenarios } from '@openlup/platform/storefront/testing';
@@ -9,12 +8,13 @@ import {
   judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, readStorefrontRunContexts,
   starterSandboxOutcomes, storefrontProofWidths, summaryClientDigest, verdictDirectory,
 } from './browser/storefront-proof-kit.ts';
+import { applicationRoot } from './client-unit.mjs';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
 import { configurations, defaultConfigurationId } from './owned/store.config.ts';
 import { installationFinding } from './shared/refusals.ts';
 import { starterSellingConditions } from './shared/selling-conditions.ts';
 
-const appRoot = dirname(fileURLToPath(import.meta.url));
+const appRoot = applicationRoot;
 const bindingFile = 'host/native-composition.ts';
 const declaredOperations = {
   'offer.validate': 'host/purchase-composition.ts',
