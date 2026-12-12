@@ -12,6 +12,7 @@ import type { ReadinessReport, RequiredSchema } from "@openlup/core/readiness";
 import { withNativeDeliveryAlignmentRenewalAdmission } from "./postgresDeliveryAlignmentStore.js";
 import { createNativeRetryDriver, type NativeRetryDriverOptions } from "./nativeRetryDriver.js";
 import { nativeSubscriptionSchema } from "./nativeSubscriptionSchema.js";
+import { createPostgresStockWaitScheduler } from "./postgresStockWaitScheduler.js";
 
 /** Explicit native selection under a host-owned population lease; construction mounts nothing. */
 export function createNativeSubscriptionBinding(input: {
@@ -57,6 +58,7 @@ export function createNativeSubscriptionBinding(input: {
     },
   }, input.executor, input.now);
   const stock = createPostgresStockWaitStore({ ...input, codec: input.codec });
+  const stockScheduler = createPostgresStockWaitScheduler(input);
   const lifecycle = input.providerLifecycle ?? createPostgresRetryLifecycleBinding({ ...input, retryCadence: input.retry.retryCadence,
     correlate: (wire) => input.codec.decode(wire).cycle,
   });
@@ -102,7 +104,12 @@ export function createNativeSubscriptionBinding(input: {
         const retries = await retry.run(now, limit, { diagnostics: input.retryDiagnostics });
         const renewals: AutomaticRenewalRunResult[] = [];
         const seen = new Set<string>();
-        for (const candidate of await stock.listCandidates({ limit, asOf: now })) {
+        const boundedStockWait = await stockScheduler.supported();
+        if (boundedStockWait) await stockScheduler.closeStale(limit, now);
+        const stockCandidates = boundedStockWait
+          ? await stockScheduler.listCandidates(limit, now)
+          : await stock.listCandidates({ limit, asOf: now });
+        for (const candidate of stockCandidates) {
           seen.add(candidate.subscriptionId);
           const snapshot = candidate.frozenSnapshot;
           renewals.push(...await runRenewalBatchRows([due(snapshot)], async () => {

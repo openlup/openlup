@@ -1125,6 +1125,7 @@
       "tests/postgres/destinationReceiptFixture.ts"
     ],
     "tests/postgres/subscriptionStockWaitBusy.test.ts": [
+      "@src",
       "tests/postgres/subscriptionNativeFixture.ts",
       "tests/postgres/subscriptionStockWaitCases.ts"
     ],

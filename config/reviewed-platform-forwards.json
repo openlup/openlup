@@ -10773,6 +10773,23 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "subscription-stock-wait-job-limits",
+        "path": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.subscription_stock_wait_job_candidates(integer,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_stock_wait_job_close_stale(integer,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -16043,6 +16060,22 @@
           "signature": "public.subscription_retry_job_current_deadline(uuid,integer)",
           "beforeSha256": null,
           "afterSha256": "8f30ac1d55f7fa2a3b5c4d170262f07fcfa2a6c79d4da7c933800dfecb106d5f"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
+      "sha256": "6798e8cc7b5348b44c0452151bdb08776cb4a36c377fb9e58689a715a89303f1",
+      "functions": [
+        {
+          "signature": "public.subscription_stock_wait_job_candidates(integer,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "331a28b2c896b5ff7cbdc3e568e49dc5f07750d43110422f64f37c60583b805e"
+        },
+        {
+          "signature": "public.subscription_stock_wait_job_close_stale(integer,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "d3ae4152c143cac24c79a953353fc95496f40a600cf765447b0298025acbc285"
         }
       ]
     }

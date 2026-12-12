@@ -10298,6 +10298,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/postgresStockWaitScheduler.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/postgresStockWaitStore.ts",
       "class": "public-output"
     },

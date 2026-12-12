@@ -10,6 +10,7 @@ function netFixedCandidateFixture(options: {
   operationState: RenewalReadback["state"];
   terminalReason?: string | null;
   claimAcquired?: boolean;
+  predecessor?: boolean;
 }) {
   const f = effectsFixture();
   const scheduledAt = "2026-10-20T12:00:00.000Z";
@@ -50,38 +51,10 @@ function netFixedCandidateFixture(options: {
   const query = vi.fn<SubscriptionQueryExecutor["query"]>(async (sql, values) => {
     calls.push({ sql, values });
     if (sql.includes("FROM public.subscription_retry_obligations")) return { rows: [] };
-    if (sql.includes("subscription_stock_wait_candidates")) {
-      return {
-        rows: [{
-          response: [{
-            operationId: operation.operationId,
-            operationFingerprint: snapshot.frozenFingerprint,
-            snapshot: wire,
-            binding: bindingRef,
-          }],
-        }],
-      };
-    }
-    if (sql.includes("FROM public.subscription_stock_wait_cases c JOIN")) {
-      return {
-        rows: [{
-          case_id: bindingRef.caseId,
-          projection: {
-            id: bindingRef.caseId,
-            subscription_id: snapshot.subscriptionId,
-            client_id: snapshot.clientId,
-            state: options.operationState === "reserved" ? "stock_secured" : "waiting",
-            fingerprint: snapshot.frozenFingerprint,
-            opened_at: scheduledAt,
-            deficits: [],
-          },
-          cycle_snapshot: wire,
-          identity_key: operation.identityKey,
-          bound_cycle_id: null,
-          bound_order_id: null,
-          payment_id: null,
-        }],
-      };
+    if (sql.includes("to_regprocedure('public.subscription_stock_wait_job_candidates")) return { rows: [{ available: !options.predecessor }] };
+    if (sql.includes("subscription_stock_wait_candidates(")) return { rows: [{ response: [] }] };
+    if (sql.includes("subscription_stock_wait_job_candidates")) {
+      return { rows: [{ response: { snapshot: wire, binding: bindingRef } }] };
     }
     if (sql.includes("subscription_read_renewal")) {
       return { rows: [{ response: operation }] };
@@ -152,7 +125,7 @@ function netFixedCandidateFixture(options: {
       return { rows: [{ identity_key: operation.identityKey }] };
     }
     if (sql.includes("subscription_stock_wait_normal_due")) {
-      return { rows: [{ response: [] }] };
+      return { rows: [] };
     }
     return { rows: [] };
   });
@@ -200,6 +173,13 @@ function netFixedCandidateFixture(options: {
 }
 
 describe("SUB-3: native stock-wait recovery for net_fixed renewals with expired frozen tax quotes", () => {
+  it("keeps the original selector and skips separate cleanup on an admitted predecessor schema", async () => {
+    const fx = netFixedCandidateFixture({ now: "2026-10-20T14:00:00.000Z", operationState: "refused", predecessor: true });
+    expect(await fx.binding.services.run()).toEqual({ retries: [], renewals: [] });
+    expect(fx.calls.filter(c => c.sql.includes("subscription_stock_wait_candidates("))).toHaveLength(1);
+    expect(fx.calls.filter(c => c.sql.startsWith("SELECT public.subscription_stock_wait_job_"))).toHaveLength(0);
+  });
+
   it.each(["refused", "reserved"] as const)(
     "defers before stock.admit within 72h when frozen tax quote expired (operation state=%s)",
     async operationState => {

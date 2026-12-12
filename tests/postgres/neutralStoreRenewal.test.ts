@@ -83,13 +83,19 @@ it('preserves the default scheduled renewal transcript and query count', async (
   });
   expect(await job.services.run()).toEqual({ retries: [], renewals: [] });
   const probe = (sql: string) => sql.includes("to_regprocedure('public.subscription_retry_job_candidates(");
-  const warmQueries = queries.filter(sql => !probe(sql));
+  const stockProbe = (sql: string) => sql.includes("to_regprocedure('public.subscription_stock_wait_job_candidates(");
+  const warmQueries = queries.filter(sql => !probe(sql) && !stockProbe(sql));
   expect(queries.filter(probe)).toHaveLength(1);
-  expect(warmQueries).toHaveLength(9);
+  expect(queries.filter(stockProbe)).toHaveLength(1);
+  expect(warmQueries).toHaveLength(10);
   expect(warmQueries.filter(sql => sql.includes('SELECT * FROM public.subscription_retry_job_candidates('))).toHaveLength(1);
+  expect(warmQueries.filter(sql => sql.startsWith('SELECT public.subscription_stock_wait_job_close_stale('))).toHaveLength(1);
+  expect(warmQueries.filter(sql => sql.startsWith('SELECT public.subscription_stock_wait_job_candidates('))).toHaveLength(1);
   queries.length = 0;
   expect(await job.services.run()).toEqual({ retries: [], renewals: [] });
   expect(queries).toEqual(warmQueries);
+  expect(createHash('sha256').update(JSON.stringify(queries)).digest('hex'))
+    .toBe('38cd2bee3a351ea388b4d1cc62017342d844dd46e41b23a271cdd0db231e8375');
 });
 
 it('projects uppercase owned account identity from actual frozen and retained facts without a rich account assembler', async () => {
