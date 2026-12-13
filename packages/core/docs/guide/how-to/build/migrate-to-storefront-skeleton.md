@@ -1,6 +1,8 @@
 # Migrate to the thin storefront skeleton
 
-Requires starter 1.13.0 or later; check `.starter-origin.json`.
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
+
+The `skeleton` layout mode itself is delivered by starter 1.13.0 or later.
 
 The thin storefront skeleton separates merchant-owned code from OpenLup-managed runtime files:
 
