@@ -71,6 +71,14 @@ export const displayAmountSchema = Object.freeze({
   },
 });
 
+function currencyFractionDigits(currency: string): number {
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch {
+    return 2;
+  }
+}
+
 /**
  * Formats an opaque `DisplayAmount` for display using `Intl.NumberFormat`.
  */
@@ -83,11 +91,12 @@ export function formatAmount(amount: DisplayAmount, options?: { readonly locale?
     const major = amountMinor / 10 ** digits;
     return new Intl.NumberFormat(locale, { style: "currency", currency }).format(major);
   } catch {
+    const digits = currencyFractionDigits(currency);
     const sign = amountMinor < 0 ? "-" : "";
     const abs = Math.abs(amountMinor);
-    const whole = Math.trunc(abs / 100);
-    const frac = String(abs % 100).padStart(2, "0");
-    return `${sign}${whole}.${frac} ${currency}`;
+    if (digits === 0) return `${sign}${abs} ${currency}`;
+    const scale = 10 ** digits;
+    return `${sign}${Math.trunc(abs / scale)}.${String(abs % scale).padStart(digits, "0")} ${currency}`;
   }
 }
 
@@ -97,10 +106,7 @@ export function formatAmount(amount: DisplayAmount, options?: { readonly locale?
  */
 export function formatDecimalAmount(amount: DisplayAmount): string {
   const { amountMinor, currency } = readAmount(amount);
-  let digits = 2;
-  try {
-    digits = new Intl.NumberFormat("en-US", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
-  } catch { /* fallback to 2 decimal digits */ }
+  const digits = currencyFractionDigits(currency);
   const sign = amountMinor < 0 ? "-" : "";
   const abs = Math.abs(amountMinor);
   if (digits === 0) return `${sign}${abs}`;

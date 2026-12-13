@@ -29,5 +29,7 @@ describe("DisplayAmount", () => {
   it("falls back deterministically when Intl formatting rejects an invalid locale or code", () => {
     const amount = toDisplayAmount(-1505, "USD");
     expect(formatAmount(amount, { locale: "invalid_locale_tag@@@" })).toMatch(/USD|-15\.05/);
+    expect(formatAmount(toDisplayAmount(1000, "JPY"), { locale: "pl_PL" })).toBe("1000 JPY");
+    expect(formatAmount(toDisplayAmount(1000, "KWD"), { locale: "pl_PL" })).toBe("1.000 KWD");
   });
 });

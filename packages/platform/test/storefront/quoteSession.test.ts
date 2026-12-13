@@ -4,19 +4,20 @@ import { createQuoteSession, projectQuoteView, toReportingNumber, type QuoteView
 type Req = { readonly sku: string; readonly qty: number; readonly mode?: "one_time" | "subscription" };
 
 function buildQuote(overrides: Partial<Parameters<typeof projectQuoteView>[0]> = {}): QuoteView {
+  const isOneTime = overrides.mode === "one_time";
   return projectQuoteView({
     mode: "subscription",
     currency: "USD",
     totalMinor: 2500,
     deliveryMinor: 400,
-    recurringTotalMinor: 2100,
+    recurringTotalMinor: isOneTime ? null : 2100,
     fullyLoadedTotalMinor: 2500,
-    cadenceDays: 30,
+    cadenceDays: isOneTime ? null : 30,
     validUntil: "2030-01-01T00:00:10.000Z",
     acceptance: "acc_v1",
     termsRevision: "terms_v1",
     notAcceptableReason: null,
-    disclosures: [
+    disclosures: isOneTime ? [] : [
       { kind: "renewal", summary: "Renews every 30 days.", recurringAmountMinor: 2100, cadenceDays: 30, termsRevision: "terms_v1" },
       { kind: "cancellation", summary: "Cancel before next renewal." },
       { kind: "returns", summary: "Returns within 14 days." },
@@ -475,5 +476,88 @@ describe("createQuoteSession characterization (6 lifecycle states & 7 quote inva
       expect(snap.canSubmit).toBe(false);
       expect(session.getSubmitTerms()).toBeNull();
     }
+  });
+
+  it("R-10: non-subscription recurring/disclosure modes require consent and validUntil:null expires after bounded TTL", async () => {
+    let now = Date.parse("2030-01-01T00:00:00.000Z");
+    const installmentQuote = buildQuote({
+      mode: "installment",
+      validUntil: null,
+      cadenceDays: 30,
+      recurringTotalMinor: 2100,
+    });
+    const session = createQuoteSession<Req>({
+      clock: { now: () => now },
+      requestKeyFor: req => `${req.sku}:${req.qty}`,
+      fetchQuote: async () => ({ ok: true, quote: installmentQuote }),
+    });
+    const first = await session.refresh({ sku: "A", qty: 1 });
+    expect(first.acceptable).toBe(true);
+    expect(first.canSubmit).toBe(false);
+    expect(session.getSubmitTerms()).toBeNull();
+
+    expect(session.setConsent(true).canSubmit).toBe(true);
+    expect(session.getSubmitTerms()).not.toBeNull();
+
+    now += 14 * 60_000 + 59_000;
+    expect(session.getSnapshot().status).toBe("current");
+    expect(session.getSnapshot().canSubmit).toBe(true);
+
+    now += 1_000;
+    expect(session.getSnapshot().status).toBe("expired");
+    expect(session.getSnapshot().canSubmit).toBe(false);
+    expect(session.getSubmitTerms()).toBeNull();
+  });
+
+  it("R-08: clears consent on each subscription term field mutation, expires in getSubmitTerms, and evicts cache on refusal", async () => {
+    let now = Date.parse("2030-01-01T00:00:00.000Z");
+    let variant: Partial<Parameters<typeof projectQuoteView>[0]> = {};
+    let fetchCount = 0;
+    const session = createQuoteSession<Req>({
+      clock: { now: () => now },
+      requestKeyFor: req => `${req.sku}:${req.qty}`,
+      fetchQuote: async () => {
+        fetchCount += 1;
+        return { ok: true, quote: buildQuote(variant) };
+      },
+    });
+
+    const cases: Array<[string, Partial<Parameters<typeof projectQuoteView>[0]>]> = [
+      ["cadenceDays", { cadenceDays: 45 }],
+      ["recurringTotal", { recurringTotalMinor: 1999 }],
+      ["termsRevision", { termsRevision: "terms_v2" }],
+      [
+        "disclosure.summary",
+        {
+          disclosures: [
+            { kind: "renewal", summary: "Renews every 30 days at updated rate.", recurringAmountMinor: 2100, cadenceDays: 30, termsRevision: "terms_v1" },
+            { kind: "cancellation", summary: "Cancel before next renewal." },
+            { kind: "returns", summary: "Returns within 14 days." },
+          ],
+        },
+      ],
+    ];
+    for (const [label, override] of cases) {
+      variant = {};
+      await session.refresh({ sku: "A", qty: 1 }, { force: true });
+      expect(session.setConsent(true).consentAccepted, label).toBe(true);
+      variant = override;
+      const refreshed = await session.refresh({ sku: "A", qty: 1 }, { force: true });
+      expect(refreshed.consentAccepted, `${label} change must clear consent`).toBe(false);
+      expect(refreshed.canSubmit, `${label} change must block submit`).toBe(false);
+    }
+
+    variant = {};
+    await session.refresh({ sku: "A", qty: 1 }, { force: true });
+    expect(session.setConsent(true).canSubmit).toBe(true);
+    const fetchesBeforeRefusal = fetchCount;
+    session.handleSubmitRefusal("starter_quote_price_changed");
+    await session.refresh({ sku: "A", qty: 1 });
+    expect(fetchCount).toBe(fetchesBeforeRefusal + 1);
+
+    expect(session.setConsent(true).canSubmit).toBe(true);
+    now = Date.parse("2030-01-01T00:00:11.000Z");
+    expect(session.getSubmitTerms()).toBeNull();
+    expect(session.getSnapshot().status).toBe("expired");
   });
 });

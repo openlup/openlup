@@ -152,10 +152,11 @@ export function evaluateSubscriptionActionAvailability(
   const { policy } = options;
   let nowMs: number | null = null;
   if (options.now !== undefined) {
-    nowMs = parseIsoInstantMs(options.now);
-    if (nowMs === null) {
+    const parsedNow = parseIsoInstantMs(options.now);
+    if (parsedNow === null) {
       throw new TypeError(`storefront_subscription_availability_invalid: invalid ISO instant for options.now (${options.now}).`);
     }
+    nowMs = parsedNow;
   }
 
   const visible = action === "order_now"
@@ -175,10 +176,10 @@ export function evaluateSubscriptionActionAvailability(
   if (facts.paymentState === "payment_blocked" && !policy.whilePaymentBlocked.includes(action)) {
     return refuseAction("payment_blocked", true);
   }
+  if (action === "resume" && !facts.paymentMethodChargeable) {
+    return refuseAction("missing_payment_method", true);
+  }
   if (facts.paymentState === "payment_expired") {
-    if (action === "resume" && policy.whilePaymentExpired.includes("resume") && !facts.paymentMethodChargeable) {
-      return refuseAction("missing_payment_method", true);
-    }
     if (!policy.whilePaymentExpired.includes(action)) return refuseAction("payment_expired", true);
   }
 
@@ -190,9 +191,9 @@ export function evaluateSubscriptionActionAvailability(
       const reason = facts.editBlockedReason ?? "edit_window_closed";
       return refuseAction(reason, reason === "payment_blocked" || reason === "missing_payment_method");
     }
-    if (facts.editCutoffAt !== null && nowMs !== null) {
+    if (facts.editCutoffAt !== null) {
       const cutoffMs = parseIsoInstantMs(facts.editCutoffAt);
-      if (cutoffMs === null || nowMs >= cutoffMs) return refuseAction("edit_window_closed");
+      if (nowMs === null || cutoffMs === null || nowMs >= cutoffMs) return refuseAction("edit_window_closed");
     }
   }
   return { visible: true, enabled: true, reason: null, repairRouteApplies: false };
