@@ -153,5 +153,29 @@ describe("evaluateSubscriptionActionAvailability", () => {
     )).toEqual({
       visible: true, enabled: false, reason: "edit_window_closed", repairRouteApplies: false,
     });
+
+    expect(evaluateSubscriptionActionAvailability(
+      makeFacts({ editCutoffAt: "2020-01-01T00:00:00.000Z" }),
+      "skip",
+      { policy: STARTER_POLICY },
+    )).toEqual({
+      visible: true, enabled: false, reason: "edit_window_closed", repairRouteApplies: false,
+    });
+
+    expect(evaluateSubscriptionActionAvailability(
+      makeFacts({ editCutoffAt: "2030-01-30T00:00:00.000Z" }),
+      "skip",
+      { policy: STARTER_POLICY, now: "2030-01-29T00:00:00.000Z" },
+    )).toEqual({
+      visible: true, enabled: true, reason: null, repairRouteApplies: false,
+    });
+
+    expect(evaluateSubscriptionActionAvailability(
+      makeFacts({ status: "paused", paymentMethodChargeable: false, paymentState: "ok" }),
+      "resume",
+      { policy: STARTER_POLICY },
+    )).toEqual({
+      visible: true, enabled: false, reason: "missing_payment_method", repairRouteApplies: true,
+    });
   });
 });

@@ -95,10 +95,15 @@ function termsFingerprint(quote: QuoteView): string {
   return parts.map(encodePart).join("|");
 }
 
-function isExpired(quote: QuoteView, nowMs: number): boolean {
-  if (quote.validUntil === null) return false;
+const DEFAULT_NULL_VALID_UNTIL_TTL_MS = 15 * 60_000;
+
+function isExpired(quote: QuoteView, nowMs: number, fetchedAtMs?: number | null): boolean {
+  if (!Number.isFinite(nowMs)) return true;
+  if (quote.validUntil === null) {
+    return fetchedAtMs !== null && fetchedAtMs !== undefined && nowMs - fetchedAtMs >= DEFAULT_NULL_VALID_UNTIL_TTL_MS;
+  }
   const deadline = parseIsoInstantMs(quote.validUntil);
-  return !Number.isFinite(nowMs) || deadline === null || deadline <= nowMs;
+  return deadline === null || deadline <= nowMs;
 }
 
 /**
@@ -110,11 +115,12 @@ function isExpired(quote: QuoteView, nowMs: number): boolean {
  */
 export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TRequest>): QuoteSession<TRequest> {
   const listeners = new Set<() => void>();
-  const cache = new Map<string, { readonly quote: QuoteView; readonly fingerprint: string }>();
+  const cache = new Map<string, { readonly quote: QuoteView; readonly fingerprint: string; readonly fetchedAtMs: number }>();
   let generation = 0;
   let disposed = false;
   let activeController: AbortController | undefined;
   let reviewedFingerprint: string | null = null;
+  let snapshotFetchedAtMs: number | null = null;
   let expiredProjection: { readonly base: QuoteSessionSnapshot; readonly view: QuoteSessionSnapshot } | null = null;
   let snapshot: QuoteSessionSnapshot = Object.freeze({
     status: "idle",
@@ -138,23 +144,30 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     quote.mode !== "subscription"
     || (quote.cadenceDays !== null && quote.recurringTotal !== null && quote.disclosures.length > 0);
 
-  const evaluateSubmit = (quote: QuoteView | null, consentAccepted: boolean, status: QuoteSessionSnapshot["status"]): {
+  const evaluateSubmit = (
+    quote: QuoteView | null,
+    consentAccepted: boolean,
+    status: QuoteSessionSnapshot["status"],
+    fetchedAtMs: number | null = snapshotFetchedAtMs,
+  ): {
     acceptable: boolean;
     canSubmit: boolean;
   } => {
-    if (!quote || status !== "current" || isExpired(quote, bindings.clock.now()) || !hasCompleteSubscriptionTerms(quote)) {
+    if (!quote || status !== "current" || isExpired(quote, bindings.clock.now(), fetchedAtMs) || !hasCompleteSubscriptionTerms(quote)) {
       return { acceptable: false, canSubmit: false };
     }
     const acceptable = quote.notAcceptableReason === null;
     if (!acceptable) return { acceptable: false, canSubmit: false };
-    const consentRequired = bindings.requiresConsent ? bindings.requiresConsent(quote) : quote.mode === "subscription";
+    const defaultConsentRequired = quote.mode !== "one_time" || quote.recurringTotal !== null || quote.disclosures.length > 0;
+    const consentRequired = bindings.requiresConsent ? bindings.requiresConsent(quote) : defaultConsentRequired;
     return { acceptable: true, canSubmit: !consentRequired || consentAccepted };
   };
 
   const expireInPlace = (): boolean => {
-    if (disposed || !snapshot.quote || !isExpired(snapshot.quote, bindings.clock.now())) return false;
+    if (disposed || !snapshot.quote || !isExpired(snapshot.quote, bindings.clock.now(), snapshotFetchedAtMs)) return false;
     if (snapshot.requestKey !== null) cache.delete(snapshot.requestKey);
     reviewedFingerprint = null;
+    snapshotFetchedAtMs = null;
     snapshot = Object.freeze({
       status: "expired",
       requestKey: snapshot.requestKey,
@@ -179,6 +192,7 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     activeController = undefined;
     cache.clear();
     reviewedFingerprint = null;
+    snapshotFetchedAtMs = null;
     return emit({
       status: "idle",
       requestKey: null,
@@ -195,7 +209,7 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     const key = bindings.requestKeyFor(request);
     const requestChanged = snapshot.requestKey !== null && snapshot.requestKey !== key;
     const cached = options?.force ? undefined : cache.get(key);
-    if (cached && isExpired(cached.quote, bindings.clock.now())) {
+    if (cached && isExpired(cached.quote, bindings.clock.now(), cached.fetchedAtMs)) {
       cache.delete(key);
     } else if (cached) {
       generation += 1;
@@ -203,7 +217,8 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
       activeController = undefined;
       const keepConsent = !requestChanged && snapshot.consentAccepted && reviewedFingerprint === cached.fingerprint;
       reviewedFingerprint = cached.fingerprint;
-      const flags = evaluateSubmit(cached.quote, keepConsent, "current");
+      snapshotFetchedAtMs = cached.fetchedAtMs;
+      const flags = evaluateSubmit(cached.quote, keepConsent, "current", cached.fetchedAtMs);
       return emit({
         status: "current",
         requestKey: key,
@@ -221,7 +236,7 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     activeController = controller;
 
     if (requestChanged) reviewedFingerprint = null;
-    const keepingQuote = !requestChanged && snapshot.quote !== null && !isExpired(snapshot.quote, bindings.clock.now())
+    const keepingQuote = !requestChanged && snapshot.quote !== null && !isExpired(snapshot.quote, bindings.clock.now(), snapshotFetchedAtMs)
       ? snapshot.quote
       : null;
 
@@ -271,10 +286,12 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
       });
     }
 
+    const nowMs = bindings.clock.now();
     const parsed = quoteViewSchema.safeParse(answer.quote);
-    if (!parsed.success || isExpired(parsed.data, bindings.clock.now())) {
+    if (!parsed.success || isExpired(parsed.data, nowMs)) {
       cache.delete(key);
       reviewedFingerprint = null;
+      snapshotFetchedAtMs = null;
       return emit({
         status: "unavailable",
         requestKey: key,
@@ -291,8 +308,9 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     const sameTerms = reviewedFingerprint !== null && reviewedFingerprint === nextFingerprint;
     const nextConsent = sameTerms && snapshot.consentAccepted && nextQuote.notAcceptableReason === null;
     reviewedFingerprint = nextFingerprint;
-    cache.set(key, { quote: nextQuote, fingerprint: nextFingerprint });
-    const flags = evaluateSubmit(nextQuote, nextConsent, "current");
+    snapshotFetchedAtMs = nowMs;
+    cache.set(key, { quote: nextQuote, fingerprint: nextFingerprint, fetchedAtMs: nowMs });
+    const flags = evaluateSubmit(nextQuote, nextConsent, "current", nowMs);
     return emit({
       status: "current",
       requestKey: key,
@@ -349,6 +367,7 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     activeController = undefined;
     if (snapshot.requestKey !== null) cache.delete(snapshot.requestKey);
     reviewedFingerprint = null;
+    snapshotFetchedAtMs = null;
     return emit({
       status: "unavailable",
       requestKey: snapshot.requestKey,
@@ -377,7 +396,7 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
       || !snapshot.quote
       || snapshot.status === "expired"
       || snapshot.status === "unavailable"
-      || !isExpired(snapshot.quote, bindings.clock.now())
+      || !isExpired(snapshot.quote, bindings.clock.now(), snapshotFetchedAtMs)
     ) {
       expiredProjection = null;
       return snapshot;

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createQuoteSession, formatAmount } from '@openlup/platform/storefront';
+import { createQuoteSession, formatAmount, toReportingNumber } from '@openlup/platform/storefront';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
-import { checkQuoteResponseParity } from '../shared/selection-entry.ts';
+import { checkQuoteResponseParity, createStarterQuoteSession } from '../shared/selection-entry.ts';
 import type { Cart } from '../shared/offer.ts';
 import { createCardPaymentElementBinding, cardOnlyPaymentElementOptions } from '../shared/payment-element.ts';
 
@@ -218,6 +218,62 @@ test('projectStarterQuoteView derives recurringTotal, termsRevision and localize
   });
   assert.equal(view.termsRevision, '2030-01');
   assert.ok(view.recurringTotal !== null);
+  assert.equal(toReportingNumber(view.recurringTotal), 9500);
   assert.equal(view.disclosures[0]?.termsRevision, '2030-01');
   assert.match(view.disclosures[0]?.summary ?? '', /nale\u017cny podatek przy odnowieniu/u);
+
+  const explicitSecond = projectStarterQuoteView({
+    mode: 'subscription',
+    currency: 'USD',
+    locale: 'en',
+    subtotalMinor: 10000,
+    discountMinor: 1000,
+    modeDiscountMinor: 1000,
+    shippingMinor: 500,
+    taxMinor: 800,
+    taxIncluded: false,
+    totalMinor: 10300,
+    secondTotalMinor: 8800,
+    cadenceDays: 30,
+    lines: [{ sku: 'ASTER-DAWN-60', quantity: 1, lineMinor: 10000 }],
+    termsRevision: '2030-01',
+  });
+  assert.equal(toReportingNumber(explicitSecond.recurringTotal!), 8800);
+});
+
+test('R-08: createStarterQuoteSession enforces expectedCurrency parity against host response', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    ok: true,
+    value: {
+      mode: 'one_time',
+      currency: 'USD',
+      cadenceDays: null,
+      totalMinor: 2500,
+      subtotalMinor: 2000,
+      discountMinor: 0,
+      modeDiscountMinor: 0,
+      shippingMinor: 500,
+      lines: [{ sku: 'ASTER-DAWN-60', quantity: 1, baseUnitMinor: 2000, unitMinor: 2000, lineMinor: 2000 }],
+      quoteView: sampleQuoteView({ currency: 'USD', totalMinor: 2500, subtotalMinor: 2000, discountMinor: 0, shippingMinor: 500 }),
+    },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  try {
+    const session = createStarterQuoteSession({
+      clock: { now: () => Date.parse('2030-01-15T10:00:00.000Z') },
+      expectedCurrency: 'EUR',
+    });
+    const snap = await session.refresh({
+      schemaVersion: 1,
+      configuration: 'supplements',
+      mode: 'one_time',
+      cadenceDays: null,
+      lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }],
+    });
+    assert.equal(snap.status, 'unavailable');
+    assert.equal(snap.errorCode, 'quote_mismatch');
+    session.dispose();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
