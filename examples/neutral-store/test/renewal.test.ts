@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { assertConfig } from '../shared/config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { choice } from '../shared/policy.ts';
+import { composeSubscriptionCare } from '../host/native-composition.ts';
 import { admitCareCommand, assertRenewalConfig, assertSubscriptionCare, careActions, careAvailability, nativePauseChoices, saveOfferKind, saveRescheduleTarget, type CareAction, type PortalSubscription } from '../shared/renewal-config.ts';
 
 for (const config of Object.values(configurations)) {
@@ -145,6 +146,7 @@ test('today\'s owned action table preserves available actions per status and pay
   }
   assert.equal(careAvailability({ ...row, status: 'paused', payment: { healthState: 'method_missing' } }, 'resume', config, now), 'missing_payment_method');
   assert.equal(careAvailability({ ...row, status: 'paused', action: { blockedReason: 'payment_expired' }, payment: { healthState: 'method_missing' } }, 'resume', config, now), 'missing_payment_method');
+  assert.equal(careAvailability({ ...row, status: 'cancelled', payment: { healthState: 'method_missing' } }, 'reactivate', config, now), 'missing_payment_method');
   assert.deepEqual(config.pausePresets, choice('2_weeks', '2_weeks', '1_month', 'indefinite'));
 });
 
@@ -205,4 +207,31 @@ test('a host may choose three dated pauses while native presentation preserves i
   assertSubscriptionCare(care);
   assert.deepEqual(care.pausePresets.allowed, ['2_weeks', '1_month', '2_months']);
   assert.deepEqual(nativePauseChoices(care), choice('2_weeks', '2_weeks', '1_month'));
+});
+
+test('R-22: server composeSubscriptionCare blocks resume on paused subscription with unhealthy payment method', async () => {
+  const queries: string[] = [];
+  const subId = '11111111-1111-4111-8111-111111111111';
+  const actorId = '22222222-2222-4222-8222-222222222222';
+  const pool = {
+    async query(sql: string) {
+      queries.push(sql);
+      if (sql.includes('FROM public.subscriptions')) {
+        return { rows: [{ id: subId, paused: true, has_receipt: false, chargeable: false }] };
+      }
+      return { rows: [] };
+    },
+  };
+  const handler = composeSubscriptionCare(pool as never, () => '2030-01-01T00:00:00.000Z');
+  const config = Object.values(configurations)[0]!;
+  const refused = await handler(
+    { subscriptionRef: subId, action: 'resume' },
+    {
+      config,
+      commandKey: 'cmd_resume_unhealthy_1',
+      actor: { principalRef: actorId, customerRef: actorId },
+    } as never,
+  );
+  assert.deepEqual(refused, { ok: false, code: 'subscription_command_payment_blocked' });
+  assert.ok(queries.some(sql => sql.includes('subscription_method_chargeable_unattended')));
 });

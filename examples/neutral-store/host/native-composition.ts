@@ -963,6 +963,23 @@ export function composeSubscriptionCare(pool: pg.Pool, now = () => new Date().to
       default:
         command = { ...base, action: 'resume', reason, confirmedChargeTiming: input.confirmedChargeTiming === true };
     }
+    if (command.action === 'resume') {
+      const { rows: [health] } = await pool.query<{
+        paused: boolean; has_receipt: boolean; chargeable: boolean;
+      }>(
+        `SELECT EXISTS(SELECT 1 FROM public.subscriptions WHERE id=$1::uuid AND status='paused') AS paused,
+         EXISTS(SELECT 1 FROM public.subscription_command_receipts
+           WHERE actor_id=$2::uuid AND subscription_id=$1::uuid AND idempotency_key=$3) AS has_receipt,
+         CASE WHEN public.subscription_method_uses_recorded_refs($1::uuid)
+           THEN public.subscription_method_chargeable_unattended($1::uuid, $4::timestamptz)
+           ELSE EXISTS(SELECT 1 FROM public.subscription_method_states WHERE subscription_id=$1::uuid AND health_state='healthy')
+         END AS chargeable`,
+        [subscriptionId, actor.actorId, context.commandKey, base.now],
+      );
+      if (health?.paused && !health.has_receipt && !health.chargeable) {
+        return refuse('subscription_command_payment_blocked');
+      }
+    }
     return apply(command);
 
     async function apply(command: SubscriptionCommand): Promise<ActionResult> {

@@ -560,4 +560,29 @@ describe("createQuoteSession characterization (6 lifecycle states & 7 quote inva
     expect(session.getSubmitTerms()).toBeNull();
     expect(session.getSnapshot().status).toBe("expired");
   });
+
+  it("allows cart consent capture on tax_calculated_at_address without marking the preview quote submittable", async () => {
+    let reason: "tax_calculated_at_address" | "quote_refused" = "tax_calculated_at_address";
+    const session = createQuoteSession<{ sku: string }>({
+      clock: { now: () => Date.parse("2030-01-01T00:00:00.000Z") },
+      requestKeyFor: req => req.sku,
+      fetchQuote: async () => ({ ok: true, quote: buildQuote({ notAcceptableReason: reason }) }),
+    });
+
+    const initial = await session.refresh({ sku: "A" });
+    expect(initial.status).toBe("current");
+    expect(initial.acceptable).toBe(false);
+    expect(initial.canSubmit).toBe(false);
+
+    const consented = session.setConsent(true);
+    expect(consented.consentAccepted).toBe(true);
+    expect(consented.acceptable).toBe(false);
+    expect(consented.canSubmit).toBe(false);
+    expect(session.getSubmitTerms()).toBeNull();
+
+    reason = "quote_refused";
+    const blocked = await session.refresh({ sku: "B" });
+    expect(blocked.consentAccepted).toBe(false);
+    expect(session.setConsent(true).consentAccepted).toBe(false);
+  });
 });

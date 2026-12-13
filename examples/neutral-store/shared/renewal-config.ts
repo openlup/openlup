@@ -120,7 +120,11 @@ export function admitCareCommand(config: SubscriptionCareConfig, facts: Paramete
 }
 /** UI availability mirrors the lifecycle rail; the server still authorizes every command. */
 export function careAvailability(row: PortalSubscription, action: CareAction, config: SubscriptionCareConfig, now = Date.now()): string | null {
-  if (action === 'reactivate') return row.status === 'cancelled' ? carePolicyRefusal(config, row.status, row.action?.blockedReason ?? null, action) : 'not_active';
+  if (action === 'reactivate') {
+    if (row.status !== 'cancelled') return 'not_active';
+    return carePolicyRefusal(config, row.status, row.action?.blockedReason ?? null, action)
+      ?? (row.payment?.healthState !== 'healthy' ? 'missing_payment_method' : null);
+  }
   if (action === 'resume' && row.status !== 'paused') return 'not_active';
   if (action !== 'resume' && row.status !== 'active' && !(action === 'cancel' && row.status === 'paused')) return 'not_active';
   const blocked = row.action?.blockedReason;

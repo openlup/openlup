@@ -63,6 +63,29 @@ function lineProductLabel(products: StoreConfig['offer']['products'], sku: strin
   return matched ? matched.name[locale] : 'Selected item';
 }
 
+function consentScopeKey(
+  cart: Cart,
+  buyer: ReviewBuyer,
+  quote: ReviewSnapshot['quote'],
+  disclosure: ReviewSnapshot['disclosure'],
+): string {
+  return JSON.stringify({
+    cart,
+    buyer,
+    quote: quote ? {
+      totalMinor: quote.totalMinor,
+      secondTotalMinor: quote.secondTotalMinor ?? null,
+      taxMinor: quote.taxMinor ?? null,
+      shippingMinor: quote.shippingMinor,
+      currency: quote.currency,
+    } : null,
+    disclosure: disclosure ? {
+      disclosureVersion: disclosure.disclosureVersion,
+      renderedDisclosure: disclosure.renderedDisclosure,
+    } : null,
+  });
+}
+
 function Summary({ quote, products, locale, cadenceDays }: {
   quote: NonNullable<ReviewSnapshot['quote']>; products: StoreConfig['offer']['products']; locale: Locale; cadenceDays: number | null;
 }) {
@@ -151,19 +174,37 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
   else if (review.kind === 'unavailable') lastReady.current = null;
   const displayQuote = review.quote ?? (review.kind === 'loading' ? lastReady.current?.quote : undefined);
   const displayDisclosure = review.disclosure ?? (review.kind === 'loading' ? lastReady.current?.disclosure ?? null : null);
+  const displayedRef = useRef<{ quote: ReviewSnapshot['quote']; disclosure: ReviewSnapshot['disclosure'] }>({
+    quote: displayQuote,
+    disclosure: displayDisclosure,
+  });
+  displayedRef.current = { quote: displayQuote, disclosure: displayDisclosure };
 
-  useEffect(() => listen(flow, form.current!, consent, cart, pendingConsentKey), [cart, flow]);
+  useEffect(() => listen(flow, form.current!, consent, cart, pendingConsentKey, displayedRef), [cart, flow]);
   usePresentedReview(flow, review, consent);
   useLayoutEffect(() => {
     if (!pendingConsentKey.current || !form.current) return;
-    if (review.notice || (review.kind !== 'loading' && review.kind !== 'ready')) return;
-    if (pendingConsentKey.current !== JSON.stringify({ cart, buyer: readBuyer(form.current) })) return;
+    if (review.notice || review.kind === 'unavailable' || review.kind === 'refresh_required') {
+      pendingConsentKey.current = null;
+      return;
+    }
+    if (review.kind !== 'loading' && review.kind !== 'ready') return;
+    const expected = consentScopeKey(
+      cart,
+      readBuyer(form.current),
+      review.kind === 'ready' ? review.quote : displayedRef.current.quote,
+      review.kind === 'ready' ? review.disclosure : displayedRef.current.disclosure,
+    );
+    if (pendingConsentKey.current !== expected) {
+      pendingConsentKey.current = null;
+      return;
+    }
     if (consent.current) consent.current.checked = true;
     if (review.kind === 'ready') {
       pendingConsentKey.current = null;
       if (!review.consent) flow.setConsent(review.revision, true);
     }
-  }, [cart, flow, review.clears, review.consent, review.kind, review.notice, review.revision]);
+  }, [cart, flow, review.clears, review.consent, review.disclosure, review.kind, review.notice, review.quote, review.revision]);
   const view = snapshot.checkout;
   const focus = view?.panel.focus ?? 0;
   useEffect(() => { if (focus > 0) panel.current?.focus(); }, [focus]);
@@ -276,6 +317,7 @@ function listen(
   consent: { current: HTMLInputElement | null },
   cart: Cart,
   pendingConsentKey: { current: string | null },
+  displayedRef: { current: { quote: ReviewSnapshot['quote']; disclosure: ReviewSnapshot['disclosure'] } },
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reviewed: string | undefined;
@@ -302,7 +344,9 @@ function listen(
     if (terms(event)) {
       const snapshotReview = flow.getSnapshot().review;
       const accepted = consent.current?.checked === true;
-      pendingConsentKey.current = accepted && snapshotReview.kind !== 'ready' ? JSON.stringify(input()) : null;
+      pendingConsentKey.current = accepted && snapshotReview.kind !== 'ready'
+        ? consentScopeKey(cart, readBuyer(form), displayedRef.current.quote, displayedRef.current.disclosure)
+        : null;
       flow.setConsent(snapshotReview.revision, accepted);
     } else {
       review();

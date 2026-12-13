@@ -1308,6 +1308,43 @@ test.describe(() => {
       const quotedAmount = expectedQuoteText.match(/[A-Z]{3}\s*[0-9.,]+|[0-9.,]+\s*[A-Z]{3}/u)?.[0] ?? '';
       expect(quotedAmount.length).toBeGreaterThan(0);
 
+      // R2C-UI-01: Editing address and clicking termsAccepted while a higher-total re-quote Q2 loads discards Q1 assent.
+      let resolveDelayedQuote!: () => void;
+      const delayedGate = new Promise<void>(resolve => { resolveDelayedQuote = resolve; });
+      let interceptNextValidate = true;
+      await page.route('**/api/actions/offer.validate', async route => {
+        if (!interceptNextValidate) {
+          await route.fallback();
+          return;
+        }
+        interceptNextValidate = false;
+        const res = await route.fetch();
+        const json = await res.json();
+        await delayedGate;
+        if (json?.ok && json.value && typeof json.value.shippingMinor === 'number' && typeof json.value.totalMinor === 'number') {
+          json.value.shippingMinor += 500;
+          json.value.totalMinor += 500;
+          if (json.value.expectedTotal) json.value.expectedTotal.amountMinor += 500;
+          if (json.value.quoteView?.deliveryAmount) json.value.quoteView.deliveryAmount.amountMinor += 500;
+          if (json.value.quoteView?.total) json.value.quoteView.total.amountMinor += 500;
+        }
+        await route.fulfill({ response: res, json });
+      });
+      await page.locator('input[name="city"]').fill('Seattle');
+      await page.locator('input[name="city"]').blur();
+      await expect(page.getByText('Checking your total…')).toBeVisible();
+      await consentBox.check();
+      resolveDelayedQuote();
+      await expect(page.locator('[data-openlup-value="payable_total"]')).not.toContainText(quotedAmount, { timeout: 5_000 });
+      await expect(consentBox).not.toBeChecked();
+      await expect(page.locator('[data-openlup-action="place_order"]')).toBeDisabled();
+      await page.unroute('**/api/actions/offer.validate');
+      await page.locator('input[name="city"]').fill('Portland');
+      await page.locator('input[name="city"]').blur();
+      await expect(page.locator('[data-openlup-value="payable_total"]')).toContainText(quotedAmount, { timeout: 5_000 });
+      await consentBox.check();
+      await expect(page.locator('[data-openlup-action="place_order"]')).toBeEnabled();
+
       await page.locator('[data-openlup-action="place_order"]').click();
       await expect(page.locator('[data-openlup-action="continue_payment"]')).toBeVisible();
       await page.locator('[data-openlup-action="continue_payment"]').click();

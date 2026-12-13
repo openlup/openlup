@@ -280,7 +280,7 @@ test('R-08: createStarterQuoteSession enforces expectedCurrency parity against h
   }
 });
 
-test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry while enforcing recurring consent', () => {
+test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry while enforcing recurring consent', async () => {
   const view = projectStarterQuoteView({
     mode: 'subscription',
     currency: 'USD',
@@ -299,22 +299,47 @@ test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry 
   assert.equal(view.notAcceptableReason, 'tax_calculated_at_address');
   assert.equal(view.derivedAmounts?.tax, undefined);
   const cart = { schemaVersion: 1 as const, configuration: 'supplements', mode: 'subscription' as const, cadenceDays: 30, lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
-  const baseSnap = {
-    status: 'current' as const,
-    quote: view,
-    errorCode: null,
-    acceptable: true,
-    disclosuresComplete: true,
-    consentAccepted: false,
-    termsRevision: null,
-    requestKey: 'k',
-  };
-  const unconsented = deriveQuotePresentation(cart, true, baseSnap);
-  assert.equal(unconsented.anchor, 'consent_required');
-  assert.equal(unconsented.showTotals, true);
-  const consented = deriveQuotePresentation(cart, true, { ...baseSnap, consentAccepted: true });
-  assert.equal(consented.anchor, 'quote_ready');
-  assert.ok(consented.offers.includes('proceed_to_checkout'));
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    ok: true,
+    value: {
+      mode: 'subscription',
+      currency: 'USD',
+      cadenceDays: 30,
+      totalMinor: 4400,
+      subtotalMinor: 3900,
+      discountMinor: 0,
+      modeDiscountMinor: 0,
+      shippingMinor: 500,
+      lines: [{ sku: 'ASTER-DAWN-60', quantity: 1, baseUnitMinor: 3900, unitMinor: 3900, lineMinor: 3900 }],
+      quoteView: view,
+    },
+  }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  })) as typeof globalThis.fetch;
+  try {
+    const session = createStarterQuoteSession({ expectedCurrency: 'USD' });
+    const initial = await session.refresh(cart);
+    assert.equal(initial.status, 'current');
+    assert.equal(initial.acceptable, false);
+    assert.equal(initial.canSubmit, false);
+    assert.equal(initial.consentAccepted, false);
+    const unconsented = deriveQuotePresentation(cart, true, initial);
+    assert.equal(unconsented.anchor, 'consent_required');
+    assert.equal(unconsented.showTotals, true);
+    const afterConsent = session.setConsent(true);
+    assert.equal(afterConsent.consentAccepted, true);
+    assert.equal(afterConsent.acceptable, false);
+    assert.equal(afterConsent.canSubmit, false);
+    assert.equal(session.getSubmitTerms(), null);
+    const consented = deriveQuotePresentation(cart, true, afterConsent);
+    assert.equal(consented.anchor, 'quote_ready');
+    assert.ok(consented.offers.includes('proceed_to_checkout'));
+    session.dispose();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 
   const quotedNoAddr = createNativeQuoteService({} as never, {} as never);
   const baseObserved = {
