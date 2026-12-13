@@ -205,8 +205,15 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     }
   }, public(observed: Awaited<ReturnType<typeof quote>>) {
     const snap = observed.snapshot;
+    const exclusiveContext = snap.quote.context as {
+      taxCalculationId?: unknown;
+      taxPostingSnapshot?: unknown;
+      subdivisionCode?: unknown;
+    } | undefined;
     const taxPendingAddress = snap.quote.taxIncluded === false
-      && !(snap.quote.context as { taxPostingSnapshot?: unknown } | undefined)?.taxPostingSnapshot;
+      && !exclusiveContext?.taxCalculationId
+      && !exclusiveContext?.taxPostingSnapshot
+      && !exclusiveContext?.subdivisionCode;
     let projected: QuoteSnapshot;
     if (!isInclusiveQuoteSnapshot(snap)) {
       const nextContext = snap.quote.context ? { ...snap.quote.context } : undefined;
@@ -233,7 +240,11 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       projected = inclusive;
     }
     const freshness = observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms), new Date().toISOString()) : undefined;
-    const base = { ...observed.projection, ...(taxPendingAddress ? { taxMinor: undefined } : {}), quote: projected, quoteAcceptance: observed.token,
+    const { taxMinor: rawTaxMinor, ...projectionWithoutTax } = observed.projection;
+    const projectionBase = taxPendingAddress
+      ? projectionWithoutTax
+      : { ...projectionWithoutTax, ...(rawTaxMinor === undefined ? {} : { taxMinor: rawTaxMinor }) };
+    const base = { ...projectionBase, quote: projected, quoteAcceptance: observed.token,
       ...(freshness ?? {}),
       expectedTotal: observed.snapshot.quote.totalGross };
     const locale = observed.locale ?? 'en';

@@ -390,6 +390,14 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         };
       }
       observed ??= await boundQuotes.quote(payload, context, prior, undefined, offerContext, { requireDestination: true });
+      if (!prior && payload.termsRevision !== context.config.legal.revision) return refused('starter_terms_required');
+      if (!prior && payload.country !== context.config.market.country) return refused('starter_input_invalid');
+      if (expectedTotal) {
+        boundQuotes.verify(observed, payload);
+        const total = observed.snapshot.quote.totalGross;
+        if (!matchesExpectedTotal(expectedTotal, total))
+          return refused('starter_quote_price_changed');
+      }
       if (!prior && offer.cart.mode === 'subscription'
         && (context.config.purchase.taxBasis === 'tax_exclusive'
           || payload.disclosureVersion !== undefined || payload.renderedDisclosure !== undefined)) {
@@ -421,14 +429,6 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           expectedVersion,
           allowedDisclosures: [...allowedDisclosures],
         });
-      }
-      if (!prior && payload.termsRevision !== context.config.legal.revision) return refused('starter_terms_required');
-      if (!prior && payload.country !== context.config.market.country) return refused('starter_input_invalid');
-      if (expectedTotal) {
-        boundQuotes.verify(observed, payload);
-        const total = observed.snapshot.quote.totalGross;
-        if (!matchesExpectedTotal(expectedTotal, total))
-          return refused('starter_quote_price_changed');
       }
       if (observed.terms) renewal.assertAvailable(observed.snapshot);
     } catch (error) {

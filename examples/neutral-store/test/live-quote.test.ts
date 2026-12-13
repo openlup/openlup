@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createQuoteSession, formatAmount, toReportingNumber } from '@openlup/platform/storefront';
+import { createQuoteSession, formatAmount, toDisplayAmount, toReportingNumber } from '@openlup/platform/storefront';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
 import { createNativeQuoteService } from '../host/quote-composition.ts';
 import { checkoutQuoteReview } from '../shared/operation-types.ts';
@@ -372,7 +372,8 @@ test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry 
     },
   };
   const pendingView = quotedNoAddr.public(baseObserved as never);
-  assert.equal(pendingView.taxMinor, undefined);
+  assert.equal((pendingView as { taxMinor?: number }).taxMinor, undefined);
+  assert.equal(Object.hasOwn(pendingView, 'taxMinor'), false);
   assert.equal(pendingView.quoteView.derivedAmounts?.tax, undefined);
   assert.equal(pendingView.quoteView.notAcceptableReason, 'tax_calculated_at_address');
 
@@ -383,12 +384,12 @@ test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry 
       quote: {
         ...baseObserved.snapshot.quote,
         totalGross: { amountMinor: 4752, currency: 'USD' },
-        context: { taxPostingSnapshot: { resolved: true } },
+        context: { taxCalculationId: 'calc-ny-1', subdivisionCode: 'NY' },
       },
     },
   } as never);
-  assert.equal(resolvedView.taxMinor, 352);
-  assert.equal(resolvedView.quoteView.derivedAmounts?.tax?.amountMinor, 352);
+  assert.equal((resolvedView as { taxMinor?: number }).taxMinor, 352);
+  assert.deepEqual(resolvedView.quoteView.derivedAmounts?.tax, toDisplayAmount(352, 'USD'));
   assert.equal(resolvedView.quoteView.notAcceptableReason, null);
 });
 
