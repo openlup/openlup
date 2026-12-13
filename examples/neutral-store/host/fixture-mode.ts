@@ -11,8 +11,6 @@ import { fixtureRefusal, fixtureStartupError, type StoreConfig } from '../shared
 import { checkoutCompletionUrl, resolveRoute, routes } from '../shared/routes.ts';
 import { fixtureObserverAddress, fixtureScenarioAddress, fixtureStateList } from './fixture-states.ts';
 import { fixtureActions } from './fixture-actions.ts';
-import { fixtureQuote } from './fixture-quote.ts';
-import { pendingBindings } from './bindings.ts';
 
 const prefix = '/api/fixtures/';
 export { fixtureObserverAddress, fixtureScenarioAddress, fixtureStateList };

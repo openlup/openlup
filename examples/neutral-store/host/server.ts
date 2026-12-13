@@ -570,8 +570,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     || request.headers['sec-fetch-dest'] === 'script';
   const ownedUnknownFallback = Boolean(unit && !isFixtureAsset && resolveRoute(path, activeConfig.market).key === 'notFound'
     && !isModuleOrAssetRequest(path, path));
-  const name = modulePath === path && !isFixtureAsset && unit ? 'managed'
-    : ownedUnknownFallback ? 'owned' : clientForPath(unit, path);
+  const name = modulePath === path && !isFixtureAsset && unit ? 'managed' : ownedUnknownFallback ? 'owned' : clientForPath(unit, path);
   const build = clientBuilds.find(item => item.name === name);
   const directory = build?.root ?? managedRoot;
   if (isFixtureAsset && mode.dataMode !== 'fixture') {
