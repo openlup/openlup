@@ -778,6 +778,12 @@ describe("committed carriers (B1)", () => {
     expect(names).toEqual(readdirSync(join(repository, STARTER_CARRIER_ROOT)).sort());
     expect(names.length).toBeGreaterThanOrEqual(5);
     for (const name of names) expect(existsSync(join(repository, STARTER_CARRIER_ROOT, name, "snapshot.json"))).toBe(true);
+    const pairTags = names.filter((name) => !["openlup-core-v1.1.0", "openlup-core-v1.2.0", "openlup-core-v1.3.0", "openlup-core-v1.4.0", "openlup-core-v1.5.0", "openlup-core-v1.5.1"].includes(name));
+    expect(pairTags).toContain("openlup-core-v1.12.0");
+    for (const name of pairTags) {
+      expect(existsSync(join(repository, STARTER_CARRIER_ROOT, name, "manifest.json")), `${name} missing manifest.json`).toBe(true);
+      expect(existsSync(join(repository, STARTER_CARRIER_ROOT, name, "package-lock.json")), `${name} missing package-lock.json`).toBe(true);
+    }
     const copy = temporary("starter-carrier-b1-");
     for (const path of ["packages/core/package.json", "examples/neutral-store/ownership.json"]) put(copy, path, readFileSync(join(repository, path)));
     cpSync(join(repository, STARTER_CARRIER_ROOT), join(copy, STARTER_CARRIER_ROOT), { recursive: true });

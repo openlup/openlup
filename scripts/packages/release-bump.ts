@@ -265,6 +265,20 @@ export function bumpSet(root: string, version: string, packed: PublishedPackedBy
   const from = current[0]![1];
   if (current.some(([, other]) => other !== from)) throw new Error(`the publishable packages carry different versions (${current.map(([name, other]) => `${name}@${String(other)}`).join(", ")}); packages:check refuses that`);
   if (typeof from !== "string" || releaseVersionAbove(version, from) !== true) throw new Error(`the set is at ${String(from)}; the next set version must be above it`);
+  const carrierRoot = join(root, "examples/neutral-store/release-inputs");
+  const priorCarrierDir = join(carrierRoot, `openlup-core-v${from}`);
+  if (existsSync(priorCarrierDir) && !["1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.5.1"].includes(from)) {
+    const missing = ["snapshot.json", "manifest.json", "package-lock.json"].filter((file) => !existsSync(join(priorCarrierDir, file)));
+    if (missing.length > 0) {
+      throw new Error([
+        `starter_carrier_pair_missing: examples/neutral-store/release-inputs/openlup-core-v${from}/ is missing ${missing.join(", ")}.`,
+        `  Observed: ${missing.join(", ")} absent for openlup-core-v${from}.`,
+        "  Cause: every new set release since 1.6.0 requires the prior published carrier triple (snapshot.json, manifest.json, package-lock.json) before advancing.",
+        `  Fix: download starter-inputs-patch or starter-carrier from registry-tutorial.yml for openlup-core-v${from} and run node --experimental-strip-types scripts/packages/starter-carrier.ts prepare-release-inputs <artifact-dir>/openlup-core-v${from}.`,
+        `  Recheck: node --experimental-strip-types scripts/packages/starter-carrier.ts check examples/neutral-store/release-inputs/openlup-core-v${from}`,
+      ].join("\n"));
+    }
+  }
   const page = upgradePagePath(version);
   if (lstatSync(join(root, page), { throwIfNoEntry: false })) throw new Error(`${page}: upgrade page already exists`);
   const planned = bumpFiles(root, config, publishable, from, version, packed);

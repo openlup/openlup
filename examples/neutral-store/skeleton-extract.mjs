@@ -240,6 +240,106 @@ async function buildConsolidatedOwnedFile(source, targetBundle, sourceFiles) {
   return `${header ? `${header}\n\n` : ''}${bodies.join('\n\n')}\n`;
 }
 
+function skeletonAgentsMd() {
+  return [
+    '# Agent guide for the thin storefront skeleton',
+    '',
+    '<!-- BEGIN:openlup-agent-rules -->',
+    '## OpenLup rules',
+    '',
+    '- **Read the installed guide first.** Read `node_modules/@openlup/core/docs/guide/README.md` (installed after `npm ci` / `npm install`) and `node_modules/@openlup/platform/AGENTS.md` before guessing any import or contract.',
+    '- **Discover installed seams cleanly.** Run `./node_modules/.bin/openlup-context search "<concise English task or symbol>"` from the application root.',
+    '- **Keep the engine in `@openlup/*`.** Never edit `node_modules/@openlup/` or `_managed/` — engine upgrades overwrite `_managed/` cleanly only when left untouched.',
+    '- **Two-layer security model.** `eslint.config.mjs` (`createStorefrontEslintConfig`) is a fast-feedback DX guardrail for `owned/client/src/`. The hard security boundary for untrusted storefronts is the external `--target-url` publish gate run from a pristine runner.',
+    '<!-- END:openlup-agent-rules -->',
+    '',
+    '## Repository layout',
+    '',
+    'This thin skeleton isolates merchant-owned code from the OpenLup-managed runtime:',
+    '',
+    '| Path | Owner | Purpose |',
+    '| --- | --- | --- |',
+    '| `owned/store.config.ts` | Merchant | Store, renewal, quote, acquisition addresses, and subscription editing config |',
+    '| `owned/catalogue.ts` | Merchant | Catalogue definitions and publication conformance rules |',
+    '| `owned/copy.ts` | Merchant | Market locales and localized storefront/editor/quote/renewal copy |',
+    '| `owned/policies.ts` | Merchant | Acquisition, renewal, shipping, and settings-host policies |',
+    '| `owned/payment-rail.ts` | Merchant | Payment adapter and embedded payment element bindings |',
+    '| `owned/adapters.ts` | Merchant | Email, fulfillment, invoicing, tax, and demo-seed adapters |',
+    '| `owned/host-mount.ts` | Merchant | Custom `store.*` operations, `providerBindings`, and `providerWebhookRoutes` |',
+    '| `owned/storefront-proof.json` | Merchant | Owned client mount declaration and proof configurations |',
+    '| `owned/client/` | Merchant | Pre-scaffolded React + Vite browser and SSR storefront (`owned/client/src/main.tsx`, `owned/client/src/entry-server.tsx`) |',
+    '| `package.json` | Merchant | Merchant dependencies (UI libs, etc.); `@openlup/*` pins reconcile on `npm run upgrade` |',
+    '| `_managed/` | Managed | OpenLup host runtime, SSR glue, `/operator`, shared contracts, and compatibility shims (read-only) |',
+    '| `eslint.config.mjs`, `lifecycle`, `lifecycle.mjs`, `ownership.json` | Managed | Root lint config, lifecycle wrappers, and ownership manifest (read-only) |',
+    '',
+    '## Commands',
+    '',
+    '- Install from a published release (`1.13.0+`): `npm install` (or `npm ci` when a lockfile is present).',
+    '- Install from a local monorepo source checkout: pack `@openlup/{core,outbox,platform}` tarballs first (`node --experimental-strip-types scripts/packages/packages-check.ts --out /tmp/packs --release-set <version>` in the monorepo), bind them with `./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz>`, then run `npm ci`.',
+    '- Local UI loop (fixture mode, no DB): `npm run dev:fixture`',
+    '- Static guardrails & checks: `npm run lint`, `npm run typecheck`, `npm run build`, `npm run build:fixture`, `npm test`',
+    '- Storefront proofs: `npm run proof:fixture`, `npm run states:sheet`, `npm run proof:postgres`, `npm run verify`',
+    '- Settings & upgrades: `npm run settings`, `npm run upgrade`',
+    '',
+  ].join('\n');
+}
+
+function skeletonReadmeMd() {
+  return [
+    '# OpenLup Thin Storefront Skeleton',
+    '',
+    'This storefront separates merchant-owned code (`owned/`, `owned/client/`, `package.json`) from the OpenLup-managed runtime (`_managed/`).',
+    '',
+    '## Install dependencies',
+    '',
+    '### From a published release (`1.13.0+`)',
+    '',
+    'When scaffolded from a published `@openlup/*` starter (`1.13.0` or later), install directly:',
+    '',
+    '```sh',
+    'npm install',
+    '```',
+    '',
+    '### From a local monorepo source checkout',
+    '',
+    'A skeleton extracted directly from source (`node examples/neutral-store/extract.mjs <dir> --skeleton`) pins `@openlup/*` to local tarballs under `artifacts/`. Pack the workspace tarballs in the monorepo first and bind them with `./lifecycle candidate`:',
+    '',
+    '```sh',
+    '# In the openlup monorepo:',
+    'node --experimental-strip-types scripts/packages/packages-check.ts --out /tmp/openlup-packs --release-set <version>',
+    '',
+    '# In this skeleton directory:',
+    './lifecycle candidate /tmp/openlup-packs/openlup-core-*.tgz /tmp/openlup-packs/openlup-outbox-*.tgz /tmp/openlup-packs/openlup-platform-*.tgz',
+    'npm ci',
+    '```',
+    '',
+    '## Structure',
+    '',
+    '- `owned/`: 8 consolidated merchant files (`owned/store.config.ts`, `owned/catalogue.ts`, `owned/copy.ts`, `owned/policies.ts`, `owned/payment-rail.ts`, `owned/adapters.ts`, `owned/host-mount.ts`, `owned/storefront-proof.json`).',
+    '- `owned/client/`: pre-scaffolded React + Vite storefront views and SSR entry (`owned/client/src/main.tsx`, `owned/client/src/entry-server.tsx`).',
+    '- `package.json`: merchant-owned dependencies and scripts.',
+    '- `_managed/`: OpenLup-managed runtime, `/operator`, shared contracts, and compatibility shims (do not edit; refreshed cleanly by `npm run upgrade`).',
+    '- `AGENTS.md`: agent quick-reference for this skeleton.',
+    '- `eslint.config.mjs`: storefront client guardrails powered by `createStorefrontEslintConfig`.',
+    '- `lifecycle`, `lifecycle.mjs`, `ownership.json`, `Dockerfile`, `compose.yaml`: root lifecycle, container, and ownership files.',
+    '',
+    '## Common commands',
+    '',
+    '```sh',
+    'npm run lint',
+    'npm run typecheck',
+    'npm run build',
+    'npm run build:fixture',
+    'npm run dev:fixture',
+    'npm run proof:fixture',
+    'npm run states:sheet',
+    './lifecycle proof fixture --target-url http://127.0.0.1:4319',
+    'npm run upgrade',
+    '```',
+    '',
+  ].join('\n');
+}
+
 function skeletonTsconfig() {
   return JSON.stringify({
     compilerOptions: {
@@ -379,6 +479,7 @@ export function projectToSkeletonSnapshot(snapshot) {
   projected['lifecycle.mjs'] = "import './_managed/lifecycle.mjs';\n";
   projected['tsconfig.json'] = skeletonTsconfig();
   projected['tsconfig.client-types.json'] = skeletonClientTypesTsconfig();
+  projected['README.md'] = skeletonReadmeMd();
   projected['eslint.config.mjs'] = [
     "import { createStorefrontEslintConfig } from '@openlup/platform/lifecycle';",
     "const tsParser = await import('typescript-eslint').then(m => m.default?.parser).catch(() => undefined);",
@@ -438,10 +539,8 @@ export async function extractSkeleton({ source, target, provenance, application,
     await write(`owned/client/${rel}`, bytes);
   }
 
-  // 3. Copy AGENTS.md and public/media/*
-  const mappedAgents = ownership.sourceMappings?.['AGENTS.md'];
-  const agentsSource = mappedAgents && existsSync(resolve(source, mappedAgents)) ? mappedAgents : 'AGENTS.md';
-  await copyFile(resolve(source, agentsSource), resolve(target, 'AGENTS.md'));
+  // 3. Write skeleton-specific AGENTS.md and copy public/media/*
+  await write('AGENTS.md', skeletonAgentsMd());
   for (const media of ownership.owned.filter(item => item.startsWith('public/media/'))) {
     const dest = resolve(target, media);
     await mkdir(dirname(dest), { recursive: true });

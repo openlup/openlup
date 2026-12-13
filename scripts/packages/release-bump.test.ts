@@ -502,4 +502,18 @@ describe("release:bump", () => {
       starterEntriesCount: 1,
     });
   });
+
+  it("refuses bumpSet when the prior release-inputs carrier lacks manifest.json or package-lock.json, and proceeds once present", () => {
+    const { root } = setFixture();
+    const carrierDir = join(root, "examples/neutral-store/release-inputs/openlup-core-v0.7.0");
+    mkdirSync(carrierDir, { recursive: true });
+    writeFileSync(join(carrierDir, "snapshot.json"), "{}\n");
+    expect(() => bumpSet(root, "0.9.0", () => undefined)).toThrow(/starter_carrier_pair_missing.*manifest\.json, package-lock\.json/u);
+    expect(JSON.parse(readFileSync(join(root, "packages/core/package.json"), "utf8")).version).toBe("0.7.0");
+
+    writeFileSync(join(carrierDir, "manifest.json"), "{}\n");
+    writeFileSync(join(carrierDir, "package-lock.json"), "{}\n");
+    bumpSet(root, "0.9.0", () => undefined);
+    expect(JSON.parse(readFileSync(join(root, "packages/core/package.json"), "utf8")).version).toBe("0.9.0");
+  });
 });

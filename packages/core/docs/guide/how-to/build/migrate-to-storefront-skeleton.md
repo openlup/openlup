@@ -1,6 +1,6 @@
 # Migrate to the thin storefront skeleton
 
-Requires starter 1.12.0 or later; check `.starter-origin.json`.
+Requires starter 1.13.0 or later; check `.starter-origin.json`.
 
 The thin storefront skeleton separates merchant-owned code from OpenLup-managed runtime files:
 
@@ -12,19 +12,33 @@ The thin storefront skeleton separates merchant-owned code from OpenLup-managed 
 
 ## Start a new store on the thin skeleton
 
-Extract a fresh skeleton directly from the starter source or an extracted store:
+### From a published release (`1.13.0+`)
+
+Extract a released starter (`--mode released --manifest ... --lockfile ...`), install its lockfile, and scaffold the thin skeleton:
 
 ```sh
-node examples/neutral-store/extract.mjs /path/to/my-store --skeleton
-# or from an extracted store:
 ./lifecycle scaffold skeleton /path/to/my-store
-```
-
-Install dependencies and run the standard checks:
-
-```sh
 cd /path/to/my-store
 npm install
+```
+
+### From a local monorepo source checkout
+
+Extracting directly from the monorepo pins `@openlup/*` to local `artifacts/` tarballs. Pack the workspace packages first and bind them with `./lifecycle candidate`:
+
+```sh
+# In the openlup monorepo:
+node --experimental-strip-types scripts/packages/packages-check.ts --out /tmp/openlup-packs --release-set <version>
+node examples/neutral-store/extract.mjs /path/to/my-store --skeleton
+
+# In /path/to/my-store:
+./lifecycle candidate /tmp/openlup-packs/openlup-core-*.tgz /tmp/openlup-packs/openlup-outbox-*.tgz /tmp/openlup-packs/openlup-platform-*.tgz
+npm ci
+```
+
+Run the standard checks:
+
+```sh
 npx --no -- eslint
 node _managed/client-unit.mjs typecheck
 node _managed/client-unit.mjs build
@@ -34,7 +48,7 @@ node _managed/client-unit.mjs build:fixture
 
 ## Move an existing starter store
 
-1. Upgrade your existing store to starter `1.12.0` or later (`./lifecycle upgrade --to 1.12.0`) and verify `.starter-origin.json` reports `setVersion` `>= 1.12.0`.
+1. Upgrade your existing store to starter `1.13.0` or later (`./lifecycle upgrade --to 1.13.0`) and verify `.starter-origin.json` reports `setVersion` `>= 1.13.0`.
 2. Extract a fresh thin skeleton beside your current store (`./lifecycle scaffold skeleton ../my-store-skeleton`).
 3. Port your customizations from the previous `owned/*` files into the 8 consolidated `owned/*` files:
    - `owned/store.config.ts`: store, renewal, quote, acquisition addresses, and subscription editing configuration.
@@ -50,7 +64,7 @@ node _managed/client-unit.mjs build:fixture
 
 ## Guardrails and typed operations
 
-The skeleton ships an `eslint.config.mjs` powered by `createStorefrontEslintConfig` from `@openlup/platform/lifecycle` (`@experimental`). It forbids server/database/host/Node imports, direct `fetch('/api/actions/...')` calls, and minor-unit monetary arithmetic (`* 100` / `/ 100`) in `owned/client/src/**`, while allowing `React.lazy`, browser-safe `@openlup/platform/pricing/browser`, third-party UI libraries, and ordinary UI math.
+The skeleton ships an `eslint.config.mjs` powered by `createStorefrontEslintConfig` from `@openlup/platform/lifecycle` (`@experimental`, available starting in `1.13.0`). It serves as a fast-feedback DX guardrail that flags common accidental server/database/host/Node imports, direct `fetch('/api/actions/...')` calls, and minor-unit monetary arithmetic (`* 100` / `/ 100`) in `owned/client/src/**`, while allowing `React.lazy`, browser-safe `@openlup/platform/pricing/browser`, third-party UI libraries, and ordinary UI math. The hard security boundary for untrusted storefronts remains the external `--target-url` publish gate run from a pristine runner.
 
 Use the typed `act` and `actWithNewKey` helpers exported from `@starter/shared/transport` together with `OperationInput` and `OperationValue` (exported from `@starter/shared/api` and re-exported as types from `owned/client/src/bindings.ts`) for compile-time checking across all managed starter operations and `StoreOperationTypes` augmentations.
 

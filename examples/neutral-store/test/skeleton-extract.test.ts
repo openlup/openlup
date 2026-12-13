@@ -20,6 +20,34 @@ const { projectToSkeletonSnapshot, skeletonOwnedFiles } = skeletonModule;
 const starterRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const repoNodeModules = resolve(starterRoot, '../../node_modules');
 
+async function installSkeletonTestModules(target: string): Promise<void> {
+  const { mkdir, writeFile } = await import('node:fs/promises');
+  const targetModules = join(target, 'node_modules');
+  await mkdir(targetModules, { recursive: true });
+  const copiedTop = new Set(['react', 'react-dom', 'typescript', 'vite', '@types', '@openlup']);
+  for (const entry of await readdir(repoNodeModules)) {
+    if (copiedTop.has(entry)) continue;
+    await symlink(join(repoNodeModules, entry), join(targetModules, entry), 'dir');
+  }
+  for (const name of ['react', 'react-dom', 'typescript', 'vite', '@types/react', '@types/react-dom', '@types/node', '@types/pg', '@openlup/core', '@openlup/outbox', '@openlup/platform']) {
+    const dst = join(targetModules, name);
+    await mkdir(join(dst, '..'), { recursive: true });
+    await cp(join(repoNodeModules, name), dst, { recursive: true, dereference: true });
+  }
+  const pkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'));
+  const lockPackages: Record<string, unknown> = {
+    '': { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies, devDependencies: pkg.devDependencies },
+  };
+  for (const name of ['react', 'react-dom', '@types/react', '@types/react-dom', 'typescript', 'vite']) {
+    const depPkg = JSON.parse(await readFile(join(targetModules, name, 'package.json'), 'utf8'));
+    lockPackages[`node_modules/${name}`] = { version: depPkg.version };
+    if (pkg.dependencies?.[name]) pkg.dependencies[name] = depPkg.version;
+    if (pkg.devDependencies?.[name]) pkg.devDependencies[name] = depPkg.version;
+  }
+  await writeFile(join(target, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
+  await writeFile(join(target, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: lockPackages }, null, 2) + '\n');
+}
+
 test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _managed/ runtime, and retired vanilla-TS shopper pages', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-extract-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
@@ -77,31 +105,8 @@ test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _manage
   assert.equal(proof.host?.surfaceClients?.checkout, 'owned');
 
   // Materialize a real node_modules directory (copying the checked packages + @openlup/*, symlinking other deps).
-  const targetModules = join(target, 'node_modules');
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  await mkdir(targetModules, { recursive: true });
-  const copiedTop = new Set(['react', 'react-dom', 'typescript', 'vite', '@types', '@openlup']);
-  for (const entry of await readdir(repoNodeModules)) {
-    if (copiedTop.has(entry)) continue;
-    await symlink(join(repoNodeModules, entry), join(targetModules, entry), 'dir');
-  }
-  for (const name of ['react', 'react-dom', 'typescript', 'vite', '@types/react', '@types/react-dom', '@types/node', '@types/pg', '@openlup/core', '@openlup/outbox', '@openlup/platform']) {
-    const dst = join(targetModules, name);
-    await mkdir(join(dst, '..'), { recursive: true });
-    await cp(join(repoNodeModules, name), dst, { recursive: true, dereference: true });
-  }
-  const pkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'));
-  const lockPackages: Record<string, unknown> = {
-    '': { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies, devDependencies: pkg.devDependencies },
-  };
-  for (const name of ['react', 'react-dom', '@types/react', '@types/react-dom', 'typescript', 'vite']) {
-    const depPkg = JSON.parse(await readFile(join(targetModules, name, 'package.json'), 'utf8'));
-    lockPackages[`node_modules/${name}`] = { version: depPkg.version };
-    if (pkg.dependencies?.[name]) pkg.dependencies[name] = depPkg.version;
-    if (pkg.devDependencies?.[name]) pkg.devDependencies[name] = depPkg.version;
-  }
-  await writeFile(join(target, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
-  await writeFile(join(target, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: lockPackages }, null, 2) + '\n');
+  await installSkeletonTestModules(target);
+  const { writeFile } = await import('node:fs/promises');
 
   const typecheck = spawnSync(process.execPath, ['_managed/client-unit.mjs', 'typecheck'], { cwd: target, encoding: 'utf8' });
   assert.equal(typecheck.status, 0, typecheck.stderr + typecheck.stdout);
@@ -149,7 +154,7 @@ test('projectToSkeletonSnapshot upgrades _managed/ files with zero conflicts whi
     headeredFiles[rel] = await readFile(resolve(standard, rel), 'utf8');
   }
   const fromSnap = projectToSkeletonSnapshot({ version: '1.11.0', files: headeredFiles });
-  const nextRaw = { ...headeredFiles, 'README.md': `${headeredFiles['README.md']}\n<!-- upgraded -->\n` };
+  const nextRaw = { ...headeredFiles, Dockerfile: `${headeredFiles.Dockerfile}\n# upgraded\n` };
   const toSnap = projectToSkeletonSnapshot({ version: '1.12.0', files: nextRaw });
 
   // Customize merchant-owned package.json and owned/copy.ts
@@ -176,7 +181,7 @@ test('projectToSkeletonSnapshot upgrades _managed/ files with zero conflicts whi
     to: { ...toSnap, schema },
     schemaVersion: 0,
   });
-  assert.ok(applied.applied.includes('README.md'));
+  assert.ok(applied.applied.includes('Dockerfile'));
   assert.equal((await readFile(join(target, 'owned/copy.ts'), 'utf8')), customCopy);
   const afterPkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'));
   assert.equal(afterPkg.dependencies['merchant-ui-kit'], '^1.0.0');
@@ -212,4 +217,79 @@ test('lifecycle scaffold skeleton creates an independent thin skeleton directory
   assert.equal(applicationRoot.endsWith('/'), false);
   const escaped = applicationRoot.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   assert.equal(new RegExp(`^${escaped}/(?:\\.context|dist|artifacts)/`, 'u').test(`${applicationRoot}/.context/foo.spec.ts`), true);
+});
+
+test('skeleton AGENTS.md, README.md, and migration guide reference only existing paths and scripts (R-07)', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-docs-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const target = join(scratch, 'store');
+  execFileSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), target, '--skeleton'], { stdio: 'pipe' });
+
+  const pkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
+  const agents = await readFile(join(target, 'AGENTS.md'), 'utf8');
+  const readme = await readFile(join(target, 'README.md'), 'utf8');
+  const combined = `${agents}\n${readme}`;
+
+  assert.doesNotMatch(combined, /provider:qualify/u);
+  for (const retired of ['owned/renewal.config.ts', 'owned/fragments.ts', 'owned/tax-adapter.ts', 'owned/market.config.ts', 'docs/customization.md', 'docs/proof.md']) {
+    assert.equal(combined.includes(retired), false, `stale reference ${retired} found in skeleton docs`);
+  }
+
+  for (const match of combined.matchAll(/npm run ([a-z0-9:_-]+)/gu)) {
+    const scriptName = match[1]!;
+    if (scriptName === 'packages:check') continue;
+    assert.ok(Object.hasOwn(pkg.scripts, scriptName), `skeleton doc references missing npm script: ${scriptName}`);
+  }
+
+  const localPrefixes = ['owned/', '_managed/', 'eslint.config.mjs', 'lifecycle.mjs', 'ownership.json', 'Dockerfile', 'compose.yaml', 'AGENTS.md', 'README.md', 'package.json'];
+  for (const match of combined.matchAll(/`([^`\s]+)`/gu)) {
+    const token = match[1]!;
+    if (localPrefixes.some(prefix => token === prefix || token.startsWith(prefix))) {
+      assert.equal(existsSync(join(target, token)), true, `skeleton doc references missing path: ${token}`);
+    }
+  }
+
+  const migrationGuide = await readFile(resolve(starterRoot, '../../packages/core/docs/guide/how-to/build/migrate-to-storefront-skeleton.md'), 'utf8');
+  assert.doesNotMatch(migrationGuide, /1\.12\.0/u);
+  assert.match(migrationGuide, /1\.13\.0/u);
+  assert.match(migrationGuide, /lifecycle candidate/u);
+});
+
+test('extracted skeleton builds fixture and serves dev loop HTTP 200 on / and /api/config (R-06/R-07)', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-e2e-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const target = join(scratch, 'store');
+  execFileSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), target, '--skeleton'], { stdio: 'pipe' });
+
+  await installSkeletonTestModules(target);
+
+  for (const script of ['lint', 'typecheck', 'build', 'build:fixture']) {
+    const run = spawnSync('npm', ['run', script], { cwd: target, encoding: 'utf8' });
+    assert.equal(run.status, 0, `${script} failed:\n${run.stderr}\n${run.stdout}`);
+  }
+
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, ['--experimental-strip-types', '_managed/host/server.ts', '--data-mode', 'fixture', '--port', '0'], {
+    cwd: target,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => { child.kill('SIGTERM'); });
+  const origin = await new Promise<string>((resolveOrigin, rejectOrigin) => {
+    let out = '';
+    const timer = setTimeout(() => rejectOrigin(new Error(`fixture server timed out:\n${out}`)), 20_000);
+    const onData = (chunk: Buffer) => {
+      out += chunk.toString('utf8');
+      const m = /Fixture preview:\s+(http:\/\/127\.0\.0\.1:\d+)/u.exec(out);
+      if (m) { clearTimeout(timer); resolveOrigin(m[1]!); }
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.once('exit', code => { clearTimeout(timer); rejectOrigin(new Error(`fixture server exited (${String(code)}):\n${out}`)); });
+  });
+
+  const [home, cfg] = await Promise.all([fetch(`${origin}/`), fetch(`${origin}/api/config`)]);
+  assert.equal(home.status, 200);
+  assert.equal(cfg.status, 200);
+  const homeHtml = await home.text();
+  assert.match(homeHtml, /data-openlup-fixture-banner/u);
 });
