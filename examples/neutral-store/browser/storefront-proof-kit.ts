@@ -116,21 +116,58 @@ export async function loadProofConfigurations(
     const allowLocal = options?.allowLocal ?? (env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET === '1');
     const timeoutMs = options?.timeoutMs ?? 10_000;
     const maxBytes = options?.maxBytes ?? 1024 * 1024;
+    const targetRefusal = (code: string, observed: string, causeText: string, fix: string) =>
+      refusal(code, targetUrl, observed, causeText, fix, 'Run the external storefront proof again.');
     const parsedOrigin = parseTargetOriginUrl(targetUrl, { allowLocal });
     if (!parsedOrigin.ok) {
-      throw new Error(parsedOrigin.reason === 'local_or_private' ? 'starter_target_url_private' : 'starter_target_url_invalid');
+      if (parsedOrigin.reason === 'local_or_private') {
+        throw targetRefusal(
+          'starter_proof_target_url_private',
+          `The target URL ${JSON.stringify(targetUrl)} points to a local or private host.`,
+          'An external storefront proof refuses loopback, link-local, or RFC1918 private target hosts by default to prevent SSRF.',
+          'Use a public preview origin, or pass --allow-local-target explicitly for a local development host.',
+        );
+      }
+      throw targetRefusal(
+        'starter_proof_target_url_invalid',
+        `The target URL ${JSON.stringify(targetUrl)} is not a canonical HTTP or HTTPS origin.`,
+        'An external storefront proof requires a clean HTTP or HTTPS origin URL without credentials, query parameters, or path suffixes.',
+        'Pass --target-url with a canonical origin such as http://127.0.0.1:4321 or https://preview.example.com.',
+      );
     }
     if (!allowLocal && !parsedOrigin.isIpLiteral) {
       const resolved = await lookup(parsedOrigin.hostname, { all: true }).catch((): readonly { address: string }[] => []);
       if (resolved.some(entry => isLocalOrPrivateTargetHost(entry.address))) {
-        throw new Error('starter_target_url_private');
+        throw targetRefusal(
+          'starter_proof_target_url_private',
+          `The target host ${parsedOrigin.hostname} resolved to a local or private address.`,
+          'An external storefront proof refuses loopback, link-local, or RFC1918 private target hosts by default to prevent SSRF.',
+          'Use a public preview origin, or pass --allow-local-target explicitly for a local development host.',
+        );
       }
     }
-    const response = await fetch(`${parsedOrigin.origin}/api/config`, {
-      redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response.ok) throw new Error(`starter_target_config_unavailable: ${response.status}`);
+    let response: Response;
+    try {
+      response = await fetch(`${parsedOrigin.origin}/api/config`, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      throw targetRefusal(
+        'starter_target_config_unavailable',
+        `GET ${parsedOrigin.origin}/api/config failed (${error instanceof Error ? error.message : String(error)}).`,
+        'Fetching /api/config from --target-url failed with a non-success HTTP status.',
+        'Ensure the target storefront responds HTTP 200 on /api/config.',
+      );
+    }
+    if (!response.ok) {
+      throw targetRefusal(
+        'starter_target_config_unavailable',
+        `GET ${parsedOrigin.origin}/api/config returned HTTP ${response.status}.`,
+        'Fetching /api/config from --target-url failed with a non-success HTTP status.',
+        'Ensure the target storefront responds HTTP 200 on /api/config.',
+      );
+    }
     const chunks: Buffer[] = [];
     let totalBytes = 0;
     if (response.body) {
@@ -142,7 +179,12 @@ export async function loadProofConfigurations(
           totalBytes += value.byteLength;
           if (totalBytes > maxBytes) {
             await reader.cancel().catch(() => undefined);
-            throw new Error('starter_target_config_too_large');
+            throw targetRefusal(
+              'starter_target_config_too_large',
+              `GET ${parsedOrigin.origin}/api/config exceeded ${maxBytes} bytes.`,
+              'Fetching /api/config from --target-url exceeded the maximum permitted response size (1 MiB).',
+              'Ensure /api/config returns a compact configuration JSON payload under 1 MiB.',
+            );
           }
           chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
         }
@@ -154,9 +196,21 @@ export async function loadProofConfigurations(
     try {
       payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch {
-      throw new Error('starter_target_config_invalid');
+      throw targetRefusal(
+        'starter_target_config_invalid',
+        `GET ${parsedOrigin.origin}/api/config did not return valid JSON.`,
+        'The /api/config response from --target-url is not valid StoreConfig JSON.',
+        'Serve a valid { config } payload matching StoreConfig on /api/config.',
+      );
     }
-    if (!isRecord(payload) || !isValidTargetStoreConfig(payload.config)) throw new Error('starter_target_config_invalid');
+    if (!isRecord(payload) || !isValidTargetStoreConfig(payload.config)) {
+      throw targetRefusal(
+        'starter_target_config_invalid',
+        `GET ${parsedOrigin.origin}/api/config returned a payload failing StoreConfig validation.`,
+        'The /api/config response from --target-url is not valid StoreConfig JSON.',
+        'Serve a valid { config } payload matching StoreConfig on /api/config.',
+      );
+    }
     const config = payload.config;
     return { [config.id]: config };
   }
