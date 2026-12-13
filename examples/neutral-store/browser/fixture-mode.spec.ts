@@ -1132,4 +1132,154 @@ test.describe(() => {
       await Promise.race([closed, new Promise(resolveTimeout => setTimeout(resolveTimeout, 3000))]);
     }
   });
+
+  test('default preview supports button-click checkout to confirmed order with totals and shared header crawl (R-01, R-02, R-03, R-24)', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // Managed preview crawl: verify internal links stay 200, no /limits or internal codes leak, and unknown route returns 404.
+    const managedQueue = ['/'];
+    const managedVisited = new Set<string>();
+    while (managedQueue.length > 0 && managedVisited.size < 15) {
+      const nextPath = managedQueue.shift()!;
+      if (managedVisited.has(nextPath) || nextPath.startsWith('/api/')) continue;
+      managedVisited.add(nextPath);
+      const res = await page.goto(`${origin}${nextPath}`);
+      expect(res?.status(), nextPath).toBe(200);
+      await expect(page.locator('header')).toBeVisible();
+      const bodyText = await page.locator('body').innerText();
+      expect(bodyText, nextPath).not.toMatch(/\b(starter|host)_[a-z0-9_]+\b/u);
+      const hrefs = await page.locator('a[href^="/"]').evaluateAll(links => links.map(a => a.getAttribute('href') ?? ''));
+      for (const href of hrefs) {
+        const clean = href.split('#')[0]!.split('?')[0]!;
+        expect(clean, `unexpected /limits link from ${nextPath}`).not.toMatch(/^(\/pl)?\/limits$/u);
+        if (clean.startsWith('/') && !managedVisited.has(clean) && !clean.startsWith('/api/') && clean !== '/admin') managedQueue.push(clean);
+      }
+    }
+    expect((await page.goto(`${origin}/unknown-buyer-route-404`))?.status()).toBe(404);
+
+    // Owned-client UI build & fixture host: verify StoreHeader crawl, button-click default checkout, and 320/1280 layout.
+    const tmpDir = await realpath(await mkdtemp(join(tmpdir(), 'openlup-owned-flow-')));
+    const distDir = join(tmpDir, 'dist');
+    const blocksRoot = fileURLToPath(new URL('../templates/owned-client/unit', import.meta.url));
+    const sharedDir = fileURLToPath(new URL('../shared', import.meta.url));
+    await build({
+      root: blocksRoot,
+      configFile: false,
+      base: '/',
+      logLevel: 'silent',
+      resolve: { alias: { '@starter/shared': sharedDir } },
+      plugins: [{
+        name: 'starter-payment-element',
+        resolveId: id => id === 'openlup-store-payment-element' ? { id: '/api/payment-element.js', external: true } : null,
+      }],
+      build: { outDir: distDir },
+    });
+    const ownedChild = spawn(process.execPath, [
+      'host/server.ts', '--configuration', config.id,
+      '--listen', '127.0.0.1', '--port', '0', '--data-mode', 'fixture', '--static-root', distDir,
+    ]);
+    const ownedClosed = once(ownedChild, 'close');
+    const ownedLines = createInterface({ input: ownedChild.stdout });
+    try {
+      const ownedOrigin = await new Promise<string>((resolveOrigin, rejectOrigin) => {
+        let stderr = '';
+        ownedChild.stderr.on('data', chunk => { stderr += String(chunk); });
+        ownedChild.once('error', rejectOrigin);
+        ownedChild.once('close', code => rejectOrigin(new Error(`Owned host exited (${code}): ${stderr}`)));
+        ownedLines.on('line', line => {
+          const match = /^Fixture preview: (http:\/\/127\.0\.0\.1:[0-9]+)$/u.exec(line);
+          if (match?.[1]) resolveOrigin(match[1]);
+        });
+      });
+
+      const queue = ['/'];
+      const visited = new Set<string>();
+      while (queue.length > 0 && visited.size < 40) {
+        const nextPath = queue.shift()!;
+        if (visited.has(nextPath) || nextPath.startsWith('/api/')) continue;
+        visited.add(nextPath);
+        const res = await page.goto(`${ownedOrigin}${nextPath}`);
+        expect(res?.status(), nextPath).toBe(200);
+        await expect(page.locator('.store-header')).toBeVisible();
+        await page.waitForLoadState('networkidle');
+        const bodyText = await page.locator('body').innerText();
+        expect(bodyText, nextPath).not.toMatch(/\b(starter|host)_[a-z0-9_]+\b/u);
+        const hrefs = await page.locator('a[href^="/"]').evaluateAll(links => links.map(a => a.getAttribute('href') ?? ''));
+        for (const href of hrefs) {
+          const clean = href.split('#')[0]!.split('?')[0]!;
+          expect(clean, `unexpected /limits link from ${nextPath}`).not.toMatch(/^(\/pl)?\/limits$/u);
+          if (clean.startsWith('/') && !visited.has(clean) && !clean.startsWith('/api/')) queue.push(clean);
+        }
+      }
+      expect(visited.has('/returns'), `visited: ${[...visited].join(', ')}`).toBe(true);
+
+      await page.goto(`${ownedOrigin}/unknown-buyer-route-404`);
+      await expect(page.locator('.store-header')).toBeVisible();
+      await expect(page.locator('h1')).toHaveText('Page not found (404)');
+
+      await page.goto(`${ownedOrigin}/cart`);
+      await expect(page).toHaveTitle(/Cart/u);
+      await page.goto(`${ownedOrigin}/account`);
+      await expect(page).toHaveTitle(/Account/u);
+
+      await page.goto(`${ownedOrigin}/build-your-box`);
+      await expect(page).toHaveTitle(/Build your box/u);
+      await page.locator('select[name="mode"]').selectOption('subscription');
+      await expect(page.locator('[data-openlup-value="payable_total"]')).toBeVisible();
+      await page.getByRole('button', { name: 'Save & checkout', exact: true }).click();
+      await expect(page).toHaveURL(/\/checkout/u);
+
+      await page.locator('input[name="email"]').fill('buyer@example.com');
+      await page.locator('input[name="firstName"]').fill('Alex');
+      await page.locator('input[name="lastName"]').fill('Rivera');
+      await page.locator('input[name="phone"]').fill('+1 555 010 2020');
+      await page.locator('input[name="line1"]').fill('742 Evergreen Terrace');
+      await page.locator('input[name="city"]').fill('Portland');
+      await page.locator('input[name="postalCode"]').fill('97205');
+      if (await page.locator('input[name="subdivisionCode"]').count() > 0) {
+        await page.locator('input[name="subdivisionCode"]').fill('OR');
+      }
+
+      await expect(page.locator('[data-openlup-value="payable_total"]')).toBeVisible();
+      const expectedQuoteText = (await page.locator('[data-openlup-value="payable_total"]').innerText()).trim();
+      const quotedAmount = expectedQuoteText.match(/[A-Z]{3}\s*[0-9.,]+|[0-9.,]+\s*[A-Z]{3}/u)?.[0] ?? '';
+      expect(quotedAmount.length).toBeGreaterThan(0);
+
+      const consentBox = page.locator('input[name="termsAccepted"]');
+      await consentBox.check();
+      await expect(page.locator('[data-openlup-action="place_order"]')).toBeEnabled();
+      await page.locator('[data-openlup-action="place_order"]').click();
+      await expect(page.locator('[data-openlup-action="continue_payment"]')).toBeVisible();
+      await page.locator('[data-openlup-action="continue_payment"]').click();
+      await expect(page).toHaveURL(/\/account\/complete-payment/u);
+
+      await expect(page.locator('[data-order-total]')).toBeVisible();
+      await expect(page.locator('[data-order-total-unavailable]')).toHaveCount(0);
+      expect(await page.locator('[data-order-total]').innerText()).toContain(quotedAmount.replace(/\s+/gu, ' ').split(' ').pop()!);
+      await expect(page.locator('[data-order-next-charge]')).toBeVisible();
+      const detailsText = await page.locator('[data-payment-details]').innerText();
+      expect(detailsText.toLowerCase()).not.toContain('dispatched');
+      const orderRefText = (await page.locator('[data-order-ref]').innerText()).trim();
+      expect(orderRefText.length).toBeLessThan(24);
+      await expect(page.getByRole('button', { name: 'New attempt', exact: true })).toHaveCount(1);
+
+      await page.screenshot({ path: testInfo.outputPath('payment-1280.png'), fullPage: true });
+      await page.setViewportSize({ width: 320, height: 700 });
+      await page.screenshot({ path: testInfo.outputPath('payment-320.png'), fullPage: true });
+
+      await page.locator('[data-starter-sandbox-outcome="captured"]').click();
+      await expect(page.locator('h1')).toHaveText('Order confirmed');
+      await expect(page.locator('[data-order-total]')).toBeVisible();
+      await expect(page.locator('[data-order-total-unavailable]')).toHaveCount(0);
+
+      await page.screenshot({ path: testInfo.outputPath('confirmed-320.png'), fullPage: true });
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.screenshot({ path: testInfo.outputPath('confirmed-1280.png'), fullPage: true });
+    } finally {
+      ownedLines.close();
+      ownedChild.kill('SIGTERM');
+      await Promise.race([ownedClosed, new Promise(resolveTimeout => setTimeout(resolveTimeout, 3000))]);
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

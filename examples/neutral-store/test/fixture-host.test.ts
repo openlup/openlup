@@ -1626,3 +1626,18 @@ test('the watched dev host entry keeps the mounted-credential refusals of the di
     assert.ok(code && watched.stderr.includes(code), `same refusal code expected (${code}): ${watched.stderr}`);
   }
 });
+
+test('interactive fixture simulate refuses expired recovery links, declined attempts, and embedded actions', requiresProof, async t => {
+  const host = await start(t, fixtureArgs);
+  for (const [stateId, expectedCode] of [
+    ['checkout.recovery_link_expired', 'starter_recovery_expired'],
+    ['checkout.declined', 'storefront_fixture_outcome_refused'],
+    ['checkout.payment_form_ready', 'storefront_fixture_outcome_refused'],
+  ] as const) {
+    const { cookie, target } = await host.open(`/api/fixtures/state/${stateId}`);
+    const token = target.searchParams.get('token') ?? '';
+    const simulated = await host.action('payment.simulate', { token, outcome: 'captured' }, cookie);
+    assert.equal(simulated.ok, false, `${stateId} must refuse simulate`);
+    assert.equal(simulated.code, expectedCode, stateId);
+  }
+});

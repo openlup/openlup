@@ -59,7 +59,7 @@ const accountCopy = {
 
 const tr = (locale: Locale, key: string) =>
   ((accountCopy as Record<string, readonly [string, string]>)[key]?.[(locale as string) === 'pl' ? 1 : 0]) ?? key;
-const fmtDate = (iso: string | null | undefined, locale: Locale) => (iso ? new Date(iso).toLocaleDateString(locale) : '—');
+const fmtDate = (iso: string | null | undefined, locale: Locale) => (iso ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(iso)) : '—');
 
 export function AccountView({ config, locale, onNavigate }: { config: StoreConfig; locale: Locale; onNavigate: (p: string) => void }) {
   const [account, setAccount] = useState<AccountReadValue | null>(null);

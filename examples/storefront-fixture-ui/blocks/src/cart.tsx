@@ -119,6 +119,8 @@ export function CartView({
   const initial = useMemo(() => readSelectionState(config), [config]);
   const [cart, setCart] = useState<Cart>(initial.cart);
   const [selectionChoice, setSelectionChoice] = useState<SelectionChoice>(initial.choice);
+  const [qtyNotice, setQtyNotice] = useState<string | null>(null);
+  const [draftQty, setDraftQty] = useState<Record<string, string>>({});
   const cartRef = useRef<Cart>(cart);
   cartRef.current = cart;
 
@@ -185,13 +187,33 @@ export function CartView({
   }
 
   function updateQuantity(sku: string, rawValue: string): void {
+    setDraftQty(prev => ({ ...prev, [sku]: rawValue }));
     if (rawValue.trim() === '') return;
     const qty = Number(rawValue);
-    if (!Number.isSafeInteger(qty) || qty < 0) return;
-    const nextLines = qty === 0
-      ? cart.lines.filter(line => line.sku !== sku)
-      : cart.lines.map(line => line.sku === sku ? { ...line, quantity: qty } : line);
+    if (!Number.isSafeInteger(qty) || qty < 1) {
+      setQtyNotice(locale === 'pl'
+        ? 'Podaj całkowitą liczbę sztuk (co najmniej 1) lub użyj przycisku Usuń.'
+        : 'Enter a whole quantity of 1 or more, or use Remove.');
+      return;
+    }
+    setQtyNotice(null);
+    setDraftQty(prev => {
+      const next = { ...prev };
+      delete next[sku];
+      return next;
+    });
+    const nextLines = cart.lines.map(line => line.sku === sku ? { ...line, quantity: qty } : line);
     commitCart({ ...cart, lines: nextLines });
+  }
+
+  function removeLine(sku: string): void {
+    setQtyNotice(null);
+    setDraftQty(prev => {
+      const next = { ...prev };
+      delete next[sku];
+      return next;
+    });
+    commitCart({ ...cart, lines: cart.lines.filter(line => line.sku !== sku) });
   }
 
   async function handleRefreshQuote(): Promise<void> {
@@ -316,19 +338,25 @@ export function CartView({
                 {cart.lines.map(line => {
                   const product = config.offer.products.find(item => item.sku === line.sku);
                   return (
-                    <label key={line.sku}>
-                      <span>{product ? product.name[locale] : (locale === 'pl' ? 'Pozycja' : 'Item')}</span>
-                      <input
-                        name={line.sku}
-                        type="number"
-                        min={1}
-                        max={config.offer.maxUnits}
-                        value={line.quantity}
-                        onChange={event => updateQuantity(line.sku, event.target.value)}
-                      />
-                    </label>
+                    <div key={line.sku} className="field">
+                      <label>
+                        <span>{product ? product.name[locale] : (locale === 'pl' ? 'Pozycja' : 'Item')}</span>
+                        <input
+                          name={line.sku}
+                          type="number"
+                          min={1}
+                          max={config.offer.maxUnits}
+                          value={draftQty[line.sku] ?? String(line.quantity)}
+                          onChange={event => updateQuantity(line.sku, event.target.value)}
+                        />
+                      </label>
+                      <button type="button" onClick={() => removeLine(line.sku)}>
+                        {locale === 'pl' ? 'Usuń' : 'Remove'}
+                      </button>
+                    </div>
                   );
                 })}
+                {qtyNotice && <p className="refusal">{qtyNotice}</p>}
                 <label>
                   <span>{locale === 'pl' ? 'Tryb zakupu' : 'Purchase mode'}</span>
                   <select

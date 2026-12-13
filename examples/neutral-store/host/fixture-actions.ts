@@ -25,16 +25,21 @@ const selectionKey = (cart: Cart) => JSON.stringify({
 });
 
 export function fixtureActions(script: Script, sessionId: string, config: StoreConfig, clock: number, resumesHandoff: boolean,
-  elementSelection?: string, timeline?: string) {
+  elementSelection?: string, timeline?: string, options?: { includeCheckoutScope?: boolean; isolateOrders?: boolean }) {
+  const interactive = !elementSelection?.startsWith('scenario:');
   const cardRetry = elementSelection === 'state:checkout.declined_retry_same_attempt';
   const commands = new Map<string, { subject: string; selection?: string }>();
   type Total = { amountMinor: number; currency: string };
-  type Amounts = { total: Total; tax?: Total };
+  type Amounts = { total: Total; tax?: Total; mode?: 'one_time' | 'subscription'; cadenceDays?: number };
   const amountsOf = (value: Extract<Awaited<ReturnType<typeof fixtureQuote>>, { ok: true }>['value']): Amounts => ({
     total: value.expectedTotal,
     ...(value.taxIncluded ? {} : { tax: { amountMinor: value.taxMinor, currency: value.currency } }),
+    ...(value.mode === 'subscription'
+      ? { mode: 'subscription' as const, ...(value.cadenceDays ? { cadenceDays: value.cadenceDays } : {}) }
+      : { mode: 'one_time' as const }),
   });
   const orders = new Map<string, { subject: string; orderId: string; embedded: boolean; amounts?: Amounts }>();
+  const interactiveSnapshots = new Map<string, Snapshot>();
   const byToken = new Map<string, string>();
   const paymentCommands = new Map<string, string>();
   let priceChanged = false;
@@ -71,7 +76,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       ...(snapshot.state === 'paid_pending_activation' ? { activationPending: true } : {}),
       ...(snapshot.state === 'awaiting_authority' || snapshot.state === 'declined' ? { attemptState: attemptState(snapshot) } : {}),
       ...(!cardRetry && snapshot.action?.kind !== 'embedded' ? { sandboxPayment: true } : {}),
-      ...(includeElement && (handoff || (embedded && amounts?.tax)) ? amounts : {}),
+      ...(amounts ? amounts : {}),
       ...(includeElement && handoff ? { paymentHandoff: handoff } : {}),
     };
   }
@@ -79,6 +84,9 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   async function readOrder(orderRef: string) {
     const order = orders.get(orderRef);
     if (!order) return null;
+    if (interactive && interactiveSnapshots.has(order.orderId)) {
+      return interactiveSnapshots.get(order.orderId)!;
+    }
     const result = await script.status(order);
     return result.ok ? result.value : null;
   }
@@ -108,7 +116,9 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['offer.validate'] = async input => {
     if (quoteScriptState.quoteRefused) return refused('starter_quote_unavailable');
     const result = await quote(input.cart);
-    return result.ok && input.checkoutScope === true ? success({ ...result.value, checkoutScope }) : result;
+    return result.ok && options?.includeCheckoutScope !== false && input.checkoutScope === true
+      ? success({ ...result.value, checkoutScope })
+      : result;
   };
   if (elementSelection?.startsWith('state:account.')) {
     const effectiveTimeline = elementSelection === 'state:account.signed_in' ? timeline : elementSelection.slice('state:account.'.length);
@@ -210,7 +220,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     if (typeof input.email !== 'string' || input.email.length > config.purchase.inputLimits.email
       || !/^[\x21-\x7e]+@[\x21-\x7e]+$/u.test(input.email)) return refused('starter_email_invalid');
     if (input.termsAccepted !== true || input.termsRevision !== config.legal.revision) return refused('starter_terms_required');
-    const subject = recorded?.subject ?? input.email.trim().toLowerCase();
+    const emailSubject = input.email.trim().toLowerCase();
+    const subject = recorded?.subject ?? (options?.isolateOrders ? `${emailSubject}:${commandKey}` : emailSubject);
     const fingerprint = digest(JSON.stringify(input, (_key, value: unknown) => isRecord(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value));
     // Once admitted, the fixture script owns replay and changed-payload policy.
@@ -298,7 +309,27 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     const result = await script.pay({ subject: snapshot.subject, orderId: snapshot.orderId, commandKey,
       ...(cardRetry ? { actionKind: 'embedded' } : {}) });
     if (!result.ok) return refused(result.code);
-    const { value, replayed } = result;
+    let { value } = result;
+    const { replayed } = result;
+    if (interactive && interactiveSnapshots.has(snapshot.orderId)) {
+      const priorSnapshot = interactiveSnapshots.get(snapshot.orderId)!;
+      if (priorSnapshot.attemptStatus === 'failed' || priorSnapshot.attemptId === null) {
+        const nextAttemptId = `${priorSnapshot.orderId}-interactive-attempt-${paymentCommands.size}`;
+        const updatedSnapshot: Snapshot = {
+          ...priorSnapshot,
+          state: 'awaiting_payment',
+          attemptId: nextAttemptId,
+          attemptStatus: 'requires_action',
+          action: cardRetry
+            ? { kind: 'embedded', provider: 'fixture', actionToken: `${nextAttemptId}-action` }
+            : { kind: 'redirect', url: `https://fixture.invalid/payment/${encodeURIComponent(nextAttemptId)}` },
+        };
+        interactiveSnapshots.set(snapshot.orderId, updatedSnapshot);
+        value = updatedSnapshot;
+      } else {
+        value = priorSnapshot;
+      }
+    }
     const attempt = inlineRetry && value.attemptId ? { attemptRef: digest(value.attemptId), state: attemptState(value) } : {};
     return success({ ...present(value), ...(cardRetry ? {} : { action: value.action }), ...attempt }, replayed);
   }
@@ -313,17 +344,50 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   const simulate: ActionBinding = async (input, { commandKey }) => {
     const snapshot = await read(input);
     if (!snapshot) return unavailable();
-    const supported = script.outcomes.capabilities;
-    const outcome = input.outcome === 'refused' ? 'declined' : input.outcome === 'indeterminate' ? 'pending'
-      : input.outcome === 'captured' ? supported.find(value => value === 'activation_pending' || value === 'settled_after_element_return'
-        || value === (snapshot.attemptStatus === 'processing' ? 'settled_after_pending' : 'settled')) : undefined;
     const key = JSON.stringify([snapshot.orderId, commandKey]);
     const fingerprint = JSON.stringify([input.outcome, input.attemptRef]);
     const prior = outcomes.get(key);
     if (prior) return prior.fingerprint === fingerprint ? prior.answer : refused('starter_checkout_changed');
     if (present(snapshot).status !== 'pending_payment') return unavailable();
-    if (!outcome || !supported.includes(outcome)) return refused('storefront_fixture_outcome_refused');
     if (input.attemptRef !== undefined && (!snapshot.attemptId || digest(snapshot.attemptId) !== input.attemptRef)) return unavailable();
+    if (interactive) {
+      if (snapshot.state === 'recovery_link_expired') {
+        return refused('starter_recovery_expired');
+      }
+      if (snapshot.attemptStatus === 'failed' || cardRetry || snapshot.action?.kind === 'embedded'
+        || (input.outcome !== 'captured' && input.outcome !== 'refused' && input.outcome !== 'expired' && input.outcome !== 'indeterminate')) {
+        return refused('storefront_fixture_outcome_refused');
+      }
+      const answer = (async () => {
+        let base = snapshot;
+        if (base.attemptId === null) {
+          const paid = await script.pay({ subject: base.subject, orderId: base.orderId, commandKey });
+          if (paid.ok) base = paid.value;
+        }
+        const nextSnapshot: Snapshot = {
+          ...base,
+          attemptId: base.attemptId ?? `${base.orderId}-interactive-attempt`,
+          updatedAt: new Date(clock).toISOString(),
+          state: input.outcome === 'captured' ? 'paid'
+            : input.outcome === 'refused' ? 'declined'
+            : input.outcome === 'expired' ? 'expired'
+            : 'awaiting_authority',
+          attemptStatus: input.outcome === 'captured' ? 'succeeded'
+            : input.outcome === 'indeterminate' ? 'processing'
+            : 'failed',
+          action: input.outcome === 'indeterminate' ? base.action : null,
+        };
+        interactiveSnapshots.set(snapshot.orderId, nextSnapshot);
+        return success(present(nextSnapshot, false, true));
+      })();
+      outcomes.set(key, { fingerprint, answer });
+      return answer;
+    }
+    const supported = script.outcomes.capabilities;
+    const outcome = input.outcome === 'refused' ? 'declined' : input.outcome === 'indeterminate' ? 'pending'
+      : input.outcome === 'captured' ? supported.find(value => value === 'activation_pending' || value === 'settled_after_element_return'
+        || value === (snapshot.attemptStatus === 'processing' ? 'settled_after_pending' : 'settled')) : undefined;
+    if (!outcome || !supported.includes(outcome)) return refused('storefront_fixture_outcome_refused');
     const answer = (async () => {
       if (snapshot.attemptId === null) await script.pay({ subject: snapshot.subject, orderId: snapshot.orderId, commandKey });
       try { await script.outcomes.produce(outcome, { subject: snapshot.subject }); }
@@ -369,10 +433,12 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     async stage(state: string) {
       const result = await script.create({ subject: 'address', commandKey: state, fingerprint: state });
       if (!result.ok) throw new Error(result.code);
-      // A staged card order had no checkout submit. Freeze its seeded one-time quote once.
-      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'));
-      const seeded = product && (result.value.action?.kind === 'embedded' || cardRetry)
-        ? await quote({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+      // Freeze a deterministic baseline quote so payment-status always displays the order total (R-02).
+      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time')) ?? config.offer.products[0];
+      const mode = product?.permittedPurchaseModes.includes('one_time') ? 'one_time' : product?.permittedPurchaseModes[0];
+      const seeded = product && mode
+        ? await quote({ schemaVersion: 1, configuration: config.id, mode,
+            cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
             lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }) : undefined;
       return present(result.value, true, false, seeded?.ok ? amountsOf(seeded.value) : undefined).token!;
     },

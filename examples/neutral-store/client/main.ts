@@ -203,7 +203,7 @@ function shellFooter(context: PageContext): HTMLElement {
   const links: Array<[RouteKey, CopyKey]> = [
     ['returns', 'returns'], ['terms', 'terms'], ['support', 'support'], ['partners', 'partners'],
     ['acquisition', 'acquisition'], ['research', 'research'], ['review', 'review'],
-    ['destinations', 'destinations'], ['limits', 'limits'], ['admin', 'admin'],
+    ['destinations', 'destinations'], ['admin', 'admin'],
   ];
   return el('footer', {}, el('p', {}, context.config.brand.description[context.locale]),
     el('nav', { 'aria-label': context.t('support') },

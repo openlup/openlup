@@ -31,10 +31,27 @@ export function TermsView({ locale, returnsDays }: { locale: Locale; returnsDays
         <p className="notice">{tr(locale, 'invariantNote')}</p>
         <h2>{tr(locale, 'privacyTitle')}</h2>
         <p>{tr(locale, 'privacyBody')}</p>
-        <p>{(locale as string) === 'pl' ? `Termin zwrotu: ${returnsDays} dni.` : `Returns window: ${returnsDays} days.`}</p>
+        <p>{(locale as string) === 'pl' ? `Termin zwrotu: ${returnsDays} dni. Subskrypcję możesz pominąć lub anulować w dowolnym momencie w koncie klienta.` : `Returns window: ${returnsDays} days. You can skip or cancel a subscription anytime in your account.`}</p>
         <div className="actions">
           <a href={routes.returns[locale]}>{tr(locale, 'returnsLink')}</a>
-          <a href={routes.limits[locale]}>{tr(locale, 'limitsLink')}</a>
+          <a href={`${routes.account[locale]}#subscriptions`}>{(locale as string) === 'pl' ? 'Zarządzaj subskrypcją / anuluj' : 'Manage or cancel subscription'}</a>
+        </div>
+      </article>
+    </main>
+  );
+}
+
+export function ReturnsView({ locale, returnsDays }: { locale: Locale; returnsDays: number }) {
+  const pl = (locale as string) === 'pl';
+  return (
+    <main className="checkout-layout">
+      <article className="panel prose">
+        <h1>{pl ? 'Zwroty i wymiana' : 'Returns & Exchanges'}</h1>
+        <p>{pl ? `Możesz zwrócić nieuszkodzony produkt w ciągu ${returnsDays} dni od dostawy.` : `You may return eligible items within ${returnsDays} days of delivery.`}</p>
+        <p>{pl ? 'Aby rozpocząć zwrot lub zarządzać aktywną subskrypcją, przejdź do swojego konta.' : 'Visit your customer account to review recent orders or manage your subscription.'}</p>
+        <div className="actions">
+          <a href={routes.account[locale]}>{pl ? 'Przejdź do konta' : 'Customer account'}</a>
+          <a href={routes.terms[locale]}>{pl ? 'Regulamin' : 'Terms & Policy'}</a>
         </div>
       </article>
     </main>

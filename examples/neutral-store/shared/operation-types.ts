@@ -236,7 +236,8 @@ const nativeOrder = z.object({ orderRef: uuid, status: id, total: payable, tax: 
 const nativeCreate = nativeOrder.extend({ token: recoveryToken.optional(), paymentHandoff: handoff.optional() });
 const fixtureOrder = z.object({ ...timedOrder.shape, orderRef: fixtureOrderRef,
   status: z.enum(['pending_payment', 'paid', 'expired']), token: recoveryToken.optional(), total: payable.optional(),
-  tax: payable.optional(), paymentHandoff: handoff.optional(), sandboxPayment: z.literal(true).optional() });
+  tax: payable.optional(), mode: mode.optional(), cadenceDays: cadence.optional(),
+  paymentHandoff: handoff.optional(), sandboxPayment: z.literal(true).optional() });
 const retainedAmounts = (value: { total?: z.output<typeof payable> | undefined; tax?: z.output<typeof payable> | undefined }) =>
   value.tax === undefined || value.tax.currency === value.total?.currency;
 const taxCurrencyIssue = { path: ['tax'] };

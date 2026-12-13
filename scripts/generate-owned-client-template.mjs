@@ -59,6 +59,7 @@ export async function generateOwnedClientTemplate(directory = root, { check = fa
     ...Object.values(routes.auth),
     ...Object.values(routes.callback),
     ...Object.values(routes.repair),
+    ...Object.values(routes.returns),
     ...Object.values(routes.terms),
   ];
   if (proofDefaults.host !== undefined || !paths.includes(proofDefaults.routes.surfaces.checkout))

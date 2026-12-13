@@ -340,6 +340,7 @@ img { display: block; max-width: 100%; height: auto; }
 .products.list .product-card { display: grid; grid-template-columns: 9rem 1fr; gap: 1.25rem; align-items: center; }
 .price { font-weight: 700; font-size: 1.15rem; }
 .product-detail { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; align-items: start; }
+.field { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; margin: 0.75rem 0; }
 .prop65-warning { margin: 0.85rem 0; padding: 0.85rem 1rem; background: var(--notice-bg); border-left: 4px solid var(--notice-border); }
 
 @media (max-width: 48rem) {
