@@ -10,9 +10,10 @@ import { planAppUpgrade, applyAppUpgrade } from '@openlup/platform/lifecycle';
 
 const skeletonModule = await import(new URL('../skeleton-extract.mjs', import.meta.url).href) as {
   skeletonOwnedFiles: readonly string[];
-  projectToSkeletonSnapshot(snapshot: { version: string; files: Record<string, string> }): {
+  projectToSkeletonSnapshot(snapshot: { version: string; files: Record<string, string>; regions?: Record<string, string> }): {
     version: string;
     files: Record<string, string>;
+    regions?: Record<string, string>;
   };
 };
 const { projectToSkeletonSnapshot, skeletonOwnedFiles } = skeletonModule;
@@ -153,9 +154,12 @@ test('projectToSkeletonSnapshot upgrades _managed/ files with zero conflicts whi
   for (const rel of ownership.managed) {
     headeredFiles[rel] = await readFile(resolve(standard, rel), 'utf8');
   }
-  const fromSnap = projectToSkeletonSnapshot({ version: '1.11.0', files: headeredFiles });
+  const templateAgents = await readFile(join(starterRoot, 'AGENTS.template.md'), 'utf8');
+  const templateRegion = /^<!-- BEGIN:openlup-agent-rules -->$[\s\S]*?^<!-- END:openlup-agent-rules -->$/mu.exec(templateAgents)?.[0];
+  assert.ok(templateRegion);
+  const fromSnap = projectToSkeletonSnapshot({ version: '1.11.0', files: headeredFiles, regions: { 'AGENTS.md': templateRegion } });
   const nextRaw = { ...headeredFiles, Dockerfile: `${headeredFiles.Dockerfile}\n# upgraded\n` };
-  const toSnap = projectToSkeletonSnapshot({ version: '1.12.0', files: nextRaw });
+  const toSnap = projectToSkeletonSnapshot({ version: '1.12.0', files: nextRaw, regions: { 'AGENTS.md': templateRegion } });
 
   // Customize merchant-owned package.json and owned/copy.ts
   const { writeFile, realpath } = await import('node:fs/promises');

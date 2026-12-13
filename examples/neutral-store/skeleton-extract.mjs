@@ -240,10 +240,8 @@ async function buildConsolidatedOwnedFile(source, targetBundle, sourceFiles) {
   return `${header ? `${header}\n\n` : ''}${bodies.join('\n\n')}\n`;
 }
 
-function skeletonAgentsMd() {
+function skeletonAgentRulesBlock() {
   return [
-    '# Agent guide for the thin storefront skeleton',
-    '',
     '<!-- BEGIN:openlup-agent-rules -->',
     '## OpenLup rules',
     '',
@@ -252,6 +250,14 @@ function skeletonAgentsMd() {
     '- **Keep the engine in `@openlup/*`.** Never edit `node_modules/@openlup/` or `_managed/` — engine upgrades overwrite `_managed/` cleanly only when left untouched.',
     '- **Two-layer security model.** `eslint.config.mjs` (`createStorefrontEslintConfig`) is a fast-feedback DX guardrail for `owned/client/src/`. The hard security boundary for untrusted storefronts is the external `--target-url` publish gate run from a pristine runner.',
     '<!-- END:openlup-agent-rules -->',
+  ].join('\n');
+}
+
+function skeletonAgentsMd() {
+  return [
+    '# Agent guide for the thin storefront skeleton',
+    '',
+    skeletonAgentRulesBlock(),
     '',
     '## Repository layout',
     '',
@@ -501,7 +507,11 @@ export function projectToSkeletonSnapshot(snapshot) {
     managed: managedPaths,
     generated: rawOwnership.generated ?? [],
   }, null, 2) + '\n';
-  return { ...snapshot, files: projected };
+  return {
+    ...snapshot,
+    files: projected,
+    ...(snapshot.regions ? { regions: { ...snapshot.regions, 'AGENTS.md': skeletonAgentRulesBlock() } } : {}),
+  };
 }
 
 export async function extractSkeleton({ source, target, provenance, application, readManagedFile }) {

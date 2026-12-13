@@ -48,7 +48,7 @@ node _managed/client-unit.mjs build:fixture
 
 ## Move an existing starter store
 
-1. Upgrade your existing store to starter `1.13.0` or later (`./lifecycle upgrade --to 1.13.0`) and verify `.starter-origin.json` reports `setVersion` `>= 1.13.0`.
+1. Upgrade your existing store to starter `1.13.0` or later (`./lifecycle upgrade --to 1.13.0`) and verify `.starter-origin.json` reports `upgrade.to` `>= 1.13.0` (or `setVersion` `>= 1.13.0` when originally extracted from `1.13.0+`).
 2. Extract a fresh thin skeleton beside your current store (`./lifecycle scaffold skeleton ../my-store-skeleton`).
 3. Port your customizations from the previous `owned/*` files into the 8 consolidated `owned/*` files:
    - `owned/store.config.ts`: store, renewal, quote, acquisition addresses, and subscription editing configuration.
