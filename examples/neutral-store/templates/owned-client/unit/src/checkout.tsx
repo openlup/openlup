@@ -260,7 +260,7 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
         <label className="consent" hidden={review.previewOnly || (!displayQuote && (review.kind === 'idle' || review.kind === 'loading'))}>
           <input ref={consent} type="checkbox" name="termsAccepted" {...{ [attribute.field]: field.terms_accepted }} />
           <span>{cart.mode === 'subscription' && displayQuote
-            ? <>I authorize recurring renewal charges ({displayAmount(displayQuote.secondTotalMinor ?? displayQuote.totalMinor, displayQuote.currency, locale)} every {cart.cadenceDays ?? config.offer.defaultCadenceDays} days, next charge {new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(Date.now() + (cart.cadenceDays ?? config.offer.defaultCadenceDays) * 86_400_000))}) and accept the <a href={routes.terms[locale]}>store’s terms</a>.</>
+            ? <>I authorize recurring renewal charges ({displayAmount(typeof displayQuote.secondTotalMinor === 'number' ? displayQuote.secondTotalMinor : displayQuote.totalMinor, displayQuote.currency, locale)} every {cart.cadenceDays ?? config.offer.defaultCadenceDays} days, next charge {new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(Date.now() + (cart.cadenceDays ?? config.offer.defaultCadenceDays) * 86_400_000))}) and accept the <a href={routes.terms[locale]}>store’s terms</a>.</>
             : <>I accept the <a href={routes.terms[locale]}>store’s terms</a>.</>}</span>
         </label>
         <div className="actions">
