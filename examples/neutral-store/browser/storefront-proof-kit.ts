@@ -156,7 +156,7 @@ export async function loadProofConfigurations(
       throw targetRefusal(
         'starter_target_config_unavailable',
         `GET ${parsedOrigin.origin}/api/config failed (${error instanceof Error ? error.message : String(error)}).`,
-        'Fetching /api/config from --target-url failed with a non-success HTTP status.',
+        'Fetching /api/config from --target-url failed or returned a non-success HTTP status.',
         'Ensure the target storefront responds HTTP 200 on /api/config.',
       );
     }
@@ -164,7 +164,7 @@ export async function loadProofConfigurations(
       throw targetRefusal(
         'starter_target_config_unavailable',
         `GET ${parsedOrigin.origin}/api/config returned HTTP ${response.status}.`,
-        'Fetching /api/config from --target-url failed with a non-success HTTP status.',
+        'Fetching /api/config from --target-url failed or returned a non-success HTTP status.',
         'Ensure the target storefront responds HTTP 200 on /api/config.',
       );
     }
@@ -188,6 +188,14 @@ export async function loadProofConfigurations(
           }
           chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
         }
+      } catch (error) {
+        if (isRecord(error) && error.code === 'starter_target_config_too_large') throw error;
+        throw targetRefusal(
+          'starter_target_config_unavailable',
+          `GET ${parsedOrigin.origin}/api/config stream failed (${error instanceof Error ? error.message : String(error)}).`,
+          'Fetching /api/config from --target-url failed or returned a non-success HTTP status.',
+          'Ensure the target storefront responds HTTP 200 on /api/config.',
+        );
       } finally {
         reader.releaseLock();
       }

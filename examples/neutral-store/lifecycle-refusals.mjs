@@ -249,7 +249,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     recheck: 'Run the external storefront proof again with the intended target origin or --allow-local-target.',
   },
   starter_target_config_unavailable: {
-    cause: 'Fetching /api/config from --target-url failed with a non-success HTTP status.',
+    cause: 'Fetching /api/config from --target-url failed or returned a non-success HTTP status.',
     fix: 'Ensure the target storefront responds HTTP 200 on /api/config.',
     recheck: 'Run the external storefront proof again.',
   },

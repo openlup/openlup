@@ -333,8 +333,16 @@ test('external proof postgres creates .context when absent and ships full routes
     await assert.rejects(() => loadProofConfigurations(root, 'http://10.0.0.1', { allowLocal: false }), /starter_proof_target_url_private/u);
     await assert.rejects(() => { mode = 'http500'; return loadProofConfigurations(root, origin, { allowLocal: true }); }, /starter_target_config_unavailable/u);
     await assert.rejects(() => { mode = 'badpayload'; return loadProofConfigurations(root, origin, { allowLocal: true }); }, /starter_target_config_invalid/u);
-    await assert.rejects(() => { mode = 'redirect'; return loadProofConfigurations(root, origin, { allowLocal: true }); });
-    await assert.rejects(() => { mode = 'hang'; return loadProofConfigurations(root, origin, { allowLocal: true, timeoutMs: 150 }); });
+    await assert.rejects(() => { mode = 'redirect'; return loadProofConfigurations(root, origin, { allowLocal: true }); }, (err: unknown) => {
+      assert.match(String(err), /starter_target_config_unavailable/u);
+      assert.equal(typeof (err as Record<string, unknown>).observed, 'string');
+      return true;
+    });
+    await assert.rejects(() => { mode = 'hang'; return loadProofConfigurations(root, origin, { allowLocal: true, timeoutMs: 150 }); }, (err: unknown) => {
+      assert.match(String(err), /starter_target_config_unavailable/u);
+      assert.equal(typeof (err as Record<string, unknown>).observed, 'string');
+      return true;
+    });
     await assert.rejects(() => { mode = 'oversized'; return loadProofConfigurations(root, origin, { allowLocal: true }); }, /starter_target_config_too_large/u);
     const cliConfigInvalid = await new Promise<{ status: number | null; stderr: string }>((resolveRun, rejectRun) => {
       const child = spawn(process.execPath, [
