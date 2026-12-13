@@ -214,7 +214,7 @@ export function ConfiguratorView({
             </div>
             {snapshot.quote.recurringTotal && (
               <div>
-                <dt>{locale === 'pl' ? 'Kolejna dostawa' : 'Next delivery'}</dt>
+                <dt>{locale === 'pl' ? 'Kwota odnowienia' : 'Renewal price'}</dt>
                 <dd>{formatAmount(snapshot.quote.recurringTotal, { locale })}</dd>
               </div>
             )}

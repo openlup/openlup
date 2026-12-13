@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { continuePaymentTarget, continuationMessage } from '@starter/shared/checkout-browser';
 import type {
@@ -19,7 +19,7 @@ const reviewCopy = {
   loading: 'Checking your total…',
   refresh: 'The total changed. Review it and accept the terms again.',
   unavailable: 'A total is unavailable. Check your cart and details, then try again.',
-  second: 'Next delivery',
+  second: 'Renewal price',
 };
 
 function readCart(config: StoreConfig) {
@@ -63,33 +63,65 @@ function lineProductLabel(products: StoreConfig['offer']['products'], sku: strin
   return matched ? matched.name[locale] : 'Selected item';
 }
 
-function Summary({ quote, products, locale }: {
-  quote: NonNullable<ReviewSnapshot['quote']>; products: StoreConfig['offer']['products']; locale: Locale;
+function consentScopeKey(
+  cart: Cart,
+  buyer: ReviewBuyer,
+  quote: ReviewSnapshot['quote'],
+  disclosure: ReviewSnapshot['disclosure'],
+): string {
+  return JSON.stringify({
+    cart,
+    buyer,
+    quote: quote ? {
+      totalMinor: quote.totalMinor,
+      secondTotalMinor: quote.secondTotalMinor ?? null,
+      taxMinor: quote.taxMinor ?? null,
+      shippingMinor: quote.shippingMinor,
+      currency: quote.currency,
+    } : null,
+    disclosure: disclosure ? {
+      disclosureVersion: disclosure.disclosureVersion,
+      renderedDisclosure: disclosure.renderedDisclosure,
+    } : null,
+  });
+}
+
+function Summary({ quote, products, locale, cadenceDays }: {
+  quote: NonNullable<ReviewSnapshot['quote']>; products: StoreConfig['offer']['products']; locale: Locale; cadenceDays: number | null;
 }) {
   const money = (minor: number) => displayAmount(minor, quote.currency, locale);
+  const nextChargeDate = cadenceDays
+    ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(
+        new Date(Date.now() + cadenceDays * 86_400_000))
+    : null;
   return <section className="summary" aria-label="Order summary">
     <h2>Order summary</h2>
     <ul>{quote.lines.map(line => <li key={line.sku}>{line.quantity} × {lineProductLabel(products, line.sku, locale)}</li>)}</ul>
     <dl>
+      {quote.discountMinor > 0 && <div data-quote-discount=""><dt>Discount</dt><dd>-{money(quote.discountMinor)}</dd></div>}
       <div data-quote-shipping=""><dt>Shipping</dt><dd>{money(quote.shippingMinor)}</dd></div>
       {quote.taxMinor !== undefined && <div {...{ [attribute.value]: valueAnchor.tax_amount }}><dt>{quote.taxIncluded === false ? 'Tax' : 'Tax included'}</dt><dd>{money(quote.taxMinor)}</dd></div>}
+      {quote.taxMinor === undefined && quote.taxIncluded === false && <div data-tax-pending-address=""><dt>Tax</dt><dd>Calculated after address</dd></div>}
       <div className="payable-total" {...{ [attribute.value]: valueAnchor.payable_total }}><dt>Total</dt><dd>{money(quote.totalMinor)}</dd></div>
       {typeof quote.secondTotalMinor === 'number' && <div {...{ [attribute.value]: valueAnchor.recurring_total }}><dt>{reviewCopy.second}</dt><dd>{money(quote.secondTotalMinor)}</dd></div>}
+      {nextChargeDate && <div data-next-charge-date=""><dt>Next charge date</dt><dd>{nextChargeDate}</dd></div>}
     </dl>
   </section>;
 }
 
 /** The review the flow presents: loading, a refresh request, a refusal, a display-only estimate or a payable total. */
-function Review({ review, products, locale }: { review: ReviewSnapshot; products: StoreConfig['offer']['products']; locale: Locale }) {
+function Review({ review, displayQuote, products, locale, cadenceDays }: {
+  review: ReviewSnapshot; displayQuote?: ReviewSnapshot['quote']; products: StoreConfig['offer']['products']; locale: Locale; cadenceDays: number | null;
+}) {
   const copy = reviewCopy;
   let shown: ReactNode = null;
   switch (review.kind) {
-    case 'loading': shown = <p>{copy.loading}</p>; break;
+    case 'loading': shown = <>{displayQuote && <Summary quote={displayQuote} products={products} locale={locale} cadenceDays={cadenceDays} />}<p>{copy.loading}</p></>; break;
     case 'refresh_required': shown = <p>{copy.refresh}</p>; break;
     case 'unavailable': shown = <p data-refusal-code={review.code}>{copy.unavailable}</p>; break;
-    case 'estimate': shown = <>{review.quote && <Summary quote={review.quote} products={products} locale={locale} />}
+    case 'estimate': shown = <>{review.quote && <Summary quote={review.quote} products={products} locale={locale} cadenceDays={cadenceDays} />}
       <p>Checkout requires the installed store host.</p></>; break;
-    case 'ready': shown = review.quote && <Summary quote={review.quote} products={products} locale={locale} />; break;
+    case 'ready': shown = review.quote && <Summary quote={review.quote} products={products} locale={locale} cadenceDays={cadenceDays} />; break;
     case 'idle': break;
   }
   return <div aria-live="polite" data-checkout-quote-summary="">{shown}{review.notice && <p>{copy.refresh}</p>}</div>;
@@ -127,6 +159,8 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
   const panel = useRef<HTMLElement>(null);
   const paymentRegion = useRef<HTMLDivElement>(null);
   const paymentHeading = useRef<HTMLHeadingElement>(null);
+  const pendingConsentKey = useRef<string | null>(null);
+  const lastReady = useRef<{ quote: NonNullable<ReviewSnapshot['quote']>; disclosure: ReviewSnapshot['disclosure'] } | null>(null);
   const [flow, snapshot] = useCheckoutFlow(() => createCheckoutFlow({
     config, locale, money: minor => displayAmount(minor, config.market.currency, locale),
     cancelPath: `${routes.account[locale]}#subscriptions`, entry: { kind: 'checkout', mode: cart.mode }, sandboxPayments,
@@ -136,55 +170,41 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
   }));
   const text = (key: CheckoutContinuationText) => continuationMessage(key, locale, config.purchase.attemptLimits.windowMs);
   const { review } = snapshot;
+  if (review.kind === 'ready' && review.quote) lastReady.current = { quote: review.quote, disclosure: review.disclosure };
+  else if (review.kind === 'unavailable') lastReady.current = null;
+  const displayQuote = review.quote ?? (review.kind === 'loading' ? lastReady.current?.quote : undefined);
+  const displayDisclosure = review.disclosure ?? (review.kind === 'loading' ? lastReady.current?.disclosure ?? null : null);
+  const displayedRef = useRef<{ quote: ReviewSnapshot['quote']; disclosure: ReviewSnapshot['disclosure'] }>({
+    quote: displayQuote,
+    disclosure: displayDisclosure,
+  });
+  displayedRef.current = { quote: displayQuote, disclosure: displayDisclosure };
 
-  useEffect(() => listen(flow, form.current!, consent, cart), [cart, flow]);
+  useEffect(() => listen(flow, form.current!, consent, cart, pendingConsentKey, displayedRef), [cart, flow]);
   usePresentedReview(flow, review, consent);
-  useEffect(() => {
-    if (review.kind !== 'ready' || !review.quote) return;
-    try {
-      const raw = sessionStorage.getItem('openlup.cartConsent');
-      if (!raw) return;
-      sessionStorage.removeItem('openlup.cartConsent');
-      const parsed = JSON.parse(raw) as {
-        cartKey?: string;
-        locale?: string;
-        currency?: string;
-        totalFormatted?: string;
-        taxFormatted?: string | null;
-        taxBasis?: string;
-        recurringFormatted?: string | null;
-        termsRevision?: string;
-        validUntil?: string;
-      };
-      const expectedKey = JSON.stringify({
-        configuration: cart.configuration,
-        mode: cart.mode,
-        cadenceDays: cart.cadenceDays,
-        lines: cart.lines,
-      });
-      if (parsed.cartKey !== expectedKey || parsed.locale !== locale) return;
-      if (parsed.currency !== review.quote.currency) return;
-      if (parsed.totalFormatted !== displayAmount(review.quote.totalMinor, review.quote.currency, locale)) return;
-      const expectedTaxFormatted = review.quote.taxMinor !== undefined
-        ? displayAmount(review.quote.taxMinor, review.quote.currency, locale)
-        : null;
-      if (parsed.taxFormatted !== expectedTaxFormatted) return;
-      const expectedTaxBasis = review.quote.taxIncluded === false ? 'tax_exclusive' : 'tax_inclusive';
-      if (parsed.taxBasis !== expectedTaxBasis) return;
-      const expectedRecurringFormatted = typeof review.quote.secondTotalMinor === 'number'
-        ? displayAmount(review.quote.secondTotalMinor, review.quote.currency, locale)
-        : null;
-      if (parsed.recurringFormatted !== expectedRecurringFormatted) return;
-      if (typeof parsed.termsRevision !== 'string' || parsed.termsRevision === '' || parsed.termsRevision !== config.legal.revision) return;
-      if (typeof parsed.validUntil !== 'string' || parsed.validUntil === '') return;
-      const validTime = Date.parse(parsed.validUntil);
-      if (!Number.isFinite(validTime) || validTime <= Date.now()) return;
-      if (consent.current) consent.current.checked = true;
-      flow.setConsent(review.revision, true);
-    } catch {
-      // Ignore invalid or inaccessible session storage state.
+  useLayoutEffect(() => {
+    if (!pendingConsentKey.current || !form.current) return;
+    if (review.notice || review.kind === 'unavailable' || review.kind === 'refresh_required') {
+      pendingConsentKey.current = null;
+      return;
     }
-  }, [cart, config.legal.revision, flow, locale, review.kind, review.quote, review.revision]);
+    if (review.kind !== 'loading' && review.kind !== 'ready') return;
+    const expected = consentScopeKey(
+      cart,
+      readBuyer(form.current),
+      review.kind === 'ready' ? review.quote : displayedRef.current.quote,
+      review.kind === 'ready' ? review.disclosure : displayedRef.current.disclosure,
+    );
+    if (pendingConsentKey.current !== expected) {
+      pendingConsentKey.current = null;
+      return;
+    }
+    if (consent.current) consent.current.checked = true;
+    if (review.kind === 'ready') {
+      pendingConsentKey.current = null;
+      if (!review.consent) flow.setConsent(review.revision, true);
+    }
+  }, [cart, flow, review.clears, review.consent, review.disclosure, review.kind, review.notice, review.quote, review.revision]);
   const view = snapshot.checkout;
   const focus = view?.panel.focus ?? 0;
   useEffect(() => { if (focus > 0) panel.current?.focus(); }, [focus]);
@@ -229,16 +249,19 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
           </label>)}
         </div>
         {/* Present the reviewed total and tax breakdown before recurring disclosure, consent, and submission in DOM and visual order. */}
-        {content.kind !== 'card' && <Review review={review} products={config.offer.products} locale={locale} />}
-        {review.kind === 'ready' && review.disclosure && <section aria-label="Subscription renewal terms" data-rosca-disclosure=""
-          data-disclosure-version={review.disclosure.disclosureVersion} data-disclosure-bytes={review.disclosure.byteLength}
-          data-pricing-mode={review.disclosure.pricingMode}>
+        {content.kind !== 'card' && <Review review={review} displayQuote={displayQuote} products={config.offer.products} locale={locale} cadenceDays={cart.mode === 'subscription' ? (cart.cadenceDays ?? config.offer.defaultCadenceDays) : null} />}
+        {(review.kind === 'ready' || review.kind === 'loading') && displayDisclosure && <section aria-label="Subscription renewal terms" data-rosca-disclosure=""
+          data-disclosure-version={displayDisclosure.disclosureVersion} data-disclosure-bytes={displayDisclosure.byteLength}
+          data-pricing-mode={displayDisclosure.pricingMode}>
           <h2>Subscription renewal terms</h2>
-          <p data-rosca-disclosure-text="">{review.disclosure.renderedDisclosure}</p>
+          <p data-rosca-disclosure-text="">{displayDisclosure.renderedDisclosure}</p>
+          <p className="small"><a href={`${routes.account[locale]}#subscriptions`}>Manage or cancel subscription in your account</a></p>
         </section>}
-        <label className="consent" hidden={review.previewOnly}>
+        <label className="consent" hidden={review.previewOnly || (!displayQuote && (review.kind === 'idle' || review.kind === 'loading'))}>
           <input ref={consent} type="checkbox" name="termsAccepted" {...{ [attribute.field]: field.terms_accepted }} />
-          I accept the <a href={routes.terms[locale]}>store’s terms</a>.
+          <span>{cart.mode === 'subscription' && displayQuote
+            ? <>I authorize recurring renewal charges ({displayAmount(typeof displayQuote.secondTotalMinor === 'number' ? displayQuote.secondTotalMinor : displayQuote.totalMinor, displayQuote.currency, locale)} every {cart.cadenceDays ?? config.offer.defaultCadenceDays} days, next charge {new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(Date.now() + (cart.cadenceDays ?? config.offer.defaultCadenceDays) * 86_400_000))}) and accept the <a href={routes.terms[locale]}>store’s terms</a>.</>
+            : <>I accept the <a href={routes.terms[locale]}>store’s terms</a>.</>}</span>
         </label>
         <div className="actions">
           {/* A stale review leaves Place order enabled: placing reads a fresh review, which the buyer accepts again. */}
@@ -288,7 +311,14 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
  * is left. Details already reviewed, or being reviewed, are not reviewed again, so leaving a field does not withdraw
  * assent given meanwhile. The consent control records assent for the review on screen.
  */
-function listen(flow: CheckoutFlow, form: HTMLFormElement, consent: { current: HTMLInputElement | null }, cart: Cart) {
+function listen(
+  flow: CheckoutFlow,
+  form: HTMLFormElement,
+  consent: { current: HTMLInputElement | null },
+  cart: Cart,
+  pendingConsentKey: { current: string | null },
+  displayedRef: { current: { quote: ReviewSnapshot['quote']; disclosure: ReviewSnapshot['disclosure'] } },
+) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reviewed: string | undefined;
   const input = () => ({ cart, buyer: readBuyer(form) });
@@ -305,13 +335,22 @@ function listen(flow: CheckoutFlow, form: HTMLFormElement, consent: { current: H
   };
   const typed = (event: Event) => {
     if (terms(event)) return;
+    pendingConsentKey.current = null;
     void flow.updateReview(input(), { refresh: false });
     clearTimeout(timer);
     timer = form.checkValidity() ? setTimeout(review, 250) : undefined;
   };
   const changed = (event: Event) => {
-    if (terms(event)) flow.setConsent(flow.getSnapshot().review.revision, consent.current?.checked === true);
-    else review();
+    if (terms(event)) {
+      const snapshotReview = flow.getSnapshot().review;
+      const accepted = consent.current?.checked === true;
+      pendingConsentKey.current = accepted && snapshotReview.kind !== 'ready'
+        ? consentScopeKey(cart, readBuyer(form), displayedRef.current.quote, displayedRef.current.disclosure)
+        : null;
+      flow.setConsent(snapshotReview.revision, accepted);
+    } else {
+      review();
+    }
   };
   form.addEventListener('input', typed);
   form.addEventListener('change', changed);

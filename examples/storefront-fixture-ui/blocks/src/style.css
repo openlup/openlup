@@ -119,6 +119,11 @@ a {
   text-underline-offset: 0.2em;
 }
 
+[data-rosca-disclosure] a {
+  display: inline-block;
+  max-width: 100%;
+}
+
 button,
 input,
 select,

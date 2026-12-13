@@ -10,6 +10,7 @@ export type GovernedSubscriptionPolicyErrorCode =
   | "subscription_intro_or_trial_unsupported"
   | "subscription_disclosure_required"
   | "subscription_disclosure_too_large"
+  | "subscription_disclosure_mismatch"
   | "subscription_active_reprice_forbidden";
 
 export class GovernedSubscriptionPolicyError extends Error {
@@ -71,6 +72,9 @@ const utf8Encoder = new TextEncoder();
 export function assertSubscriptionDisclosure(input: {
   disclosureVersion: unknown;
   renderedDisclosure: unknown;
+  expectedVersion?: string | undefined;
+  expectedDisclosure?: string | undefined;
+  allowedDisclosures?: readonly string[] | undefined;
 }): ValidatedSubscriptionDisclosure {
   if (typeof input.disclosureVersion !== "string") {
     throw new GovernedSubscriptionPolicyError("subscription_disclosure_required");
@@ -88,6 +92,15 @@ export function assertSubscriptionDisclosure(input: {
   }
   if (byteLength > MAX_SUBSCRIPTION_DISCLOSURE_BYTES) {
     throw new GovernedSubscriptionPolicyError("subscription_disclosure_too_large");
+  }
+  if (input.expectedVersion !== undefined && disclosureVersion !== input.expectedVersion) {
+    throw new GovernedSubscriptionPolicyError("subscription_disclosure_mismatch");
+  }
+  if (input.expectedDisclosure !== undefined && input.renderedDisclosure !== input.expectedDisclosure) {
+    throw new GovernedSubscriptionPolicyError("subscription_disclosure_mismatch");
+  }
+  if (input.allowedDisclosures !== undefined && !input.allowedDisclosures.includes(input.renderedDisclosure)) {
+    throw new GovernedSubscriptionPolicyError("subscription_disclosure_mismatch");
   }
   return { disclosureVersion, renderedDisclosure: input.renderedDisclosure, byteLength };
 }

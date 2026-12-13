@@ -319,8 +319,8 @@ export function deriveQuotePresentation(
       showTotals: false,
     };
   }
-  if (snapshot.status === 'current' && quote && reason === null) {
-    if (quote.mode === 'subscription' && !snapshot.consentAccepted) {
+  if (snapshot.status === 'current' && quote && (reason === null || reason === 'tax_calculated_at_address')) {
+    if ((quote.mode === 'subscription' || quote.recurringTotal !== null || quote.disclosures.length > 0) && !snapshot.consentAccepted) {
       return { anchor: state.consent_required, offers: [action.proceed_to_checkout], transportError: false, showTotals: true };
     }
     return {

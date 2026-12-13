@@ -529,6 +529,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     const selection = await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
     const ownedClient = identity.build.clients.find(client => client.name === 'owned');
     expect(selection?.headers()[clientBuildHeader]).toBe(`owned:${ownedClient?.digest}`);
+    await input(field.terms_accepted).check();
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
     const quote = page.waitForRequest(request => request.url().endsWith(actionPath('offer.validate'))
       && request.postDataJSON().email === 'scaffold@example.test');
@@ -931,6 +932,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
         await route.fulfill({ status: 409, json: { ok: false, code: 'starter_quote_refresh_required' } });
       });
       await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+      await page.locator(`[${attribute.field}="${field.terms_accepted}"]`).check();
       await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
       const reviewed = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
         && response.request().postDataJSON().postalCode === '00-001');
@@ -1287,6 +1289,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     await page.setViewportSize({ width: 320, height: 900 });
 
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    await page.locator(`[${storefrontAnchor.attribute.field}="${storefrontAnchor.field.terms_accepted}"]`).check();
     await page.locator(`[${attribute.action}="${storefrontAnchor.action.proceed_to_checkout}"]`).click();
     await fillCheckoutByKeyboard(page, `rosca-reflow-${randomUUID()}@example.test`);
     await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
@@ -1337,6 +1340,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
       && response.request().postDataJSON().postalCode === '00-001');
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    await page.locator(consentSelector).check();
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
     await fillCheckoutByKeyboard(page, `terms-sub-${randomUUID()}@example.test`);
     const q2 = (await (await subReply).json()).value;
@@ -1529,6 +1533,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
       const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
         && response.request().postDataJSON().postalCode === '00-001');
       await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+      await page.locator(`[${attribute.field}="${field.terms_accepted}"]`).check();
       await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
       await fillCheckoutByKeyboard(page, `defect-sub-${randomUUID()}@example.test`);
       const subQuote = (await (await subReply).json()).value;

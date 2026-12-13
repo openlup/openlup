@@ -106,6 +106,24 @@ test('ROSCA/ARL disclosure helper builds compliant inline text and enforces 1..6
     () => assertSubscriptionDisclosure({ disclosureVersion: 'v1', renderedDisclosure: 'x'.repeat(MAX_SUBSCRIPTION_DISCLOSURE_BYTES + 1) }),
     (error: unknown) => error instanceof GovernedSubscriptionPolicyError && error.code === 'subscription_disclosure_too_large',
   );
+  assert.throws(
+    () => assertSubscriptionDisclosure({
+      disclosureVersion: 'rosca-arl-v1:stale',
+      renderedDisclosure: disclosure.renderedDisclosure,
+      expectedVersion: disclosure.disclosureVersion,
+      allowedDisclosures: [disclosure.renderedDisclosure],
+    }),
+    (error: unknown) => error instanceof GovernedSubscriptionPolicyError && error.code === 'subscription_disclosure_mismatch',
+  );
+  assert.throws(
+    () => assertSubscriptionDisclosure({
+      disclosureVersion: disclosure.disclosureVersion,
+      renderedDisclosure: disclosure.renderedDisclosure.replace('$34.00', '$1.00'),
+      expectedVersion: disclosure.disclosureVersion,
+      allowedDisclosures: [disclosure.renderedDisclosure],
+    }),
+    (error: unknown) => error instanceof GovernedSubscriptionPolicyError && error.code === 'subscription_disclosure_mismatch',
+  );
 });
 
 test('lifecycle-notices renders enrollment confirmation and cancellation confirmation emails to starter mailbox', async () => {

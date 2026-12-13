@@ -322,12 +322,15 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     });
   };
 
+  const canRecordConsent = (quote: QuoteView): boolean =>
+    quote.notAcceptableReason === null || quote.notAcceptableReason === "tax_calculated_at_address";
+
   const setConsent = (accepted: boolean): QuoteSessionSnapshot => {
     if (disposed) return snapshot;
     checkExpiry();
     if (!accepted) {
       if (!snapshot.consentAccepted) return snapshot;
-      if (snapshot.status === "current" && snapshot.quote && snapshot.quote.notAcceptableReason === null) {
+      if (snapshot.status === "current" && snapshot.quote && canRecordConsent(snapshot.quote)) {
         const flags = evaluateSubmit(snapshot.quote, false, snapshot.status);
         return emit({
           ...snapshot,
@@ -346,7 +349,7 @@ export function createQuoteSession<TRequest>(bindings: QuoteSessionBindings<TReq
     if (
       !snapshot.quote
       || snapshot.status !== "current"
-      || snapshot.quote.notAcceptableReason !== null
+      || !canRecordConsent(snapshot.quote)
       || !hasCompleteSubscriptionTerms(snapshot.quote)
     ) {
       return snapshot;

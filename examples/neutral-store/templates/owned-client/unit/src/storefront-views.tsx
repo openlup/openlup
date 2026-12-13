@@ -154,6 +154,11 @@ export function ProductView({ config, locale, products, slug, selections, catalo
             {t.subscribeOption}: <span {...{ [attribute.value]: 'recurring_total' }}>
               {new Intl.NumberFormat(locale, { style: 'currency', currency: subOffer.priceCurrency }).format(Number(subOffer.recurringPrice ?? subOffer.price))}
             </span> {(locale as string) === 'pl' ? 'za sztukę' : 'per unit'} / {subOffer.billingDurationDays ?? config.offer.defaultCadenceDays} {t.days}
+            {config.quote.acquisition.enabled && config.quote.acquisition.initialDiscountBps > 0
+              ? ((locale as string) === 'pl'
+                ? ` (pierwsze zamówienie z rabatem ${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% w koszyku)`
+                : ` (${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% first-order discount in cart)`)
+              : ''}
           </p>
         )}
         <div className="field"><label htmlFor="product-quantity">{t.quantity}</label><input id="product-quantity" type="number" min={minimum} max={config.offer.maxUnits} value={qtyText} onChange={e => setQtyText(e.target.value)} /></div>

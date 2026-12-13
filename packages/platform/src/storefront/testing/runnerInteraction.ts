@@ -156,6 +156,10 @@ export function createPageInteraction(input: {
     pageOperation("navigate");
     await page.navigate(entryPath);
     if (scenario.budget.creates === 0) return true;
+    if (typeof buyer.terms_accepted === "boolean") {
+      const preConsent = await fillField(step, "terms_accepted", buyer.terms_accepted, "best_effort");
+      if (preConsent !== "filled" && preConsent !== "skipped") return false;
+    }
     return await perform("proceed_to_checkout", step) && await fillDetails(step, edit);
   };
 

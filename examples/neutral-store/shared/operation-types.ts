@@ -490,9 +490,11 @@ export function checkoutQuoteReview(quote: {
   if (!isRecord(total) || total.amountMinor !== quote.totalMinor || total.currency !== quote.currency) return;
   const acceptance = quote.quoteAcceptance;
   const policy = quote.acquisitionTerms === undefined ? undefined : acquisitionTermsSchema.safeParse(quote.acquisitionTerms);
-  const validUntil = policy && typeof quote.validUntil === 'string' ? Date.parse(quote.validUntil) : Infinity;
+  const validUntil = typeof quote.validUntil === 'string' && quote.validUntil.trim() !== ''
+    ? Date.parse(quote.validUntil)
+    : Date.now() + 15 * 60_000;
+  if (!Number.isFinite(validUntil) || validUntil <= Date.now()) return;
   if (policy ? !policy.success || typeof acceptance !== 'string' || !acceptance.trim()
-    || !Number.isFinite(validUntil) || validUntil <= Date.now()
     || typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0
     : acceptance !== null) return;
   return { acceptance: typeof acceptance === 'string' ? acceptance : null, validUntil,
