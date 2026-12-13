@@ -9,7 +9,7 @@ import './style.css';
 import { AccountView } from './account';
 import { AuthView } from './auth';
 import { PaymentRepairView } from './payment-repair';
-import { TermsView } from './terms';
+import { ReturnsView, TermsView } from './terms';
 import { CartView } from './cart';
 import { CheckoutView } from './checkout';
 import { ConfiguratorView } from './configurator';
@@ -46,7 +46,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   const offersBySku = initialSsr?.offersBySku;
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
-    if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'terms'].includes(route.key)) return true;
+    if (['home', 'catalog', 'product', 'account', 'auth', 'callback', 'repair', 'returns', 'terms'].includes(route.key)) return true;
     return config.market.locales.some(item =>
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
       || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`);
@@ -71,41 +71,60 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     const header = <StoreHeader config={config} locale={locale} />;
     let body: React.ReactElement;
     let isSsr = false;
+    let pageTitle = config.brand.name;
+    const pl = locale === 'pl';
     if (route.key === 'home') {
       isSsr = true;
+      pageTitle = `${config.copy.heroTitle[locale]} — ${config.brand.name}`;
       body = <HomeView config={config} locale={locale} products={products} catalogueError={catalogueError} />;
     } else if (route.key === 'catalog') {
       isSsr = true;
+      pageTitle = `${pl ? 'Katalog' : 'Catalog'} — ${config.brand.name}`;
       body = <CatalogView config={config} locale={locale} products={products} catalogueError={catalogueError} />;
     } else if (route.key === 'product') {
       isSsr = true;
       const slug = route.slug ?? '';
       const skuSelection = new URLSearchParams(location.search).getAll('sku');
       const matched = skuSelection.length <= 1 ? selectProduct(products, slug, skuSelection[0] ?? null) : undefined;
+      pageTitle = `${matched ? matched.name[locale] : (pl ? 'Nie znaleziono produktu' : 'Product not found')} — ${config.brand.name}`;
       body = <ProductView key={`${slug}:${location.search}`} config={config} locale={locale} products={products} slug={slug}
         selections={skuSelection} catalogueError={catalogueError} offers={matched ? offersBySku?.[matched.sku] : undefined} />;
     } else if (path === routes.cart[locale]) {
+      pageTitle = `${pl ? 'Koszyk' : 'Cart'} — ${config.brand.name}`;
       body = <CartView key={`${path}${location.search}`} config={config} locale={locale} onNavigate={navigate} />;
     } else if (path === routes.builder[locale]) {
+      pageTitle = `${pl ? 'Konfigurator' : 'Build your box'} — ${config.brand.name}`;
       body = <ConfiguratorView key={path} config={config} locale={locale} onNavigate={navigate} />;
     } else if (path === routes.completion[locale] || path === `${routes.checkout[locale]}/status`) {
+      pageTitle = `${path === routes.completion[locale] ? (pl ? 'Dokończ płatność' : 'Complete payment') : (pl ? 'Status płatności' : 'Payment status')} — ${config.brand.name}`;
       body = <CompletionView key={path} config={config} locale={locale} sandboxPayments={sandbox}
         title={path === routes.completion[locale] ? 'Complete payment' : 'Payment status'} />;
     } else if (path === routes.checkout[locale]) {
+      pageTitle = `${pl ? 'Kasa' : 'Checkout'} — ${config.brand.name}`;
       body = <CheckoutView key={path} config={config} locale={locale} sandboxPayments={sandbox} />;
     } else if (route.key === 'account') {
+      pageTitle = `${pl ? 'Konto klienta' : 'Account'} — ${config.brand.name}`;
       body = <AccountView key={path} config={config} locale={locale} onNavigate={navigate} />;
     } else if (route.key === 'auth' || route.key === 'callback') {
+      pageTitle = `${pl ? 'Logowanie' : 'Sign in'} — ${config.brand.name}`;
       body = <AuthView key={path} config={config} locale={locale} isCallback={route.key === 'callback'} onNavigate={navigate} />;
     } else if (route.key === 'repair') {
+      pageTitle = `${pl ? 'Aktualizacja płatności' : 'Payment repair'} — ${config.brand.name}`;
       body = <PaymentRepairView key={path} config={config} locale={locale} />;
+    } else if (route.key === 'returns') {
+      isSsr = true;
+      pageTitle = `${pl ? 'Zwroty i wymiana' : 'Returns & Exchanges'} — ${config.brand.name}`;
+      body = <ReturnsView locale={locale} returnsDays={config.legal.returnsDays} />;
     } else if (route.key === 'terms') {
       isSsr = true;
+      pageTitle = `${pl ? 'Regulamin' : 'Terms'} — ${config.brand.name}`;
       body = <TermsView locale={locale} returnsDays={config.legal.returnsDays} />;
     } else {
       isSsr = initialSsr !== null;
+      pageTitle = `${pl ? 'Nie znaleziono strony' : 'Page not found'} — ${config.brand.name}`;
       body = <NotFoundView locale={locale} />;
     }
+    document.title = pageTitle;
     mount(<>{header}{body}</>, canHydrate && isSsr);
   };
   function navigate(to: string) {

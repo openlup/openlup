@@ -47,6 +47,8 @@
         "/pl/auth/callback",
         "/account/payment/recover",
         "/konto/platnosc/napraw",
+        "/returns",
+        "/zwroty",
         "/terms",
         "/regulamin"
       ],

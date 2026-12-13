@@ -22,10 +22,12 @@ export function CompletionView({ config, locale, sandboxPayments, title }: {
     sandboxEligibility: 'answer',
   }));
   const { payment } = snapshot;
+  const paid = payment.kind === 'paid' || payment.kind === 'paid_pending_activation';
+  const headingTitle = paid ? (locale === 'pl' ? 'Zamówienie potwierdzone' : 'Order confirmed') : title;
   const actionKey = 'actions' in payment ? payment.actions.map(item => `${item.id}:${item.kind}:${'state' in item ? item.state.busy : 'idle'}`).join(',') : payment.kind;
   usePaymentRegionFocus(region, heading, true, `${snapshot.paymentView}:${actionKey}`);
   return <main className="recovery">
-    <h1 ref={heading} tabIndex={-1}>{title}</h1>
+    <h1 ref={heading} tabIndex={-1}>{headingTitle}</h1>
     <StateLine anchor={payment.kind === 'none' ? null : payment.anchor} locale={locale} />
     <section ref={region} className="payment-status" aria-live="polite">
       {'view' in payment && payment.view === 'card'

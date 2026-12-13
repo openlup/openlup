@@ -41,7 +41,7 @@ export function homePage(context: PageContext): HTMLElement {
     el('section', { class: 'panel' }, el('h2', {}, context.t('preview')),
       el('p', {}, config.brand.description[locale]),
       el('p', {}, context.t('sandboxOnly')),
-      link(context.t('limits'), routes.limits[locale])));
+      link(context.t('terms'), routes.terms[locale])));
 }
 
 export function catalogPage(context: PageContext): HTMLElement {

@@ -148,13 +148,18 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
     response.end();
   }
 
-  const defaultBindings = pendingBindings();
-  defaultBindings.actions['offer.validate'] = async input => fixtureQuote(config, input.cart, initial!.clock);
+  const defaultScript = createFixtureBindings({
+    state: initial!.id,
+    clock: { now: () => initial!.clock },
+    identifierSeed: initial!.seed,
+    changedPayloadPolicy: proof.changedPayloadPolicy === 'update_in_place' ? 'update_in_place' : 'refuse_changed',
+  });
+  const defaultActions = fixtureActions(defaultScript, `default:${initial!.id}`, config, initial!.clock, false, `state:${initial!.id}`, undefined, { includeCheckoutScope: false, isolateOrders: true });
   return {
     frameAncestor,
     selection(request: IncomingMessage, origin: string) {
       const session = readSession(request, origin);
-      return { bindings: session?.actions.bindings ?? defaultBindings, state: session?.state ?? initial!.id,
+      return { bindings: session?.actions.bindings ?? defaultActions.bindings, state: session?.state ?? initial!.id,
         hasCheckoutSession: session !== undefined };
     },
     async route(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {

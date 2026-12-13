@@ -34,7 +34,6 @@ export function termsPage(context: PageContext): HTMLElement {
     el('h2', {}, context.t('subscription')),
     el('p', {}, context.t('subscriptionInvariant')),
     el('p', {}, context.t('sandboxOnly')),
-    link(context.t('limits'), routes.limits[context.locale]),
     el('h2', {}, context.t('returns')),
     link(context.t('returns'), routes.returns[context.locale]));
 }

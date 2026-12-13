@@ -280,7 +280,7 @@ const matchesSubtreePrefix = (path: string, prefix: string) => {
 type SsrRenderFn = (input: { url: string; origin: string; config: StoreConfig; catalogueProducts: readonly StarterCatalogueItem[]; catalogueError: string | null; offersBySku: Readonly<Record<string, readonly ProductOfferFacts[]>> }) =>
   { status: 200 | 404; lang: string; title: string; canonicalUrl: string | null; appHtml: string; jsonLd: string | null; stateJson: string };
 
-function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[]) {
+export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: string, products: readonly StarterCatalogueItem[]) {
   const locale = resolveRoute(path, activeConfig.market).locale;
   const offersBySku: Record<string, readonly ProductOfferFacts[]> = {};
   const subMin = Math.max(
@@ -303,8 +303,10 @@ function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, path: st
         : product.unitPrice.amountMinor;
       const price = formatDecimalAmount(toDisplayAmount(unitMinor, product.unitPrice.currency));
       const entryQty = product.minQuantity ?? 1;
+      const configuredStock = activeConfig.purchase.stock.quantities[product.sku];
+      const availability = configuredStock !== undefined && configuredStock <= 0 ? 'OutOfStock' : 'InStock';
       return {
-        mode, price, priceCurrency: product.unitPrice.currency, availability: 'InStock',
+        mode, price, priceCurrency: product.unitPrice.currency, availability,
         url: new URL(selectionEntryPath(locale, {
           mode,
           ...(mode === 'subscription' ? { cadenceDays: activeConfig.offer.defaultCadenceDays } : {}),
@@ -553,13 +555,6 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (noindexPrefixes.some(prefix => matchesSubtreePrefix(path, prefix))) {
     response.setHeader('X-Robots-Tag', 'noindex, nofollow');
   }
-  const name = modulePath === path && !isFixtureAsset && unit ? 'managed' : clientForPath(unit, path);
-  const build = clientBuilds.find(item => item.name === name);
-  const directory = build?.root ?? managedRoot;
-  if (isFixtureAsset && mode.dataMode !== 'fixture') {
-    sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
-    return;
-  }
   const ownedSourcePrefix = ['', 'src', ''].join('/');
   const isStaticAssetRequest = (candidatePath: string, urlPath: string) =>
     urlPath.startsWith('/assets/')
@@ -573,6 +568,16 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     || urlPath.startsWith('/client/')
     || urlPath.startsWith(ownedSourcePrefix)
     || request.headers['sec-fetch-dest'] === 'script';
+  const ownedUnknownFallback = Boolean(unit && !isFixtureAsset && resolveRoute(path, activeConfig.market).key === 'notFound'
+    && !isModuleOrAssetRequest(path, path));
+  const name = modulePath === path && !isFixtureAsset && unit ? 'managed'
+    : ownedUnknownFallback ? 'owned' : clientForPath(unit, path);
+  const build = clientBuilds.find(item => item.name === name);
+  const directory = build?.root ?? managedRoot;
+  if (isFixtureAsset && mode.dataMode !== 'fixture') {
+    sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
+    return;
+  }
   const isViteRoute = viteDev && !isFixtureAsset
     && (path.startsWith('/@') || path.startsWith(ownedSourcePrefix) || path.startsWith('/node_modules/') || !unit || name === 'owned');
   if (isViteRoute) {
@@ -606,13 +611,15 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     const transformed = await viteDev.transformIndexHtml(`${url.pathname}${url.search}`, rawHtml);
     const ssr = name === 'owned' ? await renderOwnedSsrDocument(url, path, transformed, hostOrigin, activeConfig, bindings, viteDev) : undefined;
     const htmlSource = ssr?.html ?? transformed;
+    const isMissingRoute = !ssr && name === 'managed' && path !== '/' && path !== '/index.html'
+      && resolveRoute(path, activeConfig.market).key === 'notFound';
     const bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;
     if (bytes === undefined) {
       sendJson(response, 500, { ok: false, code: 'starter_fixture_banner_unplaceable' });
       return;
     }
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
-    response.statusCode = ssr?.status ?? 200;
+    response.statusCode = ssr?.status ?? (isMissingRoute ? 404 : 200);
     response.end(request.method === 'HEAD' ? undefined : bytes);
     return;
   }
@@ -647,6 +654,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       const rawHtml = await readFile(resolvedAsset, 'utf8');
       const ssr = name === 'owned' && !isFixtureAsset ? await renderOwnedSsrDocument(url, path, rawHtml, hostOrigin, activeConfig, bindings) : undefined;
       if (ssr) statusCode = ssr.status;
+      else if (!isFixtureAsset && target !== candidate
+        && resolveRoute(path, activeConfig.market).key === 'notFound') statusCode = 404;
       const htmlSource = ssr?.html ?? rawHtml;
       bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;
     } else {
@@ -752,8 +761,10 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
     const address = server.address();
     const port = address && typeof address !== 'string' ? address.port : configuredPort;
     const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${port}`;
-    if (mode.dataMode === 'fixture' && configuredPort === 0)
-      process.stdout.write(`storefront proof phase host: ${Math.round(performance.now() - started)} ms\n`);
+    if (mode.dataMode === 'fixture') {
+      if (configuredPort === 0) process.stdout.write(`storefront proof phase host: ${Math.round(performance.now() - started)} ms\n`);
+      process.stdout.write(`Fixture states: http://127.0.0.1:${port}/api/fixtures/states\n`);
+    }
     process.stdout.write(`${mode.dataMode === 'fixture' ? 'Fixture preview' : 'Neutral store local candidate'}: ${addresses}\n`);
   });
   let closing = false;

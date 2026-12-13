@@ -16,6 +16,7 @@ import { matchesClientPrefix, readClientUnit } from '../client-unit.mjs';
 import { configurations, defaultConfigurationId } from '../owned/store.config.ts';
 import { market } from '../owned/market.config.ts';
 import { evaluateOffer } from '../shared/offer.ts';
+import { buildSsrOffersBySku } from '../host/server.ts';
 import { productPath, routes } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 
@@ -221,6 +222,16 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     assert.equal(missing.status, 404);
     assert.match(await missing.text(), /404|not found|nie znaleziono/iu);
 
+    const returnsPage = await fetch(`${origin}${routes.returns[locale]}`);
+    assert.equal(returnsPage.status, 200);
+    assert.match(await returnsPage.text(), /<header class="store-header">/u);
+
+    const unknownOwnedRoute = await fetch(`${origin}/unknown-buyer-route-404`);
+    assert.equal(unknownOwnedRoute.status, 404);
+    const unknownOwnedHtml = await unknownOwnedRoute.text();
+    assert.match(unknownOwnedHtml, /<header class="store-header">/u);
+    assert.doesNotMatch(unknownOwnedHtml, /Partner inquiry|Local sandbox/u);
+
     const account = await fetch(`${origin}${routes.account[locale]}`);
     assert.match(account.headers.get('x-robots-tag') ?? '', /noindex/u);
     const accountOrders = await fetch(`${origin}${routes.invoices[locale]}`);
@@ -241,4 +252,24 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     child?.kill('SIGTERM');
     await rm(target, { recursive: true, force: true });
   }
+});
+
+test('SSR JSON-LD reports OutOfStock when product stock quantity is 0 (R-21)', () => {
+  const baseConfig = configurations[defaultConfigurationId]!;
+  const [firstProduct] = baseConfig.offer.products;
+  assert.ok(firstProduct);
+  const zeroStockConfig = {
+    ...baseConfig,
+    purchase: {
+      ...baseConfig.purchase,
+      stock: {
+        ...baseConfig.purchase.stock,
+        quantities: { ...baseConfig.purchase.stock.quantities, [firstProduct.sku]: 0 },
+      },
+    },
+  };
+  const offers = buildSsrOffersBySku(zeroStockConfig, 'https://example.invalid', routes.home.en, [firstProduct]);
+  const skuOffers = offers[firstProduct.sku] ?? [];
+  assert.ok(skuOffers.length > 0);
+  for (const offer of skuOffers) assert.equal(offer.availability, 'OutOfStock');
 });

@@ -11,7 +11,7 @@ import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { createCheckoutFlow } from './bindings';
 import { useCheckoutFlow, usePresentedReview } from './use-snapshot';
-import { CardPayment, Output, Refusal, StateLine, displayAmount, formatOrderStatus, usePaymentRegionFocus } from './payment-status';
+import { CardPayment, Output, Refusal, StateLine, displayAmount, formatOrderStatus, shortOrderRef, usePaymentRegionFocus } from './payment-status';
 
 type Cart = NonNullable<ReturnType<typeof readCart>>;
 const { action, attribute, field, value: valueAnchor } = storefrontAnchor;
@@ -109,7 +109,7 @@ function OrderLines({ lines, withLink, text, locale, link = {} }: {
     {lines.copy && <p>{lines.copy === 'recoveryPaid' ? 'Payment received.' : 'This order was cancelled.'}</p>}
     {lines.text && <p>{text(lines.text)}</p>}
     {order?.orderRef !== undefined && <>
-      <p data-order-ref="">{order.orderRef}</p>
+      <p data-order-ref="" data-full-order-ref={order.orderRef} title={order.orderRef}>{shortOrderRef(order.orderRef)}</p>
       {order.status !== undefined && <p>{formatOrderStatus(order.status)}</p>}
       {order.total && order.tax && <p data-order-tax="">Sales tax {displayAmount(order.tax.amountMinor, order.tax.currency, locale)}</p>}
       {order.total && <p data-order-total="">{displayAmount(order.total.amountMinor, order.total.currency, locale)}</p>}

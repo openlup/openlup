@@ -24,15 +24,26 @@ export function StateLine({ anchor, locale }: { anchor: StateAnchor | null; loca
 
 const orderStatusLabels: Readonly<Record<string, string>> = {
   pending_payment: 'Waiting for payment',
+  dispatched: 'Waiting for payment',
+  requires_action: 'Waiting for payment',
+  processing: 'Confirming payment',
+  succeeded: 'Payment received',
   paid: 'Payment received',
   paid_pending_activation: 'Payment received; subscription activation in progress',
   cancelled: 'Cancelled',
   expired: 'Expired',
   refused: 'Payment declined',
   declined: 'Payment declined',
+  failed: 'Payment declined',
   captured: 'Payment received',
   indeterminate: 'Waiting for payment confirmation',
 };
+
+export function shortOrderRef(orderRef: string): string {
+  if (/^[0-9a-f]{32,}$/iu.test(orderRef)) return `${orderRef.slice(0, 8)}…${orderRef.slice(-4)}`;
+  if (/^[0-9a-f]{8}-[0-9a-f-]{27}$/iu.test(orderRef)) return orderRef.slice(0, 8);
+  return orderRef;
+}
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
@@ -44,7 +55,9 @@ function refusalMessage(code: string, text?: string | undefined): string {
     case 'starter_recovery_unavailable': return recoveryCopy.recoveryUnavailable;
     case 'starter_recovery_expired': return recoveryCopy.recoveryExpired;
     case 'starter_recovery_paid': return recoveryCopy.recoveryPaid;
-    default: return 'The request could not be completed. Please check your details and try again.';
+    case 'host_binding_required': return 'Checkout is not active in this preview session. Reload from the store home page or open a preview state and try again.';
+    case 'storefront_fixture_outcome_refused': return 'This simulated payment outcome is not available in the current scenario step.';
+    default: return 'The request could not be completed. Please review and try again.';
   }
 }
 
@@ -62,7 +75,7 @@ function Details({ value }: { value: unknown }) {
   const statusLabel = rawStatus ? formatOrderStatus(rawStatus) : undefined;
   if (!orderRef && !statusLabel) return null;
   return <div className="details" data-payment-details="">
-    {orderRef && <p>Order reference: <span data-order-ref="">{orderRef}</span></p>}
+    {orderRef && <p>Order reference: <span data-order-ref="" data-full-order-ref={orderRef} title={orderRef}>{shortOrderRef(orderRef)}</span></p>}
     {statusLabel && <p>Status: {statusLabel}</p>}
   </div>;
 }
@@ -188,9 +201,9 @@ const actionLabels = { pay: 'Continue to payment', recreate: 'Continue to paymen
 const methodLabels = { primary: 'Primary sandbox method', secondary: 'Secondary sandbox method' } as const satisfies Record<PaymentMethodKey, string>;
 
 /** One payment command form: its fields, submit, reset and output. The flow chooses the operation, key and credential. */
-function ActionForm({ label, anchor, outcome, methods, state: output, locale, send, reset, edit }: {
+function ActionForm({ label, anchor, outcome, methods, showReset = true, state: output, locale, send, reset, edit }: {
   label: string; anchor?: string | undefined; outcome?: SimulatedOutcome; methods?: readonly PaymentMethodKey[] | undefined;
-  state: PaymentActionOutput; locale: Locale; send(methodKey: PaymentMethodKey | undefined): void; reset(): void; edit(): void;
+  showReset?: boolean; state: PaymentActionOutput; locale: Locale; send(methodKey: PaymentMethodKey | undefined): void; reset(): void; edit(): void;
 }) {
   const method = useRef<HTMLSelectElement>(null);
   return <form className="action-form" aria-busy={output.busy || undefined} onInput={edit} onChange={edit}
@@ -203,7 +216,7 @@ function ActionForm({ label, anchor, outcome, methods, state: output, locale, se
     </select></label>}
     <button type="submit" disabled={output.busy} {...(anchor ? { [attribute.action]: anchor } : {})}
       {...(outcome ? { [sandboxOutcomeAttribute]: outcome } : {})}>{label}</button>
-    <button type="button" className="secondary" disabled={output.busy} onClick={reset}>New attempt</button>
+    {showReset && <button type="button" className="secondary" disabled={output.busy} onClick={reset}>New attempt</button>}
     <div className="action-result" role="status" aria-live="polite">
       <Output output={output.output} text={key => continuationMessage(key, locale, 15 * 60_000)} />
     </div>
@@ -223,7 +236,7 @@ export function ActionControls({ flow, item, locale }: { flow: CheckoutFlow; ite
       </section>;
     case 'simulate':
       return <div className="sandbox-outcomes">{item.outcomes.map(outcome => <ActionForm key={outcome} label={outcomeLabels[outcome]}
-        outcome={outcome} state={item.states[outcome]} locale={locale}
+        outcome={outcome} showReset={false} state={item.states[outcome]} locale={locale}
         send={() => void flow.performPaymentAction({ id: item.id, kind: 'simulate', outcome })}
         reset={() => flow.forgetPaymentAction({ id: item.id, outcome })}
         edit={() => flow.editPaymentAction({ id: item.id, outcome })} />)}</div>;
@@ -323,9 +336,18 @@ function OrderTotal({ order, currency, locale, shown }: {
 }) {
   if (!shown) return null;
   const usable = order?.total && (!currency || order.total.currency === currency) ? order.total : null;
-  return usable
-    ? <p className="order-total" data-order-total="">Order total {orderAmount(usable, locale)}</p>
-    : <p className="order-total muted" data-order-total-unavailable="">Order total unavailable</p>;
+  const nextCharge = order?.mode === 'subscription' && order.cadenceDays
+    ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(
+        new Date(Date.now() + order.cadenceDays * 86_400_000))
+    : null;
+  return <>
+    {usable
+      ? <p className="order-total" data-order-total="">Order total {orderAmount(usable, locale)}</p>
+      : <p className="order-total muted" data-order-total-unavailable="">Order total unavailable</p>}
+    {nextCharge && <p className="order-next-charge" data-order-next-charge="">
+      {(locale as string) === 'pl' ? `Kolejne obciążenie: ${nextCharge}` : `Next charge: ${nextCharge}`}
+    </p>}
+  </>;
 }
 
 const payableActionKinds = new Set<PaymentAction['kind']>(['pay', 'recreate', 'retry_token', 'retry_card', 'retry_inline']);
@@ -338,9 +360,17 @@ export function PaymentState({ flow, payment, locale, currency }: {
   switch (payment.kind) {
     case 'none': case 'loading': return <p>Loading…</p>;
     case 'awaiting_authority':
-      return <><Details value={{ orderRef: payment.order.orderRef }} /><p>Confirming your payment status.</p></>;
+      return <>
+        <OrderTotal order={payment.order} currency={currency} locale={locale} shown={Boolean(payment.order?.total)} />
+        <Details value={{ orderRef: payment.order.orderRef }} />
+        <p>Confirming your payment status.</p>
+      </>;
     case 'paid': case 'paid_pending_activation':
-      return <>{payment.copy && <p>{recoveryCopy.recoveryPaid}</p>}<Details value={payment.details} /></>;
+      return <>
+        {payment.copy && <p>{recoveryCopy.recoveryPaid}</p>}
+        <OrderTotal order={payment.order} currency={currency} locale={locale} shown={Boolean(payment.order?.total)} />
+        <Details value={payment.details} />
+      </>;
     case 'closed':
       return <><p>{recoveryCopy[payment.copy]}</p><Details value={payment.details} />
         {payment.next === 'builder' && <a href={routes.builder[locale]}>Build a new order</a>}
