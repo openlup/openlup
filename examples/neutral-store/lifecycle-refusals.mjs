@@ -243,6 +243,26 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Pass --target-url with a canonical origin such as http://127.0.0.1:4321 or https://preview.example.com.',
     recheck: 'Run the external storefront proof again with the corrected --target-url.',
   },
+  starter_proof_target_url_private: {
+    cause: 'An external storefront proof refuses loopback, link-local, or RFC1918 private target hosts by default to prevent SSRF.',
+    fix: 'Use a public preview origin, or pass --allow-local-target explicitly for a local development host.',
+    recheck: 'Run the external storefront proof again with the intended target origin or --allow-local-target.',
+  },
+  starter_target_config_unavailable: {
+    cause: 'Fetching /api/config from --target-url failed or returned a non-success HTTP status.',
+    fix: 'Ensure the target storefront responds HTTP 200 on /api/config.',
+    recheck: 'Run the external storefront proof again.',
+  },
+  starter_target_config_too_large: {
+    cause: 'Fetching /api/config from --target-url exceeded the maximum permitted response size (1 MiB).',
+    fix: 'Ensure /api/config returns a compact configuration JSON payload under 1 MiB.',
+    recheck: 'Run the external storefront proof again.',
+  },
+  starter_target_config_invalid: {
+    cause: 'The /api/config response from --target-url is not valid StoreConfig JSON.',
+    fix: 'Serve a valid { config } payload matching StoreConfig on /api/config.',
+    recheck: 'Run the external storefront proof again.',
+  },
   starter_publish_gate_refused: {
     cause: 'The external publish gate requires CI build provenance, matching built artifact digests, default zero-adapter observation, and package-owned observers.',
     fix: 'Fix the reported trust or scenario finding and rerun the proof against --target-url.',

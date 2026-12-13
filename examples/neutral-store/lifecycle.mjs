@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { env } from 'node:process';
 import { stripVTControlCharacters } from 'node:util';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { readStarterDiagnostic, starterDiagnostic } from './shared/refusals.ts';
+import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
@@ -1113,21 +1113,28 @@ async function completeStorefrontProof(directory, tag, reports) {
   return 0;
 }
 
-function parseTargetOrigin(value, createRefusal) {
-  try {
-    const url = new URL(value);
-    if (['http:', 'https:'].includes(url.protocol) && url.hostname && !url.username && !url.password
-      && url.pathname === '/' && !url.search && !url.hash) {
-      return url.origin;
+function parseTargetOrigin(value, createRefusal, { allowLocal = env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET === '1' } = {}) {
+  const parsed = parseTargetOriginUrl(value, { allowLocal });
+  if (!parsed.ok) {
+    if (parsed.reason === 'local_or_private') {
+      throw createRefusal('starter_proof_target_url_private', `The target URL ${JSON.stringify(String(value).slice(0, 80))} points to a local or private host.`);
     }
-  } catch { /* Handled uniformly below. */ }
-  throw createRefusal('starter_proof_target_url_invalid', `The target URL ${JSON.stringify(String(value).slice(0, 80))} is not a canonical HTTP or HTTPS origin.`);
+    throw createRefusal('starter_proof_target_url_invalid', `The target URL ${JSON.stringify(String(value).slice(0, 80))} is not a canonical HTTP or HTTPS origin.`);
+  }
+  return parsed.origin;
 }
 
 function parseFixtureProofArgs(argv) {
-  let scenario, width, targetUrl;
-  for (let index = 0; index < argv.length; index += 2) {
-    const [flag, value] = [argv[index], argv[index + 1]];
+  let scenario, width, targetUrl, allowLocalTarget = false;
+  for (let index = 0; index < argv.length;) {
+    const flag = argv[index];
+    if (flag === '--allow-local-target') {
+      if (allowLocalTarget) return null;
+      allowLocalTarget = true;
+      index += 1;
+      continue;
+    }
+    const value = argv[index + 1];
     if (!['--scenario', '--width', '--target-url'].includes(flag) || !value || value.startsWith('--')) return null;
     if (flag === '--scenario') {
       if (scenario !== undefined) return null;
@@ -1140,9 +1147,11 @@ function parseFixtureProofArgs(argv) {
     } else {
       targetUrl = value;
     }
+    index += 2;
   }
   if (width !== undefined && scenario === undefined) return null;
-  return { scenario, width, targetUrl };
+  if (allowLocalTarget && targetUrl === undefined) return null;
+  return { scenario, width, targetUrl, allowLocalTarget };
 }
 
 async function runPublishGate({ verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
@@ -1208,10 +1217,11 @@ async function storefrontProofFixture(argv) {
       throw fixtureProofRefusal('starter_argument_unknown', 'The fixture proof received invalid options.',
         'The inner loop selects one catalogue scenario, one proof width, or an external --target-url.', 'Use `npm run proof:fixture -- [--scenario <id> [--width <pixels>]] [--target-url <url>]`.', command);
     if (parsedArgs.targetUrl !== undefined) {
+      const allowLocal = parsedArgs.allowLocalTarget || env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET === '1';
       targetUrl = parseTargetOrigin(parsedArgs.targetUrl, (code, observed) =>
-        fixtureProofRefusal(code, observed, starterGuidance(code).cause, starterGuidance(code).fix, starterGuidance(code).recheck));
+        fixtureProofRefusal(code, observed, starterGuidance(code).cause, starterGuidance(code).fix, starterGuidance(code).recheck), { allowLocal });
       env.OPENLUP_STOREFRONT_TARGET_URL = targetUrl;
-      env.OPENLUP_STOREFRONT_BUILD_SOURCE = 'ci';
+      if (allowLocal) env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = '1';
       const { installExternalGateImportGuard } = await import('./browser/external-gate-guard.ts');
       installExternalGateImportGuard(root, true);
     }
@@ -1238,7 +1248,7 @@ async function storefrontProofFixture(argv) {
     ...env,
     OPENLUP_STOREFRONT_FIXTURE_ONLY: '1',
     OPENLUP_STOREFRONT_PROOF_RUN: proofRunTag(),
-    ...(targetUrl ? { OPENLUP_STOREFRONT_TARGET_URL: targetUrl, OPENLUP_STOREFRONT_BUILD_SOURCE: 'ci' } : {}),
+    ...(targetUrl ? { OPENLUP_STOREFRONT_TARGET_URL: targetUrl, ...(parsedArgs.allowLocalTarget ? { OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET: '1' } : {}) } : {}),
   };
   const tag = childEnv.OPENLUP_STOREFRONT_PROOF_RUN;
   let identity;
@@ -1305,14 +1315,24 @@ async function storefrontProofFixture(argv) {
   }
 }
 
-function proofOptions(argv, usage, flags) {
+function proofOptions(argv, usage, flags, booleanFlags = []) {
   const options = {};
-  for (let index = 0; index < argv.length; index += 2) {
-    const [flag, value] = [argv[index], argv[index + 1]];
+  for (let index = 0; index < argv.length;) {
+    const flag = argv[index];
+    if (booleanFlags.includes(flag)) {
+      if (Object.hasOwn(options, flag))
+        throw refusal('starter_argument_unknown', 'argv', 'An option is unsupported, repeated or missing its value.',
+          'Each supported option may appear at most once.', `Use ${usage}.`, 'Run the corrected command again.');
+      options[flag] = true;
+      index += 1;
+      continue;
+    }
+    const value = argv[index + 1];
     if (!flags.includes(flag) || Object.hasOwn(options, flag) || !value || value.startsWith('--'))
       throw refusal('starter_argument_unknown', 'argv', 'An option is unsupported, repeated or missing its value.',
         'Each supported option takes one value.', `Use ${usage}.`, 'Run the corrected command again.');
     options[flag] = value;
+    index += 2;
   }
   return options;
 }
@@ -1368,15 +1388,22 @@ async function storefrontProofPostgres(argv) {
   let options;
   let targetUrl;
   try {
-    options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root', '--target-url']);
+    options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root', '--target-url'], ['--allow-local-target']);
+    if (options['--allow-local-target'] && options['--target-url'] === undefined) {
+      throw refusal('starter_argument_unknown', '--allow-local-target', 'Option `--allow-local-target` requires `--target-url`.',
+        'Local target opt-in applies only to external `--target-url` proofs.', `Use ${proofUsage}.`, 'Run the corrected command again.');
+    }
     if (options['--target-url'] !== undefined) {
-      targetUrl = parseTargetOrigin(options['--target-url'], (code, observed) =>
-        refusal(code, '--target-url', observed, starterGuidance(code).cause, starterGuidance(code).fix, starterGuidance(code).recheck));
+      const targetRefusal = (code, observed) =>
+        refusal(code, '--target-url', observed, starterGuidance(code).cause, starterGuidance(code).fix, starterGuidance(code).recheck);
+      parseTargetOrigin(options['--target-url'], targetRefusal, { allowLocal: true });
       if (!options['--database-url']) throw proofDatabaseRefusal('starter_proof_database_url_invalid', 'Supply --database-url with --target-url for package-owned observation.');
+      const allowLocal = Boolean(options['--allow-local-target'] || env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET === '1');
+      targetUrl = parseTargetOrigin(options['--target-url'], targetRefusal, { allowLocal });
       if (options['--static-root']) throw refusal('starter_argument_unknown', '--static-root', 'Cannot combine --static-root with --target-url.',
         'An external storefront proof inspects built outputs from the workspace and hits the live target URL.', `Use ${proofUsage}.`, 'Run the corrected command again.');
       env.OPENLUP_STOREFRONT_TARGET_URL = targetUrl;
-      env.OPENLUP_STOREFRONT_BUILD_SOURCE = 'ci';
+      if (allowLocal) env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = '1';
       const { installExternalGateImportGuard } = await import('./browser/external-gate-guard.ts');
       installExternalGateImportGuard(root, true);
     }
@@ -1439,7 +1466,7 @@ async function storefrontProofPostgres(argv) {
           ...env,
           OPENLUP_STOREFRONT_PROOF_RUN: tag,
           OPENLUP_STOREFRONT_TARGET_URL: targetUrl,
-          OPENLUP_STOREFRONT_BUILD_SOURCE: 'ci',
+          ...(options['--allow-local-target'] ? { OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET: '1' } : {}),
           OPENLUP_STOREFRONT_OWNER_URL_FILE: ownerUrlFile,
         },
       });

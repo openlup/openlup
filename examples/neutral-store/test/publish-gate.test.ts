@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { loadProofConfigurations, readStorefrontProof, startFixtureHost } from '../browser/storefront-proof-kit.ts';
+import { selectConfiguration } from '../owned/store.config.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -109,6 +110,29 @@ test('external publish gate CLI refuses malformed --target-url and missing --dat
   });
   assert.equal(missingDb.status, 2, missingDb.stderr);
   assert.match(missingDb.stderr, /^starter_proof_database_url_invalid/u);
+
+  for (const privateOrigin of [
+    'http://127.0.0.1:4321',
+    'http://localhost:4321',
+    'http://169.254.169.254',
+    'http://10.0.0.1:8080',
+    'http://172.16.0.5',
+    'http://192.168.1.10',
+    'http://[::1]:4321',
+    'http://[::ffff:127.0.0.1]:4321',
+  ]) {
+    const fixturePrivate = spawnSync(process.execPath, ['lifecycle.mjs', 'proof', 'fixture', '--target-url', privateOrigin], {
+      cwd: root, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.equal(fixturePrivate.status, 2, `${privateOrigin}: ${fixturePrivate.stderr}`);
+    assert.match(fixturePrivate.stderr, /^starter_proof_target_url_private/u, privateOrigin);
+
+    const pgPrivate = spawnSync(process.execPath, [
+      'lifecycle.mjs', 'proof', 'postgres', '--target-url', privateOrigin, '--database-url', 'postgresql://u@127.0.0.1:5432/db',
+    ], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+    assert.equal(pgPrivate.status, 2, `${privateOrigin}: ${pgPrivate.stderr}`);
+    assert.match(pgPrivate.stderr, /^starter_proof_target_url_private/u, privateOrigin);
+  }
 });
 
 test('external gate V8 loader guard blocks ESM and CJS merchant imports when OPENLUP_STOREFRONT_TARGET_URL is set', () => {
@@ -135,8 +159,8 @@ test('external --target-url fixture gate proves a live running host even when ru
   const temp = await mkdtemp(join(tmpdir(), 'openlup-external-gate-'));
   const runnerApp = join(temp, 'runner-store');
   try {
-    // Ensure client build exists before cloning into runner workspace.
-    const buildCheck = spawnSync('npm', ['run', 'build'], { cwd: root, encoding: 'utf8', timeout: 120_000 });
+    // Ensure client build and fixture element exist before cloning into runner workspace.
+    const buildCheck = spawnSync('npm', ['run', 'pretest:browser'], { cwd: root, encoding: 'utf8', timeout: 120_000 });
     assert.equal(buildCheck.status, 0, `${buildCheck.stdout}\n${buildCheck.stderr}`);
 
     const host = await startFixtureHost(root, 'supplements');
@@ -167,21 +191,41 @@ test('external --target-url fixture gate proves a live running host even when ru
       const proofContent = await readFile(join(runnerApp, 'owned', 'storefront-proof.json'), 'utf8');
       assert.ok(JSON.parse(proofContent).configurations.includes('supplements'));
 
-      const run = spawnSync(process.execPath, [
+      const ciEnv = { ...env, OPENLUP_STOREFRONT_BUILD_SOURCE: 'ci' };
+
+      // Without OPENLUP_STOREFRONT_BUILD_SOURCE=ci in the caller environment, the publish gate refuses claimed provenance.
+      const claimedRun = spawnSync(process.execPath, [
         'lifecycle.mjs', 'proof', 'fixture',
         '--scenario', 'stale_quote',
         '--width', '1280',
         '--target-url', host.origin,
+        '--allow-local-target',
       ], {
         cwd: runnerApp,
         env: { ...env },
         encoding: 'utf8',
         timeout: 120_000,
       });
+      assert.notEqual(claimedRun.status, 0, `${claimedRun.stdout}\n${claimedRun.stderr}`);
+      assert.match(claimedRun.stderr, /^starter_publish_gate_refused/u);
+      await rm(join(runnerApp, '.context/storefront-verdicts'), { recursive: true, force: true });
+
+      const run = spawnSync(process.execPath, [
+        'lifecycle.mjs', 'proof', 'fixture',
+        '--scenario', 'stale_quote',
+        '--width', '1280',
+        '--target-url', host.origin,
+        '--allow-local-target',
+      ], {
+        cwd: runnerApp,
+        env: ciEnv,
+        encoding: 'utf8',
+        timeout: 120_000,
+      });
       assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
       assert.match(run.stdout, /Publish gate \(fixture_preview\): admitted \(supplements\)/u);
       const list = await readdir(join(runnerApp, '.context/storefront-verdicts'));
-      const verdictName = list.find(name => name.startsWith('stale_quote.1280.') && name.endsWith('.json'));
+      const verdictName = list.filter(name => name.startsWith('stale_quote.1280.') && name.endsWith('.json')).sort().at(-1);
       assert.ok(verdictName, `expected stale_quote verdict in ${list.join(', ')}`);
       const verdict = JSON.parse(await readFile(resolve(runnerApp, '.context/storefront-verdicts', verdictName), 'utf8'));
       assert.equal(verdict.build.source, 'ci');
@@ -194,9 +238,10 @@ test('external --target-url fixture gate proves a live running host even when ru
         '--scenario', 'client_action_pending_reload_return',
         '--width', '1280',
         '--target-url', host.origin,
+        '--allow-local-target',
       ], {
         cwd: runnerApp,
-        env: { ...env },
+        env: ciEnv,
         encoding: 'utf8',
         timeout: 120_000,
       });
@@ -204,6 +249,27 @@ test('external --target-url fixture gate proves a live running host even when ru
       assert.match(nonFlowRun.stdout, /Publish gate \(fixture_preview\): admitted \(supplements\)/u);
 
       if (useBrowser) {
+        // Swapped client build on the target origin must fail with clients_mismatch instead of being admitted.
+        const indexHtmlPath = join(runnerApp, 'dist', 'index.html');
+        const originalHtml = await readFile(indexHtmlPath, 'utf8');
+        await writeFile(indexHtmlPath, `${originalHtml}\n<!-- swapped-build-marker -->\n`);
+        const swappedRun = spawnSync(process.execPath, [
+          'lifecycle.mjs', 'proof', 'fixture',
+          '--scenario', 'stale_quote',
+          '--width', '1280',
+          '--target-url', host.origin,
+          '--allow-local-target',
+        ], {
+          cwd: runnerApp,
+          env: ciEnv,
+          encoding: 'utf8',
+          timeout: 120_000,
+        });
+        await writeFile(indexHtmlPath, originalHtml);
+        assert.notEqual(swappedRun.status, 0, `${swappedRun.stdout}\n${swappedRun.stderr}`);
+        assert.match(`${swappedRun.stdout}\n${swappedRun.stderr}`, /clients_mismatch/u);
+        assert.doesNotMatch(swappedRun.stdout, /Publish gate \(fixture_preview\): admitted/u);
+
         // Also exercise the browserless CI fallback path locally so bare-runner environments stay verified.
         await rm(join(runnerApp, 'node_modules'), { recursive: true, force: true });
         await linkRunnerNodeModules(rootModules, runnerApp, true);
@@ -212,9 +278,10 @@ test('external --target-url fixture gate proves a live running host even when ru
           '--scenario', 'stale_quote',
           '--width', '1280',
           '--target-url', host.origin,
+          '--allow-local-target',
         ], {
           cwd: runnerApp,
-          env: { ...env },
+          env: ciEnv,
           encoding: 'utf8',
           timeout: 60_000,
         });
@@ -233,17 +300,20 @@ test('external proof postgres creates .context when absent and ships full routes
   const temp = await mkdtemp(join(tmpdir(), 'openlup-pg-gate-context-'));
   const runnerApp = join(temp, 'clean-runner');
   const stubBin = join(temp, 'bin');
-  let mode: 'ok' | 'http500' | 'badpayload' = 'ok';
+  let mode: 'ok' | 'http500' | 'badpayload' | 'redirect' | 'hang' | 'oversized' = 'ok';
   const server = createServer((req, res) => {
     if (req.url === '/api/config') {
       if (mode === 'http500') { res.writeHead(500).end(); return; }
-      if (mode === 'badpayload') { res.writeHead(200, { 'content-type': 'application/json' }).end('{}'); return; }
+      if (mode === 'badpayload') { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ config: { id: 'supplements' } })); return; }
+      if (mode === 'redirect') { res.writeHead(302, { location: 'https://redirected.example.com/api/config' }).end(); return; }
+      if (mode === 'hang') { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"config":'); return; }
+      if (mode === 'oversized') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"padding":"' + 'x'.repeat(1_100_000) + '"}');
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        config: {
-          id: 'supplements',
-          market: { defaultLocale: 'en', locales: ['en'] },
-          offer: { products: [{ sku: 'ASTER-DAWN-60' }], minUnits: 1 },
-        },
+        config: selectConfiguration('supplements'),
       }));
       return;
     }
@@ -252,10 +322,42 @@ test('external proof postgres creates .context when absent and ships full routes
   await new Promise<void>(resolveReady => server.listen(0, '127.0.0.1', resolveReady));
   const addr = server.address() as { port: number };
   const origin = `http://127.0.0.1:${addr.port}`;
+  const priorAllowLocal = env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET;
   try {
-    await assert.rejects(() => { mode = 'http500'; return loadProofConfigurations(root, origin); }, /starter_target_config_unavailable/u);
-    await assert.rejects(() => { mode = 'badpayload'; return loadProofConfigurations(root, origin); }, /starter_target_config_invalid/u);
+    await assert.rejects(() => loadProofConfigurations(root, origin, { allowLocal: false }), (err: unknown) => {
+      assert.match(String(err), /starter_proof_target_url_private/u);
+      assert.equal(typeof (err as Record<string, unknown>).observed, 'string');
+      return true;
+    });
+    await assert.rejects(() => loadProofConfigurations(root, 'http://169.254.169.254', { allowLocal: false }), /starter_proof_target_url_private/u);
+    await assert.rejects(() => loadProofConfigurations(root, 'http://10.0.0.1', { allowLocal: false }), /starter_proof_target_url_private/u);
+    await assert.rejects(() => { mode = 'http500'; return loadProofConfigurations(root, origin, { allowLocal: true }); }, /starter_target_config_unavailable/u);
+    await assert.rejects(() => { mode = 'badpayload'; return loadProofConfigurations(root, origin, { allowLocal: true }); }, /starter_target_config_invalid/u);
+    await assert.rejects(() => { mode = 'redirect'; return loadProofConfigurations(root, origin, { allowLocal: true }); }, (err: unknown) => {
+      assert.match(String(err), /starter_target_config_unavailable/u);
+      assert.equal(typeof (err as Record<string, unknown>).observed, 'string');
+      return true;
+    });
+    await assert.rejects(() => { mode = 'hang'; return loadProofConfigurations(root, origin, { allowLocal: true, timeoutMs: 150 }); }, (err: unknown) => {
+      assert.match(String(err), /starter_target_config_unavailable/u);
+      assert.equal(typeof (err as Record<string, unknown>).observed, 'string');
+      return true;
+    });
+    await assert.rejects(() => { mode = 'oversized'; return loadProofConfigurations(root, origin, { allowLocal: true }); }, /starter_target_config_too_large/u);
+    const cliConfigInvalid = await new Promise<{ status: number | null; stderr: string }>((resolveRun, rejectRun) => {
+      const child = spawn(process.execPath, [
+        'lifecycle.mjs', 'proof', 'fixture', '--scenario', 'stale_quote', '--width', '1280',
+        '--target-url', origin, '--allow-local-target',
+      ], { cwd: root });
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr += String(chunk); });
+      child.on('error', rejectRun);
+      child.on('close', status => resolveRun({ status, stderr }));
+    });
+    assert.equal(cliConfigInvalid.status, 2);
+    assert.match(cliConfigInvalid.stderr, /^starter_target_config_too_large\nPath: .+\nObserved: .+\nCause: .+\nFix: .+\nRecheck: /u);
     mode = 'ok';
+    env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = '1';
 
     await mkdir(runnerApp, { recursive: true });
     await mkdir(join(runnerApp, 'owned'), { recursive: true });
@@ -320,6 +422,7 @@ test('external proof postgres creates .context when absent and ships full routes
         'lifecycle.mjs', 'proof', 'postgres',
         '--scenario', 'lost_response_reload',
         '--target-url', origin,
+        '--allow-local-target',
         '--database-url', 'postgresql://u@127.0.0.1:5432/db',
       ], { cwd: runnerApp, env: { ...env, PATH: `${stubBin}:${env.PATH ?? ''}` }, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '', stderr = '';
@@ -334,6 +437,8 @@ test('external proof postgres creates .context when absent and ships full routes
     assert.equal((await readFile(capturedFile, 'utf8')).trim(), 'postgresql://u@127.0.0.1:5432/db');
     assert.equal(existsSync(join(runnerApp, '.context')), true);
   } finally {
+    if (priorAllowLocal === undefined) delete env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET;
+    else env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = priorAllowLocal;
     server.close();
     await rm(temp, { recursive: true, force: true });
   }

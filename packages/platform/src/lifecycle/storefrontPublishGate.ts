@@ -133,7 +133,7 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
         code: "publish_gate_build_mismatch",
         ...meta,
         observed: `${place} proved build digests or packages different from the expected build identity.`,
-        cause: "Every admitted verdict must prove the exact built client, SSR server bundle, packages, and proof file.",
+        cause: "Every admitted verdict must match the expected built client headers, SSR server bundle, packages, and proof file; verdict JSON build.source provenance is owned by the calling CI or Cloud pipeline.",
         fix: "Rebuild the store artifacts and collect fresh external gate verdicts for that exact build.",
         recheck,
       });
