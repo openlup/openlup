@@ -9,6 +9,7 @@
  */
 import { spawn } from 'node:child_process';
 import { on, once } from 'node:events';
+import { lookup } from 'node:dns/promises';
 import { appendFile, lstat, mkdir, chmod, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -28,7 +29,7 @@ import {
 import { applicationRoot, managedRoot, parseClientUnit, proofPath, type ClientUnit } from '../client-unit.mjs';
 import { assertSurfaceClients, inspectClientBuild, inspectClientBuilds, proofClientForPath, surfaceClient } from '../host/client-builds.ts';
 import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-states.ts';
-import { installationFinding, refusal } from '../shared/refusals.ts';
+import { installationFinding, isLocalOrPrivateTargetHost, parseTargetOriginUrl, refusal } from '../shared/refusals.ts';
 import { actionPath } from '../shared/action-path.ts';
 import { buildSelectionEntryPath, isConfigurationId, isRecord, isStoreOperation, purchaseRecordKey, routes, sandboxOutcomeAttribute } from '../shared/route-table.ts';
 import type { Operation } from '../shared/api.ts';
@@ -73,6 +74,35 @@ async function readLocalStoreConfigurations(): Promise<Record<string, StoreConfi
   return ((await import('../owned/store.config.ts')) as { configurations: Record<string, StoreConfig> }).configurations;
 }
 
+function isValidTargetStoreConfig(value: unknown): value is StoreConfig {
+  if (!isRecord(value) || !isConfigurationId(value.id)) return false;
+  const { market, offer, brand, legal } = value;
+  if (!isRecord(market) || !Array.isArray(market.locales) || market.locales.length === 0
+    || market.locales.some(locale => typeof locale !== 'string' || !/^[a-z]{2}(?:-[A-Z]{2})?$/u.test(locale))
+    || typeof market.defaultLocale !== 'string' || !market.locales.includes(market.defaultLocale)
+    || typeof market.currency !== 'string' || !/^[A-Z]{3}$/u.test(market.currency)
+    || typeof market.country !== 'string' || !/^[A-Z]{2}$/u.test(market.country)) {
+    return false;
+  }
+  if (!isRecord(offer) || !Array.isArray(offer.products) || offer.products.length === 0
+    || !Number.isSafeInteger(offer.minUnits) || (offer.minUnits as number) < 1
+    || !Number.isSafeInteger(offer.maxUnits) || (offer.maxUnits as number) < (offer.minUnits as number)
+    || !Array.isArray(offer.cadenceDays) || offer.cadenceDays.length === 0
+    || !Number.isSafeInteger(offer.defaultCadenceDays) || !offer.cadenceDays.includes(offer.defaultCadenceDays)) {
+    return false;
+  }
+  const productsOk = offer.products.every(product =>
+    isRecord(product) && typeof product.sku === 'string' && product.sku.length > 0
+    && typeof product.slug === 'string' && product.slug.length > 0
+    && isRecord(product.unitPrice) && Number.isSafeInteger(product.unitPrice.amountMinor) && (product.unitPrice.amountMinor as number) > 0
+    && product.unitPrice.currency === market.currency
+    && Array.isArray(product.permittedPurchaseModes) && product.permittedPurchaseModes.length > 0);
+  if (!productsOk) return false;
+  if (!isRecord(brand) || typeof brand.name !== 'string' || !brand.name.trim()) return false;
+  if (!isRecord(legal) || typeof legal.revision !== 'string' || !legal.revision.trim()) return false;
+  return true;
+}
+
 /**
  * Loads active store configurations either from a running target host (`/api/config`, importing zero merchant code)
  * or from the local store configuration when running in non-isolated starter checks.
@@ -80,13 +110,55 @@ async function readLocalStoreConfigurations(): Promise<Record<string, StoreConfi
 export async function loadProofConfigurations(
   _storeRoot: string,
   targetUrl: string | undefined = env.OPENLUP_STOREFRONT_TARGET_URL,
+  options?: { allowLocal?: boolean; timeoutMs?: number; maxBytes?: number },
 ): Promise<Record<string, StoreConfig>> {
   if (targetUrl) {
-    const response = await fetch(`${new URL(targetUrl).origin}/api/config`);
+    const allowLocal = options?.allowLocal ?? (env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET === '1');
+    const timeoutMs = options?.timeoutMs ?? 10_000;
+    const maxBytes = options?.maxBytes ?? 1024 * 1024;
+    const parsedOrigin = parseTargetOriginUrl(targetUrl, { allowLocal });
+    if (!parsedOrigin.ok) {
+      throw new Error(parsedOrigin.reason === 'local_or_private' ? 'starter_target_url_private' : 'starter_target_url_invalid');
+    }
+    if (!allowLocal && !parsedOrigin.isIpLiteral) {
+      const resolved = await lookup(parsedOrigin.hostname, { all: true }).catch((): readonly { address: string }[] => []);
+      if (resolved.some(entry => isLocalOrPrivateTargetHost(entry.address))) {
+        throw new Error('starter_target_url_private');
+      }
+    }
+    const response = await fetch(`${parsedOrigin.origin}/api/config`, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
     if (!response.ok) throw new Error(`starter_target_config_unavailable: ${response.status}`);
-    const payload = await response.json() as { config?: StoreConfig };
-    if (!payload?.config?.id) throw new Error('starter_target_config_invalid');
-    return { [payload.config.id]: payload.config };
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    if (response.body) {
+      const reader = response.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error('starter_target_config_too_large');
+          }
+          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      throw new Error('starter_target_config_invalid');
+    }
+    if (!isRecord(payload) || !isValidTargetStoreConfig(payload.config)) throw new Error('starter_target_config_invalid');
+    const config = payload.config;
+    return { [config.id]: config };
   }
   return await readLocalStoreConfigurations();
 }
@@ -632,17 +704,21 @@ type OwnershipFinding = StorefrontVerdict['findings'][number];
 
 export function storefrontOwnershipFinding(verdict: StorefrontVerdict, proof: StorefrontProof): OwnershipFinding | undefined {
   const { client } = proof;
-  if (!client) return;
   const recheck = verdict.tier === 'fixture_preview' && verdict.width !== undefined
     ? fixtureRecheck(verdict.scenario, verdict.width)
     : `npm run proof:postgres -- --scenario ${verdict.scenario}`;
-  const checkout = checkoutOwnershipFinding(verdict, proof, client, recheck);
-  if (checkout) return checkout;
+  if (client) {
+    const checkout = checkoutOwnershipFinding(verdict, proof, client, recheck);
+    if (checkout) return checkout;
+  }
+  const enforceClientBuild = Boolean(client) || Boolean(env.OPENLUP_STOREFRONT_TARGET_URL)
+    || verdict.steps.some(step => Object.hasOwn(step, 'clientBuild'));
+  if (!enforceClientBuild) return;
   for (const step of verdict.steps) {
     if (step.path === null) continue;
     const name = proofClientForPath(client, step.path);
     const digest = verdict.build.clients.find(build => build.name === name)?.digest;
-    const actual = (step as typeof step & { clientBuild?: string }).clientBuild;
+    const actual = (step as typeof step & { clientBuild?: string | null }).clientBuild;
     if (!digest || actual !== `${name}:${digest}`) return {
       code: 'clients_mismatch', run: step.run, step: step.index,
       observed: `Step ${step.index} on ${step.path} observed ${actual ?? 'no client build'}. Expected ${name}:${digest ?? 'unavailable'}.`,

@@ -75,3 +75,120 @@ export function installationFinding(error: unknown) {
   const { code, path, observed, causeText: cause, fix, recheck } = error;
   return { code, path, observed, cause, fix, recheck };
 }
+
+function parseIpv4Quad(host: string): readonly [number, number, number, number] | null {
+  const parts = host.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/u.test(part)) return null;
+    const value = Number(part);
+    if (value > 255) return null;
+    nums.push(value);
+  }
+  return nums as unknown as [number, number, number, number];
+}
+
+function isLocalOrPrivateIpv4(quad: readonly [number, number, number, number]): boolean {
+  const [a, b, c] = quad;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && c === 0) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  return a >= 224;
+}
+
+function parseIpv6Groups(raw: string): readonly number[] | null {
+  const withoutZone = raw.split('%')[0] ?? '';
+  const lower = withoutZone.toLowerCase();
+  if (!lower.includes(':')) return null;
+  let headStr = lower;
+  let embedded: readonly [number, number] | null = null;
+  const lastColon = lower.lastIndexOf(':');
+  const tail = lower.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const quad = parseIpv4Quad(tail);
+    if (!quad) return null;
+    embedded = [(quad[0] << 8) | quad[1], (quad[2] << 8) | quad[3]];
+    headStr = lower.slice(0, lastColon);
+    if (headStr.endsWith(':')) headStr += ':';
+  }
+  const halves = headStr.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const parts = side.split(':');
+    const out: number[] = [];
+    for (const part of parts) {
+      if (!/^[0-9a-f]{1,4}$/u.test(part)) return null;
+      out.push(Number.parseInt(part, 16));
+    }
+    return out;
+  };
+  const left = parseSide(halves[0] ?? '');
+  const right = halves.length === 2 ? parseSide(halves[1] ?? '') : [];
+  if (!left || !right) return null;
+  const targetGroups = embedded ? 6 : 8;
+  const filled = halves.length === 2 ? targetGroups - (left.length + right.length) : 0;
+  if (filled < 0 || (halves.length === 1 && left.length !== targetGroups)) return null;
+  const groups = [...left, ...Array<number>(filled).fill(0), ...right, ...(embedded ?? [])];
+  return groups.length === 8 ? groups : null;
+}
+
+function isLocalOrPrivateIpv6(groups: readonly number[]): boolean {
+  const isAllZero = groups.every(group => group === 0);
+  if (isAllZero) return true;
+  const isLoopback = groups.slice(0, 7).every(group => group === 0) && groups[7] === 1;
+  if (isLoopback) return true;
+  const first = groups[0]!;
+  if ((first & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
+  if ((first & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
+  if ((first & 0xff00) === 0xff00) return true; // multicast ff00::/8
+  const isIpv4Mapped = groups.slice(0, 5).every(group => group === 0) && groups[5] === 0xffff;
+  const isIpv4Compatible = groups.slice(0, 6).every(group => group === 0) && (groups[6] !== 0 || groups[7]! > 1);
+  if (isIpv4Mapped || isIpv4Compatible) {
+    const hi = groups[6]!;
+    const lo = groups[7]!;
+    return isLocalOrPrivateIpv4([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]);
+  }
+  return false;
+}
+
+/** Reports whether a resolved IP or literal target host points to loopback, link-local, or private network space. */
+export function isLocalOrPrivateTargetHost(hostname: string): boolean {
+  const unbracketed = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+  const normalized = unbracketed.toLowerCase().replace(/\.+$/u, '');
+  if (!normalized || normalized === 'localhost' || normalized.endsWith('.localhost') || normalized.endsWith('.local') || normalized.endsWith('.internal')) {
+    return true;
+  }
+  const quad = parseIpv4Quad(normalized);
+  if (quad) return isLocalOrPrivateIpv4(quad);
+  const v6 = parseIpv6Groups(normalized);
+  return v6 ? isLocalOrPrivateIpv6(v6) : false;
+}
+
+/** Validates a canonical `--target-url` HTTP/HTTPS origin and rejects private/loopback targets unless opted in. */
+export function parseTargetOriginUrl(
+  value: string,
+  { allowLocal = false }: { allowLocal?: boolean } = {},
+): { ok: true; origin: string; hostname: string; isIpLiteral: boolean } | { ok: false; reason: 'invalid' | 'local_or_private' } {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return { ok: false, reason: 'invalid' };
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password
+    || url.pathname !== '/' || url.search || url.hash) {
+    return { ok: false, reason: 'invalid' };
+  }
+  const unbracketed = url.hostname.startsWith('[') && url.hostname.endsWith(']') ? url.hostname.slice(1, -1) : url.hostname;
+  const isIpLiteral = Boolean(parseIpv4Quad(unbracketed) || parseIpv6Groups(unbracketed));
+  if (!allowLocal && isLocalOrPrivateTargetHost(url.hostname)) {
+    return { ok: false, reason: 'local_or_private' };
+  }
+  return { ok: true, origin: url.origin, hostname: unbracketed, isIpLiteral };
+}

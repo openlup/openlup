@@ -243,6 +243,11 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Pass --target-url with a canonical origin such as http://127.0.0.1:4321 or https://preview.example.com.',
     recheck: 'Run the external storefront proof again with the corrected --target-url.',
   },
+  starter_proof_target_url_private: {
+    cause: 'An external storefront proof refuses loopback, link-local, or RFC1918 private target hosts by default to prevent SSRF.',
+    fix: 'Use a public preview origin, or pass --allow-local-target explicitly for a local development host.',
+    recheck: 'Run the external storefront proof again with the intended target origin or --allow-local-target.',
+  },
   starter_publish_gate_refused: {
     cause: 'The external publish gate requires CI build provenance, matching built artifact digests, default zero-adapter observation, and package-owned observers.',
     fix: 'Fix the reported trust or scenario finding and rerun the proof against --target-url.',
