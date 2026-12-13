@@ -568,7 +568,10 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     || urlPath.startsWith('/client/')
     || urlPath.startsWith(ownedSourcePrefix)
     || request.headers['sec-fetch-dest'] === 'script';
-  const ownedUnknownFallback = Boolean(unit && !isFixtureAsset && resolveRoute(path, activeConfig.market).key === 'notFound'
+  const cleanPath = path.length > 1 ? path.replace(/\/+$/u, '') : path;
+  const isKnownNonSsrRoute = nonSsrOwnedPaths(activeConfig.market).includes(cleanPath);
+  const ownedUnknownFallback = Boolean(unit && !isFixtureAsset && !isKnownNonSsrRoute
+    && resolveRoute(path, activeConfig.market).key === 'notFound'
     && !isModuleOrAssetRequest(path, path));
   const name = modulePath === path && !isFixtureAsset && unit ? 'managed' : ownedUnknownFallback ? 'owned' : clientForPath(unit, path);
   const build = clientBuilds.find(item => item.name === name);
@@ -652,7 +655,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       const ssr = name === 'owned' && !isFixtureAsset ? await renderOwnedSsrDocument(url, path, rawHtml, hostOrigin, activeConfig, bindings) : undefined;
       if (ssr) statusCode = ssr.status;
       else if (!options.staticRoot && !isFixtureAsset && target !== candidate
-        && resolveRoute(path, activeConfig.market).key === 'notFound') statusCode = 404;
+        && resolveRoute(path, activeConfig.market).key === 'notFound'
+        && !isKnownNonSsrRoute) statusCode = 404;
       const htmlSource = ssr?.html ?? rawHtml;
       bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;
     } else {

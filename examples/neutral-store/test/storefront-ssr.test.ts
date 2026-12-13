@@ -241,6 +241,9 @@ test('scaffolded owned client builds dist + dist-server, registers ownedServer d
     const trailingCart = await fetch(`${origin}${routes.cart[locale]}/`);
     assert.equal(trailingCart.status, 200);
     assert.doesNotMatch(await trailingCart.text(), /data-openlup-ssr/u);
+    const checkoutStatus = await fetch(`${origin}${routes.checkout[locale]}/status`);
+    assert.equal(checkoutStatus.status, 200);
+    assert.doesNotMatch(await checkoutStatus.text(), /data-openlup-ssr/u);
     if (market.locales.includes('pl')) {
       const plHome = await fetch(`${origin}${routes.home.pl}`);
       assert.equal(plHome.status, 200);
