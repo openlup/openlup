@@ -1160,7 +1160,7 @@ test.describe(() => {
     // Owned-client UI build & fixture host: verify StoreHeader crawl, button-click default checkout, and 320/1280 layout.
     const tmpDir = await realpath(await mkdtemp(join(tmpdir(), 'openlup-owned-flow-')));
     const distDir = join(tmpDir, 'dist');
-    const blocksRoot = fileURLToPath(new URL('../../storefront-fixture-ui/blocks', import.meta.url));
+    const blocksRoot = fileURLToPath(new URL('../templates/owned-client/unit', import.meta.url));
     const sharedDir = fileURLToPath(new URL('../shared', import.meta.url));
     await build({
       root: blocksRoot,

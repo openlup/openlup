@@ -489,7 +489,12 @@ for (const client of ['managed', 'scaffold'] as const) {
     expect(typeof token === 'string' && token.length > 0).toBe(true);
     // The completion document reads with the credential the account control just issued.
     expect((await inspected).postDataJSON()).toEqual({ token, action: 'inspect' });
-    await expect(page.locator('main')).toContainText(f.orderRef);
+    if (client === 'scaffold') {
+      await expect(page.locator('main [data-order-ref]')).toHaveAttribute('data-full-order-ref', f.orderRef);
+      await expect(page.locator('main [data-order-ref]')).toHaveText(f.orderRef.slice(0, 8));
+    } else {
+      await expect(page.locator('main')).toContainText(f.orderRef);
+    }
     // The handoff fragment left the address before anything else read it, and never travelled in a request.
     await expect(page).toHaveURL(new URL(routes.completion[locale], material.baseURL).href);
     expect(requests.filter(({ url }) => url.includes('purchase-handoff') || url.includes(token))).toEqual([]);
