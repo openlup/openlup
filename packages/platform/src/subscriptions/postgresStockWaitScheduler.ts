@@ -13,19 +13,24 @@ export function readStockWaitRecoveryBinding(value: unknown): StockWaitRecoveryB
  * complete before the job performs renewal work or calls a provider. */
 export function createPostgresStockWaitScheduler(options: { executor: SubscriptionQueryExecutor; codec: NativeRenewalCodec }) {
   let available = false;
+  let bounded = false;
   return {
     async supported() {
       if (!available) {
         const { rows } = await options.executor.query(`SELECT
           to_regprocedure('public.subscription_stock_wait_job_candidates(integer,timestamptz)') IS NOT NULL AND
-          to_regprocedure('public.subscription_stock_wait_job_close_stale(integer,timestamptz)') IS NOT NULL AS available`);
-        available = rows[0]?.available === true;
+          to_regprocedure('public.subscription_stock_wait_job_close_stale(integer,timestamptz)') IS NOT NULL AS available,
+          to_regprocedure('public.subscription_stock_wait_job_candidates_bounded(integer,timestamptz)') IS NOT NULL AND
+          to_regprocedure('public.subscription_stock_wait_job_close_stale_bounded(integer,timestamptz)') IS NOT NULL AS bounded`);
+        available = rows[0]?.available === true || rows[0]?.bounded === true;
+        bounded = rows[0]?.bounded === true;
       }
       return available;
     },
     async listCandidates(limit: number, asOf: string) {
+      const fn = bounded ? "subscription_stock_wait_job_candidates_bounded" : "subscription_stock_wait_job_candidates";
       const { rows } = await options.executor.query(
-        "SELECT public.subscription_stock_wait_job_candidates($1::integer,$2::timestamptz) AS response", [limit, asOf]);
+        `SELECT public.${fn}($1::integer,$2::timestamptz) AS response`, [limit, asOf]);
       return rows.map(({ response }) => {
         const candidate = subscriptionRecord(response);
         const snapshot = options.codec.decode(subscriptionRecord(candidate.snapshot));
@@ -33,7 +38,8 @@ export function createPostgresStockWaitScheduler(options: { executor: Subscripti
       });
     },
     async closeStale(limit: number, asOf: string) {
-      await options.executor.query("SELECT public.subscription_stock_wait_job_close_stale($1::integer,$2::timestamptz)", [limit, asOf]);
+      const fn = bounded ? "subscription_stock_wait_job_close_stale_bounded" : "subscription_stock_wait_job_close_stale";
+      await options.executor.query(`SELECT public.${fn}($1::integer,$2::timestamptz)`, [limit, asOf]);
     },
   };
 }

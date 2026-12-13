@@ -34,6 +34,11 @@ function retryTiming(cadence?: Pick<CycleRetryCadence, "backoffHours">): { backo
   }
   return { backoffHours: [...cadence.backoffHours] };
 }
+const rowUpdatedAt = new WeakMap<NativeRetryRow, string>();
+/** Internal timestamp accessor; not re-exported by a package entry. */
+export function retryRowUpdatedAt(row: NativeRetryRow): string | null {
+  return rowUpdatedAt.get(row) ?? null;
+}
 /** No payment execution is implemented here. A replayed prepare always returns execute=false. */
 export function createPostgresRetryStore(executor: SubscriptionQueryExecutor, cadence?: Pick<CycleRetryCadence, "backoffHours">) {
   const timing = retryTiming(cadence);
@@ -44,7 +49,7 @@ export function createPostgresRetryStore(executor: SubscriptionQueryExecutor, ca
   function row(value: unknown): NativeRetryRow {
     const r = subscriptionRecord(value), snapshot = subscriptionRecord(r.cycle_snapshot);
     if (!["waiting", "prepared", "recovered"].includes(String(r.state))) throw new Error("subscription_retry_state_invalid");
-    return { operationId: String(r.renewal_operation_id), subscriptionId: String(r.subscription_id),
+    const mapped: NativeRetryRow = { operationId: String(r.renewal_operation_id), subscriptionId: String(r.subscription_id),
       cycleId: String(r.cycle_id), orderId: String(r.order_id), settlementIntentId: String(r.settlement_intent_id),
       logicalCycleNumber: Number(r.logical_cycle_number), nativeRenewalCounter: Number(snapshot.cycleNumber),
       retryAttempt: Number(r.retry_attempt), externalAttemptSequence: Number(r.attempt_sequence),
@@ -54,6 +59,8 @@ export function createPostgresRetryStore(executor: SubscriptionQueryExecutor, ca
       identityKey: String(r.identity_key), requestFingerprint: String(r.operation_fingerprint),
       disposition: r.disposition === "payment_failed" ? "payment_failed" : r.state === "recovered" ? "paid" : r.state === "prepared" || r.next_retry_at != null ? "retry_scheduled" : "payment_failed",
       caseId: r.case_id == null ? null : String(r.case_id), state: r.state as NativeRetryRow["state"] };
+    if (typeof r.updated_at === "string") rowUpdatedAt.set(mapped, r.updated_at);
+    return mapped;
   }
   return {
     async read(operationId: string): Promise<NativeRetryRow | null> {

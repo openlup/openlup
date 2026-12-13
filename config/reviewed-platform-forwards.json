@@ -10790,6 +10790,27 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "subscription-retry-prepared-escalation-and-stock-wait-bounds",
+        "path": "db/platform/migrations/20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.subscription_retry_job_escalate_prepared(uuid,integer,timestamptz,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_stock_wait_job_candidates_bounded(integer,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_stock_wait_job_close_stale_bounded(integer,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -16076,6 +16097,27 @@
           "signature": "public.subscription_stock_wait_job_close_stale(integer,timestamptz)",
           "beforeSha256": null,
           "afterSha256": "d3ae4152c143cac24c79a953353fc95496f40a600cf765447b0298025acbc285"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql",
+      "sha256": "9a41b97db54b983b9e76b98a03f77b7e56de316005d2d3c7199532ee772babb2",
+      "functions": [
+        {
+          "signature": "public.subscription_retry_job_escalate_prepared(uuid,integer,timestamptz,text)",
+          "beforeSha256": null,
+          "afterSha256": "137f2751f5f179e7161d58a0ef758ed3b02526ee9141a68cd14b397b1c9d385a"
+        },
+        {
+          "signature": "public.subscription_stock_wait_job_candidates_bounded(integer,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "654f6d8eaab0af424c6ea3c2178c1b08dccb92a4e8d9e0d1299b241b7fadbb57"
+        },
+        {
+          "signature": "public.subscription_stock_wait_job_close_stale_bounded(integer,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "0d2f8cfdfe4db7eb7ba2cc8065ff8591b5bad3d876384f1a724867b816024643"
         }
       ]
     }

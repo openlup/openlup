@@ -1489,6 +1489,12 @@ service-only routines to select work, claim a deadline and check that deadline.
 The lease commits before a provider call. Both tables are rebuildable scheduler
 state. The existing financial writers keep their dispatch fence and receipts.
 
+The subscription retry prepared escalation and stock-wait bounds forward adds
+the owner-only `subscription_retry_prepared_escalations` rebuildable scheduler
+table plus three service-only routines to escalate timed-out unresolved `prepared`
+attempts out of the 30-second readback loop via a far-future lease and to bound
+stock-wait candidate and stale-close scans with an explicit cursor limit.
+
 The operator-order-link forward adds the owner-only
 `commerce_operator_link_receipts` table and five service-only definer routines.
 Receipts retain logical operator, request, order and token identities, with no

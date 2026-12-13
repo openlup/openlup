@@ -1,7 +1,7 @@
 import type { CycleRetryCadence } from "@openlup/core/subscription";
 import { nativeInstant } from "./nativeInstant.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { createPostgresRetryStore } from "./postgresRetryStore.js";
+import { createPostgresRetryStore, retryRowUpdatedAt } from "./postgresRetryStore.js";
 import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow, NativeRetryRequest } from "./postgresRetryStore.js";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
 
@@ -13,14 +13,31 @@ export type NativeRetryDiagnosticReason =
   | "provider_money_mismatch"
   | "prepared_receipt_missing"
   | "prepared_attempt_mismatch"
+  | "prepared_timeout_escalated"
   | "recovery_requires_review"
   | "retry_row_failed";
+
+/** Emitted when a prepared retry attempt remains unresolved past `preparedTimeoutMs`. */
+export interface NativeRetryPreparedEscalationAlert {
+  operationId: string;
+  obligationId: string;
+  attemptSequence: number;
+  preparedAt: string;
+  escalatedAt: string;
+  reason: NativeRetryDiagnosticReason;
+}
 
 export interface NativeRetryDriverOptions {
   /** Trusted timing only; cannot alter terminating failure classes. */
   retryCadence?: Pick<CycleRetryCadence, "backoffHours">;
   /** Use the mounted job population when multiple scheduling scopes share a database. */
   population?: string;
+  /** Elapsed ms after prepare before an unresolved prepared attempt escalates out of polling (default: 15m). */
+  preparedTimeoutMs?: number;
+  /** Optional elapsed ms before an acknowledged `provider_pending` attempt escalates (unset keeps long-running async polling active). */
+  pendingTimeoutMs?: number;
+  /** Alert sink invoked once when an unresolved prepared attempt exceeds its timeout threshold. */
+  onPreparedEscalation?: (alert: NativeRetryPreparedEscalationAlert) => Promise<void> | void;
   executor: SubscriptionQueryExecutor;
   withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
   decode(snapshot: Record<string, unknown>): RenewalFrozenSnapshot;
@@ -50,6 +67,14 @@ export function canonicalUuid(value: unknown): string | null {
 }
 
 export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
+  const preparedTimeoutMs = options.preparedTimeoutMs ?? 15 * 60 * 1000;
+  if (!Number.isFinite(preparedTimeoutMs) || preparedTimeoutMs <= 0) {
+    throw new Error("subscription_retry_prepared_timeout_invalid");
+  }
+  const pendingTimeoutMs = options.pendingTimeoutMs;
+  if (pendingTimeoutMs !== undefined && (!Number.isFinite(pendingTimeoutMs) || pendingTimeoutMs <= 0)) {
+    throw new Error("subscription_retry_pending_timeout_invalid");
+  }
   const store = createPostgresRetryStore(options.executor, options.retryCadence);
   async function propagateFailure(operationId: string, key: string, input: NativeRetryFailure) {
     return options.withTransaction(async db => {
@@ -94,6 +119,8 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       $1::uuid,$2::integer)=$3::timestamptz AS owned`, [prepared.obligationId, prepared.attemptSequence, deadline])).rows[0]?.owned === true;
   }
   let queueInstalled = false;
+  let escalationChecked = false;
+  let escalationInstalled = false;
   async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
     // Classify before limiting. Prepared reconciliation must never consume the
     // fresh queue, even when the caller can process only one row per invocation.
@@ -132,8 +159,43 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
     function addResult(operationId: string, status: string, reason?: NativeRetryDiagnosticReason) {
       results.push({ operationId, status, ...(config.diagnostics && reason ? { reason } : {}) });
     }
+    async function escalateIfTimedOut(
+      operationId: string,
+      obligationId: string,
+      attemptSequence: number,
+      preparedSince: string | null,
+      reason: NativeRetryDiagnosticReason,
+    ): Promise<boolean> {
+      const thresholdMs = reason === "provider_pending" || reason === "provider_evidence_unavailable"
+        ? pendingTimeoutMs : preparedTimeoutMs;
+      if (thresholdMs === undefined || !preparedSince) return false;
+      const nowMs = Date.parse(nativeInstant(now));
+      const preparedMs = Date.parse(preparedSince);
+      if (!Number.isFinite(nowMs) || !Number.isFinite(preparedMs) || nowMs - preparedMs < thresholdMs) return false;
+      const preparedIso = new Date(preparedMs).toISOString();
+      if (!escalationChecked) {
+        escalationInstalled = (await options.executor.query(
+          `SELECT to_regprocedure('public.subscription_retry_job_escalate_prepared(uuid,integer,timestamp with time zone,text)') IS NOT NULL AS installed`,
+        )).rows[0]?.installed === true;
+        escalationChecked = true;
+      }
+      let escalatedAt = nativeInstant(now);
+      if (escalationInstalled) {
+        const escalated = await options.executor.query(
+          `SELECT to_char(public.subscription_retry_job_escalate_prepared($1::uuid,$2::integer,$3::timestamptz,$4::text) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS escalated_at`,
+          [obligationId, attemptSequence, now, reason],
+        );
+        if (typeof escalated.rows[0]?.escalated_at === "string") escalatedAt = escalated.rows[0].escalated_at;
+      }
+      await options.onPreparedEscalation?.({ operationId, obligationId, attemptSequence, preparedAt: preparedIso, escalatedAt, reason });
+      addResult(operationId, "prepared_timeout_escalated", "prepared_timeout_escalated");
+      return true;
+    }
     for (const raw of rows) {
       const operationId = String(raw.renewal_operation_id);
+      let inPrepared = false;
+      let preparedSince: string | null = typeof raw.updated_at === "string" ? raw.updated_at : null;
+      let attemptSeqForEscalation = Number(raw.attempt_sequence);
       try {
         const selectedPrepared = queued && raw.state === "prepared";
         if (selectedPrepared && !await claimReadback(options.executor, String(raw.id), Number(raw.attempt_sequence), now)) continue;
@@ -146,6 +208,9 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         if (!row || row.state === "recovered") continue;
         if (queued && selectedPrepared !== (row.state === "prepared")) continue;
         if (selectedPrepared && row.externalAttemptSequence !== Number(raw.attempt_sequence)) continue;
+        inPrepared = row.state === "prepared";
+        attemptSeqForEscalation = row.externalAttemptSequence;
+        if (inPrepared && !preparedSince) preparedSince = retryRowUpdatedAt(row);
         const snapshot = preDecoded;
         if (snapshot.cycle.status !== "correlated" || snapshot.cycle.logicalCycleNumber !== row.logicalCycleNumber
           || snapshot.cycle.nativeRenewalCounter !== row.nativeRenewalCounter) throw new Error("subscription_renewal_cycle_correlation_required");
@@ -156,6 +221,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           prepared = { ...raw.preparation as NativeRetryPreparation, execute: false, replayed: true };
           if (prepared.obligationId !== raw.id || prepared.attemptSequence !== row.externalAttemptSequence
             || prepared.settlementIntentId !== row.settlementIntentId) {
+            if (await escalateIfTimedOut(operationId, String(raw.id), attemptSeqForEscalation, preparedSince, "prepared_attempt_mismatch")) continue;
             addResult(operationId, "awaiting_provider", "prepared_attempt_mismatch");
             continue;
           }
@@ -199,8 +265,8 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           if (queued && (!admission.deadline || (prepared.execute && !await ownsReadback(prepared, admission.deadline)))) continue;
         }
         const evidence = await options.payments.readOutcome(prepared, snapshot);
-        const wrongMoney = (evidence.amountMinor !== null && evidence.amountMinor !== snapshot.pricingSnapshot.totalAmountMinor)
-          || (evidence.currency !== null && evidence.currency !== snapshot.pricingSnapshot.currency);
+        const wrongMoney = (evidence.amountMinor != null && evidence.amountMinor !== snapshot.pricingSnapshot.totalAmountMinor)
+          || (evidence.currency != null && evidence.currency !== snapshot.pricingSnapshot.currency);
         if (evidence.operationId !== operationId || evidence.requestFingerprint !== row.requestFingerprint
           || !evidence.verifiedEvidenceRef || !evidence.eventKey || !evidence.occurredAt || !evidence.externalAttemptRef
           || !evidence.firstRecordedAt || !evidence.observedAt || evidence.disposition === "ambiguous"
@@ -210,6 +276,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           else if (evidence.reason === "provider_capture_manual_review" || evidence.reason === "prepared_attempt_mismatch"
             || evidence.reason === "provider_money_mismatch") reason = evidence.reason;
           else if (evidence.status === "pending") reason = "provider_pending";
+          if (inPrepared && await escalateIfTimedOut(operationId, String(raw.id), attemptSeqForEscalation, preparedSince, reason)) continue;
           addResult(operationId, "awaiting_provider", reason);
           continue;
         }
@@ -229,15 +296,21 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
             failureClass: options.classifyFailure(evidence.reason ?? "provider_failed"), reason: evidence.reason ?? "provider_failed",
             externalRef: evidence.externalAttemptRef, evidenceKey: evidence.verifiedEvidenceRef, firstRecordedAt: nativeInstant(evidence.firstRecordedAt) });
           addResult(operationId, "refused");
-        } else addResult(operationId, "awaiting_provider", "provider_pending");
+        } else {
+          if (inPrepared && await escalateIfTimedOut(operationId, String(raw.id), attemptSeqForEscalation, preparedSince, "provider_pending")) continue;
+          addResult(operationId, "awaiting_provider", "provider_pending");
+        }
       } catch (error) {
         // Keep each captured obligation available for reconciliation; never pause.
         const problem = error instanceof Error ? error.message : null;
         if (problem === "subscription_retry_frozen_mandate_mismatch") addResult(operationId, "frozen_mandate_mismatch");
-        else addResult(operationId, "error",
-          problem === "subscription_retry_prepared_receipt_missing" ? "prepared_receipt_missing"
+        else {
+          const reason: NativeRetryDiagnosticReason = problem === "subscription_retry_prepared_receipt_missing" ? "prepared_receipt_missing"
             : problem === "subscription_renewal_provider_money_mismatch" ? "provider_money_mismatch"
-              : problem === "payment_control_result_active_attempt_not_found" ? "provider_attempt_missing" : "retry_row_failed");
+              : problem === "payment_control_result_active_attempt_not_found" ? "provider_attempt_missing" : "retry_row_failed";
+          if (inPrepared && await escalateIfTimedOut(operationId, String(raw.id), attemptSeqForEscalation, preparedSince, reason)) continue;
+          addResult(operationId, "error", reason);
+        }
       }
     }
     return results;

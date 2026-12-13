@@ -71,6 +71,7 @@ const retryNextStep = {
   provider_money_mismatch: 'check_payment_identity_and_amount',
   prepared_receipt_missing: 'review_preparation_receipt',
   prepared_attempt_mismatch: 'review_attempt_identity',
+  prepared_timeout_escalated: 'reconcile_stalled_prepared_attempt',
   recovery_requires_review: 'review_recovery',
   retry_row_failed: 'inspect_renewal_job_error',
 } satisfies Record<NativeRetryDiagnosticReason, string>;
@@ -120,25 +121,8 @@ export async function runScheduledRenewal(
     const providerMethods = new Map<string, { methodRef: string; customerRef: string | null; authorizationRef: string }>();
     async function refreshProviderMethods() {
       providerMethods.clear();
-      const rows = (await pool.query(`SELECT s.id, t.authorization_ref, t.payer_account_ref,
-        CASE WHEN public.subscription_method_has_recorded_ref(s.id)
-          THEN public.subscription_method_health_read(s.id)->>'provider_method_ref'
-          ELSE m.method_ref END AS method_ref,
-        CASE WHEN public.subscription_method_has_recorded_ref(s.id)
-          THEN public.subscription_method_health_read(s.id)->>'provider_customer_ref'
-          ELSE t.payer_account_ref END AS customer_ref
-        FROM public.subscriptions s
-        JOIN public.subscription_renewal_terms t ON t.subscription_id = s.id
-        LEFT JOIN public.subscription_method_states m ON m.subscription_id = s.id
-        WHERE t.settlement_channel_key <> 'sandbox' AND s.status = 'active'`)).rows;
-      for (const row of rows) {
-        if (typeof row.method_ref === 'string' && row.method_ref.length > 0) {
-          providerMethods.set(String(row.id), {
-            methodRef: row.method_ref,
-            customerRef: row.customer_ref == null ? null : String(row.customer_ref),
-            authorizationRef: String(row.authorization_ref),
-          });
-        }
+      for (const [id, method] of await loadDueProviderMethods(pool, now())) {
+        providerMethods.set(id, method);
       }
     }
     const { loadStoreMount } = await import('./store-operations.ts');
@@ -304,6 +288,37 @@ export async function runScheduledRenewal(
   } finally {
     await pool.end();
   }
+}
+
+/** Load saved non-sandbox payment methods only for due subscriptions or active retry/stock-wait obligations. */
+export async function loadDueProviderMethods(pool: Pick<pg.Pool, 'query'>, asOf: string) {
+  const methods = new Map<string, { methodRef: string; customerRef: string | null; authorizationRef: string }>();
+  const rows = (await pool.query(`SELECT s.id, t.authorization_ref, t.payer_account_ref,
+    CASE WHEN public.subscription_method_has_recorded_ref(s.id)
+      THEN public.subscription_method_health_read(s.id)->>'provider_method_ref'
+      ELSE m.method_ref END AS method_ref,
+    CASE WHEN public.subscription_method_has_recorded_ref(s.id)
+      THEN public.subscription_method_health_read(s.id)->>'provider_customer_ref'
+      ELSE t.payer_account_ref END AS customer_ref
+    FROM public.subscriptions s
+    JOIN public.subscription_renewal_terms t ON t.subscription_id = s.id
+    LEFT JOIN public.subscription_method_states m ON m.subscription_id = s.id
+    WHERE t.settlement_channel_key <> 'sandbox' AND s.status = 'active'
+      AND (
+        s.next_cycle_at <= $1::timestamptz
+        OR EXISTS (SELECT 1 FROM public.subscription_retry_obligations o WHERE o.subscription_id = s.id AND o.state IN ('waiting', 'prepared'))
+        OR EXISTS (SELECT 1 FROM public.subscription_stock_wait_cases c WHERE c.subscription_id = s.id AND c.state IN ('waiting', 'stock_secured'))
+      )`, [asOf])).rows;
+  for (const row of rows) {
+    if (typeof row.method_ref === 'string' && row.method_ref.length > 0) {
+      methods.set(String(row.id), {
+        methodRef: row.method_ref,
+        customerRef: row.customer_ref == null ? null : String(row.customer_ref),
+        authorizationRef: String(row.authorization_ref),
+      });
+    }
+  }
+  return methods;
 }
 
 /** One bounded local scheduled invocation. No timer, HTTP mutation or settings seed. */

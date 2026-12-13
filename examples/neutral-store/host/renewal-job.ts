@@ -19,7 +19,7 @@ export function summarizeRenewalRun(value: unknown) {
     if (!row || typeof row !== 'object' || !('status' in row) || typeof row.status !== 'string') throw new Error('starter_renewal_result_invalid');
     if (row.status === 'succeeded') updated++;
     else if (row.status === 'refused') failures++;
-    else if (['error', 'frozen_mandate_mismatch', 'failure_handoff_failed'].includes(row.status)) { failures++; errors++; }
+    else if (['error', 'frozen_mandate_mismatch', 'failure_handoff_failed', 'prepared_timeout_escalated'].includes(row.status)) { failures++; errors++; }
     else if (['deferred', 'lease_active', 'awaiting_provider', 'pending'].includes(row.status)) deferred++;
     else if (row.status !== 'terminal_replay') throw new Error('starter_renewal_result_invalid');
   }

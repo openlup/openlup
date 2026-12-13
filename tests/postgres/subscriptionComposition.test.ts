@@ -476,3 +476,83 @@ it.each(["normal", "stock"] as const)("the %s population witness rejects the no-
   try { await expect(provePopulationIsolation(population)).rejects.toThrow("cycle_correlation_required"); }
   finally { mutant.mockRestore(); }
 });
+
+it("escalates a crashed prepared retry past preparedTimeoutMs out of the 30s loop without re-preparing (R-17)", async () => {
+  await h.pool.query("UPDATE public.subscriptions SET status = 'cancelled' WHERE status = 'active'");
+  const f = await renewal(h.pool), b = bind(f);
+  b.decline();
+  expect(await b.binding.services.run()).toMatchObject({ renewals: [{ status: "refused" }] });
+
+  const preparedAt = later(26);
+  const beforeTimeoutAt = new Date(Date.parse(preparedAt) + 5 * 60_000).toISOString();
+  const afterTimeoutAt = new Date(Date.parse(preparedAt) + 20 * 60_000).toISOString();
+  const afterEscalationAt = new Date(Date.parse(preparedAt) + 25 * 60_000).toISOString();
+
+  const alerts: Array<{ operationId: string; attemptSequence: number; reason: string }> = [];
+  const execute = vi.fn(async () => { throw new Error("simulated_crash_between_prepare_and_execute"); });
+  const readOutcome = vi.fn(async () => { throw new Error("payment_control_result_active_attempt_not_found"); });
+  const driver = createNativeRetryDriver({
+    ...b.retryOptions,
+    population: `fault:${randomUUID()}`,
+    preparedTimeoutMs: 15 * 60_000,
+    onPreparedEscalation: alert => { alerts.push(alert); },
+    payments: { execute, readOutcome },
+  });
+
+  // 1. Crash occurs after prepare commits: row stays prepared and must never re-prepare.
+  expect(await driver.run(preparedAt, 1, { diagnostics: true })).toEqual([
+    { operationId: f.operation, status: "error", reason: "retry_row_failed" },
+  ]);
+  expect(execute).toHaveBeenCalledTimes(1);
+
+  // 2. Polling before preparedTimeoutMs stays on the readback path without re-executing or escalating.
+  expect(await driver.run(beforeTimeoutAt, 1, { diagnostics: true })).toEqual([
+    { operationId: f.operation, status: "error", reason: "provider_attempt_missing" },
+  ]);
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(readOutcome).toHaveBeenCalledTimes(1);
+  expect(alerts).toEqual([]);
+
+  // 3. Past preparedTimeoutMs, escalates into an explicit actionable state (even without diagnostics flag) and emits alert.
+  expect(await driver.run(afterTimeoutAt, 1)).toEqual([
+    { operationId: f.operation, status: "prepared_timeout_escalated" },
+  ]);
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(readOutcome).toHaveBeenCalledTimes(2);
+  expect(alerts).toEqual([expect.objectContaining({
+    operationId: f.operation,
+    attemptSequence: 1,
+    reason: "provider_attempt_missing",
+  })]);
+
+  // 4. Financial dispatch fence remains prepared, lease records escalation, and subsequent polls never re-select the row.
+  expect(await createPostgresRetryStore(h.pool).read(f.operation)).toMatchObject({ state: "prepared", externalAttemptSequence: 1 });
+  const lease = (await h.pool.query(
+    `SELECT e.escalated_at IS NOT NULL AS escalated, e.escalation_reason
+     FROM public.subscription_retry_prepared_escalations e
+     JOIN public.subscription_retry_obligations o ON o.id = e.obligation_id
+     WHERE o.renewal_operation_id = $1`,
+    [f.operation],
+  )).rows[0];
+  expect(lease).toEqual({ escalated: true, escalation_reason: "provider_attempt_missing" });
+
+  expect(await driver.run(afterEscalationAt, 1, { diagnostics: true })).toEqual([]);
+  expect(readOutcome).toHaveBeenCalledTimes(2);
+});
+
+it("bounds subscription_stock_wait_job candidate cursor scans with SQL LIMIT (R-17)", async () => {
+  await h.pool.query("UPDATE public.subscriptions SET status = 'cancelled' WHERE status = 'active'");
+  for (const signature of [
+    "public.subscription_stock_wait_job_candidates_bounded(integer,timestamp with time zone)",
+    "public.subscription_stock_wait_job_close_stale_bounded(integer,timestamp with time zone)",
+  ]) {
+    const def = (await h.pool.query("SELECT pg_get_functiondef(to_regprocedure($1)) AS sql", [signature])).rows[0]?.sql as string;
+    expect(def).toMatch(/\bLIMIT\s+LEAST\(/u);
+  }
+  const f1 = await renewal(h.pool, 0);
+  expect(await bind(f1).binding.services.run()).toMatchObject({ renewals: [{ status: "refused", reason: "inventory_unavailable" }] });
+  const f2 = await renewal(h.pool, 0);
+  expect(await bind(f2).binding.services.run()).toMatchObject({ renewals: [{ status: "refused", reason: "inventory_unavailable" }] });
+  const rows = (await h.pool.query("SELECT * FROM public.subscription_stock_wait_job_candidates_bounded(1, $1::timestamptz)", [later(2)])).rows;
+  expect(rows).toHaveLength(1);
+});

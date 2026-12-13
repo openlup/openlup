@@ -844,7 +844,8 @@ it("captures populated retry, token, destination and draft rows, restores cleanl
   const relations = (await admin.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows;
   for (const { tablename } of relations) {
     if (profile.has(tablename) || tablename === "platform_schema_migrations" || tablename === requiredPrivacyDeclarationTable
-      || tablename === "subscription_retry_readback_leases" || tablename === "subscription_retry_queue_turns") continue;
+      || tablename === "subscription_retry_readback_leases" || tablename === "subscription_retry_queue_turns"
+      || tablename === "subscription_retry_prepared_escalations") continue;
     const identifier = String(tablename).replaceAll('"', '""');
     if ((await admin.query(`SELECT 1 FROM public."${identifier}" LIMIT 1`)).rows.length) outside.push(tablename);
   }
