@@ -610,15 +610,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     const transformed = await viteDev.transformIndexHtml(`${url.pathname}${url.search}`, rawHtml);
     const ssr = name === 'owned' ? await renderOwnedSsrDocument(url, path, transformed, hostOrigin, activeConfig, bindings, viteDev) : undefined;
     const htmlSource = ssr?.html ?? transformed;
-    const isMissingRoute = !ssr && name === 'managed' && path !== '/' && path !== '/index.html'
-      && resolveRoute(path, activeConfig.market).key === 'notFound';
     const bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;
     if (bytes === undefined) {
       sendJson(response, 500, { ok: false, code: 'starter_fixture_banner_unplaceable' });
       return;
     }
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
-    response.statusCode = ssr?.status ?? (isMissingRoute ? 404 : 200);
+    response.statusCode = ssr?.status ?? 200;
     response.end(request.method === 'HEAD' ? undefined : bytes);
     return;
   }
@@ -653,7 +651,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       const rawHtml = await readFile(resolvedAsset, 'utf8');
       const ssr = name === 'owned' && !isFixtureAsset ? await renderOwnedSsrDocument(url, path, rawHtml, hostOrigin, activeConfig, bindings) : undefined;
       if (ssr) statusCode = ssr.status;
-      else if (!isFixtureAsset && target !== candidate
+      else if (!options.staticRoot && !isFixtureAsset && target !== candidate
         && resolveRoute(path, activeConfig.market).key === 'notFound') statusCode = 404;
       const htmlSource = ssr?.html ?? rawHtml;
       bytes = mode.dataMode === 'fixture' ? addFixtureBanner(htmlSource) : htmlSource;

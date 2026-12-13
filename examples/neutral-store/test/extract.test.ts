@@ -551,7 +551,7 @@ test('scaffold declares a split client, lists blocks and refuses to replace owne
   assert.equal(host.client.dependencyMode, 'application');
   assert.equal(host.client.buildCommand, 'vite build');
   assert.equal(host.client.development.command, 'vite');
-  assert.deepEqual(host.client.paths, ['/', '/pl', '/products', '/produkty', '/cart', '/koszyk', '/build-your-box', '/skomponuj-pakiet', '/checkout', '/zamowienie', '/account/complete-payment', '/konto/dokoncz-platnosc', '/account', '/konto', '/auth/sign-in', '/pl/auth/sign-in', '/auth/callback', '/pl/auth/callback', '/account/payment/recover', '/konto/platnosc/napraw', '/terms', '/regulamin']);
+  assert.deepEqual(host.client.paths, ['/', '/pl', '/products', '/produkty', '/cart', '/koszyk', '/build-your-box', '/skomponuj-pakiet', '/checkout', '/zamowienie', '/account/complete-payment', '/konto/dokoncz-platnosc', '/account', '/konto', '/auth/sign-in', '/pl/auth/sign-in', '/auth/callback', '/pl/auth/callback', '/account/payment/recover', '/konto/platnosc/napraw', '/returns', '/zwroty', '/terms', '/regulamin']);
   assert.deepEqual(host.surfaceClients, { product: 'owned', cart: 'owned', checkout: 'owned', account: 'owned' });
   assert.equal(proof.routes.surfaces.cart, '/cart');
   assert.equal(proof.routes.surfaces.product, '/products');

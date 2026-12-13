@@ -351,7 +351,11 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     if (present(snapshot).status !== 'pending_payment') return unavailable();
     if (input.attemptRef !== undefined && (!snapshot.attemptId || digest(snapshot.attemptId) !== input.attemptRef)) return unavailable();
     if (interactive) {
-      if (input.outcome !== 'captured' && input.outcome !== 'refused' && input.outcome !== 'expired' && input.outcome !== 'indeterminate') {
+      if (snapshot.state === 'recovery_link_expired') {
+        return refused('starter_recovery_expired');
+      }
+      if (snapshot.attemptStatus === 'failed' || cardRetry || snapshot.action?.kind === 'embedded'
+        || (input.outcome !== 'captured' && input.outcome !== 'refused' && input.outcome !== 'expired' && input.outcome !== 'indeterminate')) {
         return refused('storefront_fixture_outcome_refused');
       }
       const answer = (async () => {

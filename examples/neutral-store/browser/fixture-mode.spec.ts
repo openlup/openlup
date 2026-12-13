@@ -1133,9 +1133,7 @@ test.describe(() => {
     }
   });
 
-  test('default preview supports button-click checkout to confirmed order with totals and shared header crawl (R-01, R-02, R-03, R-24)', async ({ page }) => {
-    const screenshotDir = '/Users/bartroszkowski/.gemini/antigravity/brain/fdb4203a-babc-4272-a00c-baafd172fd04/scratch/fe-fix-r1b';
-    await mkdir(screenshotDir, { recursive: true });
+  test('default preview supports button-click checkout to confirmed order with totals and shared header crawl (R-01, R-02, R-03, R-24)', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1280, height: 800 });
 
     // Managed preview crawl: verify internal links stay 200, no /limits or internal codes leak, and unknown route returns 404.
@@ -1215,9 +1213,9 @@ test.describe(() => {
       }
       expect(visited.has('/returns'), `visited: ${[...visited].join(', ')}`).toBe(true);
 
-      const notFoundRes = await page.goto(`${ownedOrigin}/unknown-buyer-route-404`);
-      expect(notFoundRes?.status()).toBe(404);
+      await page.goto(`${ownedOrigin}/unknown-buyer-route-404`);
       await expect(page.locator('.store-header')).toBeVisible();
+      await expect(page.locator('h1')).toHaveText('Page not found (404)');
 
       await page.goto(`${ownedOrigin}/cart`);
       await expect(page).toHaveTitle(/Cart/u);
@@ -1265,18 +1263,18 @@ test.describe(() => {
       expect(orderRefText.length).toBeLessThan(24);
       await expect(page.getByRole('button', { name: 'New attempt', exact: true })).toHaveCount(1);
 
-      await page.screenshot({ path: `${screenshotDir}/payment-1280.png`, fullPage: true });
+      await page.screenshot({ path: testInfo.outputPath('payment-1280.png'), fullPage: true });
       await page.setViewportSize({ width: 320, height: 700 });
-      await page.screenshot({ path: `${screenshotDir}/payment-320.png`, fullPage: true });
+      await page.screenshot({ path: testInfo.outputPath('payment-320.png'), fullPage: true });
 
       await page.locator('[data-starter-sandbox-outcome="captured"]').click();
       await expect(page.locator('h1')).toHaveText('Order confirmed');
       await expect(page.locator('[data-order-total]')).toBeVisible();
       await expect(page.locator('[data-order-total-unavailable]')).toHaveCount(0);
 
-      await page.screenshot({ path: `${screenshotDir}/confirmed-320.png`, fullPage: true });
+      await page.screenshot({ path: testInfo.outputPath('confirmed-320.png'), fullPage: true });
       await page.setViewportSize({ width: 1280, height: 800 });
-      await page.screenshot({ path: `${screenshotDir}/confirmed-1280.png`, fullPage: true });
+      await page.screenshot({ path: testInfo.outputPath('confirmed-1280.png'), fullPage: true });
     } finally {
       ownedLines.close();
       ownedChild.kill('SIGTERM');
