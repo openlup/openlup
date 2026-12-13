@@ -135,14 +135,15 @@ test('today\'s owned action table preserves available actions per status and pay
     ['paused', 'payment_blocked', ['cancel']],
     ['paused', 'payment_expired', ['resume', 'cancel']],
     ['cancelled', null, ['reactivate']],
-    ['cancelled', 'payment_blocked', ['reactivate']],
-    ['cancelled', 'payment_expired', ['reactivate']],
+    ['cancelled', 'payment_blocked', []],
+    ['cancelled', 'payment_expired', []],
   ];
   for (const [status, blockedReason, expected] of table) {
     const current = { ...row, status, action: blockedReason ? { blockedReason } : null };
     const configured = config.actions[status as 'active' | 'paused' | 'cancelled'];
     assert.deepEqual(configured.filter(action => careAvailability(current, action, config, now) === null), expected, `${status}/${blockedReason}`);
   }
+  assert.equal(careAvailability({ ...row, status: 'paused', payment: { healthState: 'method_missing' } }, 'resume', config, now), 'missing_payment_method');
   assert.equal(careAvailability({ ...row, status: 'paused', action: { blockedReason: 'payment_expired' }, payment: { healthState: 'method_missing' } }, 'resume', config, now), 'missing_payment_method');
   assert.deepEqual(config.pausePresets, choice('2_weeks', '2_weeks', '1_month', 'indefinite'));
 });

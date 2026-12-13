@@ -1226,8 +1226,59 @@ test.describe(() => {
       await expect(page).toHaveTitle(/Build your box/u);
       await page.locator('select[name="mode"]').selectOption('subscription');
       await expect(page.locator('[data-openlup-value="payable_total"]')).toBeVisible();
-      await page.getByRole('button', { name: 'Save & checkout', exact: true }).click();
+      await page.getByRole('button', { name: 'Save box to cart', exact: true }).click();
+      await expect(page).toHaveURL(/\/cart/u);
+
+      // R-08 (C.13): Configurator initializes in the saved cart's mode (subscription).
+      await page.goto(`${ownedOrigin}/build-your-box`);
+      await expect(page.locator('select[name="mode"]')).toHaveValue('subscription');
+      await page.getByRole('button', { name: 'Save box to cart', exact: true }).click();
+      await expect(page).toHaveURL(/\/cart/u);
+
+      // R-09 & R-13: Cart blocks Proceed without recurring assent and shows next charge date + #subscriptions link.
+      await expect(page.locator('[data-next-charge-date]')).toBeVisible();
+      await expect(page.locator('a[href="/account#subscriptions"]')).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath('cart-sub-1280.png'), fullPage: true });
+      await page.setViewportSize({ width: 320, height: 700 });
+      await page.screenshot({ path: testInfo.outputPath('cart-sub-320.png'), fullPage: true });
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.locator('[data-openlup-action="proceed_to_checkout"]').click();
+      await expect(page.locator('[data-cart-consent-refusal]')).toBeVisible();
+      await expect(page).toHaveURL(/\/cart/u);
+
+      // R-08 (C.15): Expired validUntil triggers checkExpiry() in cart and configurator.
+      let expiredStubsRemaining = 2;
+      await page.route('**/api/actions/offer.validate', async route => {
+        if (expiredStubsRemaining <= 0) {
+          await route.fallback();
+          return;
+        }
+        expiredStubsRemaining -= 1;
+        const res = await route.fetch();
+        const json = await res.json();
+        if (json?.ok && json.value?.quoteView) {
+          const soon = new Date(Date.now() + 700).toISOString();
+          json.value.validUntil = soon;
+          json.value.quoteView.validUntil = soon;
+        }
+        await route.fulfill({ response: res, json });
+      });
+      await page.reload();
+      await expect(page.locator('[data-openlup-state="quote_expired"]')).toBeVisible({ timeout: 5_000 });
+      await page.goto(`${ownedOrigin}/build-your-box`);
+      await expect(page.locator('[data-openlup-action="refresh_quote"]')).toBeVisible({ timeout: 5_000 });
+      await expect(page.locator('.notice[role="status"]')).toContainText(/expired/iu);
+      await page.unroute('**/api/actions/offer.validate');
+      await page.goto(`${ownedOrigin}/cart`);
+
+      await page.locator('[data-openlup-field="terms_accepted"]').check();
+      await expect(page.locator('[data-cart-consent-refusal]')).toHaveCount(0);
+      await page.locator('[data-openlup-action="proceed_to_checkout"]').click();
       await expect(page).toHaveURL(/\/checkout/u);
+
+      // R-09: Checkout never silently pre-checks termsAccepted from cart assent.
+      const consentBox = page.locator('input[name="termsAccepted"]');
+      await expect(consentBox).not.toBeChecked();
 
       await page.locator('input[name="email"]').fill('buyer@example.com');
       await page.locator('input[name="firstName"]').fill('Alex');
@@ -1235,19 +1286,28 @@ test.describe(() => {
       await page.locator('input[name="phone"]').fill('+1 555 010 2020');
       await page.locator('input[name="line1"]').fill('742 Evergreen Terrace');
       await page.locator('input[name="city"]').fill('Portland');
-      await page.locator('input[name="postalCode"]').fill('97205');
       if (await page.locator('input[name="subdivisionCode"]').count() > 0) {
         await page.locator('input[name="subdivisionCode"]').fill('OR');
       }
+      await page.locator('input[name="postalCode"]').fill('97205');
+      // R-09 race fix: immediately clicking termsAccepted after the last address field must not lose the click to blur/quote refresh.
+      await consentBox.check();
 
       await expect(page.locator('[data-openlup-value="payable_total"]')).toBeVisible();
+      await expect(page.locator('[data-next-charge-date]')).toBeVisible();
+      await expect(page.locator('a[href="/account#subscriptions"]')).toBeVisible();
+      await expect(consentBox).toBeChecked();
+      await expect(page.locator('label.consent')).toContainText(/every\s+\d+\s+days/iu);
+      await expect(page.locator('[data-openlup-action="place_order"]')).toBeEnabled();
+      await page.screenshot({ path: testInfo.outputPath('checkout-sub-1280.png'), fullPage: true });
+      await page.setViewportSize({ width: 320, height: 700 });
+      await page.screenshot({ path: testInfo.outputPath('checkout-sub-320.png'), fullPage: true });
+      await page.setViewportSize({ width: 1280, height: 800 });
+
       const expectedQuoteText = (await page.locator('[data-openlup-value="payable_total"]').innerText()).trim();
       const quotedAmount = expectedQuoteText.match(/[A-Z]{3}\s*[0-9.,]+|[0-9.,]+\s*[A-Z]{3}/u)?.[0] ?? '';
       expect(quotedAmount.length).toBeGreaterThan(0);
 
-      const consentBox = page.locator('input[name="termsAccepted"]');
-      await consentBox.check();
-      await expect(page.locator('[data-openlup-action="place_order"]')).toBeEnabled();
       await page.locator('[data-openlup-action="place_order"]').click();
       await expect(page.locator('[data-openlup-action="continue_payment"]')).toBeVisible();
       await page.locator('[data-openlup-action="continue_payment"]').click();

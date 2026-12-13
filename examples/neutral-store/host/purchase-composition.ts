@@ -1,6 +1,8 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { operationTypes } from '../shared/operation-types.ts';
-import { isConfiguredLocale } from '../shared/locales.ts';
+import { isConfiguredLocale, type Locale } from '../shared/locales.ts';
+import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
+import { routes } from '../shared/routes.ts';
 import { mintSandboxContinuation, sandboxDisabledRefusal } from './checkout-recovery.ts';
 import { isInitialCheckoutOrder, sameUuid } from './recurring-fence.ts';
 import { createHash } from 'node:crypto';
@@ -388,6 +390,38 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         };
       }
       observed ??= await boundQuotes.quote(payload, context, prior, undefined, offerContext, { requireDestination: true });
+      if (!prior && offer.cart.mode === 'subscription'
+        && (context.config.purchase.taxBasis === 'tax_exclusive'
+          || payload.disclosureVersion !== undefined || payload.renderedDisclosure !== undefined)) {
+        const locales: readonly Locale[] = typeof payload.locale === 'string' && isConfiguredLocale(payload.locale, context.config.market)
+          ? [payload.locale] : context.config.market.locales;
+        const allowedDisclosures = new Set<string>();
+        let expectedVersion: string | undefined;
+        for (const loc of locales) {
+          const intl = new Intl.NumberFormat(loc, { style: 'currency', currency: observed.projection.currency });
+          const digits = intl.resolvedOptions().maximumFractionDigits ?? 2;
+          const formatters: Array<(minor: number) => string> = [
+            minor => intl.format(minor / 10 ** digits),
+            ...(observed.projection.currency === 'USD' ? [(minor: number) => `$${(minor / 100).toFixed(2)}`] : []),
+          ];
+          const cancelPaths = new Set([`${routes.account[loc]}#subscriptions`, '/account#subscriptions']);
+          for (const money of formatters) {
+            for (const cancelPath of cancelPaths) {
+              const built = buildRoscaDisclosure({
+                quote: observed.projection, locale: loc, legalRevision: context.config.legal.revision, money, cancelPath,
+              });
+              expectedVersion ??= built.disclosureVersion;
+              allowedDisclosures.add(built.renderedDisclosure);
+            }
+          }
+        }
+        validatedDisclosure = assertSubscriptionDisclosure({
+          disclosureVersion: payload.disclosureVersion,
+          renderedDisclosure: payload.renderedDisclosure,
+          expectedVersion,
+          allowedDisclosures: [...allowedDisclosures],
+        });
+      }
       if (!prior && payload.termsRevision !== context.config.legal.revision) return refused('starter_terms_required');
       if (!prior && payload.country !== context.config.market.country) return refused('starter_input_invalid');
       if (expectedTotal) {

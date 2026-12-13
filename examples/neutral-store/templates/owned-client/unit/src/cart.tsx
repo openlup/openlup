@@ -55,6 +55,11 @@ function readSelectionState(config: StoreConfig): {
 
 function QuoteBreakdown({ quote, cart, config, locale }: { quote: QuoteView; cart: Cart; config: StoreConfig; locale: Locale }) {
   const tax = quote.derivedAmounts?.tax;
+  const taxPendingAddress = quote.notAcceptableReason === 'tax_calculated_at_address';
+  const nextChargeDate = quote.recurringTotal && quote.cadenceDays
+    ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(
+        new Date(Date.now() + quote.cadenceDays * 86_400_000))
+    : null;
   const lineLabels = cart.lines.map(line => {
     const product = config.offer.products.find(item => item.sku === line.sku);
     return {
@@ -85,14 +90,28 @@ function QuoteBreakdown({ quote, cart, config, locale }: { quote: QuoteView; car
             <dd>{formatAmount(tax, { locale })}</dd>
           </div>
         )}
+        {!tax && taxPendingAddress && (
+          <div data-tax-pending-address="">
+            <dt>{locale === 'pl' ? 'Podatek' : 'Tax'}</dt>
+            <dd>{locale === 'pl' ? 'Obliczany po podaniu adresu' : 'Calculated after address'}</dd>
+          </div>
+        )}
         <div className="payable-total" {...{ [attribute.value]: valueAnchor.payable_total }}>
-          <dt>{locale === 'pl' ? 'Razem' : 'Total'}</dt>
+          <dt>{taxPendingAddress
+            ? (locale === 'pl' ? 'Szacowana suma (bez podatku)' : 'Estimated total (excl. tax)')
+            : (locale === 'pl' ? 'Razem' : 'Total')}</dt>
           <dd>{formatAmount(quote.total, { locale })}</dd>
         </div>
         {quote.recurringTotal && (
           <div>
-            <dt>{locale === 'pl' ? 'Kolejna dostawa' : 'Next delivery'}</dt>
+            <dt>{locale === 'pl' ? 'Kwota odnowienia' : 'Renewal price'}</dt>
             <dd>{formatAmount(quote.recurringTotal, { locale })}</dd>
+          </div>
+        )}
+        {nextChargeDate && (
+          <div data-next-charge-date="">
+            <dt>{locale === 'pl' ? 'Data kolejnego obciążenia' : 'Next charge date'}</dt>
+            <dd>{nextChargeDate}</dd>
           </div>
         )}
       </dl>
@@ -107,6 +126,9 @@ function QuoteBreakdown({ quote, cart, config, locale }: { quote: QuoteView; car
               </li>
             ))}
           </ul>
+          <p className="small"><a href={`${routes.account[locale]}#subscriptions`}>
+            {locale === 'pl' ? 'Zarządzaj lub anuluj w koncie klienta' : 'Manage or cancel anytime in your account'}
+          </a></p>
         </section>
       )}
     </section>
@@ -120,6 +142,7 @@ export function CartView({
   const [cart, setCart] = useState<Cart>(initial.cart);
   const [selectionChoice, setSelectionChoice] = useState<SelectionChoice>(initial.choice);
   const [qtyNotice, setQtyNotice] = useState<string | null>(null);
+  const [consentNotice, setConsentNotice] = useState<string | null>(null);
   const [draftQty, setDraftQty] = useState<Record<string, string>>({});
   const cartRef = useRef<Cart>(cart);
   cartRef.current = cart;
@@ -259,25 +282,16 @@ export function CartView({
   function handleProceedToCheckout(): void {
     const checked = session.checkExpiry();
     if (checked.status !== 'current' || !checked.quote) return;
-    try {
-      if (checked.consentAccepted && typeof checked.quote.termsRevision === 'string' && checked.quote.termsRevision !== '') {
-        sessionStorage.setItem('openlup.cartConsent', JSON.stringify({
-          cartKey,
-          locale,
-          currency: checked.quote.currency,
-          totalFormatted: formatAmount(checked.quote.total, { locale }),
-          taxFormatted: checked.quote.derivedAmounts?.tax ? formatAmount(checked.quote.derivedAmounts.tax, { locale }) : null,
-          taxBasis: config.purchase.taxBasis,
-          recurringFormatted: checked.quote.recurringTotal ? formatAmount(checked.quote.recurringTotal, { locale }) : null,
-          termsRevision: checked.quote.termsRevision,
-          validUntil: checked.quote.validUntil ?? '',
-        }));
-      } else {
-        sessionStorage.removeItem('openlup.cartConsent');
-      }
-    } catch {
-      // Ignore storage access errors in restricted contexts.
+    const requiresConsent = checked.quote.mode === 'subscription'
+      || checked.quote.recurringTotal !== null
+      || checked.quote.disclosures.length > 0;
+    if (requiresConsent && !checked.consentAccepted) {
+      setConsentNotice(locale === 'pl'
+        ? 'Zaakceptuj warunki subskrypcji przed przejściem do kasy.'
+        : 'Please confirm the recurring subscription terms before proceeding to checkout.');
+      return;
     }
+    setConsentNotice(null);
     const draft = createBrowserCart(config, () => undefined, () => undefined);
     try { draft.set(cart); } finally { draft.close(); }
     onNavigate(routes.checkout[locale]);
@@ -395,19 +409,25 @@ export function CartView({
 
           {quote && <QuoteBreakdown quote={quote} cart={cart} config={config} locale={locale} />}
 
-          {quote?.mode === 'subscription' && (
+          {quote && (quote.mode === 'subscription' || quote.recurringTotal !== null || quote.disclosures.length > 0) && (
             presentation.anchor === quoteStateAnchors.consent_required
             || presentation.anchor === quoteStateAnchors.quote_ready
           ) && (
-            <label className="consent">
-              <input
-                type="checkbox"
-                checked={snapshot.consentAccepted}
-                onChange={event => session.setConsent(event.target.checked)}
-                {...{ [attribute.field]: field.terms_accepted }}
-              />
-              <span>{locale === 'pl' ? 'Akceptuję warunki cyklicznych dostaw.' : 'I acknowledge the recurring subscription terms.'}</span>
-            </label>
+            <>
+              <label className="consent">
+                <input
+                  type="checkbox"
+                  checked={snapshot.consentAccepted}
+                  onChange={event => {
+                    if (event.target.checked) setConsentNotice(null);
+                    session.setConsent(event.target.checked);
+                  }}
+                  {...{ [attribute.field]: field.terms_accepted }}
+                />
+                <span>{locale === 'pl' ? 'Akceptuję warunki cyklicznych dostaw.' : 'I acknowledge the recurring subscription terms.'}</span>
+              </label>
+              {consentNotice && <p className="refusal" role="alert" data-cart-consent-refusal="">{consentNotice}</p>}
+            </>
           )}
 
           <div className="actions">

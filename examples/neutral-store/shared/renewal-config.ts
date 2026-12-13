@@ -108,9 +108,6 @@ export function nativePauseChoices(config: SubscriptionCareConfig) {
 function carePolicyRefusal(config: SubscriptionCareConfig, status: string, paymentBlocker: string | null, action: string): string | null {
   const actions = Object.hasOwn(config.actions, status) ? config.actions[status as keyof typeof config.actions] : [];
   if (!actions.some(allowed => allowed === action)) return 'action_disabled';
-  // Reactivation already has its own native payment/confirmation fences. Historical
-  // account payment messages have never disabled it in the starter.
-  if (action === 'reactivate') return null;
   if (paymentBlocker === 'payment_blocked' && !config.actions.whilePaymentBlocked.some(allowed => allowed === action)) return 'payment_blocked';
   if (paymentBlocker === 'payment_expired' && !config.actions.whilePaymentExpired.some(allowed => allowed === action)) return 'payment_expired';
   return null;
@@ -129,7 +126,7 @@ export function careAvailability(row: PortalSubscription, action: CareAction, co
   const blocked = row.action?.blockedReason;
   const policyRefusal = carePolicyRefusal(config, row.status, blocked ?? null, action);
   if (policyRefusal) return policyRefusal;
-  if (action === 'resume' && blocked === 'payment_expired' && row.payment?.healthState !== 'healthy') return 'missing_payment_method';
+  if (action === 'resume' && row.payment?.healthState !== 'healthy') return 'missing_payment_method';
   if (!['skip', 'slide', 'order_now'].includes(action)) return null;
   if (row.blocker) return row.blocker;
   if (row.payment?.healthState !== 'healthy') return 'missing_payment_method';

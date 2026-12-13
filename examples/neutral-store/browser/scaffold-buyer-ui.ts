@@ -183,7 +183,7 @@ export async function assertQuoteTermsPresented(page: Page, expected: {
   await expect(payable).toContainText(`Total${expected.totalText}`, timeout);
   if (expected.secondTotalText) {
     await expect(recurring).toBeVisible(timeout);
-    await expect(recurring).toContainText(`Next delivery${expected.secondTotalText}`, timeout);
+    await expect(recurring).toContainText(`Renewal price${expected.secondTotalText}`, timeout);
   }
   await assertDomAndVisualOrder(page, '[data-openlup-value="payable_total"]', expected.consentSelector);
   await assertDomAndVisualOrder(page, expected.consentSelector, expected.submitSelector);

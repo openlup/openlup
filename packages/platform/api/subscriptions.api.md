@@ -747,7 +747,7 @@ export declare function createExactSubscriptionRepricer(deps: PackageEditQuotePo
 export declare const GOVERNED_US_CADENCE_DAYS: readonly [28, 30, 56, 60];
 export declare const MAX_SUBSCRIPTION_DISCLOSURE_BYTES = 65536;
 export type GovernedPricingMode = "gross_fixed" | "net_fixed";
-export type GovernedSubscriptionPolicyErrorCode = "subscription_cadence_not_permitted" | "subscription_intro_or_trial_unsupported" | "subscription_disclosure_required" | "subscription_disclosure_too_large" | "subscription_active_reprice_forbidden";
+export type GovernedSubscriptionPolicyErrorCode = "subscription_cadence_not_permitted" | "subscription_intro_or_trial_unsupported" | "subscription_disclosure_required" | "subscription_disclosure_too_large" | "subscription_disclosure_mismatch" | "subscription_active_reprice_forbidden";
 export declare class GovernedSubscriptionPolicyError extends Error {
     readonly code: GovernedSubscriptionPolicyErrorCode;
     constructor(code: GovernedSubscriptionPolicyErrorCode, message?: string);
@@ -778,6 +778,9 @@ export interface ValidatedSubscriptionDisclosure {
 export declare function assertSubscriptionDisclosure(input: {
     disclosureVersion: unknown;
     renderedDisclosure: unknown;
+    expectedVersion?: string | undefined;
+    expectedDisclosure?: string | undefined;
+    allowedDisclosures?: readonly string[] | undefined;
 }): ValidatedSubscriptionDisclosure;
 /**
  * Rejects non-customer or unaccepted repricing of an active governed `net_fixed` subscription.

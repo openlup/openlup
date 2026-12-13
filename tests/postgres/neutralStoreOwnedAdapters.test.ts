@@ -594,6 +594,15 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
     },
   });
 
+  const tamperedDisclosure = await callAction('checkout.create', {
+    ...basePayload,
+    quoteAcceptance: quoteValue.quoteAcceptance,
+    expectedTotal: quoteValue.expectedTotal,
+    disclosureVersion: disclosure.disclosureVersion,
+    renderedDisclosure: 'Automatic renewal terms: $0.01 every 365 days.',
+  });
+  expect(tamperedDisclosure.body).toMatchObject({ ok: false, code: 'subscription_disclosure_mismatch' });
+
   const created = await callAction('checkout.create', {
     ...basePayload,
     quoteAcceptance: quoteValue.quoteAcceptance,

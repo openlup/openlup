@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createQuoteSession, formatAmount, toReportingNumber } from '@openlup/platform/storefront';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
-import { checkQuoteResponseParity, createStarterQuoteSession } from '../shared/selection-entry.ts';
+import { createNativeQuoteService } from '../host/quote-composition.ts';
+import { checkoutQuoteReview } from '../shared/operation-types.ts';
+import { checkQuoteResponseParity, createStarterQuoteSession, deriveQuotePresentation } from '../shared/selection-entry.ts';
 import type { Cart } from '../shared/offer.ts';
 import { createCardPaymentElementBinding, cardOnlyPaymentElementOptions } from '../shared/payment-element.ts';
 
@@ -276,4 +278,112 @@ test('R-08: createStarterQuoteSession enforces expectedCurrency parity against h
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry while enforcing recurring consent', () => {
+  const view = projectStarterQuoteView({
+    mode: 'subscription',
+    currency: 'USD',
+    locale: 'en',
+    subtotalMinor: 3900,
+    discountMinor: 0,
+    modeDiscountMinor: 0,
+    shippingMinor: 500,
+    taxIncluded: false,
+    totalMinor: 4400,
+    secondTotalMinor: 4400,
+    cadenceDays: 30,
+    lines: [{ sku: 'ASTER-DAWN-60', quantity: 1, lineMinor: 3900 }],
+    notAcceptableReason: 'tax_calculated_at_address',
+  });
+  assert.equal(view.notAcceptableReason, 'tax_calculated_at_address');
+  assert.equal(view.derivedAmounts?.tax, undefined);
+  const cart = { schemaVersion: 1 as const, configuration: 'supplements', mode: 'subscription' as const, cadenceDays: 30, lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
+  const baseSnap = {
+    status: 'current' as const,
+    quote: view,
+    errorCode: null,
+    acceptable: true,
+    disclosuresComplete: true,
+    consentAccepted: false,
+    termsRevision: null,
+    requestKey: 'k',
+  };
+  const unconsented = deriveQuotePresentation(cart, true, baseSnap);
+  assert.equal(unconsented.anchor, 'consent_required');
+  assert.equal(unconsented.showTotals, true);
+  const consented = deriveQuotePresentation(cart, true, { ...baseSnap, consentAccepted: true });
+  assert.equal(consented.anchor, 'quote_ready');
+  assert.ok(consented.offers.includes('proceed_to_checkout'));
+
+  const quotedNoAddr = createNativeQuoteService({} as never, {} as never);
+  const baseObserved = {
+    request: {} as never,
+    terms: undefined,
+    token: null,
+    termsRevision: 'demo-1',
+    locale: 'en' as const,
+    projection: {
+      mode: 'subscription' as const,
+      currency: 'USD',
+      subtotalMinor: 3900,
+      discountMinor: 0,
+      modeDiscountMinor: 0,
+      shippingMinor: 500,
+      taxMinor: 0,
+      taxIncluded: false,
+      totalMinor: 4400,
+      secondTotalMinor: 4400,
+      cadenceDays: 28,
+      lines: [{ sku: 'ASTER-DAWN-60', quantity: 1, baseUnitMinor: 3900, unitMinor: 3900, lineMinor: 3900 }],
+    },
+    snapshot: {
+      quote: {
+        taxIncluded: false,
+        totalGross: { amountMinor: 4400, currency: 'USD' },
+        lines: [{ sku: 'ASTER-DAWN-60', quantity: 1, catalogFacts: {} }],
+        context: {},
+      },
+    },
+  };
+  const pendingView = quotedNoAddr.public(baseObserved as never);
+  assert.equal(pendingView.taxMinor, undefined);
+  assert.equal(pendingView.quoteView.derivedAmounts?.tax, undefined);
+  assert.equal(pendingView.quoteView.notAcceptableReason, 'tax_calculated_at_address');
+
+  const resolvedView = quotedNoAddr.public({
+    ...baseObserved,
+    projection: { ...baseObserved.projection, taxMinor: 352, totalMinor: 4752 },
+    snapshot: {
+      quote: {
+        ...baseObserved.snapshot.quote,
+        totalGross: { amountMinor: 4752, currency: 'USD' },
+        context: { taxPostingSnapshot: { resolved: true } },
+      },
+    },
+  } as never);
+  assert.equal(resolvedView.taxMinor, 352);
+  assert.equal(resolvedView.quoteView.derivedAmounts?.tax?.amountMinor, 352);
+  assert.equal(resolvedView.quoteView.notAcceptableReason, null);
+});
+
+test('R-23: checkoutQuoteReview enforces bounded 15m TTL when validUntil omitted and rejects expired quotes', () => {
+  const oneTimeOk = checkoutQuoteReview({
+    totalMinor: 2500,
+    currency: 'USD',
+    expectedTotal: { amountMinor: 2500, currency: 'USD' },
+    quoteAcceptance: null,
+  });
+  assert.ok(oneTimeOk);
+  assert.equal(Number.isFinite(oneTimeOk.validUntil), true);
+  assert.ok(oneTimeOk.validUntil > Date.now() && oneTimeOk.validUntil <= Date.now() + 16 * 60_000);
+
+  const expired = checkoutQuoteReview({
+    totalMinor: 2500,
+    currency: 'USD',
+    expectedTotal: { amountMinor: 2500, currency: 'USD' },
+    quoteAcceptance: null,
+    validUntil: '2000-01-01T00:00:00.000Z',
+  });
+  assert.equal(expired, undefined);
 });

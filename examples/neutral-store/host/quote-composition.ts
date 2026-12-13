@@ -44,7 +44,7 @@ const digest = (value: unknown) => createHash('sha256').update(canonicalCatalogD
 const quoteErrorCodes = new Set(['cart_invalid','cart_configuration_changed','cart_empty','unknown_sku','quantity_invalid','duplicate_sku','minimum_units','maximum_units',
   'purchase_mode_unavailable', 'starter_input_invalid',
   'subscription_cadence_not_permitted', 'subscription_intro_or_trial_unsupported',
-  'subscription_disclosure_required', 'subscription_disclosure_too_large', 'subscription_active_reprice_forbidden',
+  'subscription_disclosure_required', 'subscription_disclosure_too_large', 'subscription_disclosure_mismatch', 'subscription_active_reprice_forbidden',
   'starter_promotion_codes_unsupported', 'starter_command_conflict', 'starter_quote_acceptance_key_required',
   'starter_acquisition_eligibility_binding_required', 'starter_acquisition_admission_binding_required',
   'catalog_authority_unavailable', 'catalog_authority_changed', 'catalog_revision_invalid', 'catalog_document_schema_invalid',
@@ -205,6 +205,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     }
   }, public(observed: Awaited<ReturnType<typeof quote>>) {
     const snap = observed.snapshot;
+    const taxPendingAddress = snap.quote.taxIncluded === false
+      && !(snap.quote.context as { taxPostingSnapshot?: unknown } | undefined)?.taxPostingSnapshot;
     let projected: QuoteSnapshot;
     if (!isInclusiveQuoteSnapshot(snap)) {
       const nextContext = snap.quote.context ? { ...snap.quote.context } : undefined;
@@ -231,7 +233,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       projected = inclusive;
     }
     const freshness = observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms), new Date().toISOString()) : undefined;
-    const base = { ...observed.projection, quote: projected, quoteAcceptance: observed.token,
+    const base = { ...observed.projection, ...(taxPendingAddress ? { taxMinor: undefined } : {}), quote: projected, quoteAcceptance: observed.token,
       ...(freshness ?? {}),
       expectedTotal: observed.snapshot.quote.totalGross };
     const locale = observed.locale ?? 'en';
@@ -243,6 +245,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         termsRevision: observed.termsRevision ?? null,
         taxIncluded: observed.snapshot.quote.taxIncluded,
         validUntil: freshness?.validUntil ?? null,
+        ...(taxPendingAddress ? { notAcceptableReason: 'tax_calculated_at_address' as const } : {}),
       }),
     };
   } };

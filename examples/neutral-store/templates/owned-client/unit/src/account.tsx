@@ -308,7 +308,7 @@ function SubscriptionCard({ config, locale, sub, editor, events, tracker, accoun
       )}
       <div className="actions">
         {(care.actions[sub.status as keyof typeof care.actions] ?? []).filter(a => a !== 'cancel').map(careAction => {
-          const av = evaluateStarterSubscriptionAction(sub, editor, careAction, config);
+          const av = evaluateStarterSubscriptionAction(sub, editor, careAction, config, new Date().toISOString());
           if (!av.visible) return null;
           const mappedAction = careActionAnchors[careAction];
           return (
