@@ -134,4 +134,52 @@ describe("running a job", () => {
     await expect(runScheduledJob(job({ lease: { seconds: 60 } }), { invocation, lease: lease({ acquired: true, runId: null, reason: "acquired" }) }))
       .rejects.toThrow("scheduled_job_lease_without_run_id:nightly-report");
   });
+
+  it("enforces single-lease-owner fencing invariants in registry and execution", async () => {
+    const port = lease();
+    const badSelfFenced = job({ id: "conflict-self", fencing: "self_fenced", lease: { seconds: 60 } });
+    expect(() => createScheduledJobRegistry([badSelfFenced])).toThrow("scheduled_job_self_fenced_forbids_lease:conflict-self");
+    await expect(runScheduledJob(badSelfFenced, { invocation, lease: port })).rejects.toThrow("scheduled_job_self_fenced_forbids_lease:conflict-self");
+
+    const badOuterLease = job({ id: "missing-lease", fencing: "outer_lease" });
+    expect(() => createScheduledJobRegistry([badOuterLease])).toThrow("scheduled_job_outer_lease_required:missing-lease");
+    await expect(runScheduledJob(badOuterLease, { invocation, lease: port })).rejects.toThrow("scheduled_job_outer_lease_required:missing-lease");
+
+    const validSelfFenced = job({ id: "good-self", fencing: "self_fenced" });
+    const validOuterLease = job({ id: "good-outer", fencing: "outer_lease", lease: { seconds: 60 } });
+    expect(createScheduledJobRegistry([validSelfFenced, validOuterLease]).map((j) => j.id)).toEqual(["good-self", "good-outer"]);
+  });
+
+  it("preserves skipped/disabled/null/refused outcomes only when preserveOutcome is true", async () => {
+    const outcomes = [
+      { raw: null, reason: "skipped" },
+      { raw: { kind: "refused", code: "busy" }, reason: "busy" },
+      { raw: { kind: "refused", reason: "maintenance" }, reason: "maintenance" },
+      { raw: { outcome: "skipped", reason: "empty_queue" }, reason: "empty_queue" },
+      { raw: { outcome: "disabled" }, reason: "disabled" },
+    ];
+    for (const entry of outcomes) {
+      const [optInJob] = scheduledJobsFromContribution(
+        [{ id: "contrib-job", cadenceSeconds: 60, run: async () => entry.raw }],
+        { preserveOutcome: true },
+      );
+      expect(optInJob!.fencing).toBe("self_fenced");
+      await expect(runScheduledJob(optInJob!, { invocation })).resolves.toEqual({ status: "skipped", reason: entry.reason });
+    }
+
+    const [summaryJob] = scheduledJobsFromContribution(
+      [{ id: "contrib-summary", cadenceSeconds: 60, run: async () => ({ checked: 4, updated: 3, failures: 0, skipped: false }) }],
+      { preserveOutcome: true },
+    );
+    await expect(runScheduledJob(summaryJob!, { invocation })).resolves.toEqual({
+      status: "completed",
+      summary: { checked: 4, updated: 3, failures: 0, skipped: false },
+    });
+
+    const [failedJob] = scheduledJobsFromContribution(
+      [{ id: "contrib-fail", cadenceSeconds: 60, run: async () => ({ outcome: "failed" }) }],
+      { preserveOutcome: true },
+    );
+    await expect(runScheduledJob(failedJob!, { invocation })).rejects.toThrow("scheduled_job_outcome_failed:contrib-fail");
+  });
 });

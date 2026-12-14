@@ -1060,11 +1060,19 @@
         "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf"
       },
       {
-        "file": "db/platform/migrations/20261207140008_checkout_purchase_selection.sql",
+        "file": "db/platform/migrations/20261207140009_job_run_ledger_prune.sql",
+        "sha256": "9e050e0ec1fe3743c88d913f5ff701d628c7367c35195637d2cb6b344ada54fb"
+      },
+      {
+        "file": "db/platform/migrations/20261207140010_platform_runtime_identity.sql",
+        "sha256": "6f8b4c7eda4743f7f6e8f447da382a09e90c44562f8b42e7eded973e6eccedcf"
+      },
+      {
+        "file": "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
         "sha256": "097e1664ba12789ca9c9a6d9bb42ab3ee8f941017f06c3df21b8dff81cf87b33"
       }
     ],
-    "objectInventorySha256": "78eaeef419a5ad678cad63419e007b05dd03b39d43c449291bd8dc67436df652",
+    "objectInventorySha256": "bec53485305990c010cdb00faf51dc22f11a2cf1a075140cfb4c94932722bddd",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2148,16 +2156,24 @@
           "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf"
         },
         {
-          "file": "db/platform/migrations/20261207140008_checkout_purchase_selection.sql",
+          "file": "db/platform/migrations/20261207140009_job_run_ledger_prune.sql",
+          "sha256": "9e050e0ec1fe3743c88d913f5ff701d628c7367c35195637d2cb6b344ada54fb"
+        },
+        {
+          "file": "db/platform/migrations/20261207140010_platform_runtime_identity.sql",
+          "sha256": "6f8b4c7eda4743f7f6e8f447da382a09e90c44562f8b42e7eded973e6eccedcf"
+        },
+        {
+          "file": "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
           "sha256": "097e1664ba12789ca9c9a6d9bb42ab3ee8f941017f06c3df21b8dff81cf87b33"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "6441eddde0e3d2cebc716c99c73f144821163828b6447e04414eae8733c28f3b"
+          "withRestore": "7c728ab06ac163bed713b7e5cbf7745a98990744fbe6ee7d134fd5426e6ce4f3"
         },
         "separateMigrator": {
-          "withRestore": "0b90061a5292cf1f9c89833a38e2dfff615c1d3946c07046a3dfc9fc4a29522b"
+          "withRestore": "6707ba8088a1a775834450e75843fb9ccf94fb7cd82df8d20cded27a11fa082d"
         }
       }
     },
@@ -3236,13 +3252,21 @@
           "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf"
         },
         {
-          "file": "db/platform/migrations/20261207140008_checkout_purchase_selection.sql",
+          "file": "db/platform/migrations/20261207140009_job_run_ledger_prune.sql",
+          "sha256": "9e050e0ec1fe3743c88d913f5ff701d628c7367c35195637d2cb6b344ada54fb"
+        },
+        {
+          "file": "db/platform/migrations/20261207140010_platform_runtime_identity.sql",
+          "sha256": "6f8b4c7eda4743f7f6e8f447da382a09e90c44562f8b42e7eded973e6eccedcf"
+        },
+        {
+          "file": "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
           "sha256": "097e1664ba12789ca9c9a6d9bb42ab3ee8f941017f06c3df21b8dff81cf87b33"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "96fe563368a030a7e172d34ea11e6c3f018ed000f15f31f2c0c41470178462be",
-        "operatorProvisioned": "5e302736a8f66b3e4609b9fe5a1362f54bc86f6a3ffec6f00f143fa20c88de44"
+        "installerManaged": "196afe9b86b192c6d3f316953aab222c36817e82b3fac09fe1079c43dbf82df8",
+        "operatorProvisioned": "4a6c16c0d852304b470c53158698db0d410e5f6a28a7387c20c456d7a3f7c10b"
       }
     }
   },
@@ -4568,8 +4592,18 @@
       "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf"
     },
     {
-      "file": "20261207140008_checkout_purchase_selection.sql",
-      "source": "db/platform/migrations/20261207140008_checkout_purchase_selection.sql",
+      "file": "20261207140009_job_run_ledger_prune.sql",
+      "source": "db/platform/migrations/20261207140009_job_run_ledger_prune.sql",
+      "sha256": "9e050e0ec1fe3743c88d913f5ff701d628c7367c35195637d2cb6b344ada54fb"
+    },
+    {
+      "file": "20261207140010_platform_runtime_identity.sql",
+      "source": "db/platform/migrations/20261207140010_platform_runtime_identity.sql",
+      "sha256": "6f8b4c7eda4743f7f6e8f447da382a09e90c44562f8b42e7eded973e6eccedcf"
+    },
+    {
+      "file": "20261207140011_checkout_purchase_selection.sql",
+      "source": "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
       "sha256": "097e1664ba12789ca9c9a6d9bb42ab3ee8f941017f06c3df21b8dff81cf87b33"
     },
     {

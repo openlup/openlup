@@ -11,6 +11,7 @@
 
 import type { PlatformHttpRequest, SchedulerPort } from "@openlup/core/platform-runtime";
 import type { ScheduledJobDeclaration } from "./jobRegistry.js";
+import { createDeclarativeHttpScheduler } from "./declarativeHttpScheduler.js";
 import { bearerToken, cronSecretMatches } from "./cronSecret.js";
 
 type CronEnv = Record<string, string | undefined> & { CRON_SECRET?: string };
@@ -48,24 +49,9 @@ export function createVercelScheduler(options: {
   /** The deployment's declared jobs (see `loadJobRegistry`). */
   jobs: readonly ScheduledJobDeclaration[];
 }): VercelSchedulerAdapter {
-  const env = options.env;
-  const jobs = options.jobs;
-  const knownIds = new Set(jobs.map((job) => job.jobId));
-
-  return {
-    jobs,
-    register(input) {
-      // Vercel owns the timer through the adopter manifest. We only guard that the job is declared,
-      // surfacing drift between code and the single-source registry at registration time.
-      if (!knownIds.has(input.jobId)) {
-        throw new Error(
-          `vercel-scheduler: job "${input.jobId}" is not declared in config/platform-runtime.json crons`,
-        );
-      }
-      // No-op timer: the handler at the cron path is invoked by Vercel directly.
-    },
-    verifyInvocation(req) {
-      return verifyCronAuth(req, env);
-    },
-  };
+  return createDeclarativeHttpScheduler({
+    env: options.env,
+    jobs: options.jobs,
+    errorPrefix: "vercel-scheduler",
+  });
 }

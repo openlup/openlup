@@ -119,6 +119,8 @@ export interface ServeNodeOptions {
    * Set `"process"` for an intentional single-instance host whose scheduler profile permits it.
    */
   lockMode?: SchedulerLockMode;
+  /** Timezone node-cron uses to interpret cron expressions (defaults to `"UTC"`). */
+  timezone?: string;
   /** Skip binding the network listener (unit tests build the runtime without opening a socket). */
   listen?: boolean;
   port?: number;
@@ -217,6 +219,7 @@ export function createNodeHost(deps: NodeHostDependencies): NodeHost {
         jobs: schedulerJobs,
         lock: schedulerLock,
         lockMode: options.lockMode ?? (bundle.descriptor.capabilities.scheduler === "node-cron" ? "cluster" : "process"),
+        timezone: options.timezone ?? "UTC",
       });
       profile?.validateSchedule?.({
         lock: schedulerLock,

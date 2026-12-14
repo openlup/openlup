@@ -38,6 +38,27 @@ export const BLOB_CAPABILITIES = ["filesystem", "s3", "supabase", "vercel-blob"]
 
 export type BlobCapability = (typeof BLOB_CAPABILITIES)[number];
 
+/** @experimental Explicit scheduler capabilities selectable via `PLATFORM_SCHEDULER`. */
+export const SCHEDULER_CAPABILITIES = ["http-cron", "worker", "none"] as const;
+
+/** @experimental Explicit scheduler capability union selectable via `PLATFORM_SCHEDULER`. */
+export type SchedulerCapability = (typeof SCHEDULER_CAPABILITIES)[number];
+
+/**
+ * @experimental The scheduler capability in effect: a valid `PLATFORM_SCHEDULER` selection, else
+ * the bundle's own declared scheduler capability. Invalid values keep the bundle's own here and
+ * fail readiness.
+ */
+export function resolveSchedulerCapability(
+  descriptor: Pick<PlatformBundleDescriptor, "capabilities">,
+  env: PlatformEnvInput,
+): string {
+  const selected = env.PLATFORM_SCHEDULER?.trim();
+  return selected && (SCHEDULER_CAPABILITIES as readonly string[]).includes(selected)
+    ? selected
+    : descriptor.capabilities.scheduler;
+}
+
 /**
  * The blob capability in effect: a valid `PLATFORM_BLOB` selection, else the bundle's own. An
  * invalid selection keeps the bundle's own here and is refused by readiness.
@@ -79,16 +100,28 @@ function capabilityReadiness(descriptor: Pick<PlatformBundleDescriptor, "capabil
     if (selectedBlob !== undefined && selectedBlob.trim() !== "" && !(BLOB_CAPABILITIES as readonly string[]).includes(selectedBlob.trim())) {
       return { ok: false, error: `unknown PLATFORM_BLOB "${selectedBlob}"; expected one of ${BLOB_CAPABILITIES.join(", ")}` };
     }
+    const selectedScheduler = env.PLATFORM_SCHEDULER;
+    if (
+      selectedScheduler !== undefined
+      && selectedScheduler.trim() !== ""
+      && !(SCHEDULER_CAPABILITIES as readonly string[]).includes(selectedScheduler.trim())
+    ) {
+      return {
+        ok: false,
+        error: `unknown PLATFORM_SCHEDULER "${selectedScheduler}"; expected one of ${SCHEDULER_CAPABILITIES.join(", ")}`,
+      };
+    }
     if (selfHost && !present(env, "APP_BASE_URL")) {
       return { ok: false, error: "APP_BASE_URL is required for self-host bundles" };
     }
-    const { scheduler } = descriptor.capabilities;
+    const scheduler = resolveSchedulerCapability(descriptor, env);
     const blob = resolveBlobCapability(descriptor, env);
     const missing: string[] = [];
-    if (scheduler === "vercel-cron" || scheduler === "node-cron") {
+    if (scheduler === "vercel-cron" || scheduler === "http-cron" || scheduler === "node-cron") {
       if (!present(env, "CRON_SECRET")) missing.push("CRON_SECRET (scheduler)");
     }
     if (scheduler === "node-cron" && !present(env, "DATABASE_URL")) missing.push("DATABASE_URL (scheduler lock)");
+    if (scheduler === "worker" && !present(env, "DATABASE_URL")) missing.push("DATABASE_URL (scheduler worker)");
     for (const names of BLOB_SETTINGS[blob] ?? []) {
       if (!names.some((name) => present(env, name))) missing.push(`${names[0]} (blob: ${blob})`);
     }

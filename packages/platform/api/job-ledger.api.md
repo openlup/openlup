@@ -332,8 +332,10 @@ export {};
 export type { PlatformJobBackstopState, PlatformJobClaim, PlatformJobFinishStatus, PlatformJobFinishSummary, PlatformJobInvocation, PlatformJobRunLedgerPort, PlatformJobTriggerKind, } from "./ports.js";
 export type { PgQueryExecutor } from "../data/index.js";
 export { createPostgresPlatformJobRunLedger, type PostgresPlatformJobRunLedgerOptions, } from "./postgres.js";
-export { JOB_RUN_LEDGER_MIGRATIONS, JOB_RUN_LEDGER_SQL_URL, JOB_RUN_LEDGER_V3_SQL_URL } from "./sql.js";
-export { createManagedJobRunCalls, createSupabasePlatformJobRunLedger, platformJobInvocationForDriver, type ManagedJobRunOptions, type PlatformJobClient, type PlatformJobDriver, type PlatformJobSupabaseClient, type SupabasePlatformJobRunLedgerOptions, } from "./supabase.js";
+export { JOB_RUN_LEDGER_MIGRATIONS, JOB_RUN_LEDGER_PRUNE_SQL_URL, JOB_RUN_LEDGER_SQL_URL, JOB_RUN_LEDGER_V3_SQL_URL, } from "./sql.js";
+export { pruneManagedJobRuns, prunePostgresJobRuns, type JobRunPruneOptions, type JobRunPruneResult, } from "./retention.js";
+export { checkManagedRuntimeIdentity, checkPostgresRuntimeIdentity, type PlatformRuntimeIdentityCheck, type PlatformRuntimeIdentityEnvironmentClass, type PlatformRuntimeIdentityExpectation, type PlatformRuntimeIdentityStatus, } from "./runtimeIdentity.js";
+export { createManagedJobRunCalls, createManagedJobRunV3Calls, createSupabasePlatformJobRunLedger, platformJobInvocationForDriver, type ManagedJobRunOptions, type PlatformJobClient, type PlatformJobDriver, type PlatformJobSupabaseClient, type SupabasePlatformJobRunLedgerOptions, } from "./supabase.js";
 ```
 ## dist/job-ledger/ports.d.ts
 
@@ -363,11 +365,77 @@ export interface PostgresPlatformJobRunLedgerOptions {
 /** Direct PostgreSQL adapter for the public neutral-vocabulary job-control rail. */
 export declare function createPostgresPlatformJobRunLedger(executor: PgQueryExecutor, options: PostgresPlatformJobRunLedgerOptions): PlatformJobRunLedgerPort;
 ```
+## dist/job-ledger/retention.d.ts
+
+```ts
+import type { PgQueryExecutor } from "../data/index.js";
+import type { PlatformJobSupabaseClient } from "./supabase.js";
+/** @experimental Bounded retention pruning options for `platform_job_runs`. */
+export interface JobRunPruneOptions {
+    /** Minimum age in days before terminal runs become eligible for pruning (`1..3650`, default `30`). */
+    olderThanDays?: number;
+    /** Maximum rows deleted per bounded call (`1..10000`, default `1000`). */
+    batchLimit?: number;
+    /** Specific run UUIDs that must never be deleted even when older than `olderThanDays`. */
+    protectedRunIds?: readonly string[];
+}
+/** @experimental Result returned by bounded `platform_job_runs_prune` execution. */
+export interface JobRunPruneResult {
+    deletedCount: number;
+    remainingEligible: number;
+}
+/**
+ * @experimental Prune old terminal `public.platform_job_runs` rows through `platform_job_runs_prune`
+ * on a direct PostgreSQL executor (`SECURITY DEFINER`), failing closed on malformed responses.
+ */
+export declare function prunePostgresJobRuns(executor: PgQueryExecutor, options?: JobRunPruneOptions): Promise<JobRunPruneResult>;
+/**
+ * @experimental Prune old terminal `public.platform_job_runs` rows through `platform_job_runs_prune`
+ * on a managed Supabase client, failing closed on RPC errors or malformed responses.
+ */
+export declare function pruneManagedJobRuns(client: PlatformJobSupabaseClient, options?: JobRunPruneOptions): Promise<JobRunPruneResult>;
+```
+## dist/job-ledger/runtimeIdentity.d.ts
+
+```ts
+import type { PgQueryExecutor } from "../data/index.js";
+import type { PlatformJobSupabaseClient } from "./supabase.js";
+/** @experimental Runtime identity match classification returned by the database check. */
+export type PlatformRuntimeIdentityStatus = "matched" | "mismatch" | "unseeded" | "ambiguous";
+/** @experimental Supported deployment environment classifications for `platform_runtime_identity`. */
+export type PlatformRuntimeIdentityEnvironmentClass = "production" | "staging" | "preview" | "development" | "test";
+/** @experimental Expected identity coordinates passed by a runtime process before mutating work. */
+export interface PlatformRuntimeIdentityExpectation {
+    expectedIdentityKey: string;
+    expectedEnvironmentClass?: PlatformRuntimeIdentityEnvironmentClass;
+    expectedHost?: string;
+}
+/** @experimental Result returned by `platform_runtime_identity_matches`. */
+export interface PlatformRuntimeIdentityCheck {
+    matched: boolean;
+    status: PlatformRuntimeIdentityStatus;
+    activeCount: number;
+    recordedEnvironmentClass: PlatformRuntimeIdentityEnvironmentClass | null;
+    recordedHost: string | null;
+}
+/**
+ * @experimental Verify the active database runtime identity against caller expectations via
+ * `platform_runtime_identity_matches` on a direct PostgreSQL executor, failing closed on invalid answers.
+ */
+export declare function checkPostgresRuntimeIdentity(executor: PgQueryExecutor, expectation: PlatformRuntimeIdentityExpectation): Promise<PlatformRuntimeIdentityCheck>;
+/**
+ * @experimental Verify the active database runtime identity against caller expectations via
+ * `platform_runtime_identity_matches` on a managed Supabase client, failing closed on errors.
+ */
+export declare function checkManagedRuntimeIdentity(client: PlatformJobSupabaseClient, expectation: PlatformRuntimeIdentityExpectation): Promise<PlatformRuntimeIdentityCheck>;
+```
 ## dist/job-ledger/sql.d.ts
 
 ```ts
 export declare const JOB_RUN_LEDGER_SQL_URL: URL;
 export declare const JOB_RUN_LEDGER_V3_SQL_URL: URL;
+/** @experimental SQL migration URL adding `public.platform_job_runs_prune`. */
+export declare const JOB_RUN_LEDGER_PRUNE_SQL_URL: URL;
 /** Every job-run ledger migration, ordered by migration identity. */
 export declare const JOB_RUN_LEDGER_MIGRATIONS: ReadonlyArray<{
     readonly id: string;
@@ -435,6 +503,8 @@ export interface SupabasePlatformJobRunLedgerOptions extends ManagedJobRunOption
     backstopReadError: string;
     /** Message of the error thrown when the latest terminal run cannot be read. */
     checkpointReadError: string;
+    /** @experimental Managed RPC protocol generation (`"v2"` default for 1.x compatibility; `"v3"` for fence-checked v3 RPCs). */
+    protocol?: "v2" | "v3";
 }
 /** The managed v2/v3 compatibility calls, bound to the deployment's release correlation. */
 export declare function createManagedJobRunCalls(options: ManagedJobRunOptions): {
@@ -450,6 +520,15 @@ export declare function createManagedJobRunCalls(options: ManagedJobRunOptions):
     }>;
     finishJobRun: (client: PlatformJobClient, jobName: string, runId: string, status: PlatformJobFinishStatus, result: PlatformJobFinishSummary, extraMetadata?: Record<string, unknown>) => Promise<boolean>;
     finishJobRunV3: (client: PlatformJobClient, jobName: string, runId: string, status: PlatformJobFinishStatus, result: PlatformJobFinishSummary, extraMetadata?: Record<string, unknown>) => Promise<void>;
+};
+/** @experimental Managed v3 helpers returning boolean fence application (`finishJobRunV3Checked`) without breaking `createManagedJobRunCalls().finishJobRunV3` (`Promise<void>`). */
+export declare function createManagedJobRunV3Calls(options: ManagedJobRunOptions): {
+    claimJobRunV3(client: PlatformJobClient, jobName: string, invocation: PlatformJobInvocation, leaseSeconds?: number): Promise<{
+        acquired: boolean;
+        runId: string | null;
+        reason: string;
+    }>;
+    finishJobRunV3Checked(client: PlatformJobClient, jobName: string, runId: string, status: PlatformJobFinishStatus, result: PlatformJobFinishSummary, extraMetadata?: Record<string, unknown>): Promise<boolean>;
 };
 /** Managed adapter for the semantic job-run port. */
 export declare function createSupabasePlatformJobRunLedger(client: PlatformJobSupabaseClient, options: SupabasePlatformJobRunLedgerOptions): PlatformJobRunLedgerPort;

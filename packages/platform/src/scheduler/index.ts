@@ -23,6 +23,11 @@ export {
   type SchedulerLockMode,
 } from "./nodeScheduler.js";
 export {
+  createDeclarativeHttpScheduler,
+  type DeclarativeHttpSchedulerAdapter,
+  type DeclarativeHttpSchedulerOptions,
+} from "./declarativeHttpScheduler.js";
+export {
   bearerToken,
   createVercelScheduler,
   verifyCronAuth,
@@ -44,6 +49,18 @@ export {
   scheduledJobsFromContribution,
   type ScheduledJob,
   type ScheduledJobContext,
+  type ScheduledJobFencing,
   type ScheduledJobRunResult,
+  type ScheduledJobsFromContributionOptions,
 } from "./jobs.js";
-export { createScheduledJobHttpEntry, type ScheduledJobHttpEntryOptions } from "./httpEntry.js";
+export {
+  createPollingWorker,
+  type PollingWorker,
+  type PollingWorkerJob,
+  type PollingWorkerOptions,
+} from "./pollingWorker.js";
+export {
+  createScheduledJobHttpEntry,
+  type ScheduledJobBackstopState,
+  type ScheduledJobHttpEntryOptions,
+} from "./httpEntry.js";

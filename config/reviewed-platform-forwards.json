@@ -10826,8 +10826,34 @@
         "dataStatements": []
       },
       {
+        "row": "job-run-ledger-prune",
+        "path": "db/platform/migrations/20261207140009_job_run_ledger_prune.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.platform_job_runs_prune(integer,integer,uuid[])",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "platform-runtime-identity",
+        "path": "db/platform/migrations/20261207140010_platform_runtime_identity.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.platform_runtime_identity_matches(text,text,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "checkout-purchase-selection",
-        "path": "db/platform/migrations/20261207140008_checkout_purchase_selection.sql",
+        "path": "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
         "replacedFunctions": [
           {
             "signature": "public.commerce_create_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
@@ -16189,7 +16215,29 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261207140008_checkout_purchase_selection.sql",
+      "path": "db/platform/migrations/20261207140009_job_run_ledger_prune.sql",
+      "sha256": "9e050e0ec1fe3743c88d913f5ff701d628c7367c35195637d2cb6b344ada54fb",
+      "functions": [
+        {
+          "signature": "public.platform_job_runs_prune(integer,integer,uuid[])",
+          "beforeSha256": null,
+          "afterSha256": "e3bdc9340ddfcab86ec4f83e8d07b9321535aebaa1c0693ac26e47978b2be9f3"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140010_platform_runtime_identity.sql",
+      "sha256": "6f8b4c7eda4743f7f6e8f447da382a09e90c44562f8b42e7eded973e6eccedcf",
+      "functions": [
+        {
+          "signature": "public.platform_runtime_identity_matches(text,text,text)",
+          "beforeSha256": null,
+          "afterSha256": "19e8d795d72883d6856739e144f9386267bd577c5a436270180cfa16b6b0c56c"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
       "sha256": "097e1664ba12789ca9c9a6d9bb42ab3ee8f941017f06c3df21b8dff81cf87b33",
       "functions": [
         {
@@ -16290,6 +16338,11 @@
       "path": "supabase/migrations/20261207140003_subscription_pause_request_clock.sql",
       "sha256": "34ccbdc42d10c906346adb4b3d517ca343932eaa5328773e0e8a6b97eb28dc9e",
       "prefixSha256": "28140447a8b037b483b5cad4027029604afd53f60e69cac80b2a7b2da8778281"
+    },
+    {
+      "path": "supabase/migrations/20261207140008_managed_job_ledger_fence_prune_identity.sql",
+      "sha256": "1beba5f5d9f603f6d231bbb51f71f3a150a6043714bb8a8b3571ff237295239f",
+      "prefixSha256": "6ba22bcf1c8c83735d041a5d55004095c3e2b9916b179fefe657529d2867ed74"
     }
   ]
 }

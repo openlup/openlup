@@ -224,10 +224,10 @@ export declare const promotionCodePreviewResultSchema: z.ZodObject<{
             product: "product";
         }>;
         kind: z.ZodEnum<{
+            target_percentage: "target_percentage";
             percentage: "percentage";
             fixed_amount: "fixed_amount";
             free_shipping: "free_shipping";
-            target_percentage: "target_percentage";
         }>;
         amountOffMinor: z.ZodNumber;
         beforeMinor: z.ZodNumber;
@@ -260,10 +260,10 @@ export declare const promotionCodePreviewResponseSchema: z.ZodObject<{
                 product: "product";
             }>;
             kind: z.ZodEnum<{
+                target_percentage: "target_percentage";
                 percentage: "percentage";
                 fixed_amount: "fixed_amount";
                 free_shipping: "free_shipping";
-                target_percentage: "target_percentage";
             }>;
             amountOffMinor: z.ZodNumber;
             beforeMinor: z.ZodNumber;
@@ -328,9 +328,9 @@ export declare const promotionCodeCreateResponseSchema: z.ZodObject<{
     code: z.ZodString;
     status: z.ZodEnum<{
         active: "active";
+        paused: "paused";
         draft: "draft";
         archived: "archived";
-        paused: "paused";
     }>;
     revision: z.ZodNumber;
     idempotent: z.ZodBoolean;
@@ -341,9 +341,9 @@ export declare const promotionCodeUpdateRequestSchema: z.ZodObject<{
     updates: z.ZodObject<{
         status: z.ZodOptional<z.ZodEnum<{
             active: "active";
+            paused: "paused";
             draft: "draft";
             archived: "archived";
-            paused: "paused";
         }>>;
         validFrom: z.ZodOptional<z.ZodString>;
         validTo: z.ZodOptional<z.ZodNullable<z.ZodString>>;
@@ -364,9 +364,9 @@ export declare const promotionCodeUpdateResponseSchema: z.ZodObject<{
     id: z.ZodString;
     status: z.ZodEnum<{
         active: "active";
+        paused: "paused";
         draft: "draft";
         archived: "archived";
-        paused: "paused";
     }>;
     revision: z.ZodNumber;
     idempotent: z.ZodBoolean;
@@ -374,21 +374,21 @@ export declare const promotionCodeUpdateResponseSchema: z.ZodObject<{
 export declare const promotionCodesListRequestSchema: z.ZodObject<{
     q: z.ZodOptional<z.ZodString>;
     status: z.ZodDefault<z.ZodEnum<{
-        expired: "expired";
         active: "active";
-        all: "all";
-        draft: "draft";
-        archived: "archived";
         paused: "paused";
+        draft: "draft";
+        expired: "expired";
         scheduled: "scheduled";
+        all: "all";
+        archived: "archived";
         expired_or_archived: "expired_or_archived";
     }>>;
     scope: z.ZodDefault<z.ZodEnum<{
-        one_time: "one_time";
         shipping: "shipping";
         both: "both";
-        all: "all";
+        one_time: "one_time";
         subscription_initial: "subscription_initial";
+        all: "all";
     }>>;
     cursor: z.ZodOptional<z.ZodString>;
     limit: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
@@ -454,17 +454,17 @@ export declare const promotionCodeSummarySchema: z.ZodObject<{
     }>>;
     status: z.ZodEnum<{
         active: "active";
+        paused: "paused";
         draft: "draft";
         archived: "archived";
-        paused: "paused";
     }>;
     effectiveStatus: z.ZodEnum<{
-        expired: "expired";
         active: "active";
-        draft: "draft";
-        archived: "archived";
         paused: "paused";
+        draft: "draft";
+        expired: "expired";
         scheduled: "scheduled";
+        archived: "archived";
     }>;
     validFrom: z.ZodString;
     validTo: z.ZodNullable<z.ZodString>;
@@ -540,17 +540,17 @@ export declare const promotionCodesListResponseSchema: z.ZodObject<{
         }>>;
         status: z.ZodEnum<{
             active: "active";
+            paused: "paused";
             draft: "draft";
             archived: "archived";
-            paused: "paused";
         }>;
         effectiveStatus: z.ZodEnum<{
-            expired: "expired";
             active: "active";
-            draft: "draft";
-            archived: "archived";
             paused: "paused";
+            draft: "draft";
+            expired: "expired";
             scheduled: "scheduled";
+            archived: "archived";
         }>;
         validFrom: z.ZodString;
         validTo: z.ZodNullable<z.ZodString>;
@@ -690,9 +690,9 @@ export declare function createAdminPromotionSchemas({ currencySchema: platformCu
         id: z.ZodString;
         status: z.ZodEnum<{
             active: "active";
+            paused: "paused";
             draft: "draft";
             archived: "archived";
-            paused: "paused";
         }>;
     }, z.core.$strip>;
     adminPromotionSchema: z.ZodObject<{
@@ -739,9 +739,9 @@ export declare function createAdminPromotionSchemas({ currencySchema: platformCu
             id: z.ZodString;
             status: z.ZodEnum<{
                 active: "active";
+                paused: "paused";
                 draft: "draft";
                 archived: "archived";
-                paused: "paused";
             }>;
         }, z.core.$strip>>;
         appliesToKind: z.ZodEnum<{
@@ -759,9 +759,9 @@ export declare function createAdminPromotionSchemas({ currencySchema: platformCu
         validTo: z.ZodNullable<z.ZodString>;
         status: z.ZodEnum<{
             active: "active";
+            paused: "paused";
             draft: "draft";
             archived: "archived";
-            paused: "paused";
         }>;
         regionAvailability: z.ZodArray<z.ZodString>;
         redemptionLimitGlobal: z.ZodNullable<z.ZodNumber>;
@@ -813,9 +813,9 @@ export declare function createAdminPromotionSchemas({ currencySchema: platformCu
                 id: z.ZodString;
                 status: z.ZodEnum<{
                     active: "active";
+                    paused: "paused";
                     draft: "draft";
                     archived: "archived";
-                    paused: "paused";
                 }>;
             }, z.core.$strip>>;
             appliesToKind: z.ZodEnum<{
@@ -833,9 +833,9 @@ export declare function createAdminPromotionSchemas({ currencySchema: platformCu
             validTo: z.ZodNullable<z.ZodString>;
             status: z.ZodEnum<{
                 active: "active";
+                paused: "paused";
                 draft: "draft";
                 archived: "archived";
-                paused: "paused";
             }>;
             regionAvailability: z.ZodArray<z.ZodString>;
             redemptionLimitGlobal: z.ZodNullable<z.ZodNumber>;
@@ -852,9 +852,9 @@ export declare function createAdminPromotionSchemas({ currencySchema: platformCu
         }>>;
         status: z.ZodOptional<z.ZodEnum<{
             active: "active";
+            paused: "paused";
             draft: "draft";
             archived: "archived";
-            paused: "paused";
         }>>;
         eligibility: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
         validFrom: z.ZodOptional<z.ZodString>;
@@ -874,9 +874,9 @@ export declare function createAdminPromotionSchemas({ currencySchema: platformCu
             }>>;
             status: z.ZodOptional<z.ZodEnum<{
                 active: "active";
+                paused: "paused";
                 draft: "draft";
                 archived: "archived";
-                paused: "paused";
             }>>;
             eligibility: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
             validFrom: z.ZodOptional<z.ZodString>;

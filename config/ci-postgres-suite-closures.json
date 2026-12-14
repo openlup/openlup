@@ -524,6 +524,9 @@
       "@src"
     ],
     "tests/postgres/invoicingStoreContract.test.ts": [],
+    "tests/postgres/jobLedgerPruneAndRuntimeIdentity.test.ts": [
+      "@managedCompat"
+    ],
     "tests/postgres/m05CatalogComposition.test.ts": [
       "@src"
     ],
@@ -930,6 +933,7 @@
     "tests/postgres/riskControl.conformance.test.ts": [
       "@managedCompat"
     ],
+    "tests/postgres/scheduledJobLeaseOwnership.test.ts": [],
     "tests/postgres/settingsOwnerWindow.test.ts": [],
     "tests/postgres/settingsWave1Policies.test.ts": [],
     "tests/postgres/settingsWave2Policies.test.ts": [
