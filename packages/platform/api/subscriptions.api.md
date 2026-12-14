@@ -818,7 +818,7 @@ export { createNativeSubscriptionBinding } from "./nativeSubscriptionBinding.js"
 export { createPostgresProviderRenewalBinding } from "./postgresProviderRenewalBinding.js";
 export type { PostgresProviderRenewalBinding, ProviderRenewalPaymentPorts, ProviderRenewalResultInput } from "./postgresProviderRenewalBinding.js";
 export { createNativeRetryDriver } from "./nativeRetryDriver.js";
-export type { NativeRetryDiagnosticReason, NativeRetryDriverOptions } from "./nativeRetryDriver.js";
+export type { NativeRetryDiagnosticReason, NativeRetryDriverOptions, NativeRetryPreparedEscalationAlert } from "./nativeRetryDriver.js";
 export { nativeSubscriptionSchema } from "./nativeSubscriptionSchema.js";
 export { withNativeDeliveryAlignmentRenewalAdmission } from "./postgresDeliveryAlignmentStore.js";
 export { createPostgresRenewalSettlementPort } from "./postgresRenewalSettlement.js";
@@ -983,12 +983,27 @@ import type { CycleRetryCadence } from "@openlup/core/subscription";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow } from "./postgresRetryStore.js";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
-export type NativeRetryDiagnosticReason = "provider_pending" | "provider_evidence_unavailable" | "provider_attempt_missing" | "provider_capture_manual_review" | "provider_money_mismatch" | "prepared_receipt_missing" | "prepared_attempt_mismatch" | "recovery_requires_review" | "retry_row_failed";
+export type NativeRetryDiagnosticReason = "provider_pending" | "provider_evidence_unavailable" | "provider_attempt_missing" | "provider_capture_manual_review" | "provider_money_mismatch" | "prepared_receipt_missing" | "prepared_attempt_mismatch" | "prepared_timeout_escalated" | "recovery_requires_review" | "retry_row_failed";
+/** Emitted when a prepared retry attempt remains unresolved past `preparedTimeoutMs`. */
+export interface NativeRetryPreparedEscalationAlert {
+    operationId: string;
+    obligationId: string;
+    attemptSequence: number;
+    preparedAt: string;
+    escalatedAt: string;
+    reason: NativeRetryDiagnosticReason;
+}
 export interface NativeRetryDriverOptions {
     /** Trusted timing only; cannot alter terminating failure classes. */
     retryCadence?: Pick<CycleRetryCadence, "backoffHours">;
     /** Use the mounted job population when multiple scheduling scopes share a database. */
     population?: string;
+    /** Elapsed ms after prepare before an unresolved prepared attempt escalates out of polling (default: 15m). */
+    preparedTimeoutMs?: number;
+    /** Optional elapsed ms before an acknowledged `provider_pending` attempt escalates (unset keeps long-running async polling active). */
+    pendingTimeoutMs?: number;
+    /** Alert sink invoked once when an unresolved prepared attempt exceeds its timeout threshold. */
+    onPreparedEscalation?: (alert: NativeRetryPreparedEscalationAlert) => Promise<void> | void;
     executor: SubscriptionQueryExecutor;
     withTransaction<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
     decode(snapshot: Record<string, unknown>): RenewalFrozenSnapshot;
@@ -1841,6 +1856,8 @@ export interface NativeRetryRow extends RenewalRetryObligation {
     caseId: string | null;
     state: "waiting" | "prepared" | "recovered";
 }
+/** Internal timestamp accessor; not re-exported by a package entry. */
+export declare function retryRowUpdatedAt(row: NativeRetryRow): string | null;
 /** No payment execution is implemented here. A replayed prepare always returns execute=false. */
 export declare function createPostgresRetryStore(executor: SubscriptionQueryExecutor, cadence?: Pick<CycleRetryCadence, "backoffHours">): {
     read(operationId: string): Promise<NativeRetryRow | null>;

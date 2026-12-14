@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,6 +32,7 @@ interface AdapterLogEntry {
   seam: 'payment' | 'tax';
   op: string;
   flow?: string;
+  mode?: string;
   id?: string;
   calculationRef?: string;
   key?: string;
@@ -159,11 +160,12 @@ async function callAction(
   data: Record<string, unknown>,
   cookie = '',
   key = randomUUID(),
+  origin = baseURL,
 ) {
-  const response = await fetch(`${baseURL}/api/actions/${operation}`, {
+  const response = await fetch(`${origin}/api/actions/${operation}`, {
     method: 'POST',
     headers: {
-      Origin: baseURL,
+      Origin: origin,
       'X-Starter-Request': '1',
       'Content-Type': 'application/json',
       'Idempotency-Key': key,
@@ -344,7 +346,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
         const customerRef = input.customerRef ?? 'cus_owned';
         appendFileSync(
           paymentLogFile,
-          JSON.stringify({ seam: 'payment', op: 'execute', flow, id: providerPaymentRef, amount: input.money.amountMinor, currency: input.money.currency }) + '\\n',
+          JSON.stringify({ seam: 'payment', op: 'execute', flow, mode: input.mode, id: providerPaymentRef, amount: input.money.amountMinor, currency: input.money.currency }) + '\\n',
         );
         return {
           outcome: { kind: 'attempt', status: 'sent_to_provider' },
@@ -757,4 +759,177 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
     [orderId],
   )).rows[0] as { n: number };
   expect(ordersCount.n).toBe(1);
+}, 120_000);
+
+it('wires owned tax and payment adapters from providerBindings in host startup, lifecycle renewal, and direct renewal on PostgreSQL', async () => {
+  const usConfig = buildUsConfiguration();
+  const firstSku = usConfig.offer.products[0]!.sku;
+  const futureSubRow = (await installer!.query(
+    `SELECT id FROM public.subscriptions WHERE status = 'active' ORDER BY created_at ASC LIMIT 1`,
+  )).rows[0] as { id: string } | undefined;
+  expect(futureSubRow).toBeTruthy();
+
+  const slotApp = join(scratch, 'slot-app');
+  cpSync(app, slotApp, { recursive: true });
+  rmSync(join(slotApp, '.context'), { recursive: true, force: true });
+  renameSync(join(slotApp, 'owned/tax-adapter.ts'), join(slotApp, 'owned/slot-tax.ts'));
+  renameSync(join(slotApp, 'owned/payment-rail.ts'), join(slotApp, 'owned/slot-payment.ts'));
+  writeFileSync(
+    join(slotApp, 'owned/payment-rail.ts'),
+    `export const ownedPaymentAdapters = [];\nexport const ownedPaymentElement = undefined;\n`,
+  );
+  writeFileSync(
+    join(slotApp, 'owned/host-mount.ts'),
+    `import { taxQuoteAdapter } from './slot-tax.ts';
+import { ownedPaymentAdapters } from './slot-payment.ts';
+
+export const storeOperations = [];
+export const providerWebhookRoutes = [];
+export const providerBindings = {
+  paymentAdapter: ownedPaymentAdapters[0],
+  taxAdapter: taxQuoteAdapter,
+  paymentRailMode: 'live' as const,
+};
+`,
+  );
+  writeFileSync(adapterLogPath, '');
+
+  const slotPort = await freePort();
+  const slotChild = spawn(
+    process.execPath,
+    ['--experimental-strip-types', 'host/server.ts', '--configuration', 'us-owned', '--port', String(slotPort), '--database-url', runtimeUrl],
+    {
+      cwd: slotApp,
+      env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  children.push(slotChild);
+  let errorText = '';
+  slotChild.stderr!.on('data', chunk => { errorText += String(chunk); });
+  await Promise.race([
+    once(slotChild.stdout!, 'data'),
+    once(slotChild, 'exit').then(() => { throw new Error('starter_slot_host_start_failed ' + errorText.slice(-800)); }),
+    new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('starter_slot_host_start_timeout')), 15_000); timer.unref(); }),
+  ]);
+  const slotOrigin = `http://127.0.0.1:${slotPort}`;
+
+  const payload = {
+    locale: 'en',
+    email: customerEmail,
+    configuration: usConfig.id,
+    acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
+    country: 'US',
+    subdivisionCode: 'CA',
+    termsAccepted: true,
+    termsRevision: usConfig.legal.revision,
+    firstName: 'Slot',
+    lastName: 'Buyer',
+    phone: '2125550102',
+    line1: '200 Market St',
+    city: 'San Francisco',
+    postalCode: '94105',
+    cart: {
+      schemaVersion: 1,
+      configuration: usConfig.id,
+      mode: 'subscription',
+      cadenceDays: usConfig.offer.defaultCadenceDays,
+      lines: [{ sku: firstSku, quantity: 1 }],
+    },
+  };
+
+  const quoted = await callAction('offer.validate', payload, '', randomUUID(), slotOrigin);
+  expect(quoted.body, JSON.stringify({ status: quoted.response.status, body: quoted.body, stderr: errorText.slice(-1200) })).toMatchObject({ ok: true });
+  const quoteValue = quoted.body.value!;
+  expect(Number(quoteValue.taxMinor)).toBeGreaterThan(0);
+
+  const disclosure = buildRoscaDisclosure({
+    locale: 'en',
+    legalRevision: usConfig.legal.revision,
+    money: minor => `$${(minor / 100).toFixed(2)}`,
+    cancelPath: '/account#subscriptions',
+    quote: {
+      ...(quoteValue as unknown as OfferQuote),
+      mode: 'subscription',
+      cadenceDays: usConfig.offer.defaultCadenceDays,
+      taxIncluded: false,
+    },
+  });
+
+  const created = await callAction('checkout.create', {
+    ...payload,
+    quoteAcceptance: quoteValue.quoteAcceptance,
+    expectedTotal: quoteValue.expectedTotal,
+    disclosureVersion: disclosure.disclosureVersion,
+    renderedDisclosure: disclosure.renderedDisclosure,
+  }, '', randomUUID(), slotOrigin);
+  expect(created.body, JSON.stringify({ status: created.response.status, body: created.body, stderr: errorText.slice(-1200) })).toMatchObject({ ok: true });
+  const slotOrderId = String(created.body.value!.orderRef);
+  expect(readAdapterLog().some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
+  expect(readAdapterLog().some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'initial' && entry.mode === 'live')).toBe(true);
+
+  const attemptRow = (await installer!.query(
+    `SELECT i.id AS payment_intent_id, i.amount_minor::int AS amount_minor, pa.provider_attempt_id
+     FROM public.commerce_settlement_intents i
+     JOIN public.payment_provider_attempts pa ON pa.settlement_intent_id = i.id
+     WHERE i.order_id = $1::uuid`,
+    [slotOrderId],
+  )).rows[0] as { payment_intent_id: string; amount_minor: number; provider_attempt_id: string } | undefined;
+  expect(attemptRow).toBeTruthy();
+
+  const initWebhook = signGatewayWebhook({
+    id: `evt_slot_init_${randomUUID().slice(0, 8)}`,
+    type: 'payment.succeeded',
+    createdAt: new Date().toISOString(),
+    providerPaymentRef: attemptRow!.provider_attempt_id,
+    intentRef: attemptRow!.payment_intent_id,
+    amountMinor: attemptRow!.amount_minor,
+    currency: 'USD',
+    customerRef: 'cus_slot_owned',
+    paymentMethodRef: 'pm_slot_saved',
+    setupFutureUsage: 'off_session',
+  });
+  const initWebhookResp = await fetch(`${slotOrigin}/api/webhooks/${providerKind}`, {
+    method: 'POST',
+    headers: { Host: new URL(slotOrigin).host, 'Content-Type': 'application/json', 'x-card-gateway-signature': initWebhook.signature },
+    body: initWebhook.rawBody,
+  });
+  expect(initWebhookResp.status).toBe(200);
+  expect(readAdapterLog().some(entry => entry.seam === 'tax' && entry.op === 'commit')).toBe(true);
+
+  const slotSub = (await installer!.query(
+    `SELECT s.id AS subscription_id FROM public.subscription_activations sa
+     JOIN public.subscriptions s ON s.id = sa.subscription_id WHERE sa.order_id = $1::uuid`,
+    [slotOrderId],
+  )).rows[0] as { subscription_id: string } | undefined;
+  expect(slotSub).toBeTruthy();
+
+  const dueAt = new Date(Date.now() - 2 * 60_000).toISOString();
+  await installer!.query(
+    `UPDATE public.subscription_cycles SET scheduled_at = $2::timestamptz - interval '28 days', updated_at = now() WHERE subscription_id = $1::uuid`,
+    [slotSub!.subscription_id, dueAt],
+  );
+  await installer!.query(
+    `UPDATE public.subscriptions SET next_cycle_at = $2::timestamptz, updated_at = now() WHERE id = $1::uuid`,
+    [slotSub!.subscription_id, dueAt],
+  );
+
+  // R-17 refreshProviderMethods loads due subscriptions only (ignores non-due future subscriptions).
+  const { loadDueProviderMethods } = await import(/* @vite-ignore */ pathToFileURL(join(slotApp, 'host/scheduled-renewal.ts')).href);
+  const dueMethods = await loadDueProviderMethods(runtime!, new Date().toISOString());
+  expect(dueMethods.has(slotSub!.subscription_id)).toBe(true);
+  expect(dueMethods.has(futureSubRow!.id)).toBe(false);
+
+  const beforeRenewalLogs = readAdapterLog().length;
+  const renewalOutput = JSON.parse(runCommand(
+    process.execPath,
+    ['lifecycle.mjs', 'renewal', '--configuration', 'us-owned', '--database-url', runtimeUrl, '--diagnostics'],
+    slotApp,
+    { PGPASSWORD: 'synthetic-conformance' },
+  )) as { renewals: Array<{ subscriptionId: string; status: string }>; diagnostics?: { state: string } };
+  expect(renewalOutput.renewals).toHaveLength(1);
+  expect(renewalOutput.renewals[0]).toMatchObject({ subscriptionId: slotSub!.subscription_id, status: 'awaiting_provider' });
+  const afterRenewalLogs = readAdapterLog().slice(beforeRenewalLogs);
+  expect(afterRenewalLogs.some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
+  expect(afterRenewalLogs.some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'off_session' && entry.mode === 'live')).toBe(true);
 }, 120_000);

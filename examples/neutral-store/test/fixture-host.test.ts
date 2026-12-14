@@ -1495,10 +1495,11 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
   try {
     const line = await cliChild.line(/^Neutral store local candidate:\s+http:\/\/127\.0\.0\.1:\d+$/u);
     const cliOrigin = line.replace(/^Neutral store local candidate:\s+/u, '').trim();
-    const [cliSpa, cliIndex, cliVite, cliMissing, cliMissingTs, cliScriptHeader] = await Promise.all([
+    const [cliSpa, cliIndex, cliVite, cliContinuation, cliMissing, cliMissingTs, cliScriptHeader] = await Promise.all([
       fetch(`${cliOrigin}/products/d3-2.5mg`),
       fetch(`${cliOrigin}/index.html`),
       fetch(`${cliOrigin}/@vite/client`),
+      fetch(`${cliOrigin}/client/pages/checkout-continuation-view.ts`),
       fetch(`${cliOrigin}/assets/missing.js`),
       fetch(`${cliOrigin}/client/missing.ts`),
       fetch(`${cliOrigin}/missing-extensionless`, { headers: { 'Sec-Fetch-Dest': 'script' } }),
@@ -1512,6 +1513,10 @@ test('fixture state APIs, dot-in-slug routing, data CSP, partitioned cookies, de
     assert.match(await cliIndex.text(), /\/@vite\/client/u);
     assert.equal(cliVite.status, 200);
     await cliVite.body?.cancel();
+    const cliContinuationJs = await cliContinuation.text();
+    assert.equal(cliContinuation.status, 200, cliContinuationJs);
+    assert.match(cliContinuation.headers.get('content-type') ?? '', /javascript/u);
+    assert.match(cliContinuationJs, /\/api\/payment-element\.js/u);
     assert.equal(cliMissing.status, 404);
     await cliMissing.body?.cancel();
     assert.equal(cliMissingTs.status, 404);

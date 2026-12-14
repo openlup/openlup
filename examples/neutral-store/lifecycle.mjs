@@ -541,23 +541,7 @@ if (command === 'refusals') {
         const { runScheduledCare, runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
         let result;
         if (command === 'renewal') {
-          const [{ loadOwnedPaymentRailModule, resolveOwnedPaymentComposition }, { loadStoreMount }] = await Promise.all([
-            import('./host/native-composition.ts'),
-            import('./host/store-operations.ts'),
-          ]);
-          const slot = (await loadStoreMount()).providerBindings;
-          const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule());
-          const paymentAdapter = slot?.paymentAdapter ?? configuredPaymentAdapter;
-          const paymentRailMode = slot?.paymentRailMode;
-          result = await runScheduledRenewal(
-            connectionString,
-            config,
-            {
-              diagnostics,
-              ...(paymentAdapter ? { paymentAdapter } : {}),
-              ...(paymentRailMode ? { paymentRailMode } : {}),
-            },
-          );
+          result = await runScheduledRenewal(connectionString, config, { diagnostics });
         } else {
           result = await runScheduledCare(connectionString, config, { publicOrigin });
         }
