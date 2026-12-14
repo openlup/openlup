@@ -2,7 +2,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { admit, candidateFloor, classifyRisk, COMPRESSED_RECEIPT_MARKER, computeRegroupAdvisory, coverageRequirement, deferFinding, digest, ECONOMY_RECEIPT_MARKER, explainSession, integrationReviewContext, prepareCandidate, receiptBody, RECEIPT_MARKER, receiptSummary, recordRegroup, recordReport, requiredReviewers, verdict } from './agent-review-decide.mjs';
 import { parseReceipt } from './agent-review-queue.mjs';
-import { extractSqlObjects } from './agent-review-session.mjs';
+import { classifyAuthoredProductionPath, evaluateLocBudget, extractSqlObjects, parseDiffNumstat } from './agent-review-session.mjs';
 
 const time = 1000;
 const observed = { base: 'a'.repeat(40), head: 'b'.repeat(40), tree: 'c'.repeat(40), changedPaths: ['source.txt'], clean: true };
@@ -1398,5 +1398,106 @@ describe('native review decisions', () => {
     const transitioned = prepareCandidate(v2WithFail, { ...v3Candidate, intent, authorSessionId: 'author' }, time + 1);
     expect(transitioned.history.map(event => event.type)).toEqual(['prepare', 'report', 'rules', 'prepare']);
     expect(computeRegroupAdvisory(transitioned)).toEqual({ triggered: false, nonConvergingCycles: 0, reason: null });
+  });
+});
+
+describe('authored production LOC budget (R-18)', () => {
+  it('excludes tests, docs, api surfaces, manifests, sql, templates, release-inputs, and lockfiles', () => {
+    const excluded = [
+      'packages/platform/test/quoteSession.test.ts',
+      'examples/neutral-store/test/fixture-host.test.ts',
+      'examples/neutral-store/browser/storefront-runner.spec.ts',
+      'examples/neutral-store/owned/__tests__/quote.ts',
+      'packages/platform/api/storefront.api.md',
+      'docs/platform/contributing/delivery.md',
+      'ROADMAP.md',
+      'packages/platform/sql/20261207140006_prepared.sql',
+      'config/platform-migration-manifest.json',
+      'config/reviewed-platform-forwards.json',
+      'tests/postgres/current-installation-inventory.json',
+      'examples/neutral-store/release-inputs/openlup-core-v1.12.0/manifest.json',
+      'examples/neutral-store/templates/owned-client/unit/src/checkout.tsx',
+      'package-lock.json',
+      'examples/neutral-store/package-lock.json',
+    ];
+    for (const path of excluded) {
+      expect(classifyAuthoredProductionPath(path), path).toBe(false);
+    }
+    const included = [
+      'packages/platform/src/storefront/quoteSession.ts',
+      'examples/neutral-store/host/server.ts',
+      'scripts/agent-review/state.mjs',
+      'packages/core/src/index.ts',
+    ];
+    for (const path of included) {
+      expect(classifyAuthoredProductionPath(path), path).toBe(true);
+    }
+  });
+
+  it('parses git diff --numstat rows and skips binary entries', () => {
+    const output = [
+      '120\t15\tpackages/platform/src/storefront/quoteSession.ts',
+      '-\t-\tpackages/core/assets/logo.png',
+      '45\t0\texamples/neutral-store/test/g3.test.ts',
+      '',
+    ].join('\n');
+    expect(parseDiffNumstat(output)).toEqual([
+      { path: 'packages/platform/src/storefront/quoteSession.ts', added: 120, deleted: 15 },
+      { path: 'examples/neutral-store/test/g3.test.ts', added: 45, deleted: 0 },
+    ]);
+  });
+
+  it('enforces target 400 and hard cap 600 with explicit override support', () => {
+    const ok = evaluateLocBudget([
+      { path: 'packages/platform/src/a.ts', added: 350, deleted: 20 },
+      { path: 'examples/neutral-store/test/a.test.ts', added: 900, deleted: 0 },
+      { path: 'docs/platform/contributing/delivery.md', added: 300, deleted: 0 },
+    ]);
+    expect(ok).toEqual({
+      authoredProductionAdded: 350,
+      authoredProductionDeleted: 20,
+      authoredProductionChurn: 370,
+      target: 400,
+      hardCap: 600,
+      status: 'ok',
+      overrideReason: null,
+      files: [{ path: 'packages/platform/src/a.ts', added: 350, deleted: 20 }],
+    });
+
+    const warn = evaluateLocBudget([
+      { path: 'packages/platform/src/b.ts', added: 450, deleted: 10 },
+    ]);
+    expect(warn.status).toBe('warn');
+    expect(warn.overrideReason).toBeNull();
+
+    expect(() => evaluateLocBudget([
+      { path: 'packages/platform/src/c.ts', added: 601, deleted: 0 },
+    ])).toThrow('authored production LOC added (601) exceeds hard cap (600)');
+
+    expect(() => evaluateLocBudget(
+      [{ path: 'packages/platform/src/c.ts', added: 601, deleted: 0 }],
+      { overrideReason: '   ' },
+    )).toThrow('LOC override reason must be non-empty');
+
+    const overridden = evaluateLocBudget(
+      [{ path: 'packages/platform/src/c.ts', added: 650, deleted: 5 }],
+      { overrideReason: 'atomic refactor across callers' },
+    );
+    expect(overridden.status).toBe('override');
+    expect(overridden.overrideReason).toBe('atomic refactor across callers');
+  });
+
+  it('keeps v3 receipt admission compatible when session includes top-level locBudget', () => {
+    const v3 = recordReport(prepare({ rules: { version: 3 } }), report(), time);
+    const withBudget = {
+      ...v3,
+      locBudget: evaluateLocBudget([{ path: 'scripts/agent-review/state.mjs', added: 95, deleted: 2 }]),
+    };
+    const summary = receiptSummary(withBudget, 42, time);
+    const body = receiptBody(summary);
+    const parsed = parseReceipt(body);
+    expect(parsed).toEqual(summary);
+    expect(admit({ receipt: parsed, observed: { ...observed, pr: 42, baseValid: true }, now: time }))
+      .toEqual({ ok: true, code: 'reviewed', reason: 'reviewed' });
   });
 });

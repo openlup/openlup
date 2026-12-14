@@ -416,11 +416,19 @@ reference before preparation so the cheap merge preflight catches known conflict
 
 ```sh
 node scripts/agent-review-session.mjs --help
-node scripts/agent-review-session.mjs prepare .context/scratch/agent-review/intent.json
+node scripts/agent-review-session.mjs prepare [--loc-override <reason>] .context/scratch/agent-review/intent.json
 node scripts/agent-review-session.mjs status --explain
 node scripts/agent-review-session.mjs record report.json
 node scripts/agent-review-session.mjs verify
 ```
+
+`prepare` measures authored production LOC added across `<base>...HEAD`
+(excluding tests, `.api.md`, Markdown docs, `packages/platform/sql/`,
+manifests/inventories, release-inputs, templates, and `package-lock.json`)
+against the two-tier budget: target `<= 400` added lines (`401..600` prints a
+warning; `> 600` refuses unless `--loc-override <reason>` or `intent.locOverride`
+is supplied with a concrete cohesion rationale) and records the measured
+summary on the session state for inclusion in the PR description.
 
 `status` prints the raw recorded session JSON. `status --explain` compares the
 recorded session with the local checkout (`clean`, `dirty` or `stale`), reports
@@ -565,3 +573,21 @@ The admission script comes from trusted main, but the job YAML comes from the
 candidate. A successful same-name no-op could bypass admission. Review of changes
 to that machinery is the in-repository control; a ruleset-required workflow
 pinned outside candidate control requires a separate settings decision.
+
+## Durable programme gate evidence
+
+Programme gates (`G3`, `G4`, `GS`), stability promotions (`@experimental` to
+`stable`), and release-readiness verdicts require reproducible, persistent
+evidence outside `/tmp` or ephemeral working scratch:
+
+- **Published artifact binding.** A gate covering an installed starter or
+  carrier release must cite the exact published npm version and tarball digests
+  (candidate tarballs alone may exercise pre-release builds, never close a
+  published-release gate).
+- **Reproducible verification & visual trail.** Persist exact commands, log
+  excerpts, carrier/build digests, and `320px`/`1280px` visual captures (or a
+  deterministic repository regression test exercising the same path without
+  `/tmp` files).
+- **Explicit owner authorization.** Record explicit maintainer/owner approval
+  before closing numbered programme gates (`G4`, `GS`), promoting public symbols
+  out of `@experimental`, or publishing a new npm release set.

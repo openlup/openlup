@@ -2954,6 +2954,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/g3-buyer-path-reproducibility.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/healthcheck.test.ts",
       "class": "public-output"
     },
