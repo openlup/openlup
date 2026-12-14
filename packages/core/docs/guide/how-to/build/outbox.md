@@ -115,20 +115,31 @@ and attempts a failed finish. Observe `finishApplied`: a refused finish returns
 a failed schedule result, and a thrown finish error propagates. A scope-close
 failure is logged without turning accepted effects into retries.
 
-For an immediate invocation, call `runOutboxDispatchWorker` with a committed-operation
-store, registry, configuration and explicit known vocabulary. It acquires no
-job lease. Both entry styles need handlers that honor cancellation.
+For an immediate aggregate-scoped invocation, pair `createPostgresAggregateOutboxStore`
+with `runImmediateAggregateDrain` using the verbatim `aggregateType` and `aggregateId`.
+Both `runOutboxDispatchWorker` and `runImmediateAggregateDrain` acquire no job lease; when
+binding operational admission (pause or runtime identity checks), implement
+`admitAndClaimAggregateBatch` inside one short committed transaction before handler I/O.
 Storage errors propagate; PostgreSQL claims not started in an interrupted run expire
 rather than being falsely settled.
+
+Compose every required effect handler for a shared `event_type` into one shared registry
+before passing it to both `runOutboxDispatchWorker` and `runImmediateAggregateDrain`. An
+incomplete registry can acknowledge an outbox event as processed before other destinations
+execute; use distinct `event_type` values when destinations require independent lifecycles
+or pause controls.
 
 For handler replay, enforce [effect idempotency](../../concepts/idempotency.md#handler-effects-across-retries)
 in both entry styles.
 
 ## Observe the selected schema
 
-Use `POSTGRES_OUTBOX_SCHEMA` for the default PostgreSQL adapter; a different
-adapter supplies its own requirements. `createSchemaProbe` invokes the host's
-identity callback and SQL executor. For a grouped catalog read, use
+Use `POSTGRES_OUTBOX_SCHEMA` for the default PostgreSQL adapter or
+`POSTGRES_OUTBOX_AGGREGATE_SCHEMA` when using `createPostgresAggregateOutboxStore`; a
+different adapter supplies its own requirements. `createSchemaProbe` invokes the host's
+identity callback and SQL executor; pass `resolvePostgresOutboxSchemaVersion` over executed
+migration records and SHA-256 digests rather than assuming every profile matches the latest
+single migration entry. For a grouped catalog read, use
 `buildGroupedPostgresSchemaProbe` and `decodeGroupedPostgresSchemaRows` from
 `@openlup/core/readiness`. The builder returns bound SQL without executing it.
 Tables must be ordinary or partitioned; column names split at the final dot and

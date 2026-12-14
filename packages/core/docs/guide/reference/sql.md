@@ -17,6 +17,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | --- |
 | [`0001_outbox.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/outbox/sql/0001_outbox.sql) |
 | [`0002_outbox_active_partial_indexes.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/outbox/sql/0002_outbox_active_partial_indexes.sql) |
+| [`0003_outbox_claim_aggregate_batch.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/outbox/sql/0003_outbox_claim_aggregate_batch.sql) |
 <!-- /generated:sql:outbox -->
 
 ## `@openlup/platform`
@@ -288,6 +289,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261207140004_subscription_retry_queue.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/20261207140004_subscription_retry_queue.sql) |
 | [`20261207140005_subscription_stock_wait_job_limits.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/20261207140005_subscription_stock_wait_job_limits.sql) |
 | [`20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql) |
+| [`20261207140007_outbox_claim_aggregate_batch.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/20261207140007_outbox_claim_aggregate_batch.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |

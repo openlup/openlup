@@ -1,5 +1,7 @@
 export * from "./contracts.js";
 export { runOutboxDispatchWorker } from "./worker.js";
+export { runImmediateAggregateDrain } from "./immediate.js";
+export type { ImmediateAggregateDrainDeps } from "./immediate.js";
 export { OutboxHandlerExecutionTrace } from "./trace.js";
 export { uniqueRegistry, composeHandlers, composeIndependentHandlers, claimAllowlist } from "./registry.js";
 export { readOutboxDispatchConfig, validateScheduledConfig } from "./config.js";

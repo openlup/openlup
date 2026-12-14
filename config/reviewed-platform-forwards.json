@@ -10811,6 +10811,19 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "outbox-claim-aggregate-batch",
+        "path": "db/platform/migrations/20261207140007_outbox_claim_aggregate_batch.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.outbox_claim_aggregate_batch(text,uuid,text[],text[],integer,integer,integer)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -16118,6 +16131,17 @@
           "signature": "public.subscription_stock_wait_job_close_stale_bounded(integer,timestamptz)",
           "beforeSha256": null,
           "afterSha256": "0d2f8cfdfe4db7eb7ba2cc8065ff8591b5bad3d876384f1a724867b816024643"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140007_outbox_claim_aggregate_batch.sql",
+      "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf",
+      "functions": [
+        {
+          "signature": "public.outbox_claim_aggregate_batch(text,uuid,text[],text[],integer,integer,integer)",
+          "beforeSha256": null,
+          "afterSha256": "01acd089ac20b677304c2af2ead5a16c4743a0f4840cf07d125dc64a2c3c3f2b"
         }
       ]
     }

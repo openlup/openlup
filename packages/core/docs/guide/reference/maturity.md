@@ -127,7 +127,19 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 Symbols whose maturity differs from their subpath, or that are deprecated:
 
 <!-- generated:maturity-symbols:outbox -->
-No symbol of this package differs from its subpath's maturity or is deprecated.
+| Export | Symbol | Maturity | Deprecated |
+| --- | --- | --- | --- |
+| `.` | `AggregateOutboxStore` | experimental | no |
+| `.` | `ImmediateAggregateDrainDeps` | experimental | no |
+| `.` | `ImmediateAggregateDrainResult` | experimental | no |
+| `.` | `OutboxBatchClaimOutcome` | experimental | no |
+| `.` | `runImmediateAggregateDrain` | experimental | no |
+| `./postgres` | `AppliedOutboxMigration` | experimental | no |
+| `./postgres` | `POSTGRES_OUTBOX_AGGREGATE_SCHEMA` | experimental | no |
+| `./postgres` | `PostgresAggregateAdmissionDecision` | experimental | no |
+| `./postgres` | `PostgresAggregateOutboxStoreOptions` | experimental | no |
+| `./postgres` | `createPostgresAggregateOutboxStore` | experimental | no |
+| `./postgres` | `resolvePostgresOutboxSchemaVersion` | experimental | no |
 
 4 symbols are not listed because their declarations are not in this package's API reports.
 <!-- /generated:maturity-symbols:outbox -->

@@ -67,6 +67,47 @@ export interface OutboxStore {
         claimToken: string;
     }>, delaySeconds: number): Promise<number>;
 }
+/** @experimental Atomic outcome of admitting and claiming one aggregate batch in a short transaction. */
+export type OutboxBatchClaimOutcome = {
+    kind: "claimed";
+    rows: OutboxEventRow[];
+} | {
+    kind: "empty";
+} | {
+    kind: "refused";
+    reason: string;
+};
+/** @experimental Aggregate-scoped outbox store port; leaves `OutboxStore` untouched. */
+export interface AggregateOutboxStore extends Pick<OutboxStore, "markProcessed" | "markFailed" | "releaseUnprocessed"> {
+    claimAggregateBatch(input: {
+        aggregateType: string;
+        aggregateId: string;
+        eventTypes: readonly string[];
+        knownEventTypes?: readonly string[];
+        batchSize: number;
+        visibilitySeconds: number;
+        maxAttempts: number;
+    }): Promise<OutboxEventRow[]>;
+    /**
+     * Atomically checks operational admission (e.g., pause or runtime identity) and
+     * claims the next aggregate batch within one committed transaction before handler I/O.
+     */
+    admitAndClaimAggregateBatch?(input: {
+        aggregateType: string;
+        aggregateId: string;
+        eventTypes: readonly string[];
+        knownEventTypes?: readonly string[];
+        batchSize: number;
+        visibilitySeconds: number;
+        maxAttempts: number;
+    }): Promise<OutboxBatchClaimOutcome>;
+}
+/** @experimental Dispatch result returned by `runImmediateAggregateDrain` with actual batch-admission telemetry. */
+export interface ImmediateAggregateDrainResult extends OutboxDispatchRunResult {
+    admissionChecked: boolean;
+    admissionChecks: number;
+    admissionReason?: string;
+}
 /** Optional best-effort queue observation, separate from core claim/ack policy. */
 export interface OutboxQueueDiagnostics {
     queueStats(): Promise<Record<string, unknown>>;
@@ -215,11 +256,49 @@ export declare function createOutbox(ports: OutboxFactoryPorts, options: OutboxF
     };
 }): Contribution;
 ```
+## dist/immediate.d.ts
+
+```ts
+import type { AggregateOutboxStore, Clock, ImmediateAggregateDrainResult, OutboxDispatchConfig, OutboxHandlerRegistry, OutboxLogger, OutboxObservation, OutboxQueueDiagnostics } from "./contracts.js";
+/**
+ * @experimental Dependencies for bounded aggregate-scoped immediate outbox drain without an outer job lease.
+ *
+ * Compose every required effect handler for a shared `event_type` into one composed registry
+ * passed to both scheduled dispatch and immediate drains; incomplete registries can acknowledge
+ * events before other destinations execute.
+ */
+export interface ImmediateAggregateDrainDeps {
+    store: AggregateOutboxStore;
+    registry: OutboxHandlerRegistry;
+    aggregateType: string;
+    aggregateId: string;
+    config: OutboxDispatchConfig;
+    knownEventTypes?: readonly string[];
+    diagnostics?: OutboxQueueDiagnostics;
+    clock?: Clock;
+    logger?: OutboxLogger;
+    observe?: (observation: OutboxObservation) => void;
+}
+/**
+ * @experimental Drain pending outbox events for a single aggregate using atomic batch-level admission when bound.
+ *
+ * Self-fenced via per-row SQL claim tokens — never wrap in an outer `JobLeasePort` lease.
+ * Preserves exact `aggregateType` and `aggregateId` strings after non-empty validation. When
+ * `store.admitAndClaimAggregateBatch` is provided, admission checks and batch claiming execute
+ * in one short committed transaction before handler I/O. Sharing an `event_type` across composed
+ * handlers pauses all destinations on that type together (use distinct `event_type` values when
+ * independent pause control is needed), and `composeHandlers` / `composeIndependentHandlers`
+ * require durable per-`(event_id, effect)` receipts in each handler across retries.
+ */
+export declare function runImmediateAggregateDrain(deps: ImmediateAggregateDrainDeps): Promise<ImmediateAggregateDrainResult>;
+```
 ## dist/index.d.ts
 
 ```ts
 export * from "./contracts.js";
 export { runOutboxDispatchWorker } from "./worker.js";
+export { runImmediateAggregateDrain } from "./immediate.js";
+export type { ImmediateAggregateDrainDeps } from "./immediate.js";
 export { OutboxHandlerExecutionTrace } from "./trace.js";
 export { uniqueRegistry, composeHandlers, composeIndependentHandlers, claimAllowlist } from "./registry.js";
 export { readOutboxDispatchConfig, validateScheduledConfig } from "./config.js";
@@ -272,7 +351,7 @@ export declare function withPayloadSchema<Payload extends Record<string, unknown
 ## dist/worker.d.ts
 
 ```ts
-import type { Clock, OutboxDispatchConfig, OutboxDispatchRunResult, OutboxHandlerRegistry, OutboxQueueDiagnostics, OutboxStore, OutboxLogger, OutboxObservation } from "./contracts.js";
+import type { Clock, OutboxDispatchConfig, OutboxDispatchRunResult, OutboxHandlerRegistry, OutboxLogger, OutboxObservation, OutboxQueueDiagnostics, OutboxStore } from "./contracts.js";
 export declare function runOutboxDispatchWorker(deps: {
     store: OutboxStore;
     registry: OutboxHandlerRegistry;

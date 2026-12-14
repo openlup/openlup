@@ -752,6 +752,7 @@
       "tests/postgres/customerAccountMutations.fixture.ts",
       "tests/postgres/orderMoneyV2Storage.fixture.ts"
     ],
+    "tests/postgres/outboxAggregateClaim.test.ts": [],
     "tests/postgres/paidOrderMoneyV2Read.test.ts": [
       "tests/postgres/commerceQuoteV2StorageFixture.ts",
       "tests/postgres/customerAccountMutations.fixture.ts",

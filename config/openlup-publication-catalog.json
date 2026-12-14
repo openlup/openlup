@@ -4378,6 +4378,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/outbox/sql/0003_outbox_claim_aggregate_batch.sql",
+      "class": "public-output"
+    },
+    {
       "path": "packages/outbox/sql/manifest.json",
       "class": "public-output"
     },
@@ -4390,11 +4394,19 @@
       "class": "public-output"
     },
     {
+      "path": "packages/outbox/src/drain.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/outbox/src/enqueue.ts",
       "class": "public-output"
     },
     {
       "path": "packages/outbox/src/factory.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/outbox/src/immediate.ts",
       "class": "public-output"
     },
     {
@@ -32787,6 +32799,10 @@
     },
     {
       "path": "tests/postgres/orderMoneyV2Storage.fixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/outboxAggregateClaim.test.ts",
       "class": "public-output"
     },
     {

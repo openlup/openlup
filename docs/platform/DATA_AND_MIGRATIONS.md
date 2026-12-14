@@ -46,6 +46,14 @@ adds three partial indexes on `public.outbox_events` scoped to active rows
 `hasPendingEventType` stay bounded by active rows even when terminal rows are
 retained indefinitely.
 
+The [aggregate outbox claim forward](../../db/platform/migrations/20261207140007_outbox_claim_aggregate_batch.sql)
+(mirrored byte-for-byte in `@openlup/platform/sql` and `@openlup/outbox/sql/0003_outbox_claim_aggregate_batch.sql`)
+adds `public.outbox_claim_aggregate_batch(text,uuid,text[],text[],integer,integer,integer)`
+(`SECURITY INVOKER`, `SET search_path = pg_catalog, pg_temp`) for bounded
+immediate single-aggregate drains while preserving per-aggregate ordering,
+`p_known_event_types` and `public.outbox_dormant_event_types` barriers, and
+claim-token fencing.
+
 The [atomic label and address upsert forward](../../db/platform/migrations/20261124110000_shipment_label_and_address_upsert_atomic.sql)
 adds two additive RPCs:
 
