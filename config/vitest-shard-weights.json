@@ -2519,6 +2519,7 @@
     "tests/postgres/operatorInvitationCatalogue.test.ts": 8,
     "tests/postgres/operatorInvitationLifecycle.test.ts": 16683,
     "tests/postgres/operatorOrderCommands.test.ts": 3607,
+    "tests/postgres/outboxAggregateClaim.test.ts": 15000,
     "tests/postgres/partnerAcquisition.test.ts": 26661,
     "tests/postgres/paymentCaptureTime.test.ts": 40570,
     "tests/postgres/paymentCaptureTimePgtap.test.ts": 12294,

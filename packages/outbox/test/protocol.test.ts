@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { runOutboxDispatchWorker, uniqueRegistry, composeIndependentHandlers, readOutboxDispatchConfig, validateScheduledConfig, withPayloadSchema, OutboxHandlerExecutionTrace, type OutboxHandler, type OutboxHandlerOutcome, type OutboxStore } from "../src/index.js";
+import { runOutboxDispatchWorker, runImmediateAggregateDrain, uniqueRegistry, composeHandlers, composeIndependentHandlers, readOutboxDispatchConfig, validateScheduledConfig, withPayloadSchema, OutboxHandlerExecutionTrace, type AggregateOutboxStore, type OutboxHandler, type OutboxHandlerOutcome, type OutboxStore } from "../src/index.js";
 import { syntheticOutboxRow } from "../src/testing.js";
 const config = { batchSize: 3, maxAttempts: 8, visibilitySeconds: 300, backoffBaseSeconds: 60, backoffCapSeconds: 3600, snoozeSeconds: 300, maxSnoozes: 48, softBudgetMs: 40000 };
 function store(batches = [[syntheticOutboxRow()]]) {
@@ -361,4 +361,187 @@ describe("portable worker protocol", () => {
     });
   });
 
+});
+
+describe("runImmediateAggregateDrain", () => {
+  const aggregateStore = (batches: ReturnType<typeof syntheticOutboxRow>[][] = [[syntheticOutboxRow()]]) => {
+    const base = store(batches);
+    return {
+      ...base,
+      claimAggregateBatch: vi.fn(async () => batches.shift() ?? []),
+    } satisfies AggregateOutboxStore & { claimAggregateBatch: ReturnType<typeof vi.fn> };
+  };
+
+  it("refuses blank aggregateType or aggregateId before touching the store", async () => {
+    const db = aggregateStore();
+    const registry = uniqueRegistry([processed()]);
+    await expect(runImmediateAggregateDrain({ store: db, registry, aggregateType: "   ", aggregateId: "agg-1", config }))
+      .rejects.toThrow("outbox_immediate_aggregate_scope_required");
+    await expect(runImmediateAggregateDrain({ store: db, registry, aggregateType: "order", aggregateId: "", config }))
+      .rejects.toThrow("outbox_immediate_aggregate_scope_required");
+    expect(db.claimAggregateBatch).not.toHaveBeenCalled();
+  });
+
+  it("checks batch admission before every claimed batch and stops cleanly when refused", async () => {
+    const skippedDb = aggregateStore([[syntheticOutboxRow({ id: "skip-1" })]]);
+    const skippedRes = await runImmediateAggregateDrain({
+      store: skippedDb,
+      registry: uniqueRegistry([processed()]),
+      aggregateType: "example",
+      aggregateId: "agg-skip",
+      config,
+      checkBatchAdmission: vi.fn(async () => ({ allowed: false as const, reason: "job_paused" })),
+    });
+    expect(skippedDb.claimAggregateBatch).not.toHaveBeenCalled();
+    expect(skippedRes).toMatchObject({
+      ok: true,
+      skipped: true,
+      reason: "job_paused",
+      batches: 0,
+      claimed: 0,
+      processed: 0,
+      admissionChecked: true,
+      admissionReason: "job_paused",
+    });
+
+    const batch1 = [
+      syntheticOutboxRow({ id: "e-1", created_at: "1999-01-01T00:00:01.000001Z" }),
+      syntheticOutboxRow({ id: "e-2", created_at: "1999-01-01T00:00:02.000001Z" }),
+      syntheticOutboxRow({ id: "e-3", created_at: "1999-01-01T00:00:03.000001Z" }),
+    ];
+    const batch2 = [syntheticOutboxRow({ id: "e-4", created_at: "1999-01-01T00:00:04.000001Z" })];
+    const db = aggregateStore([batch1, batch2]);
+    let admissionCalls = 0;
+    const handler = processed();
+    const res = await runImmediateAggregateDrain({
+      store: db,
+      registry: uniqueRegistry([handler]),
+      aggregateType: "example",
+      aggregateId: "agg-a",
+      config,
+      knownEventTypes: ["example.created", "example.other"],
+      checkBatchAdmission: async () => {
+        admissionCalls += 1;
+        return admissionCalls === 1 ? { allowed: true } : { allowed: false, reason: "job_paused" };
+      },
+    });
+    expect(admissionCalls).toBe(2);
+    expect(db.claimAggregateBatch).toHaveBeenCalledTimes(1);
+    expect(db.claimAggregateBatch).toHaveBeenCalledWith({
+      aggregateType: "example",
+      aggregateId: "agg-a",
+      eventTypes: ["example.created"],
+      knownEventTypes: ["example.created", "example.other"],
+      batchSize: 3,
+      visibilitySeconds: 300,
+      maxAttempts: 8,
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      skipped: false,
+      reason: "job_paused",
+      batches: 1,
+      claimed: 3,
+      processed: 3,
+      admissionChecked: true,
+      admissionReason: "job_paused",
+    });
+  });
+
+  it("reports admissionChecked false when unguarded and deduplicates per-effect across composeHandlers retries", async () => {
+    const receipts = new Set<string>();
+    let emailCalls = 0;
+    let crmCalls = 0;
+    let failCrmOnce = true;
+
+    const emailHandler: OutboxHandler = {
+      eventType: "example.created",
+      timeoutMs: 100,
+      async handle(row) {
+        const key = `${row.id}:email`;
+        if (!receipts.has(key)) {
+          receipts.add(key);
+          emailCalls += 1;
+        }
+        return { kind: "processed", detail: { channel: "email" } };
+      },
+    };
+    const crmHandler: OutboxHandler = {
+      eventType: "example.created",
+      timeoutMs: 100,
+      async handle(row) {
+        const key = `${row.id}:crm`;
+        if (failCrmOnce) {
+          failCrmOnce = false;
+          return { kind: "retry", reason: "crm_temporary_timeout" };
+        }
+        if (!receipts.has(key)) {
+          receipts.add(key);
+          crmCalls += 1;
+        }
+        return { kind: "processed", detail: { channel: "crm" } };
+      },
+    };
+
+    const composed = composeHandlers(emailHandler, crmHandler);
+    const registry = uniqueRegistry([composed]);
+    const row = syntheticOutboxRow({ id: "evt-composed-1" });
+
+    const attempt1Db = aggregateStore([[row]]);
+    const first = await runImmediateAggregateDrain({
+      store: attempt1Db,
+      registry,
+      aggregateType: row.aggregate_type,
+      aggregateId: row.aggregate_id,
+      config,
+    });
+    expect(first).toMatchObject({ ok: true, retried: 1, processed: 0, admissionChecked: false });
+    expect(first.admissionReason).toBeUndefined();
+    expect(emailCalls).toBe(1);
+    expect(crmCalls).toBe(0);
+
+    const attempt2Db = aggregateStore([[row]]);
+    const second = await runImmediateAggregateDrain({
+      store: attempt2Db,
+      registry,
+      aggregateType: row.aggregate_type,
+      aggregateId: row.aggregate_id,
+      config,
+    });
+    expect(second).toMatchObject({ ok: true, retried: 0, processed: 1, admissionChecked: false });
+    expect(emailCalls).toBe(1);
+    expect(crmCalls).toBe(1);
+  });
+
+  it("drains sequential aggregate chains across underfull batches when progress occurs, and stops on retry", async () => {
+    const seqDb = aggregateStore([
+      [syntheticOutboxRow({ id: "seq-1", created_at: "1999-01-01T00:00:01.000001Z" })],
+      [syntheticOutboxRow({ id: "seq-2", created_at: "1999-01-01T00:00:02.000001Z" })],
+    ]);
+    const seqRes = await runImmediateAggregateDrain({
+      store: seqDb,
+      registry: uniqueRegistry([processed()]),
+      aggregateType: "example",
+      aggregateId: "agg-seq",
+      config: { ...config, batchSize: 5 },
+    });
+    expect(seqDb.claimAggregateBatch).toHaveBeenCalledTimes(3);
+    expect(seqRes).toMatchObject({ ok: true, batches: 2, claimed: 2, processed: 2, skipped: false });
+
+    const retryDb = aggregateStore([[syntheticOutboxRow({ id: "retry-1" })]]);
+    const retryHandler: OutboxHandler = {
+      eventType: "example.created",
+      timeoutMs: 10,
+      handle: vi.fn(async () => ({ kind: "retry" as const, reason: "transient_error" })),
+    };
+    const retryRes = await runImmediateAggregateDrain({
+      store: retryDb,
+      registry: uniqueRegistry([retryHandler]),
+      aggregateType: "example",
+      aggregateId: "agg-retry",
+      config: { ...config, batchSize: 5 },
+    });
+    expect(retryDb.claimAggregateBatch).toHaveBeenCalledTimes(1);
+    expect(retryRes).toMatchObject({ ok: true, batches: 1, claimed: 1, processed: 0, retried: 1 });
+  });
 });

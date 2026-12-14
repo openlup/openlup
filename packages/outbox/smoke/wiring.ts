@@ -5,8 +5,8 @@ import { readFile } from "node:fs/promises";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { buildOutboxEnqueue, runOutboxDispatchWorker, uniqueRegistry } from "@openlup/outbox";
-import { createPostgresOutboxStore, createPostgresOutboxCompactor, POSTGRES_OUTBOX_SCHEMA } from "@openlup/outbox/postgres";
+import { buildOutboxEnqueue, runOutboxDispatchWorker, runImmediateAggregateDrain, uniqueRegistry } from "@openlup/outbox";
+import { createPostgresOutboxStore, createPostgresOutboxCompactor, POSTGRES_OUTBOX_SCHEMA, POSTGRES_OUTBOX_AGGREGATE_SCHEMA } from "@openlup/outbox/postgres";
 import { assertOutboxStoreFences } from "@openlup/outbox/testing";
 import { createSchemaProbe, schemaObjectKey } from "@openlup/core/readiness";
 import { createReferenceOutbox } from "./referenceContribution.js";
@@ -30,6 +30,7 @@ export async function prove(pool, observer) {
   const activeIndexes = (await pool.query("select indexname from pg_indexes where schemaname='public' and tablename='outbox_events' and indexname like 'idx_outbox_events_active_%' order by indexname")).rows.map((r) => r.indexname);
   assert.deepEqual(activeIndexes, ["idx_outbox_events_active_aggregate_order", "idx_outbox_events_active_claim", "idx_outbox_events_active_event_type"]);
   await proveGroupedSchema(pool, POSTGRES_OUTBOX_SCHEMA.objects);
+  await proveGroupedSchema(pool, POSTGRES_OUTBOX_AGGREGATE_SCHEMA.objects);
   await pool.query("create table public.synthetic_migration_ledger (version text not null, hash text not null)");
   await pool.query("insert into public.synthetic_migration_ledger values ($1,$2)",[sqlManifest.version,sqlHash]);
   const applied=async()=>{const r=(await pool.query("select current_database() as database, version, hash from public.synthetic_migration_ledger")).rows[0];assert.equal(r.hash,sqlHash);return r;};
@@ -186,5 +187,29 @@ export async function prove(pool, observer) {
   assert.notDeepEqual((await observer.query("select payload from public.outbox_events where idempotency_key='bad-age'")).rows[0].payload,{});
   await enqueue(pool,"committed");assert.equal((await observer.query("select count(*)::integer n from public.outbox_events")).rows[0].n,before);
   assert.equal(await createPostgresOutboxCompactor(pool).compact({processedDays:30,discardedDays:90,limit:500}),0);
-  console.log("PASS producer/rollback/dedupe, committed claim/ack/failure/refund, concurrent claims, ordering exceptions, packed scheduled/immediate reference, binding/schema refusal, accepted-effect replay/new-token fencing, retained terminal identities");
+  // Aggregate-scoped immediate drain isolates aggregate A, preserves dormant/unknown ordering barriers, and checks admission before each batch.
+  const aggA="00000000-0000-4000-8000-0000000000a1", aggB="00000000-0000-4000-8000-0000000000b1";
+  await enqueue(pool,"imm-a1","example.created",aggA);
+  await enqueue(pool,"imm-a2","example.created",aggA);
+  await enqueue(pool,"imm-b1","example.created",aggB);
+  const drainedIds: string[]=[];
+  let immAdmissions=0;
+  const immHandler={eventType:"example.created",timeoutMs:5000,async handle(r: { id: string }){drainedIds.push(r.id);return {kind:"processed" as const};}};
+  const immResult=await runImmediateAggregateDrain({
+    store,
+    registry: uniqueRegistry([immHandler]),
+    aggregateType: "example",
+    aggregateId: aggA,
+    config: {...config, batchSize: 1},
+    knownEventTypes: ["example.created"],
+    checkBatchAdmission: async () => (++immAdmissions === 1 ? { allowed: true } : { allowed: false, reason: "job_paused" }),
+  });
+  assert.equal(immResult.batches, 1);
+  assert.equal(immResult.processed, 1);
+  assert.equal(immResult.skipped, false);
+  assert.equal(immResult.admissionReason, "job_paused");
+  assert.equal(drainedIds.length, 1);
+  assert.equal((await observer.query("select status from public.outbox_events where idempotency_key='imm-a2'")).rows[0].status, "pending");
+  assert.equal((await observer.query("select status from public.outbox_events where idempotency_key='imm-b1'")).rows[0].status, "pending");
+  console.log("PASS producer/rollback/dedupe, committed claim/ack/failure/refund, concurrent claims, ordering exceptions, packed scheduled/immediate reference, binding/schema refusal, accepted-effect replay/new-token fencing, retained terminal identities, immediate aggregate drain");
 }

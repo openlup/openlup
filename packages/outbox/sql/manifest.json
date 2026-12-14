@@ -11,6 +11,11 @@
       "file": "0002_outbox_active_partial_indexes.sql",
       "source": "db/platform/migrations/20261124100000_outbox_active_partial_indexes.sql",
       "sha256": "40b72906886c83679a456be7c2057c30073b54cccee13591d52ecefb743ec721"
+    },
+    {
+      "file": "0003_outbox_claim_aggregate_batch.sql",
+      "source": "db/platform/migrations/20261207140007_outbox_claim_aggregate_batch.sql",
+      "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf"
     }
   ]
 }

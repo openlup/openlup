@@ -1,6 +1,12 @@
 import type { SqlExecutor, RequiredSchema } from "@openlup/core/readiness";
-import type { OutboxStore, OutboxEventRow, OutboxMarkFailedStatus } from "./contracts.js";
+import type { AggregateOutboxStore, OutboxStore, OutboxEventRow, OutboxMarkFailedStatus } from "./contracts.js";
 import type { CompactionPort } from "./factory.js";
+
+const OUTBOX_ROW_PROJECTION = `id::text, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at,
+to_char(available_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as available_at,
+to_char(processed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as processed_at,
+aggregate_type, aggregate_id::text, event_type, idempotency_key, status, attempts, payload, error, metadata`;
+
 /** @beta These identities describe the shipped default adapter only. */
 export const POSTGRES_OUTBOX_SCHEMA: RequiredSchema = {
   version: "outbox-1", migration: "sql/0001_outbox.sql", objects: [
@@ -13,9 +19,26 @@ export const POSTGRES_OUTBOX_SCHEMA: RequiredSchema = {
     { kind: "function", name: "pg_catalog.pg_input_is_valid", signature: "text,text" },
   ],
 };
-/** @beta Supply an autocommit executor or a per-operation transaction that commits before resolve.
- * Never pass a producer transaction or retain an operation transaction across handler I/O. */
-export function createPostgresOutboxStore(executor: SqlExecutor): OutboxStore {
+
+/** @experimental Opt-in readiness contract for deployments applying `sql/0003_outbox_claim_aggregate_batch.sql`. */
+export const POSTGRES_OUTBOX_AGGREGATE_SCHEMA: RequiredSchema = {
+  version: "outbox-3",
+  migration: "sql/0003_outbox_claim_aggregate_batch.sql",
+  objects: [
+    ...POSTGRES_OUTBOX_SCHEMA.objects,
+    { kind: "function", name: "public.outbox_claim_aggregate_batch", signature: "text,uuid,text[],text[],integer,integer,integer" },
+  ],
+};
+
+/**
+ * @beta Supply an autocommit executor or a per-operation transaction that commits before resolve.
+ * Never pass a producer transaction or retain an operation transaction across handler I/O.
+ *
+ * `claimAggregateBatch` targets the canonical 7-argument `public.outbox_claim_aggregate_batch`
+ * function (preserving `p_known_event_types` and `outbox_dormant_event_types`) and intentionally
+ * fails closed against legacy 6-argument managed overloads.
+ */
+export function createPostgresOutboxStore(executor: SqlExecutor): OutboxStore & AggregateOutboxStore {
   const scalar = async (text: string, values: readonly unknown[]): Promise<unknown> => {
     const { rows } = await executor.query(text, values);
     if (rows.length !== 1 || !Object.hasOwn(rows[0], "value")) throw new Error("outbox_store_invalid_scalar");
@@ -23,12 +46,17 @@ export function createPostgresOutboxStore(executor: SqlExecutor): OutboxStore {
   };
   return {
     async claimBatch(input) {
-      const { rows } = await executor.query(`select id::text, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at,
-to_char(available_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as available_at,
-to_char(processed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as processed_at,
-aggregate_type, aggregate_id::text, event_type, idempotency_key, status, attempts, payload, error, metadata
-from public.outbox_claim_batch($1::text[], $2::text[], $3::integer, $4::integer, $5::integer)`,
-      [input.eventTypes, input.knownEventTypes ?? [], input.batchSize, input.visibilitySeconds, input.maxAttempts]);
+      const { rows } = await executor.query(
+        `select ${OUTBOX_ROW_PROJECTION}\nfrom public.outbox_claim_batch($1::text[], $2::text[], $3::integer, $4::integer, $5::integer)`,
+        [input.eventTypes, input.knownEventTypes ?? [], input.batchSize, input.visibilitySeconds, input.maxAttempts],
+      );
+      return rows as unknown as OutboxEventRow[];
+    },
+    async claimAggregateBatch(input) {
+      const { rows } = await executor.query(
+        `select ${OUTBOX_ROW_PROJECTION}\nfrom public.outbox_claim_aggregate_batch($1::text, $2::uuid, $3::text[], $4::text[], $5::integer, $6::integer, $7::integer)`,
+        [input.aggregateType, input.aggregateId, input.eventTypes, input.knownEventTypes ?? [], input.batchSize, input.visibilitySeconds, input.maxAttempts],
+      );
       return rows as unknown as OutboxEventRow[];
     },
     async markProcessed(input) {

@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 263,
-        "exactTailCount": 153,
-        "objectInventorySha256": "b7ea5c592f6dfd2f0ab0cdf5d09c90f30b1582109692774ee0ba57f26e0afbc2",
+        "count": 264,
+        "exactTailCount": 154,
+        "objectInventorySha256": "4dbf4b90d5f9de9abf2ed345e1b0d6146936b1414b154eea8b065fcd3733f7bc",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140007_outbox_claim_aggregate_batch.sql",
+            "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf"
+          },
           {
             "file": "db/platform/migrations/20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql",
             "sha256": "9a41b97db54b983b9e76b98a03f77b7e56de316005d2d3c7199532ee772babb2"
@@ -1061,10 +1065,14 @@
         ]
       },
       "bootstrap": {
-        "count": 269,
-        "exactTailCount": 154,
-        "objectInventorySha256": "efecd7d7819d479ce674ffcab4c5d9320bbf5c503f16d5dbb5569e36c8f6da72",
+        "count": 270,
+        "exactTailCount": 155,
+        "objectInventorySha256": "f2da22dff9010b13fa023ae980e6eaff581dae34619eba5bb2e41468843e8c19",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140007_outbox_claim_aggregate_batch.sql",
+            "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf"
+          },
           {
             "file": "db/platform/migrations/20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql",
             "sha256": "9a41b97db54b983b9e76b98a03f77b7e56de316005d2d3c7199532ee772babb2"
@@ -2144,10 +2152,14 @@
         ]
       },
       "separate": {
-        "count": 269,
-        "exactTailCount": 154,
-        "objectInventorySha256": "fd3258c29272f970fc2e0fcf7b4ff5fbe7fd1261f3dca3c7461cfd7d5c64e60a",
+        "count": 270,
+        "exactTailCount": 155,
+        "objectInventorySha256": "262d6a5f2d0facc8ff97662891ba6b73e4c465ba4daf7ae8dece248a48319be7",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140007_outbox_claim_aggregate_batch.sql",
+            "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf"
+          },
           {
             "file": "db/platform/migrations/20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql",
             "sha256": "9a41b97db54b983b9e76b98a03f77b7e56de316005d2d3c7199532ee772babb2"
@@ -3227,10 +3239,14 @@
         ]
       },
       "admin-managed": {
-        "count": 267,
-        "exactTailCount": 153,
-        "objectInventorySha256": "ca2afc1868aded95a43f33a08174bc5154a108dfc5156085f27184b8ac5c2b2b",
+        "count": 268,
+        "exactTailCount": 154,
+        "objectInventorySha256": "849e51d88967683f61717d1be9b85dadb52afee6a0f4a17b3430536c0023bdab",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140007_outbox_claim_aggregate_batch.sql",
+            "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf"
+          },
           {
             "file": "db/platform/migrations/20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql",
             "sha256": "9a41b97db54b983b9e76b98a03f77b7e56de316005d2d3c7199532ee772babb2"
@@ -4302,10 +4318,14 @@
         ]
       },
       "admin-operator": {
-        "count": 267,
-        "exactTailCount": 153,
-        "objectInventorySha256": "cb9ea40d6f85708e621dea64e607fa9707da1c7614ff6c07475b24f7d5035c10",
+        "count": 268,
+        "exactTailCount": 154,
+        "objectInventorySha256": "e534cb1f4df30c7c4f30c4e25ea09ba4f85815143cf757636cf3ff3ad872e8b3",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140007_outbox_claim_aggregate_batch.sql",
+            "sha256": "97e15eaa44347ffd4640ba411bb5ae8426d9c0ee40332f4a4503c1156f5fc3bf"
+          },
           {
             "file": "db/platform/migrations/20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql",
             "sha256": "9a41b97db54b983b9e76b98a03f77b7e56de316005d2d3c7199532ee772babb2"

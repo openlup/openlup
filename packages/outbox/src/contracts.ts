@@ -37,6 +37,31 @@ export interface OutboxStore {
   ): Promise<number>;
 }
 
+/** @experimental Aggregate-scoped outbox store port; leaves `OutboxStore` untouched. */
+export interface AggregateOutboxStore
+  extends Pick<OutboxStore, "markProcessed" | "markFailed" | "releaseUnprocessed"> {
+  claimAggregateBatch(input: {
+    aggregateType: string;
+    aggregateId: string;
+    eventTypes: readonly string[];
+    knownEventTypes?: readonly string[];
+    batchSize: number;
+    visibilitySeconds: number;
+    maxAttempts: number;
+  }): Promise<OutboxEventRow[]>;
+}
+
+/** @experimental Per-batch admission verdict evaluated before each claimed batch. */
+export type OutboxDrainAdmission =
+  | { allowed: true }
+  | { allowed: false; reason: string };
+
+/** @experimental Dispatch result returned by `runImmediateAggregateDrain` with batch-boundary admission status. */
+export interface ImmediateAggregateDrainResult extends OutboxDispatchRunResult {
+  admissionChecked: boolean;
+  admissionReason?: string;
+}
+
 /** Optional best-effort queue observation, separate from core claim/ack policy. */
 export interface OutboxQueueDiagnostics {
   queueStats(): Promise<Record<string, unknown>>;
