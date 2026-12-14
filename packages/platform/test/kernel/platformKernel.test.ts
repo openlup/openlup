@@ -3,11 +3,13 @@ import {
   DEFAULT_PLATFORM_BUNDLE,
   PLATFORM_BUNDLE_DESCRIPTORS,
   PLATFORM_BUNDLE_IDS,
+  SCHEDULER_CAPABILITIES,
   getBundleDescriptor,
   isPlatformBundleId,
   platformEnvSchema,
   resolveBlobCapability,
   resolveBundleId,
+  resolveSchedulerCapability,
 } from "../../src/kernel/platformKernel.js";
 
 describe("platform bundle kernel", () => {
@@ -137,5 +139,31 @@ describe("platform bundle kernel", () => {
     expect(platformEnvSchema.safeParse({ APP_BASE_URL: "not-a-url" }).success).toBe(false);
     expect(platformEnvSchema.safeParse({ PLATFORM_BUNDLE: "unknown-bundle" }).success).toBe(false);
     expect(platformEnvSchema.safeParse({ PLATFORM_BUNDLE: "" }).success).toBe(false);
+  });
+
+  it("resolves PLATFORM_SCHEDULER seam (http-cron, worker, none) and refuses unknown values without changing descriptors", () => {
+    expect(SCHEDULER_CAPABILITIES).toEqual(["http-cron", "worker", "none"]);
+    expect(getBundleDescriptor("vercel-supabase").capabilities.scheduler).toBe("vercel-cron");
+    expect(getBundleDescriptor("node-postgres").capabilities.scheduler).toBe("node-cron");
+
+    const pg = getBundleDescriptor("node-postgres");
+    expect(resolveSchedulerCapability(pg, {})).toBe("node-cron");
+    expect(resolveSchedulerCapability(pg, { PLATFORM_SCHEDULER: "worker" })).toBe("worker");
+    expect(resolveSchedulerCapability(pg, { PLATFORM_SCHEDULER: "http-cron" })).toBe("http-cron");
+    expect(resolveSchedulerCapability(pg, { PLATFORM_SCHEDULER: "none" })).toBe("none");
+    expect(resolveSchedulerCapability(pg, { PLATFORM_SCHEDULER: "invalid-sched" })).toBe("node-cron");
+
+    const base = { APP_BASE_URL: "https://example.test", BLOB_FS_ROOT: "/tmp/obj", BLOB_FS_BASE_URL: "https://obj.example.test" };
+    expect(pg.readReadiness({ ...base, PLATFORM_SCHEDULER: "worker", DATABASE_URL: "postgres://localhost/db" })).toEqual({ ok: true });
+    expect(pg.readReadiness({ ...base, PLATFORM_SCHEDULER: "worker" })).toEqual({
+      ok: false,
+      error: "OPENLUP_E_ENV_MISSING: DATABASE_URL (scheduler worker)",
+    });
+    expect(pg.readReadiness({ ...base, PLATFORM_SCHEDULER: "http-cron", CRON_SECRET: "secret" })).toEqual({ ok: true });
+    expect(pg.readReadiness({ ...base, PLATFORM_SCHEDULER: "none" })).toEqual({ ok: true });
+    expect(pg.readReadiness({ ...base, PLATFORM_SCHEDULER: "invalid-sched" })).toEqual({
+      ok: false,
+      error: 'unknown PLATFORM_SCHEDULER "invalid-sched"; expected one of http-cron, worker, none',
+    });
   });
 });

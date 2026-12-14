@@ -333,7 +333,7 @@ export type { PlatformJobBackstopState, PlatformJobClaim, PlatformJobFinishStatu
 export type { PgQueryExecutor } from "../data/index.js";
 export { createPostgresPlatformJobRunLedger, type PostgresPlatformJobRunLedgerOptions, } from "./postgres.js";
 export { JOB_RUN_LEDGER_MIGRATIONS, JOB_RUN_LEDGER_SQL_URL, JOB_RUN_LEDGER_V3_SQL_URL } from "./sql.js";
-export { createManagedJobRunCalls, createSupabasePlatformJobRunLedger, platformJobInvocationForDriver, type ManagedJobRunOptions, type PlatformJobClient, type PlatformJobDriver, type PlatformJobSupabaseClient, type SupabasePlatformJobRunLedgerOptions, } from "./supabase.js";
+export { createManagedJobRunCalls, createManagedJobRunV3Calls, createSupabasePlatformJobRunLedger, platformJobInvocationForDriver, type ManagedJobRunOptions, type PlatformJobClient, type PlatformJobDriver, type PlatformJobSupabaseClient, type SupabasePlatformJobRunLedgerOptions, } from "./supabase.js";
 ```
 ## dist/job-ledger/ports.d.ts
 
@@ -435,6 +435,8 @@ export interface SupabasePlatformJobRunLedgerOptions extends ManagedJobRunOption
     backstopReadError: string;
     /** Message of the error thrown when the latest terminal run cannot be read. */
     checkpointReadError: string;
+    /** @experimental Managed RPC protocol generation (`"v2"` default for 1.x compatibility; `"v3"` for fence-checked v3 RPCs). */
+    protocol?: "v2" | "v3";
 }
 /** The managed v2/v3 compatibility calls, bound to the deployment's release correlation. */
 export declare function createManagedJobRunCalls(options: ManagedJobRunOptions): {
@@ -450,6 +452,15 @@ export declare function createManagedJobRunCalls(options: ManagedJobRunOptions):
     }>;
     finishJobRun: (client: PlatformJobClient, jobName: string, runId: string, status: PlatformJobFinishStatus, result: PlatformJobFinishSummary, extraMetadata?: Record<string, unknown>) => Promise<boolean>;
     finishJobRunV3: (client: PlatformJobClient, jobName: string, runId: string, status: PlatformJobFinishStatus, result: PlatformJobFinishSummary, extraMetadata?: Record<string, unknown>) => Promise<void>;
+};
+/** @experimental Managed v3 helpers returning boolean fence application (`finishJobRunV3Checked`) without breaking `createManagedJobRunCalls().finishJobRunV3` (`Promise<void>`). */
+export declare function createManagedJobRunV3Calls(options: ManagedJobRunOptions): {
+    claimJobRunV3(client: PlatformJobClient, jobName: string, invocation: PlatformJobInvocation, leaseSeconds?: number): Promise<{
+        acquired: boolean;
+        runId: string | null;
+        reason: string;
+    }>;
+    finishJobRunV3Checked(client: PlatformJobClient, jobName: string, runId: string, status: PlatformJobFinishStatus, result: PlatformJobFinishSummary, extraMetadata?: Record<string, unknown>): Promise<boolean>;
 };
 /** Managed adapter for the semantic job-run port. */
 export declare function createSupabasePlatformJobRunLedger(client: PlatformJobSupabaseClient, options: SupabasePlatformJobRunLedgerOptions): PlatformJobRunLedgerPort;

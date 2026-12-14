@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { JobLeasePort } from "@openlup/core/platform-runtime";
+import type { JobLeasePort, PlatformJobInvocation } from "@openlup/core/platform-runtime";
 
 import { authorizeCron } from "../../src/scheduler/cronGuard.js";
 import { createScheduledJobHttpEntry } from "../../src/scheduler/httpEntry.js";
@@ -81,5 +81,70 @@ describe("scheduled job HTTP entry", () => {
     const second = response();
     await entry(request("Bearer first-secret"), second.res);
     expect([first.sent.status, second.sent.status]).toEqual([200, 401]);
+  });
+
+  it("supports resolveInvocation, timeoutMs abort signal, and backstop state without failing completed runs", async () => {
+    expect(() => createScheduledJobHttpEntry(job(), { env: () => env, invocationSource: "hosted_cron", timeoutMs: 0 }))
+      .toThrow("scheduled_job_http_entry_invalid_timeout:nightly-report");
+    expect(() => createScheduledJobHttpEntry(job(), { env: () => env, invocationSource: "hosted_cron", timeoutMs: 2_147_483_648 }))
+      .toThrow("scheduled_job_http_entry_invalid_timeout:nightly-report");
+
+    let receivedSignal: AbortSignal | undefined;
+    let receivedInvocation: PlatformJobInvocation | undefined;
+    const customTarget = job(async ({ invocation, signal }) => {
+      receivedInvocation = invocation;
+      receivedSignal = signal;
+      return summary;
+    });
+    const backstop = { lastStatus: "success", lastSuccessAt: "2099-01-15T10:00:00.000Z" };
+    const entry = createScheduledJobHttpEntry(customTarget, {
+      env: () => env,
+      invocationSource: "hosted_cron",
+      resolveInvocation: (r) => ({ triggerKind: "operator", invocationSource: r.method === "POST" ? "manual_post" : "manual_get" }),
+      timeoutMs: 5_000,
+      backstop: { readState: async () => backstop },
+    });
+    const okResp = response();
+    await entry(request("Bearer cron-secret", "POST"), okResp.res);
+    expect(receivedInvocation).toEqual({ triggerKind: "operator", invocationSource: "manual_post" });
+    expect(receivedSignal?.aborted).toBe(false);
+    expect(okResp.sent).toEqual({ status: 200, body: { ok: true, result: summary, backstop } });
+
+    const onError = vi.fn();
+    const readFailure = new Error("backstop_unavailable");
+    const entryErrBackstop = createScheduledJobHttpEntry(job(), {
+      env: () => env,
+      invocationSource: "hosted_cron",
+      onError,
+      backstop: { readState: async () => { throw readFailure; } },
+    });
+    const fallbackResp = response();
+    await entryErrBackstop(request("Bearer cron-secret"), fallbackResp.res);
+    expect(fallbackResp.sent).toEqual({ status: 200, body: { ok: true, result: summary } });
+    expect(onError).toHaveBeenCalledExactlyOnceWith("nightly-report", readFailure);
+
+    vi.useFakeTimers();
+    let abortedByTimeout = false;
+    try {
+      const slowJob = job(({ signal }) => new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          abortedByTimeout = true;
+          reject(signal.reason);
+        });
+      }));
+      const slowResp = response();
+      const pending = createScheduledJobHttpEntry(slowJob, {
+        env: () => env,
+        invocationSource: "hosted_cron",
+        timeoutMs: 50,
+        onError: vi.fn(),
+      })(request("Bearer cron-secret"), slowResp.res);
+      await vi.advanceTimersByTimeAsync(60);
+      await pending;
+      expect(abortedByTimeout).toBe(true);
+      expect(slowResp.sent).toEqual({ status: 500, body: { ok: false, error: "scheduled_job_failed" } });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
