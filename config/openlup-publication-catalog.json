@@ -7134,6 +7134,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/composition/cronSchedule.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/composition/fulfillmentContribution.ts",
       "class": "public-output"
     },
@@ -7163,6 +7167,14 @@
     },
     {
       "path": "packages/platform/src/composition/shippingContribution.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/composition/storeJobs.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/composition/storeJobsDiagnostics.ts",
       "class": "public-output"
     },
     {
@@ -8291,6 +8303,10 @@
     },
     {
       "path": "packages/platform/src/lifecycle/appVerification.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/backgroundWorkPublishGate.ts",
       "class": "public-output"
     },
     {
@@ -11646,6 +11662,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/composition/storeJobs.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/composition/storeJobs.testFixtures.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/data/binding.test.ts",
       "class": "public-output"
     },
@@ -12203,6 +12227,10 @@
     },
     {
       "path": "packages/platform/test/lifecycle/appVerification.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/backgroundWorkPublishGate.test.ts",
       "class": "public-output"
     },
     {
