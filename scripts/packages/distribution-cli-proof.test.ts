@@ -626,6 +626,8 @@ it("selects the greatest numeric stable tagged release visible in the complete n
   expect(() => previousPublishedSet("latest", tags, [visible])).toThrow("upgrade_pair_invalid");
 });
 
+const checkoutAssets = ["shared/checkout-review.ts", "shared/rosca-disclosure.ts", "templates/owned-client/unit/src/checkout.tsx"];
+
 it("derives snapshots from ownership, excludes generated and owned bytes, and admits newly managed paths", () => {
   const { directory, write } = fixture();
   expect(Object.keys(starterUpgradeSnapshot(directory, "0.40.0").files)).toEqual(["package.json", "z.ts"]);
@@ -635,8 +637,8 @@ it("derives snapshots from ownership, excludes generated and owned bytes, and ad
   const starter = resolve("examples/neutral-store");
   const { files } = starterUpgradeSnapshot(starter, "1.5.1");
   expect(files["owned/client/src/checkout.tsx"]).toBeUndefined();
-  for (const path of ["shared/operation-types.ts", "shared/checkout-review.ts", "shared/rosca-disclosure.ts",
-    "templates/owned-client/unit/src/checkout.tsx", "test/owned-client-imports.ts", "test/import-boundary.test.ts", "browser/storefront-runner.spec.ts"]) {
+  for (const path of ["shared/operation-types.ts", ...checkoutAssets,
+    "test/owned-client-imports.ts", "test/import-boundary.test.ts", "browser/storefront-runner.spec.ts"]) {
     expect(files[path], path).toBe(readFileSync(join(starter, path), "utf8"));
   }
   ownership.managed.push("owned.ts"); write("ownership.json", ownership);
@@ -1518,7 +1520,7 @@ it("upgrades the starter document readers together and preserves reconciled cust
 it.each([true, false])("upgrades the operation map, client import checks and root dispatch and preserves client source, pristine=%s", pristine => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
   const operationMap = "shared/operation-types.ts";
-  const checks = ["test/owned-client-imports.ts", "test/import-boundary.test.ts", operationMap, "dev.mjs"];
+  const checks = ["test/owned-client-imports.ts", "test/import-boundary.test.ts", operationMap, "dev.mjs", ...checkoutAssets];
   const client = "owned/client/src/index.ts";
   const source = "export { cartStatusSchema } from '@openlup/platform/commerce';\r\n";
   const ownership = { managed: ["package.json", ...checks],
@@ -1557,8 +1559,12 @@ it.each([true, false])("upgrades the operation map, client import checks and roo
   expect(readFileSync(join(app, client), "utf8")).toBe(source);
   const expected = starterUpgradeSnapshot(target, "999999.0.0");
   expect(() => assertCompleteStarter(app, expected)).not.toThrow();
-  write(operationMap, "// Previous client import check.\n");
-  expect(() => assertCompleteStarter(app, expected)).toThrow("incomplete_application_upgrade");
+  for (const path of [operationMap, ...checkoutAssets]) {
+    write(path, "// Stale managed file.\n");
+    expect(() => assertCompleteStarter(app, expected), path).toThrow("incomplete_application_upgrade");
+    write(path, expected.files[path]!);
+  }
+  expect(() => assertCompleteStarter(app, expected)).not.toThrow();
 });
 
 it.each([true, false])("reconciles owned package.json across adjacent upgrades when neither snapshot manages it, pristine=%s", pristine => {
