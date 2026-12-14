@@ -88,6 +88,8 @@ export type UpgradePair = {
 
 function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const app = pair.from, from = starterUpgradeSnapshot(app, pair.fromVersion), to = starterUpgradeSnapshot(pair.to, pair.toVersion);
+  const sourceManifest = from.files["package.json"]
+    ?? (existsSync(join(app, "package.json")) ? readFileSync(join(app, "package.json"), "utf8") : undefined);
   const targetManifest = to.files["package.json"] ?? readFileSync(join(pair.to, "package.json"), "utf8");
   const ownership = JSON.parse(readFileSync(join(app, "ownership.json"), "utf8"));
   const careUpgrade = needsStarterCareUpgrade(app, pair.to);
@@ -497,11 +499,11 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     assert.deepEqual(run("apply").applied, []);
     checkUpgradeFiles();
   });
-  if (Object.hasOwn(from.files, "package.json") && !Object.hasOwn(to.files, "package.json")) phase("owned-manifest-reconciliation", () => {
+  if (sourceManifest !== undefined && !Object.hasOwn(to.files, "package.json")) phase("owned-manifest-reconciliation", () => {
     const manifestPath = join(app, "package.json");
-    assert.equal(readFileSync(manifestPath, "utf8"), from.files["package.json"]);
+    assert.equal(readFileSync(manifestPath, "utf8"), sourceManifest);
     if (!pair.pristine) {
-      const customized = JSON.parse(from.files["package.json"]!);
+      const customized = JSON.parse(sourceManifest);
       customized.scripts = { ...customized.scripts, "local:check": "node --version" };
       const localBytes = Buffer.from(JSON.stringify(customized, null, 2) + "\n");
       writeFileSync(manifestPath, localBytes);
