@@ -241,6 +241,8 @@ export { createAccountSupportContribution } from "./accountSupportContribution.j
 export { createMarketingContribution } from "./marketingContribution.js";
 export { createRiskContribution } from "./riskContribution.js";
 export { createCheckoutRecoveryWaveJob, createCheckoutRecoveryWaveHttpEntry } from './checkoutRecoveryWaves.js';
+export { composeStoreJobs, projectStoreJobsDeployment, type ComposeStoreJobsOptions, type StoreJobConstraint, type StoreJobDefinition, type StoreJobDeploymentEntry, type StoreJobEditability, type StoreJobLiveState, type StoreJobOverride, type StoreJobOwner, type StoreJobPolicyRef, type StoreJobProjectedEntry, type StoreJobScheduleSpec, type StoreJobsBuildIdentity, type StoreJobsComposition, type StoreJobsDeploymentInput, type StoreJobsDeploymentProjection, type StoreJobsProjection, } from "./storeJobs.js";
+export { evaluateJobHealth, projectCronManifest, type CronManifestEntry, type CronManifestProjection, type EvaluateJobHealthInput, type JobHealthEntry, type JobHealthFinding, type JobHealthReport, type ProjectCronManifestOptions, type StoreJobHealthObservation, } from "./storeJobsDiagnostics.js";
 ```
 ## dist/composition/inventoryContribution.d.ts
 
@@ -444,6 +446,305 @@ export declare function createShippingContribution(input: {
         [k: string]: (...args: never[]) => unknown;
     };
 };
+```
+## dist/composition/storeJobs.d.ts
+
+```ts
+import { type ScheduledJob, type ScheduledJobFencing } from "../scheduler/index.js";
+/** Who owns the background job definition in the repository. @experimental */
+export type StoreJobOwner = "platform" | "store";
+/** Whether configuration overrides are permitted for this job or locked to code. @experimental */
+export type StoreJobEditability = "editable" | "codeLocked";
+/** Declarative job trigger cadence or UTC crontab schedule. @experimental */
+export type StoreJobScheduleSpec = {
+    readonly kind: "cron";
+    readonly expression: string;
+} | {
+    readonly kind: "cadence_seconds";
+    readonly seconds: number;
+};
+/** Explicit operational or SQL constraint declared alongside a store job. @experimental */
+export type StoreJobConstraint = {
+    readonly kind: "max_success_gap_seconds";
+    readonly maxSeconds: number;
+    readonly source: string;
+    readonly reason: string;
+} | {
+    readonly kind: "min_host_margin_seconds";
+    readonly marginSeconds: number;
+    readonly reason: string;
+} | {
+    readonly kind: "custom";
+    readonly code: string;
+    readonly summary: string;
+    readonly source?: string;
+};
+/** 6-fact commercial policy reference linked to a background job definition. @experimental */
+export interface StoreJobPolicyRef {
+    readonly key: string;
+    readonly author: string;
+    readonly consumer: string;
+    readonly effectiveTiming: string;
+    readonly supportedRails: readonly string[];
+    readonly frozenRecordImpact: string;
+    readonly deliveryMode: "code" | "database" | "runtime_override";
+}
+/** Single job definition contributed by OpenLup or a merchant store before composition. @experimental */
+export interface StoreJobDefinition {
+    readonly definitionId: string;
+    readonly instanceKey?: string;
+    readonly scope?: string;
+    readonly aliases?: readonly string[];
+    readonly requiredEffects?: readonly string[];
+    readonly owner: StoreJobOwner;
+    readonly editability?: StoreJobEditability;
+    readonly sourcePointer: string;
+    readonly schedule: StoreJobScheduleSpec;
+    readonly fencing: ScheduledJobFencing;
+    readonly lease?: {
+        readonly seconds: number;
+    };
+    readonly httpPath?: string;
+    readonly critical?: boolean;
+    readonly constraints?: readonly StoreJobConstraint[];
+    readonly policyRefs?: readonly StoreJobPolicyRef[];
+    readonly runtimeDefaults?: Readonly<Record<string, unknown>>;
+    readonly run: ScheduledJob["run"];
+}
+/** Targeted field override applied on top of a contributed job definition. @experimental */
+export interface StoreJobOverride {
+    readonly instanceKey?: string;
+    readonly scope?: string;
+    readonly aliases?: readonly string[];
+    readonly addAliases?: readonly string[];
+    readonly requiredEffects?: readonly string[];
+    readonly addRequiredEffects?: readonly string[];
+    readonly owner?: StoreJobOwner;
+    readonly editability?: StoreJobEditability;
+    readonly sourcePointer?: string;
+    readonly schedule?: StoreJobScheduleSpec;
+    readonly fencing?: ScheduledJobFencing;
+    readonly lease?: {
+        readonly seconds: number;
+    } | null;
+    readonly httpPath?: string;
+    readonly critical?: boolean;
+    readonly constraints?: readonly StoreJobConstraint[];
+    readonly policyRefs?: readonly StoreJobPolicyRef[];
+    readonly runtimeDefaults?: Readonly<Record<string, unknown>>;
+    readonly run?: ScheduledJob["run"];
+}
+/** Composition inputs pinning a store's background work graph from TS definitions. @experimental */
+export interface ComposeStoreJobsOptions {
+    readonly storeId: string;
+    readonly profile: string;
+    readonly buildId: string;
+    readonly artifactDigest?: string;
+    readonly include?: readonly string[];
+    readonly exclude?: readonly string[];
+    readonly overrides?: Readonly<Record<string, StoreJobOverride>>;
+    readonly replace?: Readonly<Record<string, StoreJobDefinition>>;
+    readonly custom?: readonly StoreJobDefinition[];
+    readonly locked?: readonly string[];
+}
+/** Static, JSON-safe description of one composed store job instance. @experimental */
+export interface StoreJobProjectedEntry {
+    readonly definitionId: string;
+    readonly instanceKey: string;
+    readonly scope: string;
+    readonly aliases: readonly string[];
+    readonly requiredEffects: readonly string[];
+    readonly owner: StoreJobOwner;
+    readonly editability: StoreJobEditability;
+    readonly sourcePointer: string;
+    readonly schedule: StoreJobScheduleSpec;
+    readonly effectiveCronExpression: string;
+    readonly fencing: ScheduledJobFencing;
+    readonly leaseSeconds: number | null;
+    readonly httpPath: string;
+    readonly critical: boolean;
+    readonly constraints: readonly StoreJobConstraint[];
+    readonly policyRefs: readonly StoreJobPolicyRef[];
+    readonly runtimeDefaults: Readonly<Record<string, unknown>>;
+}
+/** Build provenance bound to a composition without altering `definitionDigest`. @experimental */
+export interface StoreJobsBuildIdentity {
+    readonly buildId: string;
+    readonly artifactDigest: string | null;
+    readonly codeIdentityDigest: string;
+}
+/** Versioned schema 1 static store job projection. @experimental */
+export interface StoreJobsProjection {
+    readonly schemaVersion: 1;
+    readonly storeId: string;
+    readonly profile: string;
+    readonly definitionDigest: string;
+    readonly buildIdentity: StoreJobsBuildIdentity;
+    readonly jobs: readonly StoreJobProjectedEntry[];
+    readonly aliasIndex: Readonly<Record<string, string>>;
+}
+/** Result of composing store jobs: static projection + executable `ScheduledJob` registry. @experimental */
+export interface StoreJobsComposition {
+    readonly projection: StoreJobsProjection;
+    readonly jobs: readonly ScheduledJob[];
+    readonly byInstanceKey: Readonly<Record<string, StoreJobProjectedEntry>>;
+    resolveInstanceKey(keyOrAlias: string): string | undefined;
+}
+/** Live deployment control state observed for one job instance. @experimental */
+export interface StoreJobLiveState {
+    readonly pausedUntil?: string | null;
+    readonly minIntervalSeconds?: number | null;
+    readonly configRevision?: number | null;
+    readonly activeOverride?: Readonly<Record<string, unknown>> | null;
+    readonly overrideExpiresAt?: string | null;
+}
+/** Inputs for projecting live deployment previews (`asOf`, pauses, overrides, identity). @experimental */
+export interface StoreJobsDeploymentInput {
+    readonly asOf: string;
+    readonly runnerMode: "http-cron" | "worker" | "none";
+    readonly runtimeIdentity?: string | null;
+    readonly clockSource?: string | null;
+    readonly executorVersion?: string | null;
+    readonly previewCount?: number;
+    readonly liveStateByInstanceKey?: Readonly<Record<string, StoreJobLiveState>>;
+}
+/** Live deployment projection entry for one job instance. @experimental */
+export interface StoreJobDeploymentEntry {
+    readonly instanceKey: string;
+    readonly paused: boolean;
+    readonly pausedUntil: string | null;
+    readonly effectiveMinIntervalSeconds: number;
+    readonly configRevision: number | null;
+    readonly overrideExpiresAt: string | null;
+    readonly effectiveRuntimeConfig: Readonly<Record<string, unknown>>;
+    readonly schedulePreview: readonly string[];
+}
+/** Time-bound deployment projection kept strictly separate from `definitionDigest`. @experimental */
+export interface StoreJobsDeploymentProjection {
+    readonly schemaVersion: 1;
+    readonly storeId: string;
+    readonly profile: string;
+    readonly definitionDigest: string;
+    readonly codeIdentityDigest: string;
+    readonly asOf: string;
+    readonly runnerMode: "http-cron" | "worker" | "none";
+    readonly runtimeIdentity: string | null;
+    readonly clockSource: string | null;
+    readonly executorVersion: string | null;
+    readonly entries: readonly StoreJobDeploymentEntry[];
+    readonly unknowns: readonly string[];
+}
+/**
+ * Compose contributed platform and store job definitions into one versioned `StoreJobsProjection`
+ * and an executable `ScheduledJob[]` registry. Handlers are never called or serialized.
+ *
+ * @experimental
+ */
+export declare function composeStoreJobs(definitions: readonly StoreJobDefinition[], options: ComposeStoreJobsOptions): StoreJobsComposition;
+/**
+ * Project time-bound deployment previews (`schedulePreview`, pauses, overrides, unknowns)
+ * separately from the static `definitionDigest`.
+ *
+ * @experimental
+ */
+export declare function projectStoreJobsDeployment(composition: StoreJobsComposition, input: StoreJobsDeploymentInput): StoreJobsDeploymentProjection;
+```
+## dist/composition/storeJobsDiagnostics.d.ts
+
+```ts
+import type { StoreJobsComposition } from "./storeJobs.js";
+/** Actionable diagnostic finding following OpenLup's `Observed -> Cause -> Fix -> Recheck` contract. @experimental */
+export interface JobHealthFinding {
+    readonly severity: "error" | "warning" | "info";
+    readonly code: "cron_cadence_quantized" | "job_constraint_max_gap_exceeded" | "job_constraint_host_margin_exceeded" | "job_runtime_identity_unseeded" | "job_runtime_identity_mismatch" | "job_runtime_identity_ambiguous" | "job_code_locked_override_detected" | "job_paused" | "job_binding_missing" | "job_proof_missing" | "job_last_run_failed" | (string & {});
+    readonly instanceKey?: string;
+    readonly observed: string;
+    readonly cause: string;
+    readonly fix: string;
+    readonly recheck: string;
+}
+/** Single HTTP cron manifest row derived from composed store jobs. @experimental */
+export interface CronManifestEntry {
+    readonly instanceKey: string;
+    readonly path: string;
+    readonly schedule: string;
+    readonly declaredIntervalSeconds: number;
+    readonly effectiveIntervalSeconds: number;
+    readonly quantizedFromSeconds: number | null;
+}
+/** Options controlling cron projection fidelity vs strict divisibility refusal. @experimental */
+export interface ProjectCronManifestOptions {
+    readonly tickGranularitySeconds?: number;
+    readonly strictCron?: boolean;
+}
+/** Projected cron manifest paired with quantization and SQL-constraint findings. @experimental */
+export interface CronManifestProjection {
+    readonly ok: boolean;
+    readonly tickGranularitySeconds: number;
+    readonly crons: readonly CronManifestEntry[];
+    readonly findings: readonly JobHealthFinding[];
+}
+/** Runtime and harness observation for one job instance passed to `evaluateJobHealth`. @experimental */
+export interface StoreJobHealthObservation {
+    readonly bound?: boolean;
+    readonly proven?: boolean;
+    readonly lastSuccessAt?: string | null;
+    readonly lastStatus?: "success" | "failed" | "skipped" | "running" | "disabled" | "unknown";
+    readonly isRunning?: boolean;
+    readonly estimatedRunDurationSeconds?: number;
+    readonly queueDelaySeconds?: number;
+    readonly jobTimeoutSeconds?: number;
+    readonly pausedUntil?: string | null;
+    readonly hasActiveDbOverride?: boolean;
+}
+/** Inputs to `evaluateJobHealth`. @experimental */
+export interface EvaluateJobHealthInput {
+    readonly composition: StoreJobsComposition;
+    readonly asOf: string;
+    readonly runnerMode: "http-cron" | "worker" | "none";
+    readonly tickGranularitySeconds?: number;
+    readonly hostTimeoutBudgetSeconds?: number;
+    readonly runtimeIdentityStatus?: "matched" | "unseeded" | "mismatch" | "ambiguous" | "unknown";
+    readonly observations?: Readonly<Record<string, StoreJobHealthObservation>>;
+}
+/** Three honest readiness levels for one job instance. @experimental */
+export interface JobHealthEntry {
+    readonly instanceKey: string;
+    readonly supported: "met" | "unmet";
+    readonly bound: "met" | "unmet" | "unknown";
+    readonly proven: "met" | "unmet" | "unknown";
+    readonly effectiveIntervalSeconds: number;
+    readonly projectedMaxGapSeconds: number;
+    readonly observedGapSeconds: number | null;
+    readonly paused: boolean;
+    readonly running: boolean;
+}
+/** Aggregate health and readiness report across a composed store's background jobs. @experimental */
+export interface JobHealthReport {
+    readonly ok: boolean;
+    readonly status: "healthy" | "degraded" | "unhealthy";
+    readonly definitionDigest: string;
+    readonly runnerMode: "http-cron" | "worker" | "none";
+    readonly runtimeIdentityStatus: "matched" | "unseeded" | "mismatch" | "ambiguous" | "unknown";
+    readonly jobs: readonly JobHealthEntry[];
+    readonly findings: readonly JobHealthFinding[];
+}
+/**
+ * Project declarative HTTP cron entries from a composed store's jobs, explicitly accounting
+ * for tick quantization (such as a `90 s` starter interval reaching `120 s` on a `60 s` cron tick)
+ * and SQL `max_success_gap_seconds` constraints.
+ *
+ * @experimental
+ */
+export declare function projectCronManifest(composition: StoreJobsComposition, options?: ProjectCronManifestOptions): CronManifestProjection;
+/**
+ * Evaluate runtime health, worst-case clock gaps (accounting for queue delay, execution duration,
+ * and actively running jobs), host timeout margin, pause state, lock rules, and 3-level readiness
+ * across all composed store jobs.
+ *
+ * @experimental
+ */
+export declare function evaluateJobHealth(input: EvaluateJobHealthInput): JobHealthReport;
 ```
 ## dist/composition/subscriptionContribution.d.ts
 

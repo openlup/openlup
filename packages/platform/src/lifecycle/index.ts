@@ -54,6 +54,14 @@ export {
   type StorefrontPublishGateReport,
 } from "./storefrontPublishGate.js";
 export {
+  evaluateBackgroundWorkPublishGate,
+  parseBackgroundWorkVerdict,
+  type BackgroundWorkPublishGateFinding,
+  type BackgroundWorkPublishGateInput,
+  type BackgroundWorkPublishGateReport,
+  type BackgroundWorkVerdict,
+} from "./backgroundWorkPublishGate.js";
+export {
   createStorefrontEslintConfig,
   type StorefrontEslintConfigOptions,
   type StorefrontEslintFlatConfigEntry,

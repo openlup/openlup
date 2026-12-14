@@ -123,8 +123,8 @@ export declare const acquisitionSurveySubmitSchema: z.ZodObject<{
     view: z.ZodLiteral<"acquisition_survey_v1">;
     caseReference: z.ZodString;
     surveyType: z.ZodEnum<{
-        producer: "producer";
         consumer: "consumer";
+        producer: "producer";
     }>;
     responseData: z.ZodRecord<z.ZodString, z.ZodUnknown>;
 }, z.core.$strip>;
@@ -133,8 +133,8 @@ export declare const acquisitionSurveyEvidenceSchema: z.ZodObject<{
     caseReference: z.ZodString;
     contactReference: z.ZodString;
     surveyType: z.ZodEnum<{
-        producer: "producer";
         consumer: "consumer";
+        producer: "producer";
     }>;
     responseDigest: z.ZodString;
     answerCount: z.ZodNumber;
@@ -147,8 +147,8 @@ export declare const acquisitionSurveySubmitResponseSchema: z.ZodObject<{
         caseReference: z.ZodString;
         contactReference: z.ZodString;
         surveyType: z.ZodEnum<{
-            producer: "producer";
             consumer: "consumer";
+            producer: "producer";
         }>;
         responseDigest: z.ZodString;
         answerCount: z.ZodNumber;
@@ -159,8 +159,8 @@ export declare const acquisitionSurveySubmitResponseSchema: z.ZodObject<{
 export declare const acquisitionSurveyListQuerySchema: z.ZodObject<{
     view: z.ZodLiteral<"acquisition_survey_v1">;
     surveyType: z.ZodOptional<z.ZodEnum<{
-        producer: "producer";
         consumer: "consumer";
+        producer: "producer";
     }>>;
     limit: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
 }, z.core.$strip>;
@@ -171,8 +171,8 @@ export declare const acquisitionSurveyListResponseSchema: z.ZodObject<{
         caseReference: z.ZodString;
         contactReference: z.ZodString;
         surveyType: z.ZodEnum<{
-            producer: "producer";
             consumer: "consumer";
+            producer: "producer";
         }>;
         responseDigest: z.ZodString;
         answerCount: z.ZodNumber;

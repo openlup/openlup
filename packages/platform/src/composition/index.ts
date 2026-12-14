@@ -27,3 +27,35 @@ export { createMarketingContribution } from "./marketingContribution.js";
 export { createRiskContribution } from "./riskContribution.js";
 
 export { createCheckoutRecoveryWaveJob, createCheckoutRecoveryWaveHttpEntry } from './checkoutRecoveryWaves.js';
+export {
+  composeStoreJobs,
+  projectStoreJobsDeployment,
+  type ComposeStoreJobsOptions,
+  type StoreJobConstraint,
+  type StoreJobDefinition,
+  type StoreJobDeploymentEntry,
+  type StoreJobEditability,
+  type StoreJobLiveState,
+  type StoreJobOverride,
+  type StoreJobOwner,
+  type StoreJobPolicyRef,
+  type StoreJobProjectedEntry,
+  type StoreJobScheduleSpec,
+  type StoreJobsBuildIdentity,
+  type StoreJobsComposition,
+  type StoreJobsDeploymentInput,
+  type StoreJobsDeploymentProjection,
+  type StoreJobsProjection,
+} from "./storeJobs.js";
+export {
+  evaluateJobHealth,
+  projectCronManifest,
+  type CronManifestEntry,
+  type CronManifestProjection,
+  type EvaluateJobHealthInput,
+  type JobHealthEntry,
+  type JobHealthFinding,
+  type JobHealthReport,
+  type ProjectCronManifestOptions,
+  type StoreJobHealthObservation,
+} from "./storeJobsDiagnostics.js";
