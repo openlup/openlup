@@ -524,6 +524,9 @@
       "@src"
     ],
     "tests/postgres/invoicingStoreContract.test.ts": [],
+    "tests/postgres/jobLedgerPruneAndRuntimeIdentity.test.ts": [
+      "@managedCompat"
+    ],
     "tests/postgres/m05CatalogComposition.test.ts": [
       "@src"
     ],

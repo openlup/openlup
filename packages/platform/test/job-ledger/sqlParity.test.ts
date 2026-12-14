@@ -1,8 +1,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
-import { JOB_RUN_LEDGER_MIGRATIONS, JOB_RUN_LEDGER_SQL_URL, JOB_RUN_LEDGER_V3_SQL_URL } from "../../src/job-ledger/sql.js";
+import {
+  JOB_RUN_LEDGER_MIGRATIONS,
+  JOB_RUN_LEDGER_PRUNE_SQL_URL,
+  JOB_RUN_LEDGER_SQL_URL,
+  JOB_RUN_LEDGER_V3_SQL_URL,
+} from "../../src/job-ledger/sql.js";
 import { createPostgresPlatformJobRunLedger } from "../../src/job-ledger/postgres.js";
+import { pruneManagedJobRuns, prunePostgresJobRuns } from "../../src/job-ledger/retention.js";
 import {
   createManagedJobRunCalls,
   createSupabasePlatformJobRunLedger,
@@ -72,11 +78,12 @@ describe("managed v2 calls against the shipped job-run ledger SQL", () => {
 });
 
 describe("v3 calls against the shipped v3 SQL", () => {
-  it("orders the shipped migrations and defines exactly the two v3 entry points, which delegate to the v2 functions", () => {
+  it("orders the shipped migrations and defines the v3 and prune entry points", () => {
     expect(JOB_RUN_LEDGER_MIGRATIONS.map(({ id }) => id)).toEqual([
       "20260809150000_job_run_ledger",
       "20260809150001_job_run_ledger_v3",
       "20261125070000_job_run_finish_lease_fence",
+      "20261207140009_job_run_ledger_prune",
     ]);
     expect([...shippedV3.keys()]).toEqual(["platform_claim_job_run_v3", "platform_finish_job_run_v3"]);
     const v3 = readFileSync(JOB_RUN_LEDGER_V3_SQL_URL, "utf8");
@@ -84,6 +91,27 @@ describe("v3 calls against the shipped v3 SQL", () => {
     expect(v3).toContain("SELECT public.platform_finish_job_run_v2(");
     const fence = functionParameters(readFileSync(JOB_RUN_LEDGER_MIGRATIONS[2]!.url, "utf8"));
     expect([...fence]).toEqual([["platform_finish_job_run_v2", shipped.get("platform_finish_job_run_v2")]]);
+    const prune = functionParameters(readFileSync(JOB_RUN_LEDGER_PRUNE_SQL_URL, "utf8"));
+    expect([...prune]).toEqual([["platform_job_runs_prune", ["p_older_than_days", "p_batch_limit", "p_protected_run_ids"]]]);
+  });
+
+  it("passes only declared parameters from prunePostgresJobRuns and pruneManagedJobRuns", async () => {
+    const pruneParams = functionParameters(readFileSync(JOB_RUN_LEDGER_PRUNE_SQL_URL, "utf8")).get("platform_job_runs_prune")!;
+    const { client, calls } = recordingClient();
+    (client.rpc as ReturnType<typeof vi.fn>).mockImplementationOnce(async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      return { data: [{ deleted_count: 2, remaining_eligible: 0 }], error: null };
+    });
+    await pruneManagedJobRuns(client, { olderThanDays: 14, batchLimit: 250 });
+    expect(calls[0]!.name).toBe("platform_job_runs_prune");
+    expect(Object.keys(calls[0]!.args)).toEqual(pruneParams);
+
+    const query = vi.fn(async (_text: string, _values?: unknown[]) => ({
+      rows: [{ deleted_count: 1, remaining_eligible: 3 }],
+    }));
+    await prunePostgresJobRuns({ query }, { olderThanDays: 30, batchLimit: 100 });
+    expect(query.mock.calls[0]![0]).toContain("public.platform_job_runs_prune(");
+    expect(query.mock.calls[0]![1]).toHaveLength(pruneParams.length);
   });
 
   it("passes only declared parameters from the managed v3 calls", async () => {

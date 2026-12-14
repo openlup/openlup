@@ -54,6 +54,18 @@ immediate single-aggregate drains while preserving per-aggregate ordering,
 `p_known_event_types` and `public.outbox_dormant_event_types` barriers, and
 claim-token fencing.
 
+The [job-run ledger prune forward](../../db/platform/migrations/20261207140009_job_run_ledger_prune.sql)
+and [platform runtime identity forward](../../db/platform/migrations/20261207140010_platform_runtime_identity.sql)
+(mirrored byte-for-byte in `@openlup/platform/sql`, paired with the managed
+forward [20261207140008_managed_job_ledger_fence_prune_identity.sql](../../supabase/migrations/20261207140008_managed_job_ledger_fence_prune_identity.sql))
+add bounded `SECURITY DEFINER` pruning (`public.platform_job_runs_prune`,
+`SET search_path = pg_catalog, pg_temp`, `service_role` execute grant only),
+owner-only `public.platform_runtime_identity` (RLS enabled, runtime roles and
+reader defaults revoked) with `public.platform_runtime_identity_matches`, and
+lease-token fence checks before status writes plus trailing `pg_temp` search
+paths on managed `platform_finish_job_run`, `platform_finish_job_run_v2`, and
+`platform_finish_job_run_v3`.
+
 The [atomic label and address upsert forward](../../db/platform/migrations/20261124110000_shipment_label_and_address_upsert_atomic.sql)
 adds two additive RPCs:
 
