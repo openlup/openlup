@@ -32,6 +32,7 @@ interface AdapterLogEntry {
   seam: 'payment' | 'tax';
   op: string;
   flow?: string;
+  mode?: string;
   id?: string;
   calculationRef?: string;
   key?: string;
@@ -345,7 +346,7 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
         const customerRef = input.customerRef ?? 'cus_owned';
         appendFileSync(
           paymentLogFile,
-          JSON.stringify({ seam: 'payment', op: 'execute', flow, id: providerPaymentRef, amount: input.money.amountMinor, currency: input.money.currency }) + '\\n',
+          JSON.stringify({ seam: 'payment', op: 'execute', flow, mode: input.mode, id: providerPaymentRef, amount: input.money.amountMinor, currency: input.money.currency }) + '\\n',
         );
         return {
           outcome: { kind: 'attempt', status: 'sent_to_provider' },
@@ -786,7 +787,7 @@ export const providerWebhookRoutes = [];
 export const providerBindings = {
   paymentAdapter: ownedPaymentAdapters[0],
   taxAdapter: taxQuoteAdapter,
-  paymentRailMode: 'test' as const,
+  paymentRailMode: 'live' as const,
 };
 `,
   );
@@ -864,7 +865,7 @@ export const providerBindings = {
   expect(created.body).toMatchObject({ ok: true });
   const slotOrderId = String(created.body.value!.orderRef);
   expect(readAdapterLog().some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
-  expect(readAdapterLog().some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'initial')).toBe(true);
+  expect(readAdapterLog().some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'initial' && entry.mode === 'live')).toBe(true);
 
   const attemptRow = (await installer!.query(
     `SELECT i.id AS payment_intent_id, i.amount_minor::int AS amount_minor, pa.provider_attempt_id
@@ -929,5 +930,5 @@ export const providerBindings = {
   expect(renewalOutput.renewals[0]).toMatchObject({ subscriptionId: slotSub!.subscription_id, status: 'awaiting_provider' });
   const afterRenewalLogs = readAdapterLog().slice(beforeRenewalLogs);
   expect(afterRenewalLogs.some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
-  expect(afterRenewalLogs.some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'off_session')).toBe(true);
+  expect(afterRenewalLogs.some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'off_session' && entry.mode === 'live')).toBe(true);
 }, 120_000);
