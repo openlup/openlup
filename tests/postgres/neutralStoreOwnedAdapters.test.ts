@@ -771,6 +771,7 @@ it('wires owned tax and payment adapters from providerBindings in host startup, 
 
   const slotApp = join(scratch, 'slot-app');
   cpSync(app, slotApp, { recursive: true });
+  rmSync(join(slotApp, '.context'), { recursive: true, force: true });
   renameSync(join(slotApp, 'owned/tax-adapter.ts'), join(slotApp, 'owned/slot-tax.ts'));
   renameSync(join(slotApp, 'owned/payment-rail.ts'), join(slotApp, 'owned/slot-payment.ts'));
   writeFileSync(
@@ -838,7 +839,7 @@ export const providerBindings = {
   };
 
   const quoted = await callAction('offer.validate', payload, '', randomUUID(), slotOrigin);
-  expect(quoted.body).toMatchObject({ ok: true });
+  expect(quoted.body, JSON.stringify({ status: quoted.response.status, body: quoted.body, stderr: errorText.slice(-1200) })).toMatchObject({ ok: true });
   const quoteValue = quoted.body.value!;
   expect(Number(quoteValue.taxMinor)).toBeGreaterThan(0);
 
@@ -862,7 +863,7 @@ export const providerBindings = {
     disclosureVersion: disclosure.disclosureVersion,
     renderedDisclosure: disclosure.renderedDisclosure,
   }, '', randomUUID(), slotOrigin);
-  expect(created.body).toMatchObject({ ok: true });
+  expect(created.body, JSON.stringify({ status: created.response.status, body: created.body, stderr: errorText.slice(-1200) })).toMatchObject({ ok: true });
   const slotOrderId = String(created.body.value!.orderRef);
   expect(readAdapterLog().some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
   expect(readAdapterLog().some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'initial' && entry.mode === 'live')).toBe(true);
