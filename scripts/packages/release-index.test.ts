@@ -304,26 +304,24 @@ describe("release-index", () => {
     expect(parsed).toEqual(updatedSame);
   });
 
-  it("ships a valid seeded 1.4.0 baseline at packages/core/meta/release-index.json", () => {
+  it("ships a valid rolling release history at packages/core/meta/release-index.json", () => {
     const source = readFileSync(resolve(RELEASE_INDEX_PATH), "utf8");
     const index = parseReleaseIndex(source);
     const coreVersion = (JSON.parse(readFileSync(resolve("packages/core/package.json"), "utf8")) as { version: string }).version;
     expect(index.schemaVersion).toBe(1);
     expect(index.currentVersion).toBe(coreVersion);
+    expect(index.releases.length).toBeGreaterThan(0);
+    expect(index.releases.length).toBeLessThanOrEqual(RELEASE_INDEX_MAX_RELEASES);
     expect(index.releases[0]?.version).toBe(coreVersion);
-    const baseline = index.releases.find((row) => row.version === "1.4.0");
-    expect(baseline).toBeDefined();
-    expect(baseline).toMatchObject({
-      version: "1.4.0",
-      previousVersion: "1.3.0",
-      actionRequired: true,
-    });
-    expect(baseline!.subpathsAdded).toContain("@openlup/platform/adapter-kit");
-    expect(baseline!.symbolsDeprecated).toHaveLength(17);
-    expect(baseline!.sqlAdded.length).toBeGreaterThan(0);
-    expect(baseline!.settingsDelta.added.length).toBeGreaterThan(0);
-    expect(baseline!.symbolsAdded).not.toContain("CommunicationsAdapterConformanceEvidence");
-    expect(baseline!.symbolsAdded).not.toContain("CommunicationsAdapterConformanceSubject");
-    expect(baseline!.symbolsAdded).not.toContain("runCommunicationsAdapterConformance");
+    const versions = index.releases.map((row) => row.version);
+    expect(new Set(versions).size).toBe(versions.length);
+    for (let i = 0; i < index.releases.length; i += 1) {
+      const entry = index.releases[i]!;
+      expect(entry.previousVersion.length).toBeGreaterThan(0);
+      expect(entry.starterEntriesCount).toBeGreaterThanOrEqual(0);
+      if (i + 1 < index.releases.length) {
+        expect(entry.previousVersion).toBe(index.releases[i + 1]!.version);
+      }
+    }
   });
 });

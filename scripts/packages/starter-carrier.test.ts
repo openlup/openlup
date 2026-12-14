@@ -778,7 +778,12 @@ describe("committed carriers (B1)", () => {
     expect(names).toEqual(readdirSync(join(repository, STARTER_CARRIER_ROOT)).sort());
     expect(names.length).toBeGreaterThanOrEqual(5);
     for (const name of names) expect(existsSync(join(repository, STARTER_CARRIER_ROOT, name, "snapshot.json"))).toBe(true);
-    const pairTags = names.filter((name) => !["openlup-core-v1.1.0", "openlup-core-v1.2.0", "openlup-core-v1.3.0", "openlup-core-v1.4.0", "openlup-core-v1.5.0", "openlup-core-v1.5.1"].includes(name));
+    const coreVersion = (JSON.parse(readFileSync(join(repository, "packages/core/package.json"), "utf8")) as { version: string }).version;
+    const preparedTag = `openlup-core-v${coreVersion}`;
+    const preparedUntagged = git(repository, "tag", "--list", preparedTag) === "";
+    const pairTags = names.filter((name) =>
+      !["openlup-core-v1.1.0", "openlup-core-v1.2.0", "openlup-core-v1.3.0", "openlup-core-v1.4.0", "openlup-core-v1.5.0", "openlup-core-v1.5.1"].includes(name)
+      && !(preparedUntagged && name === preparedTag));
     expect(pairTags).toContain("openlup-core-v1.12.0");
     for (const name of pairTags) {
       expect(existsSync(join(repository, STARTER_CARRIER_ROOT, name, "manifest.json")), `${name} missing manifest.json`).toBe(true);
