@@ -582,7 +582,7 @@ export async function extractSkeleton({ source, target, provenance, application,
     'proof:fixture': 'node lifecycle.mjs proof fixture',
     'proof:postgres': 'node lifecycle.mjs proof postgres',
     'states:sheet': 'node --experimental-strip-types _managed/browser/states-sheet.ts',
-    verify: 'node lifecycle.mjs verify',
+    verify: 'npm run lint && node lifecycle.mjs verify',
     upgrade: 'node lifecycle.mjs upgrade',
   };
   await write('package.json', JSON.stringify(pkg, null, 2) + '\n');

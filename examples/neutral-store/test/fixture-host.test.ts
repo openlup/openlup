@@ -1646,3 +1646,16 @@ test('interactive fixture simulate refuses expired recovery links, declined atte
     assert.equal(simulated.code, expectedCode, stateId);
   }
 });
+
+test('dev host entry logs named starter_dev_host_crash diagnostic on uncaught errors (R-28)', () => {
+  const source = readFileSync(join(root, 'dev.mjs'), 'utf8');
+  assert.match(source, /starter_dev_host_crash:/u);
+  assert.match(source, /starter_dev_client_exit: code=\$\{code \?\? 'null'\} signal=\$\{signal \?\? 'null'\}/u);
+  const crashed = spawnSync(
+    process.execPath,
+    ['--experimental-strip-types', 'dev.mjs', '--serve-host', '--unknown-flag'],
+    { cwd: root, encoding: 'utf8', timeout: 15_000 },
+  );
+  assert.notEqual(crashed.status, 0);
+  assert.match(crashed.stderr, /\S/u);
+});

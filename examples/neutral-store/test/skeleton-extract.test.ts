@@ -95,6 +95,7 @@ test('extract.mjs --skeleton creates a thin skeleton with 8 owned files, _manage
   assert.equal(initialPkg.scripts['provider:qualify'], undefined);
   assert.equal(initialPkg.scripts['proof:target'], undefined);
   assert.equal(initialPkg.scripts.lint, 'eslint');
+  assert.equal(initialPkg.scripts.verify, 'npm run lint && node lifecycle.mjs verify');
   assert.equal(existsSync(join(target, 'eslint.config.mjs')), true);
   assert.equal(initialPkg.scripts['test:browser'], 'playwright test --config _managed/playwright.config.ts');
   assert.equal(initialPkg.scripts.settings, 'openlup settings --app ./_managed/owned/settings-host.ts');

@@ -1547,8 +1547,16 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
         submitSelector: termsOptions.submitSelector,
       };
       await assertQuoteTermsPresented(page, subTermsOptions);
-      await page.addStyleTag({ content: '[data-openlup-value="recurring_total"] { display: none !important; }' });
-      await assertRejectsControl(() => assertQuoteTermsPresented(page, { ...subTermsOptions, timeoutMs: 1_500 }));
+      for (const hiddenCss of [
+        '[data-openlup-value="recurring_total"] { display: none !important; }',
+        '[data-openlup-value="recurring_total"] { opacity: 0 !important; }',
+        '[data-openlup-value="recurring_total"] { color: transparent !important; }',
+        '[data-openlup-value="recurring_total"] { transform: translateX(-9999px) !important; }',
+      ]) {
+        const styleTag = await page.addStyleTag({ content: hiddenCss });
+        await assertRejectsControl(() => assertQuoteTermsPresented(page, { ...subTermsOptions, timeoutMs: 1_500 }));
+        await styleTag.evaluate(node => { if (node instanceof Element) node.remove(); });
+      }
     } finally {
       await page.unroute(`**${actionPath('offer.validate')}`, patchSubQuote);
     }

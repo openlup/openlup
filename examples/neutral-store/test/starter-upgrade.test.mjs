@@ -452,3 +452,25 @@ function addFiles(snapshot, files) {
   const data = JSON.parse(snapshot);
   return JSON.stringify({ ...data, files: { ...data.files, ...files } });
 }
+
+test('starterUpgrade warns on stderr when a locally edited managed file is preserved while keeping JSON stdout clean (R-26)', async t => {
+  const { target, put, run, log, releases } = await store(t);
+  releases['1.6.0'].snapshot = addFiles(releases['1.6.0'].snapshot, { 'custom-managed.txt': 'upstream\n' });
+  releases[target].snapshot = addFiles(releases[target].snapshot, { 'custom-managed.txt': 'upstream\n' });
+  await put('node_modules/@openlup/platform/package.json', JSON.stringify({
+    openlupStarterSnapshots: {
+      '1.6.0': { snapshot: hash(releases['1.6.0'].snapshot), rules: hash(releases['1.6.0'].rules) },
+      [target]: { snapshot: hash(releases[target].snapshot), rules: hash(releases[target].rules) },
+    },
+  }));
+  await put('ownership.json', JSON.stringify({
+    schemaVersion: 1, owned: ['AGENTS.md'], managed: ['ownership.json', 'lifecycle.mjs', 'custom-managed.txt'], generated: [],
+  }));
+  await put('custom-managed.txt', 'local edit in managed path\n');
+  const errorLog = t.mock.method(console, 'error', () => undefined);
+  assert.equal(await run('--plan'), 0);
+  const parsed = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.ok(parsed.files.some(entry => entry.path === 'custom-managed.txt' && entry.action === 'preserved'));
+  const warnings = errorLog.mock.calls.map(call => String(call.arguments[0]));
+  assert.ok(warnings.some(line => line.includes('locally edited managed file(s) preserved') && line.includes('custom-managed.txt')));
+});

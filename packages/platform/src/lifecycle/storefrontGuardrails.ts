@@ -1,28 +1,17 @@
-/**
- * Declarative ast-grep rule descriptor (compatible with ast-grep YAML rules)
- * for merchant storefront client source.
- *
- * @experimental
- */
-export interface StorefrontAstGrepRule {
-  readonly id: string;
-  readonly language: "typescript" | "tsx";
-  readonly severity: "error" | "warning";
-  readonly message: string;
-  readonly rule: Readonly<Record<string, unknown>>;
-  readonly constraints?: Readonly<Record<string, { readonly regex: string }>>;
-}
-
 interface EstreeNode {
   readonly type: string;
   readonly name?: string;
   readonly value?: unknown;
   readonly operator?: string;
   readonly source?: EstreeNode | null;
+  readonly id?: EstreeNode;
+  readonly init?: EstreeNode | null;
   readonly callee?: EstreeNode;
   readonly object?: EstreeNode;
   readonly property?: EstreeNode;
+  readonly argument?: EstreeNode;
   readonly expression?: EstreeNode;
+  readonly moduleReference?: EstreeNode;
   readonly computed?: boolean;
   readonly left?: EstreeNode;
   readonly right?: EstreeNode;
@@ -75,7 +64,10 @@ const FORBIDDEN_EXACT_ONLY = ["@openlup/platform/pricing"] as const;
 
 const FORBIDDEN_EXACT_OR_SUBPATH = [
   "pg",
+  "pg-native",
+  "postgres",
   "@openlup/platform/data",
+  "@openlup/platform/identity",
   "@openlup/platform/migrations",
   "@openlup/platform/lifecycle",
   "@openlup/platform/postgres",
@@ -83,12 +75,21 @@ const FORBIDDEN_EXACT_OR_SUBPATH = [
   "@openlup/platform/storefront/testing",
 ] as const;
 
+const FORBIDDEN_NODE_BUILTINS = new Set([
+  "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants",
+  "crypto", "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2",
+  "https", "inspector", "module", "net", "os", "path", "perf_hooks", "process", "punycode",
+  "querystring", "readline", "repl", "stream", "string_decoder", "sys", "timers", "tls",
+  "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib",
+]);
+
 const FORBIDDEN_PLATFORM_ROLE_SUBPATH = /^@openlup\/platform\/[^/]+\/(?:server|postgres|testing)(?:\/|$)/u;
 const HOST_IMPORT_PATTERN = /(?:^|\/)\.\.\/(?:_managed\/)?host(?:\/|$)/u;
-const MONEY_IDENTIFIER_PATTERN = /(?:Minor|_minor|Cents|_cents|Amount|_amount|Price|_price|Subtotal|_subtotal)$|^(?:amount|price|subtotal|total|tax|shipping|discount|minor|cents)$/u;
+const MONEY_IDENTIFIER_PATTERN = /(?:Minor|_minor|Cents|_cents|Amount|_amount|Price|_price|Subtotal|_subtotal|Cost|_cost|Fee|_fee|Charge|_charge)$|^(?:amount|price|subtotal|total|tax|shipping|discount|minor|cents|cost|fee|charge)$/u;
 
 function isForbiddenSpecifier(specifier: string): boolean {
   if (specifier.startsWith("node:")) return true;
+  if (FORBIDDEN_NODE_BUILTINS.has(specifier) || FORBIDDEN_NODE_BUILTINS.has(specifier.split("/")[0] ?? "")) return true;
   if (HOST_IMPORT_PATTERN.test(specifier)) return true;
   if (FORBIDDEN_PLATFORM_ROLE_SUBPATH.test(specifier)) return true;
   if (FORBIDDEN_EXACT_ONLY.some((entry) => specifier === entry)) return true;
@@ -97,15 +98,19 @@ function isForbiddenSpecifier(specifier: string): boolean {
   );
 }
 
-function readStaticString(node: EstreeNode | null | undefined): string | undefined {
-  if (!node) return undefined;
-  if (node.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node.type === "TemplateLiteral" && Array.isArray(node.quasis) && node.quasis.length > 0) {
-    return node.quasis.map((part) => part.value?.cooked ?? part.value?.raw ?? "").join("${}");
+function readStaticString(node: EstreeNode | null | undefined, stringVars?: ReadonlyMap<string, string>): string | undefined {
+  const target = unwrapExpression(node ?? undefined);
+  if (!target) return undefined;
+  if (target.type === "Literal" && typeof target.value === "string") return target.value;
+  if (target.type === "Identifier" && typeof target.name === "string" && stringVars?.has(target.name)) {
+    return stringVars.get(target.name);
   }
-  if (node.type === "BinaryExpression" && node.operator === "+") {
-    const left = readStaticString(node.left);
-    const right = readStaticString(node.right);
+  if (target.type === "TemplateLiteral" && Array.isArray(target.quasis) && target.quasis.length > 0) {
+    return target.quasis.map((part) => part.value?.cooked ?? part.value?.raw ?? "").join("${}");
+  }
+  if (target.type === "BinaryExpression" && target.operator === "+") {
+    const left = readStaticString(target.left, stringVars);
+    const right = readStaticString(target.right, stringVars);
     if (left !== undefined || right !== undefined) return `${left ?? ""}${right ?? ""}`;
   }
   return undefined;
@@ -119,6 +124,7 @@ function unwrapExpression(node: EstreeNode | undefined): EstreeNode | undefined 
       current.type === "TSNonNullExpression" ||
       current.type === "TSAsExpression" ||
       current.type === "TSTypeAssertion" ||
+      current.type === "TSSatisfiesExpression" ||
       current.type === "ParenthesizedExpression")
   ) {
     current = current.expression;
@@ -141,28 +147,73 @@ function readIdentifierName(node: EstreeNode | undefined): string | undefined {
   return undefined;
 }
 
-function isFetchCallee(node: EstreeNode | undefined): boolean {
+function collectIdentifierNames(node: EstreeNode | undefined, out: string[] = []): readonly string[] {
+  const target = unwrapExpression(node);
+  if (!target) return out;
+  const direct = readIdentifierName(target);
+  if (direct) {
+    out.push(direct);
+    return out;
+  }
+  if (target.type === "BinaryExpression") {
+    collectIdentifierNames(target.left, out);
+    collectIdentifierNames(target.right, out);
+  }
+  return out;
+}
+
+function isPropertyNamed(node: EstreeNode, name: string): boolean {
+  if (!node.computed && node.property?.type === "Identifier") return node.property.name === name;
+  return Boolean(node.computed && node.property?.type === "Literal" && node.property.value === name);
+}
+
+function isFetchCallee(node: EstreeNode | undefined, aliases?: ReadonlySet<string>): boolean {
   const target = unwrapExpression(node);
   if (!target) return false;
-  if (target.type === "Identifier" && target.name === "fetch") return true;
+  if (target.type === "Identifier" && (target.name === "fetch" || Boolean(target.name && aliases?.has(target.name)))) {
+    return true;
+  }
   if (
     target.type === "MemberExpression" &&
-    !target.computed &&
-    target.property?.type === "Identifier" &&
-    target.property.name === "fetch" &&
-    target.object?.type === "Identifier" &&
-    (target.object.name === "window" || target.object.name === "globalThis")
+    isPropertyNamed(target, "fetch") &&
+    unwrapExpression(target.object)?.type === "Identifier" &&
+    (unwrapExpression(target.object)!.name === "window" || unwrapExpression(target.object)!.name === "globalThis")
   ) {
     return true;
   }
   return false;
 }
 
+function isSendBeaconCallee(node: EstreeNode | undefined): boolean {
+  const target = unwrapExpression(node);
+  if (!target || target.type !== "MemberExpression" || !isPropertyNamed(target, "sendBeacon")) return false;
+  const obj = unwrapExpression(target.object);
+  if (obj?.type === "Identifier" && obj.name === "navigator") return true;
+  return Boolean(
+    obj?.type === "MemberExpression"
+    && isPropertyNamed(obj, "navigator")
+    && unwrapExpression(obj.object)?.type === "Identifier"
+    && (unwrapExpression(obj.object)!.name === "window" || unwrapExpression(obj.object)!.name === "globalThis"),
+  );
+}
+
+function isRequireCallee(node: EstreeNode | undefined): boolean {
+  const target = unwrapExpression(node);
+  if (!target) return false;
+  if (target.type === "Identifier" && target.name === "require") return true;
+  return Boolean(
+    target.type === "MemberExpression"
+    && isPropertyNamed(target, "require")
+    && unwrapExpression(target.object)?.type === "Identifier"
+    && (unwrapExpression(target.object)!.name === "module" || unwrapExpression(target.object)!.name === "globalThis"),
+  );
+}
+
 const noForbiddenImportsRule: StorefrontEslintRule = {
   meta: {
     type: "problem",
     docs: {
-      description: "Forbid server, database, host, server-pricing, testing, and Node builtin imports in storefront client source.",
+      description: "Forbid server, database, host, server-pricing, testing, Node builtin imports, require(), dynamic import(expr), and process.env in storefront client source.",
     },
   },
   create(context) {
@@ -186,28 +237,44 @@ const noForbiddenImportsRule: StorefrontEslintRule = {
         checkSpecifier(node, node.source);
       },
       ImportExpression(node) {
-        checkSpecifier(node, node.source);
-      },
-    };
-  },
-};
-
-const noDirectActionFetchRule: StorefrontEslintRule = {
-  meta: {
-    type: "problem",
-    docs: {
-      description: "Forbid direct fetch calls to /api/actions/* in storefront view modules.",
-    },
-  },
-  create(context) {
-    return {
-      CallExpression(node) {
-        if (!isFetchCallee(node.callee)) return;
-        const firstArg = readStaticString(node.arguments?.[0]);
-        if (firstArg && /(?:^|\/)api\/actions(?:\/|$)/u.test(firstArg)) {
+        const value = readStaticString(node.source);
+        if (!value) {
           context.report({
             node,
-            message: "Do not call /api/actions/* directly with fetch(); use the typed starter transport helper (act / actWithNewKey).",
+            message: "Storefront client source must use a static literal specifier in import(...).",
+          });
+          return;
+        }
+        checkSpecifier(node, node.source);
+      },
+      TSImportEqualsDeclaration(node) {
+        const ref = node.moduleReference;
+        if (ref?.type === "TSExternalModuleReference") {
+          const value = readStaticString(ref.expression);
+          if (!value || isForbiddenSpecifier(value)) {
+            context.report({
+              node,
+              message: `Storefront client source must not use import = require(${value ? `"${value}"` : "..."}) for server or Node modules.`,
+            });
+          }
+        }
+      },
+      CallExpression(node) {
+        if (!isRequireCallee(node.callee)) return;
+        const firstArg = readStaticString(node.arguments?.[0]);
+        if (!firstArg || isForbiddenSpecifier(firstArg)) {
+          context.report({
+            node,
+            message: `Storefront client source must not call require(${firstArg ? `"${firstArg}"` : "..."}).`,
+          });
+        }
+      },
+      MemberExpression(node) {
+        const obj = unwrapExpression(node.object);
+        if (obj?.type === "Identifier" && obj.name === "process" && isPropertyNamed(node, "env")) {
+          context.report({
+            node,
+            message: "Storefront client source must not read process.env directly.",
           });
         }
       },
@@ -215,87 +282,84 @@ const noDirectActionFetchRule: StorefrontEslintRule = {
   },
 };
 
+const ACTION_URL_PATTERN = /(?:^|\/)api\/actions(?:\/|$)/u;
+
+const noDirectActionFetchRule: StorefrontEslintRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description: "Forbid direct fetch, Request, or sendBeacon calls to /api/actions/* in storefront view modules.",
+    },
+  },
+  create(context) {
+    const fetchAliases = new Set<string>();
+    const stringVars = new Map<string, string>();
+    const checkActionUrl = (node: EstreeNode, firstArg: EstreeNode | undefined): void => {
+      const resolved = readStaticString(firstArg, stringVars);
+      if (resolved && ACTION_URL_PATTERN.test(resolved)) {
+        context.report({
+          node,
+          message: "Do not call /api/actions/* directly with fetch(); use the typed starter transport helper (act / actWithNewKey).",
+        });
+      }
+    };
+    return {
+      VariableDeclarator(node) {
+        const idName = node.id?.type === "Identifier" ? node.id.name : undefined;
+        if (!idName || !node.init) return;
+        if (isFetchCallee(node.init, fetchAliases)) fetchAliases.add(idName);
+        const text = readStaticString(node.init, stringVars);
+        if (text !== undefined) stringVars.set(idName, text);
+      },
+      CallExpression(node) {
+        if (!isFetchCallee(node.callee, fetchAliases) && !isSendBeaconCallee(node.callee)) return;
+        checkActionUrl(node, node.arguments?.[0]);
+      },
+      NewExpression(node) {
+        const callee = unwrapExpression(node.callee);
+        if (callee?.type === "Identifier" && callee.name === "Request") {
+          checkActionUrl(node, node.arguments?.[0]);
+        }
+      },
+    };
+  },
+};
+
+function isMinorScaleLiteral(node: EstreeNode | undefined): boolean {
+  const target = unwrapExpression(node);
+  return Boolean(target?.type === "Literal" && (target.value === 100 || target.value === 0.01));
+}
+
 const noMinorUnitMathRule: StorefrontEslintRule = {
   meta: {
     type: "problem",
     docs: {
-      description: "Forbid multiplying or dividing monetary amounts by 100 in storefront client source.",
+      description: "Forbid multiplying or dividing monetary amounts by 100 or 0.01 in storefront client source.",
     },
   },
   create(context) {
     return {
       BinaryExpression(node) {
         if (node.operator !== "/" && node.operator !== "*") return;
-        const leftIs100 = node.left?.type === "Literal" && node.left.value === 100;
-        const rightIs100 = node.right?.type === "Literal" && node.right.value === 100;
-        if (node.operator === "/" && !rightIs100) return;
-        if (node.operator === "*" && !leftIs100 && !rightIs100) return;
-        const other = rightIs100 ? node.left : node.right;
-        const name = readIdentifierName(other);
-        if (name && MONEY_IDENTIFIER_PATTERN.test(name)) {
+        const leftIsScale = isMinorScaleLiteral(node.left);
+        const rightIsScale = isMinorScaleLiteral(node.right);
+        if (node.operator === "/" && !rightIsScale) return;
+        if (node.operator === "*" && !leftIsScale && !rightIsScale) return;
+        const scaleValue = rightIsScale
+          ? (unwrapExpression(node.right)?.value as number)
+          : (unwrapExpression(node.left)?.value as number);
+        const other = rightIsScale ? node.left : node.right;
+        const matchedName = collectIdentifierNames(other).find((name) => MONEY_IDENTIFIER_PATTERN.test(name));
+        if (matchedName) {
           context.report({
             node,
-            message: `Avoid minor-unit arithmetic (${node.operator} 100) on "${name}". Use formatDecimalAmount / toDisplayAmount from @openlup/platform/storefront.`,
+            message: `Avoid minor-unit arithmetic (${node.operator} ${scaleValue}) on "${matchedName}". Use formatDecimalAmount / toDisplayAmount from @openlup/platform/storefront.`,
           });
         }
       },
     };
   },
 };
-
-/**
- * Packaged deny-list ast-grep rules for merchant storefront client source.
- *
- * @experimental
- */
-export const STOREFRONT_AST_GREP_RULES: readonly StorefrontAstGrepRule[] = Object.freeze<readonly StorefrontAstGrepRule[]>([
-  {
-    id: "storefront-no-direct-action-fetch",
-    language: "tsx",
-    severity: "error",
-    message: "Use the typed starter transport helper instead of calling fetch('/api/actions/...') directly.",
-    rule: {
-      any: [
-        { pattern: "fetch($URL)" },
-        { pattern: "fetch($URL, $$$)" },
-      ],
-    },
-    constraints: {
-      URL: { regex: "(?:^|/)api/actions(?:/|$)" },
-    },
-  },
-  {
-    id: "storefront-no-server-imports",
-    language: "tsx",
-    severity: "error",
-    message: "Storefront client source must not import server, database, host, or Node builtin modules.",
-    rule: {
-      kind: "import_statement",
-      has: {
-        field: "source",
-        regex: "^['\"](?:node:|pg(?:['\"]|/)|(?:\\.\\./)+(?:_managed/)?host(?:/|['\"])|@openlup/platform/(?:data|migrations|lifecycle|postgres|pricing['\"]|[^'\"]+/(?:server|postgres|testing)))",
-      },
-    },
-  },
-  {
-    id: "storefront-no-minor-unit-math",
-    language: "tsx",
-    severity: "error",
-    message: "Use formatDecimalAmount / toDisplayAmount instead of dividing or multiplying monetary amounts by 100.",
-    rule: {
-      any: [
-        { pattern: "$AMOUNT / 100" },
-        { pattern: "$AMOUNT * 100" },
-        { pattern: "100 * $AMOUNT" },
-      ],
-    },
-    constraints: {
-      AMOUNT: {
-        regex: "(?:Minor|_minor|Cents|_cents|Amount|_amount|Price|_price|Subtotal|_subtotal)$|(?:^|\\.)(?:amount|price|subtotal|total|tax|shipping|discount|minor|cents)$",
-      },
-    },
-  },
-]);
 
 /**
  * Build an ESLint 9 flat-configuration array enforcing deny-list storefront client boundaries.
@@ -308,7 +372,7 @@ export const STOREFRONT_AST_GREP_RULES: readonly StorefrontAstGrepRule[] = Objec
 export function createStorefrontEslintConfig(
   options: StorefrontEslintConfigOptions = {},
 ): readonly StorefrontEslintFlatConfigEntry[] {
-  const files = options.files ?? ["owned/client/src/**/*.{ts,tsx,js,jsx}"];
+  const files = options.files ?? ["owned/client/src/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}"];
   const ignores = options.ignores ?? [
     "**/dist/**",
     "**/dist-server/**",
