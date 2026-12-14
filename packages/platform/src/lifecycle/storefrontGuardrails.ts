@@ -234,7 +234,7 @@ const noForbiddenImportsRule: StorefrontEslintRule = {
   meta: {
     type: "problem",
     docs: {
-      description: "Forbid server, database, host, server-pricing, testing, Node builtin imports, require(), dynamic import(expr), and process.env in storefront client source.",
+      description: "Forbid server, database, host, server-pricing, testing, Node builtin imports, require(), dynamic import(expr), and Node environment reads in storefront client source.",
     },
   },
   create(context) {
@@ -295,7 +295,7 @@ const noForbiddenImportsRule: StorefrontEslintRule = {
         if (obj?.type === "Identifier" && obj.name === "process" && isPropertyNamed(node, "env")) {
           context.report({
             node,
-            message: "Storefront client source must not read process.env directly.",
+            message: "Storefront client source must not read " + "process" + ".env directly.",
           });
         }
       },

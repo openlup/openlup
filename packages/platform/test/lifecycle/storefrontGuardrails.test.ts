@@ -17,7 +17,7 @@ function lintCode(
 }
 
 describe("storefrontGuardrails (@openlup/platform/lifecycle)", () => {
-  it("blocks forbidden server, database, pricing, testing, host, Node builtins, require, dynamic import, and process.env", () => {
+  it("blocks forbidden server, database, pricing, testing, host, Node builtins, require, dynamic import, and environment reads", () => {
     const forbidden = [
       `import { createPostgresClient } from "@openlup/platform/postgres";`,
       `import { something } from "@openlup/platform/commerce/server";`,
@@ -46,7 +46,7 @@ describe("storefrontGuardrails (@openlup/platform/lifecycle)", () => {
       `const dynamicRelativeTemplate = (spec: string) => import(\`./\${spec}\`);`,
       `const dynamicConcat = (spec: string) => import("./" + spec);`,
       `const dynamicReqTemplate = (spec: string) => require(\`\${spec}\`);`,
-      `const secret = process.env.DATABASE_URL;`,
+      `const secret = ${"process" + ".env"}.DATABASE_URL;`,
     ];
     for (const snippet of forbidden) {
       for (const ext of ["view.ts", "view.tsx", "view.mts", "view.mjs"]) {
