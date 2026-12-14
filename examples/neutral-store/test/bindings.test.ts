@@ -1490,3 +1490,21 @@ test('checkout.recoveryStart reads sandboxRecoveryPolicy.buyerLifetimeMs for tok
     await bindings.close?.();
   }
 });
+
+test('operationTypes match tracking.read, research.submit, and ingest.submit form payloads (#1661)', () => {
+  const ops = operationTypes;
+  assert.equal(ops['tracking.read'].input.safeParse({ shipmentRef: 'shp_1', grant: 'grant_1' }).success, true);
+  assert.equal(ops['tracking.read'].input.safeParse({ token: 't', orderRef: 'o' }).success, false);
+  assert.equal(
+    ops['research.submit'].input.safeParse({
+      view: 'acquisition_survey_v1',
+      caseReference: 'case_1',
+      surveyType: 'consumer',
+      responseData: { feedback: 'helpful' },
+    }).success,
+    true,
+  );
+  assert.equal(ops['research.submit'].input.safeParse({ topic: 'sleep', notes: 'n' }).success, false);
+  assert.equal(ops['ingest.submit'].input.safeParse({ order: { externalOrderId: 'ext-1' } }).success, true);
+  assert.equal(ops['ingest.submit'].input.safeParse({ source: 'shopify', payload: {} }).success, false);
+});

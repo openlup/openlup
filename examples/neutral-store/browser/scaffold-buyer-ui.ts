@@ -155,6 +155,36 @@ export async function assertDomAndVisualOrder(page: Page, firstSelector: string,
   expect(order.visual, `${firstSelector} precedes ${secondSelector} visually (y ${order.ay} <= ${order.by})`).toBe(true);
 }
 
+/** Assert an element is visibly painted on screen (non-zero box, opacity > 0, visibility visible, opaque text color, on-screen viewport). */
+async function assertVisiblyRendered(page: Page, selector: string): Promise<void> {
+  const state = await page.evaluate(sel => {
+    const el = document.querySelector(sel);
+    if (!(el instanceof HTMLElement)) return { ok: false, reason: `missing ${sel}` };
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return { ok: false, reason: `${sel} has empty bounding box` };
+    if (rect.right <= 0 || rect.left >= window.innerWidth) {
+      return { ok: false, reason: `${sel} is positioned off-screen (left=${rect.left}, right=${rect.right}, innerWidth=${window.innerWidth})` };
+    }
+    const textStyle = getComputedStyle(el);
+    const rgba = /^rgba?\(([\d.\s,]+)\)$/u.exec(textStyle.color);
+    const parts = rgba?.[1]?.split(',').map(part => Number(part.trim()));
+    if (parts && parts.length === 4 && parts[3] === 0) {
+      return { ok: false, reason: `${sel} has transparent color` };
+    }
+    for (let cursor: Element | null = el; cursor; cursor = cursor.parentElement) {
+      const style = getComputedStyle(cursor);
+      if (style.visibility === 'hidden' || style.visibility === 'collapse') {
+        return { ok: false, reason: `${sel} or ancestor is visibility:${style.visibility}` };
+      }
+      if (Number.parseFloat(style.opacity) <= 0) {
+        return { ok: false, reason: `${sel} or ancestor has opacity:${style.opacity}` };
+      }
+    }
+    return { ok: true, reason: '' };
+  }, selector);
+  expect(state.ok, state.reason).toBe(true);
+}
+
 /** Assert quote review summary values and ordering before consent/submit. */
 export async function assertQuoteTermsPresented(page: Page, expected: {
   shippingText: string;
@@ -173,16 +203,20 @@ export async function assertQuoteTermsPresented(page: Page, expected: {
   const payable = summary.locator('[data-openlup-value="payable_total"]');
   const recurring = summary.locator('[data-openlup-value="recurring_total"]');
   await expect(shipping).toBeVisible(timeout);
+  await assertVisiblyRendered(page, '[data-checkout-quote-summary] [data-quote-shipping]');
   await expect(shipping).toContainText(`Shipping${expected.shippingText}`, timeout);
   await expect(tax).toBeVisible(timeout);
+  await assertVisiblyRendered(page, '[data-checkout-quote-summary] [data-openlup-value="tax_amount"]');
   await expect(tax.locator('dt')).toBeVisible(timeout);
   await expect(tax.locator('dt')).toHaveText(expected.taxLabel, timeout);
   await expect(tax.locator('dd')).toBeVisible(timeout);
   await expect(tax.locator('dd')).toContainText(expected.taxText, timeout);
   await expect(payable).toBeVisible(timeout);
+  await assertVisiblyRendered(page, '[data-checkout-quote-summary] [data-openlup-value="payable_total"]');
   await expect(payable).toContainText(`Total${expected.totalText}`, timeout);
   if (expected.secondTotalText) {
     await expect(recurring).toBeVisible(timeout);
+    await assertVisiblyRendered(page, '[data-checkout-quote-summary] [data-openlup-value="recurring_total"]');
     await expect(recurring).toContainText(`Renewal price${expected.secondTotalText}`, timeout);
   }
   await assertDomAndVisualOrder(page, '[data-openlup-value="payable_total"]', expected.consentSelector);
@@ -201,6 +235,7 @@ export async function assertOrderTotalPresented(page: Page, options: {
   if (options.unavailable) {
     const totalSel = `${options.containerSelector} [data-order-total-unavailable]`;
     await expect(page.locator(totalSel).first()).toHaveText('Order total unavailable');
+    await assertVisiblyRendered(page, totalSel);
     await assertDomAndVisualOrder(page, totalSel, options.actionSelector);
     return;
   }
@@ -208,10 +243,12 @@ export async function assertOrderTotalPresented(page: Page, options: {
     ? `${options.containerSelector} [data-card-payment-total]`
     : `${options.containerSelector} [data-order-total]`;
   await expect(page.locator(totalSel).first()).toContainText(options.expectedTotalText!);
+  await assertVisiblyRendered(page, totalSel);
   await assertDomAndVisualOrder(page, totalSel, options.actionSelector);
   if (options.expectedCardTaxText !== undefined) {
     const taxSel = `${options.containerSelector} [data-order-tax]`;
     await expect(page.locator(taxSel).first()).toContainText(options.expectedCardTaxText);
+    await assertVisiblyRendered(page, taxSel);
     await assertDomAndVisualOrder(page, taxSel, options.actionSelector);
   }
 }

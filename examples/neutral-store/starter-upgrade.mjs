@@ -258,16 +258,19 @@ function dependencyPinMap(manifest) {
   return Object.fromEntries(sections.map(section => [section, manifest?.[section] ?? {}]));
 }
 
+const STARTER_MANAGED_PACKAGES = new Set(['@openlup/core', '@openlup/outbox', '@openlup/platform']);
+const MANIFEST_PIN_SECTIONS = ['dependencies', 'devDependencies'];
+
 export async function syncOwnedManifestPackages(root, toVersion) {
   const manifestPath = join(root, 'package.json');
   const current = await readJsonIfFile(manifestPath);
   if (!current || typeof current !== 'object' || Array.isArray(current)) return false;
   let updated = false;
-  for (const section of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+  for (const section of MANIFEST_PIN_SECTIONS) {
     const entries = current[section];
     if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
     for (const name of Object.keys(entries)) {
-      if (name.startsWith('@openlup/') && entries[name] !== toVersion) {
+      if (STARTER_MANAGED_PACKAGES.has(name) && entries[name] !== toVersion) {
         entries[name] = toVersion;
         updated = true;
       }
@@ -277,6 +280,26 @@ export async function syncOwnedManifestPackages(root, toVersion) {
   const mode = (await lstat(manifestPath)).mode & 0o777;
   await replaceJson(manifestPath, current, mode, 2);
   return true;
+}
+
+export function preservedManagedPaths(plan, ownershipInventory) {
+  if (!plan?.files || !ownershipInventory || !Array.isArray(ownershipInventory.managed)) return [];
+  const managed = new Set(ownershipInventory.managed);
+  const owned = new Set([
+    ...(Array.isArray(ownershipInventory.owned) ? ownershipInventory.owned : []),
+    'AGENTS.md',
+  ]);
+  return plan.files
+    .filter(entry => entry.action === 'preserved' && managed.has(entry.path) && !owned.has(entry.path))
+    .map(entry => entry.path);
+}
+
+async function warnPreservedManagedPaths(root, plan) {
+  const inventory = await readJsonIfFile(join(root, 'ownership.json')).catch(() => undefined);
+  const paths = preservedManagedPaths(plan, inventory);
+  if (paths.length) {
+    console.error(`Warning: locally edited managed file(s) preserved (upstream unchanged): ${paths.join(', ')}. Move customizations to owned/ before a future upstream change conflicts.`);
+  }
 }
 
 async function proof(root, tier, upgrade, baseline, lifecycle, recheck, candidate) {
@@ -445,7 +468,9 @@ export async function starterUpgrade(launcherRoot, argv, loadOrigin, lifecycle, 
     refuse('starter_upgrade_carrier_invalid', upgradeEntry, `The target ${to} does not carry the starter upgrade command.`, recheck);
   const input = platformInput(root, before, after);
   const restore = flags.restore !== undefined ? { path: flags.restore } : flags['restore-line-endings'] ? { lineEndings: true } : undefined;
-  const plan = conflictPlan(await lifecycle.planAppUpgrade(restore ? { ...input, restore } : input), input, command);
+  const rawPlan = await lifecycle.planAppUpgrade(restore ? { ...input, restore } : input);
+  const plan = conflictPlan(rawPlan, input, command);
+  await warnPreservedManagedPaths(root, rawPlan);
   if (flags.plan || plan.conflicts.length) {
     console.log(JSON.stringify({ ...plan, source }, null, 2));
     if (flags.rehearse) console.log(sellStatus(root, lifecycle));

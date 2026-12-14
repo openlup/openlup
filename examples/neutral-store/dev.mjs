@@ -13,7 +13,19 @@ const rawArgs = process.argv.slice(2);
 if (!['darwin', 'linux'].includes(process.platform)) throw clientRefusal('starter_dev_platform_unsupported',
   'This operating system is outside the starter development recipe.', 'The recipe manages process groups on macOS and Linux.',
   'Use the starter on macOS or Linux.');
+function registerHostCrashDiagnostics() {
+  process.once('uncaughtException', error => {
+    console.error(`starter_dev_host_crash: uncaughtException: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+    process.exit(1);
+  });
+  process.once('unhandledRejection', reason => {
+    console.error(`starter_dev_host_crash: unhandledRejection: ${reason instanceof Error ? reason.stack ?? reason.message : String(reason)}`);
+    process.exit(1);
+  });
+}
+
 if (rawArgs[0] === '--serve-host') {
+  registerHostCrashDiagnostics();
   // On macOS, Node watch mode watches the directory of each loaded module and later widens to
   // a recursive watch of an ancestor, closing the narrower watchers. The host graph loads the
   // root client-unit.mjs after host/, shared/, owned/ and dependency directories; we observed
@@ -27,6 +39,7 @@ if (rawArgs[0] === '--serve-host') {
   const { startHostApplication } = await import('./host/server.ts');
   await startHostApplication();
 } else if (rawArgs[0] === '--serve-single-port') {
+  registerHostCrashDiagnostics();
   const hostServeArgs = rawArgs.slice(1);
   process.argv = [process.argv[0], process.argv[1], ...hostServeArgs];
   // In single-port mode, host/server.ts owns fixture banner placement; keep Vite's two-port banner transform off.
@@ -172,7 +185,12 @@ try {
               : spawn(development.command, [], { cwd: unit.directory, detached: true, shell: true, stdio: 'inherit',
                 env: { ...childEnv, PATH: [resolve(unit.directory, 'node_modules/.bin'), env.PATH].join(delimiter) } });
             developmentChild.once('error', error => { console.error(error); void shutdown(1); });
-            developmentChild.once('exit', () => { if (!shuttingDown) void shutdown(1); });
+            developmentChild.once('exit', (code, signal) => {
+              if (!shuttingDown) {
+                console.error(`starter_dev_client_exit: code=${code ?? 'null'} signal=${signal ?? 'null'}`);
+                void shutdown(1);
+              }
+            });
           }
           child.on('error', error => { console.error(error); void shutdown(1); });
           child.on('exit', (code, signal) => {

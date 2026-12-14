@@ -1,89 +1,77 @@
 import { describe, expect, it } from "vitest";
 import { Linter } from "eslint";
-import {
-  STOREFRONT_AST_GREP_RULES,
-  createStorefrontEslintConfig,
-} from "../../src/lifecycle/index.js";
+import tseslint from "typescript-eslint";
+import { createStorefrontEslintConfig } from "../../src/lifecycle/index.js";
 
 function lintCode(
   code: string,
-  filename = "owned/client/src/view.js",
+  filename = "owned/client/src/view.ts",
   options?: Parameters<typeof createStorefrontEslintConfig>[0],
 ) {
   const linter = new Linter({ configType: "flat" });
-  const config = createStorefrontEslintConfig(options);
-  return linter.verify(code, config as unknown as Linter.Config[], { filename });
+  const base = createStorefrontEslintConfig(options).map((entry) => ({
+    ...entry,
+    languageOptions: { parser: tseslint.parser, parserOptions: { ecmaFeatures: { jsx: true } } },
+  }));
+  return linter.verify(code, base as unknown as Linter.Config[], { filename });
 }
 
 describe("storefrontGuardrails (@openlup/platform/lifecycle)", () => {
-  it("exports constrained deny-list ast-grep rules matching forbidden patterns and ignoring valid code", () => {
-    expect(STOREFRONT_AST_GREP_RULES).toHaveLength(3);
-    const byId = new Map(STOREFRONT_AST_GREP_RULES.map((rule) => [rule.id, rule]));
-
-    const fetchRule = byId.get("storefront-no-direct-action-fetch");
-    expect(fetchRule?.constraints?.URL?.regex).toBeDefined();
-    const fetchRe = new RegExp(fetchRule!.constraints!.URL!.regex, "u");
-    expect(fetchRe.test("/api/actions/checkout.create")).toBe(true);
-    expect(fetchRe.test("/media/hero.svg")).toBe(false);
-
-    const importRule = byId.get("storefront-no-server-imports");
-    const importSourceRegex = (importRule?.rule.has as { regex?: string } | undefined)?.regex;
-    expect(importSourceRegex).toBeDefined();
-    const importRe = new RegExp(importSourceRegex!, "u");
-    expect(importRe.test('"pg"')).toBe(true);
-    expect(importRe.test('"node:fs/promises"')).toBe(true);
-    expect(importRe.test('"../../_managed/host/server.ts"')).toBe(true);
-    expect(importRe.test('"@openlup/platform/pricing"')).toBe(true);
-    expect(importRe.test('"@openlup/platform/account-support/postgres"')).toBe(true);
-    expect(importRe.test('"react"')).toBe(false);
-    expect(importRe.test('"@openlup/platform/pricing/browser"')).toBe(false);
-    expect(importRe.test('"@openlup/platform/storefront"')).toBe(false);
-
-    const mathRule = byId.get("storefront-no-minor-unit-math");
-    expect(mathRule?.constraints?.AMOUNT?.regex).toBeDefined();
-    const mathRe = new RegExp(mathRule!.constraints!.AMOUNT!.regex, "u");
-    expect(mathRe.test("totalMinor")).toBe(true);
-    expect(mathRe.test("unit_price_minor")).toBe(true);
-    expect(mathRe.test("item.price")).toBe(true);
-    expect(mathRe.test("width")).toBe(false);
-    expect(mathRe.test("totalWidth")).toBe(false);
-    expect(mathRe.test("discountPercent")).toBe(false);
-  });
-
-  it("blocks forbidden server, database, pricing, testing, host, and Node builtin imports", () => {
+  it("blocks forbidden server, database, pricing, testing, host, Node builtins, require, dynamic import, and environment reads", () => {
     const forbidden = [
       `import { createPostgresClient } from "@openlup/platform/postgres";`,
       `import { something } from "@openlup/platform/commerce/server";`,
       `import { something } from "@openlup/platform/account-support/postgres";`,
       `import { something } from "@openlup/platform/data";`,
+      `import { something } from "@openlup/platform/identity";`,
       `import { something } from "@openlup/platform/migrations";`,
       `import { something } from "@openlup/platform/lifecycle";`,
       `import { storefrontScenarios } from "@openlup/platform/storefront/testing";`,
       `import { price } from "@openlup/platform/pricing";`,
       `import pg from "pg";`,
+      `import nativePg from "pg-native";`,
+      `import sql from "postgres";`,
       `import { readFile } from "node:fs/promises";`,
+      `import fs from "fs";`,
+      `import { spawn } from "child_process";`,
       `import { start } from "../../host/server.ts";`,
       `import { start } from "../../_managed/host/server.ts";`,
       `export { Pool } from "pg";`,
       `export * from "node:crypto";`,
       `const lazyHost = () => import("../host/server.ts");`,
+      `const pgReq = require("pg");`,
+      `import pgLegacy = require("pg");`,
+      `const dynamicMod = (spec: string) => import(spec);`,
+      `const dynamicTemplate = (spec: string) => import(\`\${spec}\`);`,
+      `const dynamicRelativeTemplate = (spec: string) => import(\`./\${spec}\`);`,
+      `const dynamicConcat = (spec: string) => import("./" + spec);`,
+      `const dynamicReqTemplate = (spec: string) => require(\`\${spec}\`);`,
+      `const secret = ${"process" + ".env"}.DATABASE_URL;`,
     ];
     for (const snippet of forbidden) {
-      const messages = lintCode(snippet);
-      expect(
-        messages.some((m) => m.ruleId === "openlup-storefront/no-forbidden-imports"),
-        `Expected forbidden import error for: ${snippet}`,
-      ).toBe(true);
+      for (const ext of ["view.ts", "view.tsx", "view.mts", "view.mjs"]) {
+        const messages = lintCode(snippet, `owned/client/src/${ext}`);
+        expect(
+          messages.some((m) => m.ruleId === "openlup-storefront/no-forbidden-imports"),
+          `Expected forbidden import error for [${ext}]: ${snippet}`,
+        ).toBe(true);
+      }
     }
   });
 
-  it("blocks direct fetch('/api/actions/...') calls including string concatenation", () => {
+  it("blocks direct fetch, Request, sendBeacon, aliases, and computed/concatenated /api/actions/* calls", () => {
     const badCalls = [
       `fetch("/api/actions/checkout.create", { method: "POST" });`,
       `fetch("/api/actions/account.read");`,
       `fetch("/api/actions/" + op);`,
+      `fetch(base + "/api/actions/checkout.create");`,
+      `const call = fetch; call("/api/actions/checkout.create");`,
+      `const endpoint = "/api/actions/" + op; fetch(endpoint);`,
       `window.fetch(\`/api/actions/\${op}\`);`,
       `globalThis.fetch("/api/actions/account.read");`,
+      `globalThis["fetch"]("/api/actions/account.read");`,
+      `new Request("/api/actions/checkout.create", { method: "POST" });`,
+      `navigator.sendBeacon("/api/actions/checkout.create");`,
     ];
     for (const snippet of badCalls) {
       const messages = lintCode(snippet);
@@ -94,10 +82,14 @@ describe("storefrontGuardrails (@openlup/platform/lifecycle)", () => {
     }
   });
 
-  it("blocks minor-unit arithmetic (* 100 or / 100) including optional chaining and snake_case", () => {
+  it("blocks minor-unit arithmetic (* 100, / 100, * 0.01, / 0.01) including compound expressions and cost/fee", () => {
     const badMath = [
       `const dollars = totalMinor / 100;`,
       `const cents = item.price * 100;`,
+      `const costCents = cost * 100;`,
+      `const dividedFrac = amount / 0.01;`,
+      `const mulFrac = amount * 0.01;`,
+      `const compound = (price + tax) / 100;`,
       `const formatted = quote.subtotalAmount / 100;`,
       `const optional = quote?.totalMinor / 100;`,
       `const snake = unit_price_minor / 100;`,
@@ -125,6 +117,8 @@ describe("storefrontGuardrails (@openlup/platform/lifecycle)", () => {
       `const delay = index * 100;`,
       `const ratio = width / 100;`,
       `const pct = progress * 100;`,
+      `const pctRatio = (completed / total) * 100;`,
+      `const pctRounded = Math.round((step / total) * 100);`,
       `const col = totalWidth / 100;`,
       `const rate = discountPercent / 100;`,
       `const taxPct = taxRate / 100;`,

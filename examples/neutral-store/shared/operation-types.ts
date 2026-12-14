@@ -20,9 +20,15 @@ const cadence = count.nullable();
 const record = z.record(z.string(), z.unknown());
 const emptyInput = z.object({});
 const operatorListInput = z.object({ limit: count.max(100).optional() });
-const trackingReadInput = z.object({ token: id.optional(), orderRef: id.optional() });
-const researchSubmitInput = z.object({ topic: id.optional(), notes: text.optional() });
-const ingestSubmitInput = z.object({ source: id.optional(), payload: record.optional() });
+const trackingReadInput = z.strictObject({ shipmentRef: id.optional(), grant: text.optional(), locale: text.optional() });
+const researchSubmitInput = z.strictObject({
+  view: id,
+  caseReference: id,
+  surveyType: z.enum(['consumer', 'producer']),
+  responseData: record,
+  locale: text.optional(),
+});
+const ingestSubmitInput = z.strictObject({ order: record, locale: text.optional() });
 const selectionLine = z.object({ sku: id, quantity: count.max(99) });
 const cart = z.object({ schemaVersion: z.literal(1), configuration: id, mode, cadenceDays: cadence,
   lines: z.array(selectionLine).min(1).max(50).refine(lines => new Set(lines.map(line => line.sku)).size === lines.length) })

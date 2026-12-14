@@ -143,9 +143,10 @@ test('providerWebhookRoutes receives exact rawBuffer without CSRF headers and va
   ), /starter_store_mount_invalid/u);
 });
 
-test('syncOwnedManifestPackages updates only @openlup/* pins while preserving merchant dependencies and scripts', async t => {
-  const { syncOwnedManifestPackages } = await import(new URL('../starter-upgrade.mjs', import.meta.url).href) as {
+test('syncOwnedManifestPackages updates only managed @openlup/* dependencies while preserving custom, optional, and peer packages', async t => {
+  const { preservedManagedPaths, syncOwnedManifestPackages } = await import(new URL('../starter-upgrade.mjs', import.meta.url).href) as {
     syncOwnedManifestPackages(root: string, toVersion: string): Promise<boolean>;
+    preservedManagedPaths(plan: { files: Array<{ path: string; action: string }> }, ownership: { managed: string[]; owned: string[] }): string[];
   };
   const dir = await mkdtemp(join(tmpdir(), 'openlup-owned-manifest-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -156,11 +157,18 @@ test('syncOwnedManifestPackages updates only @openlup/* pins while preserving me
     dependencies: {
       '@openlup/core': '1.11.0',
       '@openlup/platform': '1.11.0',
+      '@openlup/custom-adapter': '0.1.0',
       'lucide-react': '^0.460.0',
     },
     devDependencies: {
       tailwindcss: '^4.0.0',
       '@openlup/outbox': '1.11.0',
+    },
+    optionalDependencies: {
+      '@openlup/core': '^1.0.0',
+    },
+    peerDependencies: {
+      '@openlup/platform': '>=1.0.0',
     },
   }, null, 2) + '\n');
 
@@ -169,8 +177,26 @@ test('syncOwnedManifestPackages updates only @openlup/* pins while preserving me
   const updated = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
   assert.equal(updated.dependencies['@openlup/core'], '1.12.0');
   assert.equal(updated.dependencies['@openlup/platform'], '1.12.0');
+  assert.equal(updated.dependencies['@openlup/custom-adapter'], '0.1.0');
   assert.equal(updated.dependencies['lucide-react'], '^0.460.0');
   assert.equal(updated.devDependencies.tailwindcss, '^4.0.0');
   assert.equal(updated.devDependencies['@openlup/outbox'], '1.12.0');
+  assert.equal(updated.optionalDependencies['@openlup/core'], '^1.0.0');
+  assert.equal(updated.peerDependencies['@openlup/platform'], '>=1.0.0');
   assert.deepEqual(updated.scripts, { dev: 'node dev.mjs', custom: 'echo keep' });
+
+  assert.deepEqual(
+    preservedManagedPaths(
+      {
+        files: [
+          { path: '_managed/host/server.ts', action: 'preserved' },
+          { path: 'owned/copy.ts', action: 'preserved' },
+          { path: 'AGENTS.md', action: 'preserved' },
+          { path: '_managed/shared/api.ts', action: 'replace' },
+        ],
+      },
+      { managed: ['_managed/host/server.ts', '_managed/shared/api.ts'], owned: ['owned/copy.ts'] },
+    ),
+    ['_managed/host/server.ts'],
+  );
 });

@@ -54,9 +54,7 @@ export {
   type StorefrontPublishGateReport,
 } from "./storefrontPublishGate.js";
 export {
-  STOREFRONT_AST_GREP_RULES,
   createStorefrontEslintConfig,
-  type StorefrontAstGrepRule,
   type StorefrontEslintConfigOptions,
   type StorefrontEslintFlatConfigEntry,
   type StorefrontEslintRule,
