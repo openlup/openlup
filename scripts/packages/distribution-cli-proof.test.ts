@@ -1559,6 +1559,49 @@ it.each([true, false])("upgrades the operation map, client import checks and roo
   expect(() => assertCompleteStarter(app, expected)).toThrow("incomplete_application_upgrade");
 });
 
+it.each([true, false])("reconciles owned package.json across adjacent upgrades when neither snapshot manages it, pristine=%s", pristine => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const ownership = { managed: ["client-unit.mjs", "dev.mjs"], owned: ["package.json", "owned/store.config.ts", "owned/fragments.ts"], generated: [] };
+  for (const save of [write, candidate]) {
+    save("ownership.json", ownership);
+    save("owned/store.config.ts", "#3d6657");
+    save("owned/fragments.ts", "offer-intro");
+  }
+  write("client-unit.mjs", "// Previous client unit.\n");
+  candidate("client-unit.mjs", "// Next client unit.\n");
+  write("dev.mjs", "// Previous dev runner.\n");
+  candidate("dev.mjs", "// Next dev runner.\n");
+  const baseManifest = JSON.parse(readFileSync(join(app, "package.json"), "utf8"));
+  write("package.json", {
+    ...baseManifest,
+    name: "neutral-store-application",
+    private: true,
+    scripts: { dev: "node dev.mjs" },
+  });
+  candidate("package.json", {
+    ...baseManifest,
+    name: "neutral-store-application",
+    private: true,
+    scripts: {
+      dev: "node dev.mjs",
+      "provider:qualify": "node --experimental-strip-types host/provider-qualification.ts",
+    },
+  });
+  mkdirSync(join(target, "node_modules/.bin"));
+  symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
+  const evidence = { phases: [] as { name: string; result: string }[] };
+  const finish = proveDistributionCliConsumer(target, { from: app, to: target, fromVersion: "1.12.0", toVersion: "999999.0.0", evidence, pristine });
+  assert.equal(typeof finish, "function");
+  if (finish) finish();
+  expect(evidence.phases).toContainEqual({ name: "owned-manifest-reconciliation", result: "PASS" });
+  expect(readFileSync(join(app, "package.json"))).toEqual(readFileSync(join(target, "package.json")));
+  if (!pristine) {
+    expect(JSON.parse(readFileSync(join(app, "owned/upgrade-notes/client-package.json.txt"), "utf8")).scripts["local:check"])
+      .toBe("node --version");
+  }
+  expect(() => assertCompleteStarter(app, starterUpgradeSnapshot(target, "999999.0.0"))).not.toThrow();
+});
+
 it.each([
   { files: starterFixtureQuoteFiles, phase: "fixture-quote", customization: "quote", pristine: true },
   { files: starterFixtureQuoteFiles, phase: "fixture-quote", customization: "quote", pristine: false },
