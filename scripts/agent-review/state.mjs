@@ -29,10 +29,106 @@ export async function saveState(path, state) {
   finally { await rm(temporary, { force: true }); }
 }
 
+export const LOC_BUDGET_TARGET = 400;
+export const LOC_BUDGET_HARD_CAP = 600;
+
+const LOC_EXCLUDED_PATTERNS = [
+  /(?:^|\/)(?:test|tests|__tests__)(?:\/|$)/u,
+  /\.(?:test|spec)\.[^./]+$/u,
+  /\.api\.md$/u,
+  /\.md$/iu,
+  /^docs(?:\/|$)/u,
+  /^packages\/platform\/sql(?:\/|$)/u,
+  /^config\/platform-migration-manifest\.json$/u,
+  /^config\/reviewed-platform-forwards\.json$/u,
+  /^tests\/postgres\/current-installation-inventory\.json$/u,
+  /^examples\/neutral-store\/(?:release-inputs|templates)(?:\/|$)/u,
+  /(?:^|\/)package-lock\.json$/u,
+];
+
+/** Return true for authored production source files counted toward the PR LOC budget. */
+export function classifyAuthoredProductionPath(path) {
+  return typeof path === 'string' && path.length > 0 && !LOC_EXCLUDED_PATTERNS.some(pattern => pattern.test(path));
+}
+
+/** Parse `git diff --numstat --no-renames` rows, skipping binary `-` entries. */
+export function parseDiffNumstat(output) {
+  const entries = [];
+  for (const line of String(output ?? '').split('\n')) {
+    if (!line.trim()) continue;
+    const parts = line.split('\t');
+    demand(parts.length >= 3, 'unreadable git diff --numstat row');
+    const [addedRaw, deletedRaw, ...pathParts] = parts;
+    const filePath = pathParts.join('\t');
+    demand(Boolean(filePath), 'unreadable git diff --numstat path');
+    if (addedRaw === '-' || deletedRaw === '-') continue;
+    const added = Number(addedRaw);
+    const deleted = Number(deletedRaw);
+    demand(Number.isInteger(added) && added >= 0 && Number.isInteger(deleted) && deleted >= 0, 'unreadable git diff --numstat counts');
+    entries.push({ path: filePath, added, deleted });
+  }
+  return entries;
+}
+
+/** Enforce the two-tier authored production LOC limit (target 400, hard cap 600). */
+export function evaluateLocBudget(entries, { overrideReason } = {}) {
+  let normalizedOverride = null;
+  if (overrideReason !== undefined && overrideReason !== null) {
+    demand(typeof overrideReason === 'string' && overrideReason.trim().length > 0, 'LOC override reason must be non-empty');
+    normalizedOverride = overrideReason.trim();
+  }
+  const files = entries
+    .filter(entry => classifyAuthoredProductionPath(entry.path))
+    .map(({ path, added, deleted }) => ({ path, added, deleted }))
+    .sort((left, right) => left.path.localeCompare(right.path));
+  let authoredProductionAdded = 0;
+  let authoredProductionDeleted = 0;
+  for (const file of files) {
+    authoredProductionAdded += file.added;
+    authoredProductionDeleted += file.deleted;
+  }
+  const authoredProductionChurn = authoredProductionAdded + authoredProductionDeleted;
+  if (authoredProductionAdded > LOC_BUDGET_HARD_CAP && !normalizedOverride) {
+    demand(false, `authored production LOC added (${authoredProductionAdded}) exceeds hard cap (${LOC_BUDGET_HARD_CAP}); split the PR toward the ${LOC_BUDGET_TARGET}-LOC target or pass --loc-override "<reason>"`);
+  }
+  const status = authoredProductionAdded > LOC_BUDGET_TARGET
+    ? (normalizedOverride ? 'override' : 'warn')
+    : 'ok';
+  return {
+    authoredProductionAdded,
+    authoredProductionDeleted,
+    authoredProductionChurn,
+    target: LOC_BUDGET_TARGET,
+    hardCap: LOC_BUDGET_HARD_CAP,
+    status,
+    overrideReason: normalizedOverride,
+    files,
+  };
+}
+
 export async function handlePrepare({ cwd, env, directory, path, session, args }) {
-  const fresh = args[0] === '--new'; if (fresh) args.shift();
-  const spec = await boundedJson(args[0] ?? join(directory, 'intent.json'));
+  let fresh = false;
+  let cliOverride;
+  const positional = [];
+  while (args.length) {
+    const token = args.shift();
+    if (token === '--new') fresh = true;
+    else if (token === '--loc-override') {
+      const reason = args.shift();
+      demand(typeof reason === 'string' && reason.trim().length > 0 && !reason.startsWith('--'), 'use --loc-override <reason> with a non-empty reason');
+      cliOverride = reason.trim();
+    } else positional.push(token);
+  }
+  demand(positional.length <= 1, 'use prepare [--new] [--loc-override <reason>] [intent.json]');
+  const spec = await boundedJson(positional[0] ?? join(directory, 'intent.json'));
   const observed = { ...await captureSessionCandidate(cwd, undefined, { env }), intent: spec.intent, authorSessionId: spec.authorSessionId ?? env.CODEX_THREAD_ID };
+  const numstat = await git(cwd, '-c', 'core.quotePath=false', 'diff', '--numstat', '--no-renames', `${observed.base}...${observed.head}`);
+  const locBudget = evaluateLocBudget(parseDiffNumstat(numstat), {
+    overrideReason: cliOverride ?? spec.locOverride,
+  });
+  if (locBudget.status === 'warn') {
+    process.stderr.write(`WARNING: authored production LOC added (${locBudget.authoredProductionAdded}) exceeds target (${locBudget.target}); split the PR or document a cohesion rationale (hard cap ${locBudget.hardCap}).\n`);
+  }
   if (!fresh && session?.candidate && session.candidate.head !== observed.head) {
     try { await git(cwd, 'merge-base', '--is-ancestor', session.candidate.head, observed.head); }
     catch { throw new Error('invalid: rebased history; use prepare --new'); }
@@ -73,6 +169,7 @@ export async function handlePrepare({ cwd, env, directory, path, session, args }
     const coverage = await captureCoverageEdge(cwd, session, observed, now); if (coverage) observed.coverage = coverage;
   }
   const next = prepareCandidate(session, observed, now, fresh, deferOptions);
+  next.locBudget = locBudget;
   await saveState(path, next);
   console.log(JSON.stringify(next, null, 2));
   return 0;

@@ -23,7 +23,7 @@ import {
 } from './agent-review/git-candidate.mjs';
 import { proveReviewIntegration } from './agent-review/integration.mjs';
 import { extractSqlObjects } from './agent-review/sql-objects.mjs';
-import { boundedJson, handleDefer, handlePrepare, handleStatus, saveState } from './agent-review/state.mjs';
+import { boundedJson, classifyAuthoredProductionPath, evaluateLocBudget, handleDefer, handlePrepare, handleStatus, parseDiffNumstat, saveState } from './agent-review/state.mjs';
 
 // These literals anchor one-time transitions in trusted main's first-parent history.
 const PORTABLE_REVIEW = 'openlup-portable-review-20261103';
@@ -38,9 +38,12 @@ export {
   captureReviewRules,
   captureSessionCandidate,
   carryOverSourceReview,
+  classifyAuthoredProductionPath,
+  evaluateLocBudget,
   extractSqlObjects,
   git,
   objectInput,
+  parseDiffNumstat,
   proveReviewIntegration,
   replaceTreeBlobs,
   runReviewCommand,
@@ -51,7 +54,7 @@ export {
 
 const SESSION_HELP = `Usage:
   node scripts/agent-review-session.mjs --help
-  node scripts/agent-review-session.mjs prepare [--new] [intent.json]
+  node scripts/agent-review-session.mjs prepare [--new] [--loc-override <reason>] [intent.json]
   node scripts/agent-review-session.mjs status [--explain]
   node scripts/agent-review-session.mjs record <report.json>
   node scripts/agent-review-session.mjs defer <findingId> --to <target> --decision <ref> --reason <text>
