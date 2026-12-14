@@ -5,7 +5,7 @@ import {
 
 export type { PageHandle, StorefrontAdapter, StorefrontCommandMatcher, StorefrontObserver, StorefrontScenario } from "./contracts.js";
 export { createPageHandle } from "./pageHandle.js";
-export { createPostgresStorefrontObserver } from "./postgresObserver.js";
+export { createPostgresStorefrontObserver, readPostgresStorefrontPurchase, readPostgresStorefrontRenewal } from "./postgresObserver.js";
 export {
   agePostgresSubjectRecords,
   type AgePostgresSubjectOptions,
@@ -32,3 +32,6 @@ export const evaluateStorefrontFlow: typeof evaluateFlow = evaluateFlow;
 export type StorefrontFlowDescriptor = FlowDescriptor;
 /** Separate installed, host and proof facts for one flow. @experimental */
 export type StorefrontFlowReadiness = FlowReadiness;
+
+/** Validate an opt-in checkout proof without trusting its summary status. @experimental */
+export { hasStorefrontPurchaseEvidence } from "../../lifecycle/index.js";

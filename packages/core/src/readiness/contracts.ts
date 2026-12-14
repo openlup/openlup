@@ -88,6 +88,10 @@ export interface CatalogRegistryObservation {
  * @experimental The evidence fields may change as storefront verification evolves.
  */
 export interface StorefrontReadinessObservation {
+  /** Optional observations for the selected checkout goal. @experimental */
+  readonly checkoutClient?: "managed" | "owned";
+  readonly checkoutSelection?: { readonly schemaVersion?: 2; readonly accepted: boolean; readonly code?: string };
+  readonly checkoutInventoryComplete?: boolean;
   readonly configurations: readonly string[];
   /** Declared host operation names mapped to their composition file pointers. */
   readonly declaredOperations: Readonly<Record<string, string>>;

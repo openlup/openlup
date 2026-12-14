@@ -430,7 +430,7 @@ configurations[${JSON.stringify(config.id)}].offer.freeShippingFromMinor=100000;
       cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
         lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] } };
     const quote = await call('offer.validate', payload);
-    const purchase = await call('checkout.create', { ...payload, quoteAcceptance: quote.quoteAcceptance, expectedTotal: quote.expectedTotal });
+    const purchase = await call('checkout.create', { ...payload, ...quote.renewalNotice, quoteAcceptance: quote.quoteAcceptance, expectedTotal: quote.expectedTotal });
     await call('payment.simulate', { orderRef: purchase.orderRef, token: purchase.token, outcome: 'captured' });
     const subscriptionId = (await runtime.query('SELECT subscription_id FROM public.subscription_activations WHERE order_id=$1', [purchase.orderRef])).rows[0].subscription_id;
     const client = (await runtime.query('SELECT id,principal_id FROM public.clients WHERE email=$1', [email])).rows[0];

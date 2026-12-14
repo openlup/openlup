@@ -189,6 +189,20 @@ it.each(["full", "cadence_only"])("admits 14/21/28 in %s with unchanged effects 
   }
 }));
 
+it("keeps the standing 28-day template when the fourth cycle arrives with a distinct key", async () => scoped(async () => {
+  // The managed compatibility fixture admits a 7–28 day starter interval.
+  // The native 56-day checkout runs through actual charges in subscriptionRetainedRenewal.
+  const g = await graduation(await fixture(), 28, "full");
+  expect(await g.apply()).toMatchObject({ applied: true, cadenceDays: 28, templateVersion: 2 });
+  const third = await rows(g.subscription);
+  const fourth = await db.query("SELECT public.subscription_apply_starter_graduation($1,$2,'full') AS result",
+    [g.subscription, `cycle-4-${g.subscription}`]);
+  expect(fourth.rows[0].result.starterGraduation).toMatchObject({
+    applied: false, reason: "template_version_moved", cadenceDays: 28, templateVersion: 2,
+  });
+  expect(await rows(g.subscription)).toEqual(third);
+}));
+
 it.each(["full", "cadence_only"])("keeps NULL/7/30/non-numeric stored markers refused in %s", async mode => scoped(async () => {
   const f = await fixture();
   for (const cadence of [7, 30, null, "invalid"]) {

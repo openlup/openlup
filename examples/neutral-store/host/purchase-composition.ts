@@ -10,7 +10,7 @@ import type { Pool, PoolClient } from 'pg';
 import { setTimeout } from 'node:timers/promises';
 import type { PostgresContactClientRegistrar } from '@openlup/platform/identity';
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
-import { installedAcquisitionPredecessors, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
+import { installedAcquisitionPredecessors, paidOrderState, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteFailure } from './quote-composition.ts';
 import { validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
@@ -28,8 +28,8 @@ import { createPostgresFulfillmentStockSyncPort, FulfillmentStockReplayConflictE
 import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
-import type { ApplicationBindings, ActionContext } from './bindings.ts';
-import { checkoutOfferContext, parseCart, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
+import { unsupportedSelection, type ApplicationBindings, type ActionContext } from './bindings.ts';
+import { checkoutOfferContext, parseCheckoutCart, isRecord, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
@@ -54,7 +54,7 @@ const present = (order: { id: string; status: string; total_amount_minor: number
 
 const checkoutLane = 'starter-checkout';
 const paidStatuses: readonly unknown[] = ['paid', 'fulfillment_pending', 'fulfilled'];
-/** Creation tails run after the key lock is released. An incomplete order younger than
+/** An interrupted creation may still resume. An incomplete order younger than
  * this may still be creating, so abandon waits for it to stall. A code constant. */
 export const checkoutIncompleteAbandonMs = 60_000;
 const checkoutDigest = (document: unknown) => createHash('sha256').update(canonicalCatalogDraftJson(document), 'utf8').digest('hex');
@@ -190,11 +190,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   const renewal = quoteOptions.renewal ?? createAcquisitionRenewalBinding(db);
   const activation = createInitialPurchaseActivation(db, renewal);
   const quotes = createNativeQuoteService(db, predecessors, quoteOptions.keyring, quoteOptions.exclusiveTax);
-  const destinations = createPostgresDestinationPort(db);
   const checkoutHost = createPostgresNativeCheckoutHostPort(db);
   const subscriptionHost = createPostgresNativeCheckoutSubscriptionPort(db);
-  const reservations = createPostgresPurchaseReservationPort(db);
-  const compensation = createPostgresAbandonedCheckoutCompensationPort(db);
   const readOrder = async (id: unknown) => {
     if (!uuid(id)) return null;
     return checkoutHost.readOrder(id);
@@ -270,15 +267,16 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       } catch { session.release(true); }
     }
     try {
-    if (!only(payload, ['email', 'cart', 'configuration', 'country', 'subdivisionCode', 'termsRevision', 'termsAccepted', 'disclosureVersion', 'renderedDisclosure', 'firstName', 'lastName', 'phone', 'line1', 'line2', 'city', 'postalCode', 'acquisitionCapability', 'quoteAcceptance', 'expectedTotal', 'promoCodes'])
-      || !['firstName', 'lastName', 'phone', 'line1', 'city', 'postalCode'].every(key => text(payload[key], key === 'postalCode' ? context.config.purchase.inputLimits.postalCode
+    if (!only(payload, ['email', 'cart', 'configuration', 'country', 'subdivisionCode', 'termsRevision', 'termsAccepted', 'disclosureVersion', 'renderedDisclosure', 'firstName', 'lastName', 'phone', 'line1', 'line2', 'city', 'postalCode', 'acquisitionCapability', 'quoteAcceptance', 'expectedTotal', 'promoCodes']))
+      return unsupportedSelection(payload) ?? refused('starter_input_invalid');
+    if (!['firstName', 'lastName', 'phone', 'line1', 'city', 'postalCode'].every(key => text(payload[key], key === 'postalCode' ? context.config.purchase.inputLimits.postalCode
         : key === 'phone' ? context.config.purchase.inputLimits.phone
           : ['firstName', 'lastName'].includes(key) ? context.config.purchase.inputLimits.name : context.config.purchase.inputLimits.text))
       || (payload.line2 !== undefined && (typeof payload.line2 !== 'string' || payload.line2.length > context.config.purchase.inputLimits.text))
       || payload.configuration !== context.config.id || typeof payload.country !== 'string' || !/^[A-Z]{2}$/.test(payload.country)
       || !validateSubdivisionCode(payload.country, payload.subdivisionCode).ok) return refused('starter_input_invalid');
     if (context.checkoutScope !== undefined && context.checkoutScope !== checkoutScope(context)) return refused('starter_checkout_review_session_changed');
-    const offer = parseCart(context.config.id, payload.cart);
+    const offer = parseCheckoutCart(context.config.id, payload.cart);
     if (!offer.ok) return refused(offer.issues[0]!.code);
     if (!isConfiguredLocale(payload.locale, context.config.market)) return refused('starter_input_invalid');
     const email = context.actor.customerRef
@@ -336,7 +334,17 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         await draftSession.query('SELECT public.catalog_admission_replay_order_draft($1,$2,$3,$4)',
           [key, priorOrder.client_id, checkoutLane, priorOrder.submit === null ? priorOrder.fingerprint : submitDigest]);
       } else {
+        if (offer.selection && (!quoteOptions.sandboxWrites || context.config.offer.purchaseSelectionVersion !== 2)) {
+          return refused('purchase_mode_unavailable');
+        }
+        const unsupported = unsupportedSelection(payload);
+        if (unsupported) return unsupported;
         if (offer.cart.mode === 'subscription' && payload.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY) return refused('acquisition_terms_capability_required');
+        // Fresh orders only. Saving a card requires an adapter that can charge it on renewal.
+        if (offer.cart.mode === 'subscription' && paymentRail
+          && (paymentRail.adapter.capabilities.unattended !== 'supported' || paymentRail.provider !== channelKey)) {
+          return refused('purchase_mode_unavailable');
+        }
         if (payload.termsAccepted !== true) return refused('starter_terms_required');
         if (offer.cart.mode === 'subscription') {
           if (context.config.purchase.taxBasis === 'tax_exclusive') {
@@ -360,6 +368,19 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         const reviewedTotal = operationTypes['checkout.create'].input.shape.expectedTotal.safeParse(payload.expectedTotal, { jitless: true });
         if (!reviewedTotal.success) return refused('starter_expected_total_required');
         expectedTotal = reviewedTotal.data;
+        if (context.resolveCheckoutCatalogue) {
+          // Reuse the locked connection. Each catalogue page starts its own read-only snapshot.
+          const result = await context.resolveCheckoutCatalogue(context.config, { async run(work) {
+            await heldSession.query('BEGIN');
+            draftTransaction = true;
+            const value = await work(heldSession);
+            await heldSession.query('COMMIT');
+            draftTransaction = false;
+            return value;
+          } });
+          if (!result.ok) return result;
+          context = { ...context, quoteProducts: result.value.products };
+        }
       }
       // The intent is opened after destination, stock hold and provisional activation.
       // Only a completed checkout can bypass resuming those installation-bound steps.
@@ -367,11 +388,12 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         const admitted = await admitRepeat(draftSession, context, key);
         if (!(priorOrder.status === 'pending_payment' || paidStatuses.includes(priorOrder.status)) || !await isInitialCheckoutOrder(draftSession,priorOrder.id)) return refused('starter_checkout_not_payable');
         // A limited repeat still learns that its order exists, without a new link.
-        if (!admitted || priorOrder.status !== 'pending_payment') return { ...success(present(priorOrder)),replayed: true };
-        const issued = await continuationToken(draftSession, priorOrder.id);
+        if (!admitted || priorOrder.status !== 'pending_payment') return { ...await checkoutStatus(present(priorOrder), draftSession), replayed: true };
+        await releaseDraftSession();
+        const issued = await continuationToken(db, priorOrder.id);
         if (issued.refusal) return issued.refusal;
         const paymentHandoff = await readActiveCardHandoff(
-          draftSession,
+          db,
           paymentRail,
           priorOrder.id,
           priorOrder.client_id,
@@ -398,9 +420,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         if (!matchesExpectedTotal(expectedTotal, total))
           return refused('starter_quote_price_changed');
       }
-      if (!prior && offer.cart.mode === 'subscription'
-        && (context.config.purchase.taxBasis === 'tax_exclusive'
-          || payload.disclosureVersion !== undefined || payload.renderedDisclosure !== undefined)) {
+      if (!prior && offer.cart.mode === 'subscription') {
+        if (!observed.projection.renewalSchedule) return refused('starter_quote_refresh_required');
         const locales: readonly Locale[] = typeof payload.locale === 'string' && isConfiguredLocale(payload.locale, context.config.market)
           ? [payload.locale] : context.config.market.locales;
         const allowedDisclosures = new Set<string>();
@@ -469,6 +490,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       const pricingMode = context.config.purchase.taxBasis === 'tax_exclusive' ? 'net_fixed' as const : 'gross_fixed' as const;
       quoteSnapshot.quote.context = {
         ...(quoteSnapshot.quote.context ?? {}),
+        renewalScheduleRevision: observed.projection.renewalSchedule!.revision,
+        renewalLegalRevision: context.config.legal.revision.trim() || 'v1',
         termsDisclosure: {
           disclosureVersion: validatedDisclosure.disclosureVersion,
           renderedDisclosure: validatedDisclosure.renderedDisclosure,
@@ -506,9 +529,13 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       const orderId = priorOrder?.id ?? createdDraft!.orderDraft.orderId.slice(6);
       created = { id: orderId, fresh: !priorOrder };
       draftTransaction = false;
-      await releaseDraftSession();
-      const current = await readOrder(orderId);
-      if (!current || !await isInitialCheckoutOrder(db, current.id) || !(current.status === 'pending_payment' || paidStatuses.includes(current.status))) return refused('starter_checkout_not_payable');
+      // Keep the key lock through the independently committed local steps. A concurrent
+      // submit must see the intent or a genuinely interrupted draft, never race the hold.
+      const lockedCheckout = createPostgresNativeCheckoutHostPort(session);
+      const current = await lockedCheckout.readOrder(orderId);
+      if (!current || !await isInitialCheckoutOrder(session, current.id) || !(current.status === 'pending_payment' || paidStatuses.includes(current.status))) return refused('starter_checkout_not_payable');
+      // Payment may settle while an interrupted draft is being resumed. Never reopen its intent.
+      if (paidStatuses.includes(current.status)) return { ...await checkoutStatus(present(current), session), replayed: !created.fresh };
       const quoteContext = isRecord(quoteSnapshot.quote.context)
         ? (quoteSnapshot.quote.context as Record<string, unknown>)
         : undefined;
@@ -516,11 +543,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         ? quoteContext.taxCalculationId
         : null;
       if (taxCalcId && quote.mode !== 'subscription') {
-        await recordPendingTaxTransaction(db, orderId, taxCalcId);
+        await recordPendingTaxTransaction(session, orderId, taxCalcId);
       }
       // Replayed registration compares the original immutable address before returning it.
-      await destinations.registerOrder({ idempotencyKey: `${key}:destination`, orderId, address: shipping, now: new Date().toISOString() });
-      const stock = createPostgresFulfillmentStockSyncPort(db, { sourceKey: source(context), readLocalInventoryStock: async () => [] });
+      await createPostgresDestinationPort(session).registerOrder({ idempotencyKey: `${key}:destination`, orderId, address: shipping, now: new Date().toISOString() });
+      const stock = createPostgresFulfillmentStockSyncPort(session, { sourceKey: source(context), readLocalInventoryStock: async () => [] });
       writingStock = true;
       for (const line of quote.lines) {
         const configuredQuantity = context.config.purchase.stock.quantities[line.sku];
@@ -532,15 +559,19 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         }, inventoryClass: 'sellable', lastSyncedAt: context.config.purchase.stock.collectedAt, staleAfter: context.config.purchase.stock.staleAfter });
       }
       writingStock = false;
-      const items = await checkoutHost.readOrderItems(orderId);
-      await reservations.reserveOrderItems({ idempotencyKey: `${key}:hold`, orderId, stockSourceKey: source(context),
+      const items = await lockedCheckout.readOrderItems(orderId);
+      const holdDeadline = new Date(current.created_at).getTime() + context.config.purchase.reservationMinutes * 60 * 1000;
+      const held = await createPostgresPurchaseReservationPort(session).reserveOrderItems({ idempotencyKey: `${key}:hold`, orderId, stockSourceKey: source(context),
         items: items.map(item => ({ orderItemId: item.id, skuId: item.sku_id, quantity: item.quantity })),
-        paymentStatus: 'created', expiresAt: new Date(new Date(current.created_at).getTime() + context.config.purchase.reservationMinutes * 60 * 1000).toISOString(), now: new Date().toISOString() });
-      if (quote.mode === 'subscription') await subscriptionHost.declareProvisionalActivation({
+        paymentStatus: 'created', expiresAt: new Date(holdDeadline).toISOString(), now: new Date().toISOString() });
+      // Replaying an interrupted creation returns the original holds with their current states and deadline.
+      if (Date.now() >= holdDeadline || held.reservations.length !== items.length
+        || held.reservations.some(item => item.status !== 'reserved')) return refused('starter_checkout_not_payable');
+      if (quote.mode === 'subscription') await createPostgresNativeCheckoutSubscriptionPort(session).declareProvisionalActivation({
         idempotencyKey: `${key}:declare`, orderId, cadenceDays: quote.cadenceDays!, now: new Date().toISOString() });
       let paymentHandoff: { kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | undefined;
       if (paymentRail && current.status === 'pending_payment') {
-        const openedIntent = await paymentRail.control.createIntent({
+        const openedIntent = await paymentRail.controlFor(session).createIntent({
           idempotencyKey: `${key}:intent`,
           targetKind: 'one_time_order',
           orderId,
@@ -550,6 +581,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           metadata: {},
           at: new Date().toISOString(),
         });
+        await releaseDraftSession();
         const priorAttempt = await paymentRail.readAttempt(openedIntent.id);
         if (!priorAttempt) {
           const { execution, attempt } = await paymentRail.execute({
@@ -586,8 +618,9 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           );
         }
       } else {
-        await checkoutHost.openSettlementIntent({
+        await lockedCheckout.openSettlementIntent({
           idempotencyKey: `${key}:intent`, orderId, channelKey, amountMinor: quote.totalMinor, currency: quote.currency, now: new Date().toISOString() });
+        await releaseDraftSession();
       }
       let recoveryToken: string | undefined;
       if (created.fresh && current.status === 'pending_payment') {
@@ -613,7 +646,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       // uncertain/in-flight provider dispatch; SQL abandonment compensation also refuses in-flight attempts.
       const reason = !writingStock && isRecord(error) ? error.reason ?? (isRecord(error.details) ? error.details.reason : undefined) : undefined;
       if (created?.fresh && reason !== 'provider_attempt_in_flight' && reason !== 'provider_dispatch_uncertain') {
-        await compensation.cancelAbandonedOrder({ idempotencyKey: `${key}:compensate`, orderId: created.id,
+        await createPostgresAbandonedCheckoutCompensationPort(draftSession ?? db).cancelAbandonedOrder({ idempotencyKey: `${key}:compensate`, orderId: created.id,
           reason: ['journey_consumed', 'checkout_journey_consumed'].includes(String(reason)) ? 'checkout_journey_consumed' : 'checkout_failed_before_dispatch' });
       }
       if (writingStock) return refused(error instanceof FulfillmentStockReplayConflictError ? 'starter_command_conflict' : 'starter_purchase_unavailable');
@@ -625,6 +658,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       await setTimeout(Math.max(0, context.config.purchase.responseFloorMs - (performance.now() - started)));
     }
   };
+  actions['checkout.create'].readsCheckoutReceipt = true;
   /** Continue or abandon the order under a checkout key without re-sending its details.
    * A guest is authorised by the key value alone; a signed-in key is derived from the principal. */
   actions['checkout.continuation'] = async (payload, context) => {
@@ -671,7 +705,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       throw error;
     }
     const initial = await isInitialCheckoutOrder(session, order.id);
-    if (initial && paidStatuses.includes(order.status)) return action === 'resume' ? { ...success(present(order)), replayed: true } : refused('starter_checkout_paid');
+    if (initial && paidStatuses.includes(order.status)) return action === 'resume' ? { ...await checkoutStatus(present(order), session), replayed: true } : refused('starter_checkout_paid');
     const payable = initial && order.status === 'pending_payment';
     if (action === 'resume') {
       if (!payable) return refused('starter_checkout_not_payable');
@@ -724,11 +758,17 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     return refused(paidStatuses.includes(current?.status) ? 'starter_checkout_paid'
       : current?.status === 'pending_payment' ? 'starter_checkout_not_abandonable' : 'starter_checkout_not_payable');
   }
+  // Only call after authorizing the order. Replays use the already locked connection. A paid order can still be waiting
+  // for its reusable method, or for the saved agreement to finish attaching the renewal terms.
+  async function checkoutStatus(order: { orderRef: string; status: string }, executor: Pick<PoolClient, 'query'> = db) {
+    if (!paidStatuses.includes(order.status)) return success(order);
+    return success({ ...order, ...await paidOrderState(executor, order.orderRef) });
+  }
   actions['checkout.read'] = async (payload, context) => {
     if (!only(payload, ['orderRef', 'token'])) return refused('starter_input_invalid');
     if (context.actor.customerRef && payload.token === undefined) {
       const order = await authorizedOrder(payload, context);
-      return order ? success(present(order)) : refused('starter_order_not_found');
+      return order ? checkoutStatus(present(order)) : refused('starter_order_not_found');
     }
     if (!token(payload.token)) return refused('starter_recovery_unavailable');
     const inspected = await recovery.tokens.inspect(payload.token);
@@ -739,7 +779,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (inspected.tokenState === 'revoked') return refused('starter_recovery_unavailable');
     if (inspected.tokenState === 'expired') return refused('starter_recovery_expired');
     if (inspected.status === 'cancelled') return success({ status: 'cancelled', orderRef: inspected.orderId });
-    if (inspected.tokenState === 'order_not_recoverable' && paidStatuses.includes(inspected.status)) return success({ status: 'paid', orderRef: inspected.orderId });
+    if (inspected.tokenState === 'order_not_recoverable' && paidStatuses.includes(inspected.status)) return checkoutStatus({ status: 'paid', orderRef: inspected.orderId });
     if (inspected.status === 'expired' && inspected.tokenState !== 'revoked') return success({ status: 'expired', orderRef: inspected.orderId });
     if (inspected.tokenState !== 'active' || inspected.status !== 'pending_payment') return refused('starter_recovery_unavailable');
     const order = await authorizedOrder(payload, context);
@@ -752,7 +792,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         if (rechecked.tokenState === 'revoked') return refused('starter_recovery_unavailable');
         if (rechecked.tokenState === 'expired') return refused('starter_recovery_expired');
         if (rechecked.status === 'cancelled') return success({ status: 'cancelled', orderRef: rechecked.orderId });
-        if (rechecked.tokenState === 'order_not_recoverable' && paidStatuses.includes(rechecked.status)) return success({ status: 'paid', orderRef: rechecked.orderId });
+        if (rechecked.tokenState === 'order_not_recoverable' && paidStatuses.includes(rechecked.status)) return checkoutStatus({ status: 'paid', orderRef: rechecked.orderId });
         if (rechecked.status === 'expired') return success({ status: 'expired', orderRef: rechecked.orderId });
       }
       return refused('starter_recovery_unavailable');
@@ -793,7 +833,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           stockSourceKey: source(context), templateId: `starter:${context.config.id}` });
       }
       const updated = await readOrder(order.id);
-      return { ...success({ ...present(updated!), ...(renewalAttachment ? { renewalAttachment } : {}) }), replayed: attempt.replayed };
+      return { ...success({ ...present(updated!), ...(renewalAttachment ? { renewalAttachment } : {}),
+        ...(renewalAttachment === 'pending' ? { activationPending: true } : {}) }), replayed: attempt.replayed };
     } catch (error) { return failure(error); }
   };
   actions['subscription.address'] = async (payload, context) => {

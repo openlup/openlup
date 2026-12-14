@@ -10,7 +10,9 @@ import { createApplication } from '../host/server.ts';
 import type { SchemaStoreOperation, StoreOperation } from '../host/store-operations.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import type { ActionResult, Operation } from '../shared/api.ts';
-import { isOperationValue, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
+import { fixtureQuote } from '../host/fixture-quote.ts';
+import { createCheckoutReview, isOfferQuoteView } from '../shared/checkout-review.ts';
+import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 
 const config = selectConfiguration();
 const commandKey = 'store-proposal-test-1234';
@@ -152,6 +154,84 @@ test('internal quotes check the serialized public response before returning a va
   assert.deepEqual((await action(operation.name)).body, { ok: false, code: 'starter_response_invalid' });
   bindings.actions['offer.validate'] = async () => undefined as unknown as typeof preview;
   assert.deepEqual(await action(operation.name), { status: 503, body: { ok: false, code: 'starter_dependency_unavailable' } });
+});
+
+// Checkout recipe. An adopter can copy this operation into owned/host-mount.ts
+// and register it in storeOperations. The starter exposes no upsell by default.
+type BumpInput = OperationInput<'offer.validate'> & { bumpSku: string };
+type BumpResult = { cart: BumpInput['cart']; quote: OperationValue<'offer.validate'> };
+const orderBump: StoreOperation<BumpInput, BumpResult> = {
+  name: 'store.orderBump', admission: 'public', quotes: true,
+  parseInput({ bumpSku, ...input }) {
+    const parsed = operationTypes['offer.validate'].input.safeParse(input);
+    if (!parsed.success || parsed.data.cart.mode !== 'one_time' || typeof bumpSku !== 'string' || !bumpSku) return;
+    return { ...parsed.data, bumpSku };
+  },
+  async handler({ bumpSku, ...input }, _actor, context) {
+    const catalogue = await context.readCatalogue();
+    if (!catalogue.ok) return catalogue;
+    const product = catalogue.value.find(item => item.sku === bumpSku);
+    if (!product?.permittedPurchaseModes.includes('one_time')) return { ok: false, code: 'purchase_mode_unavailable' };
+    const lines = input.cart.lines.map(line => ({ ...line }));
+    const found = lines.find(line => line.sku === bumpSku);
+    if (found) found.quantity += 1;
+    else lines.push({ sku: bumpSku, quantity: product.minQuantity ?? 1 });
+    const cart = { ...input.cart, lines };
+    const result = await context.quote({ ...input, cart });
+    return result.ok ? { ok: true, value: { cart, quote: result.value } } : result;
+  },
+};
+
+test('a store.orderBump proposal needs a fresh quote and consent before checkout', async t => {
+  const bindings = pendingBindings();
+  const observations: unknown[] = [];
+  bindings.authenticate = async () => ({ customerRef: null, operatorRef: null, requesterKey: 'b'.repeat(64) });
+  bindings.actions['offer.validate'] = async input => {
+    observations.push(input);
+    return fixtureQuote(config, input.cart, Date.now());
+  };
+  let creates = 0;
+  bindings.actions['checkout.create'] = async () => { creates++; return { ok: false, code: 'unexpected_create' }; };
+  const { action } = await host(t, [orderBump], bindings);
+  const input = { ...quoteInput, city: 'Portland', postalCode: '97205', subdivisionCode: 'OR' };
+  const extra = config.offer.products[1]!.sku;
+  let revision = 0;
+  const review = createCheckoutReview({
+    currency: config.market.currency, bindCheckoutScope: false, requireDisclosure: false, revalidateOneTime: false,
+    disclosure: { locale: config.market.defaultLocale, legalRevision: config.legal.revision,
+      money: String, cancelPath: '/account#subscriptions' },
+    isQuote: isOfferQuoteView, isActive: () => true,
+    validate: async request => (await action('offer.validate', request)).body,
+    render(view) { if (view.kind === 'ready') revision = view.revision; }, onStateChange() {}, onClear() {},
+  });
+  t.after(() => review.dispose());
+  await review.refresh(input);
+  review.markPresented(revision);
+  review.setConsent(revision, true);
+  const before = await review.prepare(input, 'one_time');
+  assert.ok(before?.expectedTotal);
+  const { status, body } = await action(orderBump.name, { ...input, bumpSku: extra });
+  assert.equal(status, 200);
+  assert.ok(body.ok);
+  const { cart, quote } = body.value;
+  assert.deepEqual(cart.lines, [...input.cart.lines, { sku: extra, quantity: 1 }]);
+  assert.partialDeepStrictEqual(observations.at(-1), { ...input, cart });
+  assert.notDeepEqual(quote.expectedTotal, before.expectedTotal);
+  assert.deepEqual(await review.prepare(input, 'one_time'), before); // Declining changes nothing.
+
+  const accepted = { ...input, cart };
+  const earlier = revision;
+  await review.refresh(accepted);
+  assert.notEqual(revision, earlier);
+  assert.deepEqual(observations.at(-1), observations.at(-2));
+  review.markPresented(revision);
+  review.setConsent(earlier, true);
+  assert.equal(await review.prepare(accepted, 'one_time'), null);
+  review.setConsent(revision, true);
+  assert.deepEqual((await review.prepare(accepted, 'one_time'))?.expectedTotal, quote.expectedTotal);
+  assert.equal((await action(orderBump.name, { ...input, bumpSku: 'unknown' })).body.ok, false);
+  assert.equal((await action(orderBump.name, { ...input, bumpSku: extra, expectedTotal: before.expectedTotal })).status, 400);
+  assert.equal(creates, 0);
 });
 
 async function previewQuote() {

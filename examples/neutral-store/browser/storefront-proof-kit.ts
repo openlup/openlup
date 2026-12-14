@@ -19,7 +19,7 @@ import { createInterface } from 'node:readline';
 import type { APIRequestContext, Page } from '@playwright/test';
 import pg from 'pg';
 import {
-  createPageHandle, createPostgresStorefrontObserver, serializeStorefrontVerdict, storefrontScenarios,
+  createPageHandle, createPostgresStorefrontObserver, hasStorefrontPurchaseEvidence, serializeStorefrontVerdict, storefrontScenarios,
   type PageHandle, type StorefrontObserver, type StorefrontScenario,
 } from '@openlup/platform/storefront/testing';
 import {
@@ -257,6 +257,26 @@ async function buildShippedProofFromConfigurations(configurations: Record<string
   });
 }
 
+// The opt-in proof buys the same SKU in both modes and a second one-time SKU.
+// Keep the original one-time and subscription links for all other scenarios.
+export async function checkoutProofFile(file: StorefrontProofFile, config: StoreConfig): Promise<StorefrontProofFile> {
+  if (config.offer.purchaseSelectionVersion !== 2) return file;
+  const entries = file.routes?.selectionEntry;
+  const [a, b] = config.offer.products;
+  const { selectionEntryPath } = await import('../shared/selection-entry.ts');
+  if (!entries?.per_line && (!a || !b)) throw new Error('Declare routes.selectionEntry.per_line for a custom mixed checkout proof.');
+  const subscription = entries?.per_line ?? selectionEntryPath(config.market.defaultLocale, {
+    schemaVersion: 2, configuration: config.id,
+    subscription: { offerVersion: 'classic', cadenceDays: config.offer.defaultCadenceDays },
+    lines: [
+      { lineKey: 'a', mode: 'subscription', sku: a!.sku, quantity: 1 },
+      { lineKey: 'b', mode: 'one_time', sku: a!.sku, quantity: 1 },
+      { lineKey: 'c', mode: 'one_time', sku: b!.sku, quantity: 1 },
+    ],
+  });
+  return { ...file, routes: { ...file.routes, selectionEntry: { ...entries, subscription } } };
+}
+
 async function buildLocalShippedProof(): Promise<StorefrontProofFile> {
   return await buildShippedProofFromConfigurations(await readLocalStoreConfigurations());
 }
@@ -486,6 +506,15 @@ export const starterSandboxOutcomes: Readonly<Record<string, 'captured' | 'refus
   settled: 'captured',
   settled_after_pending: 'captured',
 });
+const purchaseOutcomes = ['quote_disclosures', 'quote_price_changed', 'activation_pending'] as const;
+export function needsPurchaseProbe(id: string): boolean {
+  const scenario = storefrontScenarios.find(item => item.id === id);
+  return scenario?.requires.outcomes.some(outcome => purchaseOutcomes.some(name => name === outcome)) === true;
+}
+
+export function postgresProofOutcomes(checkout = false): string[] {
+  return [...Object.keys(starterSandboxOutcomes), ...(checkout ? purchaseOutcomes : [])];
+}
 // The fixture runner settles between payment-form polls, captures the existing attempt after card return, and drives pre-checkout outcomes.
 export const fixtureOutcomes = [...Object.keys(starterSandboxOutcomes), 'activation_pending', 'settled_after_element_return', ...nonPaymentOutcomes];
 /** The outcome the driver produces through its late answer, never by a page click. */
@@ -507,8 +536,9 @@ export type ElementCounter = { locator: (selector: string) => { count(): Promise
  * does not declare that outcome.
  */
 export function createStarterOutcomeDriver(page: Pick<PageHandle, 'find' | 'perform'>,
-  options: { readonly timeoutMs: number; readonly counter: ElementCounter; readonly lateAnswer?: (subject: string) => Promise<void> }) {
-  const capabilities = Object.keys(starterSandboxOutcomes).filter(outcome => outcome !== lateOutcome || options.lateAnswer !== undefined);
+  options: { readonly timeoutMs: number; readonly counter: ElementCounter; readonly lateAnswer?: (subject: string) => Promise<void>;
+    readonly purchase?: (outcome: string, subject: string) => Promise<void> }) {
+  const capabilities = postgresProofOutcomes(options.purchase !== undefined).filter(outcome => outcome !== lateOutcome || options.lateAnswer !== undefined);
   return {
     capabilities,
     async produce(outcome: string, context?: { readonly subject: string }): Promise<void> {
@@ -516,6 +546,9 @@ export function createStarterOutcomeDriver(page: Pick<PageHandle, 'find' | 'perf
         throw refusal('starter_storefront_outcome_undeclared', 'outcome driver', `The runner asked for the outcome ${JSON.stringify(outcome)}.`,
           `The starter's sandbox driver declares only ${capabilities.join(', ')}, so the runner never admits a scenario needing another outcome.`,
           'Run the scenario with an outcome driver that declares this outcome.', proofRecheck);
+      }
+      if (purchaseOutcomes.some(name => name === outcome) && options.purchase) {
+        return options.purchase(outcome, context?.subject ?? '');
       }
       if (outcome === lateOutcome) {
         await options.lateAnswer!(context?.subject ?? '');
@@ -864,6 +897,11 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
     [harness.catalogueVersion === 1, 'catalogue_version_mismatch', `catalogue version ${harness.catalogueVersion}, expected 1`],
   ];
   for (const [holds, reason, detail] of checks) if (!holds) return red(reason, detail);
+  if (tier === 'postgres_sandbox' && expected.declared.includes('activation_pending')
+    && needsPurchaseProbe(found.scenario) && found.result === 'passed'
+    && (!hasStorefrontPurchaseEvidence(found) || found.purchaseEvidence?.client !== (proofOwnsCheckout(run.proof) ? 'owned' : 'managed'))) {
+    return red('purchase_evidence_mismatch', 'The recorded quote, display, payment or acceptance evidence is missing or inconsistent.');
+  }
   const ownership = storefrontOwnershipFinding(found, run.proof);
   if (ownership) return { ok: false, reason: ownership.code, detail: ownership.observed, refusal: ownership };
   if (proofOwnsCheckout(run.proof) && expected.result !== 'not_run' &&
@@ -1036,11 +1074,11 @@ async function finalStorefrontBuild(root: string, proof: StorefrontProof, static
  */
 export async function storefrontProofReport(root: string, tag: string, options: {
   proof: StorefrontProof; identity?: BuildIdentity; staticRoot?: string; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
-  tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean;
+  tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean; checkout?: boolean;
 }): Promise<{ exitCode: 0 | 1; text: string; verdictFiles: string[] }> {
   const { proof, tier = defaultTier, widths = storefrontProofWidths(tier, proof.proofFile.widths) } = options;
   const manifest = await readStorefrontRunManifest(root, tag, tier);
-  const declared = tier === 'fixture_preview' ? fixtureOutcomes : Object.keys(starterSandboxOutcomes);
+  const declared = tier === 'fixture_preview' ? fixtureOutcomes : postgresProofOutcomes(options.checkout);
   const entries: Array<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }> = [];
   const verdictFiles: string[] = [];
   const problems: string[] = [];
@@ -1051,7 +1089,8 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   }
   for (const scenario of options.scenarios) {
     for (const width of widths) {
-      const recheck = tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width) : proofRecheck;
+      const recheck = tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width)
+        : options.checkout ? 'Run npm run proof:postgres -- --checkout.' : proofRecheck;
       // The latest entry wins; the root test project's library has no findLast.
       const run = [...manifest].reverse().find(item => item.scenario === scenario.id && item.width === width
         && (item.configuration ?? proof.proofFile.configurations[0]) === proof.configuration);

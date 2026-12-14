@@ -704,7 +704,10 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./storefront/testing` | `createPageHandle` | experimental | no |
 | `./storefront/testing` | `createPostgresStorefrontObserver` | experimental | no |
 | `./storefront/testing` | `evaluateStorefrontFlow` | experimental | no |
+| `./storefront/testing` | `hasStorefrontPurchaseEvidence` | experimental | no |
 | `./storefront/testing` | `purchaseContinuationFlow` | experimental | no |
+| `./storefront/testing` | `readPostgresStorefrontPurchase` | experimental | no |
+| `./storefront/testing` | `readPostgresStorefrontRenewal` | experimental | no |
 | `./storefront/testing` | `runStorefrontScenario` | experimental | no |
 | `./storefront/testing` | `serializeStorefrontVerdict` | experimental | no |
 | `./storefront/testing` | `storefrontFixtureStates` | experimental | no |

@@ -1024,6 +1024,18 @@ test('a paid read that awaits activation names the pending activation without th
   assert.deepEqual(payment.kind === 'paid_pending_activation' && [payment.anchor, payment.copy], ['paid_pending_activation', false]);
 });
 
+for (const pending of [true, false]) {
+  test(`recovery reload reports the current paid activation state without another payment (pending=${pending})`, async t => {
+    const { flow, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: original, token: 'token-1' },
+      replies: { 'checkout.recovery': [recovery({ terminalStatus: 'paid', recoverable: false,
+        ...(pending ? { activationPending: true } : {}) })] } });
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, pending ? 'paid_pending_activation' : 'paid');
+    assert.deepEqual(ops(), ['checkout.recovery']);
+  });
+}
+
 test('a reply that arrives after disposal changes nothing and sends nothing', async t => {
   let release!: (value: ActionResult) => void;
   const { flow, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: latest, token: 'token-1' }, replies: {

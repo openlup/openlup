@@ -10824,6 +10824,49 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "checkout-purchase-selection",
+        "path": "db/platform/migrations/20261207140008_checkout_purchase_selection.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_create_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
+            "beforeSha256": "afae8fd8109a27385edeeb66eea349971c8818b1e1a3d01bba28c5d3da845f8d",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_register_renewal_purchase(uuid,jsonb)",
+            "beforeSha256": "913c341b175bdc5ece7706e03f1c332b3ee6eb6d0f6aec4b5455a2dbb372ab96",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_register_renewal_purchase_with_shipping(uuid,jsonb)",
+            "beforeSha256": "db366a12627a2c0ba7c593dd90795f057804b504670ba149084f887ad8c11111",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_complete_renewal_attachment(uuid)",
+            "beforeSha256": "0d971116011a858c66740dd58fa76c4503682beb84b3931bd175ee6bc07af762",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_bound_obligations_v2(uuid)",
+            "beforeSha256": "8dce7c65375af47efa9156922b996e075bd7336b90f48f0ada537f3cda7df5bf",
+            "searchPath": "pg_catalog, public, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_renewal_registration__purchase_selection(public.commerce_orders,jsonb)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -16142,6 +16185,47 @@
           "signature": "public.outbox_claim_aggregate_batch(text,uuid,text[],text[],integer,integer,integer)",
           "beforeSha256": null,
           "afterSha256": "01acd089ac20b677304c2af2ead5a16c4743a0f4840cf07d125dc64a2c3c3f2b"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140008_checkout_purchase_selection.sql",
+      "sha256": "097e1664ba12789ca9c9a6d9bb42ab3ee8f941017f06c3df21b8dff81cf87b33",
+      "functions": [
+        {
+          "signature": "public.commerce_create_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
+          "beforeSha256": "afae8fd8109a27385edeeb66eea349971c8818b1e1a3d01bba28c5d3da845f8d",
+          "afterSha256": "289a8e51bc12465bbd59ce17e1c7a9dad51e84b830c66d8929e9e6455b894199"
+        },
+        {
+          "signature": "public.subscription_register_renewal_purchase(uuid,jsonb)",
+          "beforeSha256": "913c341b175bdc5ece7706e03f1c332b3ee6eb6d0f6aec4b5455a2dbb372ab96",
+          "afterSha256": "440fa161e143d23e5060402edea5a972351f79c5bab3fd0c0cb36b5e19c5bdae"
+        },
+        {
+          "signature": "public.subscription_register_renewal_purchase_with_shipping(uuid,jsonb)",
+          "beforeSha256": "db366a12627a2c0ba7c593dd90795f057804b504670ba149084f887ad8c11111",
+          "afterSha256": "b3e1ccc92b9b27dde6b265fc17346bdd4699d44acecc1d222da8a4716e0ce8d0"
+        },
+        {
+          "signature": "public.subscription_complete_renewal_attachment(uuid)",
+          "beforeSha256": "0d971116011a858c66740dd58fa76c4503682beb84b3931bd175ee6bc07af762",
+          "afterSha256": "ef9c687daceca28c0b5739b53bc4431af496398f685108cb335303c6a11e7f0e"
+        },
+        {
+          "signature": "public.catalog_bound_obligations_v2(uuid)",
+          "beforeSha256": "8dce7c65375af47efa9156922b996e075bd7336b90f48f0ada537f3cda7df5bf",
+          "afterSha256": "5a6bb78d3891ac899c2e28857ca0a83aa2628c2eef317777b2503b01a4a83640"
+        },
+        {
+          "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
+          "beforeSha256": null,
+          "afterSha256": "34c7e3ad5ce0cb9f03a0e20237a9c2da5e19404acee285e257056e2d3299f961"
+        },
+        {
+          "signature": "public.subscription_renewal_registration__purchase_selection(public.commerce_orders,jsonb)",
+          "beforeSha256": null,
+          "afterSha256": "d1093c0ac29e955e92a4e9977e7c73db68bfdf3b730b9318f122a83d03de48c5"
         }
       ]
     }

@@ -42,6 +42,7 @@ export function createPostgresPurchaseRenewalWriter(executor: SubscriptionQueryE
         const id = String(completed.subscriptionId);
         const lines = (await executor.query(`SELECT sku.id AS variant_id,
             sum((item.line->>'quantity')::bigint)::integer AS quantity,(min(item.ordinal)-1)::integer AS sort_order,
+            array_agg(item.ordinal::integer) FILTER (WHERE o.metadata#>'{orderDraftSnapshot,context}' ? 'purchaseSelection') AS renewal_ordinals,
             min((item.line#>>'{unitPriceGross,amountMinor}')::bigint) AS unit_price_minor,
             count(DISTINCT (item.line#>>'{unitPriceGross,amountMinor}')::bigint)::integer AS price_count,
             coalesce((SELECT (role->>'isAddon')::boolean FROM jsonb_array_elements(
@@ -51,6 +52,9 @@ export function createPostgresPurchaseRenewalWriter(executor: SubscriptionQueryE
           CROSS JOIN LATERAL jsonb_array_elements(o.metadata#>'{orderDraftSnapshot,lines}') WITH ORDINALITY item(line,ordinal)
           JOIN public.catalog_skus sku ON sku.sku=item.line->>'sku'
           WHERE s.id=$1::uuid AND s.template_version=1
+            AND (NOT coalesce(o.metadata#>'{orderDraftSnapshot,context}' ? 'purchaseSelection',false)
+              OR EXISTS(SELECT 1 FROM public.subscription_renewal_term_lines t
+                WHERE t.subscription_id=s.id AND t.line_ordinal=item.ordinal))
             AND (NOT EXISTS(SELECT 1 FROM public.subscription_lines WHERE subscription_id=s.id)
               OR (s.price_list_id IS NULL AND s.currency_code IS NULL AND EXISTS(
                 SELECT 1 FROM public.subscription_lines l WHERE l.subscription_id=s.id
@@ -61,7 +65,10 @@ export function createPostgresPurchaseRenewalWriter(executor: SubscriptionQueryE
           console.warn("subscription_template_unavailable", "ambiguous_line_price");
           return;
         }
-        const context = await resolveNativePurchasePriceList(executor, orderId);
+        // At version one the registered terms still hold the original logical
+        // ordinals. Never select one-time units by joining on a repeated SKU.
+        const ordinals = lines.flatMap(line => Array.isArray(line.renewal_ordinals) ? line.renewal_ordinals.map(Number) : []);
+        const context = await resolveNativePurchasePriceList(executor, orderId, ordinals.length ? ordinals : null);
         const contextUpdate = context.priceListId ? `, context AS (
           UPDATE public.subscriptions s SET price_list_id=$3::uuid,currency_code=$4
           FROM eligible e WHERE s.id=e.id AND s.price_list_id IS NULL AND s.currency_code IS NULL
@@ -122,6 +129,9 @@ export async function activateNativePurchaseWithRenewal(executor: SubscriptionQu
   orderId: string; idempotencyKey: string; capturedReference: string; facts: NativeRenewalPurchaseFacts;
   /** Frozen on creation; omission retains the database default of 72 hours. */
   editWindowHours?: number;
+  /** Persist application evidence after paid activation, before publishing renewal terms.
+   * May repeat after acknowledgement loss. Use the original evidence on every retry. */
+  beforeRenewalCompletion?: (subscriptionId: string) => Promise<void>;
 }) {
   if (input.editWindowHours !== undefined && (!Number.isInteger(input.editWindowHours)
     || input.editWindowHours < 1 || input.editWindowHours > 720)) {
@@ -148,6 +158,10 @@ export async function activateNativePurchaseWithRenewal(executor: SubscriptionQu
   if (registrationConflict) throw registrationConflict;
   try {
     if (!registered) return { activation, renewalAttachment: "pending" as const };
+    if (input.beforeRenewalCompletion) {
+      if (typeof activation.subscriptionId !== "string") throw new Error("subscription_activation_not_ready");
+      await input.beforeRenewalCompletion(activation.subscriptionId);
+    }
     await writer.complete(input.orderId);
     return { activation, renewalAttachment: "complete" as const };
   } catch {

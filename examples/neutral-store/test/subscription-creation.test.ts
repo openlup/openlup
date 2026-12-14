@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { configurations } from '../owned/store.config.ts';
 import { assertConfig } from '../shared/config.ts';
-import { createInitialPurchaseActivation } from '../host/acquisition-predecessors.ts';
+import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, retainedQuoteTerms } from '../host/acquisition-predecessors.ts';
 import type { Pool } from 'pg';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 
@@ -28,6 +28,7 @@ for (const editWindowHours of [24, 72]) test(`ordinary and acquisition activatio
     seen.push({ sql, values });
     if (sql.includes('subscription_register_renewal_purchase')) throw new Error('synthetic_registration_unavailable');
     if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 28 }] };
+    if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: 'sandbox', client_id: clientId }] };
     return { rows: [{ response: {} }] };
   } } as unknown as Pool;
   let acquisitionHours: number | undefined;
@@ -42,4 +43,249 @@ for (const editWindowHours of [24, 72]) test(`ordinary and acquisition activatio
   assert.equal(seen.find(call => call.sql.includes('captured_payment_with_edit_window'))?.values?.[3], editWindowHours);
   await activation.activate({ ...input, acceptedQuote: { quote: { context: { acquisitionTerms: {} } } } as unknown as CreateQuoteResponse });
   assert.equal(acquisitionHours, editWindowHours);
+});
+
+const orderId = '00000000-0000-4000-8000-000000000001';
+const clientId = '00000000-0000-4000-8000-000000000002';
+const subscriptionId = '00000000-0000-4000-8000-000000000003';
+const at = new Date(0).toISOString();
+const disclosure = { disclosureVersion: 'terms-v1', renderedDisclosure: 'Original accepted terms', pricingMode: 'gross_fixed', acceptedAt: at };
+function paidInput(promotion: boolean, channel = 'demo-provider') {
+  const quoteLine = { sku: 'A', quantity: 1, unitPriceGross: { amountMinor: 100 }, lineSubtotalGross: { amountMinor: 100 }, catalogFacts: { version: 'catalog_facts_v2' } };
+  const promo = {
+    acquisitionTerms: { sourcePromotionId: 'original', delivery2DiscountBps: 1200 },
+    starterRenewalTerms: {
+      version: 'native.renewal-terms.v1', minimumPayableMinor: 1, normalCadenceDays: [28],
+      linePricing: [{ sku: 'A', quantity: 1, unitAmountMinor: 100, isAddon: false, quoteLine }],
+      starterPack: { schemaVersion: '1', starterIntervalDays: 56, basisTemplateVersion: 1,
+        delivery2: { discountBps: 1200, basisSubtotalMinor: 100, discountMinor: 12 },
+        graduation: { cadenceDays: 28, lines: [{ sku: 'A', qty: 1, sortOrder: 0, isAddon: false, quoteLine }] } },
+    },
+  };
+  return {
+    orderId, clientId, capturedReference: 'paid', currency: 'XXX', settlementChannelKey: channel,
+    acceptedQuote: { quote: { currency: 'XXX', lines: [quoteLine], subtotalGross: { amountMinor: 100 },
+      context: { mode: 'subscription', cadenceDays: 56, termsDisclosure: disclosure, ...(promotion ? promo : {}) },
+    } } as unknown as CreateQuoteResponse,
+    methodFacts: { authorizationRef: 'verified', unattendedChargeAuthorizedAt: at, payerAccountRef: 'owner',
+      methodRef: 'method', methodEvidenceRef: 'evidence' }, stockSourceKey: 'fixture', templateId: 'fixture',
+  };
+}
+
+for (const promo of [true, false]) for (const channel of ['demo-provider', 'sandbox']) {
+  test(`paid activation preserves channel and consent before completion: promo=${promo} channel=${channel}`, async () => {
+    const seen: string[] = [];
+    let evidence: unknown[] | undefined;
+    let facts: Record<string, unknown> | undefined;
+    const db = { async query(sql: string, values?: unknown[]) {
+      if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
+      if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: channel, client_id: clientId }] };
+      if (sql.includes('subscription_register_renewal_purchase')) {
+        facts = JSON.parse(String(values![1]));
+        seen.push('register');
+      }
+      if (sql.includes('subscription_activate_from_captured_payment')) seen.push('activate');
+      if (sql.includes('subscription_terms_acceptance_record')) {
+        evidence = values;
+        seen.push('consent');
+        return { rows: [{ row: { clientId, orderId, subscriptionId, ...disclosure } }] };
+      }
+      if (sql.includes('subscription_complete_renewal_attachment')) seen.push('complete');
+      if (sql.includes('SELECT sku.id')) return { rows: [] };
+      return { rows: [{ response: { subscriptionId } }] };
+    } } as unknown as Pool;
+    const result = await createInitialPurchaseActivation(db).activateWithResult(paidInput(promo, channel));
+    assert.equal(facts?.settlementChannelKey, channel);
+    assert.equal(facts?.methodEvidenceRef, 'evidence');
+    assert.equal(facts?.acquisitionRef, promo ? 'original' : null);
+    assert.deepEqual(result, { subscriptionId, renewalAttachment: 'complete' });
+    assert.deepEqual(evidence, [clientId, orderId, subscriptionId, disclosure.disclosureVersion, disclosure.renderedDisclosure, 'gross_fixed', at]);
+    assert.deepEqual(seen, ['register', 'activate', 'consent', 'complete']);
+  });
+}
+
+test('activation refuses a channel different from the one already settled before recording any fact', async () => {
+  const db = { async query(sql: string) {
+    if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
+    if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: 'demo-provider', client_id: clientId }] };
+    assert.fail('must not write facts for a different channel');
+  } } as unknown as Pool;
+  await assert.rejects(createInitialPurchaseActivation(db).activate(paidInput(true, 'another-provider')),
+    /starter_subscription_settlement_mismatch/);
+});
+
+test('a provider without unattended payments refuses a fresh subscription before opening the order', async () => {
+  const { composePurchaseCapabilities } = await import('../host/purchase-composition.ts');
+  const config = configurations.supplements!;
+  let writes = 0;
+  const query = async (sql: string) => {
+    if (/pg_advisory|commerce_order_draft_receipts/.test(sql)) return { rows: [] };
+    writes++;
+    throw new Error('unexpected write');
+  };
+  const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
+  const actions = composePurchaseCapabilities(db, {} as never, undefined, {} as never, {
+    paymentRail: { provider: 'demo-provider', adapter: {
+      capabilities: { providerKind: 'demo-provider', supportedCurrencies: ['XTS'], unattended: 'unsupported' },
+    } } as never,
+  });
+  const result = await actions['checkout.create']!({
+    locale: 'en', configuration: config.id, email: 'test@example.invalid', firstName: 'Example', lastName: 'Buyer',
+    country: config.market.country, line1: '1 Example Lane', city: 'Example', postalCode: '00000', phone: '00000',
+    termsAccepted: true, termsRevision: config.legal.revision, acquisitionCapability: 'subscription-acquisition.v1',
+    cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: 56,
+      lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] },
+  }, { config, actor: { customerRef: null, operatorRef: null }, commandKey: 'fixture-no-automatic-payments' });
+  assert.deepEqual(result, { ok: false, code: 'purchase_mode_unavailable' });
+  assert.equal(writes, 0);
+});
+
+test('a marked purchase cannot finish attaching without the correct accepted schedule', async () => {
+  const calls: string[] = [];
+  const marked = { renewalScheduleRevision: 'schedule', renewalLegalRevision: 'v1' };
+  const db = { async query(sql: string) {
+    if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
+    if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: 'demo-provider', client_id: clientId }] };
+    if (sql.includes('subscription_terms_acceptance_record')) calls.push('record');
+    if (sql.includes('subscription_complete_renewal_attachment')) calls.push('complete');
+    return { rows: [{ response: { subscriptionId } }] };
+  } } as unknown as Pool;
+  for (const promotion of [true, false]) for (const termsDisclosure of [undefined, disclosure]) {
+    const order = paidInput(promotion);
+    const context = order.acceptedQuote.quote.context as { termsDisclosure?: unknown };
+    Object.assign(context, marked);
+    if (!termsDisclosure) delete context.termsDisclosure;
+    assert.deepEqual(await createInitialPurchaseActivation(db).activateWithResult(order),
+      { subscriptionId, renewalAttachment: 'pending' });
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('reconciliation inspects only this subscription and keeps unrelated legacy purchases eligible', async () => {
+  const { readStarterRenewalIssue } = await import('../host/acquisition-predecessors.ts');
+  const original = { order_id: orderId, client_id: clientId, channel_key: 'demo-provider',
+    settlement_channel_key: 'demo-provider', disclosure, tax_included: true };
+  const saved = [{ orderId, clientId, subscriptionId, ...disclosure }];
+  const check = (row: unknown, acceptances: unknown[] = saved) => readStarterRenewalIssue({ async query(sql: string, values: unknown[]) {
+    assert.match(sql, /^SELECT /u);
+    if (sql.includes('subscription_terms_acceptance_list')) {
+      assert.deepEqual(values, [clientId, orderId, subscriptionId]);
+      return { rows: [{ rows: acceptances }] };
+    }
+    assert.deepEqual(values, [subscriptionId]);
+    return { rows: row ? [row] : [] };
+  } } as unknown as Pool, subscriptionId);
+  const legal = 'a'.repeat(150);
+  const versioned = { ...original, versioned: true, schedule: 'schedule', legal };
+  assert.equal(await check({ ...versioned, disclosure: null }, []), 'subscription_disclosure_required');
+  assert.equal(await check(versioned), 'subscription_disclosure_mismatch');
+  const current = { ...disclosure, disclosureVersion: `rosca-arl-v1:schedule:${legal}`.slice(0, 128) };
+  assert.equal(await check({ ...versioned, disclosure: current }, [{ ...saved[0], ...current }]), null);
+  assert.equal(await check({ ...versioned, legal: 'next', disclosure: current }, [{ ...saved[0], ...current }]),
+    'subscription_disclosure_mismatch');
+  assert.equal(await check(undefined), null);
+  assert.equal(await check(original), null);
+  assert.equal(await check({ ...original, disclosure: null }, []), null);
+  assert.equal(await check({ ...original, disclosure: null, tax_included: false }, []), 'subscription_disclosure_required');
+  assert.equal(await check({ ...original, settlement_channel_key: 'sandbox' }), 'starter_subscription_settlement_mismatch');
+  assert.equal(await check(original, []), 'subscription_disclosure_required');
+  assert.equal(await check(original, [{ ...saved[0], renderedDisclosure: 'Changed' }]), 'subscription_disclosure_mismatch');
+  assert.equal(await check(original, [{ ...saved[0], acceptedAt: new Date(1).toISOString() }]), 'subscription_disclosure_mismatch');
+});
+
+function acceptedMixedPurchase() {
+  const purchase = paidInput(false);
+  const quote = purchase.acceptedQuote.quote;
+  const selection = {
+    schemaVersion: 2, configuration: 'demo-us',
+    lines: [{ lineKey: 'today', sku: 'A', quantity: 1, mode: 'one_time' },
+      { lineKey: 'recurring', sku: 'A', quantity: 1, mode: 'subscription' }],
+    subscription: { offerVersion: 'classic', cadenceDays: 56 },
+  };
+  quote.lines.unshift({ ...quote.lines[0]!, unitPriceGross: { amountMinor: 130, currency: 'XXX' },
+    lineSubtotalGross: { amountMinor: 130, currency: 'XXX' } });
+  quote.subtotalGross.amountMinor = 230;
+  quote.shippingGross = { amountMinor: 0, currency: 'XXX' };
+  const shippingTerms = { version: 'shipping-threshold.v1', currency: 'XXX', freeThresholdMinor: 200, flatMinor: 30 };
+  Object.assign(quote.context!, { purchaseSelection: selection, shippingTerms });
+  return { purchase, selection, shippingTerms };
+}
+
+test('mixed activation uses only the accepted ordinal and re-evaluates the shipping threshold after a one-time unit leaves', async () => {
+  const { purchase, selection, shippingTerms } = acceptedMixedPurchase();
+  const registrations: unknown[] = [];
+  const db = { async query(sql: string, values?: unknown[]) {
+    if (sql.includes('SELECT cadence_days')) return { rows: [{ cadence_days: 56 }] };
+    if (sql.includes('SELECT i.channel_key')) return { rows: [{ channel_key: purchase.settlementChannelKey, client_id: clientId }] };
+    if (sql.includes('subscription_register_renewal_purchase')) registrations.push(JSON.parse(String(values![1])));
+    if (sql.includes('subscription_terms_acceptance_record')) return { rows: [{ row: { clientId, orderId, subscriptionId, ...disclosure } }] };
+    if (sql.includes('SELECT sku.id')) return { rows: [] };
+    return { rows: [{ response: { subscriptionId } }] };
+  } } as unknown as Pool;
+  assert.equal(isAcceptedSubscriptionPurchase(purchase.acceptedQuote), true);
+  for (const freeThresholdMinor of [200, 100]) {
+    shippingTerms.freeThresholdMinor = freeThresholdMinor;
+    assert.equal(await createInitialPurchaseActivation(db).activate(purchase), 'complete');
+    assert.deepEqual(registrations.at(-1), {
+      ...purchase.methodFacts, unattendedChargeAuthorizedAt: '1970-01-01T00:00:00.000000Z',
+      settlementChannelKey: purchase.settlementChannelKey, stockSourceKey: 'fixture', templateId: 'fixture', cadenceDays: 56, currency: 'XXX',
+      shippingAmountMinor: freeThresholdMinor === 200 ? 30 : 0, acquisitionRef: null,
+      renewalTerms: { version: 'native.renewal-terms.v1', shippingTerms },
+      lines: [{ lineOrdinal: 2, sku: 'A', quantity: 1, unitAmountMinor: 100 }],
+    });
+  }
+  const promo = paidInput(true);
+  Object.assign(promo.acceptedQuote.quote.context!, { purchaseSelection: selection });
+  promo.acceptedQuote.quote.lines = purchase.acceptedQuote.quote.lines;
+  assert.throws(() => retainedQuoteTerms(promo.acceptedQuote), /starter_quote_refresh_required/);
+});
+
+test('both webhook detection and paid activation refuse inconsistent v2 snapshots before writing', async () => {
+  const db = { async query() { assert.fail('invalid selection must fail before persistence'); } } as unknown as Pool;
+  for (const mismatch of ['cadence', 'quantity', 'lineKey', 'mode', 'version']) {
+    const { purchase, selection } = acceptedMixedPurchase();
+    if (mismatch === 'cadence') selection.subscription.cadenceDays = 28;
+    if (mismatch === 'quantity') selection.lines[0]!.quantity = 2;
+    if (mismatch === 'lineKey') selection.lines[0]!.lineKey = selection.lines[1]!.lineKey;
+    if (mismatch === 'mode') purchase.acceptedQuote.quote.context!.mode = 'one_time';
+    if (mismatch === 'version') selection.schemaVersion = 3;
+    assert.throws(() => isAcceptedSubscriptionPurchase(purchase.acceptedQuote), /starter_quote_refresh_required/);
+    await assert.rejects(createInitialPurchaseActivation(db).activate(purchase), /starter_quote_refresh_required/);
+  }
+});
+
+test('receipts show the two roles of a repeated SKU in the purchase order, leaving legacy details unchanged', async () => {
+  const { purchaseSummary } = await import('../shared/checkout-browser.ts');
+  const { selection } = acceptedMixedPurchase();
+  const details = { orderRef: orderId, status: 'paid' };
+  assert.deepEqual(purchaseSummary(details, 'en'), { details, lines: [] });
+  assert.deepEqual(purchaseSummary({ ...details, purchaseLines: selection.lines }, 'en'), {
+    details, lines: [{ key: 'today', text: '1 × A — This order only' }, { key: 'recurring', text: '1 × A — Every delivery' }],
+  });
+});
+
+test('operator detail reads both modes of A and the one-time B from the original paid selection only', async () => {
+  const { operatorPurchaseDetail } = await import('../host/native-composition.ts');
+  const { orderResult } = await import('../shared/operator-operation-schemas.ts');
+  const { OMS_CONTROL_PLANE_VERSION, omsControlPlaneActions } = await import('@openlup/platform/commerce');
+  const { purchaseSummary } = await import('../shared/checkout-browser.ts');
+  const { selection } = acceptedMixedPurchase();
+  selection.lines.push({ lineKey: 'extra', sku: 'B', quantity: 1, mode: 'one_time' });
+  const detail = { contractVersion: OMS_CONTROL_PLANE_VERSION, holds: [], operations: [],
+    order: { orderId, status: 'paid', sourceKind: 'native', sourceOrderRef: null, money: null, shipmentStatus: null,
+      activeHoldCount: 0, activeHoldReasons: [], actions: omsControlPlaneActions('paid', 0), createdAt: at, updatedAt: at } } as const;
+  const original = orderResult.parse(detail);
+  let reads = 0;
+  const pool = { async query(_query: string, values: unknown[]) {
+    assert.deepEqual(values, [orderId]);
+    return { rows: [{ id: 'pending', selection: ++reads === 1 ? selection : null }] };
+  } } as unknown as Pool;
+  const shown = orderResult.parse(await operatorPurchaseDetail(pool, original));
+  assert.deepEqual(shown, { ...detail, purchaseLines: selection.lines });
+  assert.deepEqual(purchaseSummary(shown, 'en').lines.map(line => line.text),
+    ['1 × A — This order only', '1 × A — Every delivery', '1 × B — This order only']);
+  assert.deepEqual(await operatorPurchaseDetail(pool, original), detail);
+  const unpaid = orderResult.parse({ ...detail, order: { ...detail.order, status: 'pending_payment' } });
+  assert.equal(await operatorPurchaseDetail(pool, unpaid), unpaid);
+  assert.equal(reads, 2);
 });

@@ -10,6 +10,15 @@ navigation hints; neither establishes behavior, test results or profile availabi
 [HTTP endpoints](HTTP_ENDPOINTS.md) maps HTTP addresses and action names to their hosts and conditions.
 [Subscription workflows](SUBSCRIPTION_WORKFLOWS.md) drills into significant internal paths.
 
+## Trace a checkout
+
+Start with [cart admission](../../examples/neutral-store/shared/offer.ts) and [selection and consent](../../examples/neutral-store/shared/selection-entry.ts).
+Check both [managed checkout](../../examples/neutral-store/client/pages/checkout.ts) and [owned React](../../examples/neutral-store/templates/owned-client/unit/src/checkout.tsx).
+Follow the [server quote](../../examples/neutral-store/host/quote-composition.ts) through [acceptance and replay](../../examples/neutral-store/host/purchase-composition.ts),
+[order persistence](../../packages/platform/src/commerce/server/native-checkout/_checkoutPersistence.ts) and [renewal](../../packages/platform/src/subscriptions/nativePurchaseRenewal.ts).
+Exercise [quote acceptance](../../examples/neutral-store/test/quote-acceptance.test.ts) and [the buyer review](../../examples/neutral-store/browser/checkout-expected-total.spec.ts).
+Run `npm run test:hosted -- tests/postgres/neutralStoreQuote.test.ts` for the database boundary.
+
 <!-- openlup-generated:start -->
 ## Domains
 

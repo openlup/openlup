@@ -26,6 +26,39 @@ Every field at every depth, each parent before its members. A path with `[]` nam
 | `upgrade` | `object`, optional | The version transition claimed by an upgrade rehearsal or survival run. | Recorded by the starter upgrade proof |
 | `upgrade.from` | `string` | The store's predecessor starter version. | Recorded by the starter upgrade proof |
 | `upgrade.to` | `string` | The starter version exercised by this run. | Recorded by the starter upgrade proof |
+| `purchaseEvidence` | `object`, optional | Opt-in observations from an isolated checkout proof, checked together for the selected scenario. | Checked by the runner |
+| `purchaseEvidence.schemaVersion` | `2`, optional | Version 2 binds source keys and modes to an ordered checkout selection. | Checked by the runner |
+| `purchaseEvidence.client` | `"managed" \| "owned"` | The client serving the observed checkout, identified from the installed surface. | Checked by the runner |
+| `purchaseEvidence.purchaseMode` | `"subscription"` | The subscription mode read from the validated quote. | Checked by the runner |
+| `purchaseEvidence.lines` | `object[]` | The items in the validated selection, without buyer or provider data. | Checked by the runner |
+| `purchaseEvidence.lines[].lineKey` | `string`, optional | The stable source key of a version 2 checkout line. | Checked by the runner |
+| `purchaseEvidence.lines[].mode` | `"one_time" \| "subscription"`, optional | Whether this version 2 line recurs after the first order. | Checked by the runner |
+| `purchaseEvidence.lines[].sku` | `string` | The catalogue SKU from the quote. | Checked by the runner |
+| `purchaseEvidence.lines[].quantity` | `number` | The positive integer quantity for this SKU. | Checked by the runner |
+| `purchaseEvidence.cadenceDays` | `number` | The positive initial interval in days returned by the quote. | Checked by the runner |
+| `purchaseEvidence.currency` | `string` | The three-letter currency in which all observed totals must agree. | Checked by the runner |
+| `purchaseEvidence.quotedMinor` | `number` | The total returned by the server, in minor units. | Checked by the runner |
+| `purchaseEvidence.displayedMinor` | `number` | The matching total confirmed against the visible payable amount. | Checked by the runner |
+| `purchaseEvidence.consentRequired` | `boolean` | Whether checkout required explicit consent to the displayed terms. | Checked by the runner |
+| `purchaseEvidence.previousQuotedMinor` | `number`, optional | The total before the price change, in minor units. | Checked by the runner |
+| `purchaseEvidence.previousDisplayedMinor` | `number`, optional | The previous payable amount confirmed on the page before consent. | Checked by the runner |
+| `purchaseEvidence.submittedMinor` | `number`, optional | The expected amount on the actual order request, in minor units. | Checked by the runner |
+| `purchaseEvidence.orderMinor` | `number`, optional | The order total read back from PostgreSQL, in minor units. | Checked by the runner |
+| `purchaseEvidence.settledMinor` | `number`, optional | The settled intent amount read back from PostgreSQL, in minor units. | Checked by the runner |
+| `purchaseEvidence.pendingCaptures` | `number`, optional | The number of captured payments before activation completed. | Checked by the runner |
+| `purchaseEvidence.completedCaptures` | `number`, optional | The number of captured payments after the original activation was repaired. | Checked by the runner |
+| `purchaseEvidence.activations` | `number`, optional | The number of active subscriptions attached to the original order after repair. | Checked by the runner |
+| `purchaseEvidence.acceptances` | `number`, optional | The number of acceptances for the order, client and activated subscription after repair. | Checked by the runner |
+| `purchaseEvidence.termsMatch` | `boolean`, optional | Whether the accepted disclosure matches the quote, including the amounts and schedule of both observed renewals for mixed purchases. | Checked by the runner |
+| `purchaseEvidence.renewals` | `object[]`, optional | The two renewal orders following a mixed purchase, ordered by cycle. | Checked by the runner |
+| `purchaseEvidence.renewals[].cycle` | `2 \| 3` | The cycle number following the initial purchase. | Checked by the runner |
+| `purchaseEvidence.renewals[].lines` | `object[]` | The products on the persisted renewal order, one row per recurring SKU. | Checked by the runner |
+| `purchaseEvidence.renewals[].lines[].sku` | `string` | The SKU read back from the renewal order. | Checked by the runner |
+| `purchaseEvidence.renewals[].lines[].quantity` | `number` | The number of units on the renewal order. | Checked by the runner |
+| `purchaseEvidence.renewals[].quotedMinor` | `number` | The amount confirmed for this cycle before the initial purchase, in minor units. | Checked by the runner |
+| `purchaseEvidence.renewals[].settledMinor` | `number` | The amount settled for this renewal in the original currency, in minor units. | Checked by the runner |
+| `purchaseEvidence.renewals[].captures` | `number` | The number of captures for this renewal order. | Checked by the runner |
+| `purchaseEvidence.renewals[].cadenceDays` | `number` | The observed renewal interval in days, checked against the confirmed plan. | Checked by the runner |
 | `runId` | `string` | The run id, as supplied by the caller and checked by the runner against `^[A-Za-z0-9-]{8,40}$`; it names the run subjects. The runner does not check that it is unique. | Checked by the runner |
 | `completedAt` | `string` | When the runner finished the verdict: the caller's `clock.now()`, checked to be integer milliseconds up to the end of the year 9999 and written as a UTC instant (`YYYY-MM-DDTHH:mm:ss.sssZ`). "Newest" means the latest `completedAt`, never a file time. | Computed by the runner |
 | `scenario` | `string` | The id of the scenario that ran, checked by the runner: a `storefrontScenarios` id, or the id of a scenario object the caller passed and the runner found well shaped. | Checked by the runner |

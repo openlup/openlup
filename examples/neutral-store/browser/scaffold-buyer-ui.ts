@@ -116,16 +116,19 @@ export async function assertViewportReflow(page: Page, width: number): Promise<v
           parent = parent.parentElement;
         }
         const isControl = el.matches('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled)');
-        if (isControl && rect.width >= 4 && rect.height >= 4) {
-          (el as HTMLElement).scrollIntoView({ block: 'center', inline: 'nearest' });
-          const after = el.getBoundingClientRect();
-          const cx = after.left + after.width / 2;
-          const cy = after.top + after.height / 2;
-          if (cx >= 0 && cy >= 0 && cx <= window.innerWidth && cy <= window.innerHeight) {
-            const hit = document.elementFromPoint(cx, cy);
+        if (isControl) {
+          el.scrollIntoView({ block: 'center', inline: 'nearest' });
+          // A wrapped link's bounding-box center can land in whitespace between its lines.
+          const fragments = [...el.getClientRects()].filter(part => part.width > 0 && part.height > 0);
+          const tag = el.tagName.toLowerCase();
+          if (!fragments.length) issues.push(`no control hit area: <${tag}>`);
+          for (const part of fragments) {
+            const hit = document.elementFromPoint(part.left + part.width / 2, part.top + part.height / 2);
             const label = el.closest('label');
-            if (hit && hit !== el && !el.contains(hit) && (!label || !label.contains(hit))) {
-              issues.push(`control obscured at center: <${el.tagName.toLowerCase()}> covered by <${hit.tagName.toLowerCase()}>`);
+            if (!hit || part.width < 4 || part.height < 4) {
+              issues.push(`no visible control hit area: <${tag}>`);
+            } else if (hit !== el && !el.contains(hit) && (!label || !label.contains(hit))) {
+              issues.push(`control fragment obscured: <${tag}> covered by <${hit.tagName.toLowerCase()}>`);
             }
           }
         }

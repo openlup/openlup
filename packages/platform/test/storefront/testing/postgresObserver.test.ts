@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createPostgresStorefrontObserver } from "../../../src/storefront/testing/index.js";
+import { createPostgresStorefrontObserver, readPostgresStorefrontPurchase, readPostgresStorefrontRenewal } from "../../../src/storefront/testing/index.js";
 
 type Call = { text: string; values: readonly unknown[] | undefined };
 type Answer = readonly Record<string, unknown>[] | Error;
@@ -179,4 +179,35 @@ describe("createPostgresStorefrontObserver", () => {
     expect(Object.isFrozen(createPostgresStorefrontObserver(recordingExecutor([])))).toBe(true);
     expect(Object.isFrozen(createPostgresStorefrontObserver(recordingExecutor([]), { exclusive: true }))).toBe(true);
   });
+});
+
+it("binds the accepted selection and schedule without including the subject, disclosure or payment data in observations", async () => {
+  const subject = "checkout@example.test";
+  const selection = { lines: [{ lineKey: "a", sku: "A", quantity: 1, mode: "subscription" }], scheduleRevision: "r1" };
+  const expected = { currency: "XTS", disclosureVersion: "v1", renderedDisclosure: "Accepted", cadenceDays: 28, selection };
+  const executor = recordingExecutor([[{
+    ...session, captures: "1", activations: "1", acceptances: "1", attached: true, settled: true,
+    order_minor: "900", settled_minor: "900", terms_match: false,
+  }]]);
+  expect(await readPostgresStorefrontPurchase(executor, subject, expected)).toEqual({
+    captures: 1, activations: 1, acceptances: 1, attached: true, orderMinor: 900, settledMinor: 900, termsMatch: false,
+  });
+  const call = executor.calls[2]!;
+  expectReadOnly(call.text);
+  expect(call.values).toEqual([subject, "XTS", "v1", "Accepted", 28, JSON.stringify(selection.lines), "r1"]);
+  expect(executor.texts()).toEqual(committed);
+});
+
+it("reads a renewal from observed amounts and time, refuses ambiguous orders and strips extra item details", async () => {
+  const row = { ...session, lines: [{ sku: "A", quantity: 2, other: "ignored" }], settled_minor: "945", captures: "1", cadence_days: 28 };
+  const read = (executor: ReturnType<typeof recordingExecutor>) => readPostgresStorefrontRenewal(executor, "checkout@example.test", "XTS", 3);
+  const executor = recordingExecutor([[row]]);
+  expect(await read(executor)).toEqual({ lines: [{ sku: "A", quantity: 2 }], settledMinor: 945, captures: 1, cadenceDays: 28 });
+  expectReadOnly(executor.calls[2]!.text);
+  expect(executor.texts()).toEqual(committed);
+  for (const answer of [[], [row, row], [{ ...row, lines: [] }], [{ ...row, cadence_days: 28.5 }]]) {
+    const invalid = recordingExecutor([answer]);
+    await expect(read(invalid)).rejects.toThrow(/^storefront_observer_count_invalid: /);
+    expect(invalid.texts()).toEqual(rolledBack);
+  }
 });

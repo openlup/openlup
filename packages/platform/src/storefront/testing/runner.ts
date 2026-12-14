@@ -74,8 +74,11 @@ type StorefrontRunResult =
  * opacity is not judged) ends the run
  * `not_run` with `anchor_hidden`, and one that is gone or refused when the
  * runner types or ticks it, or gone at the second tick, ends it `not_run`
- * with `arrange_failed` at that step. It fills every text
- * field first (`page.fill` commits each), waits for the page to settle, sets consent
+ * with `arrange_failed` at that step. It fills contact fields (email, first
+ * name, last name and phone) before the address. A visible `enter_delivery`
+ * action after contact opts into a three-step form. The runner performs it
+ * before the address fields and requires `review_order` after them. In either
+ * layout the runner commits each text field with `page.fill`, waits for the page to settle, sets consent
  * and other toggle fields (`terms_accepted`), waits for the page to settle
  * again and sets the toggles once more. A page that re-checks the details and
  * resets consent given before that check thus keeps the tick; setting a toggle

@@ -1400,12 +1400,14 @@ it('requires both price parity tests to pass in the database report', () => {
   }
 });
 
-it('requires the account, published catalogue and intake witnesses in their database groups', () => {
+it('requires the account, published catalogue, tax, subscription and intake witnesses in their database groups', () => {
   const account = 'database subscription care › account contracts preserve the signed-in projection';
-  const catalogue = ['lists and quotes the exact published SKU at 320px', 'lists and quotes the exact published SKU at 1280px'];
+  const catalogue = ['lists and quotes the exact published SKU at 320px', 'lists and quotes the exact published SKU at 1280px',
+    'published one_time purchase, admin reprice with buyer reconfirmation, and immutable historical order totals'];
   const intake = 'storefront proof preserves native intake and operator authority';
   for (const [group, titles] of [[accountCareGroupIndex, [account]], [catalogueProductsGroupIndex, catalogue],
-    [storefrontProofGroupIndex, [intake]]] as const) {
+    [remainderGroupIndex, ['US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynamic NY/CA tax, Prop 65 (PDP/checkout/paid-mail), and sales tax draft line']],
+    [storefrontProofGroupIndex, [intake, 'subscription review keeps the second and regular charges through settlement']]] as const) {
     const reports = titles.map(title => ({ title, status: 'passed' }));
     assertDatabaseAccountCatalogueContracts(reports, group);
     for (const missing of reports) {

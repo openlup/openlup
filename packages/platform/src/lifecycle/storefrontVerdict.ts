@@ -91,6 +91,76 @@ export type StorefrontVerdict = {
     /** The starter version exercised by this run. */
     to: string;
   };
+  /** Opt-in observations from an isolated checkout proof, checked together for the selected scenario. */
+  purchaseEvidence?: {
+    /** Version 2 binds source keys and modes to an ordered checkout selection. */
+    schemaVersion?: 2;
+    /** The client serving the observed checkout, identified from the installed surface. */
+    client: "managed" | "owned";
+    /** The subscription mode read from the validated quote. */
+    purchaseMode: "subscription";
+    /** The items in the validated selection, without buyer or provider data. */
+    lines: {
+      /** The stable source key of a version 2 checkout line. */
+      lineKey?: string;
+      /** Whether this version 2 line recurs after the first order. */
+      mode?: "one_time" | "subscription";
+      /** The catalogue SKU from the quote. */
+      sku: string;
+      /** The positive integer quantity for this SKU. */
+      quantity: number;
+    }[];
+    /** The positive initial interval in days returned by the quote. */
+    cadenceDays: number;
+    /** The three-letter currency in which all observed totals must agree. */
+    currency: string;
+    /** The total returned by the server, in minor units. */
+    quotedMinor: number;
+    /** The matching total confirmed against the visible payable amount. */
+    displayedMinor: number;
+    /** Whether checkout required explicit consent to the displayed terms. */
+    consentRequired: boolean;
+    /** The total before the price change, in minor units. */
+    previousQuotedMinor?: number;
+    /** The previous payable amount confirmed on the page before consent. */
+    previousDisplayedMinor?: number;
+    /** The expected amount on the actual order request, in minor units. */
+    submittedMinor?: number;
+    /** The order total read back from PostgreSQL, in minor units. */
+    orderMinor?: number;
+    /** The settled intent amount read back from PostgreSQL, in minor units. */
+    settledMinor?: number;
+    /** The number of captured payments before activation completed. */
+    pendingCaptures?: number;
+    /** The number of captured payments after the original activation was repaired. */
+    completedCaptures?: number;
+    /** The number of active subscriptions attached to the original order after repair. */
+    activations?: number;
+    /** The number of acceptances for the order, client and activated subscription after repair. */
+    acceptances?: number;
+    /** Whether the accepted disclosure matches the quote, including the amounts and schedule of both observed renewals for mixed purchases. */
+    termsMatch?: boolean;
+    /** The two renewal orders following a mixed purchase, ordered by cycle. */
+    renewals?: {
+      /** The cycle number following the initial purchase. */
+      cycle: 2 | 3;
+      /** The products on the persisted renewal order, one row per recurring SKU. */
+      lines: {
+        /** The SKU read back from the renewal order. */
+        sku: string;
+        /** The number of units on the renewal order. */
+        quantity: number;
+      }[];
+      /** The amount confirmed for this cycle before the initial purchase, in minor units. */
+      quotedMinor: number;
+      /** The amount settled for this renewal in the original currency, in minor units. */
+      settledMinor: number;
+      /** The number of captures for this renewal order. */
+      captures: number;
+      /** The observed renewal interval in days, checked against the confirmed plan. */
+      cadenceDays: number;
+    }[];
+  };
   /**
    * The run id, as supplied by the caller and checked by the runner against `^[A-Za-z0-9-]{8,40}$`; it names
    * the run subjects. The runner does not check that it is unique.
@@ -365,3 +435,6 @@ export function parseStorefrontVerdict(text: string):
  * @experimental
  */
 export const storefrontVerdictJsonSchema: Readonly<Record<string, unknown>> = frozenJsonSchema(z.union([browserVerdictSchema, verdictSchema]));
+
+/** Opt-in observations for the native subscription checkout. @experimental */
+export type StorefrontPurchaseEvidence = NonNullable<StorefrontVerdict["purchaseEvidence"]>;

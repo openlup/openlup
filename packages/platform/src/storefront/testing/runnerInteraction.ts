@@ -125,19 +125,35 @@ export function createPageInteraction(input: {
     }
     const needed = new Set(["email", ...declaredBuyer, ...(edit === undefined ? [] : [edit])]);
     const entries = Object.entries(buyer);
-    const texts = entries.filter(([, value]) => typeof value === "string");
+    const contact = new Set(["email", "first_name", "last_name", "phone"]);
+    const fillTexts = async (group: "contact" | "delivery") => {
+      for (const [field, value] of entries) {
+        if (typeof value !== "string" || contact.has(field) !== (group === "contact")) continue;
+        const typed = field === edit ? `${value} Changed` : value;
+        const outcome = await fillField(step, field, typed, needed.has(field) ? "needed" : "best_effort");
+        if (outcome !== "filled" && outcome !== "skipped") return false;
+      }
+      return true;
+    };
+    if (!await fillTexts("contact")) return false;
+    // The visible first action opts into a three-step form. Both transitions
+    // use normal action checks. Every field still has to pass its own check.
+    pageOperation("anchors");
+    const stepped = (await page.anchors(locators)).includes("action:enter_delivery");
+    if (stepped && !await perform("enter_delivery", step)) return false;
+    if (!await fillTexts("delivery")) return false;
+    if (stepped && !await perform("review_order", step)) return false;
     const toggles = entries.filter(([, value]) => typeof value !== "string");
     const settle = () => {
       pageOperation("settled");
       return page.settled({ quietMs, timeoutMs: timeoutMs + quietMs });
     };
     const set: (readonly [string, string | boolean])[] = [];
-    for (const [position, [field, value]] of [...texts, ...toggles].entries()) {
-      if (position === texts.length) await settle();
-      const typed = field === edit && typeof value === "string" ? `${value} Changed` : value;
-      const outcome = await fillField(step, field, typed, needed.has(field) ? "needed" : "best_effort");
+    if (toggles.length > 0) await settle();
+    for (const [field, value] of toggles) {
+      const outcome = await fillField(step, field, value, needed.has(field) ? "needed" : "best_effort");
       if (outcome !== "filled" && outcome !== "skipped") return false;
-      if (outcome === "filled" && typeof value !== "string") set.push([field, value]);
+      if (outcome === "filled") set.push([field, value]);
     }
     if (set.length > 0) {
       await settle();

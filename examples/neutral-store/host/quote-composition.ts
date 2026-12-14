@@ -17,8 +17,10 @@ import { verifyProductDocument, type MixedProductRead } from './editor-catalogue
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { createQuoteShipping } from '../owned/quote-shipping.ts';
 import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
-import { checkoutOfferContext, isRecord, parseCart, starterQuoteCatalogMaxItems, validateCart, type OfferQuote } from '../shared/offer.ts';
+import { checkoutOfferContext, isPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection } from '../shared/offer.ts';
 import type { ActionContext } from './bindings.ts';
+import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
+import { routes } from '../shared/routes.ts';
 import { projectStarterQuoteView } from './quote-view.ts';
 import type { AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
@@ -32,13 +34,14 @@ export function quoteDocumentVerifier(schemaId: string) {
     verifyProductDocument(value, envelope, schemaId, mixed);
 }
 
-interface Request extends AcquisitionQuoteRequest { checkout: Record<string, unknown>; pricingPolicy: typeof pricingPolicy; pricePolicyBasis?: unknown; renewalPolicy?: unknown }
+interface Request extends AcquisitionQuoteRequest { checkout: Record<string, unknown>; pricingPolicy: typeof pricingPolicy; pricePolicyBasis?: unknown; renewalPolicy?: unknown; purchaseSelection?: PurchaseSelection }
 export const pricingPolicy = { offerPolicyVersion: 'commerce.offer-policy.v2', promotionEngineVersion: 'promotion-engine.v2' } as const;
 export const governedCheckoutRefusal = {
   ok: false, code: 'catalog_admission_quote_authority_required',
   message: 'Governed checkout is unavailable for this selection. Use a supported offer or replay the original request.',
 } as const;
 const acceptance = createPromotionQuoteAcceptance<Request>({ projectRequest: request => request });
+const selectionReview = createPromotionQuoteAcceptance<Request>({ purpose: 'offer-review', projectRequest: request => request });
 const digest = (value: unknown) => createHash('sha256').update(canonicalCatalogDraftJson(value)).digest('hex');
 // Preserve existing technical refusals without accepting arbitrary prefixed messages.
 const quoteErrorCodes = new Set(['cart_invalid','cart_configuration_changed','cart_empty','unknown_sku','quantity_invalid','duplicate_sku','minimum_units','maximum_units',
@@ -65,7 +68,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
   async function quote(payload: Record<string, unknown>, context: ActionContext, replay?: QuoteSnapshot, atTime = new Date().toISOString(),
     offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean }) {
     const config = context.config;
-    const selected = parseCart(config.id, payload.cart);
+    const selected = parseCheckoutCart(config.id, payload.cart);
     if (!selected.ok) throw new Error(selected.issues[0]!.code);
     if (!operationTypes['offer.validate'].input.shape.promoCodes.safeParse(payload.promoCodes, { jitless: true }).success) throw new Error('starter_promotion_codes_unsupported');
     const contactEmail = context.actor.customerRef
@@ -75,7 +78,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       ? context.actor.customerRef ? contactEmail : contactEmail.trim().toLowerCase()
       : null;
     const request: Request = { mode: selected.cart.mode, cadenceDays: selected.cart.cadenceDays,
-      lines: selected.cart.lines, promoCodes: [], pricingPolicy,
+      lines: selected.selection?.lines.map(({ sku, quantity, mode }) => ({ sku, quantity, modeAtLine: mode })) ?? selected.cart.lines,
+      ...(selected.selection ? { purchaseSelection: selected.selection } : {}), promoCodes: [], pricingPolicy,
       ...(payload.acquisitionCapability === ACQUISITION_TERMS_CAPABILITY ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
       checkout: Object.fromEntries(['configuration','country','termsRevision','firstName','lastName','phone','line1','line2','city','postalCode']
         .map(key => [key,payload[key] ?? null])
@@ -106,8 +110,13 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         delivery2DiscountBps: config.quote.acquisition.enabled ? config.quote.acquisition.delivery2DiscountBps : 0,
       });
     }
-    const admitted = validateCart(config,payload.cart,'checkout',context.quoteProducts);
+    const admitted = validateCheckoutCart(config, payload.cart, context.quoteProducts);
     if (!admitted.ok) throw new Error(admitted.issues[0]!.code);
+    if (admitted.selection) {
+      // Existing installations may still have the v1 writer, which prices the entire cart in one mode.
+      const supported = await db.query("SELECT to_regprocedure('public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)') IS NOT NULL AS installed");
+      if (supported.rows[0]?.installed !== true) throw new Error('purchase_mode_unavailable');
+    }
     if (config.purchase.taxBasis === 'tax_exclusive') {
       if (!exclusiveTax) throw new Error('host_binding_required');
       const snapshot: QuoteSnapshot = await executeUsExclusiveQuote({
@@ -159,13 +168,19 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       now: () => atTime, hasPromotionCodePort: false, lineContext: () => ({}),
       quoteContext: input => () => ({ ...(offerContext ?? checkoutOfferContext(input.mode)),
         mode: input.mode, cadenceDays: input.cadenceDays ?? null, promoCodes: input.promoCodes, starterRequest: requestIdentity,
+        ...(input.purchaseSelection ? { purchaseSelection: input.purchaseSelection } : {}),
         ...(input.acquisitionCapability ? { acquisitionCapability: input.acquisitionCapability } : {}) }),
       ...automatic, ...codes, ...shipping,
     });
     const snapshot = await port.createServerAuthoritativeQuote(request, { clientId: eligibility.clientId, pricingPolicy });
     const terms = snapshot.quote.context.acquisitionTerms;
+    const mixed = selected.selection?.subscription && selected.selection.lines.some(line => line.mode === 'one_time');
+    if (mixed && (terms || snapshot.quote.discounts.length || !snapshot.quote.context.shippingTerms)) {
+      throw new Error('purchase_mode_unavailable');
+    }
     if (terms) {
-      const graduation = validateCart(config,{ ...selected.cart,cadenceDays: config.quote.acquisition.graduationCadenceDays },'graduation',context.quoteProducts);
+      const graduation = validateCart(config,{ ...selected.cart, cadenceDays: config.quote.acquisition.graduationCadenceDays,
+        lines: selected.cart.lines.map(({ sku, quantity }) => ({ sku, quantity })) },'graduation',context.quoteProducts);
       if (!graduation.ok) throw new Error(graduation.issues[0]!.code);
       const view = projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor);
       if (view.secondTotalMinor === undefined) throw new Error('starter_quote_refresh_required');
@@ -183,7 +198,9 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
               isAddon: line.isAddon, quoteLine: line.quoteLine })) } } };
     }
     const accepted = acceptedRequest(request, snapshot);
-    const token = terms ? acceptance.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote, acquisitionTerms: terms,
+    const signer = selected.selection ? selectionReview : acceptance;
+    const token = terms || selected.selection ? signer.issuePromotionQuoteAcceptance({ request: accepted, quote: snapshot.quote,
+      ...(terms ? { acquisitionTerms: terms } : {}),
       ...(snapshot.quote.context.shippingTerms ? { shippingTerms: snapshot.quote.context.shippingTerms } : {}),
       keyring: requireKeyring(keyring) }) : null;
     const locale: 'en' | 'pl' = payload.locale === 'pl' || payload.locale === 'en'
@@ -193,12 +210,14 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       termsRevision: config.legal.revision, locale };
   }
   return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>) {
-    if (!observed.terms || observed.snapshot.quote.taxIncluded === false) return;
+    const v2 = observed.request.purchaseSelection !== undefined;
+    if ((!observed.terms && !v2) || observed.snapshot.quote.taxIncluded === false) return;
+    const signer = v2 ? selectionReview : acceptance;
     const shippingTerms = (observed.snapshot.quote.context as { shippingTerms?: import('@openlup/platform/shipping').ShippingTerms } | undefined)?.shippingTerms;
     if (typeof payload.quoteAcceptance !== 'string' || !isRecord(payload.expectedTotal)
       || typeof payload.expectedTotal.amountMinor !== 'number' || typeof payload.expectedTotal.currency !== 'string'
-      || !acceptance.verifyPromotionQuoteAcceptance({ token: payload.quoteAcceptance, request: observed.request,
-        quote: observed.snapshot.quote, acquisitionTerms: observed.terms,
+      || !signer.verifyPromotionQuoteAcceptance({ token: payload.quoteAcceptance, request: observed.request,
+        quote: observed.snapshot.quote, ...(observed.terms ? { acquisitionTerms: observed.terms } : {}),
         ...(shippingTerms ? { shippingTerms } : {}),
         expectedTotal: { amountMinor: payload.expectedTotal.amountMinor, currency: payload.expectedTotal.currency }, keyring: requireKeyring(keyring) })) {
       throw new Error('starter_quote_refresh_required');
@@ -250,6 +269,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const locale = observed.locale ?? 'en';
     return {
       ...base,
+      ...(base.mode === 'subscription' && !taxPendingAddress
+        ? { renewalNotice: renewalNotice(base, locale, observed.termsRevision) } : {}),
       quoteView: projectStarterQuoteView({
         ...base,
         locale,
@@ -269,6 +290,12 @@ function acceptedRequest(request: Request, snapshot: QuoteSnapshot): Request {
     normalCadenceDays: retained.normalCadenceDays, starterIntervalDays: retained.starterPack!.starterIntervalDays,
     graduationCadenceDays: retained.starterPack!.graduation.cadenceDays, delivery2: retained.starterPack!.delivery2 } } : {}), pricePolicyBasis: snapshot.quote.lines.map(line => {
     const facts = line.catalogFacts;
+    if (request.purchaseSelection) {
+      // A fresh read advances the observation clock even when the offer is identical.
+      if (!facts) return { sku: line.sku, facts: null };
+      const { atTime: _observedAt, ...basis } = facts;
+      return { sku: line.sku, facts: basis };
+    }
     return facts?.version === 'catalog_facts_v2' ? { sku: line.sku, policyRevisionId: facts.policyRevisionId, policyDigest: facts.policyDigest } : null;
   }) };
 }
@@ -290,20 +317,72 @@ function secondProductTotal(snapshot: QuoteSnapshot, minimumProductPayableMinor:
   return saved ? saved.basisSubtotalMinor - saved.discountMinor : second ? quote.subtotalGross.amountMinor - second.adjustments.reduce((sum,item) => sum + item.amountOffMinor,0) : undefined;
 }
 
-export function projectQuote(snapshot: QuoteSnapshot, minimumProductPayableMinor: number): OfferQuote & { acquisitionTerms?: ResolvedAcquisitionTerms; secondTotalMinor?: number } {
+export function renewalNotice(quote: OfferQuote, locale: 'en' | 'pl', legalRevision: string) {
+  if (!quote.renewalSchedule) throw new Error('starter_quote_refresh_required');
+  const intl = new Intl.NumberFormat(locale, { style: 'currency', currency: quote.currency });
+  const scale = 10 ** (intl.resolvedOptions().maximumFractionDigits ?? 2);
+  const { disclosureVersion, renderedDisclosure } = buildRoscaDisclosure({
+    quote, locale, legalRevision,
+    money: minor => intl.format(minor / scale), cancelPath: `${routes.account[locale]}#subscriptions`,
+  });
+  return { disclosureVersion, renderedDisclosure };
+}
+
+/** The introductory discount applies to cycle 2. Later charges use the retained units and shipping policy. */
+export function makeRenewalSchedule(input: {
+  currency: string; taxIncluded: boolean; totalMinor: number; taxMinor: number; shippingMinor: number;
+  lines: readonly { sku: string; quantity: number; unitMinor: number }[];
+  selection?: PurchaseSelection;
+  cadenceDays: number; regularCadenceDays: number; nextProductMinor: number;
+  shipping?: import('@openlup/platform/shipping').ShippingTerms | undefined;
+}) {
+  const { shipping, nextProductMinor, regularCadenceDays } = input;
+  const delivery = (amount: number) => shipping ? resolveThresholdShipping(shipping, amount).grossMinor : input.shippingMinor;
+  const regular = input.lines.reduce((sum, line) => sum + line.quantity * line.unitMinor, 0);
+  const nextShippingMinor = delivery(nextProductMinor), regularShippingMinor = delivery(regular);
+  const amounts = {
+    nextTotalMinor: nextProductMinor + nextShippingMinor, nextShippingMinor,
+    regularTotalMinor: regular + regularShippingMinor, regularShippingMinor,
+  };
+  return { version: 1 as const, ...amounts, regularCadenceDays,
+    changesAfterSecond: regular !== nextProductMinor || regularCadenceDays !== input.cadenceDays,
+    revision: digest([input.currency, input.taxIncluded, input.totalMinor, input.taxMinor, input.shippingMinor, shipping ?? null,
+      input.lines.map(line => [line.sku, line.quantity, line.unitMinor]), input.cadenceDays, regularCadenceDays, amounts, ...(input.selection ? [input.selection] : [])]) };
+}
+
+export function projectQuote(snapshot: QuoteSnapshot, minimumProductPayableMinor: number, graduationDays?: number): OfferQuote & { acquisitionTerms?: ResolvedAcquisitionTerms; secondTotalMinor?: number } {
   const quote = snapshot.quote;
   const terms = (quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms } | undefined)?.acquisitionTerms;
   const product = secondProductTotal(snapshot, minimumProductPayableMinor);
   const shipping = (quote.context as { shippingTerms?: import('@openlup/platform/shipping').ShippingTerms } | undefined)?.shippingTerms;
-  const secondTotalMinor = product === undefined ? undefined : product + (shipping ? resolveThresholdShipping(shipping, product).grossMinor : 0);
-  return { lines: quote.lines.map(line => ({ sku: line.sku, quantity: line.quantity, unitMinor: line.unitPriceGross.amountMinor,
-    lineMinor: line.lineSubtotalGross.amountMinor,
-    baseUnitMinor: line.catalogFacts?.baseUnitAmountMinor ?? line.unitPriceGross.amountMinor })),
+  const retained = (quote.context as { starterRenewalTerms?: RenewalRetainedTerms } | undefined)?.starterRenewalTerms;
+  const shippingMinor = (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0);
+  const interval = quote.context?.cadenceDays;
+  const regularCadenceDays = retained?.starterPack?.graduation.cadenceDays ?? (terms ? graduationDays : interval);
+  const selection = (quote.context as { purchaseSelection?: PurchaseSelection } | undefined)?.purchaseSelection;
+  if (selection !== undefined && (!isPurchaseSelection(selection) || selection.lines.length !== quote.lines.length
+    || selection.lines.some((item, index) => item.sku !== quote.lines[index]?.sku || item.quantity !== quote.lines[index]?.quantity))) {
+    throw new Error('starter_quote_refresh_required');
+  }
+  const lines = quote.lines.map((line, index) => ({ sku: line.sku, quantity: line.quantity, unitMinor: line.unitPriceGross.amountMinor,
+    ...(selection ? { lineKey: selection.lines[index]!.lineKey, mode: selection.lines[index]!.mode } : {}),
+    lineMinor: line.lineSubtotalGross.amountMinor, baseUnitMinor: line.catalogFacts?.baseUnitAmountMinor ?? line.unitPriceGross.amountMinor }));
+  const renewing = selection ? lines.filter(line => line.mode === 'subscription') : lines;
+  const nextSubtotal = selection ? renewing.reduce((sum, line) => sum + line.lineMinor, 0) : quote.subtotalGross.amountMinor;
+  const renewalSchedule = quote.context?.mode === 'subscription' && interval && regularCadenceDays
+    ? makeRenewalSchedule({ lines: renewing, ...(selection ? { selection } : {}), currency: quote.currency, taxIncluded: quote.taxIncluded ?? true,
+      taxMinor: quote.taxTotal?.amountMinor ?? 0, totalMinor: quote.totalGross.amountMinor, shipping, shippingMinor,
+      cadenceDays: interval, regularCadenceDays, nextProductMinor: product ?? nextSubtotal })
+    : undefined;
+  const secondTotalMinor = product === undefined ? undefined : renewalSchedule?.nextTotalMinor
+    ?? product + (shipping ? resolveThresholdShipping(shipping, product).grossMinor : shippingMinor);
+  return { lines, ...(selection ? { purchaseSelection: selection } : {}),
     subtotalMinor: quote.subtotalGross.amountMinor, discountMinor: quote.discountTotalGross.amountMinor,
     modeDiscountMinor: quote.lines.reduce((sum,line) => sum - (line.pricingComponents ?? [])
       .filter(component => component.componentType === 'mode_discount').reduce((total,component) => total + component.amountMinor,0),0),
-    shippingMinor: (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0),
+    shippingMinor,
     ...(quote.taxIncluded === false ? { taxMinor: quote.taxTotal.amountMinor, taxIncluded: false } : {}),
     totalMinor: quote.totalGross.amountMinor, currency: quote.currency, mode: quote.context!.mode, cadenceDays: quote.context!.cadenceDays ?? null,
+    ...(renewalSchedule ? { renewalSchedule } : {}),
     ...(terms && secondTotalMinor !== undefined ? { acquisitionTerms: terms, secondTotalMinor } : {}) };
 }

@@ -1,12 +1,15 @@
 import { createPostgresBillingInvoiceStore } from '@openlup/platform/invoicing';
 import type { InvoicePostgresExecutor } from '@openlup/platform/invoicing/postgres';
+import { isPurchaseSelection } from '../shared/offer.ts';
 
 /** Authorized local evidence only. No artifact bytes, provider URL
  * or unfiltered error is returned to the operator. Caller owns authorization. */
 export async function readOperatorInvoiceSummary(db: InvoicePostgresExecutor, orderId: string) {
-  const order = await db.query(`SELECT c.principal_id FROM public.commerce_orders o
+  const order = await db.query(`SELECT c.principal_id, o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' AS selection
+    FROM public.commerce_orders o
     LEFT JOIN public.clients c ON c.id=o.client_id WHERE o.id=$1::uuid`, [orderId]);
-  if (!order.rows.length) return { kind: 'missing' as const };
+  const source = order.rows[0];
+  if (!source) return { kind: 'missing' as const };
   const result = await db.query(`SELECT a.id,a.document_ref,a.status,a.correction_of_document_id AS parent_id,
     a.correction_status,a.created_at::text,a.issued_at::text,a.total_gross_minor::text AS total,
     coalesce(f.facts->>'currency',a.metadata->>'currency',o.currency_code) AS currency,
@@ -51,7 +54,8 @@ export async function readOperatorInvoiceSummary(db: InvoicePostgresExecutor, or
   const invoice = current ?? documents.at(-1) ?? null;
   const failed = invoice?.request?.status === 'failed';
   return { kind: 'found' as const, summary: { orderId,
-    customerPrincipalRef: order.rows[0]!.principal_id,
+    ...(isPurchaseSelection(source.selection) ? { purchaseLines: source.selection.lines } : {}),
+    customerPrincipalRef: source.principal_id,
     status: failed ? 'outbox_failed' : invoice?.status ?? 'missing',
     invoice, documents: documents.map(document => ({ ...document, isCurrent: document === current })),
     recoveryGuidance: failed ? 'review_and_retry'

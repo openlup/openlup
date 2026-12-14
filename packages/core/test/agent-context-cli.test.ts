@@ -28,6 +28,29 @@ function install(root: string, name: string, version = "0.31.0"): string {
 }
 
 describe("installed agent context", () => {
+  it("finds actionable checkout guide sections in the first three installed results in English and Polish", () => {
+    const root = fixture();
+    const core = join(root, "node_modules/@openlup/core");
+    cpSync(fileURLToPath(new URL("../docs/guide", import.meta.url)), join(core, "docs/guide"), { recursive: true });
+    const cases = [
+      ["Can I buy a subscription and a one-time product in the same mixed cart?", "Mixed cart", "limits.md"],
+      ["Czy w jednym koszyku kupię produkt jednorazowy i subskrypcję?", "Mixed cart", "limits.md"],
+      ["Can the checkout split contact, delivery and payment into steps?", "Split checkout", "own-the-client.md"],
+      ["Jak podzielić kasę na kroki kontaktu, dostawy i płatności?", "Split checkout", "own-the-client.md"],
+      ["Can I sell bundles in the starter storefront?", "Sell bundles", "limits.md"],
+      ["Czy mogę sprzedawać zestawy produktów jako pakiety?", "Sell bundles", "limits.md"],
+      ["How do I change the free shipping threshold?", "Change the free shipping threshold", "customize-the-starter.md"],
+      ["Gdzie zmienic prog darmowej dostawy?", "Change the free shipping threshold", "customize-the-starter.md"],
+      ["Jak zachować poprzedni koszyk po quizie?", "Quiz", "own-the-client.md"],
+      ["How to add an upsell before payment?", "Offer an upsell", "own-the-client.md"],
+    ] as const;
+    for (const [question, title, page] of cases) {
+      const { hits } = searchContext(root, question, false, false, { limit: 3 });
+      expect(hits.some(hit => basename(hit.file) === page && hit.title.startsWith(title)),
+        `${question} → ${hits.map(hit => hit.title).join(", ")}`).toBe(true);
+    }
+  });
+
   it.each(["node_modules/shop", "node_modules/@fixture/shop", "node_modules/@openlup/core/consumer", "node_modules/@openlup/core"])("resolves the installed slot from selected package %s", (location) => {
     const root = realpathSync(fixture());
     const core = join(root, "node_modules/@openlup/core");

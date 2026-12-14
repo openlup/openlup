@@ -12,7 +12,7 @@ openlup upgrade plan|apply --root DIR --from SNAPSHOT.json --to SNAPSHOT.json --
 openlup upgrade impact --from <version> [--to <version>] [--manifest <path>] [--rail <managed|native>] [--exclude-starter] [--include-dormant] [--format <json|markdown>] [--json] [--root DIR]
 openlup doctor [--root DIR] [--receipt <path>] [--json]
 openlup agents sync [--root DIR] [--check] [--json]
-openlup verify [--app ./application-observations.mjs] [--json]
+openlup verify [--app ./application-observations.mjs] [--checkout selection.json] [--json]
 openlup catalogue schema [--json]
 openlup catalogue check --packs ./owned/catalogue.json [--json]
 openlup catalogue project --trusted-packs ./owned/catalogue.ts [--json]
@@ -77,7 +77,7 @@ Usage: openlup-context search <task> [--code] [--package-code] [--limit <1..50>]
        openlup-context impact --from <version> [--to <version>] [--manifest <path>] [--rail <managed|native>] [--exclude-starter] [--include-dormant] [--format <json|markdown>] [--json] [--root <dir>]
        openlup-context doctor [--root <dir>] [--receipt <path>] [--json]
        openlup-context agents-sync [--root <dir>] [--check] [--json]
-       openlup-context mcp
+       openlup-context mcp [--checkout-report <file>]
 Run from the application root after installing @openlup/core.
 Declaration occurrences are unverified import leads; read installed exports and examples for public specifiers and type/value usage.
 In a symbol's export hit, maturity is the declared maturity (stable, experimental or testing) and deprecated: true marks a deprecated symbol; maturity is absent when the declaration is not found or when no subpath maturity is known and no `@experimental` tag applies, so read the declaration.

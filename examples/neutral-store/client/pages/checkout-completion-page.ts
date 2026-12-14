@@ -1,3 +1,4 @@
+import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { authenticatedRepairPage } from '../recovery-page.ts';
 import type { PageContext } from '../context.ts';
 import { routes } from '../../shared/routes.ts';
@@ -146,9 +147,12 @@ export function completionPage(context: PageContext): HTMLElement {
         }
         state.replaceChildren(renderValue({ orderRef: payment.order.orderRef }), el('code', {}, payment.code));
         return;
-      case storefrontAnchor.state.paid: case storefrontAnchor.state.paid_pending_activation:
-        state.replaceChildren(...(payment.copy ? [el('p', {}, context.t('recoveryPaid'))] : []), renderValue(payment.details));
+      case storefrontAnchor.state.paid: case storefrontAnchor.state.paid_pending_activation: {
+        const summary = purchaseSummary(payment.details, context.locale);
+        state.replaceChildren(...(payment.copy ? [el('p', {}, context.t('recoveryPaid'))] : []),
+          renderValue(summary.details), ...summary.lines.map(line => el('p', {}, line.text)));
         return;
+      }
       case 'closed':
         state.replaceChildren(el('p', {}, context.t(payment.copy)), renderValue(payment.details),
           ...(payment.next === 'builder' ? [link(context.t('builder'), routes.builder[context.locale])]

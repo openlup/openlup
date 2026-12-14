@@ -1,5 +1,6 @@
 import { isOfferQuoteView } from '../client/live-quote.ts';
 import { dispatchAction, pendingBindings } from '../host/bindings.ts';
+import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
 import { test } from 'node:test';
 import { once } from 'node:events';
 import { createApplication } from '../host/server.ts';
@@ -197,6 +198,33 @@ test('forged fresh cadence/SKU/quantity refuse quote and checkout with zero writ
   assert.equal(writes,0);
 });
 
+test('a failed published catalogue page rolls back and releases the only checkout connection', async () => {
+  const events: string[] = [];
+  const connection = {
+    async query(sql: string) {
+      if (sql.includes('pg_advisory_lock')) events.push('lock');
+      else if (sql.includes('pg_advisory_unlock')) events.push('unlock');
+      else if (sql.includes('commerce_order_draft_receipts')) events.push('receipt');
+      else if (sql === 'BEGIN' || sql === 'ROLLBACK') events.push(sql);
+      else if (sql.startsWith('SET TRANSACTION')) {
+        events.push('page');
+        throw new Error('offline catalogue');
+      } else assert.fail('Unexpected checkout effect');
+      return { rows: [] };
+    },
+    release() { events.push('release'); },
+  };
+  const db = { async connect() { events.push('connect'); return connection; } } as unknown as Pool;
+  const actions = composePurchaseCapabilities(db, {} as never, undefined, {} as never, { predecessors: unavailable });
+  const { resolveCatalogue } = composeCatalogueStorefront({ async run() { assert.fail('No spare pool slot'); } });
+  const result = await dispatchAction({ ...pendingBindings(), actions, resolveCatalogue }, 'checkout.create', {
+    ...payload, cart: { ...cart, mode: 'one_time', cadenceDays: null, lines: [{ sku: 'PUBLISHED', quantity: 1 }] },
+    expectedTotal: { amountMinor: 1000, currency: config.market.currency },
+  }, context);
+  assert.deepEqual(events, ['connect', 'lock', 'receipt', 'BEGIN', 'page', 'ROLLBACK', 'unlock', 'release']);
+  assert.ok(!result.ok && result.status === 503);
+});
+
 test('fresh published one-time checkout admits resolved catalogue SKUs and still enforces expected total without querying the removed authority block', async () => {
   const publishedSku = 'PUBLISHED-ONE-TIME-SKU';
   const { db, actor, reprice } = freshQuoteFixture(undefined, publishedSku);
@@ -278,9 +306,11 @@ test(`authenticated completed order read and receipt replay survive ${narrowing}
     status: 'paid',total_amount_minor: 1000,currency_code: 'XTS' };
   let writes = 0;
   let receiptAvailable = true;
+  let activationPending = false;
   const query = async (sql: string) => {
     if (!sql.trimStart().startsWith('SELECT')) writes++;
     if (sql.includes('SELECT email')) return { rows: [{ email: payload.email }] };
+    if (sql.includes('public.subscription_activations')) return { rows: activationPending ? [{ id: 'pending' }] : [] };
     if (sql.includes('commerce_order_draft_receipts')) return { rows: receiptAvailable ? [storedOrder] : [] };
     if (sql.includes('FROM public.commerce_orders WHERE id=$1')) return { rows: [storedOrder] };
     // isInitialCheckoutOrder's canonical kind fence.
@@ -293,6 +323,17 @@ test(`authenticated completed order read and receipt replay survive ${narrowing}
   assert.deepEqual(result,{ ok: true,value: { orderRef: '00000000-0000-4000-8000-000000000003',status: 'paid',total: money },replayed: true });
   assert.deepEqual(await dispatchAction(bindings,'checkout.create',{ ...input, expectedTotal: money },
     { ...context,config: changed,actor }), result);
+  activationPending = true;
+  assert.deepEqual(await dispatchAction(bindings,'checkout.create',input,{ ...context,config: changed,actor }),
+    { ...result, value: { ...result.value, activationPending: true } });
+  activationPending = false;
+  // A pre-submit-digest receipt can prove only the normalized starter request.
+  const withdrawn = structuredClone(changed);
+  withdrawn.offer.products = [];
+  withdrawn.subscriptionEditing.catalogue = [];
+  const offline = { ...bindings, resolveCatalogue: async () => assert.fail('Receipt replay must not read the catalogue') };
+  const historical = { ...input, cart: { ...acceptedCart, lines: acceptedCart.lines.map(line => ({ ...line, planId: 'legacy' })) } };
+  assert.deepEqual(await dispatchAction(offline,'checkout.create',historical,{ ...context,config: withdrawn,actor }), result);
   const read = await dispatchAction(bindings,'checkout.read',{ orderRef: storedOrder.id },{ ...context,config: changed,actor });
   assert.deepEqual(read,{ ok: true,value: result.ok && result.value });
   const conflict = await dispatchAction(bindings,'checkout.create',{ ...input,cart: { ...acceptedCart,cadenceDays: acceptedCart.cadenceDays! + 1 } },{ ...context,config: changed,actor });
@@ -371,6 +412,9 @@ test('expired stamped checkout replays the saved pending and completed purchase'
     if (!step) { unexpected.push(sql); throw new Error('Live quote or unexpected effect'); }
     effects.push(step);
     if (step === 'fulfillment_record_stock_current' && stockFailure) throw stockFailure;
+    if (step === 'fulfillment_reserve_purchase_order_items') return { rows: [{ result: {
+      status: 'reserved', replayed: true, reservations: [{ orderItemId: stored.id, status: 'reserved', replayed: true }],
+    } }] };
     return { rows: [{ result: {}, response: {} }] };
   };
   const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
@@ -417,6 +461,14 @@ test('expired stamped checkout replays the saved pending and completed purchase'
   assert.deepEqual(await replay(input),{ ok: false,code: 'starter_checkout_not_payable' });
   assert.deepEqual(await replay(input,{ ...keyed, commandKey: 'fictional-command-0001' }),{ ok: false,code: 'commerce_order_draft_expired' });
   receiptExpired = false;
+  // Even a replayed hold still marked as reserved cannot reopen payment past its original deadline.
+  stored.created_at = new Date(Date.now() - config.purchase.reservationMinutes * 60_000).toISOString();
+  assert.deepEqual(await replay(input), { ok: false, code: 'starter_checkout_not_payable' });
+  assert.deepEqual(effects, resumable.slice(0, 3));
+  assert.equal(savedQuoteChecks, 1);
+  savedQuoteChecks = 0;
+  effects.length = 0;
+  stored.created_at = new Date().toISOString();
   receiptCalls.length = 0;
   assert.equal(issued.length,0);
   const withToken = (result: Awaited<ReturnType<typeof replay>>) => {
@@ -495,6 +547,13 @@ test('expired stamped checkout replays the saved pending and completed purchase'
   const addedTotal = await post({ ...legacy, expectedTotal: money });
   assert.equal(addedTotal.status, 409);
   assert.deepEqual(await addedTotal.json(), { ok: false, code: 'starter_checkout_changed' });
+  // Historical v1 accepted extras. Only the exact original selection may recover this stamped order.
+  const historical = { ...legacy, cart: { ...legacy.cart, lines: legacy.cart.lines.map(line => ({ ...line, modeAtLine: 'subscription' })) } };
+  assert.deepEqual(await (await post(historical)).json(), { ok: false, code: 'starter_checkout_changed' });
+  stored.submit = { ...legacyScope, submitDigest: digest(['catalog.checkout-submit.v1', legacyScope, historical]) };
+  assert.deepEqual(withToken(await (await post(historical)).json()), response);
+  stored.status = 'paid';
+  assert.deepEqual(await (await post(legacy)).json(), { ok: false, code: 'starter_checkout_paid' });
   assert.deepEqual(effects, []);
   assert.deepEqual(unexpected,[]);
 });
@@ -606,6 +665,10 @@ test('fresh checkout enforces total shape, signed-verifier precedence and exact 
     const observed = await quotes.quote(input, actorContext);
     const displayed = observed.snapshot.quote.totalGross;
     assert.equal(observed.terms, undefined);
+    if (mode === 'subscription') {
+      const current = { ...input, quoteAcceptance: null, expectedTotal: displayed };
+      assert.deepEqual(await submit(current), { ok: false, code: 'subscription_disclosure_required' });
+    }
     assert.deepEqual(await submit({ ...input, expectedTotal: { ...displayed, amountMinor: 0 } }), priceChanged);
     assert.deepEqual(await submit({ ...input, expectedTotal: { ...displayed, currency: wrongCurrency } }), priceChanged);
     reprice(1137);
@@ -618,6 +681,13 @@ test('fresh checkout enforces total shape, signed-verifier precedence and exact 
   assert.ok(reviewed.token);
   const money = reviewed.snapshot.quote.totalGross;
   const signed = { ...input, quoteAcceptance: reviewed.token, expectedTotal: money };
+  const presented = quotes.public(reviewed);
+  assert.ok(presented.renewalNotice);
+  const { readCheckoutQuote } = await import('../shared/operation-types.ts');
+  assert.deepEqual(readCheckoutQuote(JSON.parse(JSON.stringify(presented)))?.renewalSchedule, presented.renewalSchedule);
+  const wrong = { ...presented.renewalNotice, renderedDisclosure: presented.renewalNotice.renderedDisclosure + '!' };
+  assert.deepEqual(await submit({ ...signed, ...wrong }), { ok: false, code: 'subscription_disclosure_mismatch' });
+  assert.deepEqual(await submit(signed), { ok: false, code: 'subscription_disclosure_required' });
   assert.deepEqual(await submit({ ...signed, expectedTotal: null, quoteAcceptance: 'invalid' }),
     { ok: false, code: 'starter_expected_total_required' });
   assert.deepEqual(await submit({ ...signed, expectedTotal: { ...money, amountMinor: money.amountMinor + 1 } }), refreshRequired);

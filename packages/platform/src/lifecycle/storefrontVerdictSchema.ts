@@ -1,3 +1,4 @@
+import type { StorefrontVerdict } from "./storefrontVerdict.js";
 import { z } from "zod";
 import { OPEN_SET_PATTERN } from "../storefront/registry/index.js";
 
@@ -149,6 +150,72 @@ const harness = z.looseObject({
 
 const width = z.number().int().positive();
 
+const purchaseEvidence = z.looseObject({
+  schemaVersion: z.literal(2).optional(),
+  client: z.enum(["managed", "owned"]),
+  purchaseMode: z.literal("subscription"),
+  lines: z.array(z.looseObject({
+    lineKey: nonEmpty.optional(), mode: z.enum(["one_time", "subscription"]).optional(), sku: nonEmpty, quantity: width,
+  })).min(1),
+  cadenceDays: width,
+  currency: z.string().regex(/^[A-Z]{3}$/u),
+  quotedMinor: count,
+  displayedMinor: count,
+  consentRequired: z.boolean(),
+  previousQuotedMinor: count.optional(),
+  previousDisplayedMinor: count.optional(),
+  submittedMinor: count.optional(),
+  orderMinor: count.optional(),
+  settledMinor: count.optional(),
+  pendingCaptures: count.optional(),
+  completedCaptures: count.optional(),
+  activations: count.optional(),
+  acceptances: count.optional(),
+  termsMatch: z.boolean().optional(),
+  renewals: z.array(z.looseObject({
+    cycle: z.union([z.literal(2), z.literal(3)]), lines: z.array(z.looseObject({ sku: nonEmpty, quantity: width })).min(1),
+    quotedMinor: count, settledMinor: count, captures: count, cadenceDays: width,
+  })).optional(),
+});
+
+/** Mixed orders require both future charges and the exact recurring products from the initial selection. */
+function hasSelectionEvidence(scenario: string, evidence: z.output<typeof purchaseEvidence>): boolean {
+  const { lines, renewals, schemaVersion } = evidence;
+  if (schemaVersion === undefined) return renewals === undefined && lines.every(line => line.lineKey === undefined && line.mode === undefined);
+  const recurring = lines.filter(line => line.mode === "subscription");
+  if (!recurring.length || lines.some(line => !line.lineKey || !line.mode)
+    || new Set(lines.map(line => line.lineKey)).size !== lines.length
+    || new Set(lines.map(line => JSON.stringify([line.mode, line.sku]))).size !== lines.length) return false;
+  if (scenario !== "paid_pending_activation" || recurring.length === lines.length) return renewals === undefined;
+  return renewals?.length === 2 && renewals.every((row, index) => row.cycle === index + 2 && row.captures === 1
+    && row.quotedMinor > 0 && row.quotedMinor === row.settledMinor && row.cadenceDays === evidence.cadenceDays
+    && row.lines.length === recurring.length && recurring.every(line =>
+      row.lines.some(observed => observed.sku === line.sku && observed.quantity === line.quantity)));
+}
+
+/** Evaluate the observations again when reading a retained verdict. @experimental */
+export function hasStorefrontPurchaseEvidence(verdict: StorefrontVerdict): boolean {
+  const evidence = purchaseEvidence.safeParse(verdict.purchaseEvidence);
+  if (!evidence.success || verdict.result !== "passed" || verdict.tier !== "postgres_sandbox"
+    || verdict.channel !== "browser_ui" || verdict.harness.observer !== "package"
+    || verdict.findings.length > 0 || !verdict.control.applied) return false;
+  const { data: observed } = evidence;
+  const ledger = [...verdict.steps].reverse().find(step => step.run === "clean")?.ledger;
+  if (!ledger || !observed.consentRequired || observed.quotedMinor !== observed.displayedMinor
+    || !hasSelectionEvidence(verdict.scenario, observed)) return false;
+  if (verdict.scenario === "paid_pending_activation") {
+    return ledger.orders === 1 && ledger.captures === 1
+      && observed.submittedMinor === observed.quotedMinor && observed.orderMinor === observed.quotedMinor
+      && observed.settledMinor === observed.quotedMinor && observed.termsMatch === true
+      && observed.pendingCaptures === 1 && observed.completedCaptures === 1
+      && observed.activations === 1 && observed.acceptances === 1;
+  }
+  if (ledger.orders || ledger.holds || ledger.attempts || ledger.captures) return false;
+  if (verdict.scenario === "price_changed") return observed.previousQuotedMinor !== undefined
+    && observed.previousQuotedMinor === observed.previousDisplayedMinor && observed.previousQuotedMinor !== observed.quotedMinor;
+  return verdict.scenario === "disclosures_and_consent";
+}
+
 /** Every channel other than `browser_ui`: `width` optional. Its type is the exported verdict type. */
 export const verdictSchema = z.looseObject({
   formatVersion: z.literal(1),
@@ -156,6 +223,7 @@ export const verdictSchema = z.looseObject({
     from: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u),
     to: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u),
   }).optional(),
+  purchaseEvidence: purchaseEvidence.optional(),
   runId: nonEmpty,
   completedAt: z.string().regex(UTC_INSTANT),
   scenario: name,

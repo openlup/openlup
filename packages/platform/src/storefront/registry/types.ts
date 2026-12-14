@@ -149,6 +149,8 @@ export type StorefrontFixtureDeclaration = Omit<StorefrontFixtureState, "scenari
 export type StorefrontScenarioDeclaration = {
   readonly scenario: StorefrontScenario;
   readonly requiredTiers: readonly string[];
+  /** A matching PostgreSQL purchase observation is required only when this mode is requested. */
+  readonly checkoutEvidence?: boolean;
   readonly readinessReason: string;
 };
 
@@ -159,4 +161,13 @@ export type StorefrontRegistryDefinition = {
   })[];
   readonly fixtureStates: readonly StorefrontFixtureDeclaration[];
   readonly capabilities: readonly StorefrontCapability[];
+  /** Keep opt-in requirements separate from published v1 capability and flow records. */
+  readonly checkoutRules: readonly {
+    readonly capability: string;
+    readonly when: "always" | "subscription" | "mixed";
+    readonly flows: readonly string[];
+    readonly defaultProofFlow?: string;
+    /** Local version 2 opt-in retains the v1 capability and adds explicit proof obligations. */
+    readonly localV2?: { readonly flows: readonly string[]; readonly limitation: string };
+  }[];
 };

@@ -10,7 +10,8 @@ import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contract
 import type { ActionInput, ActionResult, Operation } from './api.ts';
 import type { Locale, StoreConfig } from './config.ts';
 import { checkoutContinuationCopy, operationLimits } from './limits.ts';
-import { isRecord, type Cart, type OfferQuote } from './offer.ts';
+import { isRecord, type Cart, type CheckoutSelection, type OfferQuote } from './offer.ts';
+import { selectionMode } from './cart-draft.ts';
 import { createCheckoutReview } from './checkout-review.ts';
 import { MAX_DISCLOSURE_BYTES, type RoscaDisclosure } from './rosca-disclosure.ts';
 import {
@@ -565,7 +566,7 @@ export interface ReviewBuyer {
   firstName: string; lastName: string; email: string; phone: string; line1: string; line2?: string; city: string;
   subdivisionCode?: string; postalCode: string;
 }
-export interface ReviewInput { cart: Cart; buyer: ReviewBuyer }
+export interface ReviewInput { cart: CheckoutSelection; buyer: ReviewBuyer }
 
 export type PerformPaymentAction =
   | { id: string; kind: 'retry_card' | 'recreate' | 'buyer_link' }
@@ -763,7 +764,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
   let presentedRevision: number | undefined;
   // Only a checkout reads the market and purchase settings; a payment-status page needs the configuration id alone.
   const regionField = () => config.market.country === 'US' || config.purchase.taxBasis === 'tax_exclusive';
-  const baseInput = (cart: Cart) => ({ cart, configuration, country: config.market.country,
+  const baseInput = (cart: CheckoutSelection) => ({ cart, configuration, country: config.market.country,
     termsRevision: config.legal.revision, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY });
   /** The review's form values: the buyer's details in field order with the base fields; the review normalizes them. */
   const reviewValues = (): ActionInput => {
@@ -774,7 +775,7 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       line2: buyer.line2 ?? '', city: buyer.city, ...(regionField() ? { subdivisionCode: buyer.subdivisionCode ?? '' } : {}),
       postalCode: buyer.postalCode, ...baseInput(input.cart) } as unknown as ActionInput;
   };
-  const currentMode = (): Cart['mode'] => reviewInput?.cart.mode ?? checkoutEntry?.mode ?? 'one_time';
+  const currentMode = (): Cart['mode'] => reviewInput ? selectionMode(reviewInput.cart) : checkoutEntry?.mode ?? 'one_time';
   const review = checkoutEntry ? createCheckoutReview({
     currency: config.market.currency,
     bindCheckoutScope: true,
@@ -1557,7 +1558,10 @@ export function createCheckoutFlow(options: CheckoutFlowOptions): CheckoutFlow {
       learned(value);
       if (value.terminalStatus === 'paid') {
         settled(value);
-        showState({ kind: 'paid', anchor: storefrontAnchor.state.paid, copy: true, details: value });
+        const pending = value.activationPending === true;
+        showState({ kind: pending ? 'paid_pending_activation' : 'paid',
+          anchor: pending ? storefrontAnchor.state.paid_pending_activation : storefrontAnchor.state.paid,
+          copy: !pending, details: value });
         return finalAnswer;
       }
       let execution: Record<string, unknown> | null = null;

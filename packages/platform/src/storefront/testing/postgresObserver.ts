@@ -163,3 +163,98 @@ export function createPostgresStorefrontObserver(executor: Executor, options?: {
     payableOrdersInDatabase: () => readOnce(executor, DATABASE_PAYABLE_SQL, [], (row) => count(row, "payable_orders")),
   });
 }
+
+
+/**
+ * Read one settled sandbox purchase using the same read-only session checks as the ledger.
+ * The comparison happens in PostgreSQL so the report never copies buyer or payment identifiers,
+ * request bodies or disclosure text. A second order or settlement is an ambiguous observation.
+ * @experimental
+ */
+export async function readPostgresStorefrontPurchase(executor: Executor, subject: string, expected: {
+  currency: string; disclosureVersion: string; renderedDisclosure: string; cadenceDays: number;
+  selection?: { lines: readonly { lineKey?: string; sku: string; quantity: number; mode?: string }[]; scheduleRevision: string };
+}): Promise<{
+  captures: number; activations: number; acceptances: number; attached: boolean;
+  orderMinor: number; settledMinor: number; termsMatch: boolean;
+}> {
+  if (!subject.trim() || subject.trim() !== subject || !expected.disclosureVersion || !expected.renderedDisclosure) {
+    throw inputInvalid("the checkout evidence needs a subject and an accepted disclosure.");
+  }
+  return readOnce(executor, `SELECT ${SESSION_COLUMNS},
+    o.total_amount_minor AS order_minor, i.amount_minor AS settled_minor,
+    (SELECT count(*) FROM public.payment_simulator_attempts p
+      WHERE p.settlement_intent_id=i.id AND p.state='captured') AS captures,
+    (SELECT count(*) FROM public.subscription_activations s WHERE s.order_id=o.id AND s.state='active') AS activations,
+    (SELECT count(*) FROM public.subscription_terms_acceptances a
+      WHERE a.order_id=o.id AND a.client_id=o.client_id AND a.subscription_id=s.subscription_id) AS acceptances,
+    t.subscription_id IS NOT NULL AS attached,
+    (i.channel_key='sandbox' AND i.status='settled' AND o.currency_code=$2 AND i.currency_code=$2) AS settled,
+    (a.disclosure_version=$3 AND a.rendered_disclosure=$4 AND s.cadence_days=$5
+      AND s.client_id=o.client_id AND t.settlement_channel_key=i.channel_key
+      AND ($6::jsonb IS NULL OR (
+        o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection,lines}'=$6::jsonb
+        AND o.metadata#>'{orderDraftSnapshot,context,purchaseSelection}'=o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}'
+        AND o.metadata#>>'{quoteSnapshot,quote,context,renewalScheduleRevision}'=$7::text))
+      AND o.metadata#>>'{quoteSnapshot,quote,context,termsDisclosure,disclosureVersion}'=a.disclosure_version
+      AND o.metadata#>>'{quoteSnapshot,quote,context,termsDisclosure,renderedDisclosure}'=a.rendered_disclosure
+      AND (o.metadata#>>'{quoteSnapshot,quote,context,termsDisclosure,acceptedAt}')::timestamptz=a.accepted_at
+      AND o.metadata#>>'{quoteSnapshot,quote,context,termsDisclosure,pricingMode}'=a.pricing_mode) AS terms_match
+    FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
+    LEFT JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+    LEFT JOIN public.subscription_activations s ON s.order_id=o.id
+    LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=s.subscription_id
+    LEFT JOIN public.subscription_terms_acceptances a ON a.order_id=o.id AND a.subscription_id=s.subscription_id
+    WHERE lower(c.email)=lower($1::text)`,
+  [subject, expected.currency, expected.disclosureVersion, expected.renderedDisclosure, expected.cadenceDays,
+    expected.selection ? JSON.stringify(expected.selection.lines) : null, expected.selection?.scheduleRevision ?? null], (row) => {
+    if (row.settled !== true || typeof row.attached !== "boolean") throw countInvalid("no unique matching settlement.");
+    return { captures: count(row, "captures"), activations: count(row, "activations"), acceptances: count(row, "acceptances"),
+      attached: row.attached, orderMinor: count(row, "order_minor"), settledMinor: count(row, "settled_minor"),
+      termsMatch: row.terms_match === true };
+  });
+}
+
+/**
+ * Read one settled follow-up order and its actual elapsed cycle after a mixed purchase.
+ * The current catalogue and the shopper's chosen quantities are not evidence of delivery.
+ * @experimental
+ */
+export async function readPostgresStorefrontRenewal(
+  executor: Executor, subject: string, currency: string, cycle: 2 | 3,
+): Promise<{ lines: { sku: string; quantity: number }[]; settledMinor: number; captures: number; cadenceDays: number }> {
+  if (!subject.trim() || subject.trim() !== subject || !/^[A-Z]{3}$/.test(currency) || (cycle !== 2 && cycle !== 3)) {
+    throw inputInvalid("provide the purchase subject, currency and expected renewal cycle.");
+  }
+  return readOnce(executor, `WITH purchases AS (
+      SELECT o.*, c.subscription_id, c.scheduled_at, c.status AS cycle_status,
+        row_number() OVER (ORDER BY c.scheduled_at) AS cycle, count(*) OVER () AS order_count,
+        lag(c.scheduled_at) OVER (PARTITION BY c.subscription_id ORDER BY c.scheduled_at) AS previous
+      FROM public.clients buyer JOIN public.commerce_orders o ON o.client_id=buyer.id
+      LEFT JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
+      WHERE lower(buyer.email)=lower($1::text)
+    )
+    SELECT ${SESSION_COLUMNS}, i.amount_minor AS settled_minor,
+      (extract(epoch FROM o.scheduled_at-o.previous)/86400)::float8 AS cadence_days,
+      (SELECT count(*) FROM public.subscription_renewal_outcomes event
+        WHERE event.renewal_operation_id=op.id AND event.outcome='succeeded'
+          AND event.event_key='sandbox-observation:'||op.id::text AND event.external_ref=op.external_attempt_ref) AS captures,
+      (SELECT jsonb_agg(items ORDER BY items.sku) FROM (
+        SELECT sku.sku,sum(l.quantity) AS quantity FROM public.commerce_order_items l
+        JOIN public.catalog_skus sku ON sku.id=l.sku_id WHERE l.order_id=o.id GROUP BY sku.sku
+      ) items) AS lines
+    FROM purchases o JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+    JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id AND op.subscription_id=o.subscription_id
+    JOIN public.subscription_activations a ON a.subscription_id=o.subscription_id AND a.client_id=o.client_id
+    WHERE o.cycle=$3 AND o.order_count=$3 AND o.cycle_status='paid' AND op.state='succeeded'
+      AND i.channel_key='sandbox' AND i.status='settled' AND o.currency_code=$2 AND i.currency_code=$2
+      AND i.amount_minor=o.total_amount_minor AND op.scheduled_at=o.scheduled_at
+      AND a.order_id=(SELECT id FROM purchases WHERE cycle=1)`, [subject, currency, cycle], row => {
+    if (!Array.isArray(row.lines) || !row.lines.length) throw countInvalid("missing renewal items.");
+    const lines = row.lines.map(item => {
+      if (!item || typeof item.sku !== "string" || !item.sku.trim()) throw countInvalid("invalid renewal item.");
+      return { sku: item.sku, quantity: count(item, "quantity") };
+    });
+    return { lines, settledMinor: count(row, "settled_minor"), captures: count(row, "captures"), cadenceDays: count(row, "cadence_days") };
+  });
+}

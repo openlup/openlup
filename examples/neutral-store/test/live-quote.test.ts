@@ -280,6 +280,34 @@ test('R-08: createStarterQuoteSession enforces expectedCurrency parity against h
   }
 });
 
+test('a different server total for the same subscription requires review before fresh consent', async () => {
+  const originalFetch = globalThis.fetch;
+  const cart: Cart = { schemaVersion: 1, configuration: 'supplements', mode: 'subscription', cadenceDays: 30,
+    lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
+  let price = 12000;
+  globalThis.fetch = async () => {
+    const value = { mode: 'subscription' as const, currency: 'USD', cadenceDays: 30, totalMinor: price + 1500,
+      secondTotalMinor: price + 1500, subtotalMinor: price, discountMinor: 0, modeDiscountMinor: 0, shippingMinor: 1500,
+      lines: [{ ...cart.lines[0]!, baseUnitMinor: price, unitMinor: price, lineMinor: price }] };
+    return Response.json({ ok: true, value: { ...value, quoteView: sampleQuoteView(value) } });
+  };
+  const session = createStarterQuoteSession({ clock: { now: () => Date.parse('2030-01-15T10:00:00.000Z') } });
+  try {
+    await session.refresh(cart);
+    assert.equal(session.setConsent(true).canSubmit, true);
+    price += 137;
+    const changed = await session.refresh(cart, { force: true });
+    assert.equal(deriveQuotePresentation(cart, true, changed).anchor, 'quote_price_changed');
+    assert.equal(session.setConsent(true).canSubmit, false);
+    const reviewed = await session.refresh(cart, { force: true });
+    assert.equal(deriveQuotePresentation(cart, true, reviewed).anchor, 'consent_required');
+    assert.equal(session.setConsent(true).canSubmit, true);
+  } finally {
+    session.dispose();
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry while enforcing recurring consent', async () => {
   const view = projectStarterQuoteView({
     mode: 'subscription',
@@ -379,7 +407,9 @@ test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry 
 
   const resolvedView = quotedNoAddr.public({
     ...baseObserved,
-    projection: { ...baseObserved.projection, taxMinor: 352, totalMinor: 4752 },
+    projection: { ...baseObserved.projection, taxMinor: 352, totalMinor: 4752,
+      renewalSchedule: { version: 1, revision: 'a'.repeat(64), changesAfterSecond: false, nextTotalMinor: 4400, regularTotalMinor: 4400,
+        nextShippingMinor: 500, regularShippingMinor: 500, regularCadenceDays: 28 } },
     snapshot: {
       quote: {
         ...baseObserved.snapshot.quote,
@@ -388,6 +418,10 @@ test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry 
       },
     },
   } as never);
+  assert.equal(pendingView.renewalNotice, undefined);
+  assert.match(resolvedView.renewalNotice!.renderedDisclosure, /39\.00/);
+  assert.match(resolvedView.renewalNotice!.renderedDisclosure, /5\.00/);
+  assert.match(resolvedView.renewalNotice!.renderedDisclosure, /47\.52/);
   assert.equal((resolvedView as { taxMinor?: number }).taxMinor, 352);
   assert.deepEqual(resolvedView.quoteView.derivedAmounts?.tax, toDisplayAmount(352, 'USD'));
   assert.equal(resolvedView.quoteView.notAcceptableReason, null);

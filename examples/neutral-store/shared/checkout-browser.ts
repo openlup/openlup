@@ -5,6 +5,8 @@
  */
 import { embeddedCheckoutBrowserMarkers } from '../owned/quote-copy.ts';
 import { captureCompletionEntry, documentCredentials } from './checkout-credentials.ts';
+import { isRecord } from './offer.ts';
+import { purchaseLabel } from './cart-draft.ts';
 import { isOfferQuoteView } from './checkout-review.ts';
 import { createCheckoutFlow, type CheckoutFlow, type CheckoutFlowOptions } from './checkout-flow.ts';
 import { createBrowserIdentifier } from './transport.ts';
@@ -57,4 +59,17 @@ export function createBrowserCheckoutFlow(options: BrowserCheckoutFlowOptions): 
     embeddedBrowser: isEmbeddedCheckoutBrowser(),
     revalidateOneTime: fixtureReview,
   });
+}
+
+/** The receipt and history describe the original purchase, not the current editable subscription. */
+export function purchaseSummary(value: unknown, locale: Locale) {
+  const lines: { key: string; text: string }[] = [];
+  if (!isRecord(value) || !Array.isArray(value.purchaseLines)) return { details: value, lines };
+  const { purchaseLines, ...details } = value;
+  for (const item of purchaseLines) {
+    if (!isRecord(item) || typeof item.lineKey !== 'string' || typeof item.sku !== 'string'
+      || typeof item.quantity !== 'number' || (item.mode !== 'subscription' && item.mode !== 'one_time')) continue;
+    lines.push({ key: item.lineKey, text: `${item.quantity} × ${item.sku} — ${purchaseLabel(item.mode, locale)}` });
+  }
+  return { details, lines };
 }

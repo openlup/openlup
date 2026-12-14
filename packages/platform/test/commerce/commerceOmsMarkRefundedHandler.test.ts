@@ -42,6 +42,20 @@ describe("admin commerce OMS mark-refunded handler", () => {
     );
   });
 
+  it.each([{ lineKey: "single" }, { amountMinor: 100 }, { lines: [{ lineKey: "single", quantity: 1 }] }])(
+    "refuses an unallocated line or amount instead of marking the entire order refunded for %j", async fields => {
+      const res = response();
+      const port = { markRefunded: vi.fn() };
+      await createAdminCommerceOrderMarkRefundedHandler({ respond, omsPort: port,
+        authorizeAdmin: authorize(), mutationsEnabled: () => true,
+      })(request("POST", { ...markRefundedRequest(), ...fields }), res);
+
+      expect(port.markRefunded).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ ok: false, error: expect.objectContaining({ code: "BAD_REQUEST" }) });
+    },
+  );
+
   it("returns enabled mark-refunded mutation responses", async () => {
     const res = response();
     const mutationResult = markRefundedResponse();

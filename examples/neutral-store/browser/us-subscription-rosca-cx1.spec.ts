@@ -160,7 +160,7 @@ function createOfflineSubscriptionCardGatewayAdapter(secret: string) {
   let seq = 0;
   const createdIntents: Array<{
     providerPaymentRef: string;
-    clientSecret: string;
+    clientSecret: string | null;
     intentRef: string;
     amountMinor: number;
     currency: string;
@@ -184,7 +184,7 @@ function createOfflineSubscriptionCardGatewayAdapter(secret: string) {
       terminalOutcomeReporting: { kind: 'status_field', silenceBecomesSuspectAfterMinutes: 360 },
       mandateUpsertIsSubscriptionScoped: false,
       supportedCurrencies: ['USD'],
-      unattended: 'unsupported',
+      unattended: 'supported',
       readback: 'unsupported',
       close: 'unsupported',
       exactAbsence: 'unsupported',
@@ -197,11 +197,15 @@ function createOfflineSubscriptionCardGatewayAdapter(secret: string) {
         if (input.money.currency !== 'USD' || input.money.amountMinor <= 0) {
           throw new Error('Unsupported payment input');
         }
+        if (input.purpose === 'renewal-unattended' && !input.storedMethod?.reference) {
+          throw new Error('Stored method reference required for off-session renewal');
+        }
       },
       async execute(input) {
         seq += 1;
         const providerPaymentRef = `pi_sub_e2e_${seq}_${randomUUID().slice(0, 8)}`;
-        const clientSecret = `${providerPaymentRef}_secret_${randomBytes(12).toString('hex')}`;
+        const isRenewal = input.purpose === 'renewal-unattended';
+        const clientSecret = isRenewal ? null : `${providerPaymentRef}_secret_${randomBytes(12).toString('hex')}`;
         const customerRef = input.customerRef ?? `cus_e2e_${(input.clientId ?? randomUUID()).slice(0, 8)}`;
         const setupFutureUsage = input.saveForFutureUse ? 'off_session' : undefined;
         createdIntents.push({
@@ -220,21 +224,22 @@ function createOfflineSubscriptionCardGatewayAdapter(secret: string) {
         return {
           outcome: { kind: 'attempt', status: 'sent_to_provider' },
           dispatch: { kind: 'dispatched', providerPaymentRef },
-          handoff: { kind: 'client-confirmed', payload: brandTransientSecret(clientSecret) },
+          ...(clientSecret ? { handoff: { kind: 'client-confirmed' as const, payload: brandTransientSecret(clientSecret) } } : {}),
           diagnostics: { webhookExpected: true, recoveryRequired: false },
           persistence: {
             providerSessionId: providerPaymentRef,
-            nextActionKind: 'sca_required',
+            nextActionKind: isRenewal ? null : 'sca_required',
             customerProviderRef: customerRef,
             requestPayload: {
               paymentMethodTypes: ['card'],
               captureMethod: 'automatic',
               ...(setupFutureUsage ? { setupFutureUsage } : {}),
+              ...(isRenewal ? { offSession: true, confirm: true } : {}),
               amountMinor: input.money.amountMinor,
               currency: input.money.currency,
             },
             responsePayload: {
-              providerStatus: 'requires_payment_method',
+              providerStatus: isRenewal ? 'processing' : 'requires_payment_method',
               providerAttemptId: providerPaymentRef,
               providerSessionIdPresent: true,
               customerRefPresent: true,
@@ -689,15 +694,17 @@ test('US governed subscription M3-A E2E: ROSCA/ARL UI order, O-19/D07 guard, off
     const repriceClient = await ownerPool.connect();
     try {
       await repriceClient.query('BEGIN');
+      // Both rows change at one already-effective instant. The app clock can
+      // trail the disposable database clock when the next quote is immediate.
       await repriceClient.query(
         `UPDATE public.price_entries
-         SET active = false, valid_to = statement_timestamp(), updated_at = statement_timestamp()
+         SET active = false, valid_to = transaction_timestamp() - interval '1 second', updated_at = statement_timestamp()
          WHERE id = $1::uuid`,
         [skuInfo.price_entry_id],
       );
       await repriceClient.query(
         `INSERT INTO public.price_entries (price_list_id, variant_id, mode, min_qty, unit_price_minor, amount_kind, active, valid_from)
-         VALUES ($1::uuid, $2::uuid, 'one_time', 1, $3, 'net', true, statement_timestamp())`,
+         VALUES ($1::uuid, $2::uuid, 'one_time', 1, $3, 'net', true, transaction_timestamp() - interval '1 second')`,
         [skuInfo.price_list_id, skuInfo.sku_id, newBaseMinor],
       );
       await repriceClient.query('COMMIT');

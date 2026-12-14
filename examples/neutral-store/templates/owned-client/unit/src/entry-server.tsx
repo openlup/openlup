@@ -2,10 +2,11 @@ import type { ReactElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { productWithOffersLd, serializeJsonLd, type ProductOfferFacts } from '@openlup/platform/marketing';
 import type { StoreConfig } from '@starter/shared/config';
+import { selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
 import { productPath, resolveRoute } from '@starter/shared/routes';
-import { CatalogView, HomeView, NotFoundView, ProductView, selectProduct, StoreHeader } from './storefront-views';
+import { CatalogView, HomeView, NotFoundView, ProductView, StoreHeader } from './storefront-views';
 import { ReturnsView, TermsView } from './terms';
 
 export interface StorefrontSsrInput {
@@ -24,7 +25,8 @@ const escapeJsonScript = (value: unknown): string => JSON.stringify(value).repla
 }[ch]!));
 
 export function renderStorefrontPage(input: StorefrontSsrInput): StorefrontSsrResult {
-  const { config, catalogueProducts, catalogueError } = input;
+  const { config, catalogueError } = input;
+  const catalogueProducts = catalogueError ? [] : input.catalogueProducts;
   const parsed = new URL(input.url, input.origin);
   const route = resolveRoute(parsed.pathname, config.market);
   const locale = route.locale, selections = parsed.searchParams.getAll('sku');
@@ -38,7 +40,7 @@ export function renderStorefrontPage(input: StorefrontSsrInput): StorefrontSsrRe
     page = <CatalogView config={config} locale={locale} products={catalogueProducts} catalogueError={catalogueError} />;
     title = `${locale === 'pl' ? 'Katalog' : 'Catalog'} — ${config.brand.name}`;
   } else if (route.key === 'product') {
-    const product = selections.length <= 1 ? selectProduct(catalogueProducts, route.slug ?? '', selections[0] ?? null) : undefined;
+    const product = selections.length <= 1 ? selectCatalogueProduct(catalogueProducts, route.slug ?? '', selections[0] ?? null) : undefined;
     const offers = product ? input.offersBySku?.[product.sku] : undefined;
     if (!product) {
       status = 404; canonicalUrl = null; title = notFoundTitle;

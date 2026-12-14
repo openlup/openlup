@@ -1477,7 +1477,12 @@ test('proof postgres T5 rows 1 and 9: refusals of the proof file, the scenario o
     const extra = invoke('proof', 'postgres', '--width', '1280');
     assert.equal(extra.status, 2);
     assert.equal(fourParts.exec(extra.stderr)?.[1], 'starter_argument_unknown');
-    assert.match(extra.stderr, /Fix: Use \.\/lifecycle proof postgres \[--scenario <id>\] \[--database-url <url>\] \[--static-root <directory>\] \[--target-url <url>\]\./u);
+    assert.match(extra.stderr, /Fix: Use \.\/lifecycle proof postgres \[--checkout\] \[--scenario <id>\] \[--database-url <url>\] \[--static-root <directory>\] \[--target-url <url>\]\./u);
+    for (const flag of ['--database-url', '--static-root', '--target-url']) {
+      const external = invoke('proof', 'postgres', '--checkout', flag, 'external');
+      assert.equal(external.status, 2);
+      assert.match(external.stderr, /local disposable sandbox/);
+    }
     const invalidUrl = invoke('proof', 'postgres', '--database-url', 'not-a-database-url');
     assert.equal(invalidUrl.status, 2);
     assert.equal(fourParts.exec(invalidUrl.stderr)?.[1], 'starter_proof_database_url_invalid');

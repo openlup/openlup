@@ -1,7 +1,7 @@
-import { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
-import { quoteSessionFlow } from "./quoteSessionFlow.js";
+import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
+import { assessCheckout, checkoutFlows, checkoutGoalSchema, storefrontFlows } from "./checkoutGoal.js";
 import { sameStorefrontBuild } from "./storefrontBuildIdentity.js";
-import type { StorefrontFlowDescriptor } from "./storefrontContracts.js";
+import type { CheckoutGoal, CheckoutGoalReport, StorefrontFlowDescriptor } from "./storefrontContracts.js";
 import { evaluateStorefrontFlow, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
 import { parseStorefrontVerdict, type StorefrontVerdict } from "./storefrontVerdict.js";
 
@@ -34,6 +34,11 @@ export interface StorefrontPublishGateInput {
   readonly declaredOperations?: Readonly<Record<string, string>>;
   readonly boundOperations?: readonly string[];
   readonly widths?: Readonly<Partial<Record<string, readonly number[]>>>;
+  /** A requested checkout goal always retains its full installed scope. */
+  readonly checkoutGoal?: CheckoutGoal;
+  readonly checkoutClient?: StorefrontReadinessObservation["checkoutClient"];
+  readonly checkoutSelection?: StorefrontReadinessObservation["checkoutSelection"];
+  readonly checkoutInventoryComplete?: boolean;
 }
 
 /** Trust-isolation and flow-readiness evaluation report for one external storefront publish gate run. @experimental */
@@ -44,6 +49,7 @@ export interface StorefrontPublishGateReport {
   readonly tiers: readonly string[];
   readonly findings: readonly StorefrontPublishGateFinding[];
   readonly flows: readonly StorefrontFlowReadiness[];
+  readonly checkoutGoal?: CheckoutGoalReport;
 }
 
 const DEFAULT_GATE_TIERS = ["fixture_preview", "postgres_sandbox"] as const;
@@ -110,7 +116,9 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
   const scopedVerdicts = validVerdicts.filter(verdict =>
     verdict.profile === input.configuration && verdict.channel === "browser_ui" && selectedTiers.has(verdict.tier));
 
+  const trusted = new Set<StorefrontVerdict>();
   for (const verdict of scopedVerdicts) {
+    const before = findings.length;
     const place = `${verdict.scenario} at ${verdict.tier}${verdict.width === undefined ? "" : ` (${verdict.width}px)`}`;
     const meta = {
       scenario: verdict.scenario,
@@ -164,9 +172,12 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
         recheck,
       });
     }
+    if (before === findings.length) trusted.add(verdict);
   }
 
-  const descriptorList = (input.flows ?? [purchaseContinuationFlow, quoteSessionFlow])
+  const installed = input.checkoutGoal && checkoutGoalSchema.safeParse(input.checkoutGoal).success
+    ? checkoutFlows(input.checkoutGoal) : storefrontFlows;
+  const descriptorList = (input.flows ?? installed)
     .map(flow => scopeFlowDescriptor(flow, selectedTiers, input.widths));
   if (tiers.length === 0 || descriptorList.length === 0) {
     findings.push({
@@ -194,6 +205,26 @@ export function evaluateStorefrontPublishGate(input: StorefrontPublishGateInput)
         recheck: `Rerun the external ${requestedTier} gate proof.`,
       });
     }
+  }
+  if (input.checkoutGoal !== undefined) {
+    // Filters limit the available observations, never the installed requirements.
+    const judgedVerdicts = scopedVerdicts.filter(verdict => trusted.has(verdict) && descriptorList.some(flow => {
+      const tier = flow.tiers.find(row => row.id === verdict.tier);
+      const channel = flow.channels.find(row => row.id === verdict.channel);
+      return tier && channel && (tier.widths ?? channel.widths ?? [undefined]).some(width => width === verdict.width)
+        && tier.scenarios.some(row => row.id === verdict.scenario)
+        && installed.some(required => required.id === flow.id && required.tiers.some(slot =>
+          slot.id === verdict.tier && slot.scenarios.some(row => row.id === verdict.scenario)));
+    }));
+    const { checkoutGoal, flows } = assessCheckout(input.checkoutGoal, {
+      configurations: [input.configuration], build: input.expectedBuild, judgedVerdicts,
+      checkoutInventoryComplete: input.checkoutInventoryComplete,
+      checkoutClient: input.checkoutClient, checkoutSelection: input.checkoutSelection,
+      declaredOperations: input.declaredOperations, boundOperations: input.boundOperations,
+    });
+    findings.push(...checkoutGoal.findings);
+    const ok = checkoutGoal.ok && findings.length === 0;
+    return { ok, state: ok ? "admitted" : "refused", configuration: input.configuration, tiers, findings, flows, checkoutGoal };
   }
   const checkBindings = input.declaredOperations !== undefined || input.boundOperations !== undefined;
   const flows = descriptorList.map(flow => evaluateStorefrontFlow(flow, {

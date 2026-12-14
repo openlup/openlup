@@ -80,6 +80,7 @@ export declare function applyAppUpgrade(input: AppUpgradeInput): Promise<{
 
 ```ts
 import { type ReadinessInput, type ReadinessIssue, type ReadinessReport } from "@openlup/core/readiness";
+import type { CheckoutGoal } from "./checkoutGoal.js";
 import { type StorefrontVerificationReport } from "./storefrontVerification.js";
 /** Evidence from the existing readiness declarations, bindings and observer only. */
 export interface AppVerificationFinding {
@@ -109,7 +110,49 @@ export interface AppVerificationReport {
 }
 export declare const APP_VERIFICATION_BOUNDARY = "Read-only diagnosis of supplied composition observations. Only the supplied schema observer is called; handlers, routes, schedules, migrations and installs are never run. Storefront verdicts are read, never produced. Host inventory, bindings and probe honesty remain application-owned. No SQL behavior, ACL, provider delivery or live scheduler execution is proven.";
 /** Reuses the one readiness evaluator; the caller owns read-only observation. */
-export declare function verifyApp(input: ReadinessInput): Promise<AppVerificationReport>;
+export declare function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGoal): Promise<AppVerificationReport>;
+```
+## dist/lifecycle/checkoutGoal.d.ts
+
+```ts
+import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
+import { z } from "zod";
+import type { CheckoutGoal, CheckoutGoalReport, CheckoutGoalRequirement, Finding, StorefrontFlowDescriptor } from "./storefrontContracts.js";
+export type { CheckoutGoal } from "./storefrontContracts.js";
+/** Accepted read-only checkout selection. Mixed carts reach the capability check for an actionable refusal. @experimental */
+export declare const checkoutGoalSchema: z.ZodType<CheckoutGoal>;
+/** All installed v1 flow descriptors, in registry order. @experimental */
+export declare const storefrontFlows: readonly StorefrontFlowDescriptor[];
+/** @internal */
+export declare function checkoutFlows(goal: CheckoutGoal): readonly StorefrontFlowDescriptor[];
+/** Look up the installed result required for one scenario and tier. @experimental */
+export declare function storefrontScenarioResult(id: string, tier: string, goal?: CheckoutGoal): "passed" | "safety_only" | undefined;
+type Observation = Partial<StorefrontReadinessObservation>;
+/** @internal The goal and the detailed flow report consume the same observations and controls. */
+export declare function assessCheckout(goal: CheckoutGoal, input: Observation): {
+    flows: import("./storefrontFlowReadiness.js").StorefrontFlowReadiness[];
+    checkoutGoal: {
+        requirements: CheckoutGoalRequirement[];
+        findings: (Finding & {
+            readonly code: string;
+        })[];
+        scope: "local_profile";
+        limitations: string[];
+        ok: boolean;
+        goal: CheckoutGoal;
+    } | {
+        requirements: CheckoutGoalRequirement[];
+        findings: (Finding & {
+            readonly code: string;
+        })[];
+        scope?: undefined;
+        limitations?: undefined;
+        ok: boolean;
+        goal: CheckoutGoal;
+    };
+};
+/** Assess an example purchase using supplied observations only. No order or network call is made. @experimental */
+export declare function evaluateCheckoutGoal(goal: CheckoutGoal, input?: Observation): CheckoutGoalReport;
 ```
 ## dist/lifecycle/index.d.ts
 
@@ -117,11 +160,14 @@ export declare function verifyApp(input: ReadinessInput): Promise<AppVerificatio
 export { planAppUpgrade, applyAppUpgrade, AppUpgradeConflictError, type AppVersionSnapshot, type AppUpgradeInput, type AppUpgradeAction, type AppUpgradeConflict, type AppUpgradePlan, } from "./appUpgrade.js";
 export { inspectLegacyPostgresInstallRoles, type PostgresInstallQuery, type LegacyPostgresInstallRequest, type PostgresInstallRoleObservation, type PostgresInstallMembershipObservation, type LegacyPostgresInstallBlocker, type LegacyPostgresInstallRoleReport, } from "./postgresInstallQualification.js";
 export { verifyApp, APP_VERIFICATION_BOUNDARY, type AppVerificationFinding, type AppVerificationReport, } from "./appVerification.js";
+/** Validate opt-in observations on a retained checkout proof. @experimental */
+export { hasStorefrontPurchaseEvidence } from "./storefrontVerdictSchema.js";
 export { parseStorefrontVerdict, storefrontVerdictJsonSchema, type StorefrontVerdict, type StorefrontFindingCode, } from "./storefrontVerdict.js";
 export { digestStorefrontFiles } from "./storefrontDigest.js";
 export { parseStorefrontProofFile, storefrontProofFileJsonSchema, type StorefrontProofFile, } from "./storefrontProofFile.js";
-export type { Finding, StorefrontCapability, StorefrontFlowDescriptor, } from "./storefrontContracts.js";
+export type { Finding, CheckoutGoal, CheckoutGoalRequirement, CheckoutGoalReport, StorefrontCapability, StorefrontFlowDescriptor, } from "./storefrontContracts.js";
 export { storefrontCapabilities, } from "./storefrontCapabilities.js";
+export { checkoutGoalSchema, evaluateCheckoutGoal, storefrontFlows, storefrontScenarioResult } from "./checkoutGoal.js";
 export { storefrontSellStatus, type StorefrontSellStatus, type StorefrontVerificationReport } from "./storefrontVerification.js";
 export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 export { quoteSessionFlow } from "./quoteSessionFlow.js";
@@ -223,6 +269,54 @@ export type Finding = {
     recheck: string;
     file?: string;
 };
+/**
+ * A proposed buyer selection for a read-only checkout assessment. Prices and eligibility stay with the host.
+ * @experimental
+ */
+export type CheckoutGoal = {
+    readonly configuration: string;
+    readonly client: "managed" | "owned";
+    readonly cadenceDays?: number | undefined;
+    readonly capabilities?: readonly string[] | undefined;
+} & ({
+    readonly schemaVersion?: undefined;
+    readonly lines: readonly {
+        readonly lineKey?: undefined;
+        readonly sku: string;
+        readonly quantity: number;
+        readonly mode: "one_time" | "subscription";
+    }[];
+} | {
+    readonly schemaVersion: 2;
+    readonly lines: readonly {
+        readonly lineKey: string;
+        readonly sku: string;
+        readonly quantity: number;
+        readonly mode: "one_time" | "subscription";
+    }[];
+});
+/** One installed capability, its observed configuration and the next step for this selection. @experimental */
+export interface CheckoutGoalRequirement {
+    readonly id: string;
+    readonly support: string;
+    readonly configuration: "bound" | "unconfirmed" | "refused";
+    readonly proof: "proven" | "unmet" | "not_run";
+    readonly action: "ready" | "configure" | "extend_app" | "change_platform" | "unknown";
+    readonly flows: readonly string[];
+    readonly guide: string;
+}
+/** A goal is met only with a complete matching observation of every requirement. @experimental */
+export interface CheckoutGoalReport {
+    readonly ok: boolean;
+    readonly goal: CheckoutGoal;
+    /** Version 2 applies only to the observed profile, without live provider qualification. */
+    readonly scope?: "local_profile";
+    readonly limitations?: readonly string[];
+    readonly requirements: readonly CheckoutGoalRequirement[];
+    readonly findings: readonly (Finding & {
+        readonly code: string;
+    })[];
+}
 /** The installed requirements for one flow, independent of any workspace proof file. @experimental */
 export interface StorefrontFlowDescriptor {
     id: string;
@@ -308,7 +402,7 @@ export declare function digestStorefrontFiles(files: readonly {
 ```ts
 import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
 import type { Finding, StorefrontFlowDescriptor } from "./storefrontContracts.js";
-import type { StorefrontVerdict } from "./storefrontVerdict.js";
+import { type StorefrontVerdict } from "./storefrontVerdict.js";
 export type { StorefrontFlowDescriptor } from "./storefrontContracts.js";
 type Result = "met" | "unmet" | "not_run";
 type Level = {
@@ -357,12 +451,67 @@ export interface StorefrontFlowReadiness {
 }
 /** @internal */
 export declare function hasStorefrontRecipeReceipt(input: Pick<StorefrontReadinessObservation, "recipeReceipts">, binding: string): boolean;
+/** @internal Normalize the same judged snapshot for general verification and opt-in checkout assessments. */
+export declare function observeStorefront(input: Partial<StorefrontReadinessObservation>): {
+    observation: {
+        verdicts: StorefrontVerdict[];
+        configurations: readonly string[];
+        declaredOperations: Readonly<Record<string, string>>;
+        boundOperations: readonly string[];
+        bindingFile: string;
+        recheck: string;
+        checkoutClient?: "managed" | "owned";
+        checkoutSelection?: {
+            readonly schemaVersion?: 2;
+            readonly accepted: boolean;
+            readonly code?: string;
+        };
+        checkoutInventoryComplete?: boolean;
+        recipeReceipts?: readonly {
+            readonly binding: string;
+            readonly mountProof: string;
+            readonly bindingRechecked: boolean;
+        }[];
+        conditions?: Readonly<Record<string, boolean>>;
+        boundCapabilities?: readonly string[];
+        build?: {
+            readonly packages: readonly {
+                readonly name: string;
+                readonly version: string;
+                readonly integrity?: string;
+            }[];
+            readonly clients: readonly {
+                readonly name: string;
+                readonly digest: string;
+            }[];
+            readonly proofFile: string | null;
+        };
+        judgedVerdicts?: readonly unknown[];
+        verdictRefusals?: Readonly<Record<string, {
+            readonly observed: string;
+            readonly cause: string;
+            readonly fix: string;
+            readonly recheck: string;
+            readonly file?: string;
+        }>>;
+        proofFileRefusal?: {
+            readonly observed: string;
+            readonly cause: string;
+            readonly fix: string;
+            readonly recheck: string;
+            readonly file: string;
+        };
+        recheckByTier?: Readonly<Record<string, string>>;
+    };
+    judged: boolean;
+    malformed: boolean;
+};
 /** Compare only supplied observations. No route, binding or runner is invoked. @experimental */
 export declare function evaluateStorefrontFlow(descriptor: StorefrontFlowDescriptor, input: Omit<StorefrontReadinessObservation, "verdicts"> & {
     readonly verdicts?: readonly StorefrontVerdict[];
 }): StorefrontFlowReadiness;
 /** @internal */
-export declare function evaluateObservedStorefrontFlow(descriptor: StorefrontFlowDescriptor, input: Parameters<typeof evaluateStorefrontFlow>[1], judged: boolean): StorefrontFlowReadiness;
+export declare function evaluateObservedStorefrontFlow(descriptor: StorefrontFlowDescriptor, input: Parameters<typeof evaluateStorefrontFlow>[1], judged: boolean, checkVerdict?: (verdict: StorefrontVerdict) => string | undefined): StorefrontFlowReadiness;
 ```
 ## dist/lifecycle/storefrontGuardrails.d.ts
 
@@ -531,7 +680,8 @@ export declare const storefrontProofFileJsonSchema: Readonly<Record<string, unkn
 ## dist/lifecycle/storefrontPublishGate.d.ts
 
 ```ts
-import type { StorefrontFlowDescriptor } from "./storefrontContracts.js";
+import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
+import type { CheckoutGoal, CheckoutGoalReport, StorefrontFlowDescriptor } from "./storefrontContracts.js";
 import { type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
 import { type StorefrontVerdict } from "./storefrontVerdict.js";
 /** Actionable finding returned when external storefront publish-gate checks refuse a build. @experimental */
@@ -555,6 +705,11 @@ export interface StorefrontPublishGateInput {
     readonly declaredOperations?: Readonly<Record<string, string>>;
     readonly boundOperations?: readonly string[];
     readonly widths?: Readonly<Partial<Record<string, readonly number[]>>>;
+    /** A requested checkout goal always retains its full installed scope. */
+    readonly checkoutGoal?: CheckoutGoal;
+    readonly checkoutClient?: StorefrontReadinessObservation["checkoutClient"];
+    readonly checkoutSelection?: StorefrontReadinessObservation["checkoutSelection"];
+    readonly checkoutInventoryComplete?: boolean;
 }
 /** Trust-isolation and flow-readiness evaluation report for one external storefront publish gate run. @experimental */
 export interface StorefrontPublishGateReport {
@@ -564,6 +719,7 @@ export interface StorefrontPublishGateReport {
     readonly tiers: readonly string[];
     readonly findings: readonly StorefrontPublishGateFinding[];
     readonly flows: readonly StorefrontFlowReadiness[];
+    readonly checkoutGoal?: CheckoutGoalReport;
 }
 /**
  * Verify externally collected browser verdicts against a trusted CI build identity,
@@ -638,6 +794,76 @@ export type StorefrontVerdict = {
         from: string;
         /** The starter version exercised by this run. */
         to: string;
+    };
+    /** Opt-in observations from an isolated checkout proof, checked together for the selected scenario. */
+    purchaseEvidence?: {
+        /** Version 2 binds source keys and modes to an ordered checkout selection. */
+        schemaVersion?: 2;
+        /** The client serving the observed checkout, identified from the installed surface. */
+        client: "managed" | "owned";
+        /** The subscription mode read from the validated quote. */
+        purchaseMode: "subscription";
+        /** The items in the validated selection, without buyer or provider data. */
+        lines: {
+            /** The stable source key of a version 2 checkout line. */
+            lineKey?: string;
+            /** Whether this version 2 line recurs after the first order. */
+            mode?: "one_time" | "subscription";
+            /** The catalogue SKU from the quote. */
+            sku: string;
+            /** The positive integer quantity for this SKU. */
+            quantity: number;
+        }[];
+        /** The positive initial interval in days returned by the quote. */
+        cadenceDays: number;
+        /** The three-letter currency in which all observed totals must agree. */
+        currency: string;
+        /** The total returned by the server, in minor units. */
+        quotedMinor: number;
+        /** The matching total confirmed against the visible payable amount. */
+        displayedMinor: number;
+        /** Whether checkout required explicit consent to the displayed terms. */
+        consentRequired: boolean;
+        /** The total before the price change, in minor units. */
+        previousQuotedMinor?: number;
+        /** The previous payable amount confirmed on the page before consent. */
+        previousDisplayedMinor?: number;
+        /** The expected amount on the actual order request, in minor units. */
+        submittedMinor?: number;
+        /** The order total read back from PostgreSQL, in minor units. */
+        orderMinor?: number;
+        /** The settled intent amount read back from PostgreSQL, in minor units. */
+        settledMinor?: number;
+        /** The number of captured payments before activation completed. */
+        pendingCaptures?: number;
+        /** The number of captured payments after the original activation was repaired. */
+        completedCaptures?: number;
+        /** The number of active subscriptions attached to the original order after repair. */
+        activations?: number;
+        /** The number of acceptances for the order, client and activated subscription after repair. */
+        acceptances?: number;
+        /** Whether the accepted disclosure matches the quote, including the amounts and schedule of both observed renewals for mixed purchases. */
+        termsMatch?: boolean;
+        /** The two renewal orders following a mixed purchase, ordered by cycle. */
+        renewals?: {
+            /** The cycle number following the initial purchase. */
+            cycle: 2 | 3;
+            /** The products on the persisted renewal order, one row per recurring SKU. */
+            lines: {
+                /** The SKU read back from the renewal order. */
+                sku: string;
+                /** The number of units on the renewal order. */
+                quantity: number;
+            }[];
+            /** The amount confirmed for this cycle before the initial purchase, in minor units. */
+            quotedMinor: number;
+            /** The amount settled for this renewal in the original currency, in minor units. */
+            settledMinor: number;
+            /** The number of captures for this renewal order. */
+            captures: number;
+            /** The observed renewal interval in days, checked against the confirmed plan. */
+            cadenceDays: number;
+        }[];
     };
     /**
      * The run id, as supplied by the caller and checked by the runner against `^[A-Za-z0-9-]{8,40}$`; it names
@@ -910,12 +1136,363 @@ export declare function parseStorefrontVerdict(text: string): {
  * @experimental
  */
 export declare const storefrontVerdictJsonSchema: Readonly<Record<string, unknown>>;
+/** Opt-in observations for the native subscription checkout. @experimental */
+export type StorefrontPurchaseEvidence = NonNullable<StorefrontVerdict["purchaseEvidence"]>;
+```
+## dist/lifecycle/storefrontVerdictSchema.d.ts
+
+```ts
+import type { StorefrontVerdict } from "./storefrontVerdict.js";
+import { z } from "zod";
+import { OPEN_SET_PATTERN } from "../storefront/registry/index.js";
+export { OPEN_SET_PATTERN };
+export declare const knownTiers: readonly ["fixture_preview", "postgres_sandbox"];
+/** One line per known tier. The caller supplies the tier, so each line says what the caller states. A known tier without a meaning does not compile. */
+export declare const tierMeanings: Readonly<Record<(typeof knownTiers)[number], string>>;
+export declare const knownChannels: readonly ["browser_ui"];
+export declare const knownResults: readonly ["passed", "failed", "vacuous", "safety_only", "not_run"];
+/** One line per known result. A known result without a meaning does not compile. */
+export declare const resultMeanings: Readonly<Record<(typeof knownResults)[number], string>>;
+export declare const knownRuns: readonly ["clean", "control"];
+export declare const knownPhases: readonly ["arrange", "stimulus", "control", "observe", "settle"];
+export declare const knownControlKinds: readonly ["omit_action", "block_read", "other_policy", "none"];
+export declare const knownBuildSources: readonly ["claimed", "ci"];
+export declare const knownAdapterKinds: readonly ["default", "custom"];
+export declare const knownObserverKinds: readonly ["fixture", "package", "store"];
+export declare const knownChangedPayloadPolicies: readonly ["update_in_place", "refuse_changed"];
+export declare const knownFindingCodes: readonly ["duplicate_order", "duplicate_hold", "duplicate_capture", "second_attempt", "forbidden_state_shown", "order_outside_subject", "progress_not_reached", "policy_mismatch", "vacuous_progress", "auto_progress_undeclared", "auto_progress_not_performed", "adapter_matcher_unmatched", "adapter_anchor_missing", "anchor_hidden", "control_not_applied", "arrange_failed", "observer_subject_unseen", "stimulus_not_create", "stimulus_not_applied", "tier_unreachable", "outcome_failed", "observer_failed", "page_failed", "request_budget_exceeded", "client_state_unisolated"];
+type Open<Known extends readonly string[]> = Known[number] | (string & {});
+/** An open-set string: the grammar at runtime, the known members plus `string & {}` as its type. */
+export declare function openSet<const Known extends readonly string[]>(_known: Known, pattern?: RegExp): z.ZodType<Open<Known>>;
+/**
+ * A portable pattern (no lookahead) that matches every open-set value except
+ * `literal`: shorter strings, longer strings, and strings of the same length that
+ * first differ from `literal` at position i.
+ */
+export declare function openSetExcept(literal: string): string;
+/** Evaluate the observations again when reading a retained verdict. @experimental */
+export declare function hasStorefrontPurchaseEvidence(verdict: StorefrontVerdict): boolean;
+/** Every channel other than `browser_ui`: `width` optional. Its type is the exported verdict type. */
+export declare const verdictSchema: z.ZodObject<{
+    formatVersion: z.ZodLiteral<1>;
+    upgrade: z.ZodOptional<z.ZodObject<{
+        from: z.ZodString;
+        to: z.ZodString;
+    }, z.core.$loose>>;
+    purchaseEvidence: z.ZodOptional<z.ZodObject<{
+        schemaVersion: z.ZodOptional<z.ZodLiteral<2>>;
+        client: z.ZodEnum<{
+            managed: "managed";
+            owned: "owned";
+        }>;
+        purchaseMode: z.ZodLiteral<"subscription">;
+        lines: z.ZodArray<z.ZodObject<{
+            lineKey: z.ZodOptional<z.ZodString>;
+            mode: z.ZodOptional<z.ZodEnum<{
+                subscription: "subscription";
+                one_time: "one_time";
+            }>>;
+            sku: z.ZodString;
+            quantity: z.ZodNumber;
+        }, z.core.$loose>>;
+        cadenceDays: z.ZodNumber;
+        currency: z.ZodString;
+        quotedMinor: z.ZodNumber;
+        displayedMinor: z.ZodNumber;
+        consentRequired: z.ZodBoolean;
+        previousQuotedMinor: z.ZodOptional<z.ZodNumber>;
+        previousDisplayedMinor: z.ZodOptional<z.ZodNumber>;
+        submittedMinor: z.ZodOptional<z.ZodNumber>;
+        orderMinor: z.ZodOptional<z.ZodNumber>;
+        settledMinor: z.ZodOptional<z.ZodNumber>;
+        pendingCaptures: z.ZodOptional<z.ZodNumber>;
+        completedCaptures: z.ZodOptional<z.ZodNumber>;
+        activations: z.ZodOptional<z.ZodNumber>;
+        acceptances: z.ZodOptional<z.ZodNumber>;
+        termsMatch: z.ZodOptional<z.ZodBoolean>;
+        renewals: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            cycle: z.ZodUnion<readonly [z.ZodLiteral<2>, z.ZodLiteral<3>]>;
+            lines: z.ZodArray<z.ZodObject<{
+                sku: z.ZodString;
+                quantity: z.ZodNumber;
+            }, z.core.$loose>>;
+            quotedMinor: z.ZodNumber;
+            settledMinor: z.ZodNumber;
+            captures: z.ZodNumber;
+            cadenceDays: z.ZodNumber;
+        }, z.core.$loose>>>;
+    }, z.core.$loose>>;
+    runId: z.ZodString;
+    completedAt: z.ZodString;
+    scenario: z.ZodString;
+    tier: z.ZodType<Open<readonly ["fixture_preview", "postgres_sandbox"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["fixture_preview", "postgres_sandbox"]>, unknown>>;
+    profile: z.ZodString;
+    channel: z.ZodType<Open<readonly ["browser_ui"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["browser_ui"]>, unknown>>;
+    width: z.ZodOptional<z.ZodNumber>;
+    result: z.ZodType<Open<readonly ["passed", "failed", "vacuous", "safety_only", "not_run"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["passed", "failed", "vacuous", "safety_only", "not_run"]>, unknown>>;
+    control: z.ZodObject<{
+        kind: z.ZodType<Open<readonly ["omit_action", "block_read", "other_policy", "none"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["omit_action", "block_read", "other_policy", "none"]>, unknown>>;
+        action: z.ZodOptional<z.ZodString>;
+        negates: z.ZodNullable<z.ZodString>;
+        applied: z.ZodBoolean;
+    }, z.core.$loose>;
+    stimulus: z.ZodRecord<z.ZodString, z.ZodNumber>;
+    steps: z.ZodArray<z.ZodObject<{
+        index: z.ZodNumber;
+        run: z.ZodType<Open<readonly ["clean", "control"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["clean", "control"]>, unknown>>;
+        phase: z.ZodType<Open<readonly ["arrange", "stimulus", "control", "observe", "settle"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["arrange", "stimulus", "control", "observe", "settle"]>, unknown>>;
+        action: z.ZodNullable<z.ZodString>;
+        expectedAnchor: z.ZodNullable<z.ZodString>;
+        observedAnchors: z.ZodArray<z.ZodString>;
+        path: z.ZodNullable<z.ZodString>;
+        elapsedMs: z.ZodNumber;
+        commands: z.ZodArray<z.ZodObject<{
+            operation: z.ZodString;
+            ordinal: z.ZodNumber;
+            key: z.ZodObject<{
+                present: z.ZodBoolean;
+                sameAs: z.ZodNullable<z.ZodNumber>;
+            }, z.core.$loose>;
+        }, z.core.$loose>>;
+        ledger: z.ZodNullable<z.ZodObject<{
+            orders: z.ZodNumber;
+            payableOrders: z.ZodNumber;
+            holds: z.ZodNumber;
+            attempts: z.ZodNumber;
+            captures: z.ZodNumber;
+        }, z.core.$loose>>;
+    }, z.core.$loose>>;
+    findings: z.ZodArray<z.ZodObject<{
+        code: z.ZodType<Open<readonly ["duplicate_order", "duplicate_hold", "duplicate_capture", "second_attempt", "forbidden_state_shown", "order_outside_subject", "progress_not_reached", "policy_mismatch", "vacuous_progress", "auto_progress_undeclared", "auto_progress_not_performed", "adapter_matcher_unmatched", "adapter_anchor_missing", "anchor_hidden", "control_not_applied", "arrange_failed", "observer_subject_unseen", "stimulus_not_create", "stimulus_not_applied", "tier_unreachable", "outcome_failed", "observer_failed", "page_failed", "request_budget_exceeded", "client_state_unisolated"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["duplicate_order", "duplicate_hold", "duplicate_capture", "second_attempt", "forbidden_state_shown", "order_outside_subject", "progress_not_reached", "policy_mismatch", "vacuous_progress", "auto_progress_undeclared", "auto_progress_not_performed", "adapter_matcher_unmatched", "adapter_anchor_missing", "anchor_hidden", "control_not_applied", "arrange_failed", "observer_subject_unseen", "stimulus_not_create", "stimulus_not_applied", "tier_unreachable", "outcome_failed", "observer_failed", "page_failed", "request_budget_exceeded", "client_state_unisolated"]>, unknown>>;
+        run: z.ZodNullable<z.ZodType<Open<readonly ["clean", "control"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["clean", "control"]>, unknown>>>;
+        step: z.ZodNullable<z.ZodNumber>;
+        field: z.ZodOptional<z.ZodString>;
+        observed: z.ZodString;
+        cause: z.ZodString;
+        fix: z.ZodString;
+        recheck: z.ZodString;
+    }, z.core.$loose>>;
+    build: z.ZodObject<{
+        source: z.ZodType<Open<readonly ["claimed", "ci"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["claimed", "ci"]>, unknown>>;
+        packages: z.ZodArray<z.ZodObject<{
+            name: z.ZodString;
+            version: z.ZodString;
+            integrity: z.ZodOptional<z.ZodString>;
+        }, z.core.$loose>>;
+        clients: z.ZodArray<z.ZodObject<{
+            name: z.ZodString;
+            digest: z.ZodString;
+        }, z.core.$loose>>;
+        proofFile: z.ZodNullable<z.ZodString>;
+    }, z.core.$loose>;
+    harness: z.ZodObject<{
+        runnerVersion: z.ZodString;
+        catalogueVersion: z.ZodNumber;
+        adapter: z.ZodObject<{
+            kind: z.ZodType<Open<readonly ["default", "custom"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["default", "custom"]>, unknown>>;
+            fields: z.ZodArray<z.ZodString>;
+            digest: z.ZodNullable<z.ZodString>;
+        }, z.core.$loose>;
+        autoProgress: z.ZodArray<z.ZodString>;
+        observer: z.ZodType<Open<readonly ["fixture", "package", "store"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["fixture", "package", "store"]>, unknown>>;
+        declaredOutcomes: z.ZodArray<z.ZodString>;
+    }, z.core.$loose>;
+    durations: z.ZodObject<{
+        totalMs: z.ZodNumber;
+        byPhase: z.ZodRecord<z.ZodString, z.ZodNumber>;
+    }, z.core.$loose>;
+}, z.core.$loose>;
+/** The `browser_ui` channel: `width` required. */
+export declare const browserVerdictSchema: z.ZodObject<{
+    formatVersion: z.ZodLiteral<1>;
+    upgrade: z.ZodOptional<z.ZodObject<{
+        from: z.ZodString;
+        to: z.ZodString;
+    }, z.core.$loose>>;
+    purchaseEvidence: z.ZodOptional<z.ZodObject<{
+        schemaVersion: z.ZodOptional<z.ZodLiteral<2>>;
+        client: z.ZodEnum<{
+            managed: "managed";
+            owned: "owned";
+        }>;
+        purchaseMode: z.ZodLiteral<"subscription">;
+        lines: z.ZodArray<z.ZodObject<{
+            lineKey: z.ZodOptional<z.ZodString>;
+            mode: z.ZodOptional<z.ZodEnum<{
+                subscription: "subscription";
+                one_time: "one_time";
+            }>>;
+            sku: z.ZodString;
+            quantity: z.ZodNumber;
+        }, z.core.$loose>>;
+        cadenceDays: z.ZodNumber;
+        currency: z.ZodString;
+        quotedMinor: z.ZodNumber;
+        displayedMinor: z.ZodNumber;
+        consentRequired: z.ZodBoolean;
+        previousQuotedMinor: z.ZodOptional<z.ZodNumber>;
+        previousDisplayedMinor: z.ZodOptional<z.ZodNumber>;
+        submittedMinor: z.ZodOptional<z.ZodNumber>;
+        orderMinor: z.ZodOptional<z.ZodNumber>;
+        settledMinor: z.ZodOptional<z.ZodNumber>;
+        pendingCaptures: z.ZodOptional<z.ZodNumber>;
+        completedCaptures: z.ZodOptional<z.ZodNumber>;
+        activations: z.ZodOptional<z.ZodNumber>;
+        acceptances: z.ZodOptional<z.ZodNumber>;
+        termsMatch: z.ZodOptional<z.ZodBoolean>;
+        renewals: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            cycle: z.ZodUnion<readonly [z.ZodLiteral<2>, z.ZodLiteral<3>]>;
+            lines: z.ZodArray<z.ZodObject<{
+                sku: z.ZodString;
+                quantity: z.ZodNumber;
+            }, z.core.$loose>>;
+            quotedMinor: z.ZodNumber;
+            settledMinor: z.ZodNumber;
+            captures: z.ZodNumber;
+            cadenceDays: z.ZodNumber;
+        }, z.core.$loose>>>;
+    }, z.core.$loose>>;
+    runId: z.ZodString;
+    completedAt: z.ZodString;
+    scenario: z.ZodString;
+    tier: z.ZodType<Open<readonly ["fixture_preview", "postgres_sandbox"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["fixture_preview", "postgres_sandbox"]>, unknown>>;
+    profile: z.ZodString;
+    result: z.ZodType<Open<readonly ["passed", "failed", "vacuous", "safety_only", "not_run"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["passed", "failed", "vacuous", "safety_only", "not_run"]>, unknown>>;
+    control: z.ZodObject<{
+        kind: z.ZodType<Open<readonly ["omit_action", "block_read", "other_policy", "none"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["omit_action", "block_read", "other_policy", "none"]>, unknown>>;
+        action: z.ZodOptional<z.ZodString>;
+        negates: z.ZodNullable<z.ZodString>;
+        applied: z.ZodBoolean;
+    }, z.core.$loose>;
+    stimulus: z.ZodRecord<z.ZodString, z.ZodNumber>;
+    steps: z.ZodArray<z.ZodObject<{
+        index: z.ZodNumber;
+        run: z.ZodType<Open<readonly ["clean", "control"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["clean", "control"]>, unknown>>;
+        phase: z.ZodType<Open<readonly ["arrange", "stimulus", "control", "observe", "settle"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["arrange", "stimulus", "control", "observe", "settle"]>, unknown>>;
+        action: z.ZodNullable<z.ZodString>;
+        expectedAnchor: z.ZodNullable<z.ZodString>;
+        observedAnchors: z.ZodArray<z.ZodString>;
+        path: z.ZodNullable<z.ZodString>;
+        elapsedMs: z.ZodNumber;
+        commands: z.ZodArray<z.ZodObject<{
+            operation: z.ZodString;
+            ordinal: z.ZodNumber;
+            key: z.ZodObject<{
+                present: z.ZodBoolean;
+                sameAs: z.ZodNullable<z.ZodNumber>;
+            }, z.core.$loose>;
+        }, z.core.$loose>>;
+        ledger: z.ZodNullable<z.ZodObject<{
+            orders: z.ZodNumber;
+            payableOrders: z.ZodNumber;
+            holds: z.ZodNumber;
+            attempts: z.ZodNumber;
+            captures: z.ZodNumber;
+        }, z.core.$loose>>;
+    }, z.core.$loose>>;
+    findings: z.ZodArray<z.ZodObject<{
+        code: z.ZodType<Open<readonly ["duplicate_order", "duplicate_hold", "duplicate_capture", "second_attempt", "forbidden_state_shown", "order_outside_subject", "progress_not_reached", "policy_mismatch", "vacuous_progress", "auto_progress_undeclared", "auto_progress_not_performed", "adapter_matcher_unmatched", "adapter_anchor_missing", "anchor_hidden", "control_not_applied", "arrange_failed", "observer_subject_unseen", "stimulus_not_create", "stimulus_not_applied", "tier_unreachable", "outcome_failed", "observer_failed", "page_failed", "request_budget_exceeded", "client_state_unisolated"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["duplicate_order", "duplicate_hold", "duplicate_capture", "second_attempt", "forbidden_state_shown", "order_outside_subject", "progress_not_reached", "policy_mismatch", "vacuous_progress", "auto_progress_undeclared", "auto_progress_not_performed", "adapter_matcher_unmatched", "adapter_anchor_missing", "anchor_hidden", "control_not_applied", "arrange_failed", "observer_subject_unseen", "stimulus_not_create", "stimulus_not_applied", "tier_unreachable", "outcome_failed", "observer_failed", "page_failed", "request_budget_exceeded", "client_state_unisolated"]>, unknown>>;
+        run: z.ZodNullable<z.ZodType<Open<readonly ["clean", "control"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["clean", "control"]>, unknown>>>;
+        step: z.ZodNullable<z.ZodNumber>;
+        field: z.ZodOptional<z.ZodString>;
+        observed: z.ZodString;
+        cause: z.ZodString;
+        fix: z.ZodString;
+        recheck: z.ZodString;
+    }, z.core.$loose>>;
+    build: z.ZodObject<{
+        source: z.ZodType<Open<readonly ["claimed", "ci"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["claimed", "ci"]>, unknown>>;
+        packages: z.ZodArray<z.ZodObject<{
+            name: z.ZodString;
+            version: z.ZodString;
+            integrity: z.ZodOptional<z.ZodString>;
+        }, z.core.$loose>>;
+        clients: z.ZodArray<z.ZodObject<{
+            name: z.ZodString;
+            digest: z.ZodString;
+        }, z.core.$loose>>;
+        proofFile: z.ZodNullable<z.ZodString>;
+    }, z.core.$loose>;
+    harness: z.ZodObject<{
+        runnerVersion: z.ZodString;
+        catalogueVersion: z.ZodNumber;
+        adapter: z.ZodObject<{
+            kind: z.ZodType<Open<readonly ["default", "custom"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["default", "custom"]>, unknown>>;
+            fields: z.ZodArray<z.ZodString>;
+            digest: z.ZodNullable<z.ZodString>;
+        }, z.core.$loose>;
+        autoProgress: z.ZodArray<z.ZodString>;
+        observer: z.ZodType<Open<readonly ["fixture", "package", "store"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["fixture", "package", "store"]>, unknown>>;
+        declaredOutcomes: z.ZodArray<z.ZodString>;
+    }, z.core.$loose>;
+    durations: z.ZodObject<{
+        totalMs: z.ZodNumber;
+        byPhase: z.ZodRecord<z.ZodString, z.ZodNumber>;
+    }, z.core.$loose>;
+    channel: z.ZodLiteral<"browser_ui">;
+    width: z.ZodNumber;
+}, z.core.$loose>;
+export declare const proofFileSchema: z.ZodObject<{
+    formatVersion: z.ZodLiteral<1>;
+    configurations: z.ZodArray<z.ZodString>;
+    widths: z.ZodArray<z.ZodNumber>;
+    routes: z.ZodOptional<z.ZodObject<{
+        surfaces: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+        selectionEntry: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+    }, z.core.$loose>>;
+    autoProgress: z.ZodOptional<z.ZodArray<z.ZodString>>;
+    changedPayloadPolicy: z.ZodOptional<z.ZodType<Open<readonly ["update_in_place", "refuse_changed"]>, unknown, z.core.$ZodTypeInternals<Open<readonly ["update_in_place", "refuse_changed"]>, unknown>>>;
+    buyer: z.ZodOptional<z.ZodObject<{
+        first_name: z.ZodOptional<z.ZodString>;
+        last_name: z.ZodOptional<z.ZodString>;
+        phone: z.ZodOptional<z.ZodString>;
+        address_line1: z.ZodOptional<z.ZodString>;
+        address_line2: z.ZodOptional<z.ZodString>;
+        city: z.ZodOptional<z.ZodString>;
+        postal_code: z.ZodOptional<z.ZodString>;
+        email: z.ZodOptional<z.ZodNever>;
+    }, z.core.$loose>>;
+    recheck: z.ZodOptional<z.ZodString>;
+    adapterModule: z.ZodOptional<z.ZodString>;
+    host: z.ZodOptional<z.ZodObject<{}, z.core.$loose>>;
+}, z.core.$loose>;
+/** Draft-07 JSON Schema of an internal zod schema, deep-frozen so a reader cannot change the shared constant. */
+export declare function frozenJsonSchema(schema: z.ZodType): Readonly<Record<string, unknown>>;
+/** The four-part refusal both parsers return. */
+export type ContractRefusal<Code extends string> = {
+    code: Code;
+    observed: string;
+    cause: string;
+    fix: string;
+    recheck: string;
+};
+/**
+ * The shared parse order: JSON text to a plain object, then `formatVersion`, then
+ * the one schema `select` picks (it may refuse first, as the verdict's `channel`
+ * check does). Never throws.
+ */
+export declare function parseVersionedContract<T, Invalid extends string, Unsupported extends string>(text: string, names: {
+    subject: string;
+    invalid: Invalid;
+    unsupported: Unsupported;
+    parser: string;
+}, select: (input: Record<string, unknown>) => z.ZodType | {
+    path: string;
+    message: string;
+}): {
+    ok: true;
+    value: T;
+} | {
+    ok: false;
+    refusal: ContractRefusal<Invalid | Unsupported>;
+};
 ```
 ## dist/lifecycle/storefrontVerification.d.ts
 
 ```ts
 import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
 import { type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+import type { CheckoutGoal, CheckoutGoalReport } from "./storefrontContracts.js";
 import { type StorefrontCapability } from "./storefrontCapabilities.js";
 type Condition = "applies" | "does_not_apply" | "undeclared";
 /** Capabilities, applicability and evidence limits for one host. @experimental */
@@ -932,9 +1509,336 @@ export interface StorefrontSellStatus {
 export interface StorefrontVerificationReport {
     flows: readonly StorefrontFlowReadiness[];
     sellStatus: StorefrontSellStatus;
+    checkoutGoal?: CheckoutGoalReport;
 }
 /** Read the same sell-status summary used by application verification. @experimental */
 export declare function storefrontSellStatus(input?: Partial<StorefrontReadinessObservation>): StorefrontSellStatus;
-export declare function describeStorefrontVerification(input: Partial<StorefrontReadinessObservation>): StorefrontVerificationReport;
+export declare function describeStorefrontVerification(input?: Partial<StorefrontReadinessObservation>, goal?: CheckoutGoal): StorefrontVerificationReport;
+export {};
+```
+## dist/storefront/registry/index.d.ts
+
+```ts
+import { controlIdentity } from "./scenarioControl.js";
+import type { StorefrontFlowDescriptor } from "../../lifecycle/index.js";
+import type { StorefrontFixtureState, StorefrontRegistryDefinition, StorefrontScenario } from "./types.js";
+export { controlIdentity, effectiveControl, POLICIES, progressOf, type EffectiveControl } from "./scenarioControl.js";
+export { isName, isRecord, OPEN_SET_PATTERN, scenarioProblem } from "./scenarioValidation.js";
+export type { StorefrontFixtureState, StorefrontScenario } from "./types.js";
+type ScenarioControl = ReturnType<typeof controlIdentity>;
+type ScenarioControls = {
+    readonly expected: readonly ScenarioControl[];
+    readonly autoProgress?: {
+        readonly action: string;
+        readonly expected: ScenarioControl;
+    };
+};
+export declare function projectStorefrontRegistry(definition: StorefrontRegistryDefinition): {
+    flows: StorefrontFlowDescriptor[];
+    checkoutRules: readonly {
+        readonly capability: string;
+        readonly when: "always" | "subscription" | "mixed";
+        readonly flows: readonly string[];
+        readonly defaultProofFlow?: string;
+        readonly localV2?: {
+            readonly flows: readonly string[];
+            readonly limitation: string;
+        };
+    }[];
+    checkoutFlows: {
+        one_time: StorefrontFlowDescriptor[];
+        subscription: StorefrontFlowDescriptor[];
+    };
+    checkoutEvidence: string[];
+    scenarios: StorefrontScenario[];
+    fixtureStates: StorefrontFixtureState[];
+    capabilities: readonly import("../../lifecycle/storefrontContracts.js").StorefrontCapability[];
+    reasons: {
+        [k: string]: string;
+    };
+    requiredTiers: {
+        [k: string]: readonly string[];
+    };
+    scenarioControls: {
+        [k: string]: ScenarioControls;
+    };
+};
+export declare const storefrontRegistry: {
+    flows: StorefrontFlowDescriptor[];
+    checkoutRules: readonly {
+        readonly capability: string;
+        readonly when: "always" | "subscription" | "mixed";
+        readonly flows: readonly string[];
+        readonly defaultProofFlow?: string;
+        readonly localV2?: {
+            readonly flows: readonly string[];
+            readonly limitation: string;
+        };
+    }[];
+    checkoutFlows: {
+        one_time: StorefrontFlowDescriptor[];
+        subscription: StorefrontFlowDescriptor[];
+    };
+    checkoutEvidence: string[];
+    scenarios: StorefrontScenario[];
+    fixtureStates: StorefrontFixtureState[];
+    capabilities: readonly import("../../lifecycle/storefrontContracts.js").StorefrontCapability[];
+    reasons: {
+        [k: string]: string;
+    };
+    requiredTiers: {
+        [k: string]: readonly string[];
+    };
+    scenarioControls: {
+        [k: string]: ScenarioControls;
+    };
+};
+```
+## dist/storefront/registry/scenarioControl.d.ts
+
+```ts
+import type { StorefrontScenario } from "./types.js";
+type ScenarioStep = StorefrontScenario["steps"][number];
+type ExpectStep = Extract<ScenarioStep, {
+    kind: "expect";
+}>;
+type Progress = Pick<ExpectStep, "state" | "offers">;
+type ControlIdentity = {
+    readonly kind: string;
+    readonly action?: string;
+    readonly negates: string | null;
+};
+export type EffectiveControl = ControlIdentity & {
+    readonly start: number;
+    readonly blocked: NonNullable<StorefrontScenario["control"]["commands"]>;
+    readonly omit: number | null;
+    readonly skipOutcomesFrom: number;
+    readonly cleanSkip: number | null;
+};
+/** The changed-payload policies; an absent or unknown policy reads as the first. */
+export declare const POLICIES: readonly ["refuse_changed", "update_in_place"];
+/** The progress an expect step asks for under a changed-payload policy. */
+export declare function progressOf(step: ExpectStep, policy: string): Progress;
+export declare function hasPolicyExpectation(step: ScenarioStep): step is ExpectStep & Required<Pick<ExpectStep, "byPolicy">>;
+/** The part of an effective control recorded in a format-1 verdict. */
+export declare function controlIdentity({ kind, action, negates }: EffectiveControl): ControlIdentity;
+export declare function effectiveControl(scenario: StorefrontScenario, policy: string, autoProgress: readonly string[]): EffectiveControl;
+export {};
+```
+## dist/storefront/registry/scenarioValidation.d.ts
+
+```ts
+import type { StorefrontScenario } from "./types.js";
+/** Name grammar shared by scenario declarations and verdict v1 open sets. */
+export declare const OPEN_SET_PATTERN: RegExp;
+export declare const isRecord: (value: unknown) => value is Record<string, unknown>;
+export declare const isName: (value: unknown) => value is string;
+/** The first way a scenario object is malformed, or `null`. Nothing about it is trusted before this check. */
+export declare function scenarioProblem(scenario: StorefrontScenario): string | null;
+```
+## dist/storefront/registry/types.d.ts
+
+```ts
+import type { storefrontAnchor } from "../index.js";
+import type { StorefrontCapability, StorefrontFlowDescriptor } from "../../lifecycle/index.js";
+/** A buyer action or state the scenario expects, with the actions that state must offer. */
+type StorefrontExpectedProgress = {
+    readonly state: string;
+    readonly offers: readonly string[];
+};
+/**
+ * One storefront proof scenario: a buyer journey with a stimulus, the ledger
+ * safety it must keep, the progress it must reach and the control that must
+ * keep that progress from being reached.
+ *
+ * Step kinds, safety rules and control kinds are run by the storefront runner.
+ * This step, safety and control language is public at `testing` maturity, so
+ * its shape may change in a minor release with an upgrade note.
+ *
+ * - `requires.outcomes` lists the outcomes a run's outcome driver must declare
+ *   for the scenario to be admitted; empty means none. It names no tier: the
+ *   highest tier at which a store can prove the scenario is the highest tier
+ *   whose driver declares these outcomes.
+ * - `budget.creates` is the number of distinct create commands one run may
+ *   send: creates under a command key no earlier create of the run sent, or
+ *   without a key. A create under a key an earlier create sent is a replay.
+ *   Whether a buyer action sends a create is stated by its act step's
+ *   `submitsCreate`, never inferred from the page. The first create of a step
+ *   whose act submits a create is the action's own request: under a new key
+ *   it is a distinct create, under a kept key it is free, unless a distinct
+ *   create follows it in the same step, which makes it a replay. The slot of
+ *   the own request is the step's alone and closes when the step ends, sent
+ *   or not. Besides it, each action that submits a create may send one
+ *   replay, the controller's single exact replay, blocked or not, counted
+ *   with every replay up to the next such action (an act that sends no
+ *   create, a reload or a wait opens no new allowance), and the run is
+ *   stopped with `request_budget_exceeded` past it.
+ * - `text` holds one sentence each on the stimulus, the safety rule, the
+ *   progress and the control.
+ * - Step, `noAttemptAfter` and `control.from` indices
+ *   count from 0 within `steps`.
+ *
+ * @experimental
+ */
+export type StorefrontScenario = {
+    readonly id: string;
+    readonly title: string;
+    readonly purchaseMode: "one_time" | "subscription" | (string & {});
+    readonly requires: {
+        readonly outcomes: readonly string[];
+    };
+    readonly budget: {
+        readonly creates: number;
+    };
+    readonly text: {
+        readonly stimulus: string;
+        readonly safety: string;
+        readonly progress: string;
+        readonly control: string;
+    };
+    readonly steps: readonly (
+    /** Store-owned steps up to the first buyer action. */
+    {
+        readonly kind: "arrange";
+    }
+    /** After a reload: arrange again, or re-type the details only; `edit` names a field to change. */
+     | {
+        readonly kind: "rearrange";
+        readonly edit?: string;
+    }
+    /** Withhold the response to the first create the next `act` sends. */
+     | {
+        readonly kind: "withhold";
+    }
+    /**
+     * Perform a buyer action. `submitsCreate` states whether the action sends the create command (placing the
+     * order) or not (continuing or retrying a payment): it is required, because only such an action holds the slot
+     * of its own request and opens a new replay allowance (see `budget.creates`). `twice` performs it twice and
+     * holds the first create until the second was attempted, so it needs `submitsCreate: true`.
+     */
+     | {
+        readonly kind: "act";
+        readonly action: string;
+        readonly submitsCreate: boolean;
+        readonly twice?: boolean;
+    } | {
+        readonly kind: "reload";
+    }
+    /** Wait for a state and the actions it must offer; `byPolicy` replaces both per changed-payload policy. */
+     | (StorefrontExpectedProgress & {
+        readonly kind: "expect";
+        readonly byPolicy?: Readonly<Record<string, StorefrontExpectedProgress>>;
+    })
+    /** Ask the outcome driver for one outcome. */
+     | {
+        readonly kind: "outcome";
+        readonly outcome: string;
+    })[];
+    readonly safety: {
+        readonly maxPayableOrders?: number;
+        readonly maxHolds?: number;
+        readonly maxAttempts?: number;
+        readonly maxCaptures?: number;
+        /** No payment attempt after the step at this index: every later ledger read shows the attempts read when that step ended. */
+        readonly noAttemptAfter?: number;
+        /** Attempts never exceed the declines the outcome driver produced so far plus one. */
+        readonly attemptsPerDecline?: boolean;
+        /**
+         * States that must not be shown, per run. `control`: forbidden in the control
+         * run from its first sample on: outcomes a page whose status reads are blocked
+         * cannot know (awaiting states stay allowed; the state the control negates is
+         * left to `vacuous_progress`). `clean.ruledOut`: forbidden in
+         * the clean run from its first sample on: outcomes the scenario rules out.
+         * `clean.afterShowing`: once the clean run has shown `state`, each of
+         * `regressions` (a pre-outcome state) is forbidden too.
+         */
+        readonly forbiddenStates?: {
+            readonly control: readonly string[];
+            readonly clean: {
+                readonly ruledOut: readonly string[];
+                readonly afterShowing?: {
+                    readonly state: string;
+                    readonly regressions: readonly string[];
+                };
+            };
+        };
+    };
+    readonly control: {
+        readonly kind: "none" | "block_read" | "omit_action" | "other_policy" | (string & {});
+        /** The state the control must keep from being reached; `null` for `none` and for `other_policy`, whose state follows the declared policy. */
+        readonly negates: string | null;
+        /** `block_read`: the commands blocked, from the step at index `from`. */
+        readonly commands?: readonly ("create" | "read")[];
+        readonly from?: number;
+        /** `omit_action`: the omitted action. */
+        readonly action?: string;
+        /** Whether outcome steps from the control's start run (`kept`, the default) or not (`skipped`); an `omit_action` control starts at the omitted action. */
+        readonly outcomes?: "kept" | "skipped";
+    };
+};
+/**
+ * One permanent fixture state name and the facts and actions any rendering must
+ * expose. Routes, selections, copy and prices belong to the store. `anchor` is
+ * the expected `data-openlup-state` value from `storefrontAnchor.state`. With
+ * `null`, the host shows the surface without a state anchor for this fixture.
+ * A later state anchor added to `storefrontAnchor.state` may replace `null` in
+ * a superseding entry.
+ * `scenarios` lists existing journeys associated with this state; visiting it
+ * depends on store-owned arrangement. An empty list means no runner journey
+ * yet. `reach` tells a host
+ * whether to open a surface address, its selection entry, or drive a journey.
+ * `clock` is fixed epoch milliseconds; `seed` is an opaque identifier prefix.
+ * Names are never renamed: retain an incorrect row and set `supersededBy`.
+ *
+ * @experimental
+ */
+export type StorefrontFixtureState = {
+    readonly id: `${string}.${string}`;
+    readonly surface: "product" | "cart" | "checkout" | "account";
+    readonly anchor: keyof typeof storefrontAnchor.state | null;
+    readonly reach: "address" | "selection" | "driven";
+    readonly clock: number;
+    readonly seed: string;
+    readonly scenarios: readonly string[];
+    readonly obligations: readonly {
+        readonly fact: string;
+        /** Empty when the surface offers no anchored buyer action. */
+        readonly offers: readonly (keyof typeof storefrontAnchor.action)[];
+        readonly authority: "catalogue" | "buyer" | "quote" | "payment" | "activation" | "recovery" | "account";
+    }[];
+    readonly supersededBy?: `${string}.${string}`;
+};
+export type StorefrontFixtureDeclaration = Omit<StorefrontFixtureState, "scenarios"> & {
+    readonly scenarios: readonly string[] | {
+        readonly flow: string;
+    };
+};
+export type StorefrontScenarioDeclaration = {
+    readonly scenario: StorefrontScenario;
+    readonly requiredTiers: readonly string[];
+    /** A matching PostgreSQL purchase observation is required only when this mode is requested. */
+    readonly checkoutEvidence?: boolean;
+    readonly readinessReason: string;
+};
+export type StorefrontRegistryDefinition = {
+    readonly flows: readonly (Omit<StorefrontFlowDescriptor, "tiers"> & {
+        readonly tierWidths?: Readonly<Record<string, readonly number[]>>;
+        readonly scenarios: readonly StorefrontScenarioDeclaration[];
+    })[];
+    readonly fixtureStates: readonly StorefrontFixtureDeclaration[];
+    readonly capabilities: readonly StorefrontCapability[];
+    /** Keep opt-in requirements separate from published v1 capability and flow records. */
+    readonly checkoutRules: readonly {
+        readonly capability: string;
+        readonly when: "always" | "subscription" | "mixed";
+        readonly flows: readonly string[];
+        readonly defaultProofFlow?: string;
+        /** Local version 2 opt-in retains the v1 capability and adds explicit proof obligations. */
+        readonly localV2?: {
+            readonly flows: readonly string[];
+            readonly limitation: string;
+        };
+    }[];
+};
 export {};
 ```

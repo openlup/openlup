@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { env } from 'node:process';
+import { readFile, writeFile } from 'node:fs/promises';
 import { expect, test, type Page, type Response } from '@playwright/test';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import pg from 'pg';
@@ -31,11 +30,11 @@ function isCheckoutReview(response: Response) {
   return response.url().endsWith('/api/actions/offer.validate') && response.request().postDataJSON().firstName;
 }
 
-// The same money witnesses run through the scaffolded owned checkout when the native scaffold invocation selects them.
-const ownedUnderTest = () => env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && Boolean(readClientUnit());
+// Match the unit served by the local database recipe, including direct runs outside CI.
+const checkoutClient = readClientUnit() ? 'owned' : 'managed';
 const clients = [['managed', ''], ['owned', 'owned client: ']] as const;
 type Client = typeof clients[number][0];
-const skipUnless = (client: Client) => test.skip(ownedUnderTest() !== (client === 'owned'),
+const skipUnless = (client: Client) => test.skip(checkoutClient !== client,
   client === 'owned' ? 'Requires the scaffolded client.' : 'The scaffolded client serves checkout.');
 
 /** The checkout controls by label on the managed page, and by storefront anchor on the owned page. */
@@ -46,7 +45,7 @@ function controls(page: Page, client: Client) {
     : page.getByRole('button', { name: labels.placeOrder, exact: true });
   return client === 'owned'
     ? { consent: anchored(field.terms_accepted), submit, city: anchored(field.city), email: anchored(field.email), form: page.locator('form').filter({ has: submit }) }
-    : { consent: page.getByLabel(labels.termsAccept), submit, city: page.getByLabel(labels.city, { exact: true }),
+    : { consent: anchored(field.terms_accepted), submit, city: page.getByLabel(labels.city, { exact: true }),
       email: page.getByLabel(labels.email, { exact: true }), form: page.locator('form').filter({ has: submit }) };
 }
 
@@ -97,6 +96,7 @@ function renderedTotal(page: Page, { amountMinor, currency }: Money, client: Cli
 }
 
 test('one-time checkout preview displays its estimate and gates repeated submits', async ({ page }, info) => {
+  skipUnless('managed');
   const config = configurations[info.project.name]!;
   let reviews = 0;
   let creates = 0;
@@ -127,6 +127,7 @@ test('one-time checkout preview displays its estimate and gates repeated submits
 });
 
 for (const finish of ['replay', 'terminal start-over'] as const) test(`one-time checkout isolates the reviewed total after ${finish}`, async ({ page, baseURL }, info) => {
+  skipUnless('managed');
   const fixtures: { id: string; baseURL: string; ownerUrl: string }[] =
     JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
   const fixture = fixtures.find(row => row.id === info.project.name && row.baseURL === baseURL);
@@ -427,7 +428,7 @@ for (const [client, prefix] of clients) test(`${prefix}subscription checkout ref
         lines: [{ sku: sku.sku, quantity: config.offer.minUnits }] } };
     const priorQuote = await call('offer.validate', prior);
     expect(priorQuote.ok).toBe(true);
-    const priorOrder = await call('checkout.create', { ...prior, quoteAcceptance: priorQuote.value.quoteAcceptance, expectedTotal: priorQuote.value.expectedTotal });
+    const priorOrder = await call('checkout.create', { ...prior, ...priorQuote.value.renewalNotice, quoteAcceptance: priorQuote.value.quoteAcceptance, expectedTotal: priorQuote.value.expectedTotal });
     expect(priorOrder.ok).toBe(true);
     expect((await call('payment.simulate', { orderRef: priorOrder.value.orderRef, token: priorOrder.value.token, outcome: 'captured' })).ok).toBe(true);
 
@@ -441,6 +442,8 @@ for (const [client, prefix] of clients) test(`${prefix}subscription checkout ref
     expect(review.value.acquisitionTerms).toBeUndefined();
     expect(review.value.quoteAcceptance).toBeNull();
     const original: Money = review.value.expectedTotal;
+    expect(review.value.renewalSchedule.regularTotalMinor).toBe(review.value.subtotalMinor + review.value.shippingMinor);
+    await expect(page.locator('[data-rosca-disclosure-text]')).toHaveText(review.value.renewalNotice.renderedDisclosure);
     await renderedTotal(page, original, client);
 
     const before = await effects();
@@ -494,4 +497,198 @@ for (const [client, prefix] of clients) test(`${prefix}subscription checkout ref
     try { await reprice(price!.unit_price_minor); }
     finally { await owner.end(); }
   }
+});
+
+for (const [client, prefix] of clients) test(`${prefix}subscription review keeps the second and regular charges through settlement`, async ({ page, baseURL }, info) => {
+  skipUnless(client);
+  test.skip(info.project.name !== 'supplements', 'Amounts belong to the supplements demo.');
+  const fixtures: { id: string; baseURL: string; ownerUrl: string }[] =
+    JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
+  const fixture = fixtures.find(row => row.id === info.project.name && row.baseURL === baseURL);
+  if (!fixture) throw new Error('starter_checkout_browser_fixture_required');
+  const owner = new pg.Pool({ connectionString: fixture.ownerUrl });
+  try {
+    for (const [quantity, days, today, second, regular] of [[1, 56, 6384, 7392, 7970], [3, 56, 19152, 22176, 23910], [1, 28, 6384, 7392, 7970]] as const) {
+      const language = days === 28 ? 'pl' : 'en';
+      const selection = `?mode=subscription&cadence=${days}&line=ASTER-DAWN-60:${quantity}&line=ASTER-NOON-60:${quantity}`;
+      const email = `review-${randomUUID()}@example.test`;
+      const checked = page.waitForResponse(row => isCheckoutReview(row) && row.request().postDataJSON().email === email
+        && row.request().postDataJSON().postalCode === '00-001');
+      await page.goto(routes.checkout[language] + selection);
+      const { action, attribute, field } = storefrontAnchor;
+      const input = (key: string) => page.locator(`[${attribute.field}="${key}"]`);
+      for (const [name, value] of [
+        [field.first_name, 'Example'], [field.last_name, 'Buyer'], [field.phone, '555123456'],
+        [field.address_line1, '12 Main Street'], [field.city, 'Example City'], [field.postal_code, '00-001'], [field.email, email],
+      ] as const) await input(name).fill(value);
+      await input(field.email).blur();
+      const quote = (await (await checked).json()).value;
+      expect(quote).toMatchObject({ totalMinor: today, secondTotalMinor: second, cadenceDays: days,
+        renewalSchedule: { nextTotalMinor: second, regularTotalMinor: regular, regularCadenceDays: 28 } });
+      const terms = page.locator('[data-rosca-disclosure-text]');
+      const money = (minor: number) => new Intl.NumberFormat(language, { style: 'currency', currency: 'XTS' }).format(minor / 100);
+      for (const amount of [today, second, regular]) await expect(terms).toContainText(money(amount));
+      await expect(terms).toHaveText(quote.renewalNotice.renderedDisclosure);
+      await expect(terms).toContainText(language === 'pl' ? 'co 28 dni' : 'every 28 days thereafter');
+      await expect(page.locator('[data-regular-charge]')).toContainText(money(regular));
+      await expect(input(field.terms_accepted)).not.toBeChecked();
+      await input(field.terms_accepted).check();
+      const creation = page.waitForResponse(row => row.url().endsWith('/api/actions/checkout.create'));
+      await page.locator(`[${attribute.action}="${action.place_order}"]`).click();
+      const created = await creation;
+      expect(created.request().postDataJSON()).toMatchObject(quote.renewalNotice);
+      const order = await created.json();
+      expect(order.ok).toBe(true);
+      const response = await page.request.post('/api/actions/payment.simulate', {
+        headers: { Origin: baseURL!, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+        data: { orderRef: order.value.orderRef, token: order.value.token, outcome: 'captured' },
+      });
+      expect(await response.json()).toMatchObject({ ok: true, value: { status: 'paid' } });
+      const rows = await owner.query(`SELECT a.cadence_days, o.metadata#>>'{quoteSnapshot,quote,context,termsDisclosure,renderedDisclosure}' AS rendered,
+        (SELECT count(*)::int FROM public.subscription_terms_acceptances t WHERE t.order_id=o.id) AS accepted,
+        (SELECT sum(unit_amount_minor*quantity)::int FROM public.subscription_renewal_term_lines l WHERE l.subscription_id=a.subscription_id) AS basis
+        FROM public.commerce_orders o JOIN public.subscription_activations a ON a.order_id=o.id WHERE o.id=$1`, [order.value.orderRef]);
+      expect(rows.rows).toEqual([{ cadence_days: days, rendered: quote.renewalNotice.renderedDisclosure, accepted: 1, basis: regular }]);
+      await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
+    }
+  } finally { await owner.end(); }
+});
+
+// Disposable opt-in profile only. Both clients use the same staged order, worker and persisted receipts.
+for (const [client, prefix] of clients) test(`${prefix}mixed checkout renews just the recurring unit twice`, async ({ page, baseURL }, info) => {
+  skipUnless(client);
+  const config = configurations.supplements!;
+  test.skip(info.project.name !== 'supplements' || config.offer.purchaseSelectionVersion !== 2,
+    'Requires the mixed supplements profile with sandbox renewals and no acquisition campaign.');
+  const fixtures: { id: string; baseURL: string; ownerUrl: string; runtimeUrl: string }[] =
+    JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
+  const material = fixtures.find(row => row.id === info.project.name && row.baseURL === baseURL);
+  if (!material?.runtimeUrl || !baseURL?.startsWith('http://127.0.0.1:')) throw new Error('starter_checkout_browser_fixture_required');
+  const { runScheduledRenewal } = await import('../host/scheduled-renewal.ts');
+  const { action, attribute, field } = storefrontAnchor;
+  const input = (key: string) => page.locator(`[${attribute.field}="${key}"]`);
+  const email = `mixed-${randomUUID()}@example.test`;
+  const selection = '?mode=per_line&cadence=28&line=a:subscription:ASTER-DAWN-60:1&line=b:one_time:ASTER-DAWN-60:1&line=c:one_time:ASTER-NOON-60:1';
+  const save = async (label: string) => {
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await page.screenshot({ path: `.context/${client}-mixed-${label}.png`, fullPage: true });
+  };
+  await page.setViewportSize({ width: 320, height: 800 });
+  if (client === 'managed') {
+    await page.goto(routes.cart[locale] + selection);
+    const lineMode = (key: string) => page.locator(`[data-line-key="${key}"] select[data-line-mode]`);
+    await expect(lineMode('b')).toHaveValue('one_time');
+    await lineMode('c').selectOption('subscription');
+    await expect(lineMode('a')).toHaveValue('subscription');
+    await expect(lineMode('b')).toHaveValue('one_time');
+    await lineMode('c').selectOption('one_time');
+    await expect(page.locator('[data-plan-cadence]')).toHaveValue('28');
+    await save('cart');
+    const review = page.locator('main input[type=checkbox]');
+    if (await review.count()) await review.first().check();
+    await page.getByRole('button', { name: labels.checkout, exact: true }).click();
+  } else {
+    await page.goto(routes.checkout[locale] + selection);
+    await expect(input(field.email)).toBeVisible();
+    await page.reload();
+  }
+  const checked = page.waitForResponse(row => isCheckoutReview(row) && row.request().postDataJSON().email === email
+    && row.request().postDataJSON().postalCode === '00-001');
+  for (const [name, value] of [
+    [field.first_name, 'Example'], [field.last_name, 'Buyer'], [field.phone, '555123456'],
+    [field.address_line1, '12 Main Street'], [field.city, 'Example City'], [field.postal_code, '00-001'], [field.email, email],
+  ] as const) await input(name).fill(value);
+  await input(field.email).blur();
+  const response = await (await checked).json();
+  expect(response.ok, response.code).toBe(true);
+  const quote = response.value;
+  expect(quote).toMatchObject({ totalMinor: 12100, shippingMinor: 0,
+    renewalSchedule: { nextTotalMinor: 4340, regularTotalMinor: 4340, regularCadenceDays: 28 } });
+  for (const key of ['a','b','c']) await expect(page.locator(
+    `[data-line-key="${key}"][data-purchase-mode="${key === 'a' ? 'subscription' : 'one_time'}"]`)).toBeVisible();
+  await expect(page.locator('[data-rosca-disclosure-text]')).toHaveText(quote.renewalNotice.renderedDisclosure);
+  await expect(input(field.terms_accepted)).not.toBeChecked();
+  await save('review');
+  await input(field.terms_accepted).check();
+  const creation = page.waitForResponse(row => row.url().endsWith('/api/actions/checkout.create'));
+  await page.locator(`[${attribute.action}="${action.place_order}"]`).click();
+  const created = await creation;
+  expect(created.request().postDataJSON().cart).toEqual(quote.purchaseSelection);
+  const order = await created.json();
+  expect(order.ok, order.code).toBe(true);
+  const payment = () => page.request.post('/api/actions/payment.simulate', {
+    headers: { Origin: baseURL, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+    data: { orderRef: order.value.orderRef, token: order.value.token, outcome: 'captured' },
+  });
+  expect(await (await payment()).json()).toMatchObject({ ok: true, value: { status: 'paid' } });
+  // A second command cannot reuse the consumed sandbox continuation.
+  expect(await (await payment()).json()).toMatchObject({ ok: false, code: 'starter_order_not_found' });
+  const db = new pg.Pool({ connectionString: material.ownerUrl });
+  try {
+    const current = async () => (await db.query(`SELECT s.id,s.next_cycle_at FROM public.subscriptions s
+      JOIN public.subscription_activations a ON a.subscription_id=s.id WHERE a.order_id=$1`, [order.value.orderRef])).rows;
+    const active = await current();
+    expect(active).toHaveLength(1);
+    const retries = [];
+    for (const cycle of [2,3]) {
+      const before = (await current())[0].next_cycle_at.getTime();
+      const run = async () => (await runScheduledRenewal(material.runtimeUrl, config, {
+        now: () => new Date(before + 1000).toISOString(), diagnostics: true,
+      })).diagnostics;
+      expect(await run()).toMatchObject({ state: 'completed', updated: 1 });
+      expect((await current())[0].next_cycle_at.getTime() - before).toBe(28 * 86400000);
+      const replay = await run();
+      expect(replay).toMatchObject({ state: 'idle' });
+      retries.push({ cycle, state: replay?.state });
+    }
+    const cycles = (await db.query(`SELECT i.amount_minor::integer AS total,i.currency_code AS currency,
+        (SELECT count(*)::int FROM public.commerce_settlement_intents p WHERE p.order_id=o.id AND p.status='settled') AS captures,
+        (SELECT count(*)::int FROM public.subscription_terms_acceptances t WHERE t.order_id=o.id) AS consents,
+        (SELECT jsonb_object_agg(units.sku,units.quantity) FROM
+          (SELECT k.sku,sum(l.quantity) AS quantity FROM public.commerce_order_items l
+            JOIN public.catalog_skus k ON k.id=l.sku_id WHERE l.order_id=o.id GROUP BY k.sku) AS units) AS purchased
+      FROM public.subscription_cycles c JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id
+      JOIN public.commerce_settlement_intents i ON i.order_id=o.id WHERE c.subscription_id=$1 ORDER BY c.scheduled_at`,
+    [active[0].id])).rows;
+    expect(cycles).toEqual([
+      { total: 12100, currency: 'XTS', captures: 1, consents: 1, purchased: { 'ASTER-DAWN-60': 2, 'ASTER-NOON-60': 1 } },
+      ...[2,3].map(() => ({ total: 4340, currency: 'XTS', captures: 1, consents: 0, purchased: { 'ASTER-DAWN-60': 1 } })),
+    ]);
+    const { createPaidMailArtifacts, paidMailKey } = await import('../host/paid-mail-artifact.ts');
+    const { createPrivateCapture } = await import('../host/private-capture.ts');
+    const mailbox = createPaidMailArtifacts(createPrivateCapture());
+    const events = (await db.query(`SELECT e.metadata->'commercePaidFactV1' AS fact,m.id AS receipt,m.status
+      FROM public.subscription_cycles c JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id
+      JOIN public.outbox_events e ON e.aggregate_id=o.id AND e.event_type='commerce.order.paid'
+      JOIN public.outbox_events m ON m.aggregate_id=o.id AND m.event_type='commerce.order.paid.email'
+      WHERE c.subscription_id=$1 ORDER BY c.scheduled_at`, [active[0].id])).rows;
+    expect(events).toHaveLength(3);
+    const purchases = [];
+    for (const [index, row] of events.entries()) {
+      expect(row.fact.state, row.fact.reason).toBe('complete');
+      const { amountMinor, currency, purchaseKind, lines } = row.fact.event.data;
+      const expected = [{ sku: 'ASTER-DAWN-60', quantity: 1, amountMinor: 3700 }];
+      if (index === 0) expected.push({ sku: 'ASTER-DAWN-60', quantity: 1, amountMinor: 3900 },
+        { sku: 'ASTER-NOON-60', quantity: 1, amountMinor: 4500 });
+      expect(lines).toEqual(expected);
+      expect([amountMinor, currency, purchaseKind, row.status]).toEqual([
+        cycles[index].total, 'XTS', index === 0 ? 'subscription_initial' : 'renewal', 'processed',
+      ]);
+      const receipt = await mailbox.read(paidMailKey(row.receipt));
+      expect(receipt?.orderId === 'order_' + row.fact.event.data.orderId).toBe(true);
+      const body = receipt!.body;
+      if (index === 0) {
+        expect(body).toContain('Dawn — Every delivery');
+        expect(body).toContain('Dawn — This order only');
+        expect(body).toContain('Noon — This order only');
+      } else {
+        expect(body).toContain('Dawn');
+        expect(body).not.toContain('Noon');
+      }
+      purchases.push({ amountMinor, currency, purchaseKind, lines, receipt: 'captured_locally' });
+    }
+    await writeFile(`.context/${client}-mixed.json`, JSON.stringify({
+      client, selection: quote.purchaseSelection, activations: active.length, duplicatePaymentRefused: true, cycles, retries, purchases,
+    }, null, 2));
+  } finally { await db.end(); }
 });

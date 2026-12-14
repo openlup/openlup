@@ -495,11 +495,11 @@ describe("E-03 guide starter requirements", () => {
   };
 
   it.each([
-    ["resume checkout", guide, "The fixture proof, state-list and `mark-disposable` commands shown here", ["fixture", "preview", "mark"]],
-    ["own the client", readGuide("how-to/build/own-the-client.md"), "The owned-client build integration and the fixture proof and state-list commands shown here", ["fixture", "preview", "ownedClient"]],
-  ] as const)("%s names starter 1.6.0 as the first with the required commands", (_label, page, subject, required) => {
+    ["resume checkout", guide, "1.5.0", "The fixture proof, state-list and `mark-disposable` commands shown here", ["fixture", "preview", "mark"]],
+    ["own the client", readGuide("how-to/build/own-the-client.md"), "1.6.0", "The owned-client build integration and the fixture proof and state-list commands shown here", ["fixture", "preview", "ownedClient"]],
+  ] as const)("%s names starter 1.6.0 as the first with the required commands", (_label, page, earliest, subject, required) => {
     const [, minimum, warning] = page.split("\n\n");
-    expect(minimum).toBe("Requires starter 1.5.0 or later; check `.starter-origin.json`.");
+    expect(minimum).toBe("Requires starter " + earliest + " or later; check `.starter-origin.json`.");
     expect(warning?.replace(/\s+/gu, " ")).toBe(
       `${subject} first ship in the 1.6.0 starter. If you use an older starter, including 1.5.1, upgrade the starter first.`,
     );

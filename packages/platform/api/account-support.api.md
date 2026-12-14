@@ -305,6 +305,13 @@ export interface AccountInvoiceDocument extends Omit<AccountInvoiceSummary, "tot
     totalGross: AccountSupportMoney | null;
 }
 export interface AccountOrderSummary {
+    /** Original checkout assignments, independent of subsequent subscription edits. */
+    purchaseLines?: Array<{
+        lineKey: string;
+        sku: string;
+        quantity: number;
+        mode: "one_time" | "subscription";
+    }>;
     orderId: string;
     orderRef: string;
     orderNumber: string | null;
@@ -329,6 +336,9 @@ export interface AccountOrderSummary {
     updatedAt: string;
 }
 export interface AccountOrderLine {
+    /** A promoted physical split can reference the same logical checkout line. */
+    lineKey?: string;
+    purchaseMode?: "one_time" | "subscription";
     lineId: string;
     skuId: string | null;
     title: string;
@@ -1873,10 +1883,10 @@ export declare function createCustomerBillingProfileSchemas(policy: BillingProfi
         companyName: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         taxId: z.ZodPipe<z.ZodOptional<z.ZodNullable<z.ZodString>>, z.ZodTransform<string | null | undefined, string | null | undefined>>;
         companyVerificationLevel: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
-            invalid: "invalid";
             registry_verified: "registry_verified";
             provider_verified: "provider_verified";
             manual_unverified: "manual_unverified";
+            invalid: "invalid";
         }>>>;
         companyIdentitySource: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         companyIdentityEvidenceHash: z.ZodOptional<z.ZodNullable<z.ZodString>>;
@@ -1893,10 +1903,10 @@ export declare function createCustomerBillingProfileSchemas(policy: BillingProfi
             companyName: z.ZodNullable<z.ZodString>;
             taxId: z.ZodNullable<z.ZodString>;
             companyVerificationLevel: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
-                invalid: "invalid";
                 registry_verified: "registry_verified";
                 provider_verified: "provider_verified";
                 manual_unverified: "manual_unverified";
+                invalid: "invalid";
             }>>>;
             companyIdentitySource: z.ZodOptional<z.ZodNullable<z.ZodString>>;
             companyIdentityEvidenceHash: z.ZodOptional<z.ZodNullable<z.ZodString>>;
@@ -2266,6 +2276,14 @@ export type OperatorRecoverySelection = {
 export declare function createOperatorRecovery(selection: OperatorRecoverySelection): {
     execute(envelope: OperatorRecoveryCommandEnvelope<OperatorRecoveryCommand | OperatorAccountLinkRequest>): Promise<{
         outcome: "refused" | "conflict";
+        refusalCode: import("./contracts/operator.js").EmailCorrectionRefusal;
+    } | {
+        outcome: "applied" | "noop" | "replayed";
+    } | {
+        outcome: "refused" | "conflict";
+        refusalCode: import("./contracts/operator.js").OperatorAccountLinkRefusal;
+    } | {
+        outcome: "refused" | "conflict";
         refusalCode: import("./contracts/operator.js").OperatorSubscriptionRefusal;
     } | (Omit<{
         outcome: "applied" | "noop" | "replayed";
@@ -2281,11 +2299,6 @@ export declare function createOperatorRecovery(selection: OperatorRecoverySelect
         replayed: boolean;
         ownerReceipt?: import("./contracts/operator.js").OperatorOwnerReceipt;
     }) | import("./contracts/operator.js").OperatorAuthorityUnavailable | {
-        outcome: "refused" | "conflict";
-        refusalCode: import("./contracts/operator.js").EmailCorrectionRefusal;
-    } | {
-        outcome: "applied" | "noop" | "replayed";
-    } | {
         outcome: "refused" | "conflict";
         refusalCode: import("./contracts/operator.js").PhoneCorrectionRefusal;
     } | {
@@ -2303,9 +2316,6 @@ export declare function createOperatorRecovery(selection: OperatorRecoverySelect
         leadId: string;
         refusalCode: import("./contracts/operator.js").LeadRefusal;
         blockingTables: string[];
-    } | {
-        outcome: "refused" | "conflict";
-        refusalCode: import("./contracts/operator.js").OperatorAccountLinkRefusal;
     }>;
 };
 ```
@@ -2378,6 +2388,8 @@ export interface CustomerOrderHistoryProjectionPort {
 }
 export declare function readCustomerOrderSummaries(store: CustomerOrderHistoryReadStore, clientId: string, limit: number, projection: CustomerOrderHistoryProjectionPort): Promise<AccountOrderList>;
 export declare function readCustomerOrderDetail(store: CustomerOrderHistoryReadStore, clientId: string, orderId: string, projection: CustomerOrderHistoryProjectionPort): Promise<AccountOrderDetailResponse | null>;
+/** Only the accepted, logical checkout rows are customer-facing. Never expose the underlying metadata. */
+export declare function orderPurchaseLines(metadata: unknown): AccountOrderSummary["purchaseLines"];
 export declare function mapCustomerOrderLines(rows: readonly Row[], moneyLines: readonly CanonicalOrderMoneyLine[], currency: string, presentation: CustomerOrderLinePresentationPort): AccountOrderLine[];
 export declare function lineListTotalMinor(snapshot: Row): number | null;
 export declare function customerOrderMoney(value: unknown, currency: string): {

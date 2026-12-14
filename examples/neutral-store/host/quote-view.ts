@@ -1,4 +1,5 @@
 import { projectQuoteView, type QuoteDisclosureKind, type QuoteNotAcceptableReason, type QuoteView } from '@openlup/platform/storefront';
+import type { RenewalSchedule } from '../shared/offer.ts';
 import type { PurchaseMode } from '../shared/config.ts';
 
 type DisclosureLocale = 'en' | 'pl';
@@ -15,8 +16,9 @@ export interface QuoteViewProjectionInput {
   readonly taxIncluded?: boolean;
   readonly totalMinor: number;
   readonly secondTotalMinor?: number;
+  readonly renewalSchedule?: RenewalSchedule | undefined;
   readonly cadenceDays: number | null;
-  readonly lines: readonly { readonly sku: string; readonly quantity: number; readonly lineMinor: number; readonly label?: string }[];
+  readonly lines: readonly { readonly sku: string; readonly quantity: number; readonly lineMinor: number; readonly mode?: PurchaseMode; readonly label?: string }[];
   readonly validUntil?: string | null;
   readonly quoteAcceptance?: string | null;
   readonly termsRevision?: string | null;
@@ -29,6 +31,7 @@ function subscriptionDisclosures(
   termsRevision: string | null,
   locale: DisclosureLocale,
   taxIncluded: boolean | undefined,
+  schedule?: RenewalSchedule,
 ): readonly {
   readonly kind: QuoteDisclosureKind;
   readonly summary: string;
@@ -37,19 +40,28 @@ function subscriptionDisclosures(
   readonly termsRevision?: string | null;
 }[] {
   const interval = cadenceDays ?? 30;
+  const phased = schedule?.changesAfterSecond;
   const exclusiveTaxNote = taxIncluded === false
     ? (locale === 'pl' ? ' plus należny podatek przy odnowieniu' : ' plus applicable tax at renewal')
     : '';
   return [
     {
       kind: 'renewal',
-      summary: locale === 'pl'
+      summary: phased ? (locale === 'pl'
+        ? `Drugie obciążenie po ${interval} dniach od płatności.`
+        : `Second charge ${interval} days after payment.`) : locale === 'pl'
         ? `Odnawia się automatycznie co ${interval} dni do czasu anulowania${exclusiveTaxNote}.`
         : `Renews automatically every ${interval} days until cancelled${exclusiveTaxNote}.`,
       recurringAmountMinor,
       cadenceDays: interval,
-      ...(termsRevision !== null ? { termsRevision } : {}),
+      ...(schedule ? { termsRevision: schedule.revision } : termsRevision !== null ? { termsRevision } : {}),
     },
+    ...(phased ? [{
+      kind: 'regular', recurringAmountMinor: schedule.regularTotalMinor, cadenceDays: schedule.regularCadenceDays,
+      summary: locale === 'pl'
+        ? `Trzecie obciążenie po kolejnych ${interval} dniach, następnie co ${schedule.regularCadenceDays} dni do anulowania.`
+        : `Third charge after another ${interval} days, then every ${schedule.regularCadenceDays} days until cancelled.`,
+    }] : []),
     {
       kind: 'cancellation',
       summary: locale === 'pl'
@@ -69,7 +81,7 @@ function subscriptionDisclosures(
 export function projectStarterQuoteView(input: QuoteViewProjectionInput): QuoteView {
   const locale: DisclosureLocale = input.locale === 'pl' ? 'pl' : 'en';
   const recurringTotalMinor = input.mode === 'subscription'
-    ? (typeof input.secondTotalMinor === 'number'
+    ? input.renewalSchedule?.nextTotalMinor ?? (typeof input.secondTotalMinor === 'number'
       ? input.secondTotalMinor
       : input.taxIncluded === false
         ? Math.max(0, input.subtotalMinor - input.discountMinor) + input.shippingMinor
@@ -89,7 +101,7 @@ export function projectStarterQuoteView(input: QuoteViewProjectionInput): QuoteV
     termsRevision,
     notAcceptableReason: input.notAcceptableReason ?? null,
     disclosures: input.mode === 'subscription'
-      ? subscriptionDisclosures(input.cadenceDays, recurringTotalMinor, termsRevision, locale, input.taxIncluded)
+      ? subscriptionDisclosures(input.cadenceDays, recurringTotalMinor, termsRevision, locale, input.taxIncluded, input.renewalSchedule)
       : [],
     derivedAmountsMinor: {
       subtotal: input.subtotalMinor,
@@ -100,7 +112,9 @@ export function projectStarterQuoteView(input: QuoteViewProjectionInput): QuoteV
     breakdown: [
       ...input.lines.map(line => ({
         kind: 'merchandise',
-        label: line.label ?? `${line.sku} × ${line.quantity}`,
+        label: line.label ?? `${line.sku} × ${line.quantity}` + (!line.mode ? ''
+          : line.mode === 'one_time' ? (locale === 'pl' ? ' · tylko dziś' : ' · today only')
+            : (locale === 'pl' ? ' · w każdej paczce' : ' · every delivery')),
         amountMinor: line.lineMinor,
       })),
       ...(input.shippingMinor > 0 ? [{ kind: 'shipping', label: locale === 'pl' ? 'Dostawa' : 'Shipping', amountMinor: input.shippingMinor }] : []),

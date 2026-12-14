@@ -5,6 +5,7 @@ import { configurations } from '../owned/store.config.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { evaluateOffer, validateCart, type Cart } from '../shared/offer.ts';
 import { createBrowserCart } from '../client/cart.ts';
+import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { createBrowserCart as createOwnedBrowserCart } from '../shared/cart-draft.ts';
 
 function cart(config: StoreConfig): Cart {
@@ -218,6 +219,30 @@ for (const original of Object.values(configurations)) {
       }));
       assert.deepEqual(restored.get().lines, []);
       assert.ok(notices.includes('cartReset'));
+
+      // A published selection can become unsellable between visits. Only restore
+      // its identity and quantities so the buyer can correct or remove the line.
+      const published = { ...config.offer.products[0]!, sku: 'PUBLISHED', minQuantity: 2,
+        permittedPurchaseModes: ['one_time' as const] };
+      const held = { ...selected, lines: [...selected.lines, { sku: published.sku, quantity: 2 }] };
+      first.set(held);
+      let products: StarterCatalogueItem[] = [...config.offer.products, published];
+      const live = createOwnedBrowserCart(config, kind => notices.push(kind), () => products);
+      try {
+        assert.deepEqual(live.get(), held);
+        assert.equal(validateCart(config, live.get(), 'checkout', products).ok, true);
+        products = [...config.offer.products, { ...published, minQuantity: 3 }];
+        live.reconcile();
+        assert.deepEqual(live.get(), held);
+        assert.equal(validateCart(config, live.get(), 'checkout', products).ok, false);
+        products = [...config.offer.products];
+        live.reconcile();
+        assert.deepEqual(live.get(), held);
+        assert.equal(validateCart(config, live.get(), 'checkout', products).ok, false);
+        live.set({ ...held, lines: held.lines.filter(line => line.sku !== published.sku) });
+        live.reconcile();
+        assert.deepEqual(live.get(), selected);
+      } finally { live.close(); }
     } finally {
       first.close();
       restored?.close();
@@ -336,4 +361,30 @@ test('graduation checks servicing cadence without widening checkout choices', ()
   const selected = { ...cart(config),mode: 'subscription',cadenceDays: 28 };
   assert.equal(validateCart(config,selected).ok,false);
   assert.equal(validateCart(config,selected,'graduation').ok,true);
+});
+
+test('a v2 selection has stable keys, distinct purchase modes and exactly one plan when needed', async () => {
+  const { parseCheckoutCart } = await import('../shared/offer.ts');
+  const configuration = 'supplements';
+  const a = { lineKey: 'a', mode: 'subscription', quantity: 1, sku: 'A' };
+  const b = { ...a, lineKey: 'b', mode: 'one_time' };
+  const subscription = { offerVersion: 'classic', cadenceDays: 28 };
+  const selection = { schemaVersion: 2, configuration, lines: [a, b], subscription };
+  const parse = (patch: Record<string, unknown>) => parseCheckoutCart(configuration, { ...selection, ...patch });
+  const result = parse({});
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.selection, selection);
+  assert.equal(result.cart.mode, 'subscription');
+  assert.equal(result.cart.cadenceDays, 28);
+  assert.equal(parse({ lines: [b, { ...a, quantity: 2 }] }).ok, true);
+  assert.equal(parseCheckoutCart(configuration, { schemaVersion: 2, configuration, lines: [b] }).ok, true);
+  for (const patch of [
+    { lines: [b] }, { subscription: null }, { subscription: { ...subscription, cadenceDays: 0 } },
+    { lines: [a, { ...b, lineKey: 'a' }] }, { lines: [a, { ...b, mode: 'subscription' }] },
+    { lines: [{ ...a, lineKey: '' }] }, { lines: [{ ...a, quantity: -1 }] },
+    { lines: [a, { ...b, bundle: 'kit' }] }, { lines: [a, { ...b, mode: 'trial' }] },
+    { lines: [{ ...a, cadenceDays: 14 }] }, { subscription: { ...subscription, next: 14 } },
+    { currency: 'USD' }, { mode: 'one_time' }, { subscriptions: [subscription] },
+    { configuration: 'different' }, { schemaVersion: 1 },
+  ]) assert.equal(parse(patch).ok, false, JSON.stringify(patch));
 });

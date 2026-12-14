@@ -4,8 +4,12 @@ import { continuePaymentTarget, continuationMessage } from '@starter/shared/chec
 import type {
   AnswerLines, CheckoutContinuationText, CheckoutFlow, PanelStatus, ReviewBuyer, ReviewSnapshot,
 } from '@starter/shared/checkout-flow';
-import { createBrowserCart } from '@starter/shared/cart-draft';
-import { parseSelectionEntry } from '@starter/shared/selection-entry';
+import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
+import { Prop65Warnings } from './storefront-views';
+import { createBrowserCart, lineProductLabel, purchaseLabel, selectionCadence, selectionMode } from '@starter/shared/cart-draft';
+import { decideSelectionEntry, selectionEntryCopy } from '@starter/shared/selection-entry';
+import type { CheckoutSelection } from '@starter/shared/offer';
+import { SelectionIssues } from './cart';
 import { routes } from '@starter/shared/routes';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
@@ -13,7 +17,6 @@ import { createCheckoutFlow } from './bindings';
 import { useCheckoutFlow, usePresentedReview } from './use-snapshot';
 import { CardPayment, Output, Refusal, StateLine, displayAmount, formatOrderStatus, shortOrderRef, usePaymentRegionFocus } from './payment-status';
 
-type Cart = NonNullable<ReturnType<typeof readCart>>;
 const { action, attribute, field, value: valueAnchor } = storefrontAnchor;
 const reviewCopy = {
   loading: 'Checking your total…',
@@ -22,12 +25,19 @@ const reviewCopy = {
   second: 'Renewal price',
 };
 
-function readCart(config: StoreConfig) {
-  const selection = parseSelectionEntry(config, new URLSearchParams(location.search));
-  if (selection.kind === 'read') return selection.candidate;
-  if (selection.kind === 'refused') return null;
-  const draft = createBrowserCart(config, () => undefined, () => undefined);
-  try { return draft.get(); } finally { draft.close(); }
+function readCart(config: StoreConfig, products: readonly StarterCatalogueItem[]) {
+  const draft = createBrowserCart(config, () => undefined, () => products);
+  try {
+    const held = draft.get();
+    const query = new URLSearchParams(location.search);
+    const selection = decideSelectionEntry(config, { query, cart: held, products, catalogue: 'ready' });
+    if (selection.kind === 'refuse') return selection;
+    if (selection.kind === 'ask') {
+      const entry = new URLSearchParams([...query].filter(([key]) => ['mode', 'line', 'cadence'].includes(key)));
+      return { kind: 'ask' as const, entry };
+    }
+    return { kind: 'ready' as const, cart: selection.kind === 'apply' ? selection.cart : held };
+  } finally { draft.close(); }
 }
 
 function buyerFields(config: StoreConfig) {
@@ -58,13 +68,8 @@ function readBuyer(form: HTMLFormElement): ReviewBuyer {
     ...(form.elements.namedItem('subdivisionCode') ? { subdivisionCode: value('subdivisionCode') } : {}), postalCode: value('postalCode') };
 }
 
-function lineProductLabel(products: StoreConfig['offer']['products'], sku: string, locale: Locale): string {
-  const matched = products.find(item => item.sku === sku);
-  return matched ? matched.name[locale] : 'Selected item';
-}
-
 function consentScopeKey(
-  cart: Cart,
+  cart: CheckoutSelection,
   buyer: ReviewBuyer,
   quote: ReviewSnapshot['quote'],
   disclosure: ReviewSnapshot['disclosure'],
@@ -87,31 +92,40 @@ function consentScopeKey(
 }
 
 function Summary({ quote, products, locale, cadenceDays }: {
-  quote: NonNullable<ReviewSnapshot['quote']>; products: StoreConfig['offer']['products']; locale: Locale; cadenceDays: number | null;
+  quote: NonNullable<ReviewSnapshot['quote']>; products: readonly StarterCatalogueItem[]; locale: Locale; cadenceDays: number | null;
 }) {
   const money = (minor: number) => displayAmount(minor, quote.currency, locale);
-  const nextChargeDate = cadenceDays
-    ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(
-        new Date(Date.now() + cadenceDays * 86_400_000))
-    : null;
-  return <section className="summary" aria-label="Order summary">
-    <h2>Order summary</h2>
-    <ul>{quote.lines.map(line => <li key={line.sku}>{line.quantity} × {lineProductLabel(products, line.sku, locale)}</li>)}</ul>
+  const pl = locale === 'pl';
+  const schedule = quote.renewalSchedule;
+  const next = schedule?.nextTotalMinor ?? quote.secondTotalMinor;
+  const regular = schedule?.changesAfterSecond;
+  const taxNote = quote.taxIncluded === false ? (pl ? ' + podatek' : ' + tax') : '';
+  const skus = new Set(quote.lines.map(line => line.sku));
+  return <section className="summary" aria-label={pl ? 'Podsumowanie zamówienia' : 'Order summary'}>
+    <h2>{pl ? 'Podsumowanie zamówienia' : 'Order summary'}</h2>
+    <Prop65Warnings products={products.filter(product => skus.has(product.sku))} locale={locale} />
+    <ul>{quote.lines.map(line => <li key={line.lineKey ?? line.sku} data-line-key={line.lineKey} data-purchase-mode={line.mode}>
+      {line.quantity} × {lineProductLabel(products, line.sku, locale)}{line.mode && ` — ${purchaseLabel(line.mode, locale)} · ${money(line.lineMinor)}`}
+    </li>)}</ul>
     <dl>
-      {quote.discountMinor > 0 && <div data-quote-discount=""><dt>Discount</dt><dd>-{money(quote.discountMinor)}</dd></div>}
-      <div data-quote-shipping=""><dt>Shipping</dt><dd>{money(quote.shippingMinor)}</dd></div>
-      {quote.taxMinor !== undefined && <div {...{ [attribute.value]: valueAnchor.tax_amount }}><dt>{quote.taxIncluded === false ? 'Tax' : 'Tax included'}</dt><dd>{money(quote.taxMinor)}</dd></div>}
-      {quote.taxMinor === undefined && quote.taxIncluded === false && <div data-tax-pending-address=""><dt>Tax</dt><dd>Calculated after address</dd></div>}
-      <div className="payable-total" {...{ [attribute.value]: valueAnchor.payable_total }}><dt>Total</dt><dd>{money(quote.totalMinor)}</dd></div>
-      {typeof quote.secondTotalMinor === 'number' && <div {...{ [attribute.value]: valueAnchor.recurring_total }}><dt>{reviewCopy.second}</dt><dd>{money(quote.secondTotalMinor)}</dd></div>}
-      {nextChargeDate && <div data-next-charge-date=""><dt>Next charge date</dt><dd>{nextChargeDate}</dd></div>}
+      {quote.discountMinor > 0 && <div data-quote-discount=""><dt>{pl ? 'Rabat' : 'Discount'}</dt><dd>-{money(quote.discountMinor)}</dd></div>}
+      <div data-quote-shipping=""><dt>{pl ? 'Dostawa' : 'Shipping'}</dt><dd>{money(quote.shippingMinor)}</dd></div>
+      {quote.taxMinor !== undefined && <div {...{ [attribute.value]: valueAnchor.tax_amount }}><dt>{quote.taxIncluded === false ? (pl ? 'Podatek' : 'Tax') : (pl ? 'Podatek w cenie' : 'Tax included')}</dt><dd>{money(quote.taxMinor)}</dd></div>}
+      {quote.taxMinor === undefined && quote.taxIncluded === false && <div data-tax-pending-address=""><dt>{pl ? 'Podatek' : 'Tax'}</dt><dd>{pl ? 'Po podaniu adresu' : 'Calculated after address'}</dd></div>}
+      <div className="payable-total" {...{ [attribute.value]: valueAnchor.payable_total }}><dt>{pl ? 'Razem' : 'Total'}</dt><dd>{money(quote.totalMinor)}</dd></div>
+      {typeof next === 'number' && <div {...{ [attribute.value]: valueAnchor.recurring_total }}>
+        <dt>{pl ? 'Kwota odnowienia' : reviewCopy.second}</dt><dd>{money(next)}{taxNote}</dd></div>}
+      {cadenceDays && <div data-next-charge-date=""><dt>{pl ? 'Kolejne obciążenie' : 'Next charge'}</dt>
+        <dd>{pl ? `${cadenceDays} dni od płatności` : `${cadenceDays} days after payment`}</dd></div>}
+      {regular && <div data-regular-charge=""><dt>{pl ? 'Od trzeciej dostawy' : 'From delivery 3'}</dt>
+        <dd>{money(schedule.regularTotalMinor)}{taxNote}</dd></div>}
     </dl>
   </section>;
 }
 
 /** The review the flow presents: loading, a refresh request, a refusal, a display-only estimate or a payable total. */
 function Review({ review, displayQuote, products, locale, cadenceDays }: {
-  review: ReviewSnapshot; displayQuote?: ReviewSnapshot['quote']; products: StoreConfig['offer']['products']; locale: Locale; cadenceDays: number | null;
+  review: ReviewSnapshot; displayQuote?: ReviewSnapshot['quote']; products: readonly StarterCatalogueItem[]; locale: Locale; cadenceDays: number | null;
 }) {
   const copy = reviewCopy;
   let shown: ReactNode = null;
@@ -153,8 +167,30 @@ function OrderLines({ lines, withLink, text, locale, link = {} }: {
 const showsLink = (status: PanelStatus) => status.kind === 'answer' && status.withLink && status.lines.order?.orderRef !== undefined
   && !status.lines.uncertain && !(status.lines.code && !status.lines.order && !status.lines.text && !status.lines.copy);
 
-function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: StoreConfig; locale: Locale; cart: Cart; sandboxPayments: boolean }) {
+type CheckoutProps = {
+  config: StoreConfig;
+  products: readonly StarterCatalogueItem[];
+  locale: Locale;
+  sandboxPayments: boolean;
+  layout?: 'single' | 'steps';
+};
+
+const contactFields = new Set(['email', 'firstName', 'lastName', 'phone']);
+
+function CheckoutForm({ config, products, locale, cart, sandboxPayments, layout }: CheckoutProps & { cart: CheckoutSelection }) {
   const form = useRef<HTMLFormElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const [step, setStep] = useState(0);
+  const steps = layout === 'steps';
+  const pl = locale === 'pl';
+  const headings = pl ? ['Kontakt', 'Dostawa', 'Płatność'] : ['Contact', 'Delivery', 'Payment'];
+  const reviewing = !steps || step === 2;
+  useEffect(() => {
+    if (steps) title.current?.focus();
+  }, [steps, step]);
+  useEffect(() => {
+    if (!steps && document.activeElement === document.body) form.current?.querySelector<HTMLInputElement>('input[name="email"]')?.focus();
+  }, [steps]);
   const consent = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
   const paymentRegion = useRef<HTMLDivElement>(null);
@@ -163,7 +199,7 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
   const lastReady = useRef<{ quote: NonNullable<ReviewSnapshot['quote']>; disclosure: ReviewSnapshot['disclosure'] } | null>(null);
   const [flow, snapshot] = useCheckoutFlow(() => createCheckoutFlow({
     config, locale, money: minor => displayAmount(minor, config.market.currency, locale),
-    cancelPath: `${routes.account[locale]}#subscriptions`, entry: { kind: 'checkout', mode: cart.mode }, sandboxPayments,
+    cancelPath: `${routes.account[locale]}#subscriptions`, entry: { kind: 'checkout', mode: selectionMode(cart) }, sandboxPayments,
     // Sandbox outcome controls follow the host's answer as well as the configuration; a replacement follows only the answer.
     sandboxEligibility: 'answer',
     readConsent: () => consent.current?.checked === true,
@@ -232,42 +268,73 @@ function CheckoutForm({ config, locale, cart, sandboxPayments }: { config: Store
       </div>}
     </div>}
     <div className="checkout-layout">
-      <form ref={form} className="action-form" aria-busy={view.formBusy || undefined} onSubmit={event => {
+      <form ref={form} className="action-form" noValidate={!reviewing} aria-busy={view.formBusy || undefined} onSubmit={event => {
         event.preventDefault();
         const target = event.currentTarget;
+        if (!reviewing) {
+          if (view.controlsBusy || hasPaymentStatus) return;
+          for (const input of target.querySelectorAll<HTMLInputElement>('label:not([hidden]) > input[required], label:not([hidden]) > input[pattern]')) {
+            if (!input.reportValidity()) return;
+          }
+          setStep(step + 1);
+          return;
+        }
         const submit = target.querySelector<HTMLButtonElement>('button[type="submit"]');
         if (!submit || submit.disabled || review.previewOnly || !target.reportValidity()) return;
         void flow.updateReview({ cart, buyer: readBuyer(target) }, { refresh: false });
         void flow.placeOrder();
       }}>
+        {steps && <h2 tabIndex={-1} ref={title} data-checkout-step={step + 1}>
+          {step + 1} / 3 · {headings[step]}
+        </h2>}
         <div className="fields">
-          {fields.map(input => <label key={input.name}>
+          {fields.map(input => <label key={input.name} hidden={steps && step !== (contactFields.has(input.name) ? 0 : 1)}>
             {input.label}
             <input name={input.name} type={'type' in input ? input.type : 'text'} autoComplete={input.autoComplete}
               maxLength={input.maxLength} {...('pattern' in input ? { pattern: input.pattern } : {})}
               {...{ [attribute.field]: input.anchor }} required={!('optional' in input) || !input.optional} />
           </label>)}
         </div>
+        {steps && <div className="actions">
+          {step > 0 && <button type="button" className="secondary" disabled={view.controlsBusy || hasPaymentStatus}
+            onClick={() => {
+              pendingConsentKey.current = null;
+              if (consent.current) consent.current.checked = false;
+              flow.setConsent(review.revision, false);
+              setStep(step - 1);
+            }}>{pl ? 'Wstecz' : 'Back'}</button>}
+          {!reviewing && <button type="submit" data-openlup-action={step === 0 ? action.enter_delivery : action.review_order}
+            disabled={view.controlsBusy || hasPaymentStatus}>
+            {pl ? 'Dalej' : 'Continue'}
+          </button>}
+        </div>}
+        <div hidden={!reviewing}>
         {/* Present the reviewed total and tax breakdown before recurring disclosure, consent, and submission in DOM and visual order. */}
-        {content.kind !== 'card' && <Review review={review} displayQuote={displayQuote} products={config.offer.products} locale={locale} cadenceDays={cart.mode === 'subscription' ? (cart.cadenceDays ?? config.offer.defaultCadenceDays) : null} />}
-        {(review.kind === 'ready' || review.kind === 'loading') && displayDisclosure && <section aria-label="Subscription renewal terms" data-rosca-disclosure=""
+        {content.kind !== 'card' && <Review review={review} displayQuote={displayQuote} products={products} locale={locale} cadenceDays={selectionMode(cart) === 'subscription' ? (selectionCadence(cart) ?? config.offer.defaultCadenceDays) : null} />}
+        {(review.kind === 'ready' || review.kind === 'loading') && displayDisclosure && <section aria-label={locale === 'pl' ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'} data-rosca-disclosure=""
           data-disclosure-version={displayDisclosure.disclosureVersion} data-disclosure-bytes={displayDisclosure.byteLength}
           data-pricing-mode={displayDisclosure.pricingMode}>
-          <h2>Subscription renewal terms</h2>
+          <h2>{locale === 'pl' ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'}</h2>
           <p data-rosca-disclosure-text="">{displayDisclosure.renderedDisclosure}</p>
-          <p className="small"><a href={`${routes.account[locale]}#subscriptions`}>Manage or cancel subscription in your account</a></p>
+          <p className="small"><a href={`${routes.account[locale]}#subscriptions`}>{locale === 'pl' ? 'Zarządzaj subskrypcją lub anuluj ją na swoim koncie' : 'Manage or cancel subscription in your account'}</a></p>
         </section>}
         <label className="consent" hidden={review.previewOnly || (!displayQuote && (review.kind === 'idle' || review.kind === 'loading'))}>
           <input ref={consent} type="checkbox" name="termsAccepted" {...{ [attribute.field]: field.terms_accepted }} />
-          <span>{cart.mode === 'subscription' && displayQuote
-            ? <>I authorize recurring renewal charges ({displayAmount(typeof displayQuote.secondTotalMinor === 'number' ? displayQuote.secondTotalMinor : displayQuote.totalMinor, displayQuote.currency, locale)} every {cart.cadenceDays ?? config.offer.defaultCadenceDays} days, next charge {new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(Date.now() + (cart.cadenceDays ?? config.offer.defaultCadenceDays) * 86_400_000))}) and accept the <a href={routes.terms[locale]}>store’s terms</a>.</>
-            : <>I accept the <a href={routes.terms[locale]}>store’s terms</a>.</>}</span>
+          <span>{selectionMode(cart) === 'subscription'
+            ? (locale === 'pl' ? 'Zgadzam się na automatyczne obciążenia według powyższych warunków.'
+              : 'I authorize recurring renewal charges on the terms shown above.')
+            : <>{locale === 'pl' ? 'Akceptuję ' : 'I accept the '}<a href={routes.terms[locale]}>{locale === 'pl' ? 'regulamin sklepu' : 'store’s terms'}</a>.</>}</span>
         </label>
+        {selectionMode(cart) === 'subscription' && <p className="small">
+          {locale === 'pl' ? 'Składając zamówienie, akceptujesz ' : 'By placing the order you agree to the '}
+          <a href={routes.terms[locale]}>{locale === 'pl' ? 'regulamin sklepu' : 'store’s terms'}</a>.
+        </p>}
         <div className="actions">
           {/* A stale review leaves Place order enabled: placing reads a fresh review, which the buyer accepts again. */}
           <button type="submit" data-openlup-action={action.place_order}
             disabled={view.submitDisabled || !review.previewOnly && !review.canPlaceOrder && review.kind !== 'refresh_required'}
-            aria-disabled={review.previewOnly ? 'true' : undefined}>Place order</button>
+            aria-disabled={review.previewOnly ? 'true' : undefined}>{locale === 'pl' ? 'Złóż zamówienie' : 'Place order'}</button>
+        </div>
         </div>
         <div className="action-result" role="status" aria-live="polite">
           <Output output={view.output} text={text} answer={lines => <OrderLines lines={lines} withLink={false} text={text} locale={locale} />} />
@@ -315,7 +382,7 @@ function listen(
   flow: CheckoutFlow,
   form: HTMLFormElement,
   consent: { current: HTMLInputElement | null },
-  cart: Cart,
+  cart: CheckoutSelection,
   pendingConsentKey: { current: string | null },
   displayedRef: { current: { quote: ReviewSnapshot['quote']; disclosure: ReviewSnapshot['disclosure'] } },
 ) {
@@ -362,12 +429,21 @@ function listen(
   };
 }
 
-export function CheckoutView({ config, locale, sandboxPayments }: { config: StoreConfig; locale: Locale; sandboxPayments: boolean }) {
-  const [cart] = useState(() => readCart(config));
+export function CheckoutView(props: CheckoutProps) {
+  const { config, products, locale } = props;
+  const [selection] = useState(() => readCart(config, products));
   return <main className="checkout">
-    <h1>Checkout</h1>
-    {cart?.lines.length
-      ? <CheckoutForm config={config} locale={locale} cart={cart} sandboxPayments={sandboxPayments} />
+    <h1>{locale === 'pl' ? 'Kasa' : 'Checkout'}</h1>
+    {selection.kind === 'refuse' ? <section role="alert">
+      <h2>{selectionEntryCopy.refusalHeading[locale]}</h2>
+      <SelectionIssues issues={selection.issues} locale={locale} />
+      <a href={routes.cart[locale]}>{locale === 'pl' ? 'Wróć do koszyka' : 'Back to cart'}</a>
+    </section> : selection.kind === 'ask' ? <section>
+      <h2>{selectionEntryCopy.questionHeading[locale]}</h2>
+      <p>{selectionEntryCopy.questionIntro[locale]}</p>
+      <a href={`${routes.cart[locale]}?${selection.entry}`}>{locale === 'pl' ? 'Porównaj w koszyku' : 'Compare in cart'}</a>
+    </section> : selection.cart.lines.length
+      ? <CheckoutForm {...props} cart={selection.cart} />
       : <p>Choose items in your <a href={routes.cart[locale]}>cart</a>.</p>}
   </main>;
 }

@@ -19,6 +19,8 @@ export const storefrontAnchor = Object.freeze({
   } as const),
   action: Object.freeze({
     proceed_to_checkout: "proceed_to_checkout",
+    enter_delivery: "enter_delivery",
+    review_order: "review_order",
     place_order: "place_order",
     continue_payment: "continue_payment",
     retry_payment: "retry_payment",

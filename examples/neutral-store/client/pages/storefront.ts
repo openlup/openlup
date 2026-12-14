@@ -2,8 +2,9 @@ import { appendQuoteTax } from '../quote-acceptance.ts';
 import { isQuoteRefusalCode, quoteCopy, quoteRefusalCopy } from '../../owned/quote-copy.ts';
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
-import type { Cart, OfferIssue, OfferResult } from '../../shared/offer.ts';
-import { emptyCart, validateCart } from '../../shared/offer.ts';
+import type { Cart, CheckoutSelection, OfferIssue, OfferResult } from '../../shared/offer.ts';
+import { addProduct, editableCart, lineActions, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '../../shared/cart-draft.ts';
+import { emptyCart, validateCart, validateCheckoutCart } from '../../shared/offer.ts';
 import { nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
 import { productPath, routes } from '../../shared/routes.ts';
 import { resolveProp65Warning } from '../../shared/config.ts';
@@ -22,6 +23,11 @@ function fixtureQuoteSummary(context: PageContext, quote: Parameters<PageContext
   const summary = context.fragments.checkoutSummary(context, quote);
   if (quote.taxIncluded === false && quote.taxMinor !== undefined && document.querySelector('[data-openlup-fixture-banner]')) {
     appendQuoteTax(context, summary, quote);
+  }
+  if (quote.taxIncluded === false && quote.taxMinor === undefined) {
+    append(summary, el('p', { 'data-tax-pending-address': '' }, context.locale === 'pl'
+      ? 'Szacowana suma bez podatku. Podatek obliczymy po podaniu adresu.'
+      : 'Estimated total before tax. Tax is calculated after you enter your address.'));
   }
   return summary;
 }
@@ -85,14 +91,7 @@ export function productPage(context: PageContext): HTMLElement {
       output.replaceChildren(refusal(context, 'quantity_invalid', context.t('quantity_invalid')));
       return;
     }
-    const cart = context.getCart();
-    if (product.minQuantity !== undefined && !cart.lines.length && !product.permittedPurchaseModes.includes(cart.mode)) {
-      cart.mode = product.permittedPurchaseModes[0]!;
-      cart.cadenceDays = cart.mode === 'subscription' ? context.config.offer.defaultCadenceDays : null;
-    }
-    const previous = cart.lines.find(line => line.sku === product.sku);
-    if (previous) previous.quantity += count;
-    else cart.lines.push({ sku: product.sku, quantity: count });
+    const cart = addProduct(context.config, context.getCart(), product, count);
     // A partially composed cart may be below the minimum. It is revalidated before checkout.
     if (cart.lines.reduce((sum, line) => sum + line.quantity, 0) > context.config.offer.maxUnits) {
       output.replaceChildren(refusal(context, 'maximum_units', context.t('maximum_units')));
@@ -122,7 +121,14 @@ export function productPage(context: PageContext): HTMLElement {
 
 export function builderPage(context: PageContext): HTMLElement {
   const config = context.config;
+  if (context.catalogueSettled === false) return el('p', { role: 'status' }, context.t('loading'));
+  if (context.catalogueError) return refusal(context, context.catalogueError, context.t('applicationUnavailable'));
+  const products = context.catalogueProducts;
   const initial = context.getCart();
+  if (initial.schemaVersion === 2) return cartPage(context);
+  if (initial.lines.some(line => !products.some(item => item.sku === line.sku))) {
+    return el('div', {}, el('p', { role: 'alert' }, context.t('unknown_sku')), link(context.t('cart'), routes.cart[context.locale]));
+  }
   const selected = new Map<string, HTMLInputElement>();
   const unitPrices = new Map<string, HTMLElement>();
   const mode = modeFields(context, initial);
@@ -130,35 +136,69 @@ export function builderPage(context: PageContext): HTMLElement {
   const form = el('form', { class: 'builder' });
   append(form, el('h1', {}, config.copy.offerTitle[context.locale]),
     el('p', {}, context.t('chooseProducts')), rules(context));
-  for (const product of config.offer.products) {
+  for (const product of products) {
     const quantity = field(context, { name: product.sku, label: 'quantity', type: 'number',
       value: String(initial.lines.find(line => line.sku === product.sku)?.quantity ?? 0),
       min: 0, max: config.offer.maxUnits });
     selected.set(product.sku, quantity.control as HTMLInputElement);
     const unitPrice = el('p'); unitPrices.set(product.sku, unitPrice);
     append(form, el('section', { class: 'builder-row' },
-      el('img', { src: product.media, alt: product.mediaAlt[context.locale], width: 96, height: 96 }),
-      el('div', {}, el('h2', {}, product.name[context.locale]), unitPrice),
+      product.media ? el('img', { src: product.media, alt: product.mediaAlt[context.locale], width: 96, height: 96 }) : null,
+      el('div', {}, el('h2', {}, product.name[context.locale]),
+        product.variantTitle ? el('p', {}, product.variantTitle, ' · ', product.sku) : null,
+        (product.minQuantity ?? 1) > 1 ? el('p', {}, context.locale === 'pl' ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`) : null,
+        unitPrice),
       quantity.wrapper));
   }
   append(form, mode.node);
   const submit = el('button', { type: 'submit' }, context.t('addBox'));
-  append(form, submit, result);
+  const session = createStarterQuoteSession({ expectedCurrency: config.market.currency });
+  context.onDispose(() => session.dispose());
+  let revision = 0;
+  const proceed = button(context.t('checkout'), async () => {
+    if (!form.reportValidity()) return;
+    const value = validateCart(config, input(), 'checkout', products);
+    if (!value.ok) return;
+    proceed.disabled = true;
+    // The local preview may be stale. Require a matching fresh server quote
+    // before leaving the builder. Checkout still asks for address and assent.
+    const requested = revision;
+    await session.refresh(value.cart, { force: true });
+    if (!form.isConnected || requested !== revision) return;
+    const checked = session.checkExpiry();
+    if ((!checked.acceptable && checked.quote?.notAcceptableReason !== 'tax_calculated_at_address')
+      || !deriveQuotePresentation(value.cart, true, checked).offers.includes(storefrontAnchor.action.proceed_to_checkout)) {
+      const refresh = button(context.locale === 'pl' ? 'Odśwież wycenę' : 'Refresh quote', preview);
+      refresh.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.refresh_quote);
+      result.replaceChildren(el('p', { role: 'alert' }, quoteCopy[context.locale].unavailable), refresh);
+      return;
+    }
+    context.setCart(value.cart);
+    context.navigate(routes.checkout[context.locale]);
+  }, 'secondary');
+  proceed.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.proceed_to_checkout);
+  append(form, submit, proceed, result);
   const input = (): Cart => ({ schemaVersion: 1, configuration: config.id,
     mode: mode.value(), cadenceDays: mode.cadence(),
     lines: [...selected.entries()].map(([sku, control]) => ({ sku, quantity: Number(control.value) }))
       .filter(line => line.quantity !== 0) });
   function preview(): void {
+    revision++;
+    proceed.disabled = true;
+    session.invalidateRequest();
     for (const [sku,control] of selected) {
-      const quantities = mode.value() === 'subscription' ? quantityChoices(config.subscriptionOffers.classic,sku,mode.cadence()!).filter(qty => qty <= config.offer.maxUnits) : [];
-      control.disabled = mode.value() === 'subscription' && quantities.length === 0;
+      const product = products.find(item => item.sku === sku)!;
+      const quantities = mode.value() === 'subscription' && product.permittedPurchaseModes.includes('subscription')
+        ? quantityChoices(config.subscriptionOffers.classic,sku,mode.cadence()!).filter(qty => qty >= (product.minQuantity ?? 1) && qty <= config.offer.maxUnits) : [];
+      control.disabled = mode.value() === 'subscription' && quantities.length === 0 && Number(control.value) === 0;
       control.setCustomValidity(mode.value() === 'subscription' && Number(control.value) !== 0 && !quantities.includes(Number(control.value)) ? context.t('quantity_invalid') : '');
       control.max = String(mode.value() === 'subscription' ? quantities.at(-1) ?? 0 : config.offer.maxUnits);
     }
     for (const element of unitPrices.values()) element.textContent = '';
-    const value = validateCart(config, input());
+    const value = validateCart(config, input(), 'checkout', products);
     if (!value.ok) { clearLiveQuote(result); result.replaceChildren(offerIssues(context,value)); return; }
     void refreshLiveQuote(context,value.cart,result,quote => {
+      proceed.disabled = false;
       for (const line of quote.lines) unitPrices.get(line.sku)!.textContent = context.money(line.unitMinor);
       result.replaceChildren(fixtureQuoteSummary(context, quote));
     });
@@ -168,7 +208,7 @@ export function builderPage(context: PageContext): HTMLElement {
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!form.reportValidity()) return;
-    const value = validateCart(config, input());
+    const value = validateCart(config, input(), 'checkout', products);
     if (!value.ok) { result.replaceChildren(offerIssues(context, value)); return; }
     context.setCart(value.cart);
     context.navigate(routes.cart[context.locale]);
@@ -204,24 +244,25 @@ function selectionRefusal(context: PageContext, issues: readonly OfferIssue[]): 
   return section;
 }
 
-function selectionSummary(context: PageContext, cart: Cart): HTMLElement {
+function selectionSummary(context: PageContext, cart: CheckoutSelection): HTMLElement {
   const name = (sku: string) => {
     const product = context.catalogueProducts.find(item => item.sku === sku);
     return product?.variantTitle ? `${product.variantTitle} · ${sku}` : product?.name[context.locale] ?? sku;
   };
-  return el('ul', {}, ...cart.lines.map(line => el('li', {}, `${name(line.sku)} × ${line.quantity}`)),
-    el('li', {}, cart.mode === 'subscription'
-      ? `${context.t('subscription')} · ${cart.cadenceDays} ${context.t('days')}` : context.t('oneTime')));
+  return el('ul', {}, ...cart.lines.map(line => el('li', {}, `${name(line.sku)} × ${line.quantity}`,
+    'mode' in line ? ` — ${purchaseLabel(line.mode, context.locale)}` : null)),
+    el('li', {}, selectionMode(cart) === 'subscription'
+      ? `${context.t('subscription')} · ${selectionCadence(cart)} ${context.t('days')}` : context.t('oneTime')));
 }
 
 /** Asks before a link replaces a different cart. Nothing on the page can change or check out the old cart meanwhile. */
-function selectionQuestion(context: PageContext, held: Cart, offered: Cart): HTMLElement {
+function selectionQuestion(context: PageContext, held: CheckoutSelection, offered: CheckoutSelection): HTMLElement {
   const text = (key: keyof typeof selectionEntryCopy) => selectionEntryCopy[key][context.locale];
   const use = button(text('useSelection'), () => {
     const parsed = parseSelectionEntry(context.config, new URLSearchParams(location.search));
-    const validated = parsed.kind === 'read'
-      ? validateCart(context.config, parsed.candidate, 'checkout', context.catalogueProducts) : undefined;
-    if (validated?.ok) context.setCart(validated.cart);
+    const validated = parsed.kind === 'read' || parsed.kind === 'read_per_line'
+      ? validateCheckoutCart(context.config, parsed.candidate, context.catalogueProducts) : undefined;
+    if (validated?.ok) context.setCart(validated.selection ?? validated.cart);
     else pendingRefusal = parsed.kind === 'refused' ? parsed.issues : validated && !validated.ok ? validated.issues : [{ code: 'cart_invalid' }];
     context.navigate(entryAddress(), { replace: true });
   });
@@ -244,7 +285,7 @@ function selectionQuestion(context: PageContext, held: Cart, offered: Cart): HTM
 }
 
 /** Resolve the ordinary selection parameters before rendering a cart or checkout. */
-export function selectionForPage(context: PageContext, page: HTMLElement): Cart | null {
+export function selectionForPage(context: PageContext, page: HTMLElement): CheckoutSelection | null {
   const cart = context.getCart();
   const decision = decideSelectionEntry(context.config, { query: context.query, cart,
     products: context.catalogueProducts, catalogue: selectionCatalogue(context) });
@@ -262,6 +303,10 @@ export function selectionForPage(context: PageContext, page: HTMLElement): Cart 
   if (issues) append(page, selectionRefusal(context, issues));
   if (decision.kind === 'apply') context.setCart(decision.cart);
   if (decision.kind === 'apply' || decision.kind === 'same' || decision.kind === 'refuse') history.replaceState(null, '', entryAddress());
+  if (decision.kind === 'refuse' && context.route.key === 'checkout') {
+    append(page, link(context.t('cart'), routes.cart[context.locale]));
+    return null;
+  }
   if (decision.kind === 'catalogue_unavailable' && cart.lines.length === 0)
     append(page, refusal(context, context.catalogueError!, context.t('applicationUnavailable')));
   return decision.kind === 'apply' ? decision.cart : cart;
@@ -271,12 +316,13 @@ export function cartPage(context: PageContext): HTMLElement {
   const page = el('div', {}, el('h1', {}, context.t('cart')));
   const selected = selectionForPage(context, page);
   if (selected === null) return page;
-  let cart: Cart = selected;
+  let cart = editableCart(context.config, selected);
   if (cart.lines.length === 0) {
     append(page, el('p', {}, context.t('cartEmpty')), link(context.t('builder'), routes.builder[context.locale]));
     return page;
   }
   const mode = modeFields(context, cart);
+  if (cart.schemaVersion === 2) mode.node.addEventListener('change', () => save(true));
   const statusLine = el('p', { role: 'status' });
   const result = el('div', { 'aria-live': 'polite' });
   const actionRow = el('div', { class: 'actions' });
@@ -284,12 +330,7 @@ export function cartPage(context: PageContext): HTMLElement {
   const quantities = new Map<string, HTMLInputElement>();
   const { action, attribute, value: valueAnchor } = storefrontAnchor;
   const rawQuotes = new Map<string, Parameters<PageContext['fragments']['checkoutSummary']>[1]>();
-  const cartKey = (value: Cart) => JSON.stringify({
-    configuration: value.configuration,
-    mode: value.mode,
-    cadenceDays: value.cadenceDays,
-    lines: value.lines,
-  });
+  const cartKey = (value: CheckoutSelection) => JSON.stringify(value);
   const session = createStarterQuoteSession({
     expectedCurrency: context.config.market.currency,
     onQuoteValue: (value, req) => {
@@ -311,26 +352,51 @@ export function cartPage(context: PageContext): HTMLElement {
     window.removeEventListener('openlup:quote-sync', syncHandler);
     session.dispose();
   });
+  function reopen(next: CheckoutSelection): void {
+    context.setCart(next);
+    context.navigate(routes.cart[context.locale]);
+  }
   function renderRows(): void {
     quantities.clear();
     const rowNodes: HTMLElement[] = [];
     for (const line of cart.lines) {
       const product = context.catalogueProducts.find(item => item.sku === line.sku);
-      const quantity = field(context, { name: line.sku, label: 'quantity', type: 'number',
+      const key = 'lineKey' in line ? line.lineKey : line.sku;
+      const quantity = field(context, { name: key, label: 'quantity', type: 'number',
         value: String(line.quantity), min: product?.minQuantity ?? 1, max: context.config.offer.maxUnits });
-      quantities.set(line.sku, quantity.control as HTMLInputElement);
-      rowNodes.push(el('section', { class: 'cart-row' },
-        el('h2', {}, product?.variantTitle ? `${product.variantTitle} · ${line.sku}` : product?.name[context.locale] ?? line.sku), quantity.wrapper,
-        button(context.t('remove'), () => {
-          cart.lines = cart.lines.filter(item => item.sku !== line.sku);
-          context.setCart(cart);
-          context.navigate(routes.cart[context.locale]);
-        }, 'secondary')));
+      quantities.set(key, quantity.control as HTMLInputElement);
+      const row = el('section', { class: 'cart-row', 'data-line-key': 'lineKey' in line ? key : undefined },
+        el('h2', {}, product?.variantTitle ? `${product.variantTitle} · ${line.sku}` : product?.name[context.locale] ?? line.sku), quantity.wrapper);
+      if (cart.schemaVersion === 2 && 'lineKey' in line) {
+        const actions = lineActions(context.config, cart, line, product);
+        function edit(action: 'add' | 'change') {
+          const latest = currentCart();
+          if (latest.schemaVersion !== 2) return;
+          const target = latest.lines.find(item => item.lineKey === key);
+          if (target) reopen(lineActions(context.config, latest, target, product)[action]());
+        }
+        const choice = field(context, { name: `mode-${key}`, label: 'purchaseMode', type: 'select', value: line.mode,
+          options: [line.mode, actions.other].map(value => ({ value, text: purchaseLabel(value, context.locale) })) });
+        choice.control.disabled = !actions.canChange;
+        choice.control.setAttribute('data-line-mode', '');
+        choice.control.addEventListener('change', () => edit('change'));
+        quantity.control.addEventListener('change', () => save(true));
+        append(row, choice.wrapper);
+        if (actions.canAdd) {
+          const add = button(`+ ${purchaseLabel(actions.other, context.locale)}`, () => edit('add'), 'secondary');
+          add.setAttribute('data-add-alternate', '');
+          append(row, add);
+        }
+      }
+      append(row, button(context.t('remove'), () => reopen(removeCartLine(context.config, cart, key)), 'secondary'));
+      rowNodes.push(row);
     }
     rows.replaceChildren(...rowNodes);
   }
   renderRows();
-  function currentCart(): Cart {
+  function currentCart(): CheckoutSelection {
+    if (cart.schemaVersion === 2) return withPlan(context.config,
+      cart.lines.map(line => ({ ...line, quantity: Number(quantities.get(line.lineKey)?.value) })), mode.cadence());
     return {
       ...cart,
       mode: mode.value(),
@@ -368,7 +434,7 @@ export function cartPage(context: PageContext): HTMLElement {
   }
   function renderSnapshot(): void {
     const snapshot = session.getSnapshot();
-    const localValid = validateCart(context.config, cart, 'checkout', context.catalogueProducts).ok;
+    const localValid = validateCheckoutCart(context.config, cart, context.catalogueProducts).ok;
     const presentation = deriveQuotePresentation(cart, localValid, snapshot);
     if (presentation.anchor) {
       statusLine.setAttribute(attribute.state, presentation.anchor);
@@ -415,7 +481,11 @@ export function cartPage(context: PageContext): HTMLElement {
       } else if (offer === action.edit_selection) {
         const editBtn = button(context.locale === 'pl' ? 'Uaktualnij wybór' : 'Edit selection', () => {
           void resolveFixtureQuoteAction(action.edit_selection).then(() => {
-            const next = defaultSellableCart(context.config, cart.mode, cart.cadenceDays);
+            if (!document.querySelector('[data-openlup-fixture-banner]')) {
+              context.navigate(routes.builder[context.locale]);
+              return;
+            }
+            const next = defaultSellableCart(context.config, selectionMode(cart), selectionCadence(cart));
             cart = next;
             context.setCart(next);
             renderRows();
@@ -440,16 +510,16 @@ export function cartPage(context: PageContext): HTMLElement {
   }
   function save(showTotal: boolean, force = false): boolean {
     const next = currentCart();
-    const value = validateCart(context.config, next, 'checkout', context.catalogueProducts);
+    const value = validateCheckoutCart(context.config, next, context.catalogueProducts);
     if (!value.ok) {
       cart = next;
       session.invalidateRequest();
       result.replaceChildren(offerIssues(context, value));
       return false;
     }
-    cart = value.cart;
-    context.setCart(value.cart);
-    if (showTotal) void session.refresh(value.cart, force ? { force: true } : undefined);
+    cart = value.selection ?? value.cart;
+    context.setCart(cart);
+    if (showTotal) void session.refresh(cart, force ? { force: true } : undefined);
     return true;
   }
   session.subscribe(renderSnapshot);
@@ -461,15 +531,19 @@ export function cartPage(context: PageContext): HTMLElement {
   return page;
 }
 
-function modeFields(context: PageContext, cart: Cart) {
-  const mode = field(context, { name: 'mode', label: 'purchaseMode', type: 'select', value: cart.mode,
+function modeFields(context: PageContext, cart: CheckoutSelection) {
+  const mode = field(context, { name: 'mode', label: 'purchaseMode', type: 'select', value: selectionMode(cart),
     options: [{ value: 'one_time', text: context.t('oneTime') }, { value: 'subscription', text: context.t('subscription') }] });
   const cadence = field(context, { name: 'cadenceDays', label: 'cadence', type: 'select',
-    value: String(cart.cadenceDays ?? context.config.offer.defaultCadenceDays),
+    value: String(selectionCadence(cart) ?? context.config.offer.defaultCadenceDays),
     options: context.config.offer.cadenceDays.map(days => ({ value: String(days), text: `${days} ${context.t('days')}` })) });
   function changed(): void {
     cadence.wrapper.hidden = mode.control.value !== 'subscription';
     cadence.control.disabled = mode.control.value !== 'subscription';
+  }
+  if (cart.schemaVersion === 2) {
+    mode.wrapper.hidden = true;
+    cadence.control.setAttribute('data-plan-cadence', '');
   }
   mode.control.addEventListener('change', changed);
   changed();

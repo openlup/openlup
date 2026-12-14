@@ -119,11 +119,34 @@ function markdownSections(item: InstalledPackage, fileName: string): Section[] {
   });
 }
 
+// Expand individual inflected storefront terms only for prose. Preserve the
+// original spelling for localized guides and leave exact symbols and paths alone.
+const guideVocabulary: readonly (readonly [RegExp, string])[] = [
+  [/^koszyk/u, "cart"], [/^mieszan/u, "mixed"], [/^jednorazow/u, "one time"],
+  [/^subskrypc/u, "subscription"], [/^produkt/u, "product"],
+  [/^(?:kas[aeiy]|checkout[ua])$/u, "checkout"], [/^(?:krok|etap|wieloetap)/u, "steps"],
+  [/^podziel/u, "split"], [/^kontakt/u, "contact"], [/^platnos/u, "payment"],
+  [/^(?:zestaw|pakiet|bundles?$)/u, "bundle bundles"], [/^sprzeda/u, "sell"], [/^dosprzed/u, "upsell"],
+  [/^quiz/u, "quiz"], [/^(?:darmow|bezplatn)/u, "free"],
+  [/^(?:wysylk|dostaw)/u, "shipping"], [/^prog(?:u|iem|i|ow)?$/u, "threshold"],
+  [/^zmien/u, "change"],
+];
+
+function guideQueryWords(task: string) {
+  const terms = new Set(words(task).filter(word => !ignoredWords.has(word)));
+  for (const word of [...terms]) {
+    const folded = word.normalize("NFD").replace(/\p{M}/gu, "").replaceAll("ł", "l");
+    const translation = guideVocabulary.find(([pattern]) => pattern.test(folded))?.[1];
+    if (translation) for (const term of translation.split(" ")) terms.add(term);
+  }
+  return terms;
+}
+
 function rankSections(sections: Section[], query: string, terms: string[], task: string, exact: boolean): Hit[] {
   const versionQuery = versionQueryPattern.test(query);
   const history = versionQuery || /changelog|release notes/u.test(query);
   const literal = exact || versionQuery;
-  const queryWords = new Set(words(task).filter(word => !ignoredWords.has(word)));
+  const queryWords = guideQueryWords(task);
   const matcher = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...queryWords].join("|")})(?![\\p{L}\\p{N}])`, "gu");
   const documentFrequency = new Map<string, number>();
   let totalLength = 0;

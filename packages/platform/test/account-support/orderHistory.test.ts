@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { readCustomerOrderDetail, readCustomerOrderSummaries, lineListTotalMinor, mapCustomerOrderLines, customerOrderMoney, toOrderMoneyHeader, toOrderMoneyItem } from "../../src/account-support/index.js";
+import { createPostgresCustomerOrderHistoryReadStore, readCustomerOrderDetail, readCustomerOrderSummaries, lineListTotalMinor, mapCustomerOrderLines, customerOrderMoney, toOrderMoneyHeader, toOrderMoneyItem } from "../../src/account-support/index.js";
 import type { CustomerOrderHistoryReadStore, CustomerOrderHistoryProjectionPort } from "../../src/account-support/index.js";
 
 const projection: CustomerOrderHistoryProjectionPort = {
@@ -269,4 +269,32 @@ it.each(["released-only evidence"])("sweeps absent general evidence feed: %s", a
   const interpret = vi.fn(projection.fulfillmentEvidence);
   await readCustomerOrderSummaries(input, "owner", 1, { ...projection, fulfillmentEvidence: interpret });
   expect(interpret.mock.calls[0]?.[0]).toEqual({ trackingRefs: [], statusEvidenceRows: [evidence], operationRows: [], recovery: undefined });
+});
+
+it("keeps the original purchase mode by logical ordinal on headers and physical split lines, without a catalogue lookup", async () => {
+  const purchaseLines = [{ lineKey: "once", sku: "A", mode: "one_time", quantity: 1 },
+    { lineKey: "regular", sku: "A", mode: "subscription", quantity: 2 }];
+  const money = (amountMinor: number) => ({ currency: "EUR", amountMinor });
+  const lines = purchaseLines.map(({ sku, mode, quantity }) => {
+    const unit = mode === "one_time" ? 100 : 90;
+    return { sku, quantity, unitPriceGross: money(unit), lineSubtotalGross: money(unit * quantity), tax: { vatRateBps: 0 } };
+  });
+  const selection = { schemaVersion: 2, lines: purchaseLines };
+  const metadata = { quoteSnapshot: { quote: { context: { purchaseSelection: selection }, lines, totalGross: money(279) } } };
+  const input = store();
+  input.readCustomerOrders = async () => [{ id: "o", metadata, native_money_summary: true, total_cents: 279, currency: "EUR" }];
+  expect((await readCustomerOrderSummaries(input, "owner", 1, projection)).orders[0]?.purchaseLines).toEqual(purchaseLines);
+  const scope = "11111111-1111-4111-8111-111111111111";
+  const history = createPostgresCustomerOrderHistoryReadStore({ query: async () => ({ rows: [
+    { row: { metadata, id: "1", quantity: 1, line_ordinal: 1, unit_amount_minor: 100, line_amount_minor: 100 } },
+    ...[1, 0].map((discount, i) => ({ row: { metadata, id: String(i + 2), quantity: 1, line_ordinal: i + 2,
+      source_line_ordinal: 2, catalog_unit_amount_minor: 90, catalog_line_amount_minor: 90, promotion_discount_allocated_minor: discount,
+      unit_amount_minor: 90 - discount, line_amount_minor: 90 - discount } })),
+  ] }) }, { principalId: scope, clientId: scope, readInvoiceSummaries: async () => new Map() });
+  const detail = mapCustomerOrderLines(await history.readOrderLines(scope), [], "EUR", projection.presentation);
+  expect(detail.map(item => [item.lineKey, item.purchaseMode])).toEqual([
+    ["once", "one_time"], ["regular", "subscription"], ["regular", "subscription"],
+  ]);
+  selection.lines[1]!.quantity = 1;
+  await expect(history.readOrderLines(scope)).rejects.toThrow("native_account_order_line_snapshot_mismatch");
 });

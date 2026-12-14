@@ -558,7 +558,7 @@ describe.sequential.each(Object.values(configurations))('$id host UUID identity'
   async function quotedSubscription(payload: Record<string, unknown>) {
     const capable = { ...payload, acquisitionCapability: 'subscription-acquisition.v1' };
     const quote = await review(capable);
-    return { ...capable, quoteAcceptance: quote.quoteAcceptance, expectedTotal: quote.expectedTotal };
+    return { ...capable, ...(isRecord(quote.renewalNotice) ? quote.renewalNotice : {}), quoteAcceptance: quote.quoteAcceptance, expectedTotal: quote.expectedTotal };
   }
 
   async function control(permissive: boolean | null, emailLimit?: number, subscriptionOffers?: SubscriptionOffers,

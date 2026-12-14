@@ -55,7 +55,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   if (quoteScriptState.priceMovement === 'pending_refresh') priceChanged = true;
   const outcomes = new Map<string, { fingerprint: string; answer: Promise<ActionResult> }>();
   const actions: ApplicationBindings['actions'] = {};
-  const bindings = { ...pendingBindings(), actions };
+  // The preview binds only the scripted payment simulator, including for opt-in v2 baskets.
+  const bindings = { ...pendingBindings(), actions, ...(config.offer.purchaseSelectionVersion === 2 ? { sandboxPayments: true } : {}) };
 
   function present(snapshot: Snapshot, includeToken = false, includeElement = false, initialAmounts?: Amounts) {
     const orderRef = digest(snapshot.orderId);
@@ -98,7 +99,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   }
 
   // The price-change script changes one shipping unit so the buyer can review the new total.
-  const quote = (cart: unknown) => {
+  const quote = (cart: unknown, input?: ActionInput) => {
     const validUntil = quoteScriptState.expired ? '1970-01-01T00:00:00.000Z' : null;
     const notAcceptableReason = quoteScriptState.emptySelection ? 'selection_empty'
       : quoteScriptState.unsellableLine ? 'selection_unsellable'
@@ -109,13 +110,15 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     return fixtureQuote(config, cart, clock, Number(priceChanged), undefined, {
       validUntil,
       notAcceptableReason,
+      ...(input?.locale === 'en' || input?.locale === 'pl' ? { locale: input.locale } : {}),
+      hasSubdivision: typeof input?.subdivisionCode === 'string' && input.subdivisionCode.trim() !== '',
       termsRevision: config.legal.revision,
     });
   };
   const checkoutScope = digest(JSON.stringify([config.id, sessionId]));
   actions['offer.validate'] = async input => {
     if (quoteScriptState.quoteRefused) return refused('starter_quote_unavailable');
-    const result = await quote(input.cart);
+    const result = await quote(input.cart, input);
     return result.ok && options?.includeCheckoutScope !== false && input.checkoutScope === true
       ? success({ ...result.value, checkoutScope })
       : result;
@@ -212,7 +215,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     // Pricing for the latest accepted selection cannot replace its frozen amounts.
     const retainedSelection = recorded && exclusive && selected === recorded.selection;
     const acceptedPrice = priceChanged;
-    const resultQuote = retainedSelection ? undefined : await quote(input.cart);
+    const resultQuote = retainedSelection ? undefined : await quote(input.cart, input);
     if (resultQuote && !resultQuote.ok) return resultQuote;
     if ((resultQuote?.value.mode ?? (isRecord(input.cart) ? input.cart.mode : undefined)) === 'subscription'
       && input.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY)
@@ -239,6 +242,9 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
           `Checkout received ${reviewedTotal.data.amountMinor} ${reviewedTotal.data.currency}; the current quote is ${total.amountMinor} ${total.currency} (minor units).`,
           'The submitted total differs from the payable quote.',
           'Refresh the quote and re-accept the displayed total.', 'Retry checkout after accepting the refreshed total.') };
+      }
+      if (resultQuote.value.purchaseSelection && input.quoteAcceptance !== resultQuote.value.quoteAcceptance) {
+        return refused('starter_quote_refresh_required');
       }
     }
     const result = await script.create({ subject, commandKey, fingerprint, consentAccepted: true, priceAccepted: acceptedPrice });

@@ -229,9 +229,10 @@ Cause is shown when the owner supplies a sentence explaining the refusal.
 
 ## Codes without a closed list
 
-`catalog_admission_quote_authority_required` means fresh governed catalogue
-purchase is unavailable on the installation. Use an eligible legacy offer or
-replay the original authorized request with its key.
+`catalog_admission_quote_authority_required` means the requested catalogue
+purchase lacks authority. Check the [published SKU requirements](limits.md#published-starter-catalogue-limits).
+Use a supported offer for a new order. Replay an existing authorized
+request with its original key.
 
 <!-- generated:refusal-codes-open -->
 | Package | Type | Report | Open because |
@@ -245,8 +246,11 @@ replay the original authorized request with its key.
 | `@openlup/platform` | `ChannelBundleExpansionRefusal` | [`./channels/contracts`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/api/channels-contracts.api.md) | object type |
 | `@openlup/platform` | `ChannelBundleExpansionRefusal` | [`./channels`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/api/channels.api.md) | object type |
 | `@openlup/platform` | `CommerceQuoteMoneyV2Refusal` | [`./pricing`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/api/pricing.api.md) | reference to another type |
+| `@openlup/platform` | `ContractRefusal` | [`./lifecycle`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/api/lifecycle.api.md) | object type |
+| `@openlup/platform` | `ContractRefusal` | [`./storefront/testing`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/api/storefront-testing.api.md) | object type |
 | `@openlup/platform` | `ReconcileAccountErrorCode` | [`./identity`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/api/identity.api.md) | reference to another type |
 | `@openlup/platform` | `StorefrontFindingCode` | [`./lifecycle`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/api/lifecycle.api.md) | intersection type permits values beyond string literals |
+| `@openlup/platform` | `StorefrontFindingCode` | [`./storefront/testing`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/api/storefront-testing.api.md) | intersection type permits values beyond string literals |
 <!-- /generated:refusal-codes-open -->
 
 ## Native subscription profile installation and capture

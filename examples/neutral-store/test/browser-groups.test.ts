@@ -51,6 +51,10 @@ test('one additional specific pattern partitions a nested journey without duplic
 test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is group 10', () => {
   assert.equal(storefrontProofGroupIndex, 6);
   assert.equal(remainderGroupIndex, 10);
+  for (const prefix of ['', 'owned client: ']) {
+    const title = `supplements browser/checkout-expected-total.spec.ts ${prefix}subscription review keeps the second and regular charges through settlement`;
+    assert.deepEqual(groupsOf(title), [storefrontProofGroupIndex]);
+  }
   // Playwright greps the project, the file path relative to testDir and the titles.
   for (const title of ['storefront proof lost_response_reload at 1280', 'supplements browser/storefront-runner.spec.ts storefront proof decline_retry at 390']) {
     assert.deepEqual(groupsOf(title), [6], title);

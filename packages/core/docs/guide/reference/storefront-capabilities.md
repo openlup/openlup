@@ -6,6 +6,26 @@ The capabilities a selling store may need, from `storefrontCapabilities` in `@op
 
 A capability matters only to the stores its condition names. Closed by names who must act to make it supported.
 
+## Verify a checkout goal
+
+Pass an example selection to `openlup verify --app ./application-observations.mjs --checkout ./checkout.json --json`. The selection contains `configuration`, `client` (`managed` or `owned`), and `lines` with `sku`, `quantity` and `mode` (`one_time` or `subscription`). Supply `cadenceDays` for subscriptions. Optional `capabilities` names additional capability IDs.
+
+For an opted-in local profile, set `schemaVersion` to `2` and add a unique `lineKey` to every line. Use a single recurring cadence. The same SKU may appear once per mode. The unversioned contract keeps its original single-mode restriction.
+
+Read `storefront.checkoutGoal` for the installed support, observed selection, bindings, proof, and next action. Verification does not place an order. The publish gate also requires trusted CI provenance. A partial selection of proof tiers, flows or widths cannot certify a full goal.
+
+| Required capability | When | Required flows |
+| --- | --- | --- |
+| `purchase_continuation` | `always` | `purchase_continuation`, `quote_session` |
+| `recurring_consent_evidence` | `subscription` | `purchase_continuation`, `quote_session` |
+| `mixed_purchase_modes_per_order` | `mixed` | Local v2 only · `purchase_continuation`, `quote_session` |
+
+Subscription goals require additional PostgreSQL purchase observations for `paid_pending_activation`, `price_changed`, `disclosures_and_consent`. Each must match the configuration, client build, package versions, SKUs, quantities and cadence. A preview or a safety-only control cannot establish those purchases.
+
+A local v2 assessment requires explicit host admission of version 2. Subscription evidence retains the original line keys, order and purchase modes. For mixed orders, the paid proof records the recurring SKUs, quantities, disclosed total, settled total, interval and capture count for each of the next two cycles. A local assessment does not qualify a live payment provider.
+
+The mixed profile uses one recurring plan and excludes promotions. The paid proof must cover cycles 2 and 3.
+
 ## What a store cannot build yet
 
 ### `agent_completable_states`

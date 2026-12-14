@@ -1,5 +1,5 @@
 import { deriveOrderMoney } from "../commerce/index.js";
-import { toOrderMoneyHeader } from "./orderHistory.js";
+import { toOrderMoneyHeader, orderPurchaseLines } from "./orderHistory.js";
 import type { CustomerOrderHistoryReadStore, CustomerOrderHistoryRow } from "./orderHistory.js";
 import type { OperatorQueryExecutor } from "./postgresOperatorAuthority.js";
 import { accountRows, grouped, minor, record, text, readOwnedPaidActivationGaps, type NativeAccountReadScope, type NativePaidActivationGapReadSource } from "./postgresAccountReadScope.js";
@@ -39,7 +39,8 @@ export function createPostgresCustomerOrderHistoryReadStore(
       // read fallback. Derived per-line VAT rounding on single-rate carts is preserved;
       // promoted mixed-VAT split rows sharing source_line_ordinal coalesce to the unsplit
       // line effective gross so effective_net_cents matches quote and invoicing math.
-      const mapped = result.map(line);
+      const assignments = orderPurchaseLines(result[0]?.metadata);
+      const mapped = result.map(item => line(item, assignments));
       if (!isMixedVatPromotedSplit(result)) return mapped;
       return coalescePromotedSplitLines(result, mapped);
     },
@@ -127,6 +128,8 @@ export function createPostgresCustomerOrderHistoryReadStore(
 }
 
 function header(row: CustomerOrderHistoryRow, detail: boolean): CustomerOrderHistoryRow {
+  const purchaseLines = orderPurchaseLines(row.metadata);
+  if (purchaseLines) row = { ...row, purchase_lines: purchaseLines };
   if (!detail) return { ...row, currency: text(row.currency_code), total_cents: minor(row.total_amount_minor), native_money_summary: true };
   const quote = record(record(record(row.metadata).quoteSnapshot).quote);
   const currency = text(row.currency_code);
@@ -146,12 +149,14 @@ function header(row: CustomerOrderHistoryRow, detail: boolean): CustomerOrderHis
   }
   return translated;
 }
-function line(row: CustomerOrderHistoryRow): CustomerOrderHistoryRow {
+function line(row: CustomerOrderHistoryRow, assignments: ReturnType<typeof orderPurchaseLines>): CustomerOrderHistoryRow {
   const metadata = record(row.metadata), quote = record(record(metadata.quoteSnapshot).quote);
   if (!Object.keys(quote).length) return { ...row, unit_price_cents: minor(row.unit_amount_minor), total_cents: minor(row.line_amount_minor) };
   const lines = Array.isArray(quote.lines) ? quote.lines : [];
   const promoted = row.source_line_ordinal != null;
-  const captured = record(lines[minor(promoted ? row.source_line_ordinal : row.line_ordinal) - 1]);
+  const position = minor(promoted ? row.source_line_ordinal : row.line_ordinal) - 1;
+  const captured = record(lines[position]);
+  const assignment = assignments?.[position];
   const unit = record(captured.unitPriceGross), tax = record(captured.tax);
   const currency = text(record(quote.totalGross).currency), quantity = minor(row.quantity);
   const catalogUnit = minor(promoted ? row.catalog_unit_amount_minor : row.unit_amount_minor);
@@ -166,6 +171,7 @@ function line(row: CustomerOrderHistoryRow): CustomerOrderHistoryRow {
     throw new Error("native_account_order_line_snapshot_mismatch");
   }
   return { id: row.id, sku_id: row.sku_id, quantity, unit_price_cents: catalogUnit,
+    ...(assignment ? { line_key: assignment.lineKey, purchase_mode: assignment.mode } : {}),
     total_cents: catalogTotal, vat_rate_bps: rate, discount_allocated_cents: discount,
     effective_total_cents: effective, effective_net_cents: Math.round(effective * 10000 / (10000 + rate)),
     product_snapshot: { quoteLine: captured }, variant_snapshot: { sku: captured.sku } };

@@ -13,15 +13,21 @@ import { buildCatalogReleaseDraftV3, canonicalCatalogDraftJson, catalogInternalG
   type CatalogDraftPayloadV4, type CatalogHeadRef } from '@openlup/platform/catalog';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from '@openlup/platform/pricing';
+import { readClientUnit } from '../client-unit.mjs';
+import { clientBuildHeader } from '../host/client-builds.ts';
 import { demoIdentifier, readStarterCatalogueRules, stageStarterCatalogueBuild, starterCataloguePack } from '../host/editor-catalogue.ts';
 import { demonstrationMarker, prepareDemonstrationQuoteKey } from '../installation/install.ts';
 import { catalogDraftRegistry } from '../owned/catalogue.ts';
 import { copy } from '../owned/copy.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import { configurations } from '../owned/store.config.ts';
+import { checkoutScopeHeader } from '../shared/api.ts';
 import { productPath, routes } from '../shared/routes.ts';
+import { selectionEntryPath } from '../shared/selection-entry.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 
+const owned = Boolean(readClientUnit());
+const prefix = owned ? 'owned client: ' : '';
 const slug = 'published-article';
 const title = 'Published article';
 const finishes = Array.from({ length: 25 }, (_, index) => `finish-${String(index + 1).padStart(2, '0')}`);
@@ -289,7 +295,7 @@ function labelled(label: string, check: () => void) {
 }
 
 for (const width of [320, 1280]) {
-  test(`lists and quotes the exact published SKU at ${width}px`, async ({ page, request }) => {
+  test(`${prefix}lists and quotes the exact published SKU at ${width}px`, async ({ page, request }) => {
     const config = configurations[fixture.id]!, base = fixture.baseURL, locale = config.market.defaultLocale;
     const response = await action(request, base, 'storefront.catalogue', {});
     expect(response.status()).toBe(200);
@@ -306,7 +312,8 @@ for (const width of [320, 1280]) {
     const substituted = { ...listing, value: { products: [assertSelection(listing, first)] } };
     assert.throws(() => assertSelection(substituted, wanted));
     await page.setViewportSize({ width, height: 850 });
-    await page.goto(base + routes.catalog[locale]);
+    const served = await page.goto(base + routes.catalog[locale]);
+    expect(served?.headers()[clientBuildHeader]).toMatch(owned ? /^owned:sha256:/u : /^managed:sha256:/u);
     const path = productPath(slug, locale);
     const firstLink = page.locator(`a[href="${path}?sku=${encodeURIComponent(first.sku)}"]`);
     await expect(firstLink, step('catalog_link')).toBeVisible();
@@ -329,12 +336,59 @@ for (const width of [320, 1280]) {
       page.goto(base + routes.cart[locale]),
     ]);
     const quote = await quoted.json();
-    await expect(page.getByRole('heading', { name: wanted.title + ' · ' + wanted.sku }), step('cart_heading')).toBeVisible();
+    const variant = wanted.title + ' · ' + wanted.sku;
+    await expect(page.getByText(variant, { exact: true }).first(), step('cart_heading')).toBeVisible();
     await expect(page.getByRole('spinbutton'), step('cart_quantity')).toHaveValue(String(item.minQuantity));
     labelled('cart_quote', () => assertQuote(quote, wanted));
-    await expect(page.getByRole('complementary', { name: copy[locale].boxSummary }), step('cart_summary')).toContainText(money);
+    const summary = owned ? page.locator('.summary') : page.getByRole('complementary', { name: copy[locale].boxSummary });
+    await expect(summary, step('cart_summary')).toContainText(owned
+      ? new Intl.NumberFormat(locale, { style: 'currency', currency }).format(quote.value.totalMinor / 100) : money);
+    const builderQuote = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate')
+      && response.request().postDataJSON()?.cart?.lines?.[0]?.sku === wanted.sku);
+    await page.goto(base + routes.builder[locale]);
+    await expect(page.locator(`input[name="${wanted.sku}"]`)).toHaveValue(String(item.minQuantity));
+    assertQuote(await (await builderQuote).json(), wanted);
+    await expect(page.locator('main')).toContainText(variant);
+    await page.locator('select[name="mode"]').selectOption('subscription');
+    await expect(summary).toHaveCount(0);
+    await expect(page.locator('[data-openlup-action="proceed_to_checkout"]:enabled')).toHaveCount(0);
+    if (width === 320) {
+      // A temporary catalogue outage must not consume the incoming selection.
+      await page.evaluate(() => localStorage.clear());
+      const entry = base + selectionEntryPath(locale, { mode: 'one_time', lines: [{ sku: wanted.sku, quantity: 1 }] });
+      const cataloguePath = '**/api/actions/storefront.catalogue';
+      await page.route(cataloguePath, route => route.fulfill({ json: { ok: false, code: 'starter_catalogue_unavailable' } }));
+      await page.goto(entry);
+      await expect(page.locator('.refusal').first()).toBeVisible();
+      await expect(page).toHaveURL(entry);
+      await page.unroute(cataloguePath);
+      await page.reload();
+      await expect(page).toHaveURL(base + routes.cart[locale]);
+      await expect(summary).toBeVisible();
+      await expect(page.getByText(variant, { exact: true }).first()).toBeVisible();
 
-    if (width === 320) return;
+      // An already expired answer cannot open checkout. Refresh recovers in place.
+      const quotePath = '**/api/actions/offer.validate';
+      await page.route(quotePath, async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.value.quoteView.validUntil = new Date(Date.now() - 60_000).toISOString();
+        await route.fulfill({ response, json });
+      });
+      await page.goto(base + routes.builder[locale]);
+      const proceed = page.locator('[data-openlup-action="proceed_to_checkout"]');
+      if (!owned) await proceed.click(); // The managed builder revalidates on click.
+      const refresh = page.locator('[data-openlup-action="refresh_quote"]');
+      await expect(refresh).toBeVisible();
+      await expect(proceed).toBeDisabled();
+      await expect(page).toHaveURL(base + routes.builder[locale]);
+      await page.unroute(quotePath);
+      await refresh.click();
+      await expect(proceed).toBeEnabled();
+      return;
+    }
+    await page.goto(base + routes.cart[locale]);
+
     const quotePath = '**/api/actions/offer.validate';
     await page.route(quotePath, async route => {
       const response = await route.fetch();
@@ -345,8 +399,10 @@ for (const width of [320, 1280]) {
       await route.fulfill({ response, json: quote });
     });
     await page.reload();
-    await expect(page.getByText(quoteCopy[locale].unavailable, { exact: true }), step('refusal_unavailable')).toBeVisible();
-    await expect(page.getByRole('complementary', { name: copy[locale].boxSummary }), step('refusal_summary_hidden')).toHaveCount(0);
+    const unavailable = owned ? page.locator('[data-openlup-state="quote_unavailable"]')
+      : page.getByText(quoteCopy[locale].unavailable, { exact: true });
+    await expect(unavailable, step('refusal_unavailable')).toBeVisible();
+    await expect(summary, step('refusal_summary_hidden')).toHaveCount(0);
     await page.unroute(quotePath);
     const db = new pg.Pool({ connectionString: fixture.runtimeUrl });
     try {
@@ -363,37 +419,53 @@ for (const width of [320, 1280]) {
   });
 }
 
-test('published one_time purchase, admin reprice with buyer reconfirmation, and immutable historical order totals', async ({ browser }, testInfo) => {
+test(prefix + 'published one_time purchase, admin reprice with buyer reconfirmation, and immutable historical order totals', async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
   test.skip(testInfo.project.name !== Object.keys(configurations)[0], 'M1 reprice proof is configuration-independent');
   const config = configurations[fixture.id]!;
   const base = fixture.baseURL;
   const locale = config.market.defaultLocale;
-  const labels = copy[locale];
+  const totalLabel = owned ? (locale === 'pl' ? 'Razem' : 'Total') : copy[locale].total;
   const isCheckoutReview = (response: Response) =>
     response.url().endsWith('/api/actions/offer.validate') && Boolean(response.request().postDataJSON()?.firstName);
   const formatMoney = (amountMinor: number) =>
     new Intl.NumberFormat(locale, { style: 'currency', currency }).format(amountMinor / 100);
   const expectSummaryTotal = (page: Page, amountMinor: number) =>
-    expect(page.locator('.summary dl > div').filter({ has: page.getByText(labels.total, { exact: true }) }))
-      .toHaveText(labels.total + formatMoney(amountMinor));
+    expect(page.locator('.summary dl > div').filter({ has: page.getByText(totalLabel, { exact: true }) }))
+      .toHaveText(totalLabel + formatMoney(amountMinor));
+
+  async function reviewDetails(page: Page, email: string) {
+    const reviewed = page.waitForResponse(res => isCheckoutReview(res) && res.request().postDataJSON()?.email === email
+      && Boolean(res.request().postDataJSON()?.postalCode));
+    await page.locator('input[name="email"]').fill(email);
+    if (owned) {
+      for (const [name, value] of Object.entries({ firstName: 'Example', lastName: 'Buyer', phone: '+48500100200',
+        line1: '12 Main Street', city: 'Example City', postalCode: '00-001' })) await page.locator(`input[name="${name}"]`).fill(value);
+    }
+    await page.keyboard.press('Tab');
+    const quote = await (await reviewed).json();
+    expect(quote.ok).toBe(true);
+    return quote.value as { totalMinor: number; expectedTotal: { amountMinor: number; currency: string } };
+  }
 
   async function openPublishedCheckout(page: Page, email: string) {
     await page.goto(base + productPath(slug, locale) + '?sku=' + encodeURIComponent(wanted.sku));
     await expect(page.getByText(wanted.title + ' · ' + wanted.sku, { exact: true })).toBeVisible();
     await page.locator('.product-detail button').click();
-    await page.goto(base + routes.cart[locale]);
-    await expect(page.getByRole('heading', { name: wanted.title + ' · ' + wanted.sku })).toBeVisible();
-    const reviewed = page.waitForResponse(isCheckoutReview);
-    await page.getByRole('button', { name: labels.checkout, exact: true }).click();
-    const initial = await (await reviewed).json();
-    expect(initial.ok).toBe(true);
-    const emailInput = page.getByLabel(labels.email, { exact: true });
-    const updated = page.waitForResponse(res => isCheckoutReview(res) && res.request().postDataJSON()?.email === email);
-    await emailInput.fill(email);
-    await emailInput.blur();
-    const quote = await (await updated).json();
-    expect(quote.ok).toBe(true);
-    return quote.value as { totalMinor: number; expectedTotal: { amountMinor: number; currency: string } };
+    const served = await page.goto(base + routes.cart[locale]);
+    expect(served?.headers()[clientBuildHeader]).toMatch(owned ? /^owned:sha256:/u : /^managed:sha256:/u);
+    await expect(page.getByText(wanted.title + ' · ' + wanted.sku, { exact: true }).first()).toBeVisible();
+    const reviewed = owned ? null : page.waitForResponse(isCheckoutReview);
+    await page.locator('[data-openlup-action="proceed_to_checkout"]').click();
+    if (reviewed) expect((await (await reviewed).json()).ok).toBe(true);
+    return reviewDetails(page, email);
+  }
+
+  async function settle(page: Page) {
+    await page.locator(`main a[href="${routes.completion[locale]}"]`).first().click();
+    await expect(page).toHaveURL(base + routes.completion[locale]);
+    await page.locator('[data-starter-sandbox-outcome="captured"]').click();
+    await expect(page.locator('[data-openlup-state="paid"]')).toBeVisible();
   }
 
   const owner = new pg.Pool({ connectionString: fixture.ownerUrl });
@@ -433,16 +505,15 @@ test('published one_time purchase, admin reprice with buyer reconfirmation, and 
     const quoteA = await openPublishedCheckout(buyerA, 'buyer-a-m1@example.test');
     const t1 = quoteA.expectedTotal.amountMinor;
     await expectSummaryTotal(buyerA, t1);
-    await buyerA.getByLabel(labels.termsAccept).check();
+    await buyerA.locator('input[name="termsAccepted"]').check();
     const createAResponse = buyerA.waitForResponse(res => res.url().endsWith('/api/actions/checkout.create'));
-    await buyerA.getByRole('button', { name: labels.placeOrder, exact: true }).click();
-    const createdA = await (await createAResponse).json();
+    await buyerA.locator('[data-openlup-action="place_order"]').click();
+    const responseA = await createAResponse;
+    const createdA = await responseA.json();
     expect(createdA.ok).toBe(true);
     const orderAId = createdA.value.orderRef as string;
     expect(createdA.value.total).toEqual({ amountMinor: t1, currency });
-    await buyerA.locator('main').getByRole('link', { name: labels.completion, exact: true }).click();
-    await buyerA.getByRole('button', { name: labels.simulatePaid, exact: true }).click();
-    await expect(buyerA.locator('main')).toContainText('paid');
+    await settle(buyerA);
 
     const orderABeforeReprice = await readPersistedOrder(orderAId);
     expect(orderABeforeReprice.status).toBe('paid');
@@ -452,17 +523,13 @@ test('published one_time purchase, admin reprice with buyer reconfirmation, and 
     // 2. Buyer B opens checkout at P1 (and verifies cold reload of /checkout with a published SKU) before admin reprices.
     const quoteBInitial = await openPublishedCheckout(buyerB, 'buyer-b-m1@example.test');
     expect(quoteBInitial.expectedTotal.amountMinor).toBe(t1);
-    const reloadedReview = buyerB.waitForResponse(isCheckoutReview);
+    const reloadedReview = owned ? null : buyerB.waitForResponse(isCheckoutReview);
     await buyerB.reload();
-    expect((await (await reloadedReview).json()).ok).toBe(true);
-    const emailB = buyerB.getByLabel(labels.email, { exact: true });
-    const retypedB = buyerB.waitForResponse(res => isCheckoutReview(res) && res.request().postDataJSON()?.email === 'buyer-b-m1@example.test');
-    await emailB.fill('buyer-b-m1@example.test');
-    await emailB.blur();
-    expect((await (await retypedB).json()).value.expectedTotal.amountMinor).toBe(t1);
+    if (reloadedReview) expect((await (await reloadedReview).json()).ok).toBe(true);
+    expect((await reviewDetails(buyerB, 'buyer-b-m1@example.test')).expectedTotal.amountMinor).toBe(t1);
     await expectSummaryTotal(buyerB, t1);
-    const consentB = buyerB.getByLabel(labels.termsAccept);
-    const submitB = buyerB.getByRole('button', { name: labels.placeOrder, exact: true });
+    const consentB = buyerB.locator('input[name="termsAccepted"]');
+    const submitB = buyerB.locator('[data-openlup-action="place_order"]');
     await consentB.check();
 
     // 3. Admin reprices the published product from P1 to P2 via the catalog price setup handler.
@@ -508,8 +575,11 @@ test('published one_time purchase, admin reprice with buyer reconfirmation, and 
     await expect(consentB).not.toBeChecked();
 
     // Clicking placeOrder before re-accepting terms prompts refresh and sends no checkout.create.
-    await submitB.click();
-    await expect(buyerB.getByText(quoteCopy[locale].refresh)).toBeVisible();
+    if (owned) await expect(submitB).toBeDisabled();
+    else {
+      await submitB.click();
+      await expect(buyerB.getByText(quoteCopy[locale].refresh)).toBeVisible();
+    }
 
     // 5. Buyer B reconfirms at P2 and completes payment.
     await consentB.check();
@@ -520,9 +590,7 @@ test('published one_time purchase, admin reprice with buyer reconfirmation, and 
     const orderBId = createdB.value.orderRef as string;
     expect(orderBId).not.toBe(orderAId);
     expect(createdB.value.total).toEqual({ amountMinor: t2, currency });
-    await buyerB.locator('main').getByRole('link', { name: labels.completion, exact: true }).click();
-    await buyerB.getByRole('button', { name: labels.simulatePaid, exact: true }).click();
-    await expect(buyerB.locator('main')).toContainText('paid');
+    await settle(buyerB);
 
     // 6. Verify Order B is persisted at P2 and Order A's persisted totals/history are 100% preserved at P1.
     const orderB = await readPersistedOrder(orderBId);
@@ -532,6 +600,39 @@ test('published one_time purchase, admin reprice with buyer reconfirmation, and 
 
     const orderAAfterReprice = await readPersistedOrder(orderAId);
     expect(orderAAfterReprice).toEqual(orderABeforeReprice);
+
+    // Remove the effective one-time price on this disposable clone. A new
+    // checkout must refuse while a replay still recovers A's historical order.
+    const visitor = await browser.newPage();
+    try {
+      await openPublishedCheckout(visitor, 'buyer-c-m1@example.test');
+      await visitor.locator('input[name="termsAccepted"]').check();
+      const withdrawn = await owner.query(`UPDATE public.price_entries SET active=false, valid_to=statement_timestamp()
+        WHERE variant_id=$1 AND mode='one_time' AND active`, [wanted.variantId]);
+      expect(withdrawn.rowCount).toBe(1);
+      const refused = visitor.waitForResponse(res => res.url().endsWith('/api/actions/checkout.create'));
+      await visitor.locator('[data-openlup-action="place_order"]').click();
+      expect((await (await refused).json()).ok).toBe(false);
+
+      await visitor.goto(base + routes.cart[locale]);
+      await expect(visitor.locator(`input[name="${wanted.sku}"]`)).toHaveValue('1');
+      await expect(visitor.locator('[data-openlup-action="proceed_to_checkout"]')).toHaveCount(0);
+      await visitor.getByRole('button', { name: owned ? 'Remove' : copy[locale].remove, exact: true }).click();
+      await expect(visitor.getByRole('spinbutton')).toHaveCount(0);
+
+      const original = responseA.request(), headers = original.headers();
+      const replay = await buyerA.request.post(original.url(), { data: original.postDataJSON(), headers: {
+        Origin: base, 'X-Starter-Request': '1', 'Idempotency-Key': headers['idempotency-key']!,
+        ...(headers[checkoutScopeHeader] ? { [checkoutScopeHeader]: headers[checkoutScopeHeader] } : {}),
+      } });
+      const recovered = await replay.json();
+      expect(recovered.ok).toBe(true);
+      expect(recovered.replayed).toBe(true);
+      expect(recovered.value.orderRef).toBe(orderAId);
+      expect(recovered.value.total).toEqual({ amountMinor: t1, currency });
+      expect(await readPersistedOrder(orderAId)).toEqual(orderABeforeReprice);
+      expect((await owner.query<{ n: number }>('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0]!.n).toBe(ordersBeforeStale + 1);
+    } finally { await visitor.close(); }
   } finally {
     await buyerAContext.close();
     await buyerBContext.close();
@@ -555,6 +656,7 @@ test('a disconnected mounted reader fails the same published selection', async (
     const mounted = composeCatalogueStorefront(createPostgresRoleFreeTransactionLane({connectionString},{pool}));
     const bindings = pendingBindings();
     bindings.actions['storefront.catalogue'] = mounted.action;
+    bindings.resolveCatalogue = mounted.resolveCatalogue;
     const server = createApplication(bindings).listen(${port}, '127.0.0.1');
     process.on('SIGTERM', async () => { server.close(); await pool.end(); });
   `);
@@ -568,7 +670,11 @@ test('a disconnected mounted reader fails the same published selection', async (
     assert.throws(() => assertSelection(body, wanted));
     const locale = configurations[fixture.id]!.market.defaultLocale;
     await page.goto(baseURL + productPath(slug, locale) + '?sku=' + encodeURIComponent(wanted.sku));
-    await expect(page.getByText(body.code, { exact: true })).toBeVisible();
+    if (owned) {
+      // The owned product page translates the host refusal and removes the purchase controls.
+      await expect(page.getByRole('alert')).toHaveText(/\S/u);
+      await expect(page.getByRole('spinbutton')).toHaveCount(0);
+    } else await expect(page.getByText(body.code, { exact: true })).toBeVisible();
     await expect(page.getByText(wanted.title + ' · ' + wanted.sku, { exact: true })).toHaveCount(0);
   } finally { await stopHost(child); }
 });

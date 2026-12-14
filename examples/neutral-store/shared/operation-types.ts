@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
 import { quoteViewSchema, type QuoteView } from '@openlup/platform/storefront';
 import type { StoreOperationName } from './api.ts';
-import { isRecord, matchesExpectedTotal } from './offer.ts';
+import { isPurchaseSelection, isRecord, matchesExpectedTotal, unsupportedCartField, type PurchaseSelection } from './offer.ts';
 import { configuredLocales } from './locales.ts';
 import * as accountSchemas from './account-operation-schemas.ts';
 import * as intakeSchemas from './intake-operation-schemas.ts';
@@ -30,10 +30,18 @@ const researchSubmitInput = z.strictObject({
 });
 const ingestSubmitInput = z.strictObject({ order: record, locale: text.optional() });
 const selectionLine = z.object({ sku: id, quantity: count.max(99) });
-const cart = z.object({ schemaVersion: z.literal(1), configuration: id, mode, cadenceDays: cadence,
+const cartShape = z.object({ schemaVersion: z.literal(1), configuration: id, mode, cadenceDays: cadence,
   lines: z.array(selectionLine).min(1).max(50).refine(lines => new Set(lines.map(line => line.sku)).size === lines.length) })
   .refine(({ mode, cadenceDays }) => mode === 'one_time' ? cadenceDays === null : cadenceDays !== null && cadenceDays <= 2_147_483_647,
     { path: ['cadenceDays'] });
+// Typed callers may forward the parsed value. Check before Zod strips extra
+// fields. Managed HTTP requests keep their separate structural replay schema.
+const selectionV2 = z.custom<PurchaseSelection>(isPurchaseSelection);
+const cart = z.preprocess((value: z.input<typeof cartShape>, ctx) => {
+  const path = unsupportedCartField(value);
+  if (path) ctx.addIssue({ code: 'custom', path: path.slice(1), message: 'Unsupported v1 purchase selection' });
+  return value;
+}, cartShape);
 const destination = {
   configuration: id, country: text, termsRevision: text, firstName: text, lastName: text, phone: text,
   line1: text, line2: text.optional(), city: text, postalCode: text, subdivisionCode: text.nullish(),
@@ -61,9 +69,19 @@ const checkoutInput = z.strictObject({ ...quoteOptions, ...destination, country:
 }).refine(hasPurchaseCapability, capabilityIssue)
   .refine(input => input.configuration === input.cart.configuration, { path: ['configuration'] })
   .refine(input => input.country !== 'US' || Boolean(input.subdivisionCode), { path: ['subdivisionCode'] });
+// The opt-in wire contract leaves the typed v1 store extensions unchanged.
+export const purchaseSelectionInputs = {
+  offer: z.strictObject({ ...offerInput.shape, cart: selectionV2 })
+    .refine(input => !input.cart.subscription || input.acquisitionCapability === 'subscription-acquisition.v1', capabilityIssue),
+  checkout: z.strictObject({ ...checkoutInput.shape, cart: selectionV2, quoteAcceptance: id })
+    .refine(input => !input.cart.subscription || input.acquisitionCapability === 'subscription-acquisition.v1', capabilityIssue)
+    .refine(input => input.configuration === input.cart.configuration, { path: ['configuration'] })
+    .refine(input => input.country !== 'US' || Boolean(input.subdivisionCode), { path: ['subdivisionCode'] }),
+} as const;
+
 // The cart gate already checks cadence and preserves historical one-time bodies
 // that omit it or carry an ignored value.
-const requestCart = z.object({ ...cart.shape, cadenceDays: z.unknown().optional() });
+const requestCart = z.union([selectionV2, z.object({ ...cartShape.shape, cadenceDays: z.unknown().optional() })]);
 // Destination details may be absent in fixture requests. Producers own legal
 // assent, contact admission and reviewed-total checks, including retained replay.
 const checkoutRequest = z.object({
@@ -77,10 +95,17 @@ const offerRequest = z.object({ ...offerInput.shape, cart: requestCart, promoCod
   checkoutScope: z.unknown().optional(), acquisitionCapability: z.unknown().optional() });
 
 const quoteEstimate = z.object({
-  lines: z.array(selectionLine.extend({ baseUnitMinor: minor, unitMinor: minor, lineMinor: minor })).min(1),
+  purchaseSelection: selectionV2.optional(),
+  lines: z.array(selectionLine.extend({ lineKey: id.optional(), mode: mode.optional(), baseUnitMinor: minor, unitMinor: minor, lineMinor: minor })).min(1),
   subtotalMinor: minor, discountMinor: minor, modeDiscountMinor: minor, shippingMinor: minor,
   productPayableMinor: minor.optional(), taxMinor: minor.optional(), taxIncluded: z.boolean().optional(), totalMinor: minor, currency: text,
   mode, cadenceDays: cadence, acquisitionTerms: acquisitionTermsSchema.optional(), secondTotalMinor: minor.optional(),
+  renewalNotice: z.strictObject({ disclosureVersion: id.max(128), renderedDisclosure: id.max(65536) }).optional(),
+  renewalSchedule: z.strictObject({
+    version: z.literal(1), revision: z.string().regex(/^[a-f0-9]{64}$/u),
+    changesAfterSecond: z.boolean(), nextTotalMinor: minor, nextShippingMinor: minor, regularTotalMinor: minor,
+    regularShippingMinor: minor, regularCadenceDays: count,
+  }).optional(),
   observedAt: date.optional(), validUntil: date.optional(),
   quoteView: z.custom<QuoteView>(value => quoteViewSchema.safeParse(value).success).optional(),
 });
@@ -94,7 +119,7 @@ const checkoutReadyQuote = quoteEstimate.extend({
 });
 const offerQuote = z.union([checkoutReadyQuote, quoteEstimate.strict()]);
 
-const order = z.looseObject({ orderRef: id, status: id, tax: money.optional() });
+const order = z.looseObject({ orderRef: id, status: id, purchaseLines: accountSchemas.purchaseLines.optional(), tax: money.optional() });
 const timedOrder = order.extend({ createdAt: date, updatedAt: date, activationPending: z.boolean().optional(),
   attemptState: text.optional() });
 const handoff = z.object({ kind: z.literal('client-confirmed'), clientSecret: id, attemptRef: id });
@@ -106,7 +131,8 @@ const checkoutRead = z.union([
   order.extend({ total: money, mode: z.enum(['one_time_order', 'subscription_cycle']).nullish(),
     cadenceDays: cadence.optional(), recoveryGuidance: record.optional() }),
   timedOrder.extend({ paymentHandoff: handoff.optional() }),
-  z.strictObject({ orderRef: id, status: z.enum(['paid', 'cancelled', 'expired']) }),
+  z.strictObject({ orderRef: id, status: z.literal('paid'), activationPending: z.literal(true).optional(), purchaseLines: accountSchemas.purchaseLines.optional() }),
+  z.strictObject({ orderRef: id, status: z.enum(['cancelled', 'expired']) }),
 ]);
 const uuid = text.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu);
 const recoveryToken = text.regex(/^rcv_(?:[A-Za-z0-9_-]{43}|[a-f0-9]{64})$/u);
@@ -149,8 +175,9 @@ const recovery = z.union([
       mode: text, cadenceDays: cadence, createdAt: date, total: money }), paymentResolution: record.optional(),
     recreatedExecution: execution.optional() }),
   recoveryInspection.extend({ recoverable: z.literal(false), fallback: z.enum(['fresh_checkout', 'customer_account']).optional(),
-    terminalStatus: z.enum(['paid', 'cancelled', 'order_changed']).optional(),
-    paidOrder: z.object({ orderId: id, orderRef: id, clientId: id }).optional(), recreatedExecution: execution.optional() }),
+    terminalStatus: z.enum(['paid', 'cancelled', 'order_changed']).optional(), activationPending: z.literal(true).optional(), purchaseLines: accountSchemas.purchaseLines.optional(),
+    paidOrder: z.object({ orderId: id, orderRef: id, clientId: id }).optional(), recreatedExecution: execution.optional() })
+    .refine(value => (!value.activationPending && !value.purchaseLines) || value.terminalStatus === 'paid'),
   lineage.extend(execution.shape),
   simulation,
   z.strictObject({ recoverable: z.literal(false) }),
@@ -238,7 +265,7 @@ const guidance = z.object({ version: z.literal(1), paymentAttemptId: id, purchas
   operation: z.enum(['one_time_payment', 'recurring_setup', 'stored_method_payment']).nullable(), restriction: z.enum(['method', 'instrument', 'operation']).nullable(),
   actions: z.array(z.enum(['change_instrument', 'change_method', 'correct_data', 'authenticate'])),
   consecutiveRefusals: minor.max(2).nullable(), emphasis: z.enum(['normal', 'recommended']) });
-const nativeOrder = z.object({ orderRef: uuid, status: id, total: payable, tax: payable.optional(), createdAt: z.never().optional(), updatedAt: z.never().optional() });
+const nativeOrder = z.object({ orderRef: uuid, status: id, activationPending: z.literal(true).optional(), purchaseLines: accountSchemas.purchaseLines.optional(), total: payable, tax: payable.optional(), createdAt: z.never().optional(), updatedAt: z.never().optional() });
 const nativeCreate = nativeOrder.extend({ token: recoveryToken.optional(), paymentHandoff: handoff.optional() });
 const fixtureOrder = z.object({ ...timedOrder.shape, orderRef: fixtureOrderRef,
   status: z.enum(['pending_payment', 'paid', 'expired']), token: recoveryToken.optional(), total: payable.optional(),
@@ -251,6 +278,7 @@ const fixtureRead = fixtureOrder.refine(retainedAmounts, taxCurrencyIssue);
 const fixtureCreate = fixtureOrder.extend({ token: recoveryToken }).refine(retainedAmounts, taxCurrencyIssue);
 const createWire = z.union([nativeCreate.refine(retainedAmounts, taxCurrencyIssue), fixtureCreate]);
 const terminalOrder = z.object({ orderRef: uuid, status: z.enum(['paid', 'cancelled', 'expired']),
+  activationPending: z.literal(true).optional(), purchaseLines: accountSchemas.purchaseLines.optional(),
   total: z.never().optional(), tax: z.never().optional(), createdAt: z.never().optional(), updatedAt: z.never().optional(),
   mode: z.never().optional(), cadenceDays: z.never().optional(), recoveryGuidance: z.never().optional() });
 const readWire = z.union([nativeOrder.extend({ mode: z.enum(['one_time_order', 'subscription_cycle']).nullish(),
@@ -490,7 +518,7 @@ export function readCheckoutQuote(value: unknown) {
 /** Review the host's checkout total, scope and acquisition-acceptance lifetime together. */
 export function checkoutQuoteReview(quote: {
   totalMinor: number; currency: string; expectedTotal?: unknown; quoteAcceptance?: unknown;
-  checkoutScope?: unknown; acquisitionTerms?: unknown; validUntil?: unknown; secondTotalMinor?: unknown;
+  checkoutScope?: unknown; acquisitionTerms?: unknown; validUntil?: unknown; secondTotalMinor?: unknown; purchaseSelection?: unknown;
 }) {
   const total = quote.expectedTotal;
   if (!isRecord(total) || total.amountMinor !== quote.totalMinor || total.currency !== quote.currency) return;
@@ -502,7 +530,9 @@ export function checkoutQuoteReview(quote: {
   if (!Number.isFinite(validUntil) || validUntil <= Date.now()) return;
   if (policy ? !policy.success || typeof acceptance !== 'string' || !acceptance.trim()
     || typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0
-    : acceptance !== null) return;
+    : quote.purchaseSelection !== undefined
+      ? !isPurchaseSelection(quote.purchaseSelection) || typeof acceptance !== 'string' || !acceptance.trim()
+      : acceptance !== null) return;
   return { acceptance: typeof acceptance === 'string' ? acceptance : null, validUntil,
     terms: policy?.data, total: { amountMinor: quote.totalMinor, currency: quote.currency },
     checkoutScope: typeof quote.checkoutScope === 'string' ? quote.checkoutScope : undefined };

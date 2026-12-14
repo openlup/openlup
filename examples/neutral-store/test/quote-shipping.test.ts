@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
+import { projectStarterQuoteView } from '../host/quote-view.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { PromotionRow } from '@openlup/core/promo';
@@ -10,7 +12,7 @@ import { createQuotePromoDiscounts, createQuotePromotionV2,
 import { configurations } from '../owned/store.config.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { createQuoteShipping as shipping } from '../owned/quote-shipping.ts';
-import { pricingPolicy, projectQuote } from '../host/quote-composition.ts';
+import { makeRenewalSchedule, pricingPolicy, projectQuote } from '../host/quote-composition.ts';
 import type { StoreConfig } from '../shared/config.ts';
 
 // Synthetic offline facts; real package promotion and money algorithms run below.
@@ -142,4 +144,50 @@ test('unsupported country refuses at the owned resolver boundary with zero carri
   }
   assert.equal(reads, 0);
   assert.equal(io.carrier, 0);
+});
+
+test('the first invoice, second shipment and regular terms remain distinct across both review surfaces', async () => {
+  const config = Object.values(configurations)[0]!;
+  const snapshot = await quote(config, dependencies(config, promotions(config, 'acquisition')), 1100)
+    .createServerAuthoritativeQuote({ ...request('subscription'), cadenceDays: 56 }, { pricingPolicy });
+  const result = projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor, 28);
+  assert.equal(result.totalMinor, 1476);
+  assert.equal(result.secondTotalMinor, 1608);
+  for (const locale of ['en', 'pl'] as const) {
+    const terms = buildRoscaDisclosure({ quote: result, locale, legalRevision: 'test', money: String, cancelPath: '/account' });
+    assert.match(terms.renderedDisclosure, /1608/);
+    assert.match(terms.renderedDisclosure, /1100/);
+    assert.match(terms.renderedDisclosure, /56/);
+    assert.match(terms.renderedDisclosure, /28/);
+    assert.doesNotMatch(terms.renderedDisclosure, /Recurring total: 1476|Kwota odnowienia: 1476/);
+    assert.equal(result.renewalSchedule?.nextShippingMinor, 640);
+    assert.equal(result.renewalSchedule?.regularShippingMinor, 0);
+    const cart = projectStarterQuoteView({ ...result, locale });
+    assert.equal(cart.disclosures.find(row => row.kind === 'regular')?.cadenceDays, 28);
+    assert.notEqual(terms.disclosureVersion, buildRoscaDisclosure({
+      quote: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor, 56),
+      locale, legalRevision: 'test', money: String, cancelPath: '/account',
+    }).disclosureVersion);
+  }
+});
+
+test('USD delivery threshold applies separately to the initial order and each recurring basket', async () => {
+  const config = structuredClone(configurations.supplements!);
+  config.market.currency = 'USD';
+  config.offer.freeShippingFromMinor = 6000;
+  config.offer.shippingMinor = 640;
+  for (const productMinor of [5999, 6000, 6001]) {
+    const gross = productMinor + (productMinor < 6000 ? 640 : 0);
+    const order = await quote(config, dependencies(config, []), productMinor)
+      .createServerAuthoritativeQuote(request('one_time'), { pricingPolicy });
+    assert.deepEqual(order.quote.totalGross, { currency: 'USD', amountMinor: gross });
+    // The one-time item brings today's order above the threshold in all three cases.
+    const renewal = makeRenewalSchedule({
+      currency: 'USD', taxIncluded: true, taxMinor: 0, shippingMinor: 0, totalMinor: productMinor + 500,
+      shipping: order.quote.context.shippingTerms, nextProductMinor: productMinor, cadenceDays: 28, regularCadenceDays: 28,
+      lines: [{ sku: 'A', quantity: 1, unitMinor: productMinor }],
+    });
+    assert.equal(renewal.nextTotalMinor, gross);
+    assert.equal(renewal.regularTotalMinor, gross);
+  }
 });

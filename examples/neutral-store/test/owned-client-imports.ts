@@ -169,7 +169,7 @@ const packageValueNames: Readonly<Record<string, readonly string[] | undefined>>
   ],
 };
 const sharedValueNames = new Map([
-  ['shared/offer', ['parseCart', 'validateCart']],
+  ['shared/offer', ['parseCart', 'validateCart', 'validateCheckoutCart']],
   ['shared/catalogue-products', ['selectCatalogueProduct']],
   ['shared/selection-entry', [
     'createStarterQuoteSession', 'decideSelectionEntry', 'defaultSellableCart', 'deriveQuotePresentation',

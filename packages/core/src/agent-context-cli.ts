@@ -44,7 +44,7 @@ export {
 };
 export { formatSubcommandHelp, type OpenlupContextSubcommand } from "./agent-context-cli/help.js";
 
-const usage = "Usage: openlup-context search <task> [--code] [--package-code] [--limit <1..50>] [--root <dir>] [--json] [-- <query...>]\n       openlup-context impact --from <version> [--to <version>] [--manifest <path>] [--rail <managed|native>] [--exclude-starter] [--include-dormant] [--format <json|markdown>] [--json] [--root <dir>]\n       openlup-context doctor [--root <dir>] [--receipt <path>] [--json]\n       openlup-context agents-sync [--root <dir>] [--check] [--json]\n       openlup-context mcp\nRun from the application root after installing @openlup/core.\nDeclaration occurrences are unverified import leads; read installed exports and examples for public specifiers and type/value usage.\nIn a symbol's export hit, maturity is the declared maturity (stable, experimental or testing) and deprecated: true marks a deprecated symbol; maturity is absent when the declaration is not found or when no subpath maturity is known and no `@experimental` tag applies, so read the declaration.\n";
+const usage = "Usage: openlup-context search <task> [--code] [--package-code] [--limit <1..50>] [--root <dir>] [--json] [-- <query...>]\n       openlup-context impact --from <version> [--to <version>] [--manifest <path>] [--rail <managed|native>] [--exclude-starter] [--include-dormant] [--format <json|markdown>] [--json] [--root <dir>]\n       openlup-context doctor [--root <dir>] [--receipt <path>] [--json]\n       openlup-context agents-sync [--root <dir>] [--check] [--json]\n       openlup-context mcp [--checkout-report <file>]\nRun from the application root after installing @openlup/core.\nDeclaration occurrences are unverified import leads; read installed exports and examples for public specifiers and type/value usage.\nIn a symbol's export hit, maturity is the declared maturity (stable, experimental or testing) and deprecated: true marks a deprecated symbol; maturity is absent when the declaration is not found or when no subpath maturity is known and no `@experimental` tag applies, so read the declaration.\n";
 
 async function runImpactCli(args: readonly string[]): Promise<void> {
   const parsed = parseImpactArgs(args, process.cwd());
@@ -107,9 +107,9 @@ async function main(): Promise<void> {
       process.stdout.write(formatSubcommandHelp("mcp"));
       return;
     }
-    if (args.length === 1) {
+    if (args.length === 1 || (args.length === 3 && args[1] === "--checkout-report" && args[2])) {
       const { runMcp } = await import("./agent-context-mcp.js");
-      await runMcp(process.cwd(), process.stdin, process.stdout);
+      await runMcp(process.cwd(), process.stdin, process.stdout, {}, args[2]);
       return;
     }
     throw new Error(usage.trim());

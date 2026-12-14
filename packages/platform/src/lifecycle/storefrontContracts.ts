@@ -1,6 +1,46 @@
 /** Actionable finding reported by storefront verification or readiness evaluation. @experimental */
 export type Finding = { observed: string; cause: string; fix: string; recheck: string; file?: string };
 
+/**
+ * A proposed buyer selection for a read-only checkout assessment. Prices and eligibility stay with the host.
+ * @experimental
+ */
+export type CheckoutGoal = {
+  readonly configuration: string;
+  readonly client: "managed" | "owned";
+  readonly cadenceDays?: number | undefined;
+  readonly capabilities?: readonly string[] | undefined;
+} & (
+  | { readonly schemaVersion?: undefined; readonly lines: readonly {
+      readonly lineKey?: undefined; readonly sku: string; readonly quantity: number; readonly mode: "one_time" | "subscription";
+    }[] }
+  | { readonly schemaVersion: 2; readonly lines: readonly {
+      readonly lineKey: string; readonly sku: string; readonly quantity: number; readonly mode: "one_time" | "subscription";
+    }[] }
+);
+
+/** One installed capability, its observed configuration and the next step for this selection. @experimental */
+export interface CheckoutGoalRequirement {
+  readonly id: string;
+  readonly support: string;
+  readonly configuration: "bound" | "unconfirmed" | "refused";
+  readonly proof: "proven" | "unmet" | "not_run";
+  readonly action: "ready" | "configure" | "extend_app" | "change_platform" | "unknown";
+  readonly flows: readonly string[];
+  readonly guide: string;
+}
+
+/** A goal is met only with a complete matching observation of every requirement. @experimental */
+export interface CheckoutGoalReport {
+  readonly ok: boolean;
+  readonly goal: CheckoutGoal;
+  /** Version 2 applies only to the observed profile, without live provider qualification. */
+  readonly scope?: "local_profile";
+  readonly limitations?: readonly string[];
+  readonly requirements: readonly CheckoutGoalRequirement[];
+  readonly findings: readonly (Finding & { readonly code: string })[];
+}
+
 /** The installed requirements for one flow, independent of any workspace proof file. @experimental */
 export interface StorefrontFlowDescriptor {
   id: string;

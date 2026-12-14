@@ -55,6 +55,8 @@ const selection = {
 
 let container: PostgresContainer | undefined;
 let bootstrap: Pool | undefined;
+let promoContainer: PostgresContainer | undefined;
+let promoStore: Awaited<ReturnType<typeof installCatalogue>> | undefined;
 let installer: Pool | undefined;
 let runtime: Pool | undefined;
 let scratch = '';
@@ -468,44 +470,14 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
     database: 'neutral_store',
     password: 'synthetic-conformance',
   });
-  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('Starter PostgreSQL unavailable');
-  bootstrap = new Pool({ connectionString: container.connectionString });
-  await bootstrap.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
-    ALTER DATABASE neutral_store OWNER TO starter_install;
-    CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
-    CREATE ROLE starter_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
-
-  const require = createRequire(join(app, 'package.json'));
-  const migrations = await import(/* @vite-ignore */ pathToFileURL(require.resolve('@openlup/platform/migrations')).href) as typeof Migrations;
-  const identity = await import(/* @vite-ignore */ pathToFileURL(require.resolve('@openlup/platform/identity')).href) as typeof Identity;
-
-  const installUrl = new URL(container.connectionString);
-  installUrl.username = 'starter_install';
-  installer = new Pool({ connectionString: installUrl.toString(), options: migrations.qualifiedPostgresStartupOptions(selection) });
-  const runner = migrations.createPlatformPostgresMigrationRunner(
-    { connectionString: installUrl.toString() },
-    { installation: selection, poolFactory: () => installer! },
-  );
-  await runner.apply();
-  expect((await runner.status()).pending).toEqual([]);
-
-  const url = new URL(container.connectionString);
-  url.username = 'starter_runtime';
-  const runtimeConnection = url.toString();
-  url.password = '';
-  url.protocol = 'postgresql:';
-  runtimeUrl = url.toString();
+  const installed = await installCatalogue(container, usConfig);
+  bootstrap = installed.bootstrap;
+  installer = installed.installer;
+  runtimeUrl = installed.runtimeUrl;
+  const { runtimeConnection } = installed;
   runtime = new Pool({ connectionString: runtimeConnection });
-
-  const seed = await import(/* @vite-ignore */ pathToFileURL(join(app, 'installation/install.ts')).href);
-  await installer.query("COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'");
-  await seed.applyDemoSeed(usConfig, { connection: installer, installRole: 'starter_install', runtimeRole: 'starter_runtime' });
-  await installer.query(
-    `INSERT INTO public.payment_capture_time_test_qualification
-     VALUES (true, now(), $1, 'signed_webhook', $2)`,
-    [providerKind, ownAccountRef],
-  );
-
+  const require = createRequire(join(app, 'package.json'));
+  const identity = await import(/* @vite-ignore */ pathToFileURL(require.resolve('@openlup/platform/identity')).href) as typeof Identity;
   const accounts = identity.createPostgresAccountLinkStore({ connectionString: runtimeConnection });
   try {
     await accounts.createAccount({
@@ -518,13 +490,57 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
     await accounts.close();
   }
 
+  baseURL = await startOwnedApp('us-owned', runtimeUrl);
+}, postgresSetupTimeoutMs);
+
+async function installCatalogue(container: PostgresContainer, config: StoreConfig) {
+  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('Starter PostgreSQL unavailable');
+  const bootstrap = new Pool({ connectionString: container.connectionString });
+  await bootstrap.query(`CREATE ROLE starter_install LOGIN INHERIT SUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
+    ALTER DATABASE neutral_store OWNER TO starter_install;
+    CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance';
+    CREATE ROLE starter_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
+
+  const require = createRequire(join(app, 'package.json'));
+  const migrations = await import(/* @vite-ignore */ pathToFileURL(require.resolve('@openlup/platform/migrations')).href) as typeof Migrations;
+
+  const installUrl = new URL(container.connectionString);
+  installUrl.username = 'starter_install';
+  const installer = new Pool({ connectionString: installUrl.toString(), options: migrations.qualifiedPostgresStartupOptions(selection) });
+  const runner = migrations.createPlatformPostgresMigrationRunner(
+    { connectionString: installUrl.toString() },
+    { installation: selection, poolFactory: () => installer },
+  );
+  await runner.apply();
+  expect((await runner.status()).pending).toEqual([]);
+  const url = new URL(container.connectionString);
+  url.username = 'starter_runtime';
+  const runtimeConnection = url.toString();
+  url.password = '';
+  url.protocol = 'postgresql:';
+
+  const seed = await import(/* @vite-ignore */ pathToFileURL(join(app, 'installation/install.ts')).href);
+  await installer.query("COMMENT ON DATABASE neutral_store IS 'openlup-neutral-store-demo-v1'");
+  await seed.applyDemoSeed(config, { connection: installer, installRole: 'starter_install', runtimeRole: 'starter_runtime' });
+  await installer.query(
+    `INSERT INTO public.payment_capture_time_test_qualification
+     VALUES (true, now(), $1, 'signed_webhook', $2)`,
+    [providerKind, ownAccountRef],
+  );
+
+  return { bootstrap, installer, runtimeConnection, runtimeUrl: url.toString() };
+}
+
+async function startOwnedApp(configuration: string, database: string, keyring?: string) {
   const port = await freePort();
   const child = spawn(
     process.execPath,
-    ['--experimental-strip-types', 'host/server.ts', '--configuration', 'us-owned', '--port', String(port), '--database-url', runtimeUrl],
+    ['--experimental-strip-types', 'host/server.ts', '--configuration', configuration, '--port', String(port), '--database-url', database,
+      ...(keyring ? ['--quote-acceptance-key-file', keyring] : [])],
     {
       cwd: app,
-      env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' },
+      env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance',
+        ...(keyring ? { PGOPTIONS: '-c lock_timeout=500ms' } : {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
@@ -536,8 +552,8 @@ export const ownedPaymentAdapters: readonly PaymentAdapter[] = [
     once(child, 'exit').then(() => { throw new Error('starter_host_start_failed ' + errorText.slice(-800)); }),
     new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('starter_host_start_timeout')), 15_000); timer.unref(); }),
   ]);
-  baseURL = `http://127.0.0.1:${port}`;
-}, postgresSetupTimeoutMs);
+  return `http://127.0.0.1:${port}`;
+}
 
 afterAll(async () => {
   for (const child of children) {
@@ -548,6 +564,7 @@ afterAll(async () => {
     }
   }
   await closePostgres(container, [bootstrap, installer, runtime]);
+  if (promoContainer) await closePostgres(promoContainer, [promoStore?.bootstrap, promoStore?.installer]);
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 }, postgresTeardownTimeoutMs);
 
@@ -630,8 +647,7 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
   )).rows[0] as { payment_intent_id: string; amount_minor: number; client_id: string; provider_attempt_id: string } | undefined;
   expect(attemptRow).toBeTruthy();
 
-  const webhook = signGatewayWebhook({
-    id: `evt_init_${randomUUID().slice(0, 8)}`,
+  const confirmedCapture = {
     type: 'payment.succeeded',
     createdAt: new Date().toISOString(),
     providerPaymentRef: attemptRow!.provider_attempt_id,
@@ -639,19 +655,31 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
     amountMinor: attemptRow!.amount_minor,
     currency: 'USD',
     customerRef: 'cus_owned',
-    paymentMethodRef: 'pm_owned_saved',
-    setupFutureUsage: 'off_session',
-  });
-  const webhookResponse = await fetch(`${baseURL}/api/webhooks/${providerKind}`, {
-    method: 'POST',
-    headers: {
-      Host: new URL(baseURL).host,
-      'Content-Type': 'application/json',
-      'x-card-gateway-signature': webhook.signature,
-    },
-    body: webhook.rawBody,
-  });
-  expect(webhookResponse.status).toBe(200);
+  };
+  const send = (payload: Record<string, unknown>) => {
+    const webhook = signGatewayWebhook(payload);
+    return fetch(`${baseURL}/api/webhooks/${providerKind}`, {
+      method: 'POST',
+      headers: { Host: new URL(baseURL).host, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
+      body: webhook.rawBody,
+    });
+  };
+  const missingMethod = { ...confirmedCapture, id: `evt_gap_${randomUUID().slice(0, 8)}` };
+  const complete = { ...confirmedCapture, paymentMethodRef: 'pm_owned_saved', setupFutureUsage: 'off_session',
+    id: `evt_init_${randomUUID().slice(0, 8)}` };
+  const read = async () => (await callAction('checkout.read', { orderRef: orderId, token: created.body.value!.token })).body;
+  expect((await send(missingMethod)).status).toBe(200);
+  expect((await installer!.query('SELECT order_id FROM public.subscription_paid_activation_gaps WHERE order_id=$1', [orderId])).rows)
+    .toEqual([{ order_id: orderId }]);
+  expect(await read()).toMatchObject({ ok: true, value: { status: 'paid', activationPending: true } });
+  const secondEvent = { ...complete, id: 'evt_second_complete', createdAt: new Date().toISOString() };
+  for (const delivery of [complete, complete, secondEvent, missingMethod]) expect((await send(delivery)).status).toBe(200);
+  expect(await read()).toMatchObject({ ok: true, value: { status: 'paid' } });
+  expect((await read()).value?.activationPending).toBeUndefined();
+  expect((await installer!.query(`SELECT a.rendered_disclosure FROM public.subscription_terms_acceptances a
+    JOIN public.subscription_activations s USING (subscription_id,order_id) WHERE s.order_id=$1`, [orderId])).rows)
+    .toEqual([{ rendered_disclosure: disclosure.renderedDisclosure }]);
+  expect(readAdapterLog().filter(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'initial')).toHaveLength(1);
 
   const postWebhookLogs = readAdapterLog();
   expect(postWebhookLogs.some(entry => entry.seam === 'tax' && entry.op === 'commit')).toBe(true);
@@ -932,4 +960,79 @@ export const providerBindings = {
   const afterRenewalLogs = readAdapterLog().slice(beforeRenewalLogs);
   expect(afterRenewalLogs.some(entry => entry.seam === 'tax' && entry.op === 'quote')).toBe(true);
   expect(afterRenewalLogs.some(entry => entry.seam === 'payment' && entry.op === 'execute' && entry.flow === 'off_session' && entry.mode === 'live')).toBe(true);
+}, 120_000);
+
+it('retains the verified channel and one consent through a promotional purchase, restart and provider redelivery', async () => {
+  // The US fixture bars acquisition discounts. The second local database keeps the
+  // tax-inclusive catalogue and its scheduled population independent.
+  const promo = configurations.supplements!;
+  promoContainer = await runPostgresContainer({
+    name: `starter-owned-promo-${process.pid}`, database: 'neutral_store', password: 'synthetic-conformance',
+  });
+  promoStore = await installCatalogue(promoContainer, promo);
+  const { installer: owner, runtimeUrl: endpoint } = promoStore;
+  const keyring = join(scratch, 'quote-keyring.private.json');
+  writeFileSync(keyring, JSON.stringify({ current: randomUUID() }), { mode: 0o600 });
+  const origin = await startOwnedApp(promo.id, endpoint, keyring);
+  const before = readAdapterLog().length;
+  const cart = { schemaVersion: 1, configuration: promo.id, mode: 'subscription', cadenceDays: 56,
+    lines: promo.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity: 1 })) };
+  const request = { locale: 'en', configuration: promo.id, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
+    country: promo.market.country, email: 'promotion@example.test', firstName: 'Example', lastName: 'Buyer',
+    phone: '00000', line1: '1 Example Lane', city: 'Example', postalCode: '00000', cart,
+    termsAccepted: true, termsRevision: promo.legal.revision };
+  const call = async (operation: string, body: Record<string, unknown>) =>
+    (await callAction(operation, body, '', randomUUID(), origin)).body;
+  const quoted = await call('offer.validate', request);
+  expect(quoted.code).toBeUndefined();
+  expect(quoted).toMatchObject({ ok: true, value: { totalMinor: 6384,
+    renewalSchedule: { nextTotalMinor: 7392, regularTotalMinor: 7970, regularCadenceDays: 28 } } });
+  const offer = quoted.value!;
+  const notice = offer.renewalNotice as { disclosureVersion: string; renderedDisclosure: string };
+  const created = await call('checkout.create', { ...request,
+    disclosureVersion: notice.disclosureVersion, renderedDisclosure: notice.renderedDisclosure,
+    expectedTotal: offer.expectedTotal, quoteAcceptance: offer.quoteAcceptance });
+  expect(created.code).toBeUndefined();
+  expect(created).toMatchObject({ ok: true, value: { paymentHandoff: { kind: 'client-confirmed' } } });
+  const orderId = created.value!.orderRef;
+  const { rows: [attempt] } = await owner.query(`SELECT i.id, pa.provider_attempt_id
+    FROM public.commerce_settlement_intents i JOIN public.payment_provider_attempts pa ON pa.settlement_intent_id=i.id
+    WHERE i.order_id=$1`, [orderId]);
+  const captured = { id: 'evt_promo', type: 'payment.succeeded', createdAt: new Date().toISOString(),
+    providerPaymentRef: attempt.provider_attempt_id, intentRef: attempt.id, amountMinor: 6384, currency: 'XTS',
+    customerRef: 'cus_promo', paymentMethodRef: 'pm_promo', setupFutureUsage: 'off_session' };
+  const deliver = async (host: string, event = captured) => {
+    const webhook = signGatewayWebhook(event);
+    const response = await fetch(`${host}/api/webhooks/${providerKind}`, { method: 'POST',
+      headers: { Host: new URL(host).host, 'Content-Type': 'application/json', 'x-card-gateway-signature': webhook.signature },
+      body: webhook.rawBody, signal: AbortSignal.timeout(10_000) });
+    return response.status;
+  };
+  // Only the acceptance insert times out. The payment and activation already
+  // committed in the separate local app process stay visible to a new one.
+  const blocker = await owner.connect();
+  try {
+    await blocker.query('BEGIN');
+    await blocker.query('LOCK TABLE public.subscription_terms_acceptances IN SHARE MODE');
+    expect(await deliver(origin)).toBe(503);
+    expect(await call('checkout.read', { orderRef: orderId, token: created.value!.token }))
+      .toMatchObject({ ok: true, value: { status: 'paid', activationPending: true } });
+    expect((await owner.query(`SELECT s.state, t.subscription_id, a.order_id
+      FROM public.subscription_activations s LEFT JOIN public.subscription_renewal_terms t USING (subscription_id)
+      LEFT JOIN public.subscription_terms_acceptances a ON a.order_id=s.order_id WHERE s.order_id=$1`, [orderId])).rows)
+      .toEqual([{ state: 'active', subscription_id: null, order_id: null }]);
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+  }
+  const restart = await startOwnedApp(promo.id, endpoint, keyring);
+  expect(await deliver(restart)).toBe(200);
+  expect(await deliver(restart, { ...captured, id: 'evt_promo_redelivered', createdAt: new Date().toISOString() })).toBe(200);
+  const attached = await owner.query(`SELECT t.settlement_channel_key, a.disclosure_version, a.rendered_disclosure, s.cadence_days
+    FROM public.subscription_activations s JOIN public.subscription_renewal_terms t USING (subscription_id)
+    JOIN public.subscription_terms_acceptances a ON a.order_id=s.order_id AND a.subscription_id=s.subscription_id
+    WHERE s.order_id=$1`, [orderId]);
+  expect(attached.rows).toEqual([{ settlement_channel_key: providerKind, disclosure_version: notice.disclosureVersion,
+    rendered_disclosure: notice.renderedDisclosure, cadence_days: 56 }]);
+  expect(readAdapterLog().slice(before).filter(row => row.op === 'execute').map(row => row.amount)).toEqual([6384]);
 }, 120_000);

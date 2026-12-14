@@ -210,8 +210,8 @@ grammar; build links with `selectionEntryPath(locale, selection)`:
 /cart?mode=subscription&cadence=28&line=EXAMPLE-SKU-1%3A2&line=EXAMPLE%3ASKU.2%3A1
 ```
 
-An address is an entry only when it carries at least one `line`. Exactly three
-parameters are read:
+An address is an entry only when it carries at least one `line`. For a
+version 1 cart, three parameters describe the selection.
 
 - `line=<sku>:<quantity>`, repeated for several lines and split at the last `:`.
   The SKU matches `^[A-Za-z0-9._:-]{1,128}$`. The quantity is `0` or a whole
@@ -224,7 +224,30 @@ parameters are read:
   offer for the selection. Absent means `offer.defaultCadenceDays`. It is ignored,
   and removed, in one-time mode.
 
-The selection is checked with `parseCart` and `validateCart` against the storefront
+For the local native sandbox with `offer.purchaseSelectionVersion: 2`,
+use `selectionEntryPath(locale, selection)` with a `PurchaseSelection` to
+choose a mode per line. This example orders one unit of the same SKU in
+every delivery and another only today.
+
+```text
+/cart?mode=per_line&cadence=28&line=a%3Asubscription%3AEXAMPLE-SKU-1%3A1&line=b%3Aone_time%3AEXAMPLE-SKU-1%3A1
+```
+
+A `per_line` entry carries `line=<lineKey>:<mode>:<sku>:<quantity>` for
+each item. Use a unique key of 1–64 letters, digits, hyphens or underscores.
+All subscription lines share the same cadence. Omit cadence if all units
+are one-time purchases. The parser reports `read_per_line` for this
+format. A store without the opt-in refuses it. Keep the complete
+`candidate` as `cart` for both quote and order requests.
+
+After payment, the customer’s order history and the operator’s order
+detail show which items were for this order only and which recur. Open
+the order by reference in the operator’s Orders section. The list shows
+order headers. The customer’s subscription card shows the current package
+for the next delivery. Editing that package leaves the original purchase
+lines unchanged.
+
+The selection is checked with `validateCheckoutCart` against the storefront
 catalogue, or against the configured products when the store has no catalogue
 binding. Until the catalogue answers, the cart shows a loading line and writes
 nothing; a catalogue error shows its refusal and leaves the address unchanged.

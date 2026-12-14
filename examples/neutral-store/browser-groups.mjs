@@ -12,6 +12,9 @@ export function journeySelections(patterns) {
 
 // Playwright greps the project, the relative spec path, then the suite and test titles.
 const catalogueProductsPattern = '^\\s*\\S+ browser[/\\\\]catalogue-products\\.spec\\.ts ';
+// The supplements review uses three more checkout creates. Run it beside
+// the storefront proof, whose installed profile and host are independent of group 4.
+const storefrontPattern = 'storefront proof |subscription review keeps the second and regular charges through settlement$';
 const patterns = [
   'database subscription care',
   'portal ',
@@ -21,7 +24,7 @@ const patterns = [
   'payment guidance |account preferences |embedded browser |billing profiles |checkout-expected-total\\.spec\\.ts|selection entry ',
   'payment retry ',
   // The storefront runner's titles; the group installs only the proof file's configuration.
-  'storefront proof ',
+  storefrontPattern,
   // The pending-attempt journeys advance the status re-read's gaps on the page clock where they can, so two groups
   // hold them: hosted runs measured about 141-143 s and 144-145 s of journeys for these selections, inside the
   // per-group command time limit. Per project database, which admits 36 checkout creates in 180 s, the first group
@@ -37,7 +40,7 @@ const patterns = [
 export const browserJourneyGroups = journeySelections(patterns);
 
 /** The browser group of the storefront proof. */
-export const storefrontProofGroupIndex = patterns.indexOf('storefront proof ');
+export const storefrontProofGroupIndex = patterns.indexOf(storefrontPattern);
 export const accountCareGroupIndex = patterns.indexOf('database subscription care');
 export const catalogueProductsGroupIndex = patterns.indexOf(catalogueProductsPattern);
 export const remainderGroupIndex = patterns.length;

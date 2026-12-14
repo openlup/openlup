@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Tool-only Node entry; importing platform engine entries never starts this CLI.
-import { realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, types } from "node:util";
@@ -11,7 +11,7 @@ const help = `openlup upgrade plan|apply --root DIR --from SNAPSHOT.json --to SN
 openlup upgrade impact --from <version> [--to <version>] [--manifest <path>] [--rail <managed|native>] [--exclude-starter] [--include-dormant] [--format <json|markdown>] [--json] [--root DIR]
 openlup doctor [--root DIR] [--receipt <path>] [--json]
 openlup agents sync [--root DIR] [--check] [--json]
-openlup verify [--app ./application-observations.mjs] [--json]
+openlup verify [--app ./application-observations.mjs] [--checkout selection.json] [--json]
 openlup catalogue schema [--json]
 openlup catalogue check --packs ./owned/catalogue.json [--json]
 openlup catalogue project --trusted-packs ./owned/catalogue.ts [--json]
@@ -70,7 +70,23 @@ function assemblyDiagnostic(error) {
   return assemblyDiagnostics.find(diagnostic => diagnostic === message);
 }
 
+function readSelection(path, schema) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const bytes = Buffer.alloc(65537);
+    if (!fstatSync(fd).isFile()) throw new TypeError("checkout_file");
+    let size = 0;
+    while (size < bytes.length) {
+      const count = readSync(fd, bytes, size, bytes.length - size, null);
+      if (!count) return schema.parse(JSON.parse(bytes.subarray(0, size).toString("utf8")));
+      size += count;
+    }
+    throw new TypeError("checkout_size");
+  } finally { closeSync(fd); }
+}
+
 const cliOptions = {
+  checkout: { type: "string" },
   json: { type: "boolean" }, help: { type: "boolean" },
   root: { type: "string" }, from: { type: "string" }, to: { type: "string" },
   "schema-version": { type: "string" }, app: { type: "string" }, packs: { type: "string" }, "trusted-packs": { type: "string" },
@@ -124,6 +140,10 @@ async function main(args) {
   }
   const { values, positionals } = parseArgs({ args, options: cliOptions, strict: true, allowPositionals: true });
   json = values.json === true;
+  if (values.checkout !== undefined && (positionals.length !== 1 || positionals[0] !== "verify" || !values.app)) {
+    refuse(64, "OPENLUP_E_CLI_INPUT", "--checkout requires verify and --app.", "Run openlup verify --app <module> --checkout <selection.json>.");
+    return;
+  }
   const isUpgrade = positionals.length === 2 && positionals[0] === "upgrade" && ["plan", "apply"].includes(positionals[1]);
   if (values["trusted-packs"] !== undefined && (positionals[0] !== "catalogue" || positionals[1] !== "project" || values.packs !== undefined || values.app !== undefined)) {
     const observed = "Trusted pack paths are exclusive to catalogue project.";
@@ -140,31 +160,48 @@ async function main(args) {
     if (values.app === "") throw new TypeError("empty_app_path");
     validatingInput = false;
     // eslint-disable-next-line no-restricted-syntax -- tool entry, not a platform module: it loads the installed package's published entry by name, exactly as an adopter's process would; the module graph forbids this for modules, and the file lives in lifecycle only because src holds module directories only
-    const { verifyApp, APP_VERIFICATION_BOUNDARY } = await import("@openlup/platform/lifecycle");
+    const { verifyApp, APP_VERIFICATION_BOUNDARY, checkoutGoalSchema } = await import("@openlup/platform/lifecycle");
     const boundary = `${APP_VERIFICATION_BOUNDARY} Explicit --app imports trusted application code, which must not boot a host or execute effects; this is not a sandbox.`;
     if (values.app === undefined) {
       const finding = { code: "OPENLUP_E_APP_UNKNOWN", observed: "No application observations were loaded.", cause: "The CLI does not discover or start application code implicitly.", fix: "Create an application-owned module exporting createVerificationInput(), returning your existing ReadinessInput (actual selected contributions, binding identities and read-only schema observer); pass its path with --app.", recheck: "openlup verify --app ./application-observations.mjs", evidence: { declared: "Unknown", bound: "Unknown", checked: "Nothing loaded", unknown: ["Application composition and schema"] } };
       emit({ command: "verify", state: "unknown", exitCode: 2, boundary, findings: [finding] }, `verify: unknown\n${boundary}\n${renderFinding(finding)}`);
     } else {
+      let goal;
+      if (values.checkout !== undefined) {
+        try { goal = readSelection(values.checkout, checkoutGoalSchema); }
+        catch {
+          refuse(64, "OPENLUP_E_CLI_INPUT", "The checkout selection could not be read or validated.",
+            "Use a JSON file up to 64 KiB with configuration, client, lines and cadenceDays for subscriptions. Check the installed checkout goal schema.");
+          return;
+        }
+      }
       appStage = 1;
       const application = await import(pathToFileURL(resolve(values.app)).href);
       appStage = 2;
       if (typeof application.createVerificationInput !== "function") throw new TypeError("missing_createVerificationInput");
       appStage = 3;
-      const input = await application.createVerificationInput();
+      const input = goal && typeof application.createCheckoutVerificationInput === "function"
+        ? await application.createCheckoutVerificationInput(goal)
+        : await application.createVerificationInput();
       appStage = 0;
-      const report = await verifyApp(input);
+      const report = await verifyApp(input, goal);
       const appArgument = "'" + values.app.replaceAll("'", "'\"'\"'") + "'";
-      const findings = report.findings.map(finding => ({ ...finding, recheck: `openlup verify --app ${appArgument}${json ? " --json" : ""}` }));
+      const selection = goal ? " --checkout '" + values.checkout.replaceAll("'", "'\"'\"'") + "'" : "";
+      const findings = report.findings.map(finding => ({ ...finding, recheck: `openlup verify --app ${appArgument}${selection}${json ? " --json" : ""}` }));
       const exitCode = report.state === "ready" ? 0 : report.state === "unknown" ? 2 : 1;
       const storefront = report.storefront;
+      const checkout = storefront?.checkoutGoal;
+      const checkoutLines = checkout ? [
+        `checkout: ${checkout.ok ? "proven" : "incomplete"}`,
+        ...checkout.findings.map(row => `${row.code}: ${row.observed}\nCause: ${row.cause}\nFix: ${row.fix}\nRecheck: ${row.recheck}`),
+      ] : [];
       const flowLines = storefront?.flows.flatMap(flow => [
         `${flow.id}: supported ${flow.supported.state}, bound ${flow.bound.state}, proven ${flow.proven.state}. ${flow.bound.scope}`,
         ...[...flow.supported.findings, ...flow.bound.findings, ...flow.proven.findings, ...(flow.proven.gaps ?? [])].map(finding =>
           `Observed: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`),
       ]) ?? [];
       emit({ command: "verify", exitCode, ...report, findings, boundary },
-        [`verify: ${report.state}`, boundary, ...findings.map(renderFinding), ...(storefront ? [storefront.sellStatus.summary, ...flowLines] : [])].join("\n"));
+        [`verify: ${report.state}`, boundary, ...checkoutLines, ...findings.map(renderFinding), ...(storefront ? [storefront.sellStatus.summary, ...flowLines] : [])].join("\n"));
     }
   } else if (positionals.length === 2 && positionals[0] === "catalogue"
     && (positionals[1] === "check" ? values.packs : positionals[1] === "project" && values["trusted-packs"])

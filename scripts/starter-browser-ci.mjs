@@ -592,11 +592,20 @@ export function assertDatabaseQuoteParity(tests) {
   }
 }
 
+const subscriptionReview = 'subscription review keeps the second and regular charges through settlement';
+const publishedPurchase = 'published one_time purchase, admin reprice with buyer reconfirmation, and immutable historical order totals';
+
+const publishedCatalogue = [publishedPurchase, ...[320, 1280].map(width => `lists and quotes the exact published SKU at ${width}px`)];
+const addressTax = 'US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynamic NY/CA tax, Prop 65 (PDP/checkout/paid-mail), and sales tax draft line';
+const requiredDatabaseTests = new Map([
+  [accountCareGroupIndex, ['database subscription care › account contracts preserve the signed-in projection']],
+  [catalogueProductsGroupIndex, publishedCatalogue],
+  [storefrontProofGroupIndex, ['storefront proof preserves native intake and operator authority', subscriptionReview]],
+  [remainderGroupIndex, [addressTax]],
+]);
+
 export function assertDatabaseAccountCatalogueContracts(tests, group) {
-  const required = group === accountCareGroupIndex
-    ? ['database subscription care › account contracts preserve the signed-in projection']
-    : group === catalogueProductsGroupIndex ? [320, 1280].map(width => `lists and quotes the exact published SKU at ${width}px`)
-      : group === storefrontProofGroupIndex ? ['storefront proof preserves native intake and operator authority'] : [];
+  const required = requiredDatabaseTests.get(group) ?? [];
   const passed = new Set(tests.filter(test => test.status === 'passed').map(test => test.title));
   for (const title of required) {
     if (!passed.has(title)) throw new Error(`starter_browser_witness_results_missing: ${title}`);
@@ -769,9 +778,12 @@ const nativeScaffoldTests = [
 ];
 /** The reviewed-total money witnesses through the owned checkout, in both purchase modes. */
 const ownedMoneyTests = [
+  `owned client: ${subscriptionReview}`,
   'owned client: one-time checkout reconfirms after changed total',
   'owned client: subscription checkout refuses a total that moved after review and needs fresh assent before one order',
 ];
+
+const ownedCatalogueTests = [...publishedCatalogue, addressTax].map(title => `owned client: ${title}`);
 
 async function withNativeScaffold(app, scratch, command, env, run) {
   const declaration = join(app, 'owned/storefront-proof.json');
@@ -1634,10 +1646,27 @@ ${error.cause?.stderr ?? ''}` };
             const counts = output.match(/\b\d+ (?:passed|skipped|failed|did not run)\b/gu) ?? [];
             if (!counts.some(count => count.endsWith(' passed'))) throw new Error('starter_browser_results_missing');
             console.log(`Starter database journeys: ${counts.join(', ')}; group ${groupIndex + 1}`);
-            if ([storefrontProofGroupIndex, accountCareGroupIndex, catalogueProductsGroupIndex].includes(groupIndex)) {
+            if (requiredDatabaseTests.has(groupIndex)) {
               const tests = testDurationSummaries(JSON.parse(await readFile(report, 'utf8')));
               if (groupIndex === storefrontProofGroupIndex) assertDatabaseQuoteParity(tests);
               assertDatabaseAccountCatalogueContracts(tests, groupIndex);
+            }
+            if (groupIndex === catalogueProductsGroupIndex) {
+              // Both specs clone catalogue_browser_template and start their own host
+              // from the freshly scaffolded declaration. Never credit the managed build.
+              phase = 'native_scaffold';
+              await withNativeScaffold(app, scratch, command, env, async () => {
+                await writeBrowserFixtures(app, [hosts[0]]);
+                await runRequiredBrowserWitness({
+                  label: 'owned published catalogue and address tax', report, privateValues,
+                  requiredTitles: ownedCatalogueTests, count: ownedCatalogueTests.length,
+                  recheck: `Rerun the starter browser command with --groups ${catalogueProductsGroupIndex}.`,
+                  run: () => command('docker', [...browserArguments(app, image, name, options.localImage, undefined, { scaffold: true }),
+                    'browser/catalogue-products.spec.ts', 'browser/us-exclusive-tax.spec.ts', '--grep',
+                    'owned client: (?:lists and quotes|published one_time|US tax-exclusive M2-A1)'], root, processEnvironment),
+                });
+              });
+              await writeBrowserFixtures(app, hosts);
             }
             if (startMixedProofHost) {
               phase = 'mixed_checkout';

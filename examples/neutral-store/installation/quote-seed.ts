@@ -71,7 +71,10 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
   const definition = demoAcquisitionPromotion(config.id, config.market.country, offer, ACQUISITION_TERMS_CAPABILITY);
   const bundle = demoBundlePromotion(config.id, config.market.country, seed.priceLists[0]!.valid_from);
   const promotionsToSeed: Array<readonly [Record<string, unknown>, boolean]> = [
-    ...(config.purchase.taxBasis === 'tax_exclusive' && !offer.enabled ? [] : [[definition, offer.enabled] as const]),
+    // A paused acquisition definition is still a configured grant at checkout.
+    // The opt-in mixed demo uses a catalogue with no campaign.
+    ...(!offer.enabled && (config.purchase.taxBasis === 'tax_exclusive' || config.offer.purchaseSelectionVersion === 2)
+      ? [] : [[definition, offer.enabled] as const]),
     [bundle, true] as const,
   ];
   for (const [expected, active] of promotionsToSeed) {

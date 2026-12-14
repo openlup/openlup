@@ -209,7 +209,7 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Publish a catalogue draft from the operator UI | The button displays a local refusal. Use the [operator API to prepare, approve and publish a saved version 3 draft](../how-to/build/customize-the-starter.md#publish-a-saved-catalogue-draft). | `starter_catalog_publication_unavailable` |
 | Evaluate a promotion with line targeting | `line_with_variant` and `line_with_category` are stored. The Core promotion evaluator calculates each kind as `order_total`. | — |
 | Purchase an activated bundle | Activation does not make a bundle available to this storefront or checkout. | —; no purchase control |
-| Start a fresh governed purchase after catalogue activation | Published SKUs can list and quote when eligible. Fresh checkout still requires governed purchase authority, which the starter does not enable. | `catalog_admission_quote_authority_required` |
+| Buy a published SKU | The native starter can complete an eligible one-time checkout. Publication alone grants neither subscription eligibility nor authority to recreate an expired order. See [published starter catalogue limits](#published-starter-catalogue-limits). | `catalog_admission_quote_authority_required` when the required purchase authority is missing |
 | List a published SKU without one-time sellability | The starter lists only SKUs sellable for one-time purchase. Enable that mode through the catalogue workflow, then reread the SKU. | `starter_catalogue_one_time_required` |
 | Use lot traceability, locations or stock movements | The starter supplies none of these inventory facilities. The limits-page action refuses. | `starter_inventory_traceability_unavailable` |
 | Run the starter against a hosted database | The supplied installation is a local demonstration database recipe. It provides no hosted-database setup. | —; no hosted installation recipe |
@@ -656,11 +656,55 @@ Native intake composes existing commands and the job ledger; it installs no
 scheduler. Public tracking access, label create/void, independent split shipments,
 provider activation and hosted qualification retain their existing limits.
 
+## Mixed cart with a subscription and a one-time product
+
+The version 1 starter cart has one purchase mode. Keep separate checkouts
+for a subscription and a one-time purchase on this version. Show the
+shipping, tax and total before each consent and ask before replacing
+the buyer’s selection.
+
+On a migrated local native PostgreSQL sandbox, a store can opt into
+`offer.purchaseSelectionVersion: 2` and [choose a mode per line](../how-to/build/own-the-client.md#keep-a-mode-per-cart-line).
+One order can include the same SKU once in each mode. Its subscription
+lines share one plan and cadence. Only those lines renew. The sandbox
+requires fixed gross pricing and refuses a mixed purchase with an
+acquisition promotion. A preview or a sandbox order does not qualify
+a live payment integration.
+
+## Sell bundles or a configurable box
+
+A published bundle definition does not enable bundle checkout. To sell
+several items together in the starter, let the buyer configure a box of
+ordinary eligible SKUs in one mode. Use the [configurator](../how-to/build/own-the-client.md#quiz-to-cart-without-replacing-the-buyers-selection)
+and review each line. If you need a bundle price, component stock allocation
+or coordinated returns, verify those capabilities before advertising a
+bundle. Sending a bundle identifier in a v1 cart cannot activate them.
+
 ## Published starter catalogue limits
 
 Published products display a title or localized short name and an optional
 local image. Long descriptions, product details and pack contents display as
 empty copy.
+
+The managed storefront and a newly scaffolded React client use
+`storefront.catalogue` for direct cart and configurator visits. The React
+client can also use the catalogue sent with a server-rendered page. A
+published variant needs an active one-time offer with a positive price in
+the store currency and the configured tax basis. Select its SKU and meet
+both its quantity minimum and the store minimum. To offer a subscription,
+the published SKU must also permit that mode and the store's configured
+subscription offer must admit the SKU, cadence and quantity.
+
+The native PostgreSQL demonstration checks a published one-time SKU with
+tax included, a price change before submission and a repeat of the original
+paid order after the price is withdrawn. A withdrawn line remains editable
+in the cart. Remove it before placing a fresh order. [Recreating an expired
+order](../how-to/build/checkout-recovery.md) has separate admission rules.
+
+The US tax-exclusive example uses a seeded product. A quote marked
+`tax_calculated_at_address` can open the address form. Review the updated
+total including tax before accepting terms. An expired quote requires a
+refresh. These demonstrations use simulated payments.
 
 The starter reserves part of its 500 active sellable SKU quote capacity for
 seeded storefront and editor SKUs. Active sellable SKUs across offers also

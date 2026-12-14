@@ -6,6 +6,7 @@ import {
   type RequiredSchema,
   type SchemaObservation,
 } from "@openlup/core/readiness";
+import type { CheckoutGoal } from "./checkoutGoal.js";
 import { describeStorefrontVerification, type StorefrontVerificationReport } from "./storefrontVerification.js";
 
 /** Evidence from the existing readiness declarations, bindings and observer only. */
@@ -39,7 +40,7 @@ export interface AppVerificationReport {
 export const APP_VERIFICATION_BOUNDARY = "Read-only diagnosis of supplied composition observations. Only the supplied schema observer is called; handlers, routes, schedules, migrations and installs are never run. Storefront verdicts are read, never produced. Host inventory, bindings and probe honesty remain application-owned. No SQL behavior, ACL, provider delivery or live scheduler execution is proven.";
 
 /** Reuses the one readiness evaluator; the caller owns read-only observation. */
-export async function verifyApp(input: ReadinessInput): Promise<AppVerificationReport> {
+export async function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGoal): Promise<AppVerificationReport> {
   const observations = new Map<RequiredSchema, SchemaObservation>();
   const observedInput = typeof input?.schemaProbe?.observe === "function" ? {
     ...input,
@@ -50,13 +51,16 @@ export async function verifyApp(input: ReadinessInput): Promise<AppVerificationR
     } },
   } : input;
   const report = await checkReadiness(observedInput);
+  const storefront = checkoutGoal
+    ? describeStorefrontVerification({ ...input?.storefront, checkoutInventoryComplete: input?.inventoryComplete === true }, checkoutGoal)
+    : input?.storefront && describeStorefrontVerification(input.storefront);
   return {
-    state: report.state,
+    state: report.state === "ready" && storefront?.checkoutGoal?.ok === false ? "unsatisfied" : report.state,
     boundary: APP_VERIFICATION_BOUNDARY,
     candidate: report.candidate,
     loadedPackages: report.loadedPackages,
     findings: report.issues.map(issue => describeFinding(input, issue, observations)),
-    ...(input?.storefront ? { storefront: describeStorefrontVerification(input.storefront) } : {}),
+    ...(storefront ? { storefront } : {}),
   };
 }
 

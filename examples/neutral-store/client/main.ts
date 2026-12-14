@@ -95,7 +95,7 @@ async function start(): Promise<void> {
     const locale = route.locale;
     const context: PageContext = {
       config, locale, route, query: new URLSearchParams(location.search), fragments,
-      catalogueProducts: products ?? config.offer.products, ...(catalogueError ? { catalogueError } : {}), catalogueSettled,
+      catalogueProducts: products ?? (catalogueError ? [] : config.offer.products), ...(catalogueError ? { catalogueError } : {}), catalogueSettled,
       t: key => copy[locale][key],
       money: amount => new Intl.NumberFormat(locale, {
         style: 'currency', currency: config.market.currency,
@@ -162,7 +162,7 @@ async function start(): Promise<void> {
     if (failure) catalogueError = failure;
     catalogueSettled = true;
     const routeKey = resolveRoute(location.pathname, config.market).key;
-    if (['home', 'catalog', 'product', 'cart'].includes(routeKey)
+    if (['home', 'catalog', 'product', 'cart', 'builder'].includes(routeKey)
       || (routeKey === 'checkout' && root?.querySelector('form') === null)) render(false);
   }).catch(() => { /* Render boundary handles route failures; avoid unhandled rejection. */ });
 }

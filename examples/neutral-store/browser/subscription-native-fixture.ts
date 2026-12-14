@@ -35,7 +35,7 @@ export async function nativeSubscription(page: Page,baseURL: string | undefined,
     cart: { schemaVersion: 1,configuration: config.id,mode: 'subscription',cadenceDays: config.offer.defaultCadenceDays,
       lines: [{ sku: config.offer.products[0]!.sku,quantity },...(quantity > 1 ? [{ sku: config.offer.products[1]!.sku,quantity: 2 }] : [])] } };
   const quote = await action('offer.validate',purchase); expect(quote.body.ok).toBe(true);
-  const bought = await action('checkout.create',{ ...purchase,quoteAcceptance: quote.body.value.quoteAcceptance,expectedTotal: quote.body.value.expectedTotal });
+  const bought = await action('checkout.create',{ ...purchase,...quote.body.value.renewalNotice, quoteAcceptance: quote.body.value.quoteAcceptance,expectedTotal: quote.body.value.expectedTotal });
   expect(bought.body.ok).toBe(true);
   const paid = await action('payment.simulate',{ orderRef: bought.body.value.orderRef,token: bought.body.value.token,outcome: 'captured' });
   expect(paid.body.ok).toBe(true);

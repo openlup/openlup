@@ -11,6 +11,7 @@ import { supportedLocales } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { decideSelectionEntry, parseSelectionEntry, selectionEntryCopy, selectionEntryParameter, selectionEntryPath,
   settleCatalogueRequest, withoutSelectionEntry, type SelectionEntryCatalogue } from '../shared/selection-entry.ts';
+import { addProduct, createBrowserCart, editableCart, lineActions, removeCartLine, withPlan } from '../shared/cart-draft.ts';
 import { range, set } from '../shared/subscription-offer.ts';
 
 const root = new URL('..', import.meta.url).pathname;
@@ -143,6 +144,116 @@ for (const config of Object.values(configurations)) {
     assert.deepEqual(decide(config, path, emptyCart(config), 'unbound', live), { kind: 'apply', cart: offered, ignored: [] });
   });
 }
+
+test('per-line links preserve keys, the single plan and both modes of one SKU, or refuse before replacing a draft', () => {
+  const config = structuredClone(Object.values(configurations)[0]!);
+  config.offer.purchaseSelectionVersion = 2;
+  config.quote.acquisition.enabled = false;
+  const [a, b] = config.offer.products;
+  const cart = withPlan(config, [
+    { lineKey: 'a', sku: a!.sku, mode: 'subscription', quantity: 1 },
+    { lineKey: 'b', sku: a!.sku, mode: 'one_time', quantity: 1 },
+    { lineKey: 'c', sku: b!.sku, mode: 'one_time', quantity: 1 },
+  ]);
+  const path = selectionEntryPath(locale, cart);
+  assert.throws(() => selectionEntryPath(locale, Object.assign({}, cart, { mode: 'one_time' })), /starter_selection_entry_lines_invalid/);
+  const params = query(path);
+  const decoded = { kind: 'read_per_line', candidate: cart, ignored: [] };
+  assert.deepEqual(parseSelectionEntry(config, params), decoded);
+  assert.deepEqual(decide(config, path), { kind: 'apply', cart, ignored: [] });
+  const held = (candidate: typeof cart) => decideSelectionEntry(config, { query: params, cart: candidate,
+    products: config.offer.products, catalogue: 'ready' });
+  assert.equal(held({ ...cart, lines: [...cart.lines].reverse() }).kind, 'same');
+  const moved = structuredClone(cart);
+  moved.lines[0]!.mode = 'one_time';
+  moved.lines[1]!.mode = 'subscription';
+  assert.equal(held(moved).kind, 'ask');
+  const colon = withPlan(config, [{ lineKey: 'first', sku: 'A:variant.1', quantity: 2, mode: 'one_time' }]);
+  assert.deepEqual(parseSelectionEntry(config, query(selectionEntryPath(locale, colon))), { ...decoded, candidate: colon });
+  for (const extra of ['&mode=subscription', '&line=a:one_time:B:1', '&line=x:one_time:A:01', '&line=x:other:A:1', '&cadence=28']) {
+    assert.equal(parseSelectionEntry(config, query(path + extra)).kind, 'refused');
+  }
+  delete config.offer.purchaseSelectionVersion;
+  assert.equal(decide(config, path).kind, 'refuse');
+});
+
+test('returning through an unkeyed link preserves upgraded checkout keys only for an identical homogeneous selection', () => {
+  const config = structuredClone(Object.values(configurations)[0]!);
+  config.offer.purchaseSelectionVersion = 2;
+  for (const mode of ['one_time', 'subscription'] as const) {
+    const original = selection(config, mode);
+    const held = editableCart(config, original);
+    assert.equal(held.schemaVersion, 2);
+    if (held.schemaVersion !== 2) return;
+    const before = structuredClone(held);
+    const open = (cart: typeof held, entry: typeof held | Cart = original) => decideSelectionEntry(config, {
+      query: query(selectionEntryPath(locale, entry)), cart, catalogue: 'ready', products: config.offer.products,
+    });
+    assert.equal(open(held).kind, 'same');
+    assert.deepEqual(held, before);
+    const changed = structuredClone(held);
+    changed.lines[0]!.quantity += 1;
+    assert.equal(open(changed).kind, 'ask');
+    const changedMode = structuredClone(held);
+    changedMode.lines[0]!.mode = mode === 'subscription' ? 'one_time' : 'subscription';
+    assert.equal(open(withPlan(config, changedMode.lines, original.cadenceDays)).kind, 'ask');
+    if (held.subscription) {
+      const later = withPlan(config, held.lines, held.subscription.cadenceDays + 1);
+      assert.equal(open(later).kind, 'ask');
+    }
+    const changedKey = structuredClone(held);
+    changedKey.lines[0]!.lineKey = 'different';
+    assert.equal(open(held, changedKey).kind, 'ask');
+  }
+});
+
+test('the per-line editor keeps identities across a reload, merges like modes and gives a removed item a new key', t => {
+  const config = structuredClone(Object.values(configurations)[0]!);
+  const initial = selection(config, 'subscription');
+  assert.equal(editableCart(config, initial), initial);
+  config.offer.purchaseSelectionVersion = 2;
+  const cart = editableCart(config, initial);
+  assert.equal(cart.schemaVersion, 2);
+  if (cart.schemaVersion !== 2) return;
+  const product = config.offer.products[0]!;
+  const first = cart.lines[0]!;
+  const unavailable = lineActions(config, cart, first, { ...product, permittedPurchaseModes: ['subscription'] });
+  assert.equal(unavailable.canAdd, false);
+  assert.equal(unavailable.canChange, false);
+  const changed = lineActions(config, cart, first, product).change();
+  assert.deepEqual(changed.lines[0], { ...first, mode: 'one_time' });
+  assert.deepEqual(changed.lines.slice(1), cart.lines.slice(1));
+  const both = lineActions(config, cart, first, product).add();
+  const extra = both.lines.at(-1)!;
+  assert.equal(extra.mode, 'one_time');
+  assert.equal(extra.sku, first.sku);
+  assert.notEqual(extra.lineKey, first.lineKey);
+  const added = addProduct(config, both, product, 2);
+  assert.equal(added.lines.length, cart.lines.length + 1);
+  assert.equal(extra.quantity, 3);
+  assert.equal(first.quantity, 1);
+  const merged = lineActions(config, both, extra, product).change();
+  assert.deepEqual(merged.lines[0], { ...first, quantity: 4 });
+  assert.equal(merged.lines.length, cart.lines.length);
+  const remaining = removeCartLine(config, both, extra.lineKey);
+  assert.deepEqual(remaining, cart);
+  const again = lineActions(config, cart, first, product).add();
+  assert.notEqual(again.lines.at(-1)!.lineKey, extra.lineKey);
+
+  const storage = new Map<string, string>();
+  const windowStub = { localStorage: { getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value) }, addEventListener() {}, removeEventListener() {} };
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: windowStub });
+  t.after(() => old ? Object.defineProperty(globalThis, 'window', old) : Reflect.deleteProperty(globalThis, 'window'));
+  const load = () => createBrowserCart(config, () => assert.fail('must preserve the saved selection'));
+  const draft = load();
+  draft.set(again);
+  draft.close();
+  const restored = load();
+  assert.deepEqual(restored.get(), again);
+  restored.close();
+});
 
 test('a SKU with a colon and a dot splits at the last colon; the builder refuses a SKU outside the grammar', () => {
   const config = Object.values(configurations)[0]!;

@@ -24,7 +24,7 @@ const [command, ...args] = process.argv.slice(npmSilent ? 3 : 2);
 const packageNames = ['core', 'outbox', 'platform'];
 const installationHintLimit = 240;
 const json = args.includes('--json');
-const proofUsage = './lifecycle proof postgres [--scenario <id>] [--database-url <url>] [--static-root <directory>] [--target-url <url>]';
+const proofUsage = './lifecycle proof postgres [--checkout] [--scenario <id>] [--database-url <url>] [--static-root <directory>] [--target-url <url>]';
 const markDisposableUsage = './lifecycle mark-disposable --database-url <url>';
 
 function run(executable, argv, input, toStderr = false) {
@@ -1139,10 +1139,10 @@ function parseFixtureProofArgs(argv) {
 }
 
 async function runPublishGate({ verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
-  const { evaluateStorefrontPublishGate, purchaseContinuationFlow, quoteSessionFlow } = await import('@openlup/platform/lifecycle');
+  const { evaluateStorefrontPublishGate, storefrontFlows, storefrontScenarioResult } = await import('@openlup/platform/lifecycle');
   const verdicts = await Promise.all(verdictFiles.map(async file =>
     JSON.parse(await readFile(resolve(root, verdictDirectory, file), 'utf8'))));
-  const flows = [purchaseContinuationFlow, quoteSessionFlow].flatMap(flow => {
+  const flows = storefrontFlows.flatMap(flow => {
     const filtered = flow.tiers
       .filter(entry => entry.id === tier)
       .map(entry => !scenarioId ? entry : {
@@ -1152,7 +1152,10 @@ async function runPublishGate({ verdictDirectory, verdictFiles, identity, config
     return filtered.some(entry => entry.scenarios.length > 0) ? [{ ...flow, tiers: filtered }] : [];
   });
   if (flows.length === 0 && scenarioId) {
-    const result = verdicts[0]?.result === 'safety_only' ? 'safety_only' : 'passed';
+    const result = storefrontScenarioResult(scenarioId, tier);
+    if (!result) throw refusal('starter_publish_gate_refused', scenarioId, 'The installed registry has no expectation for this scenario.',
+      'A filtered proof needs an independent expectation.', 'Check the scenario and tier in the installed registry.',
+      'Run the proof for a registered scenario.');
     flows.push({
       id: `scenario_${scenarioId}`,
       supported: true,
@@ -1372,7 +1375,12 @@ async function storefrontProofPostgres(argv) {
   let options;
   let targetUrl;
   try {
-    options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root', '--target-url'], ['--allow-local-target']);
+    options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root', '--target-url'], ['--allow-local-target', '--checkout']);
+    if (options['--checkout'] && (options['--target-url'] || options['--static-root'] || options['--database-url'])) {
+      throw refusal('starter_argument_unknown', '--checkout', 'Checkout evidence needs the local disposable sandbox.',
+        'The checkout test runs controlled changes on a fresh starter database.', 'Omit target, static root and database overrides.',
+        'Run npm run proof:postgres -- --checkout.');
+    }
     if (options['--allow-local-target'] && options['--target-url'] === undefined) {
       throw refusal('starter_argument_unknown', '--allow-local-target', 'Option `--allow-local-target` requires `--target-url`.',
         'Local target opt-in applies only to external `--target-url` proofs.', `Use ${proofUsage}.`, 'Run the corrected command again.');
@@ -1462,7 +1470,8 @@ async function storefrontProofPostgres(argv) {
   } else {
     try {
       playwrightExit = await databaseBrowserRecipe(storefrontProofPlaywrightArguments(scenarioId), false,
-        { configurations: proof.proofFile.configurations, environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag },
+        { configurations: proof.proofFile.configurations, environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag,
+          OPENLUP_STOREFRONT_PURCHASE_EVIDENCE: options['--checkout'] ? '1' : '0' },
           databaseUrl, staticRoot, phases, returnTestExit: true });
     } catch (error) {
       if (!databaseUrl && !error.observed) throw error;
@@ -1473,7 +1482,7 @@ async function storefrontProofPostgres(argv) {
     }
   }
   const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
-    proof: { ...proof, configuration }, ...(identity ? { identity } : {}), staticRoot, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot),
+    proof: { ...proof, configuration }, ...(identity ? { identity } : {}), staticRoot, scenarios, playwrightExit, checkout: options['--checkout'] === true, suppliedClient: Boolean(staticRoot),
   })));
   process.stdout.write(`${Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join('')}${reports.map(report => report.text).join('\n')}\n`);
   process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);

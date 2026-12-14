@@ -17,6 +17,7 @@ import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/pl
 import { localRateTable, makeTaxQuoteRequest, verifyTaxQuoteResult } from '@openlup/platform/tax';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { GOVERNED_US_CADENCE_DAYS } from '@openlup/platform/subscriptions';
+import { toDisplayAmount } from '@openlup/platform/storefront';
 import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { createFixtureProofObserver } from '../browser/storefront-proof-kit.ts';
 import { dispatchAction } from '../host/bindings.ts';
@@ -32,7 +33,7 @@ import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { checkoutCompletionUrl } from '../shared/routes.ts';
-import { isOperationValue, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
+import { checkoutQuoteReview, isOperationValue, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 import { act } from '../shared/transport.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
 
@@ -724,7 +725,18 @@ test('exclusive CLI seals the discounted net merchandise and delivery tax at the
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepEqual(await host.action('offer.validate', input), result);
     assert.deepEqual(await host.action('offer.validate', input, cookie), result);
-    const { quote, quoteView, ...value } = result.value;
+    const { quote, quoteView, renewalSchedule, renewalNotice, ...value } = result.value;
+    assert.equal(renewalNotice, undefined);
+    if (selection.mode === 'subscription') {
+      assert.equal(renewalSchedule.nextTotalMinor, product + shipping);
+      assert.equal(renewalSchedule.regularTotalMinor, product + shipping);
+      assert.equal(renewalSchedule.changesAfterSecond, false);
+      assert.deepEqual(quoteView.recurringTotal, toDisplayAmount(product + shipping, config.market.currency));
+      const addressed = await host.action('offer.validate', { ...input, locale: 'pl', subdivisionCode: 'CA' }, cookie);
+      assert.deepEqual(addressed.value.renewalSchedule, renewalSchedule);
+      assert.match(addressed.value.renewalNotice.renderedDisclosure, /podstawa cykliczna netto/u);
+      assert.ok(addressed.value.renewalNotice.disclosureVersion.includes(renewalSchedule.revision));
+    } else assert.equal(renewalSchedule, undefined);
     assert.ok(quoteView && quoteView.total.amountMinor === total && quoteView.currency === config.market.currency);
     assert.deepEqual({ ...value, lines: undefined }, {
       lines: undefined, subtotalMinor: product + discount, modeDiscountMinor: selection.mode === 'subscription' ? 190 : 0,
@@ -1095,6 +1107,103 @@ test('fixture applies the seeded bundle at the one-time threshold and prices shi
   assert.equal(belowThreshold.value.subtotalMinor, 11999);
   assert.equal(belowThreshold.value.discountMinor, 0);
   assert.equal(belowThreshold.value.totalMinor, 12639);
+});
+
+test('fixture v2 prices each line and retains only recurring items for the next delivery', async () => {
+  const owned = structuredClone(selectConfiguration());
+  const clock = Date.UTC(2035, 0, 1);
+  const [first, second] = owned.offer.products;
+  const lines = [
+    { lineKey: 'a', mode: 'subscription', sku: first!.sku, quantity: 1 },
+    { lineKey: 'b', mode: 'one_time', sku: first!.sku, quantity: 1 },
+    { lineKey: 'c', mode: 'one_time', sku: second!.sku, quantity: 1 },
+  ];
+  const cart = { schemaVersion: 2, configuration: owned.id, lines,
+    subscription: { offerVersion: 'classic', cadenceDays: 28 } };
+  owned.offer.purchaseSelectionVersion = 2;
+  owned.offer.freeShippingFromMinor = 6000;
+  owned.quote.acquisition.enabled = true;
+  assert.deepEqual(await fixtureQuote(owned, cart, clock), { ok: false, code: 'purchase_mode_unavailable' });
+  owned.quote.acquisition.enabled = false;
+  const key = randomUUID();
+  const script = createFixtureBindings({ scenario: 'disclosures_and_consent', clock: { now: () => clock }, identifierSeed: key });
+  const { bindings } = fixtureActions(script, key, owned, clock, false);
+  const result = await dispatchAction(bindings, 'offer.validate', { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
+    { config: owned, commandKey: key, actor: { customerRef: null, operatorRef: null } });
+  assert.ok(result.ok);
+  const value = operationTypes['offer.validate'].result.parse(result.value);
+  assert.deepEqual(value.purchaseSelection, cart);
+  const review = checkoutQuoteReview(value);
+  assert.ok(review && review.acceptance?.startsWith('fixture:'));
+  assert.deepEqual(value.lines.map(({ lineKey, sku, quantity, mode }) => ({ lineKey, sku, quantity, mode })), lines);
+  assert.equal(value.totalMinor, 12100);
+  assert.equal(value.shippingMinor, 0);
+  assert.equal(value.renewalSchedule?.nextTotalMinor, 4340);
+  assert.equal(value.renewalSchedule?.nextShippingMinor, 640);
+  assert.equal(value.renewalSchedule?.regularTotalMinor, 4340);
+  const checkout = { cart, email: subject, termsAccepted: true, termsRevision: owned.legal.revision,
+    acquisitionCapability: ACQUISITION_TERMS_CAPABILITY, expectedTotal: review.total,
+    quoteAcceptance: review.acceptance, ...value.renewalNotice };
+  const context = { config: owned, commandKey: key, actor: { customerRef: null, operatorRef: null } };
+  const swapped = { ...cart, lines: [{ ...lines[0]!, mode: 'one_time' }, { ...lines[1]!, mode: 'subscription' }, lines[2]!] };
+  const changed = await dispatchAction(bindings, 'checkout.create', { ...checkout, cart: swapped }, context);
+  assert.ok(!changed.ok && changed.code === 'starter_quote_refresh_required');
+  assert.ok((await dispatchAction(bindings, 'checkout.create', checkout, context)).ok);
+  const once = await fixtureQuote(owned, { schemaVersion: 2, configuration: owned.id, lines: lines.slice(1) }, clock);
+  assert.ok(once.ok);
+  assert.equal(once.value.totalMinor, 8400);
+  assert.equal(once.value.renewalSchedule, undefined);
+  delete owned.offer.purchaseSelectionVersion;
+  assert.equal(fixtureActions(script, key, owned, clock, false).bindings.sandboxPayments, undefined);
+  assert.deepEqual(await fixtureQuote(owned, cart, clock), { ok: false, code: 'purchase_mode_unavailable' });
+});
+
+test('fixture renewal quotes keep the second charge, shipping threshold and regular cadence distinct', async () => {
+  const owned = structuredClone(selectConfiguration());
+  const clock = Date.UTC(2035, 0, 1);
+  // One Dawn + Noon pair lists at 8400. The regular subscription unit prices sum to 7970.
+  for (const [quantity, cadenceDays] of [[1, 28], [1, 56], [3, 56]] as const) {
+    const cart = { schemaVersion: 1, configuration: owned.id, mode: 'subscription', cadenceDays,
+      lines: owned.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity })) };
+    const result = await fixtureQuote(owned, cart, clock);
+    assert.ok(result.ok);
+    const value = operationTypes['offer.validate'].result.parse(result.value);
+    const { renewalSchedule: schedule, renewalNotice: notice, quoteView } = value;
+    assert.ok(schedule && notice && quoteView);
+    assert.equal(value.totalMinor, 6384 * quantity);
+    assert.equal(schedule.nextTotalMinor, 7392 * quantity);
+    assert.equal(schedule.regularTotalMinor, 7970 * quantity);
+    assert.equal(schedule.regularCadenceDays, 28);
+    assert.deepEqual(quoteView.recurringTotal, toDisplayAmount(schedule.nextTotalMinor, value.currency));
+    assert.equal(quoteView.disclosures.find(item => item.kind === 'regular')?.cadenceDays, 28);
+    assert.ok(notice.disclosureVersion.includes(schedule.revision));
+    assert.ok(notice.renderedDisclosure.includes('after another ' + cadenceDays + ' days'));
+    assert.ok(notice.renderedDisclosure.includes('every 28 days'));
+  }
+
+  owned.offer.freeShippingFromMinor = 7500;
+  const cart = { schemaVersion: 1, configuration: owned.id, mode: 'subscription', cadenceDays: 56,
+    lines: owned.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity: 1 })) };
+  const discounted = await fixtureQuote(owned, cart, clock);
+  assert.ok(discounted.ok);
+  const schedule = discounted.value.renewalSchedule;
+  assert.ok(schedule);
+  assert.equal(schedule.nextTotalMinor, 7392 + 640);
+  assert.equal(schedule.nextShippingMinor, 640);
+  assert.equal(schedule.regularTotalMinor, 7970);
+  assert.equal(schedule.regularShippingMinor, 0);
+
+  owned.quote.acquisition.enabled = false;
+  const regular = await fixtureQuote(owned, cart, clock);
+  assert.ok(regular.ok && regular.value.renewalSchedule && regular.value.renewalNotice);
+  assert.equal(regular.value.renewalSchedule.nextTotalMinor, 7970);
+  assert.equal(regular.value.renewalSchedule.regularCadenceDays, 56);
+  assert.equal(regular.value.renewalSchedule.changesAfterSecond, false);
+  assert.ok(!regular.value.quoteView.disclosures.some(item => item.kind === 'regular'));
+
+  for (const product of owned.offer.products.slice(0, 2)) product.unitPrice.amountMinor = 1_900_000_000;
+  assert.deepEqual(await fixtureQuote(owned, cart, clock), { ok: false, code: 'starter_quote_unavailable' });
+  assert.ok((await fixtureQuote(owned, { ...cart, mode: 'one_time', cadenceDays: null }, clock)).ok);
 });
 
 test('fixture matches inclusive display VAT and keeps Quote V2 component tax evidence', async () => {

@@ -64,11 +64,12 @@ const SUBCOMMAND_HELP: Record<OpenlupContextSubcommand, string> = {
     "",
   ].join("\n"),
   mcp: [
-    "Usage: openlup-context mcp",
+    "Usage: openlup-context mcp [--checkout-report <file>]",
     "",
     "Start the offline stdio Model Context Protocol (MCP) server for the current application root.",
     "",
     "Options:",
+    "  --checkout-report <file>  Expose the findings of a saved verify --checkout JSON report under the application root",
     "  -h, --help  Show this help message",
     "",
   ].join("\n"),
