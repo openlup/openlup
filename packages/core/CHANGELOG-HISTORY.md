@@ -4,6 +4,15 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.10.0]
+
+- Publishable on the npm `latest` dist-tag as `1.10.0`, from tag
+  `openlup-core-v1.10.0`.
+
+### Added
+
+- OpenLup source checkouts can use `openlup-context repo` to locate current repository code, tests, SQL and documentation. Experimental hybrid lookup uses an explicitly prepared local cache.
+
 ## [1.9.0]
 
 - Publishable on the npm `latest` dist-tag as `1.9.0`, from tag

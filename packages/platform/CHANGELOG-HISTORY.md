@@ -4,6 +4,87 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.10.0]
+
+- Publishable on the npm `latest` dist-tag as `1.10.0`, from tag
+  `openlup-platform-v1.10.0`.
+
+### Constrained signed PUTs for Cloud Storage
+
+The experimental `@openlup/platform/blob/gcs` entry composes a path-style XML
+API transport with explicit GOOG4 or AWS4 HMAC signing. Hosts can mint
+create-only, exact-length or capped single-request PUT grants after verifying
+the requested combination in their deployment. The GCS upload options expose
+`maxBytes` for the inclusive cap.
+
+### Pre-checkout quote and selection flow
+
+Added `quoteSessionFlow` to `@openlup/platform/lifecycle`, extended `storefrontAnchor` with pre-checkout quote and selection actions (`refresh_quote`, `sign_in`, `choose_purchase_mode`, `edit_selection`) and states (`quote_expired`, `quote_price_changed`, `quote_unavailable`, `quote_ready`, `consent_required`, `sign_in_required`, `selection_empty`, `selection_unsellable`, `mode_switch_conflict`), added the eight `quote_session` pre-checkout scenarios (`fixture_preview` tier) and `cart.*` fixture states to `@openlup/platform/storefront/testing`, updated `createFixtureBindings` for ordered non-payment outcomes and zero-create scenario arrangement, and documented unified quoting, selection, and configurator binding in the reader guide.
+
+Migration: Existing `@openlup/platform/storefront` and `@openlup/platform/lifecycle` consumers require no changes. Stores using `storefrontAnchor` exhaustively should add labels for the new `action` and `state` members (`refresh_quote`, `sign_in`, `choose_purchase_mode`, `edit_selection` and the nine pre-checkout states), and fixture harnesses admitting `quote_session` scenarios should expose pre-checkout quote/selection fixture states on the store's owned cart and builder routes.
+
+### Quote sessions, display amounts and stable purchase continuation
+
+- Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on `@openlup/platform/storefront` from `@experimental` to stable.
+- Added `@experimental` `DisplayAmount` (`toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `toReportingNumber`), `QuoteView` (`quoteViewSchema`, `projectQuoteView`, `QuoteDisclosure`, `QuoteDisclosureKind`, `QuoteNotAcceptableReason`), and `createQuoteSession` (`QuoteSession`, `QuoteSessionBindings`, `QuoteSessionSnapshot`) on `@openlup/platform/storefront`.
+- Added pre-checkout non-payment outcome classification and zero-create-budget judgement (including `outcome_failed:unexpected_attempt` in `RUN_FAULTS`) in `@openlup/platform/storefront/testing`.
+
+Migration: None; additive exports, non-payment outcome classification, and experimental-to-stable promotion on `@openlup/platform/storefront` and `@openlup/platform/storefront/testing` require no SQL migration or consumer import changes.
+
+### Product Offer JSON-LD and zero-script document checks
+
+- Added `@experimental` `productWithOffersLd` (`ProductOfferFacts`, `ProductOfferLd`, `UnitPriceSpecificationLd`) on `@openlup/platform/marketing`. It builds a Schema.org `Product` node with one `Offer` per purchase mode from server-formatted quote strings, rejects malformed prices, currencies and empty offer lists, and adds a `UnitPriceSpecification` with the billing duration in days to subscription offers.
+- Added `@experimental` `checkStorefrontProductDocument` (`StorefrontDocumentInput`, `StorefrontDocumentCheckResult`, `StorefrontDocumentFinding`, `StorefrontExpectedOffer`) on `@openlup/platform/storefront/testing`. It checks an initial server-rendered HTML response without running client scripts: status, non-empty body, no inline executable scripts, the canonical link, required `data-openlup-value` anchors, and `Offer` JSON-LD that matches the quoted values.
+
+Migration: None; additive experimental exports on `@openlup/platform/marketing` and `@openlup/platform/storefront/testing`.
+
+### Subscription action availability and quote session guards
+
+- Added `@experimental` `evaluateSubscriptionActionAvailability` (`subscriptionFactsSchema`, `SubscriptionFacts`, `SubscriptionActionPolicy`, `SubscriptionActionAvailability`) on `@openlup/platform/storefront`. It evaluates whether one self-service subscription action is visible and enabled, its refusal reason and whether a payment repair route applies, from host-projected facts, a host-declared policy and optional actor authority.
+- Changed experimental `createQuoteSession`: a non-finite clock reading counts as expired, `getSnapshot()` applies expiry in place before it returns, and a subscription-mode quote without `cadenceDays`, `recurringTotal` or at least one disclosure is never acceptable or submittable.
+- Added `@experimental` `agePostgresSubjectRecords` (`AgePostgresSubjectOptions`, `AgePostgresSubjectResult`) on `@openlup/platform/storefront/testing`. It shifts one subject's subscription, cycle, occurrence, dunning and mutable order timestamps backward in one transaction on a disposable test database, and requires `confirmDisposable: true`.
+
+Migration: The additive exports need no change. A store whose quote endpoint returns subscription-mode quotes without `cadenceDays`, `recurringTotal` or disclosures must supply them before `createQuoteSession` allows submission.
+
+### Stale request clocks in subscription pause writes
+
+- Refuse stale subscription pause lifecycle requests before they can put a
+  newer transition behind pause history. The clock check runs after locking and
+  replay and before recovery cleanup or lifecycle writes. History sets the floor
+  only if both timestamps are finite and its effective time is at or before the
+  database transaction clock. Native commands and pause save offers report
+  `subscription_command_stale_request_clock`. Managed self-service SQL reports
+  `customer_self_service_invalid_pause_request_clock` for stale or infinite
+  clocks. Explicit SQL `NULL` keeps the entry point's existing validation, such
+  as `subscription_command_invalid_input` for native commands and
+  `customer_self_service_invalid_pause_resume_mode` for managed date edits.
+  Operator SQL defaults `NULL` to transaction time and returns
+  `invalid_pause_request_clock` for delegated stale requests. Successful retries
+  return the stored result, and expired-dunning token redemption uses the
+  database transaction clock.
+
+Migration: Update exhaustive refusal handlers and custom response mappings for
+the widened unions. The declaration excerpts below show the changed members.
+
+- In `@openlup/platform/subscriptions/contracts`, `SubscriptionCommandRefusal`
+  previously declared `reason` as an inline union. The declaration now uses
+  `reason: SubscriptionCommandRefusalCode`, and the subpath exports that type.
+  In that type and in the `SubscriptionCommandRefusal.reason` declarations in
+  `@openlup/platform/account-support` and `@openlup/platform/account-support/contracts`,
+  `"subscription_command_invalid_input" | "subscription_command_pause_date_forbidden"`
+  becomes `"subscription_command_invalid_input" | "subscription_command_stale_request_clock" | "subscription_command_pause_date_forbidden"`.
+  Map `subscription_command_stale_request_clock` as the stale-clock refusal
+  for native subscription commands and pause save offers.
+- In the account-support root, `/contracts` and `/postgres` exports,
+  `OperatorSubscriptionRefusal` changes from
+  `"payment_blocked" | "invalid_transition"` to
+  `"payment_blocked" | "invalid_pause_request_clock" | "invalid_transition"`.
+  Map `invalid_pause_request_clock` as the delegated clock refusal for
+  operator subscription actions.
+- For direct managed self-service SQL, map the released code
+  `customer_self_service_invalid_pause_request_clock` for stale or infinite
+  request clocks.
+
 ## [1.9.0]
 
 - Publishable on the npm `latest` dist-tag as `1.9.0`, from tag

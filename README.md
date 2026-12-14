@@ -20,14 +20,29 @@ boundaries, typed ports and executable contract checks.
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.11.0.
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.12.0.
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath classifications.
 The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
-The prepared 1.12.0 set adds read-only `openlup settings diff` and CLI-only
+The prepared 1.13.0 set adds the thin storefront skeleton layout
+(`./lifecycle scaffold skeleton`, 8 consolidated `owned/` modules,
+pre-scaffolded React + Vite + SSR `owned/client/`, `_managed/` runtime
+isolation, complete typed operations, and `@experimental`
+`createStorefrontEslintConfig` guardrails on `@openlup/platform/lifecycle`),
+tightens `--target-url` publish-gate digest binding, SSRF/redirect/timeout
+limits, buyer checkout/cart/payment flows, ROSCA disclosure server verification,
+and quote/subscription guards (`FE-FIX-R`), adds bounded native renewal retry
+scheduling with `preparedTimeoutMs` escalation (`prepared_timeout_escalated`),
+bounded stock-wait scans, transactional package-edit locking, opt-in exhaustion
+pauses (`pausePostgresSubscriptionAfterExhaustion`), HTTP endpoint ownership
+catalogue docs, and `renewal.enabled` starter settings discovery (shipping 3
+additive native SQL migrations).
+See the [1.13.0 upgrade notes](packages/core/docs/guide/upgrade/v1-13-0.md).
+
+The 1.12.0 set adds read-only `openlup settings diff` and CLI-only
 `openlup settings apply` (with `pg_catalog` rail probing, `--dry-run`,
 `--export-sql --rail native|managed`, `--expected-revision`, `--database-url-file`,
 `check --all-configurations`, and kill-switch protection while keeping
