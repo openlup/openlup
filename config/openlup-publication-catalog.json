@@ -9742,6 +9742,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/scheduler/declarativeHttpScheduler.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/scheduler/handlers.ts",
       "class": "public-output"
     },
@@ -9763,6 +9767,10 @@
     },
     {
       "path": "packages/platform/src/scheduler/nodeScheduler.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/scheduler/pollingWorker.ts",
       "class": "public-output"
     },
     {
@@ -13130,6 +13138,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/scheduler/declarativeHttpScheduler.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/scheduler/handlers.test.ts",
       "class": "public-output"
     },
@@ -13147,6 +13159,10 @@
     },
     {
       "path": "packages/platform/test/scheduler/nodeScheduler.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/scheduler/pollingWorker.test.ts",
       "class": "public-output"
     },
     {
@@ -32991,6 +33007,10 @@
     },
     {
       "path": "tests/postgres/runOidcIdentityConformance.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/scheduledJobLeaseOwnership.test.ts",
       "class": "public-output"
     },
     {

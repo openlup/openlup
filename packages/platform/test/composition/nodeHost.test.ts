@@ -764,7 +764,7 @@ describe("scheduler profile hooks", () => {
 
     expect(profile.projectJobs).toHaveBeenCalledWith(env, jobs);
     expect(result.registeredJobs).toEqual(["queue-drain"]);
-    expect(cron.schedule).toHaveBeenCalledWith("* * * * *", expect.any(Function), { timezone: undefined });
+    expect(cron.schedule).toHaveBeenCalledWith("* * * * *", expect.any(Function), { timezone: "UTC" });
     expect(deps.admitHost).toHaveBeenCalledWith(env, expect.objectContaining({
       nodeJobs: [{ ...jobs[1], schedule: "* * * * *" }],
       nodeJobHandlers: expect.objectContaining({ "queue-drain": profileBinding }),
@@ -824,7 +824,7 @@ describe("registry jobs on the Node host", () => {
     });
     expect(scheduledJobs).toHaveBeenCalledExactlyOnceWith(env, deps.composeBundle.mock.results.at(-1)!.value.ports);
     expect(result.registeredJobs).toEqual(["nightly-report", "queue-drain", "ledger-sweep"]);
-    expect(cron.schedule).toHaveBeenLastCalledWith("*/5 * * * *", expect.any(Function), { timezone: undefined });
+    expect(cron.schedule).toHaveBeenLastCalledWith("*/5 * * * *", expect.any(Function), { timezone: "UTC" });
     await callbacks[2]!();
     expect(run).toHaveBeenCalledExactlyOnceWith({
       invocation: { triggerKind: "scheduler", invocationSource: "node_cron" }, signal: undefined,
@@ -928,6 +928,14 @@ describe("capability readiness at the boot gate", () => {
     expect(cron.schedule.mock.calls.map(([expression]) => expression)).toEqual(jobs.map(({ schedule }) => schedule));
     await callbacks[0]();
     expect(run).toHaveBeenCalledExactlyOnceWith({ jobId: "nightly-report", invocationSource: "node_cron" });
+    await result.stop();
+  });
+
+  it("honors explicit timezone override while defaulting createNodeHost to UTC", async () => {
+    const { host } = hostFixture();
+    const { cron } = cronFixture();
+    const result = await host.serveNode({ env, cron, listen: false, advisoryLock: lockFixture(), timezone: "Etc/UTC" });
+    expect(cron.schedule).toHaveBeenCalledWith("0 6 * * *", expect.any(Function), { timezone: "Etc/UTC" });
     await result.stop();
   });
 });

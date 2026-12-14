@@ -87,6 +87,31 @@ export declare function bearerToken(req: PlatformHttpRequest): string | null;
 /** True when the presented token equals the configured secret, compared in constant time. */
 export declare function cronSecretMatches(presented: string | null, expected: string): boolean;
 ```
+## dist/scheduler/declarativeHttpScheduler.d.ts
+
+```ts
+import type { SchedulerPort } from "@openlup/core/platform-runtime";
+import type { ScheduledJobDeclaration } from "./jobRegistry.js";
+type CronEnv = Record<string, string | undefined> & {
+    CRON_SECRET?: string;
+};
+/** @experimental Declarative HTTP cron adapter bound to a deployment's job declarations. */
+export interface DeclarativeHttpSchedulerAdapter extends SchedulerPort {
+    readonly jobs: readonly ScheduledJobDeclaration[];
+}
+/** @experimental Options for constructing a neutral declarative HTTP cron adapter. */
+export interface DeclarativeHttpSchedulerOptions {
+    env: CronEnv;
+    jobs: readonly ScheduledJobDeclaration[];
+    errorPrefix?: string;
+}
+/**
+ * @experimental Build a vendor-neutral declarative HTTP cron scheduler adapter.
+ * Validates registered jobs against the declared list and verifies incoming bearer tokens.
+ */
+export declare function createDeclarativeHttpScheduler(options: DeclarativeHttpSchedulerOptions): DeclarativeHttpSchedulerAdapter;
+export {};
+```
 ## dist/scheduler/handlers.d.ts
 
 ```ts
@@ -103,9 +128,14 @@ export declare function mergeScheduledJobHandlers(...registries: ReadonlyArray<S
 ## dist/scheduler/httpEntry.d.ts
 
 ```ts
-import type { JobLeasePort } from "@openlup/core/platform-runtime";
+import type { JobLeasePort, PlatformJobInvocation } from "@openlup/core/platform-runtime";
 import type { HttpRequest, HttpResponse } from "../http/index.js";
 import { type ScheduledJob } from "./jobs.js";
+/** @experimental Backstop status snapshot read via `ScheduledJobHttpEntryOptions.backstop`. */
+export interface ScheduledJobBackstopState {
+    lastStatus: string | null;
+    lastSuccessAt: string | null;
+}
 export interface ScheduledJobHttpEntryOptions {
     /** Environment whose CRON_SECRET authenticates the caller, read on each request. */
     env: () => {
@@ -117,6 +147,14 @@ export interface ScheduledJobHttpEntryOptions {
     lease?: JobLeasePort;
     /** Error sink for a failed run (defaults to console.error). */
     onError?: (jobId: string, error: unknown) => void;
+    /** @experimental Optional invocation resolver overriding the default `{ triggerKind: "scheduler", invocationSource }`. */
+    resolveInvocation?: (req: HttpRequest) => PlatformJobInvocation;
+    /** @experimental Optional request timeout bound to an `AbortSignal` passed to the job run. */
+    timeoutMs?: number;
+    /** @experimental Optional backstop state reader attached to 200 responses without failing completed runs on read error. */
+    backstop?: {
+        readonly readState: () => Promise<ScheduledJobBackstopState | null>;
+    };
 }
 export declare function createScheduledJobHttpEntry(job: ScheduledJob, options: ScheduledJobHttpEntryOptions): (req: HttpRequest, res: HttpResponse) => Promise<void>;
 ```
@@ -126,12 +164,14 @@ export declare function createScheduledJobHttpEntry(job: ScheduledJob, options: 
 export { jobIdFromPath, jobRegistryFromConfig, loadJobRegistry, type PlatformRuntimeConfig, type ScheduledJobDeclaration, } from "./jobRegistry.js";
 export { advisoryLockKey, createEnvAdvisoryLock, createNoopAdvisoryLock, createPgAdvisoryLock, type AdvisoryLock, type AdvisoryLockQuerier, type EnvAdvisoryLockOptions, } from "./advisoryLock.js";
 export { createNodeScheduler, withAdvisoryLock, type CreateNodeSchedulerOptions, type CronScheduler, type NodeSchedulerAdapter, type SchedulerLockMode, } from "./nodeScheduler.js";
+export { createDeclarativeHttpScheduler, type DeclarativeHttpSchedulerAdapter, type DeclarativeHttpSchedulerOptions, } from "./declarativeHttpScheduler.js";
 export { bearerToken, createVercelScheduler, verifyCronAuth, type VercelSchedulerAdapter, } from "./vercelScheduler.js";
 export { authorizeCron, type CronAuthDenied } from "./cronGuard.js";
 export { cronSecretMatches } from "./cronSecret.js";
 export { mergeScheduledJobHandlers, type ScheduledInvocationSource, type ScheduledJobHandler, type ScheduledJobHandlerRegistry, type ScheduledJobInvocation, } from "./handlers.js";
-export { createScheduledJobRegistry, cronFromCadenceSeconds, runScheduledJob, scheduledJobsFromContribution, type ScheduledJob, type ScheduledJobContext, type ScheduledJobRunResult, } from "./jobs.js";
-export { createScheduledJobHttpEntry, type ScheduledJobHttpEntryOptions } from "./httpEntry.js";
+export { createScheduledJobRegistry, cronFromCadenceSeconds, runScheduledJob, scheduledJobsFromContribution, type ScheduledJob, type ScheduledJobContext, type ScheduledJobFencing, type ScheduledJobRunResult, type ScheduledJobsFromContributionOptions, } from "./jobs.js";
+export { createPollingWorker, type PollingWorker, type PollingWorkerJob, type PollingWorkerOptions, } from "./pollingWorker.js";
+export { createScheduledJobHttpEntry, type ScheduledJobBackstopState, type ScheduledJobHttpEntryOptions, } from "./httpEntry.js";
 ```
 ## dist/scheduler/jobRegistry.d.ts
 
@@ -173,6 +213,8 @@ export interface ScheduledJobContext {
     readonly runId?: string;
     readonly signal?: AbortSignal;
 }
+/** @experimental Explicit lease ownership model declared by a scheduled job. */
+export type ScheduledJobFencing = "outer_lease" | "self_fenced";
 export interface ScheduledJob {
     readonly id: string;
     /** Crontab expression (UTC). */
@@ -181,7 +223,16 @@ export interface ScheduledJob {
     readonly lease?: {
         readonly seconds: number;
     };
+    /**
+     * @experimental Declares whether the runner acquires `lease` (`"outer_lease"`) or the job
+     * owns its own fencing/locking internally (`"self_fenced"`).
+     */
+    readonly fencing?: ScheduledJobFencing;
     run(context: ScheduledJobContext): Promise<PlatformJobFinishSummary | void> | PlatformJobFinishSummary | void;
+}
+/** @experimental Options controlling how package contribution schedules map into `ScheduledJob`s. */
+export interface ScheduledJobsFromContributionOptions {
+    readonly preserveOutcome?: boolean;
 }
 export type ScheduledJobRunResult = {
     readonly status: "completed";
@@ -200,13 +251,14 @@ export declare function cronFromCadenceSeconds(cadenceSeconds: number): string;
 /**
  * Jobs for a package contribution's cadence schedules; each run passes the invocation through. A
  * run that reports `{ outcome: "failed" }` instead of throwing fails the job, so neither transport
- * reports it as completed.
+ * reports it as completed. Pass `{ preserveOutcome: true }` to opt into preserving non-failed
+ * skip/refused/summary outcomes under `self_fenced` execution.
  */
 export declare function scheduledJobsFromContribution(schedules: ReadonlyArray<{
     id: string;
     cadenceSeconds: number;
     run: (invocation: PlatformJobInvocation) => unknown;
-}>): ScheduledJob[];
+}>, options?: ScheduledJobsFromContributionOptions): ScheduledJob[];
 /** Run one job once, under its lease when it declares one. */
 export declare function runScheduledJob(job: ScheduledJob, options: {
     invocation: PlatformJobInvocation;
@@ -269,6 +321,38 @@ export declare function withAdvisoryLock(jobId: string, lock: AdvisoryLock, body
 /** Build the Node scheduler adapter backed by node-cron and the supplied lock capability. */
 export declare function createNodeScheduler(options: CreateNodeSchedulerOptions): NodeSchedulerAdapter;
 export {};
+```
+## dist/scheduler/pollingWorker.d.ts
+
+```ts
+import type { JobLeasePort } from "@openlup/core/platform-runtime";
+import { type ScheduledJob, type ScheduledJobRunResult } from "./jobs.js";
+/** @experimental Scheduled job paired with its in-process polling cadence in milliseconds. */
+export interface PollingWorkerJob extends ScheduledJob {
+    readonly intervalMs: number;
+}
+/** @experimental Configuration for starting an in-process multi-job polling worker. */
+export interface PollingWorkerOptions {
+    readonly jobs: readonly PollingWorkerJob[];
+    readonly invocationSource?: string;
+    readonly lease?: JobLeasePort;
+    readonly runOnStart?: boolean;
+    readonly onResult?: (jobId: string, result: ScheduledJobRunResult) => void;
+    readonly onError?: (jobId: string, error: unknown) => void;
+}
+/** @experimental Running in-process polling worker handle. */
+export interface PollingWorker {
+    readonly jobs: readonly PollingWorkerJob[];
+    runOnce(jobId: string): Promise<ScheduledJobRunResult>;
+    stop(): Promise<void>;
+}
+/**
+ * @experimental Start a bounded multi-job polling worker that executes each job at its `intervalMs`.
+ * Enforces non-empty jobs, unique job ids, bounded timer intervals, and single-lease-owner fencing
+ * up front, skips overlapping ticks for the same job within this process, aborts active signals on
+ * `stop()`, and awaits all in-flight tick and `runOnce` executions.
+ */
+export declare function createPollingWorker(options: PollingWorkerOptions): PollingWorker;
 ```
 ## dist/scheduler/vercelScheduler.d.ts
 

@@ -15,6 +15,7 @@ export {
 export { JOB_RUN_LEDGER_MIGRATIONS, JOB_RUN_LEDGER_SQL_URL, JOB_RUN_LEDGER_V3_SQL_URL } from "./sql.js";
 export {
   createManagedJobRunCalls,
+  createManagedJobRunV3Calls,
   createSupabasePlatformJobRunLedger,
   platformJobInvocationForDriver,
   type ManagedJobRunOptions,

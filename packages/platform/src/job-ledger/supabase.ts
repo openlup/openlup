@@ -104,6 +104,69 @@ export interface SupabasePlatformJobRunLedgerOptions extends ManagedJobRunOption
   backstopReadError: string;
   /** Message of the error thrown when the latest terminal run cannot be read. */
   checkpointReadError: string;
+  /** @experimental Managed RPC protocol generation (`"v2"` default for 1.x compatibility; `"v3"` for fence-checked v3 RPCs). */
+  protocol?: "v2" | "v3";
+}
+
+function validateV3Invocation(invocation: PlatformJobInvocation): { triggerKind: PlatformJobInvocation["triggerKind"]; invocationSource: string } {
+  if (!(["worker", "scheduler", "operator"] as const).includes(invocation.triggerKind)) {
+    throw new Error("platform_job_invalid_trigger_kind");
+  }
+  const invocationSource = invocation.invocationSource.trim();
+  if (!invocationSource) throw new Error("platform_job_invocation_source_required");
+  return { triggerKind: invocation.triggerKind, invocationSource };
+}
+
+async function rpcClaimJobRunV3(
+  client: PlatformJobClient,
+  jobName: string,
+  invocation: PlatformJobInvocation,
+  leaseSeconds: number,
+  options: ManagedJobRunOptions,
+) {
+  const { triggerKind, invocationSource } = validateV3Invocation(invocation);
+  const { data, error } = await client.rpc("platform_claim_job_run_v3", {
+    p_job_name: jobName,
+    p_trigger_kind: triggerKind,
+    p_invocation_source: invocationSource,
+    p_lease_seconds: leaseSeconds,
+    p_metadata: {
+      triggerKind,
+      invocationSource,
+      ...options.releaseCorrelation(),
+    },
+  });
+  if (error) throw new Error(error.message ?? "platform_claim_job_run_v3 failed");
+  return claimResult(data);
+}
+
+async function rpcFinishJobRunV3(
+  client: PlatformJobClient,
+  jobName: string,
+  runId: string,
+  status: PlatformJobFinishStatus,
+  result: PlatformJobFinishSummary,
+  options: ManagedJobRunOptions,
+  extraMetadata?: Record<string, unknown>,
+): Promise<boolean> {
+  const { data, error } = await client.rpc<boolean>("platform_finish_job_run_v3", {
+    p_job_name: jobName,
+    p_run_id: runId,
+    p_status: status,
+    p_checked: result.checked,
+    p_updated: result.updated,
+    p_error: status === "failed" ? result.reason ?? options.defaultFailureReason : null,
+    p_support_code: null,
+    p_metadata: {
+      failures: result.failures,
+      skipped: result.skipped,
+      reason: result.reason ?? null,
+      ...options.releaseCorrelation(),
+      ...(extraMetadata ?? {}),
+    },
+  });
+  if (error) throw new Error(error.message ?? "platform_finish_job_run_v3 failed");
+  return data === true;
 }
 
 /** The managed v2/v3 compatibility calls, bound to the deployment's release correlation. */
@@ -136,22 +199,7 @@ export function createManagedJobRunCalls(options: ManagedJobRunOptions) {
     invocation: PlatformJobInvocation,
     leaseSeconds = 900,
   ) {
-    const invocationSource = invocation.invocationSource.trim();
-    if (!invocationSource) throw new Error("platform_job_invocation_source_required");
-
-    const { data, error } = await client.rpc("platform_claim_job_run_v3", {
-      p_job_name: jobName,
-      p_trigger_kind: invocation.triggerKind,
-      p_invocation_source: invocationSource,
-      p_lease_seconds: leaseSeconds,
-      p_metadata: {
-        triggerKind: invocation.triggerKind,
-        invocationSource,
-        ...options.releaseCorrelation(),
-      },
-    });
-    if (error) throw new Error(error.message ?? "platform_claim_job_run_v3 failed");
-    return claimResult(data);
+    return rpcClaimJobRunV3(client, jobName, invocation, leaseSeconds, options);
   }
 
   /** Compatibility surface for existing managed v2 consumers. */
@@ -193,26 +241,34 @@ export function createManagedJobRunCalls(options: ManagedJobRunOptions) {
     result: PlatformJobFinishSummary,
     extraMetadata?: Record<string, unknown>,
   ) {
-    const { error } = await client.rpc("platform_finish_job_run_v3", {
-      p_job_name: jobName,
-      p_run_id: runId,
-      p_status: status,
-      p_checked: result.checked,
-      p_updated: result.updated,
-      p_error: status === "failed" ? result.reason ?? options.defaultFailureReason : null,
-      p_support_code: null,
-      p_metadata: {
-        failures: result.failures,
-        skipped: result.skipped,
-        reason: result.reason ?? null,
-        ...options.releaseCorrelation(),
-        ...(extraMetadata ?? {}),
-      },
-    });
-    if (error) throw new Error(error.message ?? "platform_finish_job_run_v3 failed");
+    await rpcFinishJobRunV3(client, jobName, runId, status, result, options, extraMetadata);
   }
 
   return { claimJobRun, claimJobRunV3, finishJobRun, finishJobRunV3 };
+}
+
+/** @experimental Managed v3 helpers returning boolean fence application (`finishJobRunV3Checked`) without breaking `createManagedJobRunCalls().finishJobRunV3` (`Promise<void>`). */
+export function createManagedJobRunV3Calls(options: ManagedJobRunOptions) {
+  return {
+    claimJobRunV3(
+      client: PlatformJobClient,
+      jobName: string,
+      invocation: PlatformJobInvocation,
+      leaseSeconds = 900,
+    ) {
+      return rpcClaimJobRunV3(client, jobName, invocation, leaseSeconds, options);
+    },
+    finishJobRunV3Checked(
+      client: PlatformJobClient,
+      jobName: string,
+      runId: string,
+      status: PlatformJobFinishStatus,
+      result: PlatformJobFinishSummary,
+      extraMetadata?: Record<string, unknown>,
+    ): Promise<boolean> {
+      return rpcFinishJobRunV3(client, jobName, runId, status, result, options, extraMetadata);
+    },
+  };
 }
 
 /** Managed adapter for the semantic job-run port. */
@@ -220,8 +276,12 @@ export function createSupabasePlatformJobRunLedger(
   client: PlatformJobSupabaseClient,
   options: SupabasePlatformJobRunLedgerOptions,
 ): PlatformJobRunLedgerPort {
+  const protocol = options.protocol ?? "v2";
   return {
     async claimJobRun(jobName, invocation, leaseSeconds = 900) {
+      if (protocol === "v3") {
+        return rpcClaimJobRunV3(client, jobName, invocation, leaseSeconds, options);
+      }
       const driver = managedDriverForInvocation(invocation);
       const { data, error } = await client.rpc("platform_claim_job_run", {
         p_job_name: jobName,
@@ -238,6 +298,14 @@ export function createSupabasePlatformJobRunLedger(
     },
 
     async finishJobRun(jobName, runId, invocation, status, result, extraMetadata) {
+      if (protocol === "v3") {
+        const { triggerKind, invocationSource } = validateV3Invocation(invocation);
+        return rpcFinishJobRunV3(client, jobName, runId, status, result, options, {
+          ...(extraMetadata ?? {}),
+          triggerKind,
+          invocationSource,
+        });
+      }
       const driver = managedDriverForInvocation(invocation);
       const { data, error } = await client.rpc<boolean>("platform_finish_job_run_v2", {
         p_job_name: jobName,

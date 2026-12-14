@@ -716,8 +716,8 @@ export declare const platformControlPlaneReadResponseSchema: z.ZodObject<{
         enabled: z.ZodBoolean;
         activeDriver: z.ZodEnum<{
             operator: "operator";
-            scheduler: "scheduler";
             worker: "worker";
+            scheduler: "scheduler";
         }>;
         lastStatus: z.ZodNullable<z.ZodEnum<{
             failed: "failed";

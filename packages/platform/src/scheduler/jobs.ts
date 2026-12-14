@@ -20,13 +20,26 @@ export interface ScheduledJobContext {
   readonly signal?: AbortSignal;
 }
 
+/** @experimental Explicit lease ownership model declared by a scheduled job. */
+export type ScheduledJobFencing = "outer_lease" | "self_fenced";
+
 export interface ScheduledJob {
   readonly id: string;
   /** Crontab expression (UTC). */
   readonly schedule: string;
   /** Claim a job-run lease of this many seconds before running. */
   readonly lease?: { readonly seconds: number };
+  /**
+   * @experimental Declares whether the runner acquires `lease` (`"outer_lease"`) or the job
+   * owns its own fencing/locking internally (`"self_fenced"`).
+   */
+  readonly fencing?: ScheduledJobFencing;
   run(context: ScheduledJobContext): Promise<PlatformJobFinishSummary | void> | PlatformJobFinishSummary | void;
+}
+
+/** @experimental Options controlling how package contribution schedules map into `ScheduledJob`s. */
+export interface ScheduledJobsFromContributionOptions {
+  readonly preserveOutcome?: boolean;
 }
 
 export type ScheduledJobRunResult =
@@ -34,6 +47,15 @@ export type ScheduledJobRunResult =
   | { readonly status: "skipped"; readonly reason: string };
 
 const EMPTY_SUMMARY: PlatformJobFinishSummary = { checked: 0, updated: 0, failures: 0, skipped: false };
+
+function assertJobFencing(job: ScheduledJob): void {
+  if (job.fencing === "self_fenced" && job.lease !== undefined) {
+    throw new Error(`scheduled_job_self_fenced_forbids_lease:${job.id}`);
+  }
+  if (job.fencing === "outer_lease" && !job.lease) {
+    throw new Error(`scheduled_job_outer_lease_required:${job.id}`);
+  }
+}
 
 /** Merge contributed jobs into one registry; refuses a duplicate id or an empty id or schedule. */
 export function createScheduledJobRegistry(
@@ -44,6 +66,7 @@ export function createScheduledJobRegistry(
   for (const job of contributions.flat()) {
     if (!job.id?.trim()) throw new Error("scheduled_job_id_required");
     if (!job.schedule?.trim()) throw new Error(`scheduled_job_schedule_required:${job.id}`);
+    assertJobFencing(job);
     if (seen.has(job.id)) throw new Error(`scheduled_job_duplicate:${job.id}`);
     seen.add(job.id);
     jobs.push(job);
@@ -68,19 +91,65 @@ export function cronFromCadenceSeconds(cadenceSeconds: number): string {
   throw new Error(`scheduled_job_cadence_unsupported:${cadenceSeconds}`);
 }
 
+function nonEmptyText(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function summaryFromPreservedOutcome(jobId: string, result: unknown): PlatformJobFinishSummary | void {
+  if (result === null) {
+    return { ...EMPTY_SUMMARY, skipped: true, reason: "skipped" };
+  }
+  if (typeof result !== "object" || result === undefined) return undefined;
+  const record = result as Record<string, unknown>;
+  if (record.outcome === "failed") {
+    throw new Error(`scheduled_job_outcome_failed:${jobId}`);
+  }
+  if (record.kind === "refused") {
+    return {
+      ...EMPTY_SUMMARY,
+      skipped: true,
+      reason: nonEmptyText(record.code) ?? nonEmptyText(record.reason) ?? "refused",
+    };
+  }
+  if (record.outcome === "skipped" || record.outcome === "disabled") {
+    return {
+      ...EMPTY_SUMMARY,
+      skipped: true,
+      reason: nonEmptyText(record.reason) ?? record.outcome,
+    };
+  }
+  if ("checked" in record || "updated" in record || "failures" in record || "skipped" in record) {
+    return {
+      checked: typeof record.checked === "number" ? record.checked : 0,
+      updated: typeof record.updated === "number" ? record.updated : 0,
+      failures: typeof record.failures === "number" ? record.failures : 0,
+      skipped: record.skipped === true,
+      ...(nonEmptyText(record.reason) !== undefined ? { reason: nonEmptyText(record.reason) } : {}),
+    };
+  }
+  return undefined;
+}
+
 /**
  * Jobs for a package contribution's cadence schedules; each run passes the invocation through. A
  * run that reports `{ outcome: "failed" }` instead of throwing fails the job, so neither transport
- * reports it as completed.
+ * reports it as completed. Pass `{ preserveOutcome: true }` to opt into preserving non-failed
+ * skip/refused/summary outcomes under `self_fenced` execution.
  */
 export function scheduledJobsFromContribution(
   schedules: ReadonlyArray<{ id: string; cadenceSeconds: number; run: (invocation: PlatformJobInvocation) => unknown }>,
+  options?: ScheduledJobsFromContributionOptions,
 ): ScheduledJob[] {
+  const preserveOutcome = options?.preserveOutcome === true;
   return schedules.map((schedule) => ({
     id: schedule.id,
     schedule: cronFromCadenceSeconds(schedule.cadenceSeconds),
+    ...(preserveOutcome ? { fencing: "self_fenced" as const } : {}),
     async run({ invocation }) {
       const result = await schedule.run(invocation);
+      if (preserveOutcome) {
+        return summaryFromPreservedOutcome(schedule.id, result);
+      }
       if (typeof result === "object" && result !== null && (result as { outcome?: unknown }).outcome === "failed") {
         throw new Error(`scheduled_job_outcome_failed:${schedule.id}`);
       }
@@ -93,8 +162,12 @@ export async function runScheduledJob(
   job: ScheduledJob,
   options: { invocation: PlatformJobInvocation; lease?: JobLeasePort; signal?: AbortSignal },
 ): Promise<ScheduledJobRunResult> {
+  assertJobFencing(job);
   if (!job.lease) {
     const summary = await job.run({ invocation: options.invocation, signal: options.signal });
+    if (job.fencing === "self_fenced" && summary && typeof summary === "object" && summary.skipped === true) {
+      return { status: "skipped", reason: summary.reason ?? "skipped" };
+    }
     return { status: "completed", summary: summary ?? null };
   }
   if (!options.lease) throw new Error(`scheduled_job_lease_port_required:${job.id}`);

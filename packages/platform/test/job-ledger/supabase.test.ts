@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PlatformJobInvocation } from "@openlup/core/platform-runtime";
 import {
   createManagedJobRunCalls,
+  createManagedJobRunV3Calls,
   createSupabasePlatformJobRunLedger,
   platformJobInvocationForDriver,
   type PlatformJobSupabaseClient,
@@ -417,5 +418,52 @@ describe("managed job-run ledger", () => {
     const failure = new Error("read_transport_failed");
     chain.maybeSingle.mockRejectedValue(failure);
     await expect(read()).rejects.toBe(failure);
+  });
+
+  it("preserves 1.x createManagedJobRunCalls assignability and adds finishJobRunV3Checked + protocol v3", async () => {
+    const compatFactory: typeof createManagedJobRunCalls = (opts) => ({
+      claimJobRun: async () => ({ acquired: false, runId: null, reason: "noop" }),
+      claimJobRunV3: async () => ({ acquired: false, runId: null, reason: "noop" }),
+      finishJobRun: async () => false,
+      finishJobRunV3: async () => undefined,
+    });
+    expect(compatFactory({ releaseCorrelation: () => ({}), defaultFailureReason: "fail" })).toBeDefined();
+
+    const f = fixture();
+    const v3Calls = createManagedJobRunV3Calls({ releaseCorrelation: () => ({ ...release }), defaultFailureReason: "job_execution_failed" });
+    f.rpc.mockResolvedValueOnce({ data: false, error: null }).mockResolvedValueOnce({ data: true, error: null });
+    await expect(v3Calls.finishJobRunV3Checked(f.client, "queue-drain", "run-8", "success", summary)).resolves.toBe(false);
+    await expect(v3Calls.finishJobRunV3Checked(f.client, "queue-drain", "run-8", "success", summary)).resolves.toBe(true);
+
+    const v3Ledger = createSupabasePlatformJobRunLedger(f.client, {
+      releaseCorrelation: () => ({ ...release }),
+      defaultFailureReason: "job_execution_failed",
+      backstopReadError: "backstop_read_failed",
+      checkpointReadError: "checkpoint_read_failed",
+      protocol: "v3",
+    });
+    f.rpc
+      .mockResolvedValueOnce({ data: [{ acquired: true, run_id: "run-99", reason: "acquired" }], error: null })
+      .mockResolvedValueOnce({ data: false, error: null });
+    await expect(v3Ledger.claimJobRun("queue-drain", { triggerKind: "scheduler", invocationSource: "hosted-cron" }, 120))
+      .resolves.toEqual({ acquired: true, runId: "run-99", reason: "acquired" });
+    await expect(v3Ledger.finishJobRun(
+      "queue-drain",
+      "run-99",
+      { triggerKind: "scheduler", invocationSource: "hosted-cron" },
+      "success",
+      summary,
+      { triggerKind: "spoofed", invocationSource: "spoofed", detail: "ok" },
+    ))
+      .resolves.toBe(false);
+    expect(f.rpc.mock.calls[2]![0]).toBe("platform_claim_job_run_v3");
+    expect(f.rpc.mock.calls[3]![0]).toBe("platform_finish_job_run_v3");
+    expect(f.rpc.mock.calls[3]![1]).toMatchObject({
+      p_metadata: expect.objectContaining({
+        triggerKind: "scheduler",
+        invocationSource: "hosted-cron",
+        detail: "ok",
+      }),
+    });
   });
 });
