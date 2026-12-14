@@ -26,7 +26,7 @@ const visibleMarkup = (html: string) => html
 test('G3 reproducible fixture buyer path preserves header, clean copy, quote parity, and settled completion without /tmp artifacts (R-15)', {
   skip: !proof && 'Fixture journeys require the owned proof file.',
   timeout: 120_000,
-}, async () => {
+}, async t => {
   const ownership = JSON.parse(await readFile(join(root, 'ownership.json'), 'utf8')) as {
     owned: string[];
     managed: string[];
@@ -76,7 +76,7 @@ test('G3 reproducible fixture buyer path preserves header, clean copy, quote par
     );
     let stderr = '';
     child.stderr?.on('data', chunk => { stderr += String(chunk); });
-    const rl = createInterface({ input: child.stdout! });
+    const rl = createInterface({ input: child.stdout!, signal: t.signal });
     let origin = '';
     for await (const line of rl) {
       const match = /(http:\/\/127\.0\.0\.1:\d+)/u.exec(line);
@@ -186,6 +186,7 @@ test('G3 reproducible fixture buyer path preserves header, clean copy, quote par
 
     const paidRead = await postAction('checkout.read', { orderRef, token });
     assert.equal(paidRead.ok, true, paidRead.code);
+    assert.equal(paidRead.value?.orderRef, orderRef);
     assert.equal(paidRead.value?.status, 'paid');
 
     const observer = await fetch(`${origin}/api/fixtures/observer?subject=${encodeURIComponent(buyerEmail)}`, {

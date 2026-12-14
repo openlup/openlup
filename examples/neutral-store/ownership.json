@@ -380,6 +380,7 @@
     "extract.mjs",
     "test/application-client.proof.mjs",
     "test/extract.test.ts",
+    "test/g3-buyer-path-reproducibility.test.ts",
     "test/publish-gate.test.ts",
     "test/fixtures/client-unit/README.md",
     "test/fixtures/client-unit/configurator.spec.ts.txt",

@@ -117,7 +117,10 @@ export async function handlePrepare({ cwd, env, directory, path, session, args }
       const reason = args.shift();
       demand(typeof reason === 'string' && reason.trim().length > 0 && !reason.startsWith('--'), 'use --loc-override <reason> with a non-empty reason');
       cliOverride = reason.trim();
-    } else positional.push(token);
+    } else {
+      demand(!token.startsWith('--'), `unknown option ${token}; use prepare [--new] [--loc-override <reason>] [intent.json]`);
+      positional.push(token);
+    }
   }
   demand(positional.length <= 1, 'use prepare [--new] [--loc-override <reason>] [intent.json]');
   const spec = await boundedJson(positional[0] ?? join(directory, 'intent.json'));
