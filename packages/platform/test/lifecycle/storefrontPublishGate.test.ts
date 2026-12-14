@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import type { ReadinessInput } from "@openlup/core/readiness";
+import { verifyApp } from "../../src/lifecycle/appVerification.js";
 import {
   checkoutGoalSchema,
   evaluateCheckoutGoal,
@@ -260,15 +262,17 @@ describe("evaluateStorefrontPublishGate", () => {
 });
 
 describe("opt-in checkout goal", () => {
-  const goal: CheckoutGoal = {
+  const goal = {
     configuration: "supplements", client: "managed", cadenceDays: 56,
     lines: [{ sku: "A", mode: "subscription", quantity: 1 }],
-  };
-  const once: CheckoutGoal = { configuration: goal.configuration, client: goal.client, lines: [{ sku: "A", mode: "one_time", quantity: 1 }] };
+  } as const satisfies CheckoutGoal;
+  const once = { configuration: goal.configuration, client: goal.client,
+    lines: [{ sku: "A", mode: "one_time", quantity: 1 }] } as const satisfies CheckoutGoal;
   const mixed: CheckoutGoal = { ...goal, lines: [...goal.lines, ...once.lines] };
   const operations = [...new Set(storefrontFlows.flatMap(flow => flow.operations))];
   const host = {
-    checkoutClient: goal.client, checkoutSelection: { accepted: true }, checkoutInventoryComplete: true,
+    checkoutClient: goal.client, checkoutInventoryComplete: true,
+    checkoutSelection: { accepted: true, configuration: goal.configuration, lines: goal.lines, cadenceDays: goal.cadenceDays },
     boundOperations: operations, declaredOperations: Object.fromEntries(operations.map(id => [id, "host.ts"])),
   };
   const input = {
@@ -297,7 +301,7 @@ describe("opt-in checkout goal", () => {
 
   const mixedV2 = { ...mixed, schemaVersion: 2, lines: [{ lineKey: "single", sku: "A", mode: "one_time", quantity: 2 },
     { lineKey: "repeat", sku: "A", mode: "subscription", quantity: 1 }] } as const;
-  const checkoutSelection = { schemaVersion: 2, accepted: true } as const;
+  const checkoutSelection = { ...host.checkoutSelection, schemaVersion: 2, lines: mixedV2.lines } as const;
   const v2Host = { ...input, checkoutSelection }, v2Gate = { ...gate, checkoutSelection, checkoutGoal: mixedV2 };
   function mixedProof() {
     const verdicts = fullEvidence();
@@ -416,6 +420,7 @@ describe("opt-in checkout goal", () => {
     expect(evaluateStorefrontPublishGate({ ...unobservedGate, verdicts }).ok).toBe(false);
     for (const missing of [
       { checkoutInventoryComplete: false }, { checkoutSelection: { accepted: false, code: "unknown_sku" } },
+      { checkoutSelection: { ...host.checkoutSelection, cadenceDays: 28 } },
       { checkoutClient: "owned" as const }, { boundOperations: [] }, { declaredOperations: {} },
     ]) {
       const checked = evaluateCheckoutGoal(goal, { ...input, judgedVerdicts: verdicts, ...missing });
@@ -427,10 +432,60 @@ describe("opt-in checkout goal", () => {
     const partialBuild = { ...expectedBuild, packages: expectedBuild.packages.slice(1) };
     expect(evaluateCheckoutGoal(goal, { ...input, build: partialBuild,
       judgedVerdicts: verdicts.map(row => ({ ...row, build: partialBuild })) }).ok).toBe(false);
-    expect(evaluateStorefrontPublishGate({ ...gate, verdicts: allAdmittedVerdicts(), checkoutGoal: once }).ok).toBe(true);
     expect(evaluateStorefrontPublishGate({ ...gate, verdicts: allAdmittedVerdicts() }).ok).toBe(false);
     expect(describeStorefrontVerification(input)).not.toHaveProperty("checkoutGoal");
   });
+
+  it("checks the candidate profile and the loaded package versions against the checkout build", async () => {
+    const app: ReadinessInput = {
+      candidate: { artifact: "shop", configuration: goal.configuration, environment: "local", database: "db", schema: "current" },
+      inventoryComplete: true,
+      loadedPackages: expectedBuild.packages.map(({ name, version }) => ({ name, version,
+        kind: name === "@openlup/core" ? "kernel" : "rail", modules: [] })),
+      contributions: [], vocabulary: [], exemptions: [], bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
+      schemaProbe: { async observe() { throw new Error("No schema required"); } },
+      storefront: { ...input, bindingFile: "host.ts", recheck: "verify", judgedVerdicts: fullEvidence() },
+    };
+    expect(await verifyApp(app, goal)).toMatchObject({ state: "ready", storefront: { checkoutGoal: { ok: true } } });
+    for (const loadedPackages of [[], app.loadedPackages.slice(0, 2), [...app.loadedPackages, app.loadedPackages[0]!],
+      app.loadedPackages.map(pkg => ({ ...pkg, version: "1.10.0" }))]) {
+      const report = await verifyApp({ ...app, loadedPackages }, goal);
+      expect(report.storefront?.checkoutGoal?.ok).toBe(false);
+      expect(report.storefront?.checkoutGoal?.findings.map(row => row.code)).toContain("checkout_inventory_incomplete");
+      expect(report.state).not.toBe("ready");
+    }
+    const other = { ...app, candidate: { ...app.candidate, configuration: "other" } };
+    expect((await verifyApp(other)).state).toBe("ready");
+    const report = await verifyApp(other, goal);
+    expect(report).toMatchObject({ state: "unsatisfied", storefront: { checkoutGoal: { ok: false } } });
+    expect(report.storefront?.checkoutGoal?.findings.map(row => row.code)).toContain("checkout_profile_unobserved");
+  });
+
+  it.each([1, 2] as const)(
+    "requires the exact admitted one-time selection and limits its proof for v%i", version => {
+      const verdicts = allAdmittedVerdicts();
+      const selection = version === 1 ? once : { ...once, schemaVersion: 2, lines: [{ ...once.lines[0], lineKey: "single" }] } as const;
+      const acceptance = version === 1 ? { accepted: true } : { accepted: true, schemaVersion: 2 } as const;
+      const admitted = { ...acceptance, configuration: selection.configuration, lines: selection.lines };
+      const first = selection.lines[0];
+      const wrongLines = [{ ...first, sku: "other" }, { ...first, quantity: 99 }, { ...first, lineKey: "other" },
+        { ...first, mode: "subscription" as const }];
+      for (const checkoutSelection of [
+        acceptance, { ...admitted, configuration: "other" }, { ...admitted, lines: [] },
+        ...wrongLines.map(line => ({ ...admitted, lines: [line] })),
+      ]) {
+        const checked = evaluateCheckoutGoal(selection, { ...input, checkoutSelection, judgedVerdicts: verdicts });
+        expect(checked.ok, JSON.stringify(checkoutSelection)).toBe(false);
+        expect(checked.findings.map(item => item.code)).toContain("checkout_selection_refused");
+        expect(evaluateStorefrontPublishGate({ ...gate, checkoutGoal: selection, checkoutSelection, verdicts }).ok).toBe(false);
+      }
+      const checked = evaluateCheckoutGoal(selection, { ...input, checkoutSelection: admitted, judgedVerdicts: verdicts });
+      expect(checked.ok).toBe(true);
+      expect(checked.limitations?.join(" ")).toContain("settlement");
+      const published = evaluateStorefrontPublishGate({ ...gate, checkoutGoal: selection, checkoutSelection: admitted, verdicts });
+      expect(published.ok).toBe(true);
+      expect(published.checkoutGoal).toEqual(checked);
+    });
 
   it("never lets filtered proof erase requirements, including entire absent flows, tiers and narrow widths", () => {
     const verdicts = fullEvidence();

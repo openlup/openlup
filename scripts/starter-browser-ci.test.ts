@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
 import { assertCanaryImage, assertDatabaseAccountCatalogueContracts, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
-import { assertScaffoldVerdictBinding, ownedExclusiveReviewTests, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness, scaffoldBrowserTitles } from './starter-browser-ci.mjs';
+import { assertScaffoldVerdictBinding, assertMixedPurchaseEvidence, mixedPurchaseSelection, ownedExclusiveReviewTests, prepareMixedPurchase, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness, scaffoldBrowserTitles } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, reportFixtureProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
@@ -494,6 +494,42 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     } finally { await rm(directory, { recursive: true }); }
   }, 30_000);
 
+  it('keeps the original profile untouched and requires the documented mixed checkout on each client', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'mixed-starter-'));
+    const app = join(directory, 'starter'), mixed = join(directory, 'mixed');
+    try {
+      await cp('examples/neutral-store/owned', join(app, 'owned'), { recursive: true });
+      await symlink(join(process.cwd(), 'examples/neutral-store/shared'), join(app, 'shared'));
+      await prepareMixedPurchase(app, mixed);
+      const profile = async (root: string) => {
+        const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', `
+          import { selectConfiguration } from './owned/store.config.ts';
+          const { offer, quote, renewal } = selectConfiguration('supplements');
+          console.log(JSON.stringify([offer.purchaseSelectionVersion, offer.freeShippingFromMinor, quote.acquisition.enabled,
+            renewal.enabled, renewal.sandbox.initial]));
+        `], { cwd: root, timeout: 5000 });
+        return JSON.parse(stdout);
+      };
+      expect(await profile(app)).toEqual([null, 1000, true, false, 'declined']);
+      expect(await profile(mixed)).toEqual([2, 6000, false, true, 'succeeded']);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it('rejects a passing single-mode proof, another buyer or an incomplete mixed renewal trace', () => {
+    const evidence = { schemaVersion: 2, client: 'owned', cadenceDays: 28, renewals: [{}, {}], lines: [
+      { lineKey: 'a', mode: 'subscription', sku: 'ASTER-DAWN-60', quantity: 1 },
+      { lineKey: 'b', mode: 'one_time', sku: 'ASTER-DAWN-60', quantity: 1 },
+      { lineKey: 'c', mode: 'one_time', sku: 'ASTER-NOON-60', quantity: 1 },
+    ] };
+    const check = (patch: Partial<typeof evidence>) => assertMixedPurchaseEvidence('owned', {
+      scenario: 'paid_pending_activation', purchaseEvidence: { ...evidence, ...patch },
+    });
+    check({});
+    for (const patch of [{ schemaVersion: undefined }, { client: 'managed' }, { cadenceDays: 56 },
+      { lines: evidence.lines.slice(0, 1) }, { renewals: [{}] }])
+      expect(() => check(patch)).toThrow('starter_browser_mixed_evidence_missing');
+  });
+
   it('selects each listed Playwright journey exactly once and reserves the catalogue group for its spec', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'browser-journey-list-'));
     try {
@@ -510,7 +546,16 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
         const { suites }: JSONReport = JSON.parse(stdout);
         return suites.flatMap(suite => listedJourneys(suite));
       };
-      const journeys = await list();
+      const [journeys] = await Promise.all([list(), ...[false, true].map(async scaffold => {
+        const { selection, requiredTitles } = mixedPurchaseSelection(scaffold);
+        const title = `${scaffold ? 'owned client: ' : ''}mixed checkout renews just the recurring unit twice`;
+        const expected = [title, ...['paid_pending_activation', 'price_changed', 'disclosures_and_consent']
+          .map(id => `storefront proof ${id} at 1280`)];
+        expect([...requiredTitles].sort()).toEqual(expected.sort());
+        const selected = await list(selection);
+        expect(selected.map(test => test.title.split(' › ').at(-1)).sort()).toEqual(expected);
+        expect(selected.every(test => test.title.startsWith('supplements › '))).toBe(true);
+      })]);
       const groups = await Promise.allSettled(browserJourneyGroups.map(selection => list(selection)));
       const catalogueSpec = 'browser/catalogue-products.spec.ts';
       expect(journeys.some(({ file }) => file === catalogueSpec)).toBe(true);
@@ -741,6 +786,15 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     // The storefront proof writes its verdicts and run manifest through a writable mount of their own.
     expect(command).toContain(`type=bind,src=/tmp/starter/${storefrontVerdictDirectory},dst=/app/${storefrontVerdictDirectory}`);
     expect(command.join(' ')).not.toContain('OPENLUP_STOREFRONT_PROOF_RUN');
+    expect(command.join(' ')).not.toContain('OPENLUP_STOREFRONT_PURCHASE_EVIDENCE');
+    for (const scaffold of [false, true]) {
+      const mixed = browserArguments('/tmp/mixed', reference, 'proof', undefined, 'run-tag-0002', { scaffold, checkout: true });
+      expect(mixed).toContain('OPENLUP_STOREFRONT_PURCHASE_EVIDENCE=1');
+      expect(mixed).toContain('OPENLUP_STOREFRONT_PROOF_RUN=run-tag-0002');
+      expect(mixed.includes('OPENLUP_TEST_SCAFFOLD_BROWSER=1')).toBe(scaffold);
+      expect(mixed).toContain('type=bind,src=/tmp/mixed,dst=/app,readonly');
+      expect(mixed).toContain('type=bind,src=/tmp/mixed/.context,dst=/app/.context');
+    }
     expect(browserArguments('/tmp/starter', reference, 'proof', undefined, 'run-tag-0001')).toContain('OPENLUP_STOREFRONT_PROOF_RUN=run-tag-0001');
     expect(command[command.indexOf('--user') + 1]).toBe(`${process.getuid!()}:${process.getgid!()}`);
     expect(command).toContain('--workers=1');

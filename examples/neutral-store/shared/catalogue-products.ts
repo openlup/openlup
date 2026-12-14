@@ -42,4 +42,8 @@ export function publishedToStarterProducts(page: PublishedCatalogOfferPage, conf
   return readStarterProducts(page, config).products;
 }
 
-export { selectCatalogueProduct } from './cart-draft.ts';
+export function selectCatalogueProduct(products: readonly StarterCatalogueItem[], slug: string, sku: string | null) {
+  if (sku === null) return products.find(product => product.slug === slug);
+  const matches = products.filter(product => product.slug === slug && product.sku === sku);
+  return matches.length === 1 ? matches[0] : undefined;
+}

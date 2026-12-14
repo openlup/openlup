@@ -1994,7 +1994,21 @@ test('checkout verification selects one profile and reports the same missing evi
   };
   const observations = await createVerificationInput(app, undefined, goal);
   assert.equal(observations.storefront?.checkoutClient, 'managed');
-  assert.equal(observations.storefront?.checkoutSelection?.accepted, true);
+  assert.deepEqual(observations.storefront?.checkoutSelection, { accepted: true, configuration: goal.configuration,
+    lines: goal.lines, cadenceDays: goal.cadenceDays });
+  const lines = [{ ...goal.lines[0]!, mode: 'one_time' as const }];
+  const once = { configuration: goal.configuration, client: goal.client, lines };
+  assert.deepEqual((await createVerificationInput(app, undefined, once)).storefront?.checkoutSelection,
+    { accepted: true, configuration: goal.configuration, lines });
+  const profile = configurations[goal.configuration]!;
+  const keyed = { ...once, schemaVersion: 2, lines: [{ ...lines[0]!, lineKey: 'item' }] } as const;
+  configurations[goal.configuration] = { ...profile, offer: { ...profile.offer, purchaseSelectionVersion: 2 } };
+  try {
+    assert.deepEqual((await createVerificationInput(app, undefined, keyed)).storefront?.checkoutSelection,
+      { accepted: true, schemaVersion: 2, configuration: goal.configuration, lines: keyed.lines });
+  } finally {
+    configurations[goal.configuration] = profile;
+  }
   assert.equal((await createVerificationInput(app, undefined, { ...goal,
     lines: [{ ...goal.lines[0]!, sku: 'NO-SUCH-PRODUCT' }] })).storefront?.checkoutSelection?.code, 'unknown_sku');
   const mixed = { ...goal, lines: [...goal.lines, { ...goal.lines[0]!, mode: 'one_time' as const }] };
@@ -2018,7 +2032,11 @@ test('checkout verification selects one profile and reports the same missing evi
   await writeFile(join(app, 'goal.json'), JSON.stringify(mixed));
   const result = verify('--checkout', 'goal.json');
   assert.equal(result.status, 2, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).storefront.checkoutGoal, assessment);
+  const printed = JSON.parse(result.stdout).storefront.checkoutGoal;
+  const recheck = "openlup verify --app './verify.mjs' --checkout 'goal.json' --json";
+  assert.deepEqual(printed, { ...assessment, findings: assessment.findings.map(row =>
+    row.code === 'checkout_proof_missing' ? row : { ...row, recheck }) });
+  assert.equal(printed.findings.find((row: { code: string }) => row.code === 'checkout_inventory_incomplete')?.recheck, recheck);
   await writeFile(join(app, 'checkout-report.json'), result.stdout);
   const mcp = spawnSync(process.execPath, [await binary('core', 'openlup-context'), 'mcp', '--checkout-report', 'checkout-report.json'],
     { cwd: app, encoding: 'utf8', input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
@@ -2026,6 +2044,10 @@ test('checkout verification selects one profile and reports the same missing evi
   assert.equal(mcp.status, 0, mcp.stderr);
   const snapshot = JSON.parse(mcp.stdout).result.structuredContent;
   assert.equal(snapshot.ok, false);
+  assert.equal(snapshot.configuration, goal.configuration);
+  assert.deepEqual(snapshot.requirements, printed.requirements);
+  assert.deepEqual(snapshot.findings.map((row: { recheck: string }) => row.recheck),
+    printed.findings.map((row: { recheck: string }) => row.recheck));
   assert.deepEqual(snapshot.findings.map((row: { code: string }) => row.code), assessment.findings.map(row => row.code));
   await writeFile(join(app, 'goal.json'), '{"unrelated":"withheld"}');
   const invalid = verify('--checkout', 'goal.json');

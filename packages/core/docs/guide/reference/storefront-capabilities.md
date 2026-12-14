@@ -14,6 +14,10 @@ For an opted-in local profile, set `schemaVersion` to `2` and add a unique `line
 
 Read `storefront.checkoutGoal` for the installed support, observed selection, bindings, proof, and next action. Verification does not place an order. The publish gate also requires trusted CI provenance. A partial selection of proof tiers, flows or widths cannot certify a full goal.
 
+For application verification, `candidate.configuration` must match the goal and the declared proof profile. Report a complete `loadedPackages` inventory with one entry each for Core, Outbox and Platform at the storefront build versions.
+
+After validating the cart, supply `checkoutSelection` with `accepted: true`, its `configuration`, the ordered `lines` including modes and quantities, and `cadenceDays` for subscriptions. Include `schemaVersion: 2` and line keys for v2. A one-time goal checks admission of that cart and the required storefront flows. It does not prove a charge or settlement amount for the selected cart.
+
 | Required capability | When | Required flows |
 | --- | --- | --- |
 | `purchase_continuation` | `always` | `purchase_continuation`, `quote_session` |

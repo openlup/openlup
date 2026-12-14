@@ -167,8 +167,8 @@ export function CartView({
   }, [config, initial, products]);
 
   const session = useMemo(
-    () => createStarterQuoteSession({ expectedCurrency: config.market.currency }),
-    [config.market.currency],
+    () => createStarterQuoteSession({ locale, expectedCurrency: config.market.currency }),
+    [config.market.currency, locale],
   );
 
   const [snapshot, setSnapshot] = useState<QuoteSessionSnapshot>(() => session.getSnapshot());

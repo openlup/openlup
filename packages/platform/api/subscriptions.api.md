@@ -1133,10 +1133,10 @@ export declare function createNativeSubscriptionBinding(input: {
     realizationAdmitted(orderId: string): Promise<{
         kind: "refused";
         code: string;
-    } | import("./contracts/stockWait.js").StockWaitCase | {
+    } | {
         readonly kind: "refused";
         readonly code: "disabled";
-    } | null>;
+    } | import("./contracts/stockWait.js").StockWaitCase | null>;
 };
 ```
 ## dist/subscriptions/nativeSubscriptionSchema.d.ts

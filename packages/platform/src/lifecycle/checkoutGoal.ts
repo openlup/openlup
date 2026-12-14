@@ -3,7 +3,7 @@ import { z } from "zod";
 import { storefrontRegistry } from "../storefront/registry/index.js";
 import type { CheckoutGoal, CheckoutGoalReport, CheckoutGoalRequirement, Finding, StorefrontFlowDescriptor } from "./storefrontContracts.js";
 import { evaluateObservedStorefrontFlow, observeStorefront } from "./storefrontFlowReadiness.js";
-import type { StorefrontVerdict } from "./storefrontVerdict.js";
+import type { StorefrontPurchaseEvidence, StorefrontVerdict } from "./storefrontVerdict.js";
 import { hasStorefrontPurchaseEvidence, knownTiers } from "./storefrontVerdictSchema.js";
 
 export type { CheckoutGoal } from "./storefrontContracts.js";
@@ -57,6 +57,13 @@ function selectionKey(lines: readonly { sku: string; quantity: number }[]): stri
   return JSON.stringify(lines.map(line => JSON.stringify([line.sku, line.quantity])).sort());
 }
 
+function sameCheckoutLines(lines: Readonly<StorefrontPurchaseEvidence["lines"]> | undefined, goal: CheckoutGoal): boolean {
+  return Array.isArray(lines) && lines.length === goal.lines.length && goal.lines.every((item, index) => {
+    const actual = lines[index];
+    return actual?.sku === item.sku && actual.quantity === item.quantity && actual.mode === item.mode && actual.lineKey === item.lineKey;
+  });
+}
+
 function proofMismatch(verdict: StorefrontVerdict, goal: CheckoutGoal): string | undefined {
   if (verdict.harness.runnerVersion !== verdict.build.packages.find(pkg => pkg.name === "@openlup/platform")?.version) {
     return "The runner version differs from the observed platform version.";
@@ -65,10 +72,9 @@ function proofMismatch(verdict: StorefrontVerdict, goal: CheckoutGoal): string |
   const purchase = verdict.purchaseEvidence;
   if (!purchase || !hasStorefrontPurchaseEvidence(verdict)) return "PostgreSQL purchase observations are missing or inconsistent.";
   if (purchase.schemaVersion !== goal.schemaVersion) return "The purchase proof uses a different checkout selection version.";
-  if (goal.schemaVersion === 2 && (purchase.lines.length !== goal.lines.length || goal.lines.some((item, index) => {
-    const actual = purchase.lines[index];
-    return actual?.lineKey !== item.lineKey || actual.mode !== item.mode || actual.sku !== item.sku || actual.quantity !== item.quantity;
-  }))) return "The observed source keys, order, modes, SKUs and quantities must match the requested checkout.";
+  if (goal.schemaVersion === 2 && !sameCheckoutLines(purchase.lines, goal)) {
+    return "The observed source keys, order, modes, SKUs and quantities must match the requested checkout.";
+  }
   if (purchase.client !== goal.client || purchase.cadenceDays !== goal.cadenceDays
     || (goal.schemaVersion === undefined && selectionKey(purchase.lines) !== selectionKey(goal.lines))) {
     return "The observed checkout client, quantities, SKUs and initial cadence must match the requested selection.";
@@ -82,7 +88,7 @@ type GoalFinding = CheckoutGoalReport["findings"][number];
 export function assessCheckout(goal: CheckoutGoal, input: Observation) {
   const { observation, judged, malformed } = observeStorefront(input);
   const { build, bindingFile } = observation;
-  const recheck = "Run openlup verify --app ./verification-input.ts --checkout ./checkout.json --json with the same selection.";
+  const recheck = "Rerun checkout verification with the same application and selection.";
   const findings: GoalFinding[] = [];
   const issue = (code: string, observed: string, cause: string, fix: string, file: string) =>
     findings.push({ code, observed, cause, fix, recheck, file });
@@ -98,10 +104,13 @@ export function assessCheckout(goal: CheckoutGoal, input: Observation) {
     || (rule.when === "subscription" ? subscription : mixed))
     .map(rule => goal.schemaVersion === 2 && rule.localV2 ? { ...rule, flows: rule.localV2.flows } : rule);
   const localRules = goal.schemaVersion === 2 ? rules.filter(rule => rule.localV2?.flows.length) : [];
+  const limitations = subscription ? [] : [
+    "One-time verification covers host admission of these lines and the required storefront flows. It does not establish a charge or settlement amount for this cart.",
+  ];
   const scope = goal.schemaVersion === 2 ? { scope: "local_profile" as const, limitations: [
     "Only the selected installation, profile and checkout client are assessed. Live payment qualification is separate.",
-    ...localRules.map(rule => rule.localV2!.limitation),
-  ] } : {};
+    ...localRules.map(rule => rule.localV2!.limitation), ...limitations,
+  ] } : subscription ? {} : { limitations };
   const required = new Set([...rules.map(rule => rule.capability), ...(goal.capabilities ?? [])]);
   const capabilities = storefrontRegistry.capabilities.map(capability => localRules.some(rule => rule.capability === capability.id)
     ? { ...capability, level: "local_only" } : capability);
@@ -124,21 +133,25 @@ export function assessCheckout(goal: CheckoutGoal, input: Observation) {
   const complete = input.checkoutInventoryComplete === true && packageNames.every(name =>
     packages.filter(pkg => pkg.name === name).length === 1 && packages.some(pkg => pkg.name === name && pkg.version?.trim()));
   if (!complete) issue("checkout_inventory_incomplete", "The installation inventory is incomplete.",
-    "The current package versions and the host's complete inventory are required.",
-    "Install the application dependencies and report the full observed package set.", "package-lock.json");
+    "The host must load each checkout package exactly once at the version in the storefront build.",
+    "Verify the complete loadedPackages inventory for core, outbox and platform, then rebuild the storefront with those versions.", "package-lock.json");
   const profile = input.configurations?.includes(goal.configuration);
   if (!profile) issue("checkout_profile_unobserved", `Configuration ${goal.configuration} was not observed.`,
-    "The proof profile must belong to this installation.", "Declare the served configuration and collect its proofs.", "owned/storefront-proof.json");
+    "The candidate configuration and declared proof profile must match the goal.",
+    "Select the same configuration in the application and proof declaration, then collect its proofs.", "owned/storefront-proof.json");
   const client = goal.client === input.checkoutClient && build?.proofFile
     && build.clients.filter(item => item.name === goal.client && item.digest).length === 1;
   if (!client) issue("checkout_client_mismatch", `The ${goal.client} checkout build was not confirmed.`,
     "The served checkout, its build digest and the proof declaration must be observed together.",
     "Build the selected client and observe the checkout route it actually serves.", "owned/storefront-proof.json");
-  const admitted = input.checkoutSelection?.accepted === true && input.checkoutSelection.schemaVersion === goal.schemaVersion;
-  if (!admitted && (!mixed || goal.schemaVersion === 2)) issue(input.checkoutSelection ? "checkout_selection_refused" : "checkout_selection_unobserved",
-    input.checkoutSelection?.code ?? "No accepted selection was observed.",
-    "The host must admit this selection version, SKUs, quantities, purchase modes and cadence.",
-    "Check the active catalogue and offer configuration, then verify this selection again.", "owned/store.config.ts");
+  const selection = input.checkoutSelection;
+  const admitted = selection?.accepted === true && selection.schemaVersion === goal.schemaVersion
+    && selection.configuration === goal.configuration && selection.cadenceDays === goal.cadenceDays
+    && sameCheckoutLines(selection.lines, goal);
+  if (!admitted && (!mixed || goal.schemaVersion === 2)) issue(selection ? "checkout_selection_refused" : "checkout_selection_unobserved",
+    selection?.accepted ? "The accepted selection is incomplete or differs from the goal." : selection?.code ?? "No accepted selection was observed.",
+    "The host must admit the same configuration, version, line keys, order, SKUs, quantities, modes and cadence.",
+    "Validate the requested cart against the active offer and report its accepted configuration, lines and cadence in checkoutSelection.", "owned/store.config.ts");
   if (malformed) issue("checkout_verdict_invalid", "A supplied storefront verdict is unreadable.",
     "An incomplete proof set cannot establish a checkout goal.", "Regenerate the affected verdict on the current build.", "owned/storefront-proof.json");
 

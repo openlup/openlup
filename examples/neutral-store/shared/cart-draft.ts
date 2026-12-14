@@ -156,8 +156,4 @@ export function lineProductLabel(products: readonly StarterCatalogueItem[], sku:
   return product?.variantTitle ? `${product.variantTitle} · ${sku}` : product?.name[locale] ?? sku;
 }
 
-export function selectCatalogueProduct(products: readonly StarterCatalogueItem[], slug: string, sku: string | null) {
-  if (sku === null) return products.find(product => product.slug === slug);
-  const matches = products.filter(product => product.slug === slug && product.sku === sku);
-  return matches.length === 1 ? matches[0] : undefined;
-}
+export { selectCatalogueProduct } from './catalogue-products.ts';

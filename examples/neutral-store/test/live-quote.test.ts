@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createQuoteSession, formatAmount, toDisplayAmount, toReportingNumber } from '@openlup/platform/storefront';
+import { fixtureQuote } from '../host/fixture-quote.ts';
+import { selectConfiguration } from '../owned/store.config.ts';
+import { requestLiveQuote } from '../shared/transport.ts';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
 import { createNativeQuoteService } from '../host/quote-composition.ts';
 import { checkoutQuoteReview } from '../shared/operation-types.ts';
@@ -241,6 +244,30 @@ test('projectStarterQuoteView derives recurringTotal, termsRevision and localize
     termsRevision: '2030-01',
   });
   assert.equal(toReportingNumber(explicitSecond.recurringTotal!), 8800);
+});
+
+test('the quote session and live preview request renewal disclosures in the storefront locale', async t => {
+  const config = selectConfiguration('supplements');
+  const cart: Cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: 56,
+    lines: config.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity: 1 })) };
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const input = JSON.parse(String(init.body));
+    return Response.json(await fixtureQuote(config, input.cart, Date.UTC(2035, 0, 1), 0, undefined, { locale: input.locale }));
+  });
+
+  for (const [locale, expected] of [['pl', /Trzecie obciążenie po kolejnych 56 dniach/u],
+    ['en', /Third charge after another 56 days/u]] as const) {
+    const session = createStarterQuoteSession({ locale, expectedCurrency: config.market.currency });
+    t.after(() => session.dispose());
+    const snapshot = await session.refresh(cart);
+    assert.match(snapshot.quote?.disclosures.find(item => item.kind === 'regular')?.summary ?? '', expected);
+
+    const preview = await requestLiveQuote(cart, config.market.currency, locale);
+    assert.ok(preview.ok);
+    const checked = checkQuoteResponseParity(preview.quote, cart, config.market.currency);
+    assert.ok(checked.ok);
+    assert.match(checked.quoteView.disclosures.find(item => item.kind === 'regular')?.summary ?? '', expected);
+  }
 });
 
 test('R-08: createStarterQuoteSession enforces expectedCurrency parity against host response', async () => {

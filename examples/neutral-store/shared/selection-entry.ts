@@ -164,7 +164,7 @@ export function decideSelectionEntry(config: StoreConfig, input: {
   // An unkeyed link may reopen a selection the cart editor already upgraded.
   // Keep the original keys for replay only when every line has that same mode.
   const sameMode = held.schemaVersion === 2 ? held.lines.every(line => line.mode === cart.mode) : held.mode === cart.mode;
-  const quantities = new Map(held.lines.map(line => [line.sku, line.quantity]));
+  const quantities = new Map(held.lines.map(line => [line.sku, line.quantity] as const));
   const same = held.configuration === cart.configuration && sameMode
     && selectionCadence(held) === cart.cadenceDays && held.lines.length === cart.lines.length
     && quantities.size === cart.lines.length && cart.lines.every(line => quantities.get(line.sku) === line.quantity);
@@ -229,6 +229,7 @@ export async function resolveFixtureQuoteAction(actionName: string): Promise<voi
 }
 
 export interface StarterQuoteSessionOptions {
+  readonly locale?: Locale | undefined;
   readonly clock?: { readonly now: () => number } | undefined;
   readonly expectedCurrency?: string | undefined;
   readonly onQuoteValue?: ((value: unknown, req: CheckoutSelection) => void) | undefined;
@@ -288,7 +289,7 @@ export function createStarterQuoteSession(
       // The session retains a quote during refresh only for the same unexpired selection.
       const prior = session.getSnapshot().quote;
       const result = await actWithNewKey('offer.validate', {
-        cart: req,
+        cart: req, locale: options.locale,
         ...(selectionMode(req) === 'subscription' ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
       });
       if (!result.ok) return { ok: false, code: result.code };

@@ -149,6 +149,15 @@ export declare function assessCheckout(goal: CheckoutGoal, input: Observation): 
         limitations?: undefined;
         ok: boolean;
         goal: CheckoutGoal;
+    } | {
+        requirements: CheckoutGoalRequirement[];
+        findings: (Finding & {
+            readonly code: string;
+        })[];
+        limitations: string[];
+        scope?: undefined;
+        ok: boolean;
+        goal: CheckoutGoal;
     };
 };
 /** Assess an example purchase using supplied observations only. No order or network call is made. @experimental */
@@ -465,6 +474,14 @@ export declare function observeStorefront(input: Partial<StorefrontReadinessObse
             readonly schemaVersion?: 2;
             readonly accepted: boolean;
             readonly code?: string;
+            readonly configuration?: string;
+            readonly cadenceDays?: number;
+            readonly lines?: readonly {
+                readonly lineKey?: string;
+                readonly sku: string;
+                readonly quantity: number;
+                readonly mode: "one_time" | "subscription";
+            }[];
         };
         checkoutInventoryComplete?: boolean;
         recipeReceipts?: readonly {
@@ -1189,8 +1206,8 @@ export declare const verdictSchema: z.ZodObject<{
         lines: z.ZodArray<z.ZodObject<{
             lineKey: z.ZodOptional<z.ZodString>;
             mode: z.ZodOptional<z.ZodEnum<{
-                one_time: "one_time";
                 subscription: "subscription";
+                one_time: "one_time";
             }>>;
             sku: z.ZodString;
             quantity: z.ZodNumber;
@@ -1319,8 +1336,8 @@ export declare const browserVerdictSchema: z.ZodObject<{
         lines: z.ZodArray<z.ZodObject<{
             lineKey: z.ZodOptional<z.ZodString>;
             mode: z.ZodOptional<z.ZodEnum<{
-                one_time: "one_time";
                 subscription: "subscription";
+                one_time: "one_time";
             }>>;
             sku: z.ZodString;
             quantity: z.ZodNumber;

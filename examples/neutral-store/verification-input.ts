@@ -179,8 +179,11 @@ function observeSelection(profile: typeof configurations[string], goal: Checkout
       schemaVersion: 2, configuration: profile.id, lines: goal.lines,
       ...(goal.cadenceDays == null ? {} : { subscription: { offerVersion: 'classic', cadenceDays: goal.cadenceDays } }),
     });
-    return { schemaVersion: 2 as const, accepted: result.ok,
-      ...(result.ok ? {} : { code: result.issues[0]?.code ?? 'cart_invalid' }) };
+    if (!result.ok || !result.selection) return { schemaVersion: 2 as const, accepted: false,
+      code: result.ok ? 'cart_invalid' : result.issues[0]?.code ?? 'cart_invalid' };
+    const { schemaVersion, configuration, lines, subscription } = result.selection;
+    return { accepted: true, schemaVersion, configuration, lines,
+      ...(subscription ? { cadenceDays: subscription.cadenceDays } : {}) };
   }
   const mode = goal.lines[0]?.mode;
   if (goal.lines.some(line => line.mode !== mode)) return { accepted: false, code: 'mixed_cart_unavailable' };
@@ -188,5 +191,8 @@ function observeSelection(profile: typeof configurations[string], goal: Checkout
     schemaVersion: 1, configuration: profile.id, mode, cadenceDays: goal.cadenceDays ?? null,
     lines: goal.lines.map(({ sku, quantity }) => ({ sku, quantity })),
   });
-  return selection.ok ? { accepted: true } : { accepted: false, code: selection.issues[0]?.code ?? 'cart_invalid' };
+  if (!selection.ok) return { accepted: false, code: selection.issues[0]?.code ?? 'cart_invalid' };
+  const { cart } = selection;
+  return { accepted: true, configuration: cart.configuration, lines: cart.lines.map(line => ({ ...line, mode: cart.mode })),
+    ...(cart.cadenceDays === null ? {} : { cadenceDays: cart.cadenceDays }) };
 }

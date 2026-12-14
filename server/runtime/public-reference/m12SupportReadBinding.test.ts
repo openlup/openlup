@@ -3,6 +3,7 @@ import ts from "typescript";
 import { fileURLToPath } from "node:url";
 import type * as Local from "@openlup/platform/account-support/contracts";
 import { mapCustomerOrderLines, type CustomerOrderHistoryReadStore, type ContactHealthDelivery, type CustomerJourneyAuditEvent } from "@openlup/platform/account-support";
+import { customerOrderLineSchema, customerOrderSummarySchema } from "../../../src/domains/customers/accountV2Contracts.js";
 import type {
   CustomerAccountV2Response,
   CustomerOrderDetailResponse,
@@ -218,6 +219,22 @@ it.each(["denied", "authorized", "governed machine", "ungoverned machine"] as co
 it("selects the existing next-charge projection", () => {
   const policy = m12ReferenceAccountProjection(() => null);
   expect(policy.withNextCharge(null, undefined)).toEqual({ recurringPrice: null, nextCharge: null });
+});
+it("retains the original checkout modes in strict account responses without changing unkeyed orders", () => {
+  const purchaseLines = [
+    { lineKey: "a", sku: "A", mode: "subscription", quantity: 1 },
+    { lineKey: "b", sku: "A", mode: "one_time", quantity: 1 },
+  ];
+  const summary = customerOrderSummarySchema.pick({ purchaseLines: true });
+  const detail = customerOrderLineSchema.pick({ lineKey: true, purchaseMode: true });
+  expect(summary.parse({ purchaseLines })).toEqual({ purchaseLines });
+  expect(summary.parse({})).toEqual({});
+  expect(detail.parse({})).toEqual({});
+  for (const { lineKey, mode: purchaseMode } of purchaseLines) {
+    expect(detail.parse({ lineKey, purchaseMode })).toEqual({ lineKey, purchaseMode });
+  }
+  expect(detail.safeParse({ lineKey: "a", purchaseMode: "other" }).success).toBe(false);
+  expect(summary.safeParse({ purchaseLines: [{ ...purchaseLines[0], quantity: 0 }] }).success).toBe(false);
 });
 it("selects only declared line presentation fields", () => {
   const presentation = m12ReferenceOrderProjection().presentation;

@@ -187,12 +187,16 @@ async function main(args) {
       const report = await verifyApp(input, goal);
       const appArgument = "'" + values.app.replaceAll("'", "'\"'\"'") + "'";
       const selection = goal ? " --checkout '" + values.checkout.replaceAll("'", "'\"'\"'") + "'" : "";
-      const findings = report.findings.map(finding => ({ ...finding, recheck: `openlup verify --app ${appArgument}${selection}${json ? " --json" : ""}` }));
+      const recheck = `openlup verify --app ${appArgument}${selection}${json ? " --json" : ""}`;
+      const findings = report.findings.map(finding => ({ ...finding, recheck }));
       const exitCode = report.state === "ready" ? 0 : report.state === "unknown" ? 2 : 1;
-      const storefront = report.storefront;
-      const checkout = storefront?.checkoutGoal;
+      const goalReport = report.storefront?.checkoutGoal;
+      const checkout = goalReport && { ...goalReport, findings: goalReport.findings.map(row =>
+        row.code === "checkout_proof_missing" ? row : { ...row, recheck }) };
+      const storefront = checkout ? { ...report.storefront, checkoutGoal: checkout } : report.storefront;
       const checkoutLines = checkout ? [
         `checkout: ${checkout.ok ? "proven" : "incomplete"}`,
+        ...(checkout.limitations ?? []),
         ...checkout.findings.map(row => `${row.code}: ${row.observed}\nCause: ${row.cause}\nFix: ${row.fix}\nRecheck: ${row.recheck}`),
       ] : [];
       const flowLines = storefront?.flows.flatMap(flow => [
@@ -200,7 +204,7 @@ async function main(args) {
         ...[...flow.supported.findings, ...flow.bound.findings, ...flow.proven.findings, ...(flow.proven.gaps ?? [])].map(finding =>
           `Observed: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`),
       ]) ?? [];
-      emit({ command: "verify", exitCode, ...report, findings, boundary },
+      emit({ command: "verify", exitCode, ...report, storefront, findings, boundary },
         [`verify: ${report.state}`, boundary, ...checkoutLines, ...findings.map(renderFinding), ...(storefront ? [storefront.sellStatus.summary, ...flowLines] : [])].join("\n"));
     }
   } else if (positionals.length === 2 && positionals[0] === "catalogue"

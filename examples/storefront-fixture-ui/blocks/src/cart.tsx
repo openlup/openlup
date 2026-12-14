@@ -3,37 +3,38 @@ import {
   formatAmount, storefrontAnchor,
   type QuoteSessionSnapshot, type QuoteView,
 } from '@openlup/platform/storefront';
-import { createBrowserCart } from '@starter/shared/cart-draft';
+import { createBrowserCart, editableCart, lineActions, lineProductLabel, purchaseLabel, removeCartLine, selectionCadence, selectionMode, withPlan } from '@starter/shared/cart-draft';
 import { quoteStateAnchors } from '@starter/shared/checkout-browser';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
-import { validateCart, type Cart, type OfferIssue } from '@starter/shared/offer';
+import { validateCheckoutCart, type CheckoutSelection, type OfferIssue } from '@starter/shared/offer';
 import { routes } from '@starter/shared/routes';
 import {
   createStarterQuoteSession, decideSelectionEntry, defaultSellableCart, deriveQuotePresentation,
   parseSelectionEntry, resolveFixtureQuoteAction, selectionEntryCopy, withoutSelectionEntry,
 } from '@starter/shared/selection-entry';
+import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import { StateLine } from './payment-status';
 
 const { action, attribute, field, value: valueAnchor } = storefrontAnchor;
 
 type SelectionChoice =
   | { readonly kind: 'ready' }
-  | { readonly kind: 'ask'; readonly offered: Cart; readonly held: Cart }
+  | { readonly kind: 'ask'; readonly offered: CheckoutSelection; readonly held: CheckoutSelection }
   | { readonly kind: 'refused'; readonly issues: readonly OfferIssue[] };
 
-function readSelectionState(config: StoreConfig): {
-  cart: Cart;
+function readSelectionState(config: StoreConfig, products: readonly StarterCatalogueItem[], catalogueUnavailable: boolean): {
+  cart: CheckoutSelection;
   choice: SelectionChoice;
   shouldPersist: boolean;
   shouldCleanAddress: boolean;
 } {
-  const draft = createBrowserCart(config, () => undefined, () => undefined);
+  const draft = createBrowserCart(config, () => undefined, () => products);
   try {
     const held = draft.get();
     const query = new URLSearchParams(location.search);
     const decision = decideSelectionEntry(config, {
-      query, cart: held, products: config.offer.products, catalogue: 'ready',
+      query, cart: held, products, catalogue: catalogueUnavailable ? 'unavailable' : 'ready',
     });
     if (decision.kind === 'apply') {
       return { cart: decision.cart, choice: { kind: 'ready' }, shouldPersist: true, shouldCleanAddress: true };
@@ -53,20 +54,28 @@ function readSelectionState(config: StoreConfig): {
   }
 }
 
-function QuoteBreakdown({ quote, cart, config, locale }: { quote: QuoteView; cart: Cart; config: StoreConfig; locale: Locale }) {
+export function SelectionIssues({ issues, locale }: { issues: readonly OfferIssue[]; locale: Locale }) {
+  const pl = locale === 'pl';
+  return <ul>{issues.map(({ code, limit }, index) => {
+    const message = code === 'unknown_sku' ? (pl ? 'Produktu nie ma już w tym katalogu.' : 'A product is no longer in this catalogue.')
+      : code === 'maximum_units' ? (pl ? 'Maksymalna liczba sztuk' : 'Maximum items')
+      : code === 'minimum_units' ? (pl ? 'Minimalna liczba sztuk' : 'Minimum items')
+      : code === 'quantity_invalid' ? (pl ? 'Popraw liczbę sztuk.' : 'Check the quantity for this product.')
+      : (pl ? 'Sprawdź produkt i sposób zakupu.' : 'Check the product and purchase mode.');
+    return <li key={index} data-refusal-code={code}>{message}{limit !== undefined && ` (${limit})`}</li>;
+  })}</ul>;
+}
+
+export function QuoteBreakdown({ quote, cart, products, locale }: { quote: QuoteView; cart: CheckoutSelection; products: readonly StarterCatalogueItem[]; locale: Locale }) {
   const tax = quote.derivedAmounts?.tax;
   const taxPendingAddress = quote.notAcceptableReason === 'tax_calculated_at_address';
   const nextChargeDate = quote.recurringTotal && quote.cadenceDays
-    ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(
-        new Date(Date.now() + quote.cadenceDays * 86_400_000))
+    ? (locale === 'pl' ? `${quote.cadenceDays} dni od płatności` : `${quote.cadenceDays} days after payment`)
     : null;
-  const lineLabels = cart.lines.map(line => {
-    const product = config.offer.products.find(item => item.sku === line.sku);
-    return {
-      key: line.sku,
-      label: product ? `${product.name[locale]} × ${line.quantity}` : `${locale === 'pl' ? 'Pozycja' : 'Item'} × ${line.quantity}`,
-    };
-  });
+  const lineLabels = cart.lines.map(line => ({
+    key: 'lineKey' in line ? line.lineKey : line.sku,
+    label: `${lineProductLabel(products, line.sku, locale)} × ${line.quantity}` + ('mode' in line ? ` — ${purchaseLabel(line.mode, locale)}` : ''),
+  }));
   return (
     <section className="summary" aria-label={locale === 'pl' ? 'Podsumowanie wyceny' : 'Quote summary'}>
       <h2>{locale === 'pl' ? 'Wycena' : 'Quote summary'}</h2>
@@ -103,14 +112,14 @@ function QuoteBreakdown({ quote, cart, config, locale }: { quote: QuoteView; car
           <dd>{formatAmount(quote.total, { locale })}</dd>
         </div>
         {quote.recurringTotal && (
-          <div>
+          <div {...{ [attribute.value]: valueAnchor.recurring_total }}>
             <dt>{locale === 'pl' ? 'Kwota odnowienia' : 'Renewal price'}</dt>
             <dd>{formatAmount(quote.recurringTotal, { locale })}</dd>
           </div>
         )}
         {nextChargeDate && (
           <div data-next-charge-date="">
-            <dt>{locale === 'pl' ? 'Data kolejnego obciążenia' : 'Next charge date'}</dt>
+            <dt>{locale === 'pl' ? 'Kolejne obciążenie' : 'Next charge'}</dt>
             <dd>{nextChargeDate}</dd>
           </div>
         )}
@@ -136,30 +145,30 @@ function QuoteBreakdown({ quote, cart, config, locale }: { quote: QuoteView; car
 }
 
 export function CartView({
-  config, locale, onNavigate,
-}: { config: StoreConfig; locale: Locale; onNavigate: (path: string) => void }) {
-  const initial = useMemo(() => readSelectionState(config), [config]);
-  const [cart, setCart] = useState<Cart>(initial.cart);
+  config, products, catalogueUnavailable, locale, onNavigate,
+}: { config: StoreConfig; products: readonly StarterCatalogueItem[]; catalogueUnavailable: boolean; locale: Locale; onNavigate: (path: string) => void }) {
+  const initial = useMemo(() => readSelectionState(config, products, catalogueUnavailable), [config, products, catalogueUnavailable]);
+  const [cart, setCart] = useState<CheckoutSelection>(() => editableCart(config, initial.cart));
   const [selectionChoice, setSelectionChoice] = useState<SelectionChoice>(initial.choice);
   const [qtyNotice, setQtyNotice] = useState<string | null>(null);
   const [consentNotice, setConsentNotice] = useState<string | null>(null);
   const [draftQty, setDraftQty] = useState<Record<string, string>>({});
-  const cartRef = useRef<Cart>(cart);
+  const cartRef = useRef<CheckoutSelection>(cart);
   cartRef.current = cart;
 
   useEffect(() => {
-    if (initial.shouldPersist) {
-      const draft = createBrowserCart(config, () => undefined, () => undefined);
-      try { draft.set(initial.cart); } finally { draft.close(); }
+    if (initial.shouldPersist || (initial.choice.kind === 'ready' && cartRef.current.schemaVersion !== initial.cart.schemaVersion)) {
+      const draft = createBrowserCart(config, () => undefined, () => products);
+      try { draft.set(cartRef.current); } finally { draft.close(); }
     }
     if (initial.shouldCleanAddress) {
       history.replaceState(null, '', withoutSelectionEntry(location.pathname, location.search, location.hash));
     }
-  }, [config, initial]);
+  }, [config, initial, products]);
 
   const session = useMemo(
-    () => createStarterQuoteSession({ expectedCurrency: config.market.currency }),
-    [config.market.currency],
+    () => createStarterQuoteSession({ locale, expectedCurrency: config.market.currency }),
+    [config.market.currency, locale],
   );
 
   const [snapshot, setSnapshot] = useState<QuoteSessionSnapshot>(() => session.getSnapshot());
@@ -172,14 +181,11 @@ export function CartView({
     return () => clearInterval(timer);
   }, [session, snapshot.quote?.validUntil]);
 
-  const localValidation = useMemo(() => validateCart(config, cart, 'checkout', config.offer.products), [cart, config]);
-  const cartKey = useMemo(() => JSON.stringify({
-    configuration: cart.configuration,
-    mode: cart.mode,
-    cadenceDays: cart.cadenceDays,
-    lines: cart.lines,
-  }), [cart]);
+  const localValidation = useMemo(() => validateCheckoutCart(config, cart, products), [cart, config, products]);
+  const cartKey = useMemo(() => JSON.stringify(cart), [cart]);
   const blockedBySelectionQuestion = selectionChoice.kind === 'ask';
+  const question = useRef<HTMLElement>(null);
+  useEffect(() => { if (blockedBySelectionQuestion) question.current?.focus(); }, [blockedBySelectionQuestion]);
 
   useEffect(() => {
     if (blockedBySelectionQuestion) {
@@ -203,14 +209,14 @@ export function CartView({
     return () => window.removeEventListener('openlup:quote-sync', syncHandler);
   }, [session]);
 
-  function commitCart(next: Cart): void {
-    const draft = createBrowserCart(config, () => undefined, () => undefined);
+  function commitCart(next: CheckoutSelection): void {
+    const draft = createBrowserCart(config, () => undefined, () => products);
     try { draft.set(next); } finally { draft.close(); }
     setCart(next);
   }
 
-  function updateQuantity(sku: string, rawValue: string): void {
-    setDraftQty(prev => ({ ...prev, [sku]: rawValue }));
+  function updateQuantity(key: string, rawValue: string): void {
+    setDraftQty(prev => ({ ...prev, [key]: rawValue }));
     if (rawValue.trim() === '') return;
     const qty = Number(rawValue);
     if (!Number.isSafeInteger(qty) || qty < 1) {
@@ -222,21 +228,23 @@ export function CartView({
     setQtyNotice(null);
     setDraftQty(prev => {
       const next = { ...prev };
-      delete next[sku];
+      delete next[key];
       return next;
     });
-    const nextLines = cart.lines.map(line => line.sku === sku ? { ...line, quantity: qty } : line);
-    commitCart({ ...cart, lines: nextLines });
+    const next = structuredClone(cart);
+    const line = next.lines.find(item => ('lineKey' in item ? item.lineKey : item.sku) === key);
+    if (line) line.quantity = qty;
+    commitCart(next);
   }
 
-  function removeLine(sku: string): void {
+  function removeLine(key: string): void {
     setQtyNotice(null);
     setDraftQty(prev => {
       const next = { ...prev };
-      delete next[sku];
+      delete next[key];
       return next;
     });
-    commitCart({ ...cart, lines: cart.lines.filter(line => line.sku !== sku) });
+    commitCart(removeCartLine(config, cart, key));
   }
 
   async function handleRefreshQuote(): Promise<void> {
@@ -265,18 +273,15 @@ export function CartView({
     }
     await resolveFixtureQuoteAction('edit_selection');
     const next = !localValidation.ok || cartRef.current.lines.length === 0
-      ? defaultSellableCart(config, cartRef.current.mode, cartRef.current.cadenceDays)
+      ? defaultSellableCart(config, selectionMode(cartRef.current), selectionCadence(cartRef.current))
       : cartRef.current;
     commitCart(next);
     await session.refresh(next, { force: true });
   }
 
-  async function handleChoosePurchaseMode(mode: Cart['mode']): Promise<void> {
+  async function handleChoosePurchaseMode(): Promise<void> {
     await resolveFixtureQuoteAction('choose_purchase_mode');
-    const cadenceDays = mode === 'subscription' ? (cartRef.current.cadenceDays ?? config.offer.defaultCadenceDays) : null;
-    const next: Cart = { ...cartRef.current, mode, cadenceDays };
-    commitCart(next);
-    await session.refresh(next, { force: true });
+    await session.refresh(cartRef.current, { force: true });
   }
 
   function handleProceedToCheckout(): void {
@@ -292,12 +297,12 @@ export function CartView({
       return;
     }
     setConsentNotice(null);
-    const draft = createBrowserCart(config, () => undefined, () => undefined);
+    const draft = createBrowserCart(config, () => undefined, () => products);
     try { draft.set(cart); } finally { draft.close(); }
     onNavigate(routes.checkout[locale]);
   }
 
-  const presentation = deriveQuotePresentation(cart, localValidation.ok, snapshot);
+  const presentation = deriveQuotePresentation(cart, localValidation.ok && !Object.keys(draftQty).length, snapshot);
   const quote = presentation.showTotals ? snapshot.quote : null;
   const heading = locale === 'pl' ? 'Koszyk' : 'Cart';
   const entryText = (key: keyof typeof selectionEntryCopy) => selectionEntryCopy[key][locale];
@@ -309,14 +314,22 @@ export function CartView({
         <a href={routes.builder[locale]}>{locale === 'pl' ? 'Skomponuj pakiet' : 'Build your box'}</a></p>
 
       {selectionChoice.kind === 'ask' && (
-        <section className="panel selection-entry" aria-labelledby="selection-entry-question">
+        <section className="panel selection-entry" ref={question} tabIndex={-1} aria-labelledby="selection-entry-question">
           <h2 id="selection-entry-question">{entryText('questionHeading')}</h2>
           <p>{entryText('questionIntro')}</p>
+          {([['offered', selectionChoice.offered], ['current', selectionChoice.held]] as const).map(([source, selection]) =>
+            <div key={source}><h3>{entryText(source)}</h3>
+              <p>{selectionMode(selection) === 'one_time' ? (locale === 'pl' ? 'Jednorazowo' : 'One-time')
+                : (locale === 'pl' ? `Co ${selectionCadence(selection)} dni` : `Every ${selectionCadence(selection)} days`)}</p>
+              <ul>{selection.lines.map(line => <li key={'lineKey' in line ? line.lineKey : line.sku}>
+                {lineProductLabel(products, line.sku, locale)} × {line.quantity}{'mode' in line && ` — ${purchaseLabel(line.mode, locale)}`}
+              </li>)}</ul>
+            </div>)}
           <div className="actions">
             <button type="button" onClick={() => {
               const parsed = parseSelectionEntry(config, new URLSearchParams(location.search));
-              const validated = parsed.kind === 'read' ? validateCart(config, parsed.candidate, 'checkout', config.offer.products) : undefined;
-              if (validated?.ok) commitCart(validated.cart);
+              const validated = parsed.kind === 'read' || parsed.kind === 'read_per_line' ? validateCheckoutCart(config, parsed.candidate, products) : undefined;
+              if (validated?.ok) commitCart(editableCart(config, validated.selection ?? validated.cart));
               history.replaceState(null, '', withoutSelectionEntry(location.pathname, location.search, location.hash));
               setSelectionChoice({ kind: 'ready' });
             }}>{entryText('useSelection')}</button>
@@ -332,6 +345,7 @@ export function CartView({
         <section className="refusal" role="status">
           <h2>{entryText('refusalHeading')}</h2>
           <p>{entryText('refusalIntro')}</p>
+          <SelectionIssues issues={selectionChoice.issues} locale={locale} />
         </section>
       )}
 
@@ -350,28 +364,43 @@ export function CartView({
               <h2>{locale === 'pl' ? 'Wybrane produkty' : 'Selected items'}</h2>
               <div className="fields">
                 {cart.lines.map(line => {
-                  const product = config.offer.products.find(item => item.sku === line.sku);
+                  const product = products.find(item => item.sku === line.sku);
+                  const key = 'lineKey' in line ? line.lineKey : line.sku;
+                  const actions = cart.schemaVersion === 2 && 'lineKey' in line ? lineActions(config, cart, line, product) : null;
                   return (
-                    <div key={line.sku} className="field">
+                    <div key={key} className="field" data-line-key={actions ? key : undefined}>
                       <label>
-                        <span>{product ? product.name[locale] : (locale === 'pl' ? 'Pozycja' : 'Item')}</span>
+                        <span>{lineProductLabel(products, line.sku, locale)}</span>
+                        {!product && <span className="refusal">{locale === 'pl' ? 'Produkt niedostępny. Usuń go z koszyka.' : 'Unavailable. Remove this item from your cart.'}</span>}
+                        {product && line.quantity < (product.minQuantity ?? 1) && <span className="refusal">
+                          {locale === 'pl' ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`}
+                        </span>}
                         <input
-                          name={line.sku}
+                          name={key}
                           type="number"
-                          min={1}
+                          min={product?.minQuantity ?? 1}
                           max={config.offer.maxUnits}
-                          value={draftQty[line.sku] ?? String(line.quantity)}
-                          onChange={event => updateQuantity(line.sku, event.target.value)}
+                          value={draftQty[key] ?? String(line.quantity)}
+                          onChange={event => updateQuantity(key, event.target.value)}
                         />
                       </label>
-                      <button type="button" onClick={() => removeLine(line.sku)}>
+                      {actions && 'mode' in line && <label>
+                        <span>{locale === 'pl' ? 'Tryb zakupu' : 'Purchase mode'}</span>
+                        <select data-line-mode="" disabled={!actions.canChange} value={line.mode} onChange={() => commitCart(actions.change())}>
+                          {[line.mode, actions.other].map(mode => <option key={mode} value={mode}>{purchaseLabel(mode, locale)}</option>)}
+                        </select>
+                      </label>}
+                      {actions?.canAdd && <button type="button" data-add-alternate="" onClick={() => commitCart(actions.add())}>
+                        + {purchaseLabel(actions.other, locale)}
+                      </button>}
+                      <button type="button" onClick={() => removeLine(key)}>
                         {locale === 'pl' ? 'Usuń' : 'Remove'}
                       </button>
                     </div>
                   );
                 })}
                 {qtyNotice && <p className="refusal">{qtyNotice}</p>}
-                <label>
+                {cart.schemaVersion === 1 && <label>
                   <span>{locale === 'pl' ? 'Tryb zakupu' : 'Purchase mode'}</span>
                   <select
                     name="mode"
@@ -388,14 +417,16 @@ export function CartView({
                     <option value="one_time">{locale === 'pl' ? 'Jednorazowo' : 'One-time'}</option>
                     <option value="subscription">{locale === 'pl' ? 'Subskrypcja' : 'Subscription'}</option>
                   </select>
-                </label>
-                {cart.mode === 'subscription' && (
+                </label>}
+                {selectionMode(cart) === 'subscription' && (
                   <label>
                     <span>{locale === 'pl' ? 'Częstotliwość (dni)' : 'Cadence (days)'}</span>
                     <select
                       name="cadenceDays"
-                      value={String(cart.cadenceDays ?? config.offer.defaultCadenceDays)}
-                      onChange={event => commitCart({ ...cart, cadenceDays: Number(event.target.value) })}
+                      data-plan-cadence={cart.schemaVersion === 2 ? '' : undefined}
+                      value={String(selectionCadence(cart) ?? config.offer.defaultCadenceDays)}
+                      onChange={event => commitCart(cart.schemaVersion === 2 ? withPlan(config, cart.lines, Number(event.target.value))
+                        : { ...cart, cadenceDays: Number(event.target.value) })}
                     >
                       {config.offer.cadenceDays.map(days => (
                         <option key={days} value={String(days)}>{days}</option>
@@ -407,7 +438,7 @@ export function CartView({
             </section>
           )}
 
-          {quote && <QuoteBreakdown quote={quote} cart={cart} config={config} locale={locale} />}
+          {quote && <QuoteBreakdown quote={quote} cart={cart} products={products} locale={locale} />}
 
           {quote && (quote.mode === 'subscription' || quote.recurringTotal !== null || quote.disclosures.length > 0) && (
             presentation.anchor === quoteStateAnchors.consent_required
@@ -480,7 +511,7 @@ export function CartView({
             {presentation.anchor === quoteStateAnchors.mode_switch_conflict && (
               <button
                 type="button"
-                onClick={() => { void handleChoosePurchaseMode(cart.mode); }}
+                onClick={() => { void handleChoosePurchaseMode(); }}
                 {...{ [attribute.action]: action.choose_purchase_mode }}
               >
                 {locale === 'pl' ? 'Potwierdź tryb zakupu' : 'Choose purchase mode'}

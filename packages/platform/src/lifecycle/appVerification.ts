@@ -52,7 +52,15 @@ export async function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGo
   } : input;
   const report = await checkReadiness(observedInput);
   const storefront = checkoutGoal
-    ? describeStorefrontVerification({ ...input?.storefront, checkoutInventoryComplete: input?.inventoryComplete === true }, checkoutGoal)
+    ? describeStorefrontVerification({
+        ...input?.storefront,
+        configurations: input?.storefront?.configurations?.filter(id => id === report.candidate?.configuration) ?? [],
+        checkoutInventoryComplete: input?.inventoryComplete === true && Array.isArray(report.loadedPackages)
+          && input.storefront?.build?.packages.every(pkg => {
+            const loaded = report.loadedPackages.filter(item => item?.name === pkg.name);
+            return loaded.length === 1 && loaded[0]!.version === pkg.version;
+          }) === true,
+      }, checkoutGoal)
     : input?.storefront && describeStorefrontVerification(input.storefront);
   return {
     state: report.state === "ready" && storefront?.checkoutGoal?.ok === false ? "unsatisfied" : report.state,

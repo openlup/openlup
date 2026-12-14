@@ -8,6 +8,7 @@ import {
 } from '@starter/shared/account-client';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
+import { purchaseSummary } from '@starter/shared/checkout-browser';
 import { routes } from '@starter/shared/routes';
 
 const { attribute, action, state: anchorState, field, value } = storefrontAnchor;
@@ -169,6 +170,7 @@ export function AccountView({ config, locale, onNavigate }: { config: StoreConfi
                   {fmtDate(order.createdAt, locale)} — {tr(locale, order.status)} —{' '}
                   {formatAmount(toDisplayAmount(order.total.amountMinor, order.total.currency), { locale })}
                 </span>
+                {purchaseSummary(order, locale).lines.map(line => <p key={line.key}>{line.text}</p>)}
                 {order.recoverableCheckout && (
                   <button
                     type="button"
@@ -292,7 +294,7 @@ function SubscriptionCard({ config, locale, sub, editor, events, tracker, accoun
           <ul>
             {editor.lines.map(line => (
               <li key={line.lineId}>
-                {line.title ?? ''} × {line.qty}{' '}
+                {line.title ?? line.sku ?? line.variantId} × {line.qty}{' '}
                 (<span {...{ [attribute.value]: value.cadence }}>{editor.cadenceDays} {tr(locale, 'cadenceDays')}</span>)
               </li>
             ))}

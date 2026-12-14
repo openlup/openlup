@@ -185,6 +185,14 @@
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/checkoutPurchaseSelection.test.ts": [
+      "@starter",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/checkoutPurchaseTemplate.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionRegistrationFixture.ts"
+    ],
     "tests/postgres/checkoutRecoveryInspection.test.ts": [
       "@starter",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
@@ -697,7 +705,8 @@
       "@starter"
     ],
     "tests/postgres/neutralStoreQuote.test.ts": [
-      "@starter"
+      "@starter",
+      "tests/postgres/neutralStorePurchaseProof.ts"
     ],
     "tests/postgres/neutralStoreRecovery.test.ts": [
       "@starter"

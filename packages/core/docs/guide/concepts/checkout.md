@@ -54,8 +54,9 @@ and the result of its own offer validation. Keep both functions read-only.
 Use `owned` when your application serves its own checkout. For a one-time order,
 set every mode to `one_time` and omit `cadenceDays`.
 
-The optional `read_checkout_verification` MCP tool returns the saved findings
-and their next actions. It reads a single application-relative report of up
+The optional `read_checkout_verification` MCP tool returns the saved requirements,
+proof scope, limitations, findings and next actions. The recheck command uses
+the application and selection paths from the original invocation. It reads a single application-relative report of up
 to 200,000 bytes at startup. Rerun verification and restart the tool after
 changing the application. Keep local reports out of source control.
 

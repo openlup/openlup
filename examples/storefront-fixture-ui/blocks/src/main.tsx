@@ -2,9 +2,10 @@ import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { captureRecoveryEntry } from '@starter/shared/account-client';
 import { captureCompletionEntry } from '@starter/shared/checkout-browser';
+import { selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import { matchesOwnedClientPrefix, resolveRoute, routes } from '@starter/shared/routes';
-import { configuration } from '@starter/shared/transport';
+import { configuration, storefrontCatalogue } from '@starter/shared/transport';
 import './style.css';
 import { AccountView } from './account';
 import { AuthView } from './auth';
@@ -14,17 +15,17 @@ import { CartView } from './cart';
 import { CheckoutView } from './checkout';
 import { ConfiguratorView } from './configurator';
 import { CompletionView } from './recovery';
-import { CatalogView, HomeView, NotFoundView, ProductView, selectProduct, StoreHeader } from './storefront-views';
+import { CatalogView, HomeView, NotFoundView, ProductView, StoreHeader } from './storefront-views';
 
 function readSsrState(): {
-  catalogueProducts?: StarterCatalogueItem[];
+  catalogueProducts?: readonly StarterCatalogueItem[];
   catalogueError?: string | null;
   offersBySku?: Readonly<Record<string, readonly ProductOfferFacts[]>>;
 } | null {
   try {
     const raw = document.querySelector('script[data-openlup-ssr]')?.textContent;
     return raw ? JSON.parse(raw) as {
-      catalogueProducts?: StarterCatalogueItem[];
+      catalogueProducts?: readonly StarterCatalogueItem[];
       catalogueError?: string | null;
       offersBySku?: Readonly<Record<string, readonly ProductOfferFacts[]>>;
     } : null;
@@ -41,8 +42,10 @@ const cleanPath = (path = location.pathname) => (path.length > 1 ? path.replace(
 
 void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
   const sandbox = sandboxPayments === true;
-  const products = initialSsr?.catalogueProducts ?? config.offer.products;
-  const catalogueError = initialSsr?.catalogueError ?? null;
+  // A direct cart, builder or checkout visit has no server-rendered catalogue.
+  // Only an explicitly unbound store uses its configured products.
+  let catalogue = initialSsr;
+  let loadingCatalogue = false;
   const offersBySku = initialSsr?.offersBySku;
   const knownOwned = (path: string) => {
     const route = resolveRoute(path, config.market);
@@ -68,6 +71,20 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       path === routes.cart[item] || path === routes.builder[item] || path === routes.completion[item]
       || path === routes.checkout[item] || path === `${routes.checkout[item]}/status`) ?? route.locale;
     document.documentElement.lang = locale;
+    if (!catalogue?.catalogueProducts && ['home', 'catalog', 'product', 'cart', 'builder', 'checkout'].includes(route.key)) {
+      if (!loadingCatalogue) {
+        loadingCatalogue = true;
+        void storefrontCatalogue().then(result => {
+          catalogue = result.ok ? { catalogueProducts: result.products }
+            : result.code === 'host_binding_required' ? { catalogueProducts: config.offer.products }
+            : { catalogueProducts: [], catalogueError: result.code };
+          render(false);
+        });
+      }
+      return;
+    }
+    const catalogueError = catalogue?.catalogueError ?? null;
+    const products = catalogueError ? [] : catalogue?.catalogueProducts ?? [];
     const header = <StoreHeader config={config} locale={locale} />;
     let body: React.ReactElement;
     let isSsr = false;
@@ -85,23 +102,25 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       isSsr = true;
       const slug = route.slug ?? '';
       const skuSelection = new URLSearchParams(location.search).getAll('sku');
-      const matched = skuSelection.length <= 1 ? selectProduct(products, slug, skuSelection[0] ?? null) : undefined;
+      const matched = skuSelection.length <= 1 ? selectCatalogueProduct(products, slug, skuSelection[0] ?? null) : undefined;
       pageTitle = `${matched ? matched.name[locale] : (pl ? 'Nie znaleziono produktu' : 'Product not found')} — ${config.brand.name}`;
       body = <ProductView key={`${slug}:${location.search}`} config={config} locale={locale} products={products} slug={slug}
         selections={skuSelection} catalogueError={catalogueError} offers={matched ? offersBySku?.[matched.sku] : undefined} />;
     } else if (path === routes.cart[locale]) {
       pageTitle = `${pl ? 'Koszyk' : 'Cart'} — ${config.brand.name}`;
-      body = <CartView key={`${path}${location.search}`} config={config} locale={locale} onNavigate={navigate} />;
+      body = <CartView key={`${path}${location.search}`} config={config} locale={locale} products={products}
+        catalogueUnavailable={Boolean(catalogueError)} onNavigate={navigate} />;
     } else if (path === routes.builder[locale]) {
       pageTitle = `${pl ? 'Konfigurator' : 'Build your box'} — ${config.brand.name}`;
-      body = <ConfiguratorView key={path} config={config} locale={locale} onNavigate={navigate} />;
+      body = <ConfiguratorView key={path} config={config} locale={locale} products={products} onNavigate={navigate} />;
     } else if (path === routes.completion[locale] || path === `${routes.checkout[locale]}/status`) {
       pageTitle = `${path === routes.completion[locale] ? (pl ? 'Dokończ płatność' : 'Complete payment') : (pl ? 'Status płatności' : 'Payment status')} — ${config.brand.name}`;
       body = <CompletionView key={path} config={config} locale={locale} sandboxPayments={sandbox}
         title={path === routes.completion[locale] ? 'Complete payment' : 'Payment status'} />;
     } else if (path === routes.checkout[locale]) {
       pageTitle = `${pl ? 'Kasa' : 'Checkout'} — ${config.brand.name}`;
-      body = <CheckoutView key={path} config={config} locale={locale} sandboxPayments={sandbox} />;
+      body = <CheckoutView key={path} config={config} locale={locale} products={products} sandboxPayments={sandbox}
+        layout={new URLSearchParams(location.search).get('layout') === 'steps' ? 'steps' : 'single'} />;
     } else if (route.key === 'account') {
       pageTitle = `${pl ? 'Konto klienta' : 'Account'} — ${config.brand.name}`;
       body = <AccountView key={path} config={config} locale={locale} onNavigate={navigate} />;
@@ -123,6 +142,9 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
       isSsr = initialSsr !== null;
       pageTitle = `${pl ? 'Nie znaleziono strony' : 'Page not found'} — ${config.brand.name}`;
       body = <NotFoundView locale={locale} />;
+    }
+    if (catalogueError && ['cart', 'builder', 'checkout'].includes(route.key)) {
+      body = <><p className="refusal" role="alert">{pl ? 'Katalog jest chwilowo niedostępny. Odśwież stronę.' : 'The catalog is unavailable. Reload the page.'}</p>{body}</>;
     }
     document.title = pageTitle;
     mount(<>{header}{body}</>, canHydrate && isSsr);

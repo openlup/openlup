@@ -8302,6 +8302,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/checkoutGoal.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/index.ts",
       "class": "public-output"
     },
@@ -31914,6 +31918,14 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/checkoutPurchaseSelection.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/checkoutPurchaseTemplate.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/checkoutRecoveryInspection.test.ts",
       "class": "public-output"
     },
@@ -32731,6 +32743,10 @@
     },
     {
       "path": "tests/postgres/neutralStorePurchaseContinuation.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStorePurchaseProof.ts",
       "class": "public-output"
     },
     {

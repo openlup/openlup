@@ -1,6 +1,5 @@
 import type { storefrontAnchor } from "../index.js";
 import type {
-  Finding,
   StorefrontCapability,
   StorefrontFlowDescriptor,
 } from "../../lifecycle/index.js";

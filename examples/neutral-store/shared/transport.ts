@@ -1,4 +1,5 @@
 import type { StarterCatalogueItem } from './catalogue-products.ts';
+import type { Locale } from './locales.ts';
 import { actionRequestTimeoutMs, checkoutScopeHeader, type ActionInput, type ActionResult, type AppConfigurationResponse, type Operation } from './api.ts';
 import { isRecord, type Cart } from './offer.ts';
 import { isOfferQuoteView } from './checkout-review.ts';
@@ -106,8 +107,8 @@ export async function configuration(
 }
 
 /** Unit prices in both clients come from the host for the requested selection. */
-export async function requestLiveQuote(cart: Cart, currency: string) {
-  const result = await actWithNewKey('offer.validate', { cart, acquisitionCapability: 'subscription-acquisition.v1' });
+export async function requestLiveQuote(cart: Cart, currency: string, locale?: Locale) {
+  const result = await actWithNewKey('offer.validate', { cart, locale, acquisitionCapability: 'subscription-acquisition.v1' });
   if (!result.ok) return result;
   const quote = result.value;
   if (!isOfferQuoteView(quote) || quote.currency !== currency || quote.mode !== cart.mode

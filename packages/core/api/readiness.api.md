@@ -183,10 +183,19 @@ export interface CatalogRegistryObservation {
 export interface StorefrontReadinessObservation {
     /** Optional observations for the selected checkout goal. @experimental */
     readonly checkoutClient?: "managed" | "owned";
+    /** Report the cart returned by host validation. Acceptance alone cannot identify the selected purchase. */
     readonly checkoutSelection?: {
         readonly schemaVersion?: 2;
         readonly accepted: boolean;
         readonly code?: string;
+        readonly configuration?: string;
+        readonly cadenceDays?: number;
+        readonly lines?: readonly {
+            readonly lineKey?: string;
+            readonly sku: string;
+            readonly quantity: number;
+            readonly mode: "one_time" | "subscription";
+        }[];
     };
     readonly checkoutInventoryComplete?: boolean;
     readonly configurations: readonly string[];

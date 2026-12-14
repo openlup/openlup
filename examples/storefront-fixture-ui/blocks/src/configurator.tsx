@@ -1,29 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
-import { formatAmount, storefrontAnchor, type QuoteSessionSnapshot } from '@openlup/platform/storefront';
-import { createBrowserCart } from '@starter/shared/cart-draft';
+import { storefrontAnchor, type QuoteSessionSnapshot } from '@openlup/platform/storefront';
+import { createBrowserCart, lineProductLabel } from '@starter/shared/cart-draft';
+import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
+import { CartView, QuoteBreakdown } from './cart';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { validateCart, type Cart } from '@starter/shared/offer';
 import { routes } from '@starter/shared/routes';
-import { createStarterQuoteSession, resolveFixtureQuoteAction } from '@starter/shared/selection-entry';
+import { createStarterQuoteSession, deriveQuotePresentation, resolveFixtureQuoteAction, selectionEntryParameter } from '@starter/shared/selection-entry';
 
-const { action, attribute, value: valueAnchor } = storefrontAnchor;
+const { action, attribute } = storefrontAnchor;
 
-function readInitialConfigurator(config: StoreConfig): {
+function readInitialConfigurator(config: StoreConfig, products: readonly StarterCatalogueItem[]): {
   quantities: Record<string, number>;
   mode: Cart['mode'];
   cadenceDays: number;
-} {
-  const quantities: Record<string, number> = {};
-  const draft = createBrowserCart(config, () => undefined, () => undefined);
+} | null {
+  const draft = createBrowserCart(config, () => undefined, () => products);
   try {
     const saved = draft.get();
-    for (const product of config.offer.products) {
-      const match = saved.lines.find(line => line.sku === product.sku);
-      quantities[product.sku] = match?.quantity ?? 0;
-    }
-    if (saved.lines.length === 0 && config.offer.products[0]) {
-      quantities[config.offer.products[0].sku] = config.offer.minUnits;
+    if (saved.schemaVersion === 2) return null;
+    const quantities = Object.fromEntries(saved.lines.map(line => [line.sku, line.quantity]));
+    const first = products[0];
+    if (saved.lines.length === 0 && first) {
+      quantities[first.sku] = Math.max(first.minQuantity ?? 1, config.offer.minUnits);
     }
     return {
       quantities,
@@ -36,9 +36,17 @@ function readInitialConfigurator(config: StoreConfig): {
 }
 
 export function ConfiguratorView({
-  config, locale, onNavigate,
-}: { config: StoreConfig; locale: Locale; onNavigate: (path: string) => void }) {
-  const initial = useMemo(() => readInitialConfigurator(config), [config]);
+  config, products, locale, onNavigate,
+}: { config: StoreConfig; products: readonly StarterCatalogueItem[]; locale: Locale; onNavigate: (path: string) => void }) {
+  const initial = useMemo(() => readInitialConfigurator(config, products), [config, products]);
+  if (!initial) return <CartView {...{ config, products, locale, onNavigate }} catalogueUnavailable={false} />;
+  return <BoxBuilder {...{ config, products, locale, onNavigate, initial }} />;
+}
+
+function BoxBuilder({ config, products, locale, onNavigate, initial }: Parameters<typeof ConfiguratorView>[0] & {
+  initial: NonNullable<ReturnType<typeof readInitialConfigurator>>;
+}) {
+  const quiz = new URLSearchParams(location.search).get('quiz') === '1';
   const [quantities, setQuantities] = useState<Record<string, number>>(initial.quantities);
   const [mode, setMode] = useState<Cart['mode']>(initial.mode);
   const [cadenceDays, setCadenceDays] = useState<number>(initial.cadenceDays);
@@ -54,13 +62,13 @@ export function ConfiguratorView({
   }), [cadenceDays, config.id, mode, quantities]);
 
   const validated = useMemo(
-    () => validateCart(config, candidateCart, 'checkout', config.offer.products),
-    [candidateCart, config],
+    () => validateCart(config, candidateCart, 'checkout', products),
+    [candidateCart, config, products],
   );
 
   const session = useMemo(
-    () => createStarterQuoteSession({ expectedCurrency: config.market.currency }),
-    [config.market.currency],
+    () => createStarterQuoteSession({ locale, expectedCurrency: config.market.currency }),
+    [config.market.currency, locale],
   );
 
   const [snapshot, setSnapshot] = useState<QuoteSessionSnapshot>(() => session.getSnapshot());
@@ -81,13 +89,29 @@ export function ConfiguratorView({
     void session.refresh(validated.cart);
   }, [session, validated]);
 
+  // A tax estimate permits entry to the address form, never submission of an order.
+  function mayEnterCheckout(view: QuoteSessionSnapshot): boolean {
+    return (view.acceptable || view.quote?.notAcceptableReason === 'tax_calculated_at_address')
+      && deriveQuotePresentation(candidateCart, validated.ok, view).offers.includes(action.proceed_to_checkout);
+  }
+
+  function proposeSelection(): void {
+    if (!validated.ok) return;
+    const { mode, cadenceDays, lines } = validated.cart;
+    const query = new URLSearchParams({ [selectionEntryParameter.mode]: mode });
+    if (cadenceDays !== null) query.set(selectionEntryParameter.cadence, String(cadenceDays));
+    for (const line of lines) query.append(selectionEntryParameter.line, `${line.sku}:${line.quantity}`);
+    // Let the cart ask before replacing a different selection.
+    onNavigate(`${routes.cart[locale]}?${query}`);
+  }
+
   function saveAndOpen(targetPath: string, requireCurrentQuote = false): void {
     if (!validated.ok) return;
     if (requireCurrentQuote) {
       const checked = session.checkExpiry();
-      if (checked.status !== 'current' || !checked.acceptable) return;
+      if (!mayEnterCheckout(checked)) return;
     }
-    const draft = createBrowserCart(config, () => undefined, () => undefined);
+    const draft = createBrowserCart(config, () => undefined, () => products);
     try { draft.set(validated.cart); } finally { draft.close(); }
     onNavigate(targetPath);
   }
@@ -99,20 +123,31 @@ export function ConfiguratorView({
 
   return (
     <main className="checkout-layout">
-      <h1>{config.copy.offerTitle[locale]}</h1>
+      <h1>{quiz ? (locale === 'pl' ? 'Co wybierasz i jak często?' : 'What would you like and how often?') : config.copy.offerTitle[locale]}</h1>
       <p><a href={routes.cart[locale]}>{locale === 'pl' ? 'Koszyk' : 'Cart'}</a></p>
 
       <section className="panel">
         <h2>{locale === 'pl' ? 'Krok 1: Wybierz produkty' : 'Step 1: Choose products'}</h2>
         <div className="fields">
-          {config.offer.products.map(product => (
+          {candidateCart.lines.filter(line => !products.some(item => item.sku === line.sku)).map(line => (
+            <div key={line.sku} className="refusal">
+              <p>{line.sku} × {line.quantity} · {locale === 'pl' ? 'Produkt niedostępny' : 'Unavailable'}</p>
+              <button type="button" onClick={() => setQuantities(prev => ({ ...prev, [line.sku]: 0 }))}>
+                {locale === 'pl' ? 'Usuń' : 'Remove'}
+              </button>
+            </div>
+          ))}
+          {products.map(product => (
             <label key={product.sku}>
-              <span>{product.name[locale]}</span>
+              <span>{lineProductLabel(products, product.sku, locale)}</span>
+              {(product.minQuantity ?? 1) > 1 && <span>{locale === 'pl' ? `Minimum ${product.minQuantity} szt.` : `Minimum ${product.minQuantity} units`}</span>}
+              {!product.permittedPurchaseModes.includes(mode) && <span>{locale === 'pl' ? 'Ten tryb zakupu jest niedostępny.' : 'This purchase mode is unavailable.'}</span>}
               <input
                 name={product.sku}
                 type="number"
                 min={0}
                 max={config.offer.maxUnits}
+                disabled={!product.permittedPurchaseModes.includes(mode) && !quantities[product.sku]}
                 value={quantities[product.sku] ?? 0}
                 onChange={event => {
                   const qty = Number(event.target.value);
@@ -157,13 +192,14 @@ export function ConfiguratorView({
         </div>
       </section>
 
-      {snapshot.status === 'unavailable' && (
+      {snapshot.status === 'unavailable' && snapshot.errorCode !== 'quote_expired' && (
         <div className="refusal" role="alert">
           {locale === 'pl' ? 'Nie udało się wyliczyć aktualnej wyceny dla tego zestawu.' : 'Unable to calculate a live quote for this selection.'}
         </div>
       )}
 
-      {(snapshot.status === 'expired' || (snapshot.quote && snapshot.quote.notAcceptableReason !== null)) && (
+      {(snapshot.status === 'expired' || snapshot.errorCode === 'quote_expired' || (snapshot.quote && snapshot.quote.notAcceptableReason !== null
+        && snapshot.quote.notAcceptableReason !== 'tax_calculated_at_address')) && (
         <div className="notice" role="status">
           <p>
             {locale === 'pl'
@@ -182,57 +218,8 @@ export function ConfiguratorView({
         </div>
       )}
 
-      {snapshot.quote && snapshot.quote.notAcceptableReason === null && (
-        <section className="summary">
-          <h2>{locale === 'pl' ? 'Podsumowanie wyceny' : 'Live quote'}</h2>
-          <ul>
-            {candidateCart.lines.map(line => {
-              const product = config.offer.products.find(item => item.sku === line.sku);
-              return (
-                <li key={line.sku}>
-                  {product ? product.name[locale] : (locale === 'pl' ? 'Produkt' : 'Item')} × {line.quantity}
-                </li>
-              );
-            })}
-          </ul>
-          <dl>
-            {snapshot.quote.deliveryAmount && (
-              <div>
-                <dt>{locale === 'pl' ? 'Dostawa' : 'Shipping'}</dt>
-                <dd>{formatAmount(snapshot.quote.deliveryAmount, { locale })}</dd>
-              </div>
-            )}
-            {snapshot.quote.derivedAmounts?.tax && (
-              <div {...{ [attribute.value]: valueAnchor.tax_amount }}>
-                <dt>{locale === 'pl' ? 'Podatek' : 'Tax'}</dt>
-                <dd>{formatAmount(snapshot.quote.derivedAmounts.tax, { locale })}</dd>
-              </div>
-            )}
-            <div className="payable-total" {...{ [attribute.value]: valueAnchor.payable_total }}>
-              <dt>{locale === 'pl' ? 'Razem' : 'Total'}</dt>
-              <dd>{formatAmount(snapshot.quote.total, { locale })}</dd>
-            </div>
-            {snapshot.quote.recurringTotal && (
-              <div>
-                <dt>{locale === 'pl' ? 'Kwota odnowienia' : 'Renewal price'}</dt>
-                <dd>{formatAmount(snapshot.quote.recurringTotal, { locale })}</dd>
-              </div>
-            )}
-          </dl>
-          {snapshot.quote.disclosures.length > 0 && (
-            <section className="panel" aria-label={locale === 'pl' ? 'Warunki subskrypcji' : 'Subscription disclosures'}>
-              <h3>{locale === 'pl' ? 'Warunki subskrypcji' : 'Subscription disclosures'}</h3>
-              <ul>
-                {snapshot.quote.disclosures.map(disclosure => (
-                  <li key={disclosure.kind}>
-                    {disclosure.summary}
-                    {disclosure.recurringAmount ? ` (${formatAmount(disclosure.recurringAmount, { locale })})` : ''}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-        </section>
+      {snapshot.quote && mayEnterCheckout(snapshot) && (
+        <QuoteBreakdown quote={snapshot.quote} cart={candidateCart} products={products} locale={locale} />
       )}
 
       {!validated.ok && (
@@ -241,19 +228,22 @@ export function ConfiguratorView({
         </div>
       )}
 
-      <div className="actions">
+      {quiz ? <button type="button" disabled={!validated.ok} onClick={proposeSelection}>
+        {locale === 'pl' ? 'Porównaj z koszykiem' : 'Compare with cart'}
+      </button> : <div className="actions">
         <button type="button" disabled={!validated.ok} onClick={() => saveAndOpen(routes.cart[locale], false)}>
           {locale === 'pl' ? 'Zapisz zestaw do koszyka' : 'Save box to cart'}
         </button>
         <button
           type="button"
           className="secondary"
-          disabled={!validated.ok || snapshot.status !== 'current' || !snapshot.acceptable}
+          disabled={!mayEnterCheckout(snapshot)}
+          {...{ [attribute.action]: action.proceed_to_checkout }}
           onClick={() => saveAndOpen(routes.checkout[locale], true)}
         >
           {locale === 'pl' ? 'Przejdź do kasy' : 'Save & checkout'}
         </button>
-      </div>
+      </div>}
     </main>
   );
 }

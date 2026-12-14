@@ -17,7 +17,7 @@ export async function refreshLiveQuote(context: PageContext, cart: Cart, target:
   render: (quote: OfferQuote) => void): Promise<void> {
   clearLiveQuote(target); const own = generations.get(target);
   target.replaceChildren(el('p', {},quoteCopy[context.locale].loading));
-  const result = await requestLiveQuote(cart, context.config.market.currency);
+  const result = await requestLiveQuote(cart, context.config.market.currency, context.locale);
   if (generations.get(target) !== own || !target.isConnected) return;
   if (!result.ok) {
     target.replaceChildren(el('p', {}, isQuoteRefusalCode(result.code)

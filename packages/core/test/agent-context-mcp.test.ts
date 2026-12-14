@@ -603,9 +603,12 @@ it("binds repository MCP once and serializes async searches with the repo-only t
 it("projects only the startup checkout findings and refuses caller-selected files", async () => {
   const root = temporaryRoot();
   const file = "checkout-report.json";
+  const requirement = { id: "purchase_continuation", support: "supported", configuration: "bound", proof: "unmet",
+    action: "configure", flows: ["purchase_continuation"], guide: "guide.md" };
   const finding = { code: "missing", observed: "No payment proof", cause: "Unbuilt", fix: "Build", recheck: "verify" };
   writeFileSync(join(root, file), JSON.stringify({ formatVersion: 1, command: "verify", storefront: {
-    checkoutGoal: { goal: { configuration: "coffee" }, ok: false, findings: [{ ...finding, internal: "omit" }] },
+    checkoutGoal: { goal: { configuration: "coffee" }, ok: false, findings: [{ ...finding, internal: "omit" }],
+      scope: "local_profile", limitations: ["Local only"], requirements: [{ ...requirement, internal: "omit" }] },
   }, unrelated: "omit" }));
   const requests = [{}, { file: "alternate.json" }].map((args, id) => JSON.stringify({
     jsonrpc: "2.0", id, method: "tools/call", params: { name: "read_checkout_verification", arguments: args },
@@ -615,7 +618,8 @@ it("projects only the startup checkout findings and refuses caller-selected file
   stream.on("data", data => { output += String(data); });
   await runMcp(root, Readable.from(requests), stream, {}, file);
   const responses = output.trim().split("\n").map(line => JSON.parse(line));
-  expect(responses[0].result.structuredContent).toEqual({ snapshot: true, configuration: "coffee", ok: false, findings: [finding] });
+  expect(responses[0].result.structuredContent).toEqual({ snapshot: true, configuration: "coffee", ok: false, findings: [finding],
+    scope: "local_profile", limitations: ["Local only"], requirements: [requirement] });
   expect(output).not.toContain("omit");
   expect(responses[1].error).toBeDefined();
   writeFileSync(join(root, file), "{}");

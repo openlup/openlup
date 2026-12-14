@@ -152,7 +152,7 @@ export function builderPage(context: PageContext): HTMLElement {
   }
   append(form, mode.node);
   const submit = el('button', { type: 'submit' }, context.t('addBox'));
-  const session = createStarterQuoteSession({ expectedCurrency: config.market.currency });
+  const session = createStarterQuoteSession({ locale: context.locale, expectedCurrency: config.market.currency });
   context.onDispose(() => session.dispose());
   let revision = 0;
   const proceed = button(context.t('checkout'), async () => {
@@ -332,6 +332,7 @@ export function cartPage(context: PageContext): HTMLElement {
   const rawQuotes = new Map<string, Parameters<PageContext['fragments']['checkoutSummary']>[1]>();
   const cartKey = (value: CheckoutSelection) => JSON.stringify(value);
   const session = createStarterQuoteSession({
+    locale: context.locale,
     expectedCurrency: context.config.market.currency,
     onQuoteValue: (value, req) => {
       rawQuotes.set(cartKey(req), value as Parameters<PageContext['fragments']['checkoutSummary']>[1]);

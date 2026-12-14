@@ -3,7 +3,7 @@ kind: feature
 audience: npm
 ---
 Use `openlup verify --app ./verification-input.ts --checkout checkout.json --json`
-to check an example purchase against the installed capabilities, observed
+to check an example purchase against matching package versions, installed capabilities, observed
 bindings and matching storefront proofs. Existing calls without a selection
 keep their previous verification scope. Pass the same checkout goal and trusted
 observations to `evaluateStorefrontPublishGate` to require its complete proof set.
@@ -14,3 +14,8 @@ observation, buyer review and PostgreSQL evidence. A mixed order also needs
 two settled renewals matching the recurring subset. Install the additive
 purchase selection migration before enabling the sample. Existing v1 orders
 retain their original interpretation and replay.
+
+When reporting an accepted checkout selection, include the configuration,
+lines and any selected cadence. A generic acceptance flag cannot confirm a
+different cart. One-time verification checks host acceptance and the required
+flows. It does not certify settlement of that exact cart.

@@ -57,11 +57,11 @@ function UnitPrice({ config, product, locale }: { config: StoreConfig; product: 
     if (product.minQuantity !== undefined) return;
     let active = true;
     void requestLiveQuote({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
-      lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }, config.market.currency).then(result => {
+      lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }, config.market.currency, locale).then(result => {
       if (active) setAmount(result.ok ? result.quote.lines[0]!.unitMinor : null);
     });
     return () => { active = false; };
-  }, [config, product]);
+  }, [config, product, locale]);
   return <p className="price" aria-live="polite" {...{ [attribute.value]: 'unit_price' }}>
     {amount === null ? (locale === 'pl' ? 'Cena niedostępna' : 'Price unavailable')
       : formatAmount(toDisplayAmount(amount, product.unitPrice.currency), { locale })}
