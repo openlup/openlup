@@ -4,7 +4,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -725,12 +725,12 @@ async function assertOrdinaryFixtureReadiness(app, command, env) {
   } finally { await writeFile(index, served); }
 }
 
-export function browserArguments(app, reference, name, localImage, proofRun, { scaffold = false, checkout = false } = {}) {
+export function browserArguments(app, reference, name, localImage, proofRun, { scaffold = false, checkout = false, verdictRoot = join(app, storefrontVerdictDirectory) } = {}) {
   const fixtures = `type=bind,src=${join(app, '.context/care-browser')},dst=/app/.context/care-browser`;
   // The catalogue proof stages the installed receipt for the host to verify.
   const builds = `type=bind,src=${join(app, '.context/catalogue-builds')},dst=/app/.context/catalogue-builds`;
   // The application mount is read-only; the storefront proof writes its verdicts through this one.
-  const verdicts = `type=bind,src=${join(app, storefrontVerdictDirectory)},dst=/app/${storefrontVerdictDirectory}`;
+  const verdicts = `type=bind,src=${verdictRoot},dst=/app/${storefrontVerdictDirectory}`;
   // The JSON report lands in the writable fixture mount so a failed group can name its failed tests.
   const report = ['-e', `PLAYWRIGHT_JSON_OUTPUT_FILE=/app/.context/care-browser/${browserReportName}`,
     ...(proofRun ? ['-e', `OPENLUP_STOREFRONT_PROOF_RUN=${proofRun}`] : []),
@@ -810,7 +810,8 @@ async function withNativeScaffold(app, scratch, command, env, run) {
 
 export async function runRequiredBrowserWitness({ label, report, run, recheck, privateValues, requiredTitles, count }) {
   const started = performance.now();
-  await rm(report, { force: true });
+  // Invalidate any earlier result without unlinking a file shared through a Docker bind mount.
+  await writeFile(report, '', { mode: 0o600 });
   try {
     await run();
     const tests = testDurationSummaries(JSON.parse(await readFile(report, 'utf8')));
@@ -1228,6 +1229,15 @@ export async function proveOwnedFixtureCheckout(app, run) {
     throw new Error('starter_owned_fixture_checkout_evidence_missing');
 }
 
+// The inline starter argument accepts only neutral_store. Cloned proof databases
+// use the host's private file option. The password stays in the child environment.
+export async function browserDatabaseArgs(scratch, connection) {
+  if (connection.pathname === '/neutral_store') return ['--database-url', connection.href];
+  const file = join(scratch, `browser-db-${randomBytes(8).toString('hex')}`);
+  await writeFile(file, connection.href, { mode: 0o600, flag: 'wx' });
+  return ['--database-url-file', file];
+}
+
 // Copy the pristine install before either build. A fresh module graph keeps the ordinary seed on its original policy.
 export async function prepareMixedPurchase(app, mixed) {
   await cp(app, mixed, { recursive: true, verbatimSymlinks: true });
@@ -1264,11 +1274,11 @@ export function assertMixedPurchaseEvidence(client, { scenario, purchaseEvidence
     throw new Error('starter_browser_mixed_evidence_missing');
 }
 
-async function proveMixedPurchase({ app, command, env, startHost, image, name, localImage, privateValues }) {
-  const kit = await import(pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href);
-  const { storefrontScenarios } = await import(installedPlatformEntry(app, 'storefront/testing').href);
-  const scenarios = storefrontScenarios.filter(({ id }) => mixedScenarios.includes(id));
-  for (const client of ['managed', 'owned']) {
+async function proveMixedPurchase({ apps, command, env, startHost, image, name, localImage, privateValues }) {
+  for (const [client, app] of Object.entries(apps)) {
+    const kit = await import(pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href);
+    const { storefrontScenarios } = await import(installedPlatformEntry(app, 'storefront/testing').href);
+    const scenarios = storefrontScenarios.filter(({ id }) => mixedScenarios.includes(id));
     const scaffold = client === 'owned';
     if (scaffold) await command(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], app, env);
     await command('npm', ['run', 'build'], app, env);
@@ -1302,18 +1312,15 @@ async function proveMixedPostgresCheckout(app, scratch, startHost, run) {
     surfaceClients: { checkout: 'owned' },
   };
   const unit = join(app, 'owned/client');
-  const verdicts = join(app, storefrontVerdictDirectory);
-  const witness = await mkdtemp(join(scratch, 'mixed-checkout-'));
-  // Keep the changed proof's newest verdict out of the managed readiness replay.
-  await rename(verdicts, join(witness, 'managed-verdicts'));
+  // The negative control must never replace a mounted directory or enter the managed readiness replay.
+  const verdicts = await mkdtemp(join(scratch, 'mixed-checkout-'));
   try {
-    await mkdir(verdicts);
     await mkdir(join(unit, 'dist'), { recursive: true });
     await writeFile(join(unit, 'dist/index.html'), '<!doctype html><title>Checkout without a submit handler</title>');
     await writeFile(path, JSON.stringify(proof));
     await writeBrowserFixtures(app, [await startHost()]);
     const tag = randomBytes(12).toString('hex');
-    await run(tag);
+    await run(tag, verdicts);
     const { runId } = JSON.parse(await readFile(join(verdicts, `run-${tag}.json`), 'utf8'));
     const row = JSON.parse(await readFile(join(verdicts, `duplicate_submit.1280.${runId}.json`), 'utf8'));
     if (row.result !== 'failed' || !row.findings.some(item =>
@@ -1321,8 +1328,6 @@ async function proveMixedPostgresCheckout(app, scratch, startHost, run) {
       item.observed.includes('/configure/checkout (owned:')))
       throw new Error('starter_browser_mixed_checkout_attribution_failed');
   } finally {
-    await rename(verdicts, join(witness, 'mixed-verdicts'));
-    await rename(join(witness, 'managed-verdicts'), verdicts);
     await writeFile(path, original);
     await rm(unit, { recursive: true, force: true });
   }
@@ -1394,13 +1399,15 @@ export async function runStarterBrowser(options) {
         console.log(`Starter browser image resolution: ${Math.round(performance.now() - started)} ms`);
       }
       phase = 'application';
-      const scratch = await mkdtemp(join(tmpdir(), 'starter-browser-'));
+      // Keep host and container proofs on the same client builds even when TMPDIR is a symlink.
+      const scratch = await mkdtemp(join(await realpath(tmpdir()), 'starter-browser-'));
       defer(() => rm(scratch, { recursive: true, force: true }));
       let app = join(scratch, 'app');
-      const mixedApp = join(scratch, 'mixed-purchase');
+      // Keep each proof host's client, receipts and verdicts stable for its whole lifetime.
+      const mixedApps = { managed: join(scratch, 'mixed-managed'), owned: join(scratch, 'mixed-owned') };
       defer(async () => {
         // Scan credentials from failed journeys too, before deleting the private fixture.
-        for (const state of [app, mixedApp, ...browserJourneyGroups.flatMap((_, index) => [String(index), `${index}-retry`].flatMap(directory =>
+        for (const state of [app, ...Object.values(mixedApps), ...browserJourneyGroups.flatMap((_, index) => [String(index), `${index}-retry`].flatMap(directory =>
           ['supplements', 'coffee'].map(id => join(app, '.context/care-browser', directory, id))))]) {
           const capture = join(state, '.context/captured-messages');
           try {
@@ -1534,7 +1541,9 @@ ${error.cause?.stderr ?? ''}` };
         return;
       }
       const proveReadiness = !options.groups || options.groups.includes(storefrontProofGroupIndex);
-      if (proveReadiness) await prepareMixedPurchase(app, mixedApp);
+      if (proveReadiness) {
+        for (const target of Object.values(mixedApps)) await prepareMixedPurchase(app, target);
+      }
       await command('npm', ['run', 'build'], app, env);
       const installed = createRequire(join(app, 'package.json'));
       const migrations = await import(pathToFileURL(installed.resolve('@openlup/platform/migrations')).href);
@@ -1626,8 +1635,8 @@ ${error.cause?.stderr ?? ''}` };
                 const owner = guard(new pg.Client({ connectionString: new URL('/mixed_managed', installUrl).href, connectionTimeoutMillis: 5000 }));
                 await owner.connect();
                 try {
-                  const { selectConfiguration } = await import(pathToFileURL(join(mixedApp, 'owned/store.config.ts')).href);
-                  const { applyDemoSeed } = await import(pathToFileURL(join(mixedApp, 'installation/install.ts')).href);
+                  const { selectConfiguration } = await import(pathToFileURL(join(mixedApps.managed, 'owned/store.config.ts')).href);
+                  const { applyDemoSeed } = await import(pathToFileURL(join(mixedApps.managed, 'installation/install.ts')).href);
                   await applyDemoSeed(selectConfiguration('supplements'), { connection: owner, installRole, runtimeRole, catalogueRules });
                 } finally { await owner.end(); }
                 await bootstrap.query(`CREATE DATABASE mixed_owned TEMPLATE mixed_managed OWNER ${installRole}`);
@@ -1664,10 +1673,10 @@ ${error.cause?.stderr ?? ''}` };
                 const port = await freePort(), baseURL = `http://127.0.0.1:${port}`;
                 const target = mixedClient ? `/mixed_${mixedClient}` : `/${database}`;
                 const connection = new URL(target, runtimeUrl);
-                const child = spawn(process.execPath, ['--experimental-strip-types', join(mixedClient ? mixedApp : app, 'host/server.ts'), '--configuration', configuration,
-                  '--port', String(port), '--listen', '127.0.0.1', '--database-url', connection.href, '--quote-acceptance-key-file', keyFile,
-                  '--catalogue-publication-password-file', publicationPasswordFile],
-                { cwd: mixedClient ? mixedApp : state, env: { ...env, PGPASSWORD: password }, stdio: ['ignore', 'pipe', 'pipe'] });
+                const child = spawn(process.execPath, ['--experimental-strip-types', join(mixedClient ? mixedApps[mixedClient] : app, 'host/server.ts'), '--configuration', configuration,
+                  '--port', String(port), '--listen', '127.0.0.1', ...await browserDatabaseArgs(scratch, connection), '--quote-acceptance-key-file', keyFile,
+                  ...(mixedClient ? [] : ['--catalogue-publication-password-file', publicationPasswordFile])],
+                { cwd: mixedClient ? mixedApps[mixedClient] : state, env: { ...env, PGPASSWORD: password }, stdio: ['ignore', 'pipe', 'pipe'] });
                 const exited = watchStarterHost(child, configuration, defer, recordLoss);
                 let hostOutput = '';
                 for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { hostOutput += String(chunk); outputs.push(String(chunk)); });
@@ -1702,7 +1711,7 @@ ${error.cause?.stderr ?? ''}` };
               catch (error) { if (!/No such container/iu.test(error.stderr ?? '')) throw new Error('starter_browser_container_cleanup_failed'); }
             });
             const report = join(app, '.context/care-browser', browserReportName);
-            await rm(report, { force: true });
+            await writeFile(report, '', { mode: 0o600 });
             let output;
             timed('journeys');
             const proofSummary = async playwrightExit => {
@@ -1755,8 +1764,8 @@ ${error.cause?.stderr ?? ''}` };
             }
             if (startMixedProofHost) {
               phase = 'mixed_checkout';
-              await proveMixedPostgresCheckout(app, scratch, startMixedProofHost, async tag => {
-                const argv = browserArguments(app, image, name, options.localImage, tag);
+              await proveMixedPostgresCheckout(app, scratch, startMixedProofHost, async (tag, verdictRoot) => {
+                const argv = browserArguments(app, image, name, options.localImage, tag, { verdictRoot });
                 try {
                   await command('docker', [...argv, '--grep', 'storefront proof duplicate_submit at 1280$', 'browser/storefront-runner.spec.ts'],
                     root, processEnvironment, browserCommandTimeoutMs);
@@ -1780,7 +1789,7 @@ ${error.cause?.stderr ?? ''}` };
                 });
               });
               phase = 'mixed_purchase';
-              await proveMixedPurchase({ app: mixedApp, command, env, startHost: startMixedProofHost, image, name, localImage: options.localImage, privateValues });
+              await proveMixedPurchase({ apps: mixedApps, command, env, startHost: startMixedProofHost, image, name, localImage: options.localImage, privateValues });
               // Restarts use the pristine group's fixtures.
               await writeBrowserFixtures(app, hosts);
             }

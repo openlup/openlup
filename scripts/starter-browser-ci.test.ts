@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
 import { assertCanaryImage, assertDatabaseAccountCatalogueContracts, assertDatabaseQuoteParity, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
-import { assertScaffoldVerdictBinding, assertMixedPurchaseEvidence, mixedPurchaseSelection, ownedExclusiveReviewTests, prepareMixedPurchase, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness, scaffoldBrowserTitles } from './starter-browser-ci.mjs';
+import { assertScaffoldVerdictBinding, assertMixedPurchaseEvidence, browserDatabaseArgs, mixedPurchaseSelection, ownedExclusiveReviewTests, prepareMixedPurchase, proveRetainedFixtureHistory, proveScaffoldFixture, readInstalledFixtureCatalogue, runFixtureStateWitness, runRequiredBrowserWitness, scaffoldBrowserTitles } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, reportFixtureProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
@@ -336,6 +336,11 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
           .map(title => ({ title, tests: [{ results: [{ status: title === changed ? status : 'passed' }] }] })) }] })),
       });
       await expect(check()).resolves.toBeUndefined();
+      // A completed command with no fresh JSON must not inherit the previous passes.
+      await expect(runRequiredBrowserWitness({
+        label: 'owned exclusive review', report, privateValues: [], recheck: 'Run the installed fixture tests.',
+        requiredTitles: ownedExclusiveReviewTests, run: async () => {},
+      })).rejects.toThrow(SyntaxError);
       for (const title of required) {
         await expect(check(title)).rejects.toThrow('starter_browser_witness_results_missing');
         await expect(check(title, 'skipped')).rejects.toThrow('starter_browser_witness_results_missing');
@@ -501,6 +506,16 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       await cp('examples/neutral-store/owned', join(app, 'owned'), { recursive: true });
       await symlink(join(process.cwd(), 'examples/neutral-store/shared'), join(app, 'shared'));
       await prepareMixedPurchase(app, mixed);
+      const { parseHostArguments } = await import('../examples/neutral-store/shared/config.ts');
+      const base = new URL('postgresql://starter_runtime@127.0.0.1:5432/neutral_store');
+      expect(await browserDatabaseArgs(directory, base)).toEqual(['--database-url', base.href]);
+      for (const client of ['managed', 'owned']) {
+        const clone = new URL('/mixed_' + client, base);
+        const [flag, file] = await browserDatabaseArgs(directory, clone);
+        expect(parseHostArguments([flag!, file!]).databaseUrlFile).toBe(file);
+        expect(await readFile(file!, 'utf8')).toBe(clone.href);
+        expect((await stat(file!)).mode & 0o777).toBe(0o600);
+      }
       const profile = async (root: string) => {
         const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', `
           import { selectConfiguration } from './owned/store.config.ts';
@@ -785,6 +800,9 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     expect(command).toContain('type=bind,src=/tmp/starter/.context/catalogue-builds,dst=/app/.context/catalogue-builds');
     // The storefront proof writes its verdicts and run manifest through a writable mount of their own.
     expect(command).toContain(`type=bind,src=/tmp/starter/${storefrontVerdictDirectory},dst=/app/${storefrontVerdictDirectory}`);
+    const negative = browserArguments('/tmp/starter', reference, 'proof', undefined, 'negative', { verdictRoot: '/tmp/negative' });
+    expect(negative).toContain(`type=bind,src=/tmp/negative,dst=/app/${storefrontVerdictDirectory}`);
+    expect(negative).not.toContain(`type=bind,src=/tmp/starter/${storefrontVerdictDirectory},dst=/app/${storefrontVerdictDirectory}`);
     expect(command.join(' ')).not.toContain('OPENLUP_STOREFRONT_PROOF_RUN');
     expect(command.join(' ')).not.toContain('OPENLUP_STOREFRONT_PURCHASE_EVIDENCE');
     for (const scaffold of [false, true]) {
