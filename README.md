@@ -20,14 +20,14 @@ boundaries, typed ports and executable contract checks.
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.12.0.
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.13.0.
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath classifications.
 The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
 
-The prepared 1.13.0 set adds the thin storefront skeleton layout
+The 1.13.0 set adds the thin storefront skeleton layout
 (`./lifecycle scaffold skeleton`, 8 consolidated `owned/` modules,
 pre-scaffolded React + Vite + SSR `owned/client/`, `_managed/` runtime
 isolation, complete typed operations, and `@experimental`
