@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
+import { createPostgresProviderPaymentControlPort, createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
 import { createPostgresPurchaseReservationPort } from '@openlup/platform/inventory';
 import { configurations } from './application/owned/store.config.ts';
 import { applyDemoSeed } from './application/installation/install.ts';
@@ -122,7 +122,30 @@ async function resumeHolds(state) {
   if (state === 'expired') await stock.expireReservations({ now: expires_at.toISOString() });
   if (state === 'released') await stock.releaseReservation({ idempotencyKey: randomUUID(), reservationId: reservation, reason: 'cancelled', now: new Date().toISOString() });
   if (state === 'held') {
+    const calls = [];
+    const paymentRail = {
+      provider: 'fixture', mode: 'test', adapter: { capabilities: { unattended: 'supported', readback: 'supported' }, readbackPort: {} },
+      controlFor(session) { calls.push('control'); return createPostgresProviderPaymentControlPort(session, config.purchase.sandbox); },
+      async readAttempt() { calls.push('read'); return null; },
+      async execute() { calls.push('execute'); throw new Error('unexpected provider execution'); },
+    };
+    await mount({ paymentRail });
+    const refused = await reply('checkout.create', accepted, key);
+    assert.deepEqual(calls, []);
+    assert.equal(refused.code, 'purchase_mode_unavailable');
+    assert.deepEqual(await counts(), interrupted);
+    // Disabling new selections still permits the original sandbox order to finish.
+    delete config.offer.purchaseSelectionVersion;
+    await mount();
     assert.equal((await exchange('checkout.create', accepted, key)).orderRef, id);
+    assert.deepEqual(await counts(), { intents: 1, declarations: 1, holds: 3 });
+    // Neither a new channel nor a provider mounted on the old channel owns a sandbox handoff.
+    for (const options of [{ paymentRail }, { paymentRail, channelKey: 'sandbox' }]) {
+      await mount(options);
+      assert.equal((await exchange('checkout.create', accepted, key)).orderRef, id);
+      assert.equal((await exchange('checkout.continuation', { action: 'resume', locale: 'en' }, key)).orderRef, id);
+    }
+    assert.deepEqual(calls, []);
     assert.deepEqual(await counts(), { intents: 1, declarations: 1, holds: 3 });
   } else {
     const answer = await reply('checkout.create', accepted, key);
@@ -240,12 +263,18 @@ async function proveRecovery() {
 }
 
 let bindings;
-try {
-  await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
+async function mount(options) {
+  server.removeAllListeners('request');
+  await bindings?.close();
   const hostUrl = new URL(fixture.runtimeUrl);
   hostUrl.searchParams.set('options', '-c lock_timeout=150ms');
-  bindings = await composeNativeBindings(hostUrl.href, createOriginPolicy(config, port), config, { current: 'fixture-only-acceptance-key-00000000000000' });
+  bindings = await composeNativeBindings(hostUrl.href, createOriginPolicy(config, port), config,
+    { current: 'fixture-only-acceptance-key-00000000000000' }, undefined, options);
   server.on('request', createApplication(bindings).listeners('request')[0]);
+}
+try {
+  await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
+  await mount();
   if (fixture.promotion) await provePromotion(fixture.promotion);
   else await proveRecovery();
 } finally {

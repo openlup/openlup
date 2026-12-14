@@ -1561,6 +1561,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     });
     expect(q2.renewalSchedule.nextTotalMinor).not.toBe(q2.totalMinor);
     await expect(page.locator('[data-regular-charge]')).toContainText(formatStarterMoney(q2.renewalSchedule.regularTotalMinor, q2.currency));
+    await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
     await expect(page.locator('[data-rosca-disclosure-text]')).toHaveText(q2.renewalNotice.renderedDisclosure);
   });
 

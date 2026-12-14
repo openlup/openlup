@@ -1314,6 +1314,123 @@ describe.sequential('installed quote proofs', () => {
     } finally { await database.teardown(); }
   }, 60_000);
 
+  it('recovers the original gross v1 acquisition acceptance once before the next renewal', async () => {
+    const database = clonedQuoteCaseFixture('supplements', false);
+    try {
+      const { ownerUrl, runtimeUrl } = await database.setup();
+      const script = String.raw`
+        import assert from 'node:assert/strict';
+        import pg from 'pg';
+        import { bindScenarioServer } from ${JSON.stringify(scenarioHelper)};
+        import { applyDemoSeed } from './application/installation/install.ts';
+        import { composeNativeBindings } from './application/host/native-composition.ts';
+        import { createOriginPolicy } from './application/host/origin-policy.ts';
+        import { configurations } from './application/owned/store.config.ts';
+        import { ensureStarterRenewalEvidence } from './application/host/acquisition-predecessors.ts';
+        import { runScheduledRenewal } from './application/host/scheduled-renewal.ts';
+        const owner = new pg.Pool({ connectionString: fixture.ownerUrl });
+        const runtime = new pg.Pool({ connectionString: fixture.runtimeUrl });
+        const { server, base, port } = await bindScenarioServer();
+        const { createApplication } = await import('./application/host/server.ts');
+        const query = pg.Client.prototype.query;
+        let bindings;
+        try {
+          const config = configurations.supplements;
+          config.renewal.enabled = true;
+          config.renewal.sandbox.initial = 'succeeded';
+          await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
+          bindings = await composeNativeBindings(fixture.runtimeUrl, createOriginPolicy(config, port), config, { current: 'fixture-only-acceptance-key-00000000000000' });
+          server.on('request', createApplication(bindings).listeners('request')[0]);
+          const call = async (operation, body) => {
+            const response = await fetch(base + '/api/actions/' + operation, { method: 'POST', headers: {
+              Origin: base, 'Content-Type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': crypto.randomUUID(),
+            }, body: JSON.stringify(body) });
+            const result = await response.json();
+            assert.equal(result.ok, true, result.code);
+            return result.value;
+          };
+          const buyer = { locale: 'en', configuration: config.id, email: 'legacy@example.test', country: config.market.country,
+            termsAccepted: true, termsRevision: config.legal.revision, acquisitionCapability: 'subscription-acquisition.v1',
+            firstName: 'Example', lastName: 'Buyer', phone: '00000', line1: '1 Example Lane', city: 'Example', postalCode: '00000',
+            cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: 56,
+              lines: ['ASTER-DAWN-60', 'ASTER-NOON-60'].map(sku => ({ sku, quantity: 1 })) } };
+          const purchaseFor = async input => {
+            const view = await call('offer.validate', input);
+            const { orderRef, token } = await call('checkout.create', { ...input, ...view.renewalNotice,
+              quoteAcceptance: view.quoteAcceptance, expectedTotal: view.expectedTotal });
+            assert.equal((await call('payment.simulate', { orderRef, token, outcome: 'captured' })).renewalAttachment, 'complete');
+            const { rows: [purchase] } = await owner.query("SELECT o.id, o.metadata, s.id AS subscription, s.next_cycle_at AS due " +
+              "FROM public.commerce_orders o JOIN public.subscription_activations a ON a.order_id=o.id " +
+              "JOIN public.subscriptions s ON s.id=a.subscription_id WHERE o.id=$1", [orderRef]);
+            // Reproduce an active paid subscription with no secondary acceptance.
+            assert.equal((await owner.query("DELETE FROM public.subscription_terms_acceptances WHERE order_id=$1", [orderRef])).rowCount, 1);
+            return purchase;
+          };
+          // Use the previous starter's input to the native writer so the real draft
+          // receipt and both immutable snapshots carry the same original notice.
+          pg.Client.prototype.query = function (sql, ...args) {
+            if (typeof sql === 'string' && sql.includes('SELECT public.commerce_create_promoted_order_draft_with_outbox(')) {
+              const values = args[0], snapshot = JSON.parse(values[1]), draft = JSON.parse(values[2]);
+              const context = snapshot.quote.context;
+              delete context.renewalScheduleRevision;
+              delete context.renewalLegalRevision;
+              context.termsDisclosure.disclosureVersion = 'rosca-arl-v1:legacy';
+              context.termsDisclosure.renderedDisclosure = 'Automatic renewal terms: your subscription renews automatically every 56 days until canceled. Recurring total: XTS 63.84 (taxes included). You authorize recurring charges until you cancel online anytime before your next charge at /account#subscriptions.';
+              values[1] = JSON.stringify(snapshot);
+              values[2] = JSON.stringify({ ...draft, context });
+            }
+            return query.call(this, sql, ...args);
+          };
+          const { id, metadata, subscription, due } = await purchaseFor(buyer);
+          pg.Client.prototype.query = query;
+          const check = () => ensureStarterRenewalEvidence(runtime, subscription);
+          const receipts = async () => (await owner.query("SELECT subscription_id, disclosure_version, rendered_disclosure, pricing_mode, accepted_at FROM public.subscription_terms_acceptances WHERE order_id=$1", [id])).rows;
+          const context = metadata.quoteSnapshot.quote.context;
+          assert.ok(context.acquisitionTerms.sourcePromotionId);
+          const original = context.termsDisclosure;
+          assert.equal(original.disclosureVersion, 'rosca-arl-v1:legacy');
+          await owner.query("UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,'{quoteSnapshot,quote,context,termsDisclosure,renderedDisclosure}',to_jsonb('changed'::text)) WHERE id=$1", [id]);
+          assert.equal(await check(), 'subscription_disclosure_required', 'a conflicting draft receipt must defer the charge');
+          assert.deepEqual(await receipts(), []);
+          await owner.query("UPDATE public.commerce_orders SET metadata=metadata #- '{quoteSnapshot,quote,context,termsDisclosure}' WHERE id=$1", [id]);
+          assert.equal(await check(), 'subscription_disclosure_required');
+          assert.deepEqual(await receipts(), []);
+          await owner.query("UPDATE public.commerce_orders SET metadata=$2 WHERE id=$1", [id, metadata]);
+          assert.deepEqual(await Promise.all([check(), check()]), [null, null]);
+          assert.deepEqual(await receipts(), [{ subscription_id: subscription, disclosure_version: original.disclosureVersion,
+            rendered_disclosure: original.renderedDisclosure, pricing_mode: original.pricingMode, accepted_at: new Date(original.acceptedAt) }]);
+          const run = async () => (await runScheduledRenewal(fixture.runtimeUrl, config, {
+            now: () => new Date(+due + 1000).toISOString(), diagnostics: true,
+          })).diagnostics;
+          assert.equal((await run()).updated, 1);
+          assert.equal((await run()).state, 'idle');
+          assert.equal((await receipts()).length, 1);
+          const renewal = await owner.query("SELECT i.amount_minor::int AS amount FROM public.subscription_cycles c " +
+            "JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id JOIN public.commerce_settlement_intents i ON i.order_id=o.id " +
+            "WHERE c.subscription_id=$1 AND c.scheduled_at=$2 AND i.status='settled'", [subscription, due]);
+          assert.deepEqual(renewal.rows, [{ amount: 7392 }]);
+          await owner.query("UPDATE public.subscription_terms_acceptances SET accepted_at=accepted_at+interval '1 second' WHERE order_id=$1", [id]);
+          const conflict = await receipts();
+          assert.equal(await check(), 'subscription_disclosure_mismatch');
+          assert.deepEqual(await receipts(), conflict);
+
+          const current = await purchaseFor({ ...buyer, email: 'current@example.test' });
+          assert.ok(current.metadata.quoteSnapshot.quote.context.renewalScheduleRevision);
+          assert.equal(await ensureStarterRenewalEvidence(runtime, current.subscription), 'subscription_disclosure_required');
+          assert.equal((await owner.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1", [current.id])).rowCount, 0);
+        } finally {
+          pg.Client.prototype.query = query;
+          server.close();
+          await Promise.all([bindings?.close(), owner.end(), runtime.end()]);
+        }
+      `;
+      execFileSync(process.execPath, ['--input-type=module', '-', '--configuration', 'supplements'], {
+        cwd: consumer, input: 'const fixture = ' + JSON.stringify({ ownerUrl, runtimeUrl }) + ';\n' + script,
+        stdio: ['pipe', 'pipe', 'inherit'], timeout: 20_000,
+      });
+    } finally { await database.teardown(); }
+  }, 60_000);
+
   it.each([1, 2])('checks out and replays the installed derived quote without a stored subscription price (cart v%i)', async version => {
     const database = clonedQuoteCaseFixture('coffee', false);
     try {

@@ -16238,7 +16238,7 @@
     },
     {
       "path": "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
-      "sha256": "097e1664ba12789ca9c9a6d9bb42ab3ee8f941017f06c3df21b8dff81cf87b33",
+      "sha256": "28143f714cda5cca67d26cb03b1299ebcfdb950aa9db6562af87e67d806f9497",
       "functions": [
         {
           "signature": "public.commerce_create_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
@@ -16273,7 +16273,7 @@
         {
           "signature": "public.subscription_renewal_registration__purchase_selection(public.commerce_orders,jsonb)",
           "beforeSha256": null,
-          "afterSha256": "d1093c0ac29e955e92a4e9977e7c73db68bfdf3b730b9318f122a83d03de48c5"
+          "afterSha256": "a6747603429083f183019ce7856ecfc19f001c6c02cec4855474a536fd3f6913"
         }
       ]
     }

@@ -319,6 +319,13 @@ A paid order with `activationPending: true` still needs its subscription
 attached. Show that activation is pending and read the same order again.
 Do not start a second payment.
 
+On older starter promotions, the original paid sandbox order may hold the
+only copy of the buyer's acceptance. Before renewing a gross-price plan,
+the worker can restore that record from the matching accepted draft. It
+keeps the original notice and timestamp. A missing acceptance on a new
+plan or a conflict with the saved notice blocks renewal. Check the original
+order before retrying. Never substitute the current notice.
+
 ## Use typed operations
 
 If your starter provides a typed operation map, it covers `offer.validate`,

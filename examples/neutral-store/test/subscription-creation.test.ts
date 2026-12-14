@@ -162,14 +162,14 @@ test('a marked purchase cannot finish attaching without the correct accepted sch
 });
 
 test('reconciliation inspects only this subscription and keeps unrelated legacy purchases eligible', async () => {
-  const { readStarterRenewalIssue } = await import('../host/acquisition-predecessors.ts');
-  const original = { order_id: orderId, client_id: clientId, channel_key: 'demo-provider',
+  const { ensureStarterRenewalEvidence } = await import('../host/acquisition-predecessors.ts');
+  const original = { order_id: orderId, client_id: clientId, subscription_id: subscriptionId, versioned: false, channel_key: 'demo-provider',
     settlement_channel_key: 'demo-provider', disclosure, tax_included: true };
   const saved = [{ orderId, clientId, subscriptionId, ...disclosure }];
-  const check = (row: unknown, acceptances: unknown[] = saved) => readStarterRenewalIssue({ async query(sql: string, values: unknown[]) {
+  const check = (row: unknown, acceptances: unknown[] = saved) => ensureStarterRenewalEvidence({ async query(sql: string, values: unknown[]) {
     assert.match(sql, /^SELECT /u);
     if (sql.includes('subscription_terms_acceptance_list')) {
-      assert.deepEqual(values, [clientId, orderId, subscriptionId]);
+      assert.deepEqual(values, [clientId, orderId, null]);
       return { rows: [{ rows: acceptances }] };
     }
     assert.deepEqual(values, [subscriptionId]);
@@ -189,6 +189,12 @@ test('reconciliation inspects only this subscription and keeps unrelated legacy 
   assert.equal(await check({ ...original, disclosure: null, tax_included: false }, []), 'subscription_disclosure_required');
   assert.equal(await check({ ...original, settlement_channel_key: 'sandbox' }), 'starter_subscription_settlement_mismatch');
   assert.equal(await check(original, []), 'subscription_disclosure_required');
+  assert.equal(await check(original, [{ ...saved[0], subscriptionId: '00000000-0000-4000-8000-000000000004' }]), 'subscription_disclosure_mismatch');
+  assert.equal(await check({ ...original, disclosure: null, has_evidence: true }, []), 'subscription_disclosure_required');
+  for (const invalid of [{ disclosureVersion: 'rosca-arl-v1:' }, { acceptedAt: '2024-01-02' }, { renderedDisclosure: 'a'.repeat(65_537) }]) {
+    const malformed = { ...disclosure, disclosureVersion: 'rosca-arl-v1:old', ...invalid };
+    assert.equal(await check({ ...original, disclosure: malformed }, []), 'subscription_disclosure_required');
+  }
   assert.equal(await check(original, [{ ...saved[0], renderedDisclosure: 'Changed' }]), 'subscription_disclosure_mismatch');
   assert.equal(await check(original, [{ ...saved[0], acceptedAt: new Date(1).toISOString() }]), 'subscription_disclosure_mismatch');
 });

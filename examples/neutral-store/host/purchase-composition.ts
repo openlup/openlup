@@ -76,12 +76,15 @@ type QuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
 async function readOwnedDraft(db: PoolClient, key: string, clientId: string | null, email: string, channelKey = 'sandbox') {
   return (await db.query<{
     id: string; client_id: string; status: string; total_amount_minor: number; currency_code: string;
-    owned: boolean; snapshot: QuoteSnapshot; completed: boolean; submit: unknown; fingerprint: string;
+    owned: boolean; snapshot: QuoteSnapshot; sandbox_only: boolean; completed: boolean; submit: unknown; fingerprint: string;
   }>(`SELECT o.id,o.client_id,o.status,o.total_amount_minor,o.currency_code,
     ($2::uuid IS NOT NULL AND c.id=$2 OR $2::uuid IS NULL AND lower(btrim(c.email))=$3) AS owned,
     o.metadata->'quoteSnapshot' AS snapshot,o.metadata->'catalogAdmissionSubmit' AS submit,r.request_fingerprint AS fingerprint,
-    EXISTS (SELECT 1 FROM public.commerce_settlement_intents i WHERE i.order_id=o.id AND i.channel_key=$4) AS completed
+    purchase.sandbox_only,
+    EXISTS (SELECT 1 FROM public.commerce_settlement_intents i WHERE i.order_id=o.id
+      AND i.channel_key=CASE WHEN purchase.sandbox_only THEN 'sandbox' ELSE $4 END) AS completed
     FROM public.commerce_order_draft_receipts r JOIN public.commerce_orders o ON o.id=r.order_id
+    CROSS JOIN LATERAL (SELECT o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' IS NOT NULL AS sandbox_only) purchase
     LEFT JOIN public.clients c ON c.id=o.client_id WHERE r.idempotency_key=$1`, [key, clientId, email, channelKey])).rows[0];
 }
 
@@ -333,6 +336,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         if (stored && continuable(context.commandKey) && submitDigest !== stored.submitDigest) return await changed(priorOrder);
         await draftSession.query('SELECT public.catalog_admission_replay_order_draft($1,$2,$3,$4)',
           [key, priorOrder.client_id, checkoutLane, priorOrder.submit === null ? priorOrder.fingerprint : submitDigest]);
+        // A retained v2 receipt survives a host change. Only the sandbox can finish opening its intent.
+        if (priorOrder.sandbox_only && !priorOrder.completed && !quoteOptions.sandboxWrites) return refused('purchase_mode_unavailable');
       } else {
         if (offer.selection && (!quoteOptions.sandboxWrites || context.config.offer.purchaseSelectionVersion !== 2)) {
           return refused('purchase_mode_unavailable');
@@ -394,7 +399,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         if (issued.refusal) return issued.refusal;
         const paymentHandoff = await readActiveCardHandoff(
           db,
-          paymentRail,
+          priorOrder.sandbox_only ? undefined : paymentRail,
           priorOrder.id,
           priorOrder.client_id,
           Number(priorOrder.total_amount_minor),
@@ -715,7 +720,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (issued.refusal) return issued.refusal;
       const paymentHandoff = await readActiveCardHandoff(
         session,
-        paymentRail,
+        order.sandbox_only ? undefined : paymentRail,
         order.id,
         order.client_id,
         Number(order.total_amount_minor),

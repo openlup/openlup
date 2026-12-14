@@ -134,6 +134,12 @@ separately priced bundles, tax-exclusive mixed orders, per-item refunds and
 live payment adapters remain outside it. Use the original cart for single-mode
 stores. Remove `purchaseSelectionVersion` to stop new v2 purchases. Keep the
 migration, accepted orders, payment recovery and renewal worker in place.
+An accepted sandbox order stays on that payment channel. If you switch
+providers, you can still read a completed order. To resume an unpaid v2
+order, restore the original sandbox and retry with the same request and key.
+The host refuses a new payment on a different channel with
+`purchase_mode_unavailable`.
+
 An older owned client needs a manual merge of the updated templates before
 it can present a v2 review.
 

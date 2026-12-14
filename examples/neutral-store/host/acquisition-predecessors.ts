@@ -9,7 +9,7 @@ import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contr
 import { parseShippingTerms, resolveThresholdShipping, type ShippingTerms } from '@openlup/platform/shipping';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { isPurchaseSelection, type PurchaseSelection } from '../shared/offer.ts';
-import { ROSCA_DISCLOSURE_VERSION_PREFIX } from '../shared/rosca-disclosure.ts';
+import { MAX_DISCLOSURE_BYTES, ROSCA_DISCLOSURE_VERSION_PREFIX, utf8ByteLength } from '../shared/rosca-disclosure.ts';
 
 type AcceptedQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
 
@@ -145,15 +145,46 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string) 
   };
 }
 
-/** Trusted host diagnostic for one starter agreement. Return a reason only, never provider or buyer data.
+// Before renewal schedules, a paid starter promotion kept the accepted notice
+// on the draft but skipped the separate acceptance when attaching the plan.
+// Only project that receipt if the immutable draft and completed purchase agree.
+async function hasLegacyAcquisitionReceipt(db: NativeCheckoutQuery, subscriptionId: string,
+  orderId: string, original: StoredTermsDisclosure) {
+  const prefix = `${ROSCA_DISCLOSURE_VERSION_PREFIX}:`;
+  if (!original.disclosureVersion.startsWith(prefix) || !original.disclosureVersion.slice(prefix.length).trim()
+    || original.disclosureVersion !== original.disclosureVersion.trim() || original.disclosureVersion.length > 128
+    || utf8ByteLength(original.renderedDisclosure) > MAX_DISCLOSURE_BYTES
+    || new Date(original.acceptedAt).toISOString() !== original.acceptedAt) return false;
+  const { rows } = await db.query(`SELECT 1 FROM public.commerce_orders o
+    JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
+    JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+    JOIN public.commerce_order_draft_receipts r ON r.order_id=o.id
+    CROSS JOIN LATERAL (SELECT o.metadata#>'{quoteSnapshot,quote,context}' AS context,
+      public.subscription_renewal_purchase_terms(a.subscription_id) AS retained) purchase
+    WHERE a.subscription_id=$1::uuid AND o.id=$2::uuid AND a.state='active'
+      AND o.status IN ('paid','fulfillment_pending','fulfilled') AND i.status='settled' AND i.channel_key='sandbox'
+      AND r.invalidated_at IS NULL AND r.response_payload#>>'{orderDraft,orderId}'='order_'||o.id::text
+      AND r.response_payload#>>'{orderDraft,idempotencyKey}'=r.idempotency_key
+      AND r.response_payload#>'{orderDraft,quoteSnapshot}'=o.metadata->'quoteSnapshot'
+      AND r.request_fingerprint=md5((o.metadata->'quoteSnapshot')::text||'|'||(o.metadata->'orderDraftSnapshot')::text||'|'||o.client_id::text)
+      AND context=o.metadata#>'{orderDraftSnapshot,context}' AND context->>'mode'='subscription'
+      AND NOT (context ? 'purchaseSelection') AND context->'termsDisclosure'=$3::jsonb
+      AND retained->>'acquisitionRef'=context#>>'{acquisitionTerms,sourcePromotionId}'
+      AND retained->'renewalTerms'=context->'starterRenewalTerms'
+      AND jsonb_typeof(retained#>'{renewalTerms,starterPack}')='object'`, [subscriptionId, orderId, JSON.stringify(original)]);
+  return rows.length === 1;
+}
+
+/** Defer a charge when purchase evidence conflicts. Repair a missing legacy receipt only from the accepted draft.
  * The catalogue also contains imported subscriptions with no starter checkout contract. */
-export async function readStarterRenewalIssue(db: NativeCheckoutQuery, subscriptionId: string) {
-  const { rows: [purchase] } = await db.query(`SELECT a.order_id, a.client_id, i.channel_key, t.settlement_channel_key,
+export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subscriptionId: string) {
+  const { rows: [purchase] } = await db.query(`SELECT a.order_id, a.client_id, a.subscription_id, i.channel_key, t.settlement_channel_key,
       o.metadata#>'{quoteSnapshot,quote,context,termsDisclosure}' AS disclosure,
       o.metadata#>'{quoteSnapshot,quote,context,renewalScheduleRevision}' AS schedule,
       o.metadata#>'{quoteSnapshot,quote,context,renewalLegalRevision}' AS legal,
       (o.metadata#>'{quoteSnapshot,quote,context}') ?| ARRAY['renewalScheduleRevision','renewalLegalRevision'] AS versioned,
-      (o.metadata#>'{quoteSnapshot,quote,context}') ? 'termsDisclosure' AS has_evidence,
+      ((o.metadata#>'{quoteSnapshot,quote,context}') ? 'termsDisclosure'
+        OR (o.metadata#>'{orderDraftSnapshot,context}') ? 'termsDisclosure') AS has_evidence,
       o.metadata#>'{quoteSnapshot,quote,taxIncluded}' AS tax_included
     FROM public.subscription_activations a JOIN public.commerce_orders o ON o.id=a.order_id
     LEFT JOIN public.commerce_settlement_intents i ON i.order_id=a.order_id
@@ -165,11 +196,15 @@ export async function readStarterRenewalIssue(db: NativeCheckoutQuery, subscript
   const issue = disclosureIssue(original, purchase.tax_included === false ? 'net_fixed' : 'gross_fixed',
     purchase.versioned === true, purchase.schedule, purchase.legal, purchase.has_evidence === true);
   if (issue || !original) return issue;
-  const [saved] = await listSubscriptionTermsAcceptances(db, {
-    clientId: String(purchase.client_id), orderId: String(purchase.order_id), subscriptionId,
-  });
+  const identity = { clientId: String(purchase.client_id), orderId: String(purchase.order_id) };
+  let [saved] = await listSubscriptionTermsAcceptances(db, identity);
+  if (!saved && purchase.versioned === false && purchase.tax_included === true
+    && await hasLegacyAcquisitionReceipt(db, subscriptionId, identity.orderId, original)) {
+    saved = await recordSubscriptionTermsAcceptance(db, { ...identity, subscriptionId, ...original });
+  }
   if (!saved) return 'subscription_disclosure_required';
-  return original.disclosureVersion === saved.disclosureVersion && original.renderedDisclosure === saved.renderedDisclosure
+  return saved.subscriptionId === purchase.subscription_id
+    && original.disclosureVersion === saved.disclosureVersion && original.renderedDisclosure === saved.renderedDisclosure
     && original.pricingMode === saved.pricingMode && Date.parse(original.acceptedAt) === Date.parse(saved.acceptedAt)
     ? null : 'subscription_disclosure_mismatch';
 }

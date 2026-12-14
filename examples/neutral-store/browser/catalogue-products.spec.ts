@@ -28,6 +28,9 @@ import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 
 const owned = Boolean(readClientUnit());
 const prefix = owned ? 'owned client: ' : '';
+const cartVariant = (page: Page, name: string) => owned
+  ? page.getByText(name, { exact: true }).first()
+  : page.getByRole('heading', { name, exact: true });
 const slug = 'published-article';
 const title = 'Published article';
 const finishes = Array.from({ length: 25 }, (_, index) => `finish-${String(index + 1).padStart(2, '0')}`);
@@ -337,7 +340,7 @@ for (const width of [320, 1280]) {
     ]);
     const quote = await quoted.json();
     const variant = wanted.title + ' · ' + wanted.sku;
-    await expect(page.getByText(variant, { exact: true }).first(), step('cart_heading')).toBeVisible();
+    await expect(cartVariant(page, variant), step('cart_heading')).toBeVisible();
     await expect(page.getByRole('spinbutton'), step('cart_quantity')).toHaveValue(String(item.minQuantity));
     labelled('cart_quote', () => assertQuote(quote, wanted));
     const summary = owned ? page.locator('.summary') : page.getByRole('complementary', { name: copy[locale].boxSummary });
@@ -365,7 +368,7 @@ for (const width of [320, 1280]) {
       await page.reload();
       await expect(page).toHaveURL(base + routes.cart[locale]);
       await expect(summary).toBeVisible();
-      await expect(page.getByText(variant, { exact: true }).first()).toBeVisible();
+      await expect(cartVariant(page, variant)).toBeVisible();
 
       // An already expired answer cannot open checkout. Refresh recovers in place.
       const quotePath = '**/api/actions/offer.validate';
@@ -454,7 +457,7 @@ test(prefix + 'published one_time purchase, admin reprice with buyer reconfirmat
     await page.locator('.product-detail button').click();
     const served = await page.goto(base + routes.cart[locale]);
     expect(served?.headers()[clientBuildHeader]).toMatch(owned ? /^owned:sha256:/u : /^managed:sha256:/u);
-    await expect(page.getByText(wanted.title + ' · ' + wanted.sku, { exact: true }).first()).toBeVisible();
+    await expect(cartVariant(page, wanted.title + ' · ' + wanted.sku)).toBeVisible();
     const reviewed = owned ? null : page.waitForResponse(isCheckoutReview);
     await page.locator('[data-openlup-action="proceed_to_checkout"]').click();
     if (reviewed) expect((await (await reviewed).json()).ok).toBe(true);

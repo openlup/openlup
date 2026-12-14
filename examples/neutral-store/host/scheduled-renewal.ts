@@ -22,7 +22,7 @@ import type { RenewalFailureHandoffPort } from '@openlup/platform/subscriptions/
 import { createPostgresRenewalReservationPort } from '@openlup/platform/inventory';
 import type { StoreConfig } from '../shared/config.ts';
 import { assertRenewalConfig, assertSubscriptionCare } from '../shared/renewal-config.ts';
-import { readStarterRenewalIssue } from './acquisition-predecessors.ts';
+import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createPaidMailHost } from './paid-mail.ts';
@@ -246,7 +246,7 @@ export async function runScheduledRenewal(
       afterRun: renewalPolicy,
       native: {
         executor: pool,
-        initialPurchaseIssue: subscriptionId => readStarterRenewalIssue(pool, subscriptionId),
+        initialPurchaseIssue: subscriptionId => ensureStarterRenewalEvidence(pool, subscriptionId),
         withTransaction,
         codec,
         settlement: db => createPostgresRenewalSettlementPort(db, codec, withTransaction),

@@ -178,6 +178,10 @@ it.each([
   const { at, fingerprint } = await settle(orderId, input.key, 190);
   const line = { lineOrdinal: ordinal, sku: recurring.sku, quantity: 1, unitAmountMinor: 90 };
   const facts = renewalFacts(at, [line]);
+  const addedTerms = { version: "native.renewal-terms.v1",
+    shippingTerms: { version: "shipping-threshold.v1", currency: "XXX", flatMinor: 30, freeThresholdMinor: 90 } };
+  await expect(registerRenewal(env.runtime, registrationParents[1], orderId, { ...facts, renewalTerms: addedTerms }))
+    .rejects.toMatchObject({ message: "subscription_renewal_purchase_selection_mismatch" });
   const wrongTerms = { version: "native.renewal-terms.v1", linePricing: [{ sku: line.sku, quantity: line.quantity,
     unitAmountMinor: line.unitAmountMinor, isAddon: false, quoteLine: input.draft.lines[2 - ordinal] }] };
   await expect(registerRenewal(env.runtime, registrationParents[1], orderId, { ...facts, renewalTerms: wrongTerms }))
@@ -193,6 +197,33 @@ function renewalFacts(at: string, lines: { lineOrdinal: number; sku: string; qua
     payerAccountRef: null, methodRef: "sandbox:method", methodEvidenceRef: "sandbox:evidence", stockSourceKey: "checkout-stock",
     templateId: "checkout-template", cadenceDays: 28, currency: "XXX", lines, shippingAmountMinor: 0, acquisitionRef: null };
 }
+
+it.each([[150, 30], [90, 0]])("binds renewal shipping at the paid threshold of %i", async (freeThresholdMinor, shippingAmountMinor) => {
+  const input = purchase([recurring, once]);
+  const shippingTerms = { version: "shipping-threshold.v1", currency: "XXX", flatMinor: 30, freeThresholdMinor };
+  Object.assign(input.draft.context, { shippingTerms });
+  const { orderId } = await submit(input);
+  const { at, fingerprint } = await settle(orderId, input.key, 190);
+  const facts = renewalFacts(at, [{ lineOrdinal: 1, sku: recurring.sku, quantity: 1, unitAmountMinor: 90 }]);
+  const renewalTerms = { version: "native.renewal-terms.v1", shippingTerms };
+  const valid = { ...facts, renewalTerms, shippingAmountMinor };
+  const mismatch = { code: "22023", message: "subscription_renewal_purchase_selection_mismatch" };
+  for (const parent of registrationParents) {
+    await expect(registerRenewal(env.runtime, parent, orderId, facts)).rejects.toMatchObject(mismatch);
+  }
+  for (const invalid of [{ ...valid, shippingAmountMinor: 30 - shippingAmountMinor },
+    { ...valid, renewalTerms: { ...renewalTerms, shippingTerms: { ...shippingTerms, freeThresholdMinor: freeThresholdMinor - 1 } } }]) {
+    await expect(registerRenewal(env.runtime, registrationParents[1], orderId, invalid)).rejects.toMatchObject(mismatch);
+  }
+  const subscriptionId = await activate(orderId, input.key, fingerprint, valid);
+  await expect(transaction(env.owner, async db => {
+    await db.query("UPDATE public.subscription_renewal_attachments SET purchase_facts=$2 WHERE order_id=$1", [orderId, facts]);
+    await db.query("SELECT public.subscription_complete_renewal_attachment($1)", [orderId]);
+  })).rejects.toMatchObject(mismatch);
+  expect(await createPostgresPurchaseRenewalWriter(env.runtime).complete(orderId)).toMatchObject({ subscriptionId, replayed: false });
+  expect((await env.runtime.query("SELECT public.subscription_renewal_purchase_terms($1) AS terms", [subscriptionId])).rows[0].terms)
+    .toMatchObject({ renewalTerms, shippingAmountMinor });
+});
 
 async function assertAttachment(orderId: string, key: string, fingerprint: string,
   facts: ReturnType<typeof renewalFacts>, ordinal: number) {

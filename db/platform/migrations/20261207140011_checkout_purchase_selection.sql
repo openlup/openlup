@@ -91,6 +91,9 @@ DECLARE
   expected_lines jsonb;
   expected_pricing jsonb;
   actual_pricing jsonb;
+  shipping_terms jsonb:=draft#>'{context,shippingTerms}';
+  recurring_subtotal numeric;
+  expected_shipping numeric;
 BEGIN
   SELECT * INTO receipt FROM public.commerce_order_draft_receipts WHERE order_id=p_order.id;
   IF selection IS NULL AND receipt.response_payload#>'{orderDraft,quoteSnapshot,quote,context,purchaseSelection}' IS NULL THEN
@@ -101,6 +104,7 @@ BEGIN
     OR receipt.request_fingerprint IS DISTINCT FROM md5(snapshot::text||'|'||draft::text||'|'||coalesce(p_order.client_id::text,''))
     OR draft#>'{totals,totalGross}' IS DISTINCT FROM jsonb_build_object('amountMinor',p_order.total_amount_minor,'currency',p_order.currency_code)
     OR p_facts->>'currency' IS DISTINCT FROM p_order.currency_code
+    OR p_facts#>'{renewalTerms,shippingTerms}' IS DISTINCT FROM shipping_terms
     OR p_facts->'cadenceDays' IS DISTINCT FROM selection#>'{subscription,cadenceDays}'
     OR public.catalog_order_evidence_v2(p_order.id,p_order.metadata,p_order.catalog_acceptance,false) IS NULL
     OR ((selection->'lines') @> '[{"mode":"one_time"}]'::jsonb AND (
@@ -114,10 +118,23 @@ BEGIN
     jsonb_agg(jsonb_build_object('lineOrdinal',ordinal,'sku',item->'sku','quantity',item->'quantity',
       'unitAmountMinor',line#>'{unitPriceGross,amountMinor}') ORDER BY ordinal) FILTER (WHERE item->>'mode'='subscription'),
     jsonb_agg(jsonb_build_object('sku',item->'sku','quantity',item->'quantity','unitAmountMinor',line#>'{unitPriceGross,amountMinor}',
-      'quoteLine',line) ORDER BY ordinal) FILTER (WHERE item->>'mode'='subscription')
-  INTO source_lines,expected_lines,expected_pricing
+      'quoteLine',line) ORDER BY ordinal) FILTER (WHERE item->>'mode'='subscription'),
+    sum((item->>'quantity')::numeric * (line#>>'{unitPriceGross,amountMinor}')::numeric) FILTER (WHERE item->>'mode'='subscription')
+  INTO source_lines,expected_lines,expected_pricing,recurring_subtotal
   FROM jsonb_array_elements(selection->'lines') WITH ORDINALITY AS selected(item,ordinal)
   JOIN jsonb_array_elements(draft->'lines') WITH ORDINALITY AS priced(line,ordinal) USING (ordinal);
+
+  -- Flat shipping and the acquisition writer retain the paid charge. Otherwise
+  -- only recurring items count towards the accepted free shipping threshold.
+  expected_shipping:=CASE
+    WHEN shipping_terms IS NULL OR jsonb_typeof(draft#>'{context,acquisitionTerms}')='object' THEN
+      coalesce((draft#>>'{totals,shippingGross,amountMinor}')::numeric,0)
+        - coalesce((draft#>>'{totals,shippingDiscountGross,amountMinor}')::numeric,0)
+    WHEN recurring_subtotal >= (shipping_terms->>'freeThresholdMinor')::numeric THEN 0
+    ELSE (shipping_terms->>'flatMinor')::numeric END;
+  IF p_facts->'shippingAmountMinor' IS DISTINCT FROM to_jsonb(expected_shipping) THEN
+    RAISE EXCEPTION 'subscription_renewal_purchase_selection_mismatch' USING ERRCODE='22023';
+  END IF;
 
   -- The promoted writer may split a source into two effective prices. Reassemble
   -- only that source, without duplicating its VAT allocation or grouping by SKU alone.
