@@ -22,7 +22,11 @@ export async function runOutboxDispatchWorker(deps: {
 }): Promise<OutboxDispatchRunResult> {
   const { result } = await runOutboxDrainLoop({
     store: deps.store,
-    claimBatch: (input) => deps.store.claimBatch(input),
+    admissionGuarded: false,
+    claimBatch: async (input) => {
+      const rows = await deps.store.claimBatch(input);
+      return rows.length === 0 ? { kind: "empty" } : { kind: "claimed", rows };
+    },
     registry: deps.registry,
     config: deps.config,
     knownEventTypes: deps.knownEventTypes,

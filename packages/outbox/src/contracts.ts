@@ -37,6 +37,12 @@ export interface OutboxStore {
   ): Promise<number>;
 }
 
+/** @experimental Atomic outcome of admitting and claiming one aggregate batch in a short transaction. */
+export type OutboxBatchClaimOutcome =
+  | { kind: "claimed"; rows: OutboxEventRow[] }
+  | { kind: "empty" }
+  | { kind: "refused"; reason: string };
+
 /** @experimental Aggregate-scoped outbox store port; leaves `OutboxStore` untouched. */
 export interface AggregateOutboxStore
   extends Pick<OutboxStore, "markProcessed" | "markFailed" | "releaseUnprocessed"> {
@@ -49,16 +55,25 @@ export interface AggregateOutboxStore
     visibilitySeconds: number;
     maxAttempts: number;
   }): Promise<OutboxEventRow[]>;
+  /**
+   * Atomically checks operational admission (e.g., pause or runtime identity) and
+   * claims the next aggregate batch within one committed transaction before handler I/O.
+   */
+  admitAndClaimAggregateBatch?(input: {
+    aggregateType: string;
+    aggregateId: string;
+    eventTypes: readonly string[];
+    knownEventTypes?: readonly string[];
+    batchSize: number;
+    visibilitySeconds: number;
+    maxAttempts: number;
+  }): Promise<OutboxBatchClaimOutcome>;
 }
 
-/** @experimental Per-batch admission verdict evaluated before each claimed batch. */
-export type OutboxDrainAdmission =
-  | { allowed: true }
-  | { allowed: false; reason: string };
-
-/** @experimental Dispatch result returned by `runImmediateAggregateDrain` with batch-boundary admission status. */
+/** @experimental Dispatch result returned by `runImmediateAggregateDrain` with actual batch-admission telemetry. */
 export interface ImmediateAggregateDrainResult extends OutboxDispatchRunResult {
   admissionChecked: boolean;
+  admissionChecks: number;
   admissionReason?: string;
 }
 

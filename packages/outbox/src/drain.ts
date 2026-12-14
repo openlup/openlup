@@ -1,9 +1,9 @@
 import { executeHandler } from "./trace.js";
 import type {
   Clock,
+  OutboxBatchClaimOutcome,
   OutboxDispatchConfig,
   OutboxDispatchRunResult,
-  OutboxDrainAdmission,
   OutboxEventRow,
   OutboxHandlerRegistry,
   OutboxLogger,
@@ -46,11 +46,11 @@ export interface OutboxDrainLoopInput {
     batchSize: number;
     visibilitySeconds: number;
     maxAttempts: number;
-  }) => Promise<OutboxEventRow[]>;
+  }) => Promise<OutboxBatchClaimOutcome>;
   registry: OutboxHandlerRegistry;
   config: OutboxDispatchConfig;
   knownEventTypes?: readonly string[];
-  beforeBatchClaim?: () => Promise<OutboxDrainAdmission> | OutboxDrainAdmission;
+  admissionGuarded?: boolean;
   continueOnProgress?: boolean;
   diagnostics?: OutboxQueueDiagnostics;
   clock?: Clock;
@@ -60,7 +60,7 @@ export interface OutboxDrainLoopInput {
 
 export async function runOutboxDrainLoop(
   deps: OutboxDrainLoopInput,
-): Promise<{ result: OutboxDispatchRunResult; admissionReason?: string }> {
+): Promise<{ result: OutboxDispatchRunResult; admissionChecks: number; admissionReason?: string }> {
   const { store, registry, config } = deps;
   const suppliedLogger = deps.logger ?? console;
   const log = (method: "warn" | "error", args: unknown[]): void => {
@@ -95,8 +95,9 @@ export async function runOutboxDrainLoop(
   const finish = async (input: {
     skipped: boolean;
     reason?: string;
+    admissionChecks?: number;
     admissionReason?: string;
-  }): Promise<{ result: OutboxDispatchRunResult; admissionReason?: string }> => {
+  }): Promise<{ result: OutboxDispatchRunResult; admissionChecks: number; admissionReason?: string }> => {
     let queue: Record<string, unknown> | undefined;
     if (!input.skipped && deps.diagnostics) {
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -129,6 +130,7 @@ export async function runOutboxDrainLoop(
         discardedEventIds,
         ...(queue !== undefined ? { queue } : {}),
       },
+      admissionChecks: input.admissionChecks ?? 0,
       ...(input.admissionReason !== undefined ? { admissionReason: input.admissionReason } : {}),
     };
   };
@@ -173,13 +175,14 @@ export async function runOutboxDrainLoop(
 
   const allowlist = [...registry.keys()];
   if (allowlist.length === 0) {
-    return finish({ skipped: true, reason: "outbox_registry_empty" });
+    return finish({ skipped: true, reason: "outbox_registry_empty", admissionChecks: 0 });
   }
 
   const snoozeScope = config.snoozeScope ?? "all";
   const snoozedEventTypes = new Set<string>();
   const seen = new Set<string>();
   let circuitBroken = false;
+  let admissionChecks = 0;
   let admissionReason: string | undefined;
 
   drain: while (clock.now() - startedAt < config.softBudgetMs) {
@@ -191,14 +194,6 @@ export async function runOutboxDrainLoop(
       break;
     }
 
-    if (deps.beforeBatchClaim) {
-      const admission = await deps.beforeBatchClaim();
-      if (!admission.allowed) {
-        admissionReason = admission.reason.trim() || "admission_refused";
-        break;
-      }
-    }
-
     // In event_type scope, omit snoozed types from knownEventTypes too so
     // outbox_claim_batch's per-aggregate ordering barrier never lets a newer
     // event on the same aggregate overtake an older snoozed event.
@@ -206,13 +201,21 @@ export async function runOutboxDrainLoop(
       ? deps.knownEventTypes
       : deps.knownEventTypes.filter((eventType) => !snoozedEventTypes.has(eventType));
 
-    const claimed = await deps.claimBatch({
+    const outcome = await deps.claimBatch({
       eventTypes: activeAllowlist,
       knownEventTypes: activeKnownEventTypes,
       batchSize: config.batchSize,
       visibilitySeconds: config.visibilitySeconds,
       maxAttempts: config.maxAttempts,
     });
+    if (deps.admissionGuarded) admissionChecks += 1;
+
+    if (outcome.kind === "refused") {
+      admissionReason = outcome.reason.trim() || "admission_refused";
+      break;
+    }
+    if (outcome.kind === "empty") break;
+    const claimed: OutboxEventRow[] = outcome.rows;
     if (claimed.length === 0) break;
     counters.batches += 1;
     counters.claimed += claimed.length;
@@ -384,6 +387,7 @@ export async function runOutboxDrainLoop(
   return finish({
     skipped,
     ...(reason !== undefined ? { reason } : {}),
+    admissionChecks,
     ...(admissionReason !== undefined ? { admissionReason } : {}),
   });
 }

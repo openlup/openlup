@@ -6,11 +6,11 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { buildOutboxEnqueue, runOutboxDispatchWorker, runImmediateAggregateDrain, uniqueRegistry } from "@openlup/outbox";
-import { createPostgresOutboxStore, createPostgresOutboxCompactor, POSTGRES_OUTBOX_SCHEMA, POSTGRES_OUTBOX_AGGREGATE_SCHEMA } from "@openlup/outbox/postgres";
+import { createPostgresOutboxStore, createPostgresAggregateOutboxStore, createPostgresOutboxCompactor, resolvePostgresOutboxSchemaVersion, POSTGRES_OUTBOX_SCHEMA, POSTGRES_OUTBOX_AGGREGATE_SCHEMA } from "@openlup/outbox/postgres";
 import { assertOutboxStoreFences } from "@openlup/outbox/testing";
-import { createSchemaProbe, schemaObjectKey } from "@openlup/core/readiness";
+import { checkReadiness, createSchemaProbe, schemaObjectKey } from "@openlup/core/readiness";
 import { createReferenceOutbox } from "./referenceContribution.js";
-import { admitReferenceOutbox } from "./candidateAdmission.js";
+import { admitReferenceOutbox, observeReferencePackages } from "./candidateAdmission.js";
 import { proveSchemaReadiness } from "./schemaProof.mjs";
 import { proveGroupedSchema } from "./groupedSchemaProof.mjs";
 export async function prove(pool, observer) {
@@ -21,16 +21,55 @@ export async function prove(pool, observer) {
   const sqlManifest=JSON.parse(await readFile(join(outboxRoot,"sql/manifest.json"),"utf8"));
   const sqlHash=createHash("sha256").update(sql).digest("hex");
   assert.equal(sqlHash,sqlManifest.migrations[0].sha256);
+  const appliedMigrations=[{name:sqlManifest.migrations[0].file,sha256:sqlHash}];
   await pool.query(sql);
-  for (const migration of sqlManifest.migrations.slice(1)) {
-    const forwardSql = await readFile(join(outboxRoot, "sql", migration.file), "utf8");
-    assert.equal(createHash("sha256").update(forwardSql).digest("hex"), migration.sha256);
-    await pool.query(forwardSql);
-  }
+  const indexesMigration=sqlManifest.migrations[1];
+  const indexesSql=await readFile(join(outboxRoot,"sql",indexesMigration.file),"utf8");
+  assert.equal(createHash("sha256").update(indexesSql).digest("hex"),indexesMigration.sha256);
+  await pool.query(indexesSql);
+  appliedMigrations.push({name:indexesMigration.file,sha256:indexesMigration.sha256});
+  const currentDb=(await pool.query("select current_database() as database")).rows[0].database;
+  const checkOutboxSchema=(requiredSchema,migrations)=>{
+    const rt=createReferenceOutbox({
+      executor:pool,
+      lease:{claimJobRun:async()=>{throw new Error("unexpected");},finishJobRun:async()=>true},
+      handlers:[{eventType:"example.ready",timeoutMs:100,handle:async()=>({kind:"processed"})}],
+      knownEventTypes:["example.ready"],
+      config:{batchSize:25,maxAttempts:8,visibilitySeconds:300,backoffBaseSeconds:60,backoffCapSeconds:3600,snoozeSeconds:300,maxSnoozes:48,softBudgetMs:40000},
+    });
+    const contribution={...rt.contribution,manifest:{...rt.contribution.manifest,requiredSchema}};
+    const schemaProbe=createSchemaProbe(pool,async(req)=>({database:currentDb,version:resolvePostgresOutboxSchemaVersion(req,migrations)}));
+    return checkReadiness({
+      candidate:{artifact:"smoke",configuration:"smoke",environment:"test",database:currentDb,schema:"public"},
+      ...observeReferencePackages(),
+      contributions:[contribution],
+      vocabulary:[{eventType:"example.ready",owner:"application"}],
+      exemptions:[],
+      bindings:{ports:rt.ports,triggers:rt.triggers,routes:{},env:{}},
+      schemaProbe,
+    });
+  };
+  // Before 0003: outbox-1 is ready, while outbox-3 refuses with version_mismatch + object_absent.
+  assert.equal((await checkOutboxSchema(POSTGRES_OUTBOX_SCHEMA,appliedMigrations)).state,"ready");
+  const pre0003Agg=await checkOutboxSchema(POSTGRES_OUTBOX_AGGREGATE_SCHEMA,appliedMigrations);
+  assert.equal(pre0003Agg.state,"unsatisfied");
+  assert.ok(pre0003Agg.issues.some((i)=>i.code==="OPENLUP_E_SCHEMA_BEHIND"&&i.subject==="outbox-3"&&i.observation==="version_mismatch"));
+  assert.ok(pre0003Agg.issues.some((i)=>i.code==="OPENLUP_E_SCHEMA_BEHIND"&&i.observation==="object_absent"&&i.subject.includes("outbox_claim_aggregate_batch")));
+  // Apply 0003: outbox-1 stays ready, outbox-3 becomes ready, tampered 0003 hash fails closed.
+  const aggMigration=sqlManifest.migrations[2];
+  const aggSql=await readFile(join(outboxRoot,"sql",aggMigration.file),"utf8");
+  assert.equal(createHash("sha256").update(aggSql).digest("hex"),aggMigration.sha256);
+  await pool.query(aggSql);
+  appliedMigrations.push({name:aggMigration.file,sha256:aggMigration.sha256});
+  assert.equal((await checkOutboxSchema(POSTGRES_OUTBOX_SCHEMA,appliedMigrations)).state,"ready");
+  assert.equal((await checkOutboxSchema(POSTGRES_OUTBOX_AGGREGATE_SCHEMA,appliedMigrations)).state,"ready");
+  const tamperedMigrations=appliedMigrations.map((m)=>m.name===aggMigration.file?{...m,sha256:"0".repeat(64)}:m);
+  const tamperedAgg=await checkOutboxSchema(POSTGRES_OUTBOX_AGGREGATE_SCHEMA,tamperedMigrations);
+  assert.equal(tamperedAgg.state,"unsatisfied");
+  assert.ok(tamperedAgg.issues.some((i)=>i.code==="OPENLUP_E_SCHEMA_BEHIND"&&i.subject==="outbox-3"&&i.observation==="version_mismatch"));
   const activeIndexes = (await pool.query("select indexname from pg_indexes where schemaname='public' and tablename='outbox_events' and indexname like 'idx_outbox_events_active_%' order by indexname")).rows.map((r) => r.indexname);
   assert.deepEqual(activeIndexes, ["idx_outbox_events_active_aggregate_order", "idx_outbox_events_active_claim", "idx_outbox_events_active_event_type"]);
   await proveGroupedSchema(pool, POSTGRES_OUTBOX_SCHEMA.objects);
-  await proveGroupedSchema(pool, POSTGRES_OUTBOX_AGGREGATE_SCHEMA.objects);
   await pool.query("create table public.synthetic_migration_ledger (version text not null, hash text not null)");
   await pool.query("insert into public.synthetic_migration_ledger values ($1,$2)",[sqlManifest.version,sqlHash]);
   const applied=async()=>{const r=(await pool.query("select current_database() as database, version, hash from public.synthetic_migration_ledger")).rows[0];assert.equal(r.hash,sqlHash);return r;};
@@ -145,6 +184,9 @@ export async function prove(pool, observer) {
   }
   const completeObservation=await schemaProbe.observe(POSTGRES_OUTBOX_SCHEMA);
   assert.ok(completeObservation.objects.every(item=>item.present===true));
+  const aggregateObservation=await schemaProbe.observe(POSTGRES_OUTBOX_AGGREGATE_SCHEMA);
+  assert.equal(aggregateObservation.objects.length, POSTGRES_OUTBOX_SCHEMA.objects.length + 1);
+  assert.ok(aggregateObservation.objects.every(item=>item.present===true));
   for(const object of POSTGRES_OUTBOX_SCHEMA.objects){
     const observation={...completeObservation,objects:completeObservation.objects.map(v=>schemaObjectKey(v.object)===schemaObjectKey(object)?{...v,present:false}:v)};
     assert.equal((await admitReferenceOutbox({...base,schemaProbe:{observe:async()=>observation}})).admitted,false);
@@ -187,29 +229,51 @@ export async function prove(pool, observer) {
   assert.notDeepEqual((await observer.query("select payload from public.outbox_events where idempotency_key='bad-age'")).rows[0].payload,{});
   await enqueue(pool,"committed");assert.equal((await observer.query("select count(*)::integer n from public.outbox_events")).rows[0].n,before);
   assert.equal(await createPostgresOutboxCompactor(pool).compact({processedDays:30,discardedDays:90,limit:500}),0);
-  // Aggregate-scoped immediate drain isolates aggregate A, preserves dormant/unknown ordering barriers, and checks admission before each batch.
+  // Aggregate-scoped immediate drain isolates aggregate A, preserves ordering barriers, and checks admission atomically in one tx per batch.
   const aggA="00000000-0000-4000-8000-0000000000a1", aggB="00000000-0000-4000-8000-0000000000b1";
   await enqueue(pool,"imm-a1","example.created",aggA);
   await enqueue(pool,"imm-a2","example.created",aggA);
   await enqueue(pool,"imm-b1","example.created",aggB);
-  const drainedIds: string[]=[];
+  const drainedIds=[];
   let immAdmissions=0;
-  const immHandler={eventType:"example.created",timeoutMs:5000,async handle(r: { id: string }){drainedIds.push(r.id);return {kind:"processed" as const};}};
+  const immHandler={eventType:"example.created",timeoutMs:5000,async handle(r){drainedIds.push(r.id);return {kind:"processed"};}};
+  const guardedAggStore=createPostgresAggregateOutboxStore(pool,{
+    withTransaction:async(fn)=>{
+      const client=await pool.connect();
+      try{await client.query("begin");const value=await fn(client);await client.query("commit");return value;}
+      catch(error){await client.query("rollback").catch(()=>{});throw error;}
+      finally{client.release();}
+    },
+    checkAdmission:async()=>((++immAdmissions===1)?{allowed:true}:{allowed:false,reason:"job_paused"}),
+  });
   const immResult=await runImmediateAggregateDrain({
-    store,
+    store: guardedAggStore,
     registry: uniqueRegistry([immHandler]),
     aggregateType: "example",
     aggregateId: aggA,
     config: {...config, batchSize: 1},
     knownEventTypes: ["example.created"],
-    checkBatchAdmission: async () => (++immAdmissions === 1 ? { allowed: true } : { allowed: false, reason: "job_paused" }),
   });
   assert.equal(immResult.batches, 1);
   assert.equal(immResult.processed, 1);
   assert.equal(immResult.skipped, false);
+  assert.equal(immResult.admissionChecked, true);
+  assert.equal(immResult.admissionChecks, 2);
   assert.equal(immResult.admissionReason, "job_paused");
   assert.equal(drainedIds.length, 1);
   assert.equal((await observer.query("select status from public.outbox_events where idempotency_key='imm-a2'")).rows[0].status, "pending");
   assert.equal((await observer.query("select status from public.outbox_events where idempotency_key='imm-b1'")).rows[0].status, "pending");
+  const unguardedAggStore=createPostgresAggregateOutboxStore(pool);
+  const immBResult=await runImmediateAggregateDrain({
+    store: unguardedAggStore,
+    registry: uniqueRegistry([immHandler]),
+    aggregateType: "example",
+    aggregateId: aggB,
+    config: {...config, batchSize: 1},
+    knownEventTypes: ["example.created"],
+  });
+  assert.equal(immBResult.processed, 1);
+  assert.equal(immBResult.admissionChecked, false);
+  assert.equal(immBResult.admissionChecks, 0);
   console.log("PASS producer/rollback/dedupe, committed claim/ack/failure/refund, concurrent claims, ordering exceptions, packed scheduled/immediate reference, binding/schema refusal, accepted-effect replay/new-token fencing, retained terminal identities, immediate aggregate drain");
 }

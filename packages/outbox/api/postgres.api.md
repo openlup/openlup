@@ -16,15 +16,36 @@ import type { CompactionPort } from "./factory.js";
 export declare const POSTGRES_OUTBOX_SCHEMA: RequiredSchema;
 /** @experimental Opt-in readiness contract for deployments applying `sql/0003_outbox_claim_aggregate_batch.sql`. */
 export declare const POSTGRES_OUTBOX_AGGREGATE_SCHEMA: RequiredSchema;
+/** @experimental Applied SQL migration record used to resolve an outbox schema profile version from executed migrations. */
+export interface AppliedOutboxMigration {
+    name: string;
+    sha256?: string | null;
+}
 /**
- * @beta Supply an autocommit executor or a per-operation transaction that commits before resolve.
- * Never pass a producer transaction or retain an operation transaction across handler I/O.
- *
- * `claimAggregateBatch` targets the canonical 7-argument `public.outbox_claim_aggregate_batch`
- * function (preserving `p_known_event_types` and `outbox_dormant_event_types`) and intentionally
- * fails closed against legacy 6-argument managed overloads.
+ * @experimental Resolves the applied `@openlup/outbox` schema profile version (`outbox-1` or `outbox-3`)
+ * for `createSchemaProbe` from executed migrations and their SHA-256 digests.
  */
-export declare function createPostgresOutboxStore(executor: SqlExecutor): OutboxStore & AggregateOutboxStore;
+export declare function resolvePostgresOutboxSchemaVersion(requirement: Pick<RequiredSchema, "version">, appliedMigrations: ReadonlyArray<AppliedOutboxMigration>): string | null;
+/** @experimental Admission decision checked atomically inside the same transaction as aggregate batch claim. */
+export type PostgresAggregateAdmissionDecision = {
+    allowed: true;
+} | {
+    allowed: false;
+    reason: string;
+};
+/** @experimental Options for binding transactional batch admission alongside aggregate outbox claims. */
+export interface PostgresAggregateOutboxStoreOptions {
+    withTransaction: <T>(fn: (tx: SqlExecutor) => Promise<T>) => Promise<T>;
+    checkAdmission: (tx: SqlExecutor) => Promise<PostgresAggregateAdmissionDecision>;
+}
+/** @beta Supply an autocommit executor or a per-operation transaction that commits before resolve; never retain an operation transaction across handler I/O. */
+export declare function createPostgresOutboxStore(executor: SqlExecutor): OutboxStore;
+/**
+ * @experimental Creates an aggregate-scoped Postgres outbox store without modifying `createPostgresOutboxStore`.
+ * Targets the canonical 7-argument `public.outbox_claim_aggregate_batch` function (preserving `p_known_event_types`
+ * and `outbox_dormant_event_types`) and intentionally fails closed against legacy 6-argument overloads.
+ */
+export declare function createPostgresAggregateOutboxStore(executor: SqlExecutor, options?: PostgresAggregateOutboxStoreOptions): AggregateOutboxStore;
 /** @beta Compacts terminal payload/error, retaining the event and its unique key. */
 export declare function createPostgresOutboxCompactor(executor: SqlExecutor): CompactionPort;
 ```

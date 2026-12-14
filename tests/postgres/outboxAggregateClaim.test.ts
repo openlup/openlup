@@ -9,7 +9,8 @@ import {
   type OutboxDispatchConfig,
   type OutboxHandler,
 } from "@openlup/outbox";
-import { createPostgresOutboxStore } from "@openlup/outbox/postgres";
+import { createPostgresOutboxStore, createPostgresAggregateOutboxStore } from "@openlup/outbox/postgres";
+import type { SqlExecutor } from "@openlup/core/readiness";
 import {
   createPlatformPostgresMigrationRunner,
   qualifiedAdminPostgresStartupOptions,
@@ -172,7 +173,7 @@ for (const generation of ["legacy", "qualified-v2"] as const) {
     it("isolates target aggregate and preserves unknown-prior vs dormant/known ordering barriers", async () => {
       const aggA = randomUUID();
       const aggB = randomUUID();
-      const store = createPostgresOutboxStore(runtime);
+      const store = createPostgresAggregateOutboxStore(runtime);
 
       const unknownPriorId = await seedEvent({ aggregateId: aggA, eventType: "order.unknown_prior", key: "a-0", createdOffsetSeconds: -40 });
       const aEmailId = await seedEvent({ aggregateId: aggA, eventType: "order.email", key: "a-1", createdOffsetSeconds: -30 });
@@ -231,6 +232,63 @@ for (const generation of ["legacy", "qualified-v2"] as const) {
       expect(byId.get(bEmailId)?.status).toBe("pending");
     });
 
+    it("preserves exact aggregateType matching so whitespace mismatches never claim or discard sibling 'order' rows", async () => {
+      const sharedId = randomUUID();
+      const readyOrderId = await seedEvent({
+        aggregateType: "order",
+        aggregateId: sharedId,
+        eventType: "order.email",
+        key: "sibling-ready",
+        createdOffsetSeconds: -30,
+      });
+      const exhaustedOrderId = await seedEvent({
+        aggregateType: "order",
+        aggregateId: sharedId,
+        eventType: "order.email",
+        key: "sibling-exhausted",
+        createdOffsetSeconds: -20,
+        attempts: 8,
+      });
+      const spacedOrderId = await seedEvent({
+        aggregateType: " order ",
+        aggregateId: sharedId,
+        eventType: "order.email",
+        key: "spaced-ready",
+        createdOffsetSeconds: -10,
+      });
+
+      const handled: string[] = [];
+      const registry = uniqueRegistry([{
+        eventType: "order.email",
+        timeoutMs: 5_000,
+        async handle(row) {
+          handled.push(row.id);
+          return { kind: "processed" };
+        },
+      }]);
+
+      const store = createPostgresAggregateOutboxStore(runtime);
+      const res = await runImmediateAggregateDrain({
+        store,
+        registry,
+        aggregateType: " order ",
+        aggregateId: sharedId,
+        config: BASE_CONFIG,
+      });
+
+      expect(res).toMatchObject({ ok: true, claimed: 1, processed: 1, admissionChecked: false, admissionChecks: 0 });
+      expect(handled).toEqual([spacedOrderId]);
+
+      const rows = (await admin.query<{ id: string; aggregate_type: string; status: string; attempts: number; metadata: Record<string, unknown> }>(
+        "SELECT id, aggregate_type, status, attempts, metadata FROM public.outbox_events WHERE id = ANY ($1::uuid[])",
+        [[readyOrderId, exhaustedOrderId, spacedOrderId]],
+      )).rows;
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      expect(byId.get(readyOrderId)).toMatchObject({ aggregate_type: "order", status: "pending", attempts: 0, metadata: {} });
+      expect(byId.get(exhaustedOrderId)).toMatchObject({ aggregate_type: "order", status: "pending", attempts: 8, metadata: {} });
+      expect(byId.get(spacedOrderId)).toMatchObject({ aggregate_type: " order ", status: "processed", attempts: 1 });
+    });
+
     it("produces strictly disjoint claims alongside a concurrent global dispatch worker", async () => {
       const aggA = randomUUID();
       const aggB = randomUUID();
@@ -277,7 +335,7 @@ for (const generation of ["legacy", "qualified-v2"] as const) {
 
       const [immRes, workerRes] = await Promise.all([
         runImmediateAggregateDrain({
-          store: createPostgresOutboxStore(runtime),
+          store: createPostgresAggregateOutboxStore(runtime),
           registry: uniqueRegistry([immediateHandler]),
           aggregateType: "order",
           aggregateId: aggA,
@@ -298,36 +356,129 @@ for (const generation of ["legacy", "qualified-v2"] as const) {
       expect(new Set([...immediateHandled, ...workerHandled]).size).toBe(10);
     });
 
-    it("stops cleanly between batches when checkBatchAdmission turns false", async () => {
-      const aggA = randomUUID();
-      const firstId = await seedEvent({ aggregateId: aggA, eventType: "order.email", key: "pause-1", createdOffsetSeconds: -20 });
-      const secondId = await seedEvent({ aggregateId: aggA, eventType: "order.email", key: "pause-2", createdOffsetSeconds: -10 });
+    it("enforces atomic single-tx admission and batch claim across both two-connection pause commit orders", async () => {
+      await admin.query(`
+        CREATE TABLE IF NOT EXISTS public.test_immediate_gate (
+          job_key text PRIMARY KEY,
+          paused boolean NOT NULL DEFAULT false
+        );
+        GRANT SELECT, UPDATE ON public.test_immediate_gate TO PUBLIC;
+      `);
+      await admin.query(`
+        INSERT INTO public.test_immediate_gate (job_key, paused)
+        VALUES ('immediate', false)
+        ON CONFLICT (job_key) DO UPDATE SET paused = false
+      `);
 
-      let checks = 0;
-      const res = await runImmediateAggregateDrain({
-        store: createPostgresOutboxStore(runtime),
+      const runTx = async <T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> => {
+        const client = await runtime.connect();
+        try {
+          await client.query("BEGIN");
+          const out = await fn(client);
+          await client.query("COMMIT");
+          return out;
+        } catch (err) {
+          await client.query("ROLLBACK").catch(() => undefined);
+          throw err;
+        } finally {
+          client.release();
+        }
+      };
+
+      // Case 1: pause commits before admission query starts -> 0 claimed, 0 attempts, 0 handlers.
+      const aggPauseFirst = randomUUID();
+      const rowPauseFirst = await seedEvent({ aggregateId: aggPauseFirst, eventType: "order.email", key: "race-pause-first", createdOffsetSeconds: -10 });
+      let signaledPauseFirst = false;
+      const pauseFirstEffects: string[] = [];
+      const storePauseFirst = createPostgresAggregateOutboxStore(runtime, {
+        withTransaction: runTx,
+        checkAdmission: async (tx) => {
+          if (!signaledPauseFirst) {
+            signaledPauseFirst = true;
+            await admin.query("UPDATE public.test_immediate_gate SET paused = true WHERE job_key = 'immediate'");
+          }
+          const { rows } = await tx.query<{ paused: boolean }>(
+            "SELECT paused FROM public.test_immediate_gate WHERE job_key = 'immediate' FOR SHARE",
+          );
+          return rows[0]?.paused ? { allowed: false, reason: "job_paused" } : { allowed: true };
+        },
+      });
+      const resPauseFirst = await runImmediateAggregateDrain({
+        store: storePauseFirst,
         registry: uniqueRegistry([{
           eventType: "order.email",
           timeoutMs: 5_000,
-          async handle() { return { kind: "processed" }; },
+          async handle(row) {
+            pauseFirstEffects.push(row.id);
+            return { kind: "processed" };
+          },
         }]),
         aggregateType: "order",
-        aggregateId: aggA,
+        aggregateId: aggPauseFirst,
         config: { ...BASE_CONFIG, batchSize: 1 },
-        checkBatchAdmission: async () => {
-          checks += 1;
-          return checks === 1 ? { allowed: true } : { allowed: false, reason: "job_paused" };
+      });
+      expect(pauseFirstEffects).toEqual([]);
+      expect(resPauseFirst).toMatchObject({
+        ok: true,
+        skipped: true,
+        batches: 0,
+        claimed: 0,
+        processed: 0,
+        admissionChecked: true,
+        admissionChecks: 1,
+        admissionReason: "job_paused",
+      });
+      expect((await admin.query<{ status: string; attempts: number }>(
+        "SELECT status, attempts FROM public.outbox_events WHERE id = $1",
+        [rowPauseFirst],
+      )).rows[0]).toEqual({ status: "pending", attempts: 0 });
+
+      // Case 2: claim transaction holds FOR SHARE first; concurrent pause UPDATE blocks until batch 1 commits, then stops batch 2.
+      await admin.query("UPDATE public.test_immediate_gate SET paused = false WHERE job_key = 'immediate'");
+      const aggClaimFirst = randomUUID();
+      const firstId = await seedEvent({ aggregateId: aggClaimFirst, eventType: "order.email", key: "race-claim-1", createdOffsetSeconds: -20 });
+      const secondId = await seedEvent({ aggregateId: aggClaimFirst, eventType: "order.email", key: "race-claim-2", createdOffsetSeconds: -10 });
+
+      let pauseWriterPromise: Promise<unknown> | undefined;
+      let txCount = 0;
+      const storeClaimFirst = createPostgresAggregateOutboxStore(runtime, {
+        withTransaction: runTx,
+        checkAdmission: async (tx) => {
+          txCount += 1;
+          const { rows } = await tx.query<{ paused: boolean }>(
+            "SELECT paused FROM public.test_immediate_gate WHERE job_key = 'immediate' FOR SHARE",
+          );
+          if (txCount === 1) {
+            pauseWriterPromise = admin.query("UPDATE public.test_immediate_gate SET paused = true WHERE job_key = 'immediate'");
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          return rows[0]?.paused ? { allowed: false, reason: "job_paused" } : { allowed: true };
         },
       });
+      const resClaimFirst = await runImmediateAggregateDrain({
+        store: storeClaimFirst,
+        registry: uniqueRegistry([{
+          eventType: "order.email",
+          timeoutMs: 5_000,
+          async handle() {
+            await pauseWriterPromise;
+            return { kind: "processed" };
+          },
+        }]),
+        aggregateType: "order",
+        aggregateId: aggClaimFirst,
+        config: { ...BASE_CONFIG, batchSize: 1 },
+      });
+      await pauseWriterPromise;
 
-      expect(checks).toBe(2);
-      expect(res).toMatchObject({
+      expect(resClaimFirst).toMatchObject({
         ok: true,
         batches: 1,
         claimed: 1,
         processed: 1,
         skipped: false,
         admissionChecked: true,
+        admissionChecks: 2,
         admissionReason: "job_paused",
       });
       const states = (await admin.query<{ id: string; status: string; attempts: number }>(
@@ -338,9 +489,10 @@ for (const generation of ["legacy", "qualified-v2"] as const) {
         { id: firstId, status: "processed", attempts: 1 },
         { id: secondId, status: "pending", attempts: 0 },
       ]);
+      await admin.query("DROP TABLE IF EXISTS public.test_immediate_gate");
     });
 
-    it("discards exhausted rows and refuses invalid aggregate scope or allowlist with SQLSTATE 22023", async () => {
+    it("discards exhausted rows and refuses invalid aggregate scope, allowlist (22023), or 6-arg overload (42883)", async () => {
       const aggA = randomUUID();
       const exhaustedId = await seedEvent({
         aggregateId: aggA,
@@ -349,7 +501,7 @@ for (const generation of ["legacy", "qualified-v2"] as const) {
         attempts: 8,
       });
 
-      const store = createPostgresOutboxStore(runtime);
+      const store = createPostgresAggregateOutboxStore(runtime);
       const claimed = await store.claimAggregateBatch({
         aggregateType: "order",
         aggregateId: aggA,
@@ -378,6 +530,32 @@ for (const generation of ["legacy", "qualified-v2"] as const) {
         "SELECT * FROM public.outbox_claim_aggregate_batch('order', $1::uuid, ARRAY[]::text[])",
         [aggA],
       )).rejects.toMatchObject({ code: "22023", message: expect.stringContaining("outbox_claim_allowlist_required") });
+
+      // Simulate legacy 6-arg overload in a rolled-back transaction: adapter fails closed with SQLSTATE 42883.
+      const overloadClient = await admin.connect();
+      try {
+        await overloadClient.query("BEGIN");
+        await overloadClient.query("DROP FUNCTION public.outbox_claim_aggregate_batch(text, uuid, text[], text[], integer, integer, integer)");
+        await overloadClient.query(`
+          CREATE FUNCTION public.outbox_claim_aggregate_batch(
+            text, uuid, text[], integer, integer, integer
+          ) RETURNS SETOF public.outbox_events LANGUAGE sql AS $$
+            SELECT * FROM public.outbox_events WHERE false;
+          $$;
+        `);
+        await expect(createPostgresAggregateOutboxStore(overloadClient).claimAggregateBatch({
+          aggregateType: "order",
+          aggregateId: aggA,
+          eventTypes: ["order.email"],
+          knownEventTypes: ["order.email"],
+          batchSize: 5,
+          visibilitySeconds: 300,
+          maxAttempts: 8,
+        })).rejects.toMatchObject({ code: "42883" });
+      } finally {
+        await overloadClient.query("ROLLBACK").catch(() => undefined);
+        overloadClient.release();
+      }
     });
   });
 }
