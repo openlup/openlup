@@ -412,10 +412,12 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       const updatedPolicy = site("owned_host_policy_read", "owned_host_policy_read", () => readFileSync(join(from, hostPolicy), "utf8"));
       site("owned_host_policy_preserved", "owned_host_policy_preserved", () => assert.equal(updatedPolicy, policyBytes));
     }
-    const operationMap = "shared/operation-types.ts";
-    if (next.files[operationMap] !== undefined) {
-      const appliedMap = site("operation_map_read", "operation_map_read", () => readFileSync(join(from, operationMap), "utf8"));
-      site("operation_map_installed", "operation_map_installed", () => assert.equal(appliedMap, next.files[operationMap]));
+    // Managed code and the clean checkout template advance together. An existing client stays store-owned.
+    for (const [index, managedPath] of ["shared/operation-types.ts", "shared/checkout-review.ts",
+      "shared/rosca-disclosure.ts", "templates/owned-client/unit/src/checkout.tsx"].entries()) {
+      if (next.files[managedPath] === undefined) continue;
+      const installed = site("operation_map_read", "operation_map_read", () => readFileSync(join(from, managedPath), "utf8"), { labels: [index] });
+      site("operation_map_installed", "operation_map_installed", () => assert.equal(installed, next.files[managedPath]), { labels: [index] });
     }
     const ownedClientImports = "test/owned-client-imports.ts";
     if (next.files[ownedClientImports] !== undefined) {
