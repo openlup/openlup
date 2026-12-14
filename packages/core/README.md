@@ -15,7 +15,7 @@ The foundation of OpenLup: open-source, subscription-first commerce for physical
 
 ## What's new in 1.13.0
 
-- The reader guide documents the thin storefront skeleton layout (`migrate-to-storefront-skeleton.md`), external publish-gate digest binding, and `renewal.enabled` starter settings discovery; the neutral starter adds `./lifecycle scaffold skeleton`, buyer/money/consent/disclosure hardening, and the `1.12.0` carrier pair (`examples/neutral-store/release-inputs/openlup-core-v1.12.0/`).
+- The reader guide documents the thin storefront skeleton layout (`migrate-to-storefront-skeleton.md`), `renewal.enabled` starter settings discovery (`customize-the-starter.md`), subscription reliability details (`concepts/subscriptions.md`), and the `1.13.0` upgrade steps (`upgrade/v1-13-0.md`); the neutral starter adds `./lifecycle scaffold skeleton`, buyer/money/consent/disclosure hardening, and the `1.12.0` carrier pair (`examples/neutral-store/release-inputs/openlup-core-v1.12.0/`).
 - `@openlup/core` keeps its stable runtime exports and SQL unchanged as part of the matching `1.13.0` set.
 
 Read [Upgrading to 1.13.0](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/core/docs/guide/upgrade/v1-13-0.md) before you upgrade.

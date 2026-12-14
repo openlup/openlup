@@ -14,7 +14,7 @@ in the source repository.
 
 - Publishable on the npm `latest` dist-tag as `1.13.0`, from tag
   `openlup-core-v1.13.0`.
-- Updated the reader guide and starter documentation (`migrate-to-storefront-skeleton.md`, `storefront-scenarios.md`, `configure-settings.md`, and platform HTTP endpoint / delivery guides) for the thin storefront skeleton layout, external `--target-url` publish-gate digest binding, and `renewal.enabled` starter settings discovery. No `@openlup/core` runtime export or SQL schema change.
+- Updated the reader guide and starter documentation (`migrate-to-storefront-skeleton.md`, `customize-the-starter.md`, `concepts/subscriptions.md`, `upgrade/database-migrations.md`, and `upgrade/v1-13-0.md`, plus monorepo `docs/platform/` guides) for the thin storefront skeleton layout and `renewal.enabled` starter settings discovery. No `@openlup/core` runtime export or SQL schema change.
 
 ### Starter application (examples/neutral-store)
 

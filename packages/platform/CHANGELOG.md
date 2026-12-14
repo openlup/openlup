@@ -19,6 +19,11 @@ in the source repository.
 
 Migration: None required; all additions to `@openlup/platform/lifecycle` are additive `@experimental` exports.
 
+- `@openlup/platform/payments` & `@openlup/platform/subscriptions`: Added `PaymentReadbackDiagnostic`, optional `PaymentReadbackEnvelope.diagnostic`, and `PaymentReadbackPort.read(..., { includeDiagnostic })`, plus widened `GovernedSubscriptionPolicyErrorCode` with `"subscription_disclosure_mismatch"` and added server-side expected disclosure text verification options to `assertSubscriptionDisclosure`.
+- `@openlup/platform/storefront`: Updated `createQuoteSession` (require recurring consent whenever `recurringTotal` or `disclosures` are present regardless of `mode`, accept `tax_calculated_at_address`, and bound `validUntil === null` to a 15-minute session TTL), `evaluateSubscriptionActionAvailability` (fail closed on `skip` when `nowMs === null`, require `paymentMethodChargeable` before allowing `resume`), and `formatAmount` (derive default currency fraction digits cleanly even on invalid locale strings such as `JPY`/`KWD`).
+
+Migration: Backward-compatible for callers; exhaustive switches over `GovernedSubscriptionPolicyErrorCode` should handle `"subscription_disclosure_mismatch"`.
+
 - Native renewal retry scheduling shares one bounded batch between due retries, prepared-attempt readbacks and retained failure handoffs. If the batch has fewer slots than eligible work types, the leading type rotates across runs. A readback is reserved for its exact generation and provider attempts are correlated to the stored request before observation. The neutral starter's opt-in renewal diagnostics distinguish stalled work from an idle or disabled run without exposing provider payloads.
 
 Migration: Apply the new native subscription retry queue forward before starting the updated renewal worker. Existing payment, retry and recovery receipts are unchanged. An older worker can still use the migrated schema after rollback.
