@@ -385,6 +385,7 @@ interface EstreeNode {
     readonly left?: EstreeNode;
     readonly right?: EstreeNode;
     readonly arguments?: readonly EstreeNode[];
+    readonly expressions?: readonly EstreeNode[];
     readonly quasis?: readonly {
         readonly value?: {
             readonly cooked?: string;

@@ -42,6 +42,10 @@ describe("storefrontGuardrails (@openlup/platform/lifecycle)", () => {
       `const pgReq = require("pg");`,
       `import pgLegacy = require("pg");`,
       `const dynamicMod = (spec: string) => import(spec);`,
+      `const dynamicTemplate = (spec: string) => import(\`\${spec}\`);`,
+      `const dynamicRelativeTemplate = (spec: string) => import(\`./\${spec}\`);`,
+      `const dynamicConcat = (spec: string) => import("./" + spec);`,
+      `const dynamicReqTemplate = (spec: string) => require(\`\${spec}\`);`,
       `const secret = process.env.DATABASE_URL;`,
     ];
     for (const snippet of forbidden) {
@@ -113,6 +117,8 @@ describe("storefrontGuardrails (@openlup/platform/lifecycle)", () => {
       `const delay = index * 100;`,
       `const ratio = width / 100;`,
       `const pct = progress * 100;`,
+      `const pctRatio = (completed / total) * 100;`,
+      `const pctRounded = Math.round((step / total) * 100);`,
       `const col = totalWidth / 100;`,
       `const rate = discountPercent / 100;`,
       `const taxPct = taxRate / 100;`,

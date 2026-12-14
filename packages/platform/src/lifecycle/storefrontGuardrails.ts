@@ -16,6 +16,7 @@ interface EstreeNode {
   readonly left?: EstreeNode;
   readonly right?: EstreeNode;
   readonly arguments?: readonly EstreeNode[];
+  readonly expressions?: readonly EstreeNode[];
   readonly quasis?: readonly { readonly value?: { readonly cooked?: string; readonly raw?: string } }[];
 }
 
@@ -98,7 +99,27 @@ function isForbiddenSpecifier(specifier: string): boolean {
   );
 }
 
-function readStaticString(node: EstreeNode | null | undefined, stringVars?: ReadonlyMap<string, string>): string | undefined {
+function readStaticString(node: EstreeNode | null | undefined): string | undefined {
+  const target = unwrapExpression(node ?? undefined);
+  if (!target) return undefined;
+  if (target.type === "Literal" && typeof target.value === "string") return target.value;
+  if (
+    target.type === "TemplateLiteral"
+    && Array.isArray(target.quasis)
+    && target.quasis.length === 1
+    && (!target.expressions || target.expressions.length === 0)
+  ) {
+    return target.quasis[0]?.value?.cooked ?? target.quasis[0]?.value?.raw;
+  }
+  if (target.type === "BinaryExpression" && target.operator === "+") {
+    const left = readStaticString(target.left);
+    const right = readStaticString(target.right);
+    if (left !== undefined && right !== undefined) return `${left}${right}`;
+  }
+  return undefined;
+}
+
+function readActionPatternString(node: EstreeNode | null | undefined, stringVars?: ReadonlyMap<string, string>): string | undefined {
   const target = unwrapExpression(node ?? undefined);
   if (!target) return undefined;
   if (target.type === "Literal" && typeof target.value === "string") return target.value;
@@ -109,8 +130,8 @@ function readStaticString(node: EstreeNode | null | undefined, stringVars?: Read
     return target.quasis.map((part) => part.value?.cooked ?? part.value?.raw ?? "").join("${}");
   }
   if (target.type === "BinaryExpression" && target.operator === "+") {
-    const left = readStaticString(target.left, stringVars);
-    const right = readStaticString(target.right, stringVars);
+    const left = readActionPatternString(target.left, stringVars);
+    const right = readActionPatternString(target.right, stringVars);
     if (left !== undefined || right !== undefined) return `${left ?? ""}${right ?? ""}`;
   }
   return undefined;
@@ -155,7 +176,7 @@ function collectIdentifierNames(node: EstreeNode | undefined, out: string[] = []
     out.push(direct);
     return out;
   }
-  if (target.type === "BinaryExpression") {
+  if (target.type === "BinaryExpression" && (target.operator === "+" || target.operator === "-")) {
     collectIdentifierNames(target.left, out);
     collectIdentifierNames(target.right, out);
   }
@@ -295,7 +316,7 @@ const noDirectActionFetchRule: StorefrontEslintRule = {
     const fetchAliases = new Set<string>();
     const stringVars = new Map<string, string>();
     const checkActionUrl = (node: EstreeNode, firstArg: EstreeNode | undefined): void => {
-      const resolved = readStaticString(firstArg, stringVars);
+      const resolved = readActionPatternString(firstArg, stringVars);
       if (resolved && ACTION_URL_PATTERN.test(resolved)) {
         context.report({
           node,
@@ -308,7 +329,7 @@ const noDirectActionFetchRule: StorefrontEslintRule = {
         const idName = node.id?.type === "Identifier" ? node.id.name : undefined;
         if (!idName || !node.init) return;
         if (isFetchCallee(node.init, fetchAliases)) fetchAliases.add(idName);
-        const text = readStaticString(node.init, stringVars);
+        const text = readActionPatternString(node.init, stringVars);
         if (text !== undefined) stringVars.set(idName, text);
       },
       CallExpression(node) {
