@@ -302,3 +302,25 @@ it("shows recorded legacy summaries and owned paid-activation gaps without inven
   expect((await account.readCustomerOrderSummaries(owned,clientId,20,projection)).orders).toEqual(summaries.orders);
   expect(await state()).toEqual(before);
 });
+
+it("probes payment_order_refunds without aborting an active transaction when the function is absent", async () => {
+  const tx = await admin.connect();
+  try {
+    await tx.query("BEGIN");
+    await tx.query("DROP FUNCTION public.payment_order_refunds(uuid)");
+    const txStore = native.createPostgresCustomerOrderHistoryReadStore(tx, {
+      principalId, clientId, readInvoiceSummaries: async () => new Map(),
+    });
+    const orders = await txStore.readCustomerOrders(clientId, [], 20);
+    expect(orders.some(row => row.id === orderId)).toBe(true);
+    expect(orders[0]).not.toHaveProperty("refunds");
+    const detail = await txStore.readCustomerOrder(clientId, orderId);
+    expect(detail).toMatchObject({ id: orderId, total_cents: 1100 });
+    expect(detail).not.toHaveProperty("refunds");
+    expect((await tx.query("SELECT 1 AS ok")).rows).toEqual([{ ok: 1 }]);
+  } finally {
+    await tx.query("ROLLBACK");
+    tx.release();
+  }
+  expect((await admin.query("SELECT to_regprocedure('public.payment_order_refunds(uuid)') IS NOT NULL AS present")).rows).toEqual([{ present: true }]);
+});

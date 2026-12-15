@@ -117,24 +117,37 @@ export async function readEffectiveBundles(executor: PgQueryExecutor,
   const rows = createBundleRowReader(executor);
   const atTime = input.atTime ?? new Date().toISOString(), mode = input.mode ?? "one_time";
   const feed = await rows<ActiveBundleRow>(purpose === "checkout" ? CHECKOUT_FEED_SQL : FEED_SQL, [input.currency ?? null, input.regionCode ?? null, atTime, mode]);
+  const feedByBundle = new Map<string, ActiveBundleRow[]>();
+  for (const row of feed) {
+    const group = feedByBundle.get(row.id);
+    if (group) group.push(row);
+    else feedByBundle.set(row.id, [row]);
+  }
   const selected = new Map<string, ActiveBundleRow>();
   const listReads = new Map<string, Promise<{ id: string }[]>>();
-  for (const row of feed) {
-    const same = feed.filter(candidate => candidate.id === row.id);
+  for (const [id, same] of feedByBundle) {
     const candidate = uniqueBundlePrice(same, mode)!;
-    const key = `${row.currency}:${row.region_code}`;
-    if (!listReads.has(key)) listReads.set(key, rows<{ id: string }>(CURRENCY_LIST_SQL, [row.currency, row.region_code ?? null, atTime]));
-    const lists = await listReads.get(key)!;
-    if (lists.length > 1) throw new BundleCatalogReadError("bundle_price_list_ambiguous");
-    if (lists[0]?.id !== row.price_list_id) throw new BundleCatalogReadError("bundle_price_list_changed");
-    selected.set(row.id, candidate);
+    for (const row of same) {
+      const key = `${row.currency}:${row.region_code}`;
+      if (!listReads.has(key)) listReads.set(key, rows<{ id: string }>(CURRENCY_LIST_SQL, [row.currency, row.region_code ?? null, atTime]));
+      const lists = await listReads.get(key)!;
+      if (lists.length > 1) throw new BundleCatalogReadError("bundle_price_list_ambiguous");
+      if (lists[0]?.id !== row.price_list_id) throw new BundleCatalogReadError("bundle_price_list_changed");
+    }
+    selected.set(id, candidate);
   }
   if (!selected.size) return [];
   const chosen = [...selected.values()];
   const source = await rows<ComponentRow>(FEED_COMPONENT_SQL, [chosen.map(row => row.id), chosen.map(row => row.price_list_id), atTime, mode]);
   const byBundle = groupBundleComponents(source, toComponent);
+  const sourceByBundle = new Map<string, ComponentRow[]>();
+  for (const component of source) {
+    const group = sourceByBundle.get(component.bundle_id);
+    if (group) group.push(component);
+    else sourceByBundle.set(component.bundle_id, [component]);
+  }
   const sellable = chosen.filter(row => {
-    const components = source.filter(component => component.bundle_id === row.id);
+    const components = sourceByBundle.get(row.id) ?? [];
     return components.length > 0 && components.every(component => componentReady(component, mode));
   });
   return sellable.map(row => ({ row, components: byBundle.get(row.id) ?? [] }));

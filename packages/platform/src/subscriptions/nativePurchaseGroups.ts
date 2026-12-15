@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { nativeInstant } from "./nativeInstant.js";
 import type { NativeRenewalPurchaseFacts } from "./nativePurchaseRenewal.js";
-import { bestEffortNativePurchaseTemplate, resolveNativePurchasePriceList } from "./nativePurchasePriceList.js";
+import { assertActivationEditWindowHours, bestEffortNativePurchaseTemplate, resolveNativePurchasePriceList } from "./nativePurchasePriceList.js";
 import { nativeRenewalTermsSchema } from "./nativeRenewalTerms.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 
@@ -24,6 +24,7 @@ export async function activateNativePurchaseGroups(executor: SubscriptionQueryEx
   orderId: string; idempotencyKey: string; capturedReference: string; facts: NativeRenewalPurchaseFacts;
   editWindowHours?: number;
 }) {
+  assertActivationEditWindowHours(input.editWindowHours);
   if (Object.hasOwn(input.facts, "renewalTerms")) nativeRenewalTermsSchema.parse(input.facts.renewalTerms);
   const fingerprint = createHash("sha256").update(input.capturedReference).digest("hex");
   await executor.query("SELECT public.subscription_register_purchase_groups($1::text,$2::uuid,$3::text,$4::integer,$5::jsonb)",
@@ -53,6 +54,7 @@ export async function resumeNativePurchaseGroups(executor: SubscriptionQueryExec
       if (context.priceListId) await executor.query(`UPDATE public.subscriptions SET price_list_id=$2,currency_code=$3
         WHERE id=$1 AND template_version=1 AND price_list_id IS NULL AND currency_code IS NULL`,
       [group.subscriptionId, context.priceListId, context.currency]);
+      if (context.reason) console.warn("subscription_price_list_unresolved", context.reason);
     });
   }
   return { activation, groups, renewalAttachment: groups.every(group => group.status === "active" || group.status === "refunded")

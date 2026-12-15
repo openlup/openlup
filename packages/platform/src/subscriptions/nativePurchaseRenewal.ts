@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { RenewalLine, RenewalRetainedTerms } from "./contracts/renewal.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import { nativeRenewalTermsSchema } from "./nativeRenewalTerms.js";
-import { bestEffortNativePurchaseTemplate, resolveNativePurchasePriceList } from "./nativePurchasePriceList.js";
+import { assertActivationEditWindowHours, bestEffortNativePurchaseTemplate, resolveNativePurchasePriceList } from "./nativePurchasePriceList.js";
 
 /** Server-owned purchase facts. Sandbox authorization is never a real mandate. */
 export interface NativeRenewalPurchaseFacts {
@@ -137,10 +137,7 @@ export async function activateNativePurchaseWithRenewal(executor: SubscriptionQu
    * May repeat after acknowledgement loss. Use the original evidence on every retry. */
   beforeRenewalCompletion?: (subscriptionId: string) => Promise<void>;
 }) {
-  if (input.editWindowHours !== undefined && (!Number.isInteger(input.editWindowHours)
-    || input.editWindowHours < 1 || input.editWindowHours > 720)) {
-    throw new Error("subscription_activation_edit_window_invalid");
-  }
+  assertActivationEditWindowHours(input.editWindowHours);
   const writer = createPostgresPurchaseRenewalWriter(executor);
   // A failed facts writer must not withhold already-paid customer service.
   // Activation captures an enumerable duty even when facts need resubmission.
