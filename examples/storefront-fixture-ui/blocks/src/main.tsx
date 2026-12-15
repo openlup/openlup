@@ -120,6 +120,7 @@ void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
     } else if (path === routes.checkout[locale]) {
       pageTitle = `${pl ? 'Kasa' : 'Checkout'} — ${config.brand.name}`;
       body = <CheckoutView key={path} config={config} locale={locale} products={products} sandboxPayments={sandbox}
+        catalogueUnavailable={Boolean(catalogueError)}
         layout={new URLSearchParams(location.search).get('layout') === 'steps' ? 'steps' : 'single'} />;
     } else if (route.key === 'account') {
       pageTitle = `${pl ? 'Konto klienta' : 'Account'} — ${config.brand.name}`;

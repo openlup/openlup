@@ -168,3 +168,11 @@ test('the scoped roots exist and leave the low-level compatibility and wrong-fra
   assert.equal(dirname(resolve(root, `${fixture}/fixture-checkout.tsx.txt`)), resolve(root, fixture));
   for (const legacy of [`${fixture}/resume-purchase.tsx.txt`, `${fixture}/frame-submit.tsx.txt`]) assert.ok(!scopedRoots.includes(legacy), legacy);
 });
+
+test('owned-client template src and storefront-fixture-ui blocks src stay byte-for-byte identical', () => {
+  for (const file of ['main.tsx', 'checkout.tsx', 'storefront-views.tsx']) {
+    const templateBytes = readFileSync(resolve(root, template, file));
+    const fixtureBytes = readFileSync(resolve(root, '../storefront-fixture-ui/blocks/src', file));
+    assert.deepEqual(fixtureBytes, templateBytes, `${file} must match storefront-fixture-ui mirror`);
+  }
+});

@@ -1047,3 +1047,92 @@ test('package editor reconstructs copies, immutable choices and loose repeats wi
   assert.equal(pkg.subtotal, 4 * 7799 + 3900);
   assert.deepEqual(retained, unchanged);
 });
+
+test('editBundle overrides servicing v2/acquisition flags and uses quoteProducts for published SKUs (UI-2)', async () => {
+  const { editBundle } = await import('../host/bundle-editor.ts');
+  const { expandCheckoutBundles } = await import('@openlup/platform/catalog');
+  const owned = structuredClone(config);
+  const published = { ...owned.offer.products[0]!, sku: 'PUBLISHED-LOOSE-SKU' };
+  const baseSku = owned.offer.products[0]!.sku;
+  const rule = [{ days: owned.subscriptionOffers.classic.days, quantities: range(1, 99, 1) }];
+  owned.subscriptionOffers.classic = {
+    ...owned.subscriptionOffers.classic,
+    bySku: { ...owned.subscriptionOffers.classic.bySku, [baseSku]: rule, [published.sku]: rule },
+  };
+  const bundleId = '11111111-1111-4111-8111-111111111111';
+  const subId = '22222222-2222-4222-8222-222222222222';
+  const kit = {
+    code: 'pick', title: { en: 'Pick', pl: 'Wybierz' }, permittedPurchaseModes: ['subscription'] as const,
+    contents: { pricing: 'fixed' as const, groups: [{ quantity: 1, skus: [baseSku] }] },
+  };
+  owned.offer.bundleOffers = [kit];
+  delete owned.offer.purchaseSelectionVersion;
+  owned.quote.acquisition.enabled = true;
+  const lines = [
+    { mode: 'subscription' as const, lineKey: 'box', quantity: 1, bundle: { code: 'pick', choices: [{ sku: baseSku, quantity: 1 }] } },
+    { mode: 'subscription' as const, lineKey: 'loose', quantity: owned.subscriptionOffers.classic.minimumBaseUnits, sku: published.sku },
+  ];
+  const expanded = expandCheckoutBundles({
+    lines,
+    offers: [{
+      mode: 'subscription', code: 'pick', title: 'Pick', bundleId, priceId: 'price', revision: '1',
+      targetPriceMinor: 3900, components: [{ sku: baseSku, quantity: 1, unitPriceMinor: 3900 }],
+      choice: { groups: [{ quantity: 1, skus: [baseSku] }], editable: true, pricing: 'fixed' },
+    }],
+  });
+  const template = {
+    purchaseSelection: {
+      schemaVersion: 2 as const, configuration: owned.id,
+      lines: expanded.lines,
+      subscription: { offerVersion: 'classic' as const, cadenceDays: owned.offer.defaultCadenceDays },
+    },
+    bundleAllocations: expanded.bundleAllocations,
+    linePricing: expanded.lines.map(() => ({ quoteLine: {}, unitAmountMinor: 3900 })),
+  };
+  const db = {
+    async query(sql: string) {
+      if (sql.includes('FROM public.subscription_renewal_terms')) {
+        return {
+          rows: [{
+            subscription_id: subId, currency_code: owned.market.currency, template,
+            facts: { shippingMinor: 0, freeThresholdMinor: 0, discountBps: 0 },
+            choices: { [bundleId]: true },
+          }],
+        };
+      }
+      if (sql.includes('FROM public.commerce_settings')) {
+        return { rows: [{ value_text: String(owned.subscriptionOffers.classic.minimumBaseUnits) }] };
+      }
+      if (sql.includes('commerce_checkout_purchase_selection_v2')) return { rows: [{ installed: true }] };
+      if (sql.includes('FROM public.catalog_bundles')) throw new Error('reached_bundle_expansion');
+      return { rows: [] };
+    },
+  } as unknown as Parameters<typeof editBundle>[0];
+  const request = {
+    subscriptionId: subId, expectedTemplateVersion: 1, action: 'edit_checkout_bundle' as const,
+    bundleLineKey: 'box', choices: [{ sku: baseSku, quantity: 1 }],
+  };
+  const read = async (packages: Map<string, { bundle?: { recurringTotal: { amountMinor: number; currency: string } } | null }>) => [{
+    subscriptionId: subId, status: 'active', cadenceDays: owned.offer.defaultCadenceDays,
+    nextCycleAt: '2030-01-15T00:00:00.000Z', editCutoffAt: '2030-01-12T00:00:00.000Z',
+    templateVersion: 1, compositionConstraint: null, offerVersion: 'classic' as const,
+    canEditUpcomingPackage: true, editBlockedReason: null,
+    recurringTotal: packages.get(subId)?.bundle?.recurringTotal ?? null,
+    lines: [],
+  }];
+  await assert.rejects(
+    editBundle(db, {
+      ...context, config: owned,
+      actor: { customerRef: 'cust-1', principalRef: 'prin-1', operatorRef: null },
+      quoteProducts: [...owned.offer.products, published],
+    }, 'preview', request, undefined, read as never),
+    { message: 'reached_bundle_expansion' },
+  );
+  await assert.rejects(
+    editBundle(db, {
+      ...context, config: owned,
+      actor: { customerRef: 'cust-1', principalRef: 'prin-1', operatorRef: null },
+    }, 'preview', request, undefined, read as never),
+    { message: 'unknown_sku' },
+  );
+});

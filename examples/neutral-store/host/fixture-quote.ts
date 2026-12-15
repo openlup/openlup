@@ -3,11 +3,12 @@ import { expandCheckoutBundles, type CheckoutBundleExpansion, type CheckoutBundl
 import { evaluatePromos, evaluatePromotionAdjustmentsV2, promoEligibilityFailure, type PromoEvaluationCart } from '@openlup/core/promo';
 import { ACQUISITION_TERMS_CAPABILITY, calculateIncludedVat, composeCommerceQuoteMoneyV2, planCommerceQuoteMoneyV2, quoteDigest,
   type CommerceQuoteMoneyV2Plan, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
+import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import type { QuoteNotAcceptableReason } from '@openlup/platform/storefront';
 import { localRateTable, makeTaxQuoteRequest, verifyTaxQuoteResult } from '@openlup/platform/tax';
 import type { StoreConfig } from '../shared/config.ts';
 import { resolveLocale } from '../shared/locales.ts';
-import { evaluateOffer, isRecord, validateCheckoutCart, type OfferEstimate, type OfferResult } from '../shared/offer.ts';
+import { evaluateOffer, isRecord, validateCheckoutCart, type OfferEstimate, type OfferResult, type RenewalSchedule } from '../shared/offer.ts';
 import { estimateOffer } from '../shared/offer-estimate.ts';
 import { demoAcquisitionPromotion, demoBundlePromotion } from '../shared/quote-config.ts';
 import { projectBundleAllocation, makeRenewalSchedule, renewalNotice } from './quote-composition.ts';
@@ -249,13 +250,30 @@ export async function fixtureQuote(config: StoreConfig, cart: unknown, clock: nu
   const locale = resolveLocale(quoteOptions.locale, config.market);
   const termsRevision = quoteOptions.termsRevision ?? config.legal.revision;
   const renewing = purchaseSelection ? result.quote.lines.filter(line => line.mode === 'subscription') : result.quote.lines;
-  const renewalSchedule = mode === 'subscription' && cadenceDays !== null ? makeRenewalSchedule({
+  const groups = purchaseSelection?.subscription?.groups?.map(group => {
+    const matched = renewing.filter(line => group.lineKeys.includes((line.bundleLineKey ?? line.lineKey)!));
+    const productMinor = matched.reduce((sum, line) => sum + line.lineMinor, 0);
+    const groupShippingMinor = shipping ? resolveThresholdShipping(shipping, productMinor).grossMinor : shippingMinor;
+    return {
+      cadenceDays: group.cadenceDays,
+      lineKeys: matched.map(line => line.lineKey!),
+      productMinor,
+      shippingMinor: groupShippingMinor,
+      totalMinor: productMinor + groupShippingMinor,
+    };
+  });
+  const renewalSchedule: RenewalSchedule | undefined = mode === 'subscription' && cadenceDays !== null ? (groups ? {
+    version: 1 as const, groups, changesAfterSecond: false, regularCadenceDays: cadenceDays,
+    nextTotalMinor: groups[0]!.totalMinor, nextShippingMinor: groups[0]!.shippingMinor,
+    regularTotalMinor: groups[0]!.totalMinor, regularShippingMinor: groups[0]!.shippingMinor,
+    revision: digest([currency, !exclusive, totalMinor, taxMinor, shippingMinor, shipping ?? null, purchaseSelection, groups, result.quote.lines]),
+  } : makeRenewalSchedule({
     currency, taxIncluded: !exclusive, taxMinor, totalMinor, lines: renewing, shippingMinor, shipping, cadenceDays,
     ...(purchaseSelection ? { selection: purchaseSelection } : {}),
     regularCadenceDays: acquisitionAdjustment ? acquisition.graduationCadenceDays : cadenceDays,
     nextProductMinor: acquisitionAdjustment ? benefit(acquisition.delivery2DiscountBps, 0).productPayableMinor
       : renewing.reduce((sum, line) => sum + line.lineMinor, 0),
-  }) : undefined;
+  })) : undefined;
   const value = {
     ...result.quote,
     ...(renewalSchedule ? { renewalSchedule } : {}),
