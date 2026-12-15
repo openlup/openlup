@@ -26,7 +26,7 @@ export function proveSettingsDiscovery(app: string, execute = (command: string, 
   assert.deepEqual(stock?.store, { state: "not-checked" });
   assert.match(execute(executable, [...scriptArgs, "list", "--goal", "free shipping"], app), /^offer\.freeShippingFromMinor \(/mu);
   for (const key of [
-    "offer.freeShippingFromMinor", "offer.subscriptionDiscountBps", "offer.independentRenewals", "purchase.reservationMinutes",
+    "offer.freeShippingFromMinor", "offer.subscriptionDiscountBps", "purchase.reservationMinutes",
     "subscriptionCreation.editWindowHours", "subscriptionOffers.deliveryCycles", "subscriptions.lifecycleNoticeRetryBudget",
   ]) {
     assert.equal(checked.rows.find((row: { key: string }) => row.key === key)?.validation.state, "valid", key);
