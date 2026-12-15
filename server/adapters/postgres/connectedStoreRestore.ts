@@ -171,7 +171,7 @@ export async function restoreConnectedNativeStore(input: {
     await assertActualColumnsMatchSource(client, profileTables, source);
     await assertInsertTriggers(client);
     const replayed = await equalCensus(client, source);
-    if (!replayed && paymentTables.some(table => source.get(table)!.rows.length > 0)) {
+    if (!replayed && paymentTables.some(table => (source.get(table)?.rows.length ?? 0) > 0)) {
       await client.query(`DELETE FROM ${paymentQualificationRelation}`);
     }
     await assertOutsideEmpty(client, relations, profileTables, replayed);

@@ -37,9 +37,13 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
       EXISTS(SELECT 1 FROM public.subscription_cycles c LEFT JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id
        WHERE c.subscription_id=s.id AND c.scheduled_at=s.next_cycle_at AND
         (c.status IN ('payment_pending','paid') OR o.status IN ('paid','fulfillment_pending','fulfilled'))) AS cycle_locked,
-      (CASE WHEN public.subscription_method_uses_recorded_refs(s.id) THEN public.subscription_method_chargeable_unattended(s.id,now()) ELSE EXISTS(SELECT 1 FROM public.subscription_method_states ms WHERE ms.subscription_id=s.id AND ms.health_state='healthy') END) AS method_healthy
+      (CASE WHEN public.subscription_method_uses_recorded_refs(s.id) THEN public.subscription_method_chargeable_unattended(s.id,now()) ELSE EXISTS(SELECT 1 FROM public.subscription_method_states ms WHERE ms.subscription_id=s.id AND ms.health_state='healthy') END) AS method_healthy,
+      EXISTS(SELECT 1 FROM public.subscription_renewal_terms t WHERE t.subscription_id=s.id
+        AND to_jsonb(t) ? 'bundle_template' AND to_jsonb(t)->'bundle_template' IS DISTINCT FROM 'null'::jsonb) AS has_bundle
       FROM public.subscriptions s WHERE s.id=$1::uuid AND s.client_id=$2::uuid`, [id, actor.clientId])).rows[0];
-    if (!row) throw new Error("subscription_command_forbidden"); return row;
+    if (!row) throw new Error("subscription_command_forbidden");
+    if (row.has_bundle) throw new Error("subscription_edit_bundle_not_allowed");
+    return row;
   }
   async function replay(db: SubscriptionQueryExecutor, actor: PackageEditActor, id: string, key: string, payload: Record<string, unknown>, action: EditAction): Promise<PackageEditApplyResult<EditAction> | null> {
     const prior = (await db.query(`SELECT r.*,r.client_id=$1::uuid AND r.subscription_id=$2::uuid AND r.command=jsonb_build_object('clientId',$1::uuid,'subscriptionId',$2::uuid,

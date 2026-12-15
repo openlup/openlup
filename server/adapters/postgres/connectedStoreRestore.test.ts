@@ -3,8 +3,54 @@ import type { Pool } from "pg";
 import { expect, it, vi } from "vitest";
 import { readPlatformMigrationManifest, type PlatformMigrationManifest } from "../../../scripts/platform-migration-manifest.js";
 import { connectedNativeStoreTables, type ConnectedNativeStoreCapture } from "./connectedStoreCapture.js";
-import { connectedStoreSourceShape, restoreConnectedNativeStore } from "./connectedStoreRestore.js";
 import type { QualifiedAdminPostgresInstallation, QualifiedPostgresInstallation } from "./qualifiedInstall.js";
+
+const { mockState } = vi.hoisted(() => ({
+  mockState: {
+    enabled: false,
+    manifest: null as unknown,
+    inventoryPayload: "pre-order-refunds-inventory",
+    equalCensusMock: vi.fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true),
+  },
+}));
+
+vi.mock("./connectedStoreRestoreValidation.js", async importOriginal => {
+  const original = await importOriginal<typeof import("./connectedStoreRestoreValidation.js")>();
+  return {
+    ...original,
+    expectedManifest: (installation: Parameters<typeof original.expectedManifest>[0]) =>
+      mockState.enabled ? (mockState.manifest as ReturnType<typeof original.expectedManifest>) : original.expectedManifest(installation),
+    catalogPayload: async (client: Parameters<typeof original.catalogPayload>[0], installation: Parameters<typeof original.catalogPayload>[1]) =>
+      mockState.enabled ? mockState.inventoryPayload : original.catalogPayload(client, installation),
+    openRestrictedOwnerWindow: async (client: Parameters<typeof original.openRestrictedOwnerWindow>[0], installation: Parameters<typeof original.openRestrictedOwnerWindow>[1]) =>
+      mockState.enabled ? undefined : original.openRestrictedOwnerWindow(client, installation),
+    assertActualColumnsMatchSource: async (client: Parameters<typeof original.assertActualColumnsMatchSource>[0], tables: Parameters<typeof original.assertActualColumnsMatchSource>[1], source: Parameters<typeof original.assertActualColumnsMatchSource>[2]) =>
+      mockState.enabled ? undefined : original.assertActualColumnsMatchSource(client, tables, source),
+    assertInsertTriggers: async (client: Parameters<typeof original.assertInsertTriggers>[0]) =>
+      mockState.enabled ? undefined : original.assertInsertTriggers(client),
+    assertPostRestoreInvariants: async (input: Parameters<typeof original.assertPostRestoreInvariants>[0]) =>
+      mockState.enabled ? undefined : original.assertPostRestoreInvariants(input),
+  };
+});
+
+vi.mock("./connectedStoreRestoreReplay.js", async importOriginal => {
+  const original = await importOriginal<typeof import("./connectedStoreRestoreReplay.js")>();
+  return {
+    ...original,
+    equalCensus: (client: Parameters<typeof original.equalCensus>[0], expected: Parameters<typeof original.equalCensus>[1]) =>
+      mockState.enabled ? mockState.equalCensusMock() : original.equalCensus(client, expected),
+    assertOutsideEmpty: async (client: Parameters<typeof original.assertOutsideEmpty>[0], relations: Parameters<typeof original.assertOutsideEmpty>[1], profileTables: Parameters<typeof original.assertOutsideEmpty>[2], replayed?: boolean) =>
+      mockState.enabled ? undefined : original.assertOutsideEmpty(client, relations, profileTables, replayed),
+    restoreSettings: async (client: Parameters<typeof original.restoreSettings>[0], baseline: Parameters<typeof original.restoreSettings>[1], source: Parameters<typeof original.restoreSettings>[2]) =>
+      mockState.enabled ? undefined : original.restoreSettings(client, baseline, source),
+    replayRetainedTables: async (input: Parameters<typeof original.replayRetainedTables>[0]) =>
+      mockState.enabled ? { neutralized: 0 } : original.replayRetainedTables(input),
+  };
+});
+
+import { connectedStoreSourceShape, restoreConnectedNativeStore } from "./connectedStoreRestore.js";
 
 // From openlup-platform-v1.3.0:tests/postgres/current-installation-inventory.json.
 const released = {
@@ -162,4 +208,70 @@ it("requires the renewal cohort in a capture for the installed catalogue", async
   await expect(restoreConnectedNativeStore({ owner: { connect } as unknown as Pool, installation,
     packet: { ...body, sha256: digest(body) }, freshTarget })).rejects.toMatchObject({ code: "invalid_input" });
   expect(connect).not.toHaveBeenCalled();
+});
+
+it("restores a pre-order_refunds capture with 0 payment rows without throwing TypeError", async () => {
+  const inventoryDigest = createHash("sha256").update(mockState.inventoryPayload).digest("hex");
+  const manifest = {
+    schemaVersion: 3,
+    baseline: { file: "db/platform/migrations/q2_00000000000000_platform_baseline.sql", sha256: "b".repeat(64) },
+    forward: [
+      { file: "db/platform/migrations/20261201000000_us_commerce_e2e_m1_m2_m3_foundation.sql", sha256: "c".repeat(64) },
+      { file: "db/platform/migrations/20261201000001_subscription_renewal_current_template.sql", sha256: "d".repeat(64) },
+      { file: "db/platform/migrations/20261207140014_subscription_purchase_groups.sql", sha256: "e".repeat(64) },
+    ],
+    objectInventorySha256: inventoryDigest,
+  };
+  const preRefundsCapture = (sourceId: string, login: string): ConnectedNativeStoreCapture => {
+    const compatibleTables = connectedNativeStoreTables.slice(0, ownedStart).filter(table => table !== "payment_order_refund_requests") as CompatibleTable[];
+    const ownedTables = connectedNativeStoreTables.slice(ownedStart).filter(table => table !== "payment_order_refund_requests") as OwnedTable[];
+    const columns = [{ name: "id", type: "uuid" }];
+    const tables = compatibleTables.map(table => ({ table, columns: [{ ...columns[0], key: true }], rows: [] }));
+    const owned = ownedTables.map(table => ({ table, columns, rows: [] }));
+    const compatible = { format: "openlup.compatible-rows.v1" as const, sourceId, catalogueId: inventoryDigest, tables };
+    const body = {
+      format: "openlup.native-retained-store.v1",
+      compatible: { ...compatible, sha256: digest(compatible) },
+      observation: { cluster: sourceId, database: "store", login, snapshot: "1" },
+      outsideProfileCensus: [],
+      emptyOutsideProfile: [],
+      requiredPrivacyContributorIds: ["identity"],
+      owned,
+    } satisfies Omit<ConnectedNativeStoreCapture, "sha256">;
+    return { ...body, sha256: digest(body) };
+  };
+  const installation = installations.separate;
+  const expectedLedger = [manifest.baseline, ...manifest.forward].map((unit, position) => ({
+    catalog_path: unit.file, sha256: unit.sha256, position,
+  }));
+  const queries: string[] = [];
+  const client = {
+    query: vi.fn(async (sql: string) => {
+      queries.push(sql);
+      if (sql.includes("AS mode")) return { rows: [{ cluster: "target", database: "store", login: installation.migrationLogin, xid: "100", mode: "origin" }] };
+      if (sql.includes("FROM public.platform_schema_migrations ORDER BY")) return { rows: expectedLedger };
+      if (sql.includes("FROM public.platform_schema_migrations m")) return { rows: [] };
+      if (sql.includes("identity_privacy_required_contributor_ids")) return { rows: [{ ids: ["identity"] }] };
+      if (sql.includes("subscription_delivery_alignment_control")) return { rows: [{ mode: "off" }] };
+      if (sql.includes("pg_current_xact_id")) return { rows: [{ xid: "100" }] };
+      if (sql.includes("pg_advisory_unlock")) return { rows: [{ unlocked: true }] };
+      return { rows: [] };
+    }),
+    release: vi.fn(),
+  };
+  const owner = { connect: vi.fn(async () => client) } as unknown as Pool;
+  const packet = preRefundsCapture("source", logins.bootstrapLogin);
+  const freshTarget = preRefundsCapture("target", installation.migrationLogin);
+  mockState.enabled = true;
+  mockState.manifest = manifest;
+  try {
+    expect(await restoreConnectedNativeStore({ owner, installation, packet, freshTarget })).toEqual({
+      captureSha256: packet.sha256,
+      replayed: false,
+      neutralizedHistoricalHoldNotifications: 0,
+    });
+    expect(queries.some(sql => sql.includes("DELETE FROM public.payment_capture_time_test_qualification"))).toBe(false);
+  } finally {
+    mockState.enabled = false;
+  }
 });

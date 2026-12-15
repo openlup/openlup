@@ -158,3 +158,21 @@ it("aligns a late first arrival without a preflight and keeps a later renewal de
   expect(await cases(renewal)).toMatchObject([{ subscription_id: long, predecessor_cycle_number: 1, state: "aligned" }]);
   expect(await dates(order)).toEqual([later(at, 28), later(late, 56)]);
 });
+
+it("ranks manual_review above an earlier protected case on a shared multi-group parcel", async () => {
+  const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
+  const shipment = await parcel(order);
+  expect(await admit(long, second)).toMatchObject({ allowed: false, state: "protected" });
+  expect(await admit(short, first)).toMatchObject({ allowed: false, state: "protected" });
+  await env.owner.query(`UPDATE public.subscription_delivery_alignment_cases
+    SET state='manual_review', manual_review_reason='open_dunning'
+    WHERE predecessor_order_id=$1 AND subscription_id=$2`, [order, short]);
+  expect(await cases(order)).toMatchObject([
+    { subscription_id: short, state: "manual_review" },
+    { subscription_id: long, state: "protected" },
+  ]);
+  expect(await createPostgresDeliveryAlignmentPort(env.runtime).read(shipment)).toEqual({
+    disposition: "manual_review",
+    nextCycleAt: null,
+  });
+});

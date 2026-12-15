@@ -310,6 +310,8 @@ describe("fragment frontmatter and strict hygiene", () => {
     ["orphaned Migration block", "Migration: before a, after b.\n", /orphaned Migration:/u],
     ["heading-only before Migration", "### Rename\n\nMigration: before a, after b.\n", /orphaned Migration:/u],
     ["frontmatter then orphaned Migration", "---\nkind: action_required\n---\n\nMigration: before a, after b.\n", /orphaned Migration:/u],
+    ["bold-bullet Migration", "- Add feature.\n- **Migration:** No breaking change.\n", /bold bullet "\*\*Migration:\*\*"/u],
+    ["asterisk bold-bullet Migration", "- Add feature.\n* **Migration:** Apply SQL.\n", /bold bullet "\*\*Migration:\*\*"/u],
   ])("refuses %s", (_label, contents, pattern) => {
     expect(() => validateChangelogFragment(fragment, contents, "100644")).toThrow(pattern);
   });

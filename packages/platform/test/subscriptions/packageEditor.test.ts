@@ -243,3 +243,17 @@ it.each(["classic", "exact"])("binds the retained group delivery charge to %s to
     .rejects.toThrow("subscription_reprice_quote_not_accepted");
   expect(f.calls.some(call => call.sql.includes("AS response"))).toBe(false);
 });
+
+it("refuses direct package edits on virtual bundle subscriptions and maps the refusal cleanly", async () => {
+  const f = fixture();
+  Object.assign(f.row, { has_bundle: true });
+  await expect(f.editor.preview(actor, request)).rejects.toThrow("subscription_edit_bundle_not_allowed");
+  await expect(f.editor.apply(actor, "bundle-blocked-key", request)).rejects.toThrow("subscription_edit_bundle_not_allowed");
+  expect(f.options.quotePort.createServerAuthoritativeQuote).not.toHaveBeenCalled();
+  expect(f.calls.find(call => call.sql.startsWith("SELECT s.*"))?.sql).toContain("to_jsonb(t)->'bundle_template' IS DISTINCT FROM 'null'::jsonb");
+  for (const phase of ["preview", "apply"] as const) {
+    expect(mapPackageEditError(new Error("subscription_edit_bundle_not_allowed"), phase)).toEqual({
+      status: 409, code: "CONFLICT", message: "Customer subscription action is not allowed", reason: "subscription_edit_bundle_not_allowed",
+    });
+  }
+});

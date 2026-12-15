@@ -4470,6 +4470,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/outbox/test/runtimeConfig.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/outbox/tsconfig.build.json",
       "class": "public-output"
     },
@@ -8283,6 +8287,10 @@
     },
     {
       "path": "packages/platform/src/invoicing/uuidIdentity.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/job-ledger/configControls.ts",
       "class": "public-output"
     },
     {
@@ -12247,6 +12255,10 @@
     },
     {
       "path": "packages/platform/test/invoicing/settlementSync.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/job-ledger/configControls.test.ts",
       "class": "public-output"
     },
     {
@@ -30554,6 +30566,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261207140018_managed_job_ledger_v4_controls_receipts.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -32611,6 +32627,10 @@
     },
     {
       "path": "tests/postgres/jobLedgerPruneAndRuntimeIdentity.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/jobLedgerV4ControlsReceipts.test.ts",
       "class": "public-output"
     },
     {

@@ -4,11 +4,16 @@
 // carries the invocation and the deployment's release correlation in its metadata.
 
 import type { PgQueryExecutor } from "../data/index.js";
-import type { PlatformJobRunLedgerPort } from "./ports.js";
+import type { PlatformJobClaim, PlatformJobRunLedgerPort } from "./ports.js";
+import { plainRecord } from "./rpcRows.js";
 
 const CLAIM_SQL = `
   SELECT acquired, run_id, reason
   FROM public.platform_claim_job_run_v3($1, $2, $3, $4, $5::jsonb)`;
+
+const CLAIM_V4_SQL = `
+  SELECT acquired, run_id, reason, runtime_config, config_revision, override_expires_at
+  FROM public.platform_claim_job_run_v4($1, $2, $3, $4, $5::jsonb, $6)`;
 
 const FINISH_SQL = `
   SELECT public.platform_finish_job_run_v3(
@@ -34,6 +39,8 @@ export interface PostgresPlatformJobRunLedgerOptions {
   releaseCorrelation: () => Record<string, string | null>;
   /** Failure reason recorded when a failed run's summary carries none. */
   defaultFailureReason: string;
+  /** @experimental Native SQL protocol generation (`"v3"` default for 1.x callers; `"v4"` for runtimeConfig, pause override, and min-interval controls). */
+  protocol?: "v3" | "v4";
 }
 
 /** Direct PostgreSQL adapter for the public neutral-vocabulary job-control rail. */
@@ -41,19 +48,35 @@ export function createPostgresPlatformJobRunLedger(
   executor: PgQueryExecutor,
   options: PostgresPlatformJobRunLedgerOptions,
 ): PlatformJobRunLedgerPort {
+  const protocol = options.protocol ?? "v3";
   return {
-    async claimJobRun(jobName, invocation, leaseSeconds = 900) {
+    async claimJobRun(jobName, invocation, leaseSeconds = 900, claimOptions) {
       const invocationSource = requiredInvocationSource(invocation.invocationSource);
+      if (protocol !== "v4" && claimOptions?.overridePause === true) {
+        throw new Error("platform_job_override_pause_requires_v4");
+      }
+      const metadata = {
+        triggerKind: invocation.triggerKind,
+        invocationSource,
+        ...options.releaseCorrelation(),
+      };
+      if (protocol === "v4") {
+        const result = await executor.query(CLAIM_V4_SQL, [
+          jobName,
+          invocation.triggerKind,
+          invocationSource,
+          leaseSeconds,
+          metadata,
+          claimOptions?.overridePause === true,
+        ]);
+        return normalizeV4ClaimRow(plainRecord(result.rows[0]));
+      }
       const result = await executor.query(CLAIM_SQL, [
         jobName,
         invocation.triggerKind,
         invocationSource,
         leaseSeconds,
-        {
-          triggerKind: invocation.triggerKind,
-          invocationSource,
-          ...options.releaseCorrelation(),
-        },
+        metadata,
       ]);
       const row = plainRecord(result.rows[0]);
       return {
@@ -103,9 +126,19 @@ export function createPostgresPlatformJobRunLedger(
   };
 }
 
-function plainRecord(value: unknown): Record<string, unknown> | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  return { ...(value as Record<string, unknown>) };
+function normalizeV4ClaimRow(row: Record<string, unknown> | null): PlatformJobClaim {
+  const runtimeConfig = Object.freeze(plainRecord(row?.runtime_config) ?? {});
+  const configRevision = typeof row?.config_revision === "number" && Number.isInteger(row.config_revision)
+    ? row.config_revision
+    : undefined;
+  return {
+    acquired: row?.acquired === true,
+    runId: typeof row?.run_id === "string" ? row.run_id : null,
+    reason: typeof row?.reason === "string" ? row.reason : "unknown",
+    runtimeConfig,
+    ...(configRevision !== undefined ? { configRevision } : {}),
+    overrideExpiresAt: timestampString(row?.override_expires_at),
+  };
 }
 
 function timestampString(value: unknown): string | null {

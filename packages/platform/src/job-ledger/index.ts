@@ -1,6 +1,7 @@
 export type {
   PlatformJobBackstopState,
   PlatformJobClaim,
+  PlatformJobClaimOptions,
   PlatformJobFinishStatus,
   PlatformJobFinishSummary,
   PlatformJobInvocation,
@@ -17,8 +18,23 @@ export {
   JOB_RUN_LEDGER_PRUNE_SQL_URL,
   JOB_RUN_LEDGER_SQL_URL,
   JOB_RUN_LEDGER_V3_SQL_URL,
+  JOB_RUN_LEDGER_V4_SQL_URL,
   PLATFORM_RUNTIME_IDENTITY_SQL_URL,
 } from "./sql.js";
+export {
+  applyManagedJobConfig,
+  applyPostgresJobConfig,
+  computeJobConfigPatchDigest,
+  readManagedJobConfig,
+  readManagedJobConfigReceipt,
+  readPostgresJobConfig,
+  readPostgresJobConfigReceipt,
+  type PlatformJobConfigApplyInput,
+  type PlatformJobConfigApplyResult,
+  type PlatformJobConfigControlState,
+  type PlatformJobConfigPatch,
+  type PlatformJobConfigReceipt,
+} from "./configControls.js";
 export {
   normalizeJobRunPruneOptions,
   pruneManagedJobRuns,
@@ -37,6 +53,7 @@ export {
 export {
   createManagedJobRunCalls,
   createManagedJobRunV3Calls,
+  createManagedJobRunV4Calls,
   createSupabasePlatformJobRunLedger,
   platformJobInvocationForDriver,
   type ManagedJobRunOptions,

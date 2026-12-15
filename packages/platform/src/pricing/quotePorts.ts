@@ -12,9 +12,18 @@ export interface CreateQuoteOptions {
   pricingPolicy?: PricingPolicySnapshot;
   /** Resolved and authorized by the host, outside the public quote request. */
   oneTimeOfferPricing?: OneTimeOfferPricing;
-  /** Server allocations from resolveCheckoutBundles. Never copy from buyer input. @experimental */
+  /**
+   * Server allocations from resolveCheckoutBundles. Never copy from buyer input.
+   * `priceReference` is an input-shape assertion (`bundle:...`); authoritative
+   * bundle price binding lives in `context.bundleAllocations`. @experimental
+   */
   bundlePricing?: readonly {
-    lineKey: string; sku: string; quantity: number; unitGrossMinor: number; priceReference: string;
+    lineKey: string;
+    sku: string;
+    quantity: number;
+    unitGrossMinor: number;
+    /** Input-shape assertion (`bundle:...`); authoritative bundle price binding lives in `context.bundleAllocations`. */
+    priceReference: string;
   }[];
 }
 

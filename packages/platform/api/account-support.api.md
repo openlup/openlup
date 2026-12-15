@@ -2389,7 +2389,7 @@ export interface CustomerOrderHistoryProjectionPort {
 }
 export declare function readCustomerOrderSummaries(store: CustomerOrderHistoryReadStore, clientId: string, limit: number, projection: CustomerOrderHistoryProjectionPort): Promise<AccountOrderList>;
 export declare function readCustomerOrderDetail(store: CustomerOrderHistoryReadStore, clientId: string, orderId: string, projection: CustomerOrderHistoryProjectionPort): Promise<AccountOrderDetailResponse | null>;
-/** Only the accepted, logical checkout rows are customer-facing. Never expose the underlying metadata. */
+/** @experimental Only the accepted, logical checkout rows are customer-facing. Never expose the underlying metadata. */
 export declare function orderPurchaseLines(metadata: unknown): AccountOrderSummary["purchaseLines"];
 export declare function mapCustomerOrderLines(rows: readonly Row[], moneyLines: readonly CanonicalOrderMoneyLine[], currency: string, presentation: CustomerOrderLinePresentationPort): AccountOrderLine[];
 export declare function lineListTotalMinor(snapshot: Row): number | null;

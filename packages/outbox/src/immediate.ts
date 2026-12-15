@@ -8,6 +8,7 @@ import type {
   OutboxObservation,
   OutboxQueueDiagnostics,
 } from "./contracts.js";
+import { resolveImmediateRunConfig } from "./config.js";
 import { runOutboxDrainLoop } from "./drain.js";
 
 /**
@@ -23,6 +24,10 @@ export interface ImmediateAggregateDrainDeps {
   aggregateType: string;
   aggregateId: string;
   config: OutboxDispatchConfig;
+  /** @experimental Optional runtime config overrides resolved into an immutable per-run copy before the first claim. */
+  runtimeConfig?: Readonly<Record<string, unknown>>;
+  /** @experimental Control configuration revision stamped onto the run result when supplied. */
+  configRevision?: number;
   knownEventTypes?: readonly string[];
   diagnostics?: OutboxQueueDiagnostics;
   clock?: Clock;
@@ -53,11 +58,13 @@ export async function runImmediateAggregateDrain(
 
   const aggregateType = deps.aggregateType;
   const aggregateId = deps.aggregateId;
+  const runConfig = resolveImmediateRunConfig(deps.config, deps.runtimeConfig);
   const admissionGuarded = typeof deps.store.admitAndClaimAggregateBatch === "function";
 
   const { result, admissionChecks, admissionReason } = await runOutboxDrainLoop({
     store: deps.store,
     admissionGuarded,
+    configRevision: deps.configRevision,
     claimBatch: admissionGuarded
       ? (input) => deps.store.admitAndClaimAggregateBatch!({ aggregateType, aggregateId, ...input })
       : async (input) => {
@@ -69,7 +76,7 @@ export async function runImmediateAggregateDrain(
           return rows.length === 0 ? { kind: "empty" } : { kind: "claimed", rows };
         },
     registry: deps.registry,
-    config: deps.config,
+    config: runConfig,
     knownEventTypes: deps.knownEventTypes,
     continueOnProgress: true,
     diagnostics: deps.diagnostics,
