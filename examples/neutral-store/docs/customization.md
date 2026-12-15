@@ -232,6 +232,10 @@ extras. Later the first group renews every 28 days from payment and the
 second every 56. On day 56 each has its own charge and delivery. Each group
 must meet its plan minimum. Each pays its own shipping after the first
 delivery, using its own subtotal and the accepted shipping threshold.
+When a customer edits one group, show the current and proposed totals
+from `subscription.preview`. These include shipping, which can change
+when the new quantity crosses that group's threshold. Send the accepted
+quote hash to `subscription.command` for the same subscription.
 Prices include tax. A delayed delivery can move a linked cycle later.
 Manage future addresses, changes, cancellations and payment recovery by
 subscription ID. These intervals count days, without calendar billing or

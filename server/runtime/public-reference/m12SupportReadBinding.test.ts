@@ -228,6 +228,9 @@ it("retains the original checkout modes in strict account responses without chan
   const summary = customerOrderSummarySchema.pick({ purchaseLines: true });
   const detail = customerOrderLineSchema.pick({ lineKey: true, purchaseMode: true });
   expect(summary.parse({ purchaseLines })).toEqual({ purchaseLines });
+  const grouped = [{ ...purchaseLines[0], cadenceDays: 28 }, { ...purchaseLines[0], lineKey: "c", cadenceDays: 56 }, purchaseLines[1]];
+  expect(summary.parse({ purchaseLines: grouped })).toEqual({ purchaseLines: grouped });
+  expect(summary.safeParse({ purchaseLines: [{ ...purchaseLines[0], cadenceDays: 0 }] }).success).toBe(false);
   expect(summary.parse({})).toEqual({});
   expect(detail.parse({})).toEqual({});
   for (const { lineKey, mode: purchaseMode } of purchaseLines) {

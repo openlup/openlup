@@ -1,4 +1,5 @@
-import type { PackageEditReadPort } from "./packageEditContracts.js";
+import { nativeRenewalShipping, nativeRetainedTerms } from "./nativeRenewalTerms.js";
+import type { PackageEditMoney, PackageEditReadPort } from "./packageEditContracts.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 
 /** The same settings key, column and strict integer domain are used by the definer apply. */
@@ -34,4 +35,29 @@ export function createPostgresPackageEditReadPort(db: SubscriptionQueryExecutor)
       return Number(raw);
     },
   };
+}
+
+export const activePurchaseGroup: string = "EXISTS(SELECT FROM public.subscription_purchase_group_links(NULL,s.id) WHERE status='active') AS grouped";
+
+export interface GroupEditPricing {
+  current: PackageEditMoney;
+  total(product: PackageEditMoney): PackageEditMoney;
+}
+
+/** Read only for a fresh group edit. A retired SKU is still part of the current agreement. */
+export async function readGroupEditPricing(db: SubscriptionQueryExecutor, id: string, owned: Record<string, unknown>): Promise<GroupEditPricing | undefined> {
+  if (!owned.grouped) return undefined;
+  const row = (await db.query(`SELECT t.currency_code, public.subscription_renewal_purchase_terms(t.subscription_id) AS purchase_facts,
+    (SELECT sum(l.quantity::bigint*l.unit_amount_minor) FROM public.subscription_renewal_term_lines l
+      WHERE l.subscription_id=t.subscription_id) AS product_minor
+    FROM public.subscription_renewal_terms t WHERE t.subscription_id=$1::uuid AND t.bundle_template IS NULL`, [id])).rows[0];
+  if (!row || row.product_minor == null || typeof row.currency_code !== "string") throw new Error("subscription_reprice_current_package_unpriceable");
+  const currency = row.currency_code, terms = nativeRetainedTerms(row), facts = subscriptionRecord(row.purchase_facts);
+  function total(product: PackageEditMoney) {
+    if (product.currency !== currency) throw new Error("subscription_shipping_currency_mismatch");
+    if (!Number.isSafeInteger(product.amountMinor) || product.amountMinor < 0) throw new Error("subscription_reprice_current_package_unpriceable");
+    const shipping = nativeRenewalShipping(product.amountMinor, currency, terms?.shippingTerms, facts.shippingAmountMinor);
+    return { ...product, amountMinor: product.amountMinor + shipping };
+  }
+  return { current: total({ amountMinor: Number(row.product_minor), currency }), total };
 }

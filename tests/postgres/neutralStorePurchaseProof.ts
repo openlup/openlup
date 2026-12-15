@@ -316,6 +316,9 @@ export function runBundlePurchaseProof({ consumer, ...fixture }: {
 const bundlePurchase = String.raw`
 import assert from 'node:assert/strict';
 import { createPostgresBundleCatalogStore } from '@openlup/platform/catalog';
+import { createPostgresRoleFreeTransactionLane } from '@openlup/platform/data';
+import { createNativeRenewalCodec, createPostgresRenewalStore } from '@openlup/platform/subscriptions';
+import { readAccountRenewal } from './application/host/account-renewal.ts';
 import pg from 'pg';
 import { configurations } from './application/owned/store.config.ts';
 import { applyDemoSeed } from './application/installation/install.ts';
@@ -483,18 +486,20 @@ try {
   }
   // Existing starter, one shipment today, independent future deliveries.
   config.offer.independentRenewals = true;
+  config.offer.freeShippingFromMinor = 9000;
+  config.offer.shippingMinor = 500;
   classic.defaultDays = 28;
   delete classic.checkoutDays;
   const picked = addBundle(config,emptyCart(config),configurable,'subscription',[product.sku,product.sku]);
-  const loose = { sku:alternative.sku, quantity:2, lineKey:crypto.randomUUID(), mode:'subscription' };
+  const loose = { sku:alternative.sku, quantity:3, lineKey:crypto.randomUUID(), mode:'subscription' };
   const cart = withPlan(config,[...picked.lines,loose],28,{key:loose.lineKey,days:56});
   const input = { locale:'en',configuration:config.id,country:config.market.country,termsAccepted:true,termsRevision:config.legal.revision,
     email:crypto.randomUUID()+'@example.test',firstName:'Example',lastName:'Buyer',phone:'00000',line1:'1 Example Lane',city:'Example',
     postalCode:'00000',cart,acquisitionCapability:'subscription-acquisition.v1' };
   const quote = (await call('offer.validate',input)).value;
   assert.ok(checkQuoteResponseParity(quote,cart).ok);
-  assert.equal(quote.totalMinor,15599);
-  assert.deepEqual(quote.renewalSchedule.groups.map(g=>[g.cadenceDays,g.totalMinor,g.shippingMinor]),[[28,7799,0],[56,7800,0]]);
+  assert.equal(quote.totalMinor,19499);
+  assert.deepEqual(quote.renewalSchedule.groups.map(g=>[g.cadenceDays,g.totalMinor,g.shippingMinor]),[[28,8299,500],[56,11700,0]]);
   const accepted = {...input,...quote.renewalNotice,quoteAcceptance:quote.quoteAcceptance,expectedTotal:quote.expectedTotal};
   const swapped = structuredClone(cart);
   swapped.subscription.groups[0].lineKeys = [loose.lineKey];
@@ -520,6 +525,62 @@ try {
   assert.deepEqual(receipt.purchaseLines.map(line=>line.cadenceDays),[28,28,56]);
   const { ensureStarterRenewalEvidence } = await import('./application/host/acquisition-predecessors.ts');
   for (const row of rows) assert.equal(await ensureStarterRenewalEvidence(runtime,row.subscription_id),null);
+
+  // A new storefront threshold would make both quantities ship free. The contract still charges below 9000.
+  config.offer.freeShippingFromMinor = 1000;
+  const [short, long] = rows.map(row => row.subscription_id);
+  const principalId = crypto.randomUUID();
+  const clientId = (await owner.query("UPDATE public.clients SET principal_id=$2 WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id",
+    [long,principalId])).rows[0].id;
+  const actor = { principalRef:principalId, customerRef:clientId, operatorRef:null };
+  const actions = composeSubscriptionEditors(runtime,keyring);
+  const lane = createPostgresRoleFreeTransactionLane({connectionString:fixture.runtimeUrl},{pool:runtime});
+  const store = createPostgresRenewalStore(runtime,createNativeRenewalCodec(),lane.run);
+  const money = amountMinor => ({ amountMinor, currency:config.market.currency });
+  async function checkGroupCharges(version, amount, shipping) {
+    const { subscriptions } = await readAccountRenewal(runtime,{clientId,principalId});
+    const editor = await readEditorSubscriptions(runtime,actor);
+    const due = await store.listDue(100,new Date(Date.now() + 57 * 86400000).toISOString());
+    for (const [id,total,delivery,template] of [[short,8299,500,1],[long,amount,shipping,version]]) {
+      const account = subscriptions.find(row => row.subscriptionId === id);
+      assert.equal(account.nextCharge.source,'retained_terms');
+      assert.equal(account.nextCharge.amountMinor,total);
+      const current = editor.find(row => row.subscriptionId === id);
+      assert.deepEqual(current.recurringTotal,money(total));
+      assert.equal(current.templateVersion,template);
+      const snapshot = await store.buildCycleSnapshots(due.find(row => row.subscriptionId === id));
+      assert.equal(snapshot.pricingSnapshot.totalAmountMinor,total);
+      assert.equal(snapshot.pricingSnapshot.shippingAmountMinor,delivery);
+    }
+    return editor.find(row => row.subscriptionId === long);
+  }
+  let current = await checkGroupCharges(1,11700,0);
+  for (const [qty,amount,shipping] of [[2,8300,500],[3,11700,0]]) {
+    assert.equal(current.canEditUpcomingPackage,true,current.editBlockedReason);
+    const context = {config,actor,commandKey:crypto.randomUUID()};
+    const request = {subscriptionId:long,planDays:56,base:[{variantId:current.lines[0].variantId,qty}],
+      expectedTemplateVersion:current.templateVersion};
+    const preview = await actions['subscription.preview']({request,locale:'en'},context);
+    assert.equal(preview.ok,true,preview.code);
+    const {currentTotal,newTotal,delta,quoteHash,packageEdit} = preview.value;
+    assert.deepEqual(currentTotal,current.recurringTotal);
+    assert.deepEqual(newTotal,money(amount));
+    assert.deepEqual(delta,money(amount-currentTotal.amountMinor));
+    const totals = {currentRecurringPrice:currentTotal,newRecurringPrice:newTotal,delta};
+    assert.deepEqual(packageEdit,{...packageEdit,...totals,quoteHash});
+    const change = {...request,acceptedQuoteHash:quoteHash};
+    const save = () => actions['subscription.command']({request:change,locale:'en'},context);
+    const saved = await save();
+    assert.equal(saved.ok,true,saved.code);
+    assert.equal(saved.value.status,'applied');
+    assert.equal(saved.value.templateVersion,current.templateVersion+1);
+    assert.equal((await save()).value.status,'replayed');
+    const acceptedEdit = await owner.query("SELECT totals FROM public.subscription_quote_previews WHERE subscription_id=$1 AND quote_hash=$2 AND status='accepted'",
+      [long,quoteHash]);
+    assert.deepEqual(acceptedEdit.rows,[{totals}]);
+    current = await checkGroupCharges(saved.value.templateVersion,amount,shipping);
+    assert.equal(current.lines[0].qty,qty);
+  }
 } finally {
   server.close();
   await Promise.all([bindings?.close(),owner.end(),runtime.end()]);

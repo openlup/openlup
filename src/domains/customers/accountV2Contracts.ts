@@ -189,6 +189,7 @@ export const customerOrderSummarySchema = z
       sku: z.string().min(1),
       quantity: z.number().int().positive(),
       mode: purchaseModeSchema,
+      cadenceDays: z.number().int().positive().max(3660).optional(),
     }).strict()).optional(),
     orderId: uuidSchema,
     orderRef: z.string().regex(/^order_[a-z0-9-]+$/),

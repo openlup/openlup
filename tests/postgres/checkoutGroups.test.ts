@@ -314,7 +314,7 @@ it("runs both schedules on day 56, recovers one decline and keeps the shorter pl
   expect(totals.rows).toEqual([{ orders: [4400, 7799, 7799, 15599], captures: 4 }]);
 });
 
-it("shows shipping in both account views until the edited group qualifies for free delivery", async () => {
+it("shows the same paid and free delivery totals in both account views and worker snapshots", async () => {
   const { runtime, owner } = env;
   const input = await paidGroupOrder(env);
   const { groups } = await activateNativePurchaseGroups(runtime, input);
@@ -325,34 +325,14 @@ it("shows shipping in both account views until the edited group qualifies for fr
   await owner.query("UPDATE public.clients SET principal_id=$2 WHERE id=$1", [clientId, principalId]);
   const money = (amountMinor: number) => ({ amountMinor, currency: input.facts.currency });
   const store = createPostgresRenewalStore(runtime, codec, work => transaction(runtime, work));
-  async function check(amount: number, version: number) {
-    const { subscriptions } = await readAccountRenewal(runtime, { principalId, clientId });
-    const editor = await readEditorSubscriptions(runtime, { customerRef: clientId, principalRef: principalId, operatorRef: null });
-    const due = await store.listDue(100, new Date(Date.now() + 57 * 86_400_000).toISOString());
-    for (const [id, total, templateVersion] of [[long, amount, version], [short, 7799, 1]] as const) {
-      expect(subscriptions.find(row => row.subscriptionId === id)?.nextCharge).toMatchObject({ ...money(total), source: "retained_terms" });
-      expect(editor.find(row => row.subscriptionId === id)).toMatchObject({ recurringTotal: money(total), templateVersion });
-      const snapshot = await store.buildCycleSnapshots(due.find(row => row.subscriptionId === id)!);
-      expect(snapshot.pricingSnapshot.totalAmountMinor).toBe(total);
-    }
-    return editor.find(row => row.subscriptionId === long)!;
+  const { subscriptions } = await readAccountRenewal(runtime, { principalId, clientId });
+  const editor = await readEditorSubscriptions(runtime, { customerRef: clientId, principalRef: principalId, operatorRef: null });
+  const due = await store.listDue(100, new Date(Date.now() + 57 * 86_400_000).toISOString());
+  for (const [id, total, shipping] of [[long, 4400, 500], [short, 7799, 0]] as const) {
+    expect(subscriptions.find(row => row.subscriptionId === id)?.nextCharge).toMatchObject({ ...money(total), source: "retained_terms" });
+    expect(editor.find(row => row.subscriptionId === id)).toMatchObject({ recurringTotal: money(total), templateVersion: 1 });
+    const snapshot = await store.buildCycleSnapshots(due.find(row => row.subscriptionId === id)!);
+    expect(snapshot.pricingSnapshot).toMatchObject({ totalAmountMinor: total, shippingAmountMinor: shipping });
   }
-  const loose = await check(4400, 1);
-  expect(loose.canEditUpcomingPackage).toBe(true);
-  const { variantId, sku } = loose.lines[0]!;
-  const base = [{ variantId, qty: 2 }], compositionConstraint = { kind: "plan_days", value: 56 };
-  const request = { planDays: 56, nominalPlanDays: 56, base, addons: [], compositionConstraint };
-  const quoteLine = { sku, quantity: 2, unitPriceGross: money(3900), lineSubtotalGross: money(7800) };
-  const snapshot = { baseLines: [{ ...base[0], quoteLine }], addonLines: [], compositionConstraint };
-  const totals = { currentRecurringPrice: money(4400), newRecurringPrice: money(7800), delta: money(3400) };
-  const acceptedQuoteHash = "a".repeat(64), expectedTemplateVersion = loose.templateVersion, now = new Date().toISOString();
-  await owner.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('subscription_minimum_base_units','2')
-    ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text`);
-  await call(runtime, "subscription_quote_preview_record", [principalId, clientId, long, "update_package_template",
-    acceptedQuoteHash, expectedTemplateVersion, new Date(Date.now() + 900_000).toISOString(), request, snapshot, totals, now]);
-  const payload = { ...request, ...snapshot, ...totals, acceptedQuoteHash, expectedTemplateVersion,
-    request: { ...request, acceptedQuoteHash, expectedTemplateVersion } };
-  expect(await call(runtime, "subscription_package_edit_apply", [principalId, clientId, randomUUID(), long, payload, now]))
-    .toMatchObject({ status: "applied", templateVersion: 2 });
-  await check(7800, 2);
+  expect(editor.find(row => row.subscriptionId === long)?.canEditUpcomingPackage).toBe(true);
 });

@@ -241,6 +241,7 @@ export declare function selectCatalogProfileCadence(input: CatalogProfileCadence
 ## dist/subscriptions/classicPackageQuote.d.ts
 
 ```ts
+import type { GroupEditPricing } from "./packageEditRead.js";
 import type { PackageEditQuote, PackageEditQuotePorts, PackageEditReadPort, PackageEditRequest } from "./packageEditContracts.js";
 type Quote = Awaited<ReturnType<PackageEditQuotePorts["quotePort"]["createServerAuthoritativeQuote"]>>["quote"];
 /** Content identity deliberately excludes observation time and all presentation facts. */
@@ -249,6 +250,9 @@ export declare function hashPackageEditQuote(quote: Quote): string;
 export declare function createClassicPackageRepricer(deps: PackageEditQuotePorts & {
     readPort: PackageEditReadPort;
 }): {
+    quote(input: Pick<PackageEditRequest, "subscriptionId" | "planDays" | "base" | "addons">): Promise<PackageEditQuote>;
+};
+export declare function classicPackageRepricer(deps: Parameters<typeof createClassicPackageRepricer>[0], group?: GroupEditPricing): {
     quote(input: Pick<PackageEditRequest, "subscriptionId" | "planDays" | "base" | "addons">): Promise<PackageEditQuote>;
 };
 export {};
@@ -768,8 +772,9 @@ export {};
 ## dist/subscriptions/exactEditQuote.d.ts
 
 ```ts
+import type { GroupEditPricing } from "./packageEditRead.js";
 import type { ExactSubscriptionEditQuote, ExactSubscriptionEditRequest, SubscriptionPortionModes } from "./contracts/exactEdit.js";
-import type { PackageEditQuotePorts, PackageEditReadPort } from "./packageEditContracts.js";
+import type { PackageEditQuote, PackageEditQuotePorts, PackageEditReadPort } from "./packageEditContracts.js";
 /** Recurring-only quotes; individual line edits preserve the current order and identity. */
 export declare function createExactSubscriptionRepricer(deps: PackageEditQuotePorts & {
     readPort: PackageEditReadPort;
@@ -777,6 +782,9 @@ export declare function createExactSubscriptionRepricer(deps: PackageEditQuotePo
 }): {
     quote(input: ExactSubscriptionEditRequest): Promise<ExactSubscriptionEditQuote | null>;
 };
+type ExactEditEvidence = ExactSubscriptionEditQuote & Partial<Pick<PackageEditQuote, "currentRecurringPrice" | "newRecurringPrice" | "delta">>;
+export declare function quoteExactEdit(deps: Parameters<typeof createExactSubscriptionRepricer>[0], input: ExactSubscriptionEditRequest, group?: GroupEditPricing): Promise<ExactEditEvidence | null>;
+export {};
 ```
 ## dist/subscriptions/governedSubscriptionPolicy.d.ts
 
@@ -1389,10 +1397,17 @@ export {};
 ## dist/subscriptions/packageEditRead.d.ts
 
 ```ts
-import type { PackageEditReadPort } from "./packageEditContracts.js";
+import type { PackageEditMoney, PackageEditReadPort } from "./packageEditContracts.js";
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** The same settings key, column and strict integer domain are used by the definer apply. */
 export declare function createPostgresPackageEditReadPort(db: SubscriptionQueryExecutor): PackageEditReadPort;
+export declare const activePurchaseGroup: string;
+export interface GroupEditPricing {
+    current: PackageEditMoney;
+    total(product: PackageEditMoney): PackageEditMoney;
+}
+/** Read only for a fresh group edit. A retired SKU is still part of the current agreement. */
+export declare function readGroupEditPricing(db: SubscriptionQueryExecutor, id: string, owned: Record<string, unknown>): Promise<GroupEditPricing | undefined>;
 ```
 ## dist/subscriptions/postgresAutoResume.d.ts
 
@@ -2656,6 +2671,7 @@ export interface SizedEditorOptions extends SizedHostPorts {
 ## dist/subscriptions/sizedEditQuote.d.ts
 
 ```ts
+import type { GroupEditPricing } from "./packageEditRead.js";
 import { type SizedAgreedLine, type SizedEditContext, type SizedEditPolicy, type SizedEditRequest } from "./contracts/sizedEdit.js";
 import type { SizedCatalogFact, SizedHostPorts, SizedSubjectFacts } from "./sizedEditPorts.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
@@ -2696,10 +2712,7 @@ export declare function quoteSizedEdit(input: {
     expectedTemplateVersion: number;
     quoteHash: string;
     quote: import("./contracts/sizedEdit.js").SizedRecurringQuote;
-    currentRecurringPrice: {
-        amountMinor: number;
-        currency: string;
-    };
+    currentRecurringPrice: import("./packageEditContracts.js").PackageEditMoney;
     newRecurringPrice: import("./packageEditContracts.js").PackageEditMoney;
     delta: {
         amountMinor: number;
@@ -2710,6 +2723,7 @@ export declare function quoteSizedEdit(input: {
     subjectFacts: SizedSubjectFacts;
     optInFacts: Record<string, unknown> | null;
 }>;
+export declare const quoteSizedPackage: (input: Parameters<typeof quoteSizedEdit>[0], group?: GroupEditPricing) => ReturnType<typeof quoteSizedEdit>;
 export declare function assertSizedSubjectFacts(facts: SizedSubjectFacts, context: SizedEditContext, policy: SizedEditPolicy): void;
 export declare function sizedCandidateCompatibility(catalog: readonly SizedCatalogFact[], facts: SizedSubjectFacts): {
     selectable: boolean;
