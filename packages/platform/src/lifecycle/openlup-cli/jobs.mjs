@@ -219,6 +219,166 @@ const DIAGNOSTIC_EXPLANATIONS = new Map([
     fix: "Add `lease: { seconds: <positiveInt> }` on the definition or override.",
     recheck: "Run `openlup jobs doctor --app <module> --json`.",
   }],
+  ["scheduled_job_lease_port_required", {
+    code: "scheduled_job_lease_port_required",
+    severity: "error",
+    summary: "An outer_lease job was executed via runScheduledJob without a lease port.",
+    cause: "Scheduler execution for outer_lease jobs requires a durable JobLeasePort to prevent overlapping runs.",
+    fix: "Pass `lease` (e.g. createPostgresJobLeasePort) when invoking `runScheduledJob`.",
+    recheck: "Bind `jobLease` on the host/runner and rerun the scheduled job test.",
+  }],
+  ["store_jobs_cron_cadence_unsupported", {
+    code: "store_jobs_cron_cadence_unsupported",
+    severity: "error",
+    summary: "A cadence_seconds schedule has no exact 5-field UTC cron divisor under strictCron.",
+    cause: "Intervals such as 90s cannot be represented exactly in 5-field minute-granularity cron syntax.",
+    fix: "Pick a divisor of 60s/60m, omit `strictCron` to quantize upward, or run in worker mode.",
+    recheck: "Run `openlup jobs doctor --app <module> --runner-mode http-cron --json`.",
+  }],
+  ["store_jobs_cron_invalid", {
+    code: "store_jobs_cron_invalid",
+    severity: "error",
+    summary: "A 5-field UTC cron expression failed syntax or field-range validation.",
+    cause: "The expression is missing fields, uses unsupported tokens/steps, or specifies out-of-range values.",
+    fix: "Supply a valid 5-field UTC cron expression (minute hour dom month dow).",
+    recheck: "Run `openlup jobs list --app <module> --json`.",
+  }],
+  ["store_jobs_cron_never_fires", {
+    code: "store_jobs_cron_never_fires",
+    severity: "error",
+    summary: "A syntactically valid 5-field UTC cron expression matches zero calendar dates within the evaluation horizon.",
+    cause: "Impossible calendar combinations (such as February 30 or 31, or April 31) pass field-range syntax checks but never fire.",
+    fix: "Update the cron day-of-month and month fields to a valid recurring calendar schedule.",
+    recheck: "Run `openlup jobs list --app <module> --json`.",
+  }],
+  ["store_jobs_invalid_timestamp", {
+    code: "store_jobs_invalid_timestamp",
+    severity: "error",
+    summary: "An asOf, lastSuccessAt, pausedUntil, or overrideExpiresAt timestamp is not a valid ISO-8601 UTC date-time string.",
+    cause: "composeStoreJobs deployment projection or evaluateJobHealth received a non-string or unparseable timestamp (for example in --as-of or observation records).",
+    fix: "Supply a valid ISO-8601 timestamp string (e.g. 2099-01-01T00:00:00.000Z) in observations and --as-of.",
+    recheck: "Run `openlup jobs doctor --app <module> --json`.",
+  }],
+  ["store_jobs_tick_granularity_invalid", {
+    code: "store_jobs_tick_granularity_invalid",
+    severity: "error",
+    summary: "The configured tickGranularitySeconds is not a positive integer.",
+    cause: "projectCronManifest and evaluateJobHealth require tickGranularitySeconds to be a positive integer >= 1 (default 60).",
+    fix: "Pass a positive integer >= 1 to tickGranularitySeconds or --tick-granularity-seconds (e.g. 60).",
+    recheck: "Run `openlup jobs doctor --app <module> --tick-granularity-seconds 60 --json`.",
+  }],
+  ["store_jobs_conflict_include_exclude", {
+    code: "store_jobs_conflict_include_exclude",
+    severity: "error",
+    summary: "The same job id appeared in both composeStoreJobs `include` and `exclude` lists.",
+    cause: "A composition cannot both require and omit the same job definition.",
+    fix: "Remove the job id from either `include` or `exclude` in `composeStoreJobs`.",
+    recheck: "Run `openlup jobs list --app <module> --json`.",
+  }],
+  ["store_jobs_conflict_excluded_modified", {
+    code: "store_jobs_conflict_excluded_modified",
+    severity: "error",
+    summary: "An excluded job id was also referenced in `overrides`, `replace`, or `locked`.",
+    cause: "Modifying or locking a job that is excluded from composition is ambiguous.",
+    fix: "Remove the excluded job id from `overrides`, `replace`, and `locked`, or stop excluding it.",
+    recheck: "Run `openlup jobs list --app <module> --json`.",
+  }],
+  ["store_jobs_conflict_override_and_replace", {
+    code: "store_jobs_conflict_override_and_replace",
+    severity: "error",
+    summary: "The same job id was targeted by both `overrides` and `replace` in composeStoreJobs.",
+    cause: "A base job cannot be simultaneously patched via `overrides` and replaced via `replace`.",
+    fix: "Keep the customization in either `overrides` or `replace`, not both.",
+    recheck: "Run `openlup jobs list --app <module> --json`.",
+  }],
+  ["email_health_watchdog_breach", {
+    code: "email_health_watchdog_breach",
+    severity: "error",
+    summary: "The email-health watchdog detected delivery breaches exceeding configured thresholds.",
+    cause: "Evaluated email metrics breached failure, delay, or stuck-message thresholds while `failOnBreach` is true.",
+    fix: "Inspect email delivery queue/transport health and resolve the reported breach codes.",
+    recheck: "Rerun `email-health-watchdog` after delivery metrics recover.",
+  }],
+  ["background_work_gate_verdict_invalid", {
+    code: "background_work_gate_verdict_invalid",
+    severity: "error",
+    summary: "A background-work publish-gate verdict failed formatVersion 1 schema validation.",
+    cause: "The verdict payload was malformed JSON, missing required fields, or failed build/type checks.",
+    fix: "Regenerate the background-work verification verdict using the trusted runner.",
+    recheck: "Rerun `evaluateBackgroundWorkPublishGate`.",
+  }],
+  ["background_work_gate_provenance_untrusted", {
+    code: "background_work_gate_provenance_untrusted",
+    severity: "error",
+    summary: "A background-work verdict did not originate from trusted CI provenance.",
+    cause: "The verdict recorded a non-CI provenance (such as `local`) for a release gate.",
+    fix: "Collect verdicts from the trusted CI verification runner.",
+    recheck: "Rerun the background-work publish gate in CI.",
+  }],
+  ["background_work_gate_store_mismatch", {
+    code: "background_work_gate_store_mismatch",
+    severity: "error",
+    summary: "A background-work verdict belongs to a different storeId than expected.",
+    cause: "Verification evidence was collected against another store identifier.",
+    fix: "Regenerate verification verdicts targeting the expected `storeId`.",
+    recheck: "Rerun `evaluateBackgroundWorkPublishGate` with store-matched verdicts.",
+  }],
+  ["background_work_gate_build_mismatch", {
+    code: "background_work_gate_build_mismatch",
+    severity: "error",
+    summary: "A background-work verdict does not match the expected buildId or storefront build identity.",
+    cause: "Code or artifact identity changed after the verdict was collected, or storefront build metadata is missing.",
+    fix: "Re-verify the current build and align background-work and storefront build identities.",
+    recheck: "Rerun `evaluateBackgroundWorkPublishGate` against the current buildId.",
+  }],
+  ["background_work_gate_config_digest_mismatch", {
+    code: "background_work_gate_config_digest_mismatch",
+    severity: "error",
+    summary: "A background-work verdict configDigest differs from the composed store digest.",
+    cause: "Store job projection or runtime configuration changed since proof collection.",
+    fix: "Re-run verification against the current `definitionDigest` / `configDigest`.",
+    recheck: "Rerun `evaluateBackgroundWorkPublishGate`.",
+  }],
+  ["background_work_gate_observer_untrusted", {
+    code: "background_work_gate_observer_untrusted",
+    severity: "error",
+    summary: "A background-work verdict used an untrusted observer for its verification tier.",
+    cause: "Each publish-gate tier admits only its package-controlled observer (`fixture` or `package`).",
+    fix: "Run `fixture_preview` with observer `fixture` and `postgres_sandbox` with observer `package`.",
+    recheck: "Rerun the tier verification with the expected observer.",
+  }],
+  ["background_work_gate_scenario_unmet", {
+    code: "background_work_gate_scenario_unmet",
+    severity: "error",
+    summary: "A required background-work scenario proof is missing, failed, or lacked required tiers/scenarios.",
+    cause: "The scenario did not pass, was absent, or failed trust/digest checks in the selected tier.",
+    fix: "Provide non-empty tiers/scenarios and execute a passing trusted run for the scenario.",
+    recheck: "Rerun `evaluateBackgroundWorkPublishGate`.",
+  }],
+  ["background_work_gate_negative_control_unmet", {
+    code: "background_work_gate_negative_control_unmet",
+    severity: "error",
+    summary: "A passing background-work scenario verdict lacked a passing negative control.",
+    cause: "Without `negativeControlPassed: true`, a passing scenario proof could pass vacuously.",
+    fix: "Run and record `negativeControlPassed=true` for the required scenario.",
+    recheck: "Rerun `evaluateBackgroundWorkPublishGate`.",
+  }],
+  ["background_work_gate_effect_unproven", {
+    code: "background_work_gate_effect_unproven",
+    severity: "error",
+    summary: "A required downstream effect was not verified by any passing trusted verdict.",
+    cause: "Shared-event or store-declared `requiredEffects` must be verified in `requiredEffectsVerified`.",
+    fix: "Include the missing effect in `requiredEffectsVerified` of a passing trusted verdict.",
+    recheck: "Rerun `evaluateBackgroundWorkPublishGate`.",
+  }],
+  ["background_work_gate_duration_budget_exceeded", {
+    code: "background_work_gate_duration_budget_exceeded",
+    severity: "error",
+    summary: "Measured verification duration for a tier exceeded or violated its latency budget.",
+    cause: "Summed `durationMs` exceeded `maxDurationMsByTier[tier]` or the budget was invalid.",
+    fix: "Keep the tier loop within a finite non-negative budget and measure heavier sandbox tiers separately.",
+    recheck: "Rerun timed verification for the tier.",
+  }],
   ["OPENLUP_E_JOBS_APP_UNKNOWN", {
     code: "OPENLUP_E_JOBS_APP_UNKNOWN",
     severity: "warning",
@@ -335,6 +495,14 @@ function formatCatalogLine(entry) {
   return `- ${entry.definitionId} [${entry.domain}/${entry.defaultFencing}] ${entry.defaultSchedule.expression} (${criticalTag})${aliases}: ${entry.summary}`;
 }
 
+const SUBCOMMAND_FLAGS = new Map([
+  ["list", new Set(["app", "domain", "json", "help"])],
+  ["show", new Set(["app", "json", "help"])],
+  ["explain", new Set(["app", "json", "help"])],
+  ["doctor", new Set(["app", "runner-mode", "tick-granularity-seconds", "host-timeout-seconds", "as-of", "json", "help"])],
+  ["help", new Set(["json", "help"])],
+]);
+
 export async function runJobsCommand(args) {
   const preJson = args.includes("--json");
   let parsed;
@@ -372,7 +540,49 @@ export async function runJobsCommand(args) {
 
   const { values, positionals } = parsed;
   const json = values.json === true;
-  if (values.help || positionals.length === 0 || positionals[0] === "help") {
+  if (values.help) {
+    return emitResult(json, {
+      command: "jobs help",
+      state: "complete",
+      exitCode: 0,
+      help: JOBS_HELP.trimEnd(),
+    }, JOBS_HELP.trimEnd());
+  }
+  const targetSub = positionals.length === 0 ? "help" : positionals[0];
+  const allowedFlags = SUBCOMMAND_FLAGS.get(targetSub);
+  if (!allowedFlags) {
+    const finding = makeFinding(
+      "OPENLUP_E_CLI_INPUT",
+      `Unknown \`openlup jobs\` subcommand "${targetSub}".`,
+      "Supported subcommands are list, show, explain, and doctor.",
+      "Run `openlup jobs --help` to inspect the command syntax.",
+      "openlup jobs --help",
+    );
+    return emitResult(json, {
+      command: "jobs",
+      state: "refused",
+      exitCode: 64,
+      findings: [finding],
+    }, `${finding.code}: ${finding.observed}\n${JOBS_HELP.trimEnd()}`);
+  }
+  const disallowed = Object.keys(values).filter((flag) => values[flag] !== undefined && !allowedFlags.has(flag));
+  if (disallowed.length > 0) {
+    const flagsList = disallowed.map((flag) => `--${flag}`).join(", ");
+    const finding = makeFinding(
+      "OPENLUP_E_CLI_INPUT",
+      `Flag ${flagsList} is not supported on \`openlup jobs ${targetSub}\`.`,
+      `\`openlup jobs ${targetSub}\` accepts only: ${[...allowedFlags].map((flag) => `--${flag}`).join(", ")}.`,
+      "Remove unsupported flags or run `openlup jobs --help`.",
+      "openlup jobs --help",
+    );
+    return emitResult(json, {
+      command: targetSub === "help" ? "jobs" : `jobs ${targetSub}`,
+      state: "refused",
+      exitCode: 64,
+      findings: [finding],
+    }, `${finding.code}: ${finding.observed}\n${JOBS_HELP.trimEnd()}`);
+  }
+  if (targetSub === "help") {
     return emitResult(json, {
       command: "jobs help",
       state: "complete",
@@ -381,7 +591,7 @@ export async function runJobsCommand(args) {
     }, JOBS_HELP.trimEnd());
   }
 
-  const subcommand = positionals[0];
+  const subcommand = targetSub;
   let catalog;
   try {
     catalog = readCatalog();
@@ -542,7 +752,7 @@ export async function runJobsCommand(args) {
       return emitResult(json, { command: "jobs explain", state: "refused", exitCode: 64, findings: [finding] }, `${finding.code}: ${finding.observed}`);
     }
     const target = positionals[1].trim();
-    const diag = DIAGNOSTIC_EXPLANATIONS.get(target);
+    const diag = DIAGNOSTIC_EXPLANATIONS.get(target) ?? DIAGNOSTIC_EXPLANATIONS.get(target.split(":")[0]);
     if (diag) {
       const text = `${diag.code} (${diag.severity})\nSummary: ${diag.summary}\nCause: ${diag.cause}\nFix: ${diag.fix}\nRecheck: ${diag.recheck}`;
       return emitResult(json, {
@@ -638,22 +848,44 @@ export async function runJobsCommand(args) {
       return emitResult(json, { command: "jobs doctor", state: "refused", exitCode: 64, findings: [finding] }, `${finding.code}: ${finding.observed}`);
     }
 
-    // eslint-disable-next-line no-restricted-syntax -- tool entry inspects installed composition contracts only under explicit --app
-    const { evaluateJobHealth, projectCronManifest } = await import("@openlup/platform/composition");
-    const effectiveTick = tickGranularitySeconds ?? loadedApp.tickGranularitySeconds ?? 60;
-    const effectiveHostTimeout = hostTimeoutBudgetSeconds ?? loadedApp.hostTimeoutBudgetSeconds;
-    const report = evaluateJobHealth({
-      composition: loadedApp.composition,
-      asOf,
-      runnerMode,
-      tickGranularitySeconds: effectiveTick,
-      ...(effectiveHostTimeout !== undefined ? { hostTimeoutBudgetSeconds: effectiveHostTimeout } : {}),
-      ...(loadedApp.runtimeIdentityStatus ? { runtimeIdentityStatus: loadedApp.runtimeIdentityStatus } : {}),
-      ...(loadedApp.observations ? { observations: loadedApp.observations } : {}),
-    });
-    const cronManifest = runnerMode === "http-cron"
-      ? projectCronManifest(loadedApp.composition, { tickGranularitySeconds: effectiveTick })
-      : null;
+    let report;
+    let cronManifest;
+    try {
+      // eslint-disable-next-line no-restricted-syntax -- tool entry inspects installed composition contracts only under explicit --app
+      const { evaluateJobHealth, projectCronManifest } = await import("@openlup/platform/composition");
+      const effectiveTick = tickGranularitySeconds ?? loadedApp.tickGranularitySeconds ?? 60;
+      const effectiveHostTimeout = hostTimeoutBudgetSeconds ?? loadedApp.hostTimeoutBudgetSeconds;
+      report = evaluateJobHealth({
+        composition: loadedApp.composition,
+        asOf,
+        runnerMode,
+        tickGranularitySeconds: effectiveTick,
+        ...(effectiveHostTimeout !== undefined ? { hostTimeoutBudgetSeconds: effectiveHostTimeout } : {}),
+        ...(loadedApp.runtimeIdentityStatus ? { runtimeIdentityStatus: loadedApp.runtimeIdentityStatus } : {}),
+        ...(loadedApp.observations ? { observations: loadedApp.observations } : {}),
+      });
+      cronManifest = runnerMode === "http-cron"
+        ? projectCronManifest(loadedApp.composition, { tickGranularitySeconds: effectiveTick })
+        : null;
+    } catch (error) {
+      const rawCode = error instanceof Error ? error.message.split(":")[0] : "";
+      const known = DIAGNOSTIC_EXPLANATIONS.get(rawCode);
+      const finding = makeFinding(
+        "OPENLUP_E_CLI_FAILURE",
+        known
+          ? `Job health evaluation failed (${known.code}).`
+          : "Evaluating job health or cron manifest failed cleanly.",
+        known ? known.cause : "The supplied composition or observations triggered an internal evaluation error.",
+        known ? known.fix : "Verify the --app composition, schedules, and observation timestamps, then rerun `openlup jobs doctor`.",
+        `openlup jobs doctor --app ${values.app}${json ? " --json" : ""}`,
+      );
+      return emitResult(json, {
+        command: "jobs doctor",
+        state: "failed",
+        exitCode: 74,
+        findings: [finding],
+      }, `${finding.code}: ${finding.observed}`);
+    }
 
     const exitCode = report.ok ? 0 : 1;
     const lines = [
@@ -671,18 +903,4 @@ export async function runJobsCommand(args) {
       ...(cronManifest ? { cronManifest } : {}),
     }, lines.join("\n"));
   }
-
-  const finding = makeFinding(
-    "OPENLUP_E_CLI_INPUT",
-    `Unknown \`openlup jobs\` subcommand "${subcommand}".`,
-    "Supported subcommands are list, show, explain, and doctor.",
-    "Run `openlup jobs --help` to inspect the command syntax.",
-    "openlup jobs --help",
-  );
-  return emitResult(json, {
-    command: "jobs",
-    state: "refused",
-    exitCode: 64,
-    findings: [finding],
-  }, `${finding.code}: ${finding.observed}\n${JOBS_HELP.trimEnd()}`);
 }

@@ -121,9 +121,11 @@ before offering different purchase modes together.
 On a starter configured for a local [mixed cart](../../reference/limits.md#mixed-cart-with-a-subscription-and-a-one-time-product),
 open `/cart`. Choose **Every delivery** or **This order only** for each
 line. Use the plus button to buy a second unit of the same SKU in the
-other mode. The delivery interval applies to every recurring item.
-Opening the configurator with a saved version 2 cart reuses the line
-editor, so both entries survive a return visit.
+other mode. By default, one delivery interval applies to every recurring item;
+with `offer.independentRenewals: true` in a migrated native PostgreSQL sandbox,
+each recurring line can choose its own interval. Opening the configurator with
+a saved version 2 cart reuses the line editor, so both entries survive a return
+visit.
 
 The managed client and the React scaffold share the editor operations in
 `shared/cart-draft.ts`. Preserve each `lineKey` on quantity and mode
@@ -132,6 +134,27 @@ and mode, the editor combines their quantities. In host code, build links with
 `selectionEntryPath(locale, selection)` in `shared/selection-entry.ts`.
 Pass the same version 2 selection through quote review and checkout.
 Verify each line and the renewal terms again when the selection changes.
+
+### Offer separate renewal intervals
+
+When `offer.independentRenewals` is enabled alongside
+`offer.purchaseSelectionVersion: 2`, a custom configurator can build grouped
+selections with `withPlan` from `shared/cart-draft.ts`. Present **every**
+group in `renewalSchedule.groups` (products, interval, shipping and total) before
+collecting consent and reconfirm after any edit; the first interval alone cannot
+describe the purchase. When a subscriber edits one group later, show both totals
+including shipping so threshold changes stay visible.
+
+### Save a cart across devices
+
+When `offer.savedCartDays` is positive and the host binds `savedCartPool`, a
+custom client can read, save and load cross-device selections through
+`account.cart` (`{ action: 'read' }` returns the current `scope`, `revision` and
+saved selection; `{ action: 'save', scope, revision, cart }` stores the current
+v1 or enabled v2 cart). Keep imported selections in tab memory until saved,
+check revisions before loading, and ask the buyer to review again after
+`starter_cart_conflict` rather than merging or retrying automatically. Clear
+imported choices on sign-out or session expiry.
 
 ## Supply your own client
 
