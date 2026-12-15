@@ -196,6 +196,81 @@ for (const generation of ["legacy", "qualified-v2"] as const) {
       await expect(ledger.readJobBackstopState("prune-target")).resolves.not.toBeNull();
     });
 
+    it("installs idx_platform_job_runs_prune_keep and prunes across multiple jobs while keeping latest success/failed per job", async () => {
+      const idx = await owner.query<{ indexdef: string }>(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'platform_job_runs' AND indexname = 'idx_platform_job_runs_prune_keep'",
+      );
+      expect(idx.rows).toHaveLength(1);
+      expect(idx.rows[0]!.indexdef).toContain("WHERE (status = ANY (ARRAY['success'::text, 'failed'::text]))");
+
+      const aOldSuccess = randomUUID(), aKeepSuccess = randomUUID(), aOldFailed = randomUUID(), aKeepFailed = randomUUID();
+      const bOldSuccess = randomUUID(), bKeepSuccess = randomUUID(), bOldSkipped = randomUUID();
+      await owner.query(
+        "INSERT INTO public.platform_job_controls (job_name, active_driver) VALUES ('prune-job-a', 'worker'), ('prune-job-b', 'scheduler')",
+      );
+      await owner.query(
+        `INSERT INTO public.platform_job_runs (id, job_name, status, driver, started_at, finished_at) VALUES
+          ($1, 'prune-job-a', 'success', 'worker', now() - interval '90 days', now() - interval '90 days'),
+          ($2, 'prune-job-a', 'success', 'worker', now() - interval '40 days', now() - interval '40 days'),
+          ($3, 'prune-job-a', 'failed', 'worker', now() - interval '80 days', now() - interval '80 days'),
+          ($4, 'prune-job-a', 'failed', 'worker', now() - interval '35 days', now() - interval '35 days'),
+          ($5, 'prune-job-b', 'success', 'scheduler', now() - interval '70 days', now() - interval '70 days'),
+          ($6, 'prune-job-b', 'success', 'scheduler', now() - interval '50 days', now() - interval '50 days'),
+          ($7, 'prune-job-b', 'skipped', 'scheduler', now() - interval '60 days', now() - interval '60 days')`,
+        [aOldSuccess, aKeepSuccess, aOldFailed, aKeepFailed, bOldSuccess, bKeepSuccess, bOldSkipped],
+      );
+
+      expect(await prunePostgresJobRuns(runtime, { olderThanDays: 30, batchLimit: 2 })).toEqual({
+        deletedCount: 2,
+        remainingEligible: 2,
+      });
+      expect(await prunePostgresJobRuns(runtime, { olderThanDays: 30, batchLimit: 10 })).toEqual({
+        deletedCount: 2,
+        remainingEligible: 0,
+      });
+      const kept = new Set((await owner.query("SELECT id FROM public.platform_job_runs")).rows.map((r) => r.id as string));
+      expect(kept).toEqual(new Set([aKeepSuccess, aKeepFailed, bKeepSuccess]));
+    });
+
+    it("reads active count and identity row atomically under READ COMMITTED rotation", async () => {
+      await owner.query(
+        "INSERT INTO public.platform_runtime_identity (identity_key, environment_class, expected_host, active) VALUES ('rot-a', 'production', 'a.example.com', true), ('rot-b', 'staging', 'b.example.com', false)",
+      );
+      let stop = false;
+      const rotator = (async () => {
+        const client = await owner.connect();
+        try {
+          let toggle = false;
+          while (!stop) {
+            toggle = !toggle;
+            await client.query("BEGIN");
+            await client.query("UPDATE public.platform_runtime_identity SET active = false WHERE active = true");
+            await client.query("UPDATE public.platform_runtime_identity SET active = true WHERE identity_key = $1", [toggle ? "rot-b" : "rot-a"]);
+            await client.query("COMMIT");
+          }
+        } finally {
+          client.release();
+        }
+      })();
+      try {
+        for (let i = 0; i < 40; i++) {
+          const res = await checkPostgresRuntimeIdentity(runtime, {
+            expectedIdentityKey: "rot-a",
+            expectedEnvironmentClass: "production",
+            expectedHost: "a.example.com",
+          });
+          if (res.activeCount === 1) {
+            expect(res.recordedEnvironmentClass).not.toBeNull();
+            expect(res.recordedHost).not.toBeNull();
+          }
+          expect(["matched", "mismatch", "unseeded"]).toContain(res.status);
+        }
+      } finally {
+        stop = true;
+        await rotator;
+      }
+    });
+
     it("enforces owner-only platform_runtime_identity table access and handles unseeded/matched/mismatch/ambiguous", async () => {
       if (generation === "qualified-v2") {
         await expect(runtime.query("SELECT * FROM public.platform_runtime_identity")).rejects.toMatchObject({ code: "42501" });

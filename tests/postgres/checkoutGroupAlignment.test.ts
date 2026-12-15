@@ -176,3 +176,101 @@ it("ranks manual_review above an earlier protected case on a shared multi-group 
     nextCycleAt: null,
   });
 });
+
+it("guards subscription_purchase_group_links privilege in exception and delivery triggers for narrow roles", async () => {
+  const { order, short, second } = await activate(await paidGroupOrder(env));
+  const shipment = await parcel(order);
+  const narrowRole = `align_narrow_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+  await env.owner.query(`CREATE ROLE ${narrowRole} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+  await env.owner.query(`GRANT USAGE ON SCHEMA public TO ${narrowRole}`);
+  await env.owner.query(`GRANT SELECT, INSERT, UPDATE ON public.commerce_order_holds, public.fulfillment_shipments,
+    public.subscription_delivery_alignment_cases, public.subscriptions TO ${narrowRole}`);
+  await env.owner.query(`GRANT SELECT, INSERT ON public.outbox_events TO ${narrowRole}`);
+  await env.owner.query(`GRANT SELECT ON public.commerce_orders, public.subscription_cycles,
+    public.subscription_delivery_alignment_control,
+    public.subscription_delivery_alignment_cycles, public.subscription_renewal_terms,
+    public.subscription_renewal_operations, public.subscription_dunning_cases TO ${narrowRole}`);
+  await env.owner.query(`GRANT EXECUTE ON FUNCTION public.subscription_delivery_alignment_get_mode(),
+    public.subscription_delivery_alignment_upsert_case(uuid,uuid,uuid,uuid,integer,text,text,timestamptz,text) TO ${narrowRole}`);
+  expect((await env.owner.query(
+    "SELECT has_function_privilege($1, 'public.subscription_purchase_group_links(uuid,uuid)', 'EXECUTE') AS ok",
+    [narrowRole],
+  )).rows[0].ok).toBe(false);
+
+  const at = later(second, 2);
+  const tx = await env.owner.connect();
+  try {
+    await tx.query("BEGIN");
+    await tx.query(`SET LOCAL ROLE ${narrowRole}`);
+    await tx.query("INSERT INTO public.commerce_order_holds(order_id,reason,status,idempotency_key) VALUES($1,'fulfillment_exception','active',$2)",
+      [order, randomUUID()]);
+    await tx.query("UPDATE public.fulfillment_shipments SET delivered_at=$2 WHERE id=$1", [shipment, at]);
+    await tx.query("COMMIT");
+  } catch (error) {
+    await tx.query("ROLLBACK");
+    throw error;
+  } finally {
+    tx.release();
+    await env.owner.query(`REVOKE ALL ON ALL TABLES IN SCHEMA public FROM ${narrowRole}; REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM ${narrowRole}; REVOKE USAGE ON SCHEMA public FROM ${narrowRole}; DROP ROLE ${narrowRole};`);
+  }
+  const rows = await cases(order);
+  expect(rows.some(r => r.subscription_id === short && r.state === "aligned")).toBe(true);
+});
+
+it("protects undelivered exception holds and aligns delivered exception holds on group activation without regressing", async () => {
+  // Case 1: undelivered parcel with active fulfillment_exception hold creates protected cases upon activation
+  const input1 = await paidGroupOrder(env);
+  const shipment1 = await parcel(input1.orderId);
+  const blocker1 = await env.owner.connect();
+  try {
+    await blocker1.query("BEGIN");
+    await blocker1.query("SELECT id FROM public.fulfillment_shipments WHERE id=$1 FOR UPDATE", [shipment1]);
+    const interrupted = await activateNativePurchaseGroups(env.runtime, input1);
+    expect(interrupted.groups).toMatchObject([{ status: "pending", failureCode: "55P03" }, { status: "pending", failureCode: "55P03" }]);
+  } finally { await blocker1.query("ROLLBACK"); blocker1.release(); }
+  await env.runtime.query("INSERT INTO public.commerce_order_holds(order_id,reason,status,idempotency_key) VALUES($1,'fulfillment_exception','active',$2)",
+    [input1.orderId, randomUUID()]);
+  await activateNativePurchaseGroups(env.runtime, input1);
+  expect(await cases(input1.orderId)).toMatchObject([
+    { shipment_id: shipment1, evidence_kind: "fulfillment_exception", state: "protected" },
+    { shipment_id: shipment1, evidence_kind: "fulfillment_exception", state: "protected" },
+  ]);
+
+  // Case 2: delivered while/after a fulfillment_exception hold existed aligns even when delivered_at <= next_cycle_at
+  const paidAt = new Date();
+  const input2 = await paidGroupOrder(env, paidAt.toISOString());
+  const shipment2 = await parcel(input2.orderId);
+  const blocker2 = await env.owner.connect();
+  try {
+    await blocker2.query("BEGIN");
+    await blocker2.query("SELECT id FROM public.fulfillment_shipments WHERE id=$1 FOR UPDATE", [shipment2]);
+    await activateNativePurchaseGroups(env.runtime, input2);
+  } finally { await blocker2.query("ROLLBACK"); blocker2.release(); }
+  const holdId = randomUUID();
+  await env.runtime.query("INSERT INTO public.commerce_order_holds(id,order_id,reason,status,idempotency_key) VALUES($1,$2,'fulfillment_exception','active',$3)",
+    [holdId, input2.orderId, randomUUID()]);
+  const deliveredEarly = later(paidAt, 10);
+  await arrive(shipment2, deliveredEarly);
+  await env.owner.query("UPDATE public.commerce_order_holds SET status='released', released_at=now() WHERE id=$1", [holdId]);
+  await activateNativePurchaseGroups(env.runtime, input2);
+  expect(await dates(input2.orderId)).toEqual([later(deliveredEarly, 28), later(deliveredEarly, 56)]);
+  expect(await cases(input2.orderId)).toMatchObject([
+    { shipment_id: shipment2, evidence_kind: "fulfillment_exception", state: "aligned", aligned_next_cycle_at: later(deliveredEarly, 28) },
+    { shipment_id: shipment2, evidence_kind: "fulfillment_exception", state: "aligned", aligned_next_cycle_at: later(deliveredEarly, 56) },
+  ]);
+
+  // Case 3: monotonic clamp never moves next_cycle_at earlier even when delivered_at + cadence_days < next_cycle_at
+  const input3 = await paidGroupOrder(env, paidAt.toISOString());
+  const shipment3 = await parcel(input3.orderId);
+  const blocker3 = await env.owner.connect();
+  try {
+    await blocker3.query("BEGIN");
+    await blocker3.query("SELECT id FROM public.fulfillment_shipments WHERE id=$1 FOR UPDATE", [shipment3]);
+    await activateNativePurchaseGroups(env.runtime, input3);
+  } finally { await blocker3.query("ROLLBACK"); blocker3.release(); }
+  await env.runtime.query("INSERT INTO public.commerce_order_holds(order_id,reason,status,idempotency_key) VALUES($1,'fulfillment_exception','active',$2)",
+    [input3.orderId, randomUUID()]);
+  await arrive(shipment3, later(paidAt, -2));
+  await activateNativePurchaseGroups(env.runtime, input3);
+  expect(await dates(input3.orderId)).toEqual([later(paidAt, 28), later(paidAt, 56)]);
+});

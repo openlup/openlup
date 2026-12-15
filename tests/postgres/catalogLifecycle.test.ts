@@ -556,7 +556,8 @@ it.each(["first-shipment creation", "pending attachment completion"] as const)(
       const begin = "BEGIN; SET LOCAL statement_timeout='10s'";
       await Promise.all([editor.query(begin), incumbent.query(begin)]);
       const parent = shipment ? "clients" : "subscriptions";
-      // The installed incumbent owns the order when it waits on this edit guard.
+      // First-shipment creation still locks the order before clients; pending attachment completion
+      // now locks subscriptions before commerce_orders (matching payment_provider_lock_aggregate).
       await editor.query(`SELECT id FROM public.${parent} WHERE id=$1 FOR UPDATE`, [shipment ? ctx.clientId : ctx.scopeRef]);
       const [editPid, incumbentPid] = await Promise.all([backendPid(editor), backendPid(incumbent)]);
       const competing = shipment
@@ -569,17 +570,19 @@ it.each(["first-shipment creation", "pending attachment completion"] as const)(
       const writes = async () => (await editor.query(`SELECT relid,n_tup_ins,n_tup_upd,n_tup_del
         FROM pg_stat_xact_user_tables ORDER BY relid`)).rows;
       const before = await writes();
-      for (const entry of dispatch ?? []) {
+      for (const [index, entry] of (dispatch ?? []).entries()) {
         await editor.query("SAVEPOINT order_guard; SET LOCAL statement_timeout='2s'");
-        await expect(entry(editor)).rejects.toMatchObject({
-          code: "55P03", message: "destination_busy", detail: "orderId", hint: "Retry the same scoped operation.",
-        });
+        expect((await entry(editor)).rows[0].value).toMatchObject({ kind: index === 0 ? "claimed" : "begun" });
         await editor.query("ROLLBACK TO SAVEPOINT order_guard; RELEASE SAVEPOINT order_guard");
       }
       const edit = () => editSubscriptionDestination(editor, ctx, issued.selection.selectionRevision, undefined, key);
-      expect(await edit()).toMatchObject({ outcome: "refused", code: "destination_busy", field: "subscriptionId",
-        fix: "Retry the same scoped operation.", recheck: "Roll back and retry with the same authenticated evidence." });
-      expect(await writes()).toEqual(before);
+      if (shipment) {
+        expect(await edit()).toMatchObject({ outcome: "refused", code: "destination_busy", field: "subscriptionId",
+          fix: "Retry the same scoped operation.", recheck: "Roll back and retry with the same authenticated evidence." });
+        expect(await writes()).toEqual(before);
+      } else {
+        expect(await edit()).toMatchObject({ outcome: "applied_from_next_parcel", replayed: false });
+      }
       await editor.query("COMMIT");
       expect((await competing).rows[0].result).toMatchObject(shipment ? { replayed: false } : { subscriptionId: ctx.scopeRef, replayed: false });
       await incumbent.query("COMMIT");
@@ -590,7 +593,7 @@ it.each(["first-shipment creation", "pending attachment completion"] as const)(
           await db.query("ROLLBACK TO SAVEPOINT retry_dispatch; RELEASE SAVEPOINT retry_dispatch");
         }
       });
-      expect(await edit()).toMatchObject({ outcome: "applied_from_next_parcel", replayed: false });
+      expect(await edit()).toMatchObject({ outcome: "applied_from_next_parcel", replayed: !shipment });
     } finally {
       await Promise.all([editor.query("ROLLBACK"), incumbent.query("ROLLBACK")]);
       editor.release();
@@ -634,15 +637,13 @@ it.each([
 
     const completion = attachment.query("SELECT public.subscription_complete_renewal_attachment($1) AS result", [order]);
     void completion.catch(() => undefined);
-    const relation = readFirst ? "commerce_orders" : "subscriptions";
+    // Pending attachment completion locks subscriptions before commerce_orders, so both orders serialize on subscriptions.
     await expect.poll(async () => (await pool.query(`SELECT $1::int=ANY(pg_blocking_pids($2)) AND EXISTS (
-      SELECT 1 FROM pg_locks WHERE pid=$2 AND locktype='tuple' AND relation=('public.' || $3)::regclass
-    ) AS blocked`, [readerPid, attachmentPid, relation])).rows[0].blocked, { timeout: 4_000 }).toBe(true);
+      SELECT 1 FROM pg_locks WHERE pid=$2 AND locktype='tuple' AND relation='public.subscriptions'::regclass
+    ) AS blocked`, [readerPid, attachmentPid])).rows[0].blocked, { timeout: 4_000 }).toBe(true);
     if (!readFirst) {
       await reader.query("SAVEPOINT destination_read");
-      await expect(decision(reader)).rejects.toMatchObject({ cause: {
-        code: "55P03", message: "destination_busy", detail: "subscriptionId", hint: "Retry the same scoped operation.",
-      } });
+      expect(await decision(reader)).toStrictEqual(expected);
       await reader.query("ROLLBACK TO SAVEPOINT destination_read");
       expect((await pool.query("SELECT pg_blocking_pids($1) AS blockers", [attachmentPid])).rows)
         .toStrictEqual([{ blockers: [readerPid] }]);

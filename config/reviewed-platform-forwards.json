@@ -11217,6 +11217,65 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "stab-1-14-commerce-and-job-ledger-hardening",
+        "path": "db/platform/migrations/20261207140019_stab_1_14_commerce_and_job_ledger_hardening.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.platform_job_runs_prune(integer,integer,uuid[])",
+            "beforeSha256": "e3bdc9340ddfcab86ec4f83e8d07b9321535aebaa1c0693ac26e47978b2be9f3",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.platform_runtime_identity_matches(text,text,text)",
+            "beforeSha256": "19e8d795d72883d6856739e144f9386267bd577c5a436270180cfa16b6b0c56c",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_complete_renewal_attachment(uuid)",
+            "beforeSha256": "ac01e9f0c4b9604834090033246d45de058170e605c64328452981a714889362",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_edit_bundle_template(uuid,uuid,integer,jsonb,text)",
+            "beforeSha256": "42c31f38c070ae08a1a1e0fd7f10fbb19f860e0da611b558207a85084b7410ce",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_order_refund_positions(uuid,jsonb)",
+            "beforeSha256": "433bfb8f5028e5a85f2f5c0404664aa3f9e98a20020234125f52fdee8fd660a0",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz)",
+            "beforeSha256": "214563f5ec2b365eeaeb7f7f49cde3f8ee61b2477c65601085bdb5647db95c18",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_bound_obligations_v2(uuid)",
+            "beforeSha256": "b06097130dedf46a80d876fa4f0565aa7d83309d74f6fc59c448262052604870",
+            "searchPath": "pg_catalog, public, pg_temp"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_open_exception_case()",
+            "beforeSha256": "ff7f18f838263d6c11ad277341a5ff83763181946578d1404dde152a7aeaf31e",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_on_delivery()",
+            "beforeSha256": "98d3b7cb764c24e8d206f3739c21d82eb8a0ec6e17ff4c765d0c46443c146ad5",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_on_group_activation()",
+            "beforeSha256": "42cffec961fda3789140c1fe156bd06d029e1c43ef23554034b0ce528125736d",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -16884,6 +16943,62 @@
           "signature": "public.platform_control_get_job_config(text)",
           "beforeSha256": null,
           "afterSha256": "a79fa6053e74e35c4dcc9116a6906f067f472ee7afaa9a87b7d031bcbb409efa"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140019_stab_1_14_commerce_and_job_ledger_hardening.sql",
+      "sha256": "998f6436a45152c38c640015f28d260bd526bd80f8580846f65bf1b3ef0f870d",
+      "functions": [
+        {
+          "signature": "public.platform_job_runs_prune(integer,integer,uuid[])",
+          "beforeSha256": "e3bdc9340ddfcab86ec4f83e8d07b9321535aebaa1c0693ac26e47978b2be9f3",
+          "afterSha256": "a019856ac6bf62f67dc5da27a9bb74807c483c083716a959560008c6508d2a41"
+        },
+        {
+          "signature": "public.platform_runtime_identity_matches(text,text,text)",
+          "beforeSha256": "19e8d795d72883d6856739e144f9386267bd577c5a436270180cfa16b6b0c56c",
+          "afterSha256": "fcb70f2423232a202aa872e10dad8f8ed7e361d2b8426fc119f7dff82f1e6fcb"
+        },
+        {
+          "signature": "public.subscription_complete_renewal_attachment(uuid)",
+          "beforeSha256": "ac01e9f0c4b9604834090033246d45de058170e605c64328452981a714889362",
+          "afterSha256": "0e491519ca957a0c31e6e2283fc78b37be0ca0b9fb8bd75a8c7f3b50567bd8b3"
+        },
+        {
+          "signature": "public.subscription_edit_bundle_template(uuid,uuid,integer,jsonb,text)",
+          "beforeSha256": "42c31f38c070ae08a1a1e0fd7f10fbb19f860e0da611b558207a85084b7410ce",
+          "afterSha256": "4fe2c484da21f2e6c5d94b8cb40d770c5ca8de58cb91b43e2fd46498b8760725"
+        },
+        {
+          "signature": "public.payment_order_refund_positions(uuid,jsonb)",
+          "beforeSha256": "433bfb8f5028e5a85f2f5c0404664aa3f9e98a20020234125f52fdee8fd660a0",
+          "afterSha256": "e069f26219b30127cf6e90bc054797c008b1822b9e70983d00335b23df2f2945"
+        },
+        {
+          "signature": "public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz)",
+          "beforeSha256": "214563f5ec2b365eeaeb7f7f49cde3f8ee61b2477c65601085bdb5647db95c18",
+          "afterSha256": "ab3907b1225f7929a421a15a37c2ab4666d9ece2472973a632a34403dff20e24"
+        },
+        {
+          "signature": "public.catalog_bound_obligations_v2(uuid)",
+          "beforeSha256": "b06097130dedf46a80d876fa4f0565aa7d83309d74f6fc59c448262052604870",
+          "afterSha256": "59498180f32ce2fcff6b2866b425ebf8c9ca861321b48e3b51f54394abf327ea"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_open_exception_case()",
+          "beforeSha256": "ff7f18f838263d6c11ad277341a5ff83763181946578d1404dde152a7aeaf31e",
+          "afterSha256": "318b045b5d72794a60ddbd5b7583dd4493f7b104b6d8cf7847c42ec412e15398"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_on_delivery()",
+          "beforeSha256": "98d3b7cb764c24e8d206f3739c21d82eb8a0ec6e17ff4c765d0c46443c146ad5",
+          "afterSha256": "ad606d43739f3caeaaf366fb861d84880cc7d38b5f6d9379e7c9f0fd60b82e1c"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_on_group_activation()",
+          "beforeSha256": "42cffec961fda3789140c1fe156bd06d029e1c43ef23554034b0ce528125736d",
+          "afterSha256": "e5098e54eab5de468bf58361b308f466088f780f3fec9bf7d9b74c9caee2c371"
         }
       ]
     }
