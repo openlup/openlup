@@ -17,6 +17,9 @@ import { readStorefrontProof, starterStorefrontCommands, starterStorefrontKeyHea
 import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { createApplication } from '../host/server.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
+import { projectStarterQuoteView } from '../host/quote-view.ts';
+import { fixtureQuote } from '../host/fixture-quote.ts';
+import { makeRenewalSchedule, renewalNotice } from '../host/quote-composition.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { captureState, writeStatesSheet } from './states-sheet.ts';
@@ -670,9 +673,30 @@ test.describe(() => {
     }
   });
 
-  for (const width of [320, 1280]) {
-    test(`exclusive subscription merchandise-only revalidation clears assent at ${width} pixels`, async ({ page }) => {
+  for (const width of [320, 1280]) for (const legacy of [false, true]) {
+    const title = `exclusive subscription merchandise-only revalidation clears assent at ${width} pixels`;
+    test(legacy ? title + ' (legacy quote)' : title, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
+      let revised = false;
+      const supplied = 37;
+      await page.route('**' + quotePath, async route => {
+        const response = await route.fetch();
+        const answer = await response.json();
+        if (revised) expect(answer.ok).toBe(true);
+        if (!answer.ok) return route.fulfill({ response });
+        const quote = answer.value;
+        if (legacy) {
+          delete quote.renewalSchedule;
+          delete quote.renewalNotice;
+          if (revised) quote.productPayableMinor = supplied;
+        } else if (revised) {
+          // Today's charge stays fixed. The host now supplies the future merchandise price in its renewal schedule.
+          quote.renewalSchedule = makeRenewalSchedule({ ...quote, nextProductMinor: supplied,
+            regularCadenceDays: quote.cadenceDays, lines: [{ sku: quote.lines[0].sku, quantity: 1, unitMinor: supplied }] });
+          quote.renewalNotice = renewalNotice(quote, owned.market.defaultLocale, owned.legal.revision);
+        }
+        await route.fulfill({ response, json: answer });
+      });
       const proof = await readFixtureProof();
       const query = new URL(proof.routes!.selectionEntry!.subscription!, base).search;
       await page.goto(stateAddress('browse.default'));
@@ -682,7 +706,9 @@ test.describe(() => {
       await city.fill('Example');
       const reviewed = reply(page, quotePath);
       await city.blur();
-      expect((await (await reviewed).json()).ok).toBe(true);
+      const before = await (await reviewed).json();
+      expect(before.ok).toBe(true);
+      const acceptedTotal = before.value.expectedTotal;
       await expect(page.locator('[data-checkout-quote-summary] .summary')).toBeVisible();
       const disclosure = page.locator('[data-rosca-disclosure]');
       await expect(disclosure).toBeVisible();
@@ -692,16 +718,7 @@ test.describe(() => {
         creates++;
         return route.continue();
       });
-      let acceptedTotal: unknown;
-      const supplied = 37;
-      await page.route('**' + quotePath, async route => {
-        const response = await route.fetch();
-        const answer = await response.json();
-        expect(answer.ok).toBe(true);
-        acceptedTotal = answer.value.expectedTotal;
-        answer.value.productPayableMinor = supplied;
-        await route.fulfill({ response, json: answer });
-      });
+      revised = true;
       await terms(page).check();
       await action(page, 'place_order').click();
       await expect(disclosure).toContainText(money(supplied));
@@ -1133,31 +1150,7 @@ test.describe(() => {
     }
   });
 
-  test('default preview supports button-click checkout to confirmed order with totals and shared header crawl (R-01, R-02, R-03, R-24)', async ({ page }, testInfo) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
-
-    // Managed preview crawl: verify internal links stay 200, no /limits or internal codes leak, and unknown route returns 404.
-    const managedQueue = ['/'];
-    const managedVisited = new Set<string>();
-    while (managedQueue.length > 0 && managedVisited.size < 15) {
-      const nextPath = managedQueue.shift()!;
-      if (managedVisited.has(nextPath) || nextPath.startsWith('/api/')) continue;
-      managedVisited.add(nextPath);
-      const res = await page.goto(`${origin}${nextPath}`);
-      expect(res?.status(), nextPath).toBe(200);
-      await expect(page.locator('header')).toBeVisible();
-      const bodyText = await page.locator('body').innerText();
-      expect(bodyText, nextPath).not.toMatch(/\b(starter|host)_[a-z0-9_]+\b/u);
-      const hrefs = await page.locator('a[href^="/"]').evaluateAll(links => links.map(a => a.getAttribute('href') ?? ''));
-      for (const href of hrefs) {
-        const clean = href.split('#')[0]!.split('?')[0]!;
-        expect(clean, `unexpected /limits link from ${nextPath}`).not.toMatch(/^(\/pl)?\/limits$/u);
-        if (clean.startsWith('/') && !managedVisited.has(clean) && !clean.startsWith('/api/') && clean !== '/admin') managedQueue.push(clean);
-      }
-    }
-    expect((await page.goto(`${origin}/unknown-buyer-route-404`))?.status()).toBe(404);
-
-    // Owned-client UI build & fixture host: verify StoreHeader crawl, button-click default checkout, and 320/1280 layout.
+  async function withOwnedPreview(run: (address: string) => Promise<void>) {
     const tmpDir = await realpath(await mkdtemp(join(tmpdir(), 'openlup-owned-flow-')));
     const distDir = join(tmpDir, 'dist');
     const blocksRoot = fileURLToPath(new URL('../templates/owned-client/unit', import.meta.url));
@@ -1192,6 +1185,167 @@ test.describe(() => {
         });
       });
 
+      await run(ownedOrigin);
+    } finally {
+      ownedLines.close();
+      ownedChild.kill('SIGTERM');
+      await Promise.race([ownedClosed, new Promise(resolveTimeout => setTimeout(resolveTimeout, 3000))]);
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  test('checkout recipe compares a quiz, cart and direct box before a three-step purchase', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const first = config.offer.products[0]!.sku;
+      const qty = page.locator(`input[name="${first}"]`);
+      const proceed = page.locator('[data-openlup-action="proceed_to_checkout"]');
+      const place = page.locator('[data-openlup-action="place_order"]');
+      const terms = page.locator('[name="termsAccepted"]');
+      const requests: Request[] = [];
+      page.on('request', request => { if (request.url().endsWith('/api/actions/checkout.create')) requests.push(request); });
+      const quote = () => page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
+      const buildBox = base + '/build-your-box';
+      await page.setViewportSize({ width: 320, height: 800 });
+
+      await test.step('a direct checkout link distinguishes unavailable products and excess units before the form', async () => {
+        for (const [query, code, message] of [
+          ['line=UNKNOWN-SKU-0%3A1', 'unknown_sku', 'no longer in this catalogue'],
+          [`line=${first}%3A12&line=${config.offer.products[1]!.sku}%3A1`, 'maximum_units', '12'],
+        ] as const) {
+          await page.goto(`${base}/checkout?mode=one_time&${query}`);
+          await expect(page.locator(`[data-refusal-code="${code}"]`)).toContainText(message);
+          await expect(place).toHaveCount(0);
+        }
+        expect(requests).toHaveLength(0);
+      });
+
+      await test.step('fixture_preview switches mode without losing the selection', async () => {
+        await page.goto(buildBox);
+        await expect(proceed).toBeEnabled();
+        const refreshed = quote();
+        await page.locator('select[name="mode"]').selectOption('subscription');
+        expect((await (await refreshed).json()).value.mode).toBe('subscription');
+        await expect(page.locator('[data-openlup-value="recurring_total"]')).toBeVisible();
+        await expect(qty).toHaveValue('1');
+        await page.locator('select[name="mode"]').selectOption('one_time');
+        await expect(proceed).toBeEnabled();
+      });
+
+      await test.step('fixture_preview rejects an unsellable box before asking for checkout', async () => {
+        await qty.fill('0');
+        await expect(proceed).toBeDisabled();
+        await expect(page.locator('.summary')).toHaveCount(0);
+        await qty.fill('1');
+        await expect(proceed).toBeEnabled();
+        await page.getByRole('button', { name: 'Save box to cart' }).click();
+        await expect(page).toHaveURL(base + '/cart');
+      });
+
+      await test.step('quiz offers a replacement and preserves the cart until the buyer decides', async () => {
+        for (const accept of [false, true]) {
+          await page.goto(buildBox + '?quiz=1');
+          await qty.fill('2');
+          await page.getByRole('button', { name: 'Compare with cart' }).click();
+          const choice = page.locator('.selection-entry');
+          await expect(choice).toBeFocused();
+          await expect(choice).toContainText('× 2');
+          await expect(choice).toContainText('× 1');
+          await expect(proceed).toHaveCount(0);
+          const cartReply = quote();
+          await choice.getByRole('button', { name: accept ? 'Use the selection from the link' : 'Keep my cart' }).click();
+          await expect(qty).toHaveValue(accept ? '2' : '1');
+          const result = await (await cartReply).json();
+          expect(result.value.lines[0]).toMatchObject({ sku: first, quantity: accept ? 2 : 1 });
+        }
+      });
+
+      const cartValue = await page.locator('[data-openlup-value="payable_total"] dd').innerText();
+      const directReply = quote();
+      await page.goto(buildBox);
+      const direct = await (await directReply).json();
+      expect(direct.value.lines[0]).toMatchObject({ sku: first, quantity: 2 });
+      await expect(page.locator('[data-openlup-value="payable_total"] dd')).toHaveText(cartValue);
+      await test.step('fixture_preview permits the address form while tax is pending', async () => {
+        // Model the address-dependent quote in the inclusive demo. The US
+        // PostgreSQL journey separately exercises the real destination resolver.
+        await page.route('**/api/actions/offer.validate', async route => {
+          const response = await route.fetch();
+          const { value } = await response.json();
+          delete value.taxMinor;
+          delete value.expectedTotal;
+          delete value.quoteAcceptance;
+          value.taxIncluded = false;
+          value.quoteView = projectStarterQuoteView({ ...value, notAcceptableReason: 'tax_calculated_at_address' });
+          await route.fulfill({ response, json: { ok: true, value } });
+        });
+        await page.reload();
+        await expect(page.locator('[data-tax-pending-address]')).toBeVisible();
+        await page.unroute('**/api/actions/offer.validate');
+        await proceed.click();
+        await expect(page.locator('[name="email"]')).toBeFocused();
+        await expect(place).toBeDisabled();
+      });
+
+      await page.goto(base + '/checkout?layout=steps');
+      const next = page.getByRole('button', { name: 'Continue', exact: true });
+      const fill = async (values: Record<string, string>) => {
+        for (const [name, value] of Object.entries(values)) await page.locator(`input[name="${name}"]`).fill(value);
+      };
+      await next.click();
+      await expect(page.locator('[name="email"]')).toBeFocused();
+      await expect(place).toBeHidden();
+      await fill({ email: 'recipe@example.test', firstName: 'Alex', lastName: 'Nelson', phone: '+15550102020' });
+      await next.click();
+      await expect(page.locator('[data-checkout-step="2"]')).toBeFocused();
+      await fill({ line1: '10 Main Street', city: 'Portland', postalCode: '97205' });
+      await next.click();
+      await expect(page.locator('[data-checkout-step="3"]')).toBeFocused();
+      await terms.check();
+      await expect(place).toBeEnabled();
+      await page.getByRole('button', { name: 'Back' }).click();
+      const updated = quote();
+      await fill({ city: 'Seattle' });
+      await next.click();
+      const fresh = await (await updated).json();
+      expect(fresh.value.quote.contractVersion).toBe(direct.value.quote.contractVersion);
+      await expect(terms).not.toBeChecked();
+      await expect(place).toBeDisabled();
+      expect(requests).toHaveLength(0);
+      await terms.check();
+      await place.click();
+      await expect(page.locator('[data-openlup-action="continue_payment"]')).toBeVisible();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.postDataJSON()).toMatchObject({ city: 'Seattle', expectedTotal: fresh.value.expectedTotal,
+        cart: { mode: 'one_time', lines: [{ sku: first, quantity: 2 }] } });
+    });
+  });
+
+  test('default preview supports button-click checkout to confirmed order with totals and shared header crawl (R-01, R-02, R-03, R-24)', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // Managed preview crawl: verify internal links stay 200, no /limits or internal codes leak, and unknown route returns 404.
+    const managedQueue = ['/'];
+    const managedVisited = new Set<string>();
+    while (managedQueue.length > 0 && managedVisited.size < 15) {
+      const nextPath = managedQueue.shift()!;
+      if (managedVisited.has(nextPath) || nextPath.startsWith('/api/')) continue;
+      managedVisited.add(nextPath);
+      const res = await page.goto(`${origin}${nextPath}`);
+      expect(res?.status(), nextPath).toBe(200);
+      await expect(page.locator('header')).toBeVisible();
+      const bodyText = await page.locator('body').innerText();
+      expect(bodyText, nextPath).not.toMatch(/\b(starter|host)_[a-z0-9_]+\b/u);
+      const hrefs = await page.locator('a[href^="/"]').evaluateAll(links => links.map(a => a.getAttribute('href') ?? ''));
+      for (const href of hrefs) {
+        const clean = href.split('#')[0]!.split('?')[0]!;
+        expect(clean, `unexpected /limits link from ${nextPath}`).not.toMatch(/^(\/pl)?\/limits$/u);
+        if (clean.startsWith('/') && !managedVisited.has(clean) && !clean.startsWith('/api/') && clean !== '/admin') managedQueue.push(clean);
+      }
+    }
+    expect((await page.goto(`${origin}/unknown-buyer-route-404`))?.status()).toBe(404);
+
+    // Owned-client UI build & fixture host: verify StoreHeader crawl, button-click default checkout, and 320/1280 layout.
+    await withOwnedPreview(async ownedOrigin => {
       const queue = ['/'];
       const visited = new Set<string>();
       while (queue.length > 0 && visited.size < 40) {
@@ -1297,7 +1451,8 @@ test.describe(() => {
       await expect(page.locator('[data-next-charge-date]')).toBeVisible();
       await expect(page.locator('a[href="/account#subscriptions"]')).toBeVisible();
       await expect(consentBox).toBeChecked();
-      await expect(page.locator('label.consent')).toContainText(/every\s+\d+\s+days/iu);
+      await expect(page.locator('label.consent')).toContainText(/authorize recurring renewal charges/iu);
+      await expect(page.locator('[data-rosca-disclosure-text]')).toContainText(/every\s+\d+\s+days/iu);
       await expect(page.locator('[data-openlup-action="place_order"]')).toBeEnabled();
       await page.screenshot({ path: testInfo.outputPath('checkout-sub-1280.png'), fullPage: true });
       await page.setViewportSize({ width: 320, height: 700 });
@@ -1321,12 +1476,12 @@ test.describe(() => {
         const res = await route.fetch();
         const json = await res.json();
         await delayedGate;
-        if (json?.ok && json.value && typeof json.value.shippingMinor === 'number' && typeof json.value.totalMinor === 'number') {
-          json.value.shippingMinor += 500;
-          json.value.totalMinor += 500;
-          if (json.value.expectedTotal) json.value.expectedTotal.amountMinor += 500;
-          if (json.value.quoteView?.deliveryAmount) json.value.quoteView.deliveryAmount.amountMinor += 500;
-          if (json.value.quoteView?.total) json.value.quoteView.total.amountMinor += 500;
+        if (json.ok) {
+          const { cart, locale, subdivisionCode } = route.request().postDataJSON();
+          const revised = await fixtureQuote(config, cart, Date.parse(json.value.quote.taxEvidence.taxDate), 500,
+            undefined, { locale, hasSubdivision: Boolean(subdivisionCode) });
+          if (!revised.ok) throw new Error(revised.code);
+          Object.assign(json.value, revised.value);
         }
         await route.fulfill({ response: res, json });
       });
@@ -1372,11 +1527,6 @@ test.describe(() => {
       await page.screenshot({ path: testInfo.outputPath('confirmed-320.png'), fullPage: true });
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.screenshot({ path: testInfo.outputPath('confirmed-1280.png'), fullPage: true });
-    } finally {
-      ownedLines.close();
-      ownedChild.kill('SIGTERM');
-      await Promise.race([ownedClosed, new Promise(resolveTimeout => setTimeout(resolveTimeout, 3000))]);
-      await rm(tmpDir, { recursive: true, force: true });
-    }
+    });
   });
 });

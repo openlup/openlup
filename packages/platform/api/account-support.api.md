@@ -305,6 +305,13 @@ export interface AccountInvoiceDocument extends Omit<AccountInvoiceSummary, "tot
     totalGross: AccountSupportMoney | null;
 }
 export interface AccountOrderSummary {
+    /** Original checkout assignments, independent of subsequent subscription edits. */
+    purchaseLines?: Array<{
+        lineKey: string;
+        sku: string;
+        quantity: number;
+        mode: "one_time" | "subscription";
+    }>;
     orderId: string;
     orderRef: string;
     orderNumber: string | null;
@@ -329,6 +336,9 @@ export interface AccountOrderSummary {
     updatedAt: string;
 }
 export interface AccountOrderLine {
+    /** A promoted physical split can reference the same logical checkout line. */
+    lineKey?: string;
+    purchaseMode?: "one_time" | "subscription";
     lineId: string;
     skuId: string | null;
     title: string;
@@ -2378,6 +2388,8 @@ export interface CustomerOrderHistoryProjectionPort {
 }
 export declare function readCustomerOrderSummaries(store: CustomerOrderHistoryReadStore, clientId: string, limit: number, projection: CustomerOrderHistoryProjectionPort): Promise<AccountOrderList>;
 export declare function readCustomerOrderDetail(store: CustomerOrderHistoryReadStore, clientId: string, orderId: string, projection: CustomerOrderHistoryProjectionPort): Promise<AccountOrderDetailResponse | null>;
+/** Only the accepted, logical checkout rows are customer-facing. Never expose the underlying metadata. */
+export declare function orderPurchaseLines(metadata: unknown): AccountOrderSummary["purchaseLines"];
 export declare function mapCustomerOrderLines(rows: readonly Row[], moneyLines: readonly CanonicalOrderMoneyLine[], currency: string, presentation: CustomerOrderLinePresentationPort): AccountOrderLine[];
 export declare function lineListTotalMinor(snapshot: Row): number | null;
 export declare function customerOrderMoney(value: unknown, currency: string): {

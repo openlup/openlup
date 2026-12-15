@@ -164,7 +164,7 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     const quote = await call('offer.validate', payload);
     if (!quote.ok || !isRecord(quote.value)) throw new Error('recovery_quote_required');
     const result = await call('checkout.create', { ...payload,
-      quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal });
+      ...(isRecord(quote.value.renewalNotice) ? quote.value.renewalNotice : {}), quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal });
     if (!result.ok || !isRecord(result.value) || typeof result.value.orderRef !== 'string'
       || typeof result.value.token !== 'string') throw new Error('recovery_checkout_required');
     privateValues.add(result.value.token);
@@ -316,12 +316,12 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     const quote = await call('offer.validate', payload);
     expect(quote.ok && isRecord(quote.value)).toBe(true);
     if (!quote.ok || !isRecord(quote.value)) throw new Error('rotation_quote_required');
-    const retained = { ...payload, quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal };
+    const retained = { ...payload, ...(isRecord(quote.value.renewalNotice) ? quote.value.renewalNotice : {}), quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal };
     // A separate already-created checkout exercises the unchanged command/proof retry.
     const priorPayload = { ...payload, email: `prior-${randomUUID()}@example.test` };
     const priorQuote = await call('offer.validate', priorPayload);
     if (!priorQuote.ok || !isRecord(priorQuote.value)) throw new Error('rotation_quote_required');
-    const priorInput = { ...priorPayload, quoteAcceptance: priorQuote.value.quoteAcceptance, expectedTotal: priorQuote.value.expectedTotal };
+    const priorInput = { ...priorPayload, ...(isRecord(priorQuote.value.renewalNotice) ? priorQuote.value.renewalNotice : {}), quoteAcceptance: priorQuote.value.quoteAcceptance, expectedTotal: priorQuote.value.expectedTotal };
     const priorKey = randomUUID();
     const priorCreated = await call('checkout.create', priorInput, undefined, priorKey);
     if (!priorCreated.ok || !isRecord(priorCreated.value)) throw new Error('rotation_checkout_required');
@@ -348,7 +348,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     const fresh = await call('offer.validate', payload);
     if (!fresh.ok || !isRecord(fresh.value)) throw new Error('rotation_quote_required');
     const created = await call('checkout.create', { ...payload,
-      quoteAcceptance: fresh.value.quoteAcceptance, expectedTotal: fresh.value.expectedTotal });
+      ...(isRecord(fresh.value.renewalNotice) ? fresh.value.renewalNotice : {}), quoteAcceptance: fresh.value.quoteAcceptance, expectedTotal: fresh.value.expectedTotal });
     expect(created.ok).toBe(true);
     if (!created.ok || !isRecord(created.value)) throw new Error('rotation_checkout_required');
     const paid = await call('payment.simulate', { orderRef: created.value.orderRef, token: created.value.token, outcome: 'captured' });

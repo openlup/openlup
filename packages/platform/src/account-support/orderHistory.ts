@@ -181,6 +181,26 @@ async function companions(
   return { payments, evidence, recovery, active, invoices, fulfillment, readTracking };
 }
 
+/** Only the accepted, logical checkout rows are customer-facing. Never expose the underlying metadata. */
+export function orderPurchaseLines(metadata: unknown): AccountOrderSummary["purchaseLines"] {
+  const quote = record(record(record(metadata).quoteSnapshot).quote);
+  const selection = record(record(quote.context).purchaseSelection);
+  if (selection.schemaVersion !== 2) return undefined;
+  const lines = Array.isArray(quote.lines) ? quote.lines : [];
+  if (!Array.isArray(selection.lines) || !lines.length || selection.lines.length !== lines.length) {
+    throw new Error("native_account_order_line_snapshot_mismatch");
+  }
+  return selection.lines.map((value, index) => {
+    const { lineKey, sku, quantity, mode } = record(value);
+    const line = record(lines[index]);
+    if (typeof lineKey !== "string" || !lineKey || typeof sku !== "string" || sku !== line.sku
+      || typeof quantity !== "number" || quantity !== line.quantity || (mode !== "subscription" && mode !== "one_time")) {
+      throw new Error("native_account_order_line_snapshot_mismatch");
+    }
+    return { lineKey, sku, quantity, mode };
+  });
+}
+
 function summary(
   row: Row,
   maps: Awaited<ReturnType<typeof companions>>,
@@ -195,6 +215,7 @@ function summary(
     history = maps.invoices.get(id) ?? null,
     invoice = history?.invoice ?? null;
   const metadata = record(row.metadata);
+  const purchaseLines = orderPurchaseLines(metadata);
   const requested = nullableText(record(metadata.invoiceBuyerSnapshot).taxId) !== null
     || nullableText(record(record(metadata.runtimeFinalize).invoiceBuyerSnapshot).taxId) !== null;
   const customerFulfillmentStep = maps.active.has(id)
@@ -211,6 +232,7 @@ function summary(
     );
   return {
     orderId: id,
+    ...(purchaseLines ? { purchaseLines } : {}),
     orderRef: `order_${id}`,
     orderNumber: nullableText(row.order_number) ?? projection.orderReference(id),
     subscriptionId: nullableText(row.subscription_id),
@@ -242,6 +264,8 @@ export function mapCustomerOrderLines(
       saving = list !== null && list > total;
     return {
       lineId: text(row.id),
+      ...(typeof row.line_key === "string" && (row.purchase_mode === "subscription" || row.purchase_mode === "one_time")
+        ? { lineKey: row.line_key, purchaseMode: row.purchase_mode } : {}),
       skuId: nullableText(row.sku_id),
       ...presentation.display(row),
       quantity: Number(row.quantity),

@@ -639,6 +639,15 @@ composition. The released 0.43.0 archive above retains its original managed
 composition. Use the matching starter release for this hook. `host/quote-composition.ts`
 calls the typed factory and stays managed, as does `shared/config.ts`.
 
+### Change the free shipping threshold
+
+Run `npm run settings -- show offer.freeShippingFromMinor --json` in
+the starter and check the active profile. Edit `offer.freeShippingFromMinor`
+in `owned/store.config.ts` in minor currency units. Review fresh quotes
+just below the threshold and at it after discounts. Confirm the delivery
+amount and total on both sides. Changing the setting preserves shipping
+terms on existing orders.
+
 The default factory wires `createQuoteShippingPromotions` to the host's promotion
 ports and the shipping policy from `offer.shippingMinor`,
 `offer.freeShippingFromMinor` and `quote.policy.effectiveFrom`. The free threshold

@@ -12,6 +12,7 @@ import {
 import type { createPurchaseContinuation } from '@openlup/platform/storefront';
 import { actionRequestTimeoutMs, checkoutLateCreateMs, type ActionInput, type ActionResult, type Operation } from './api.ts';
 import { isRecord, type OfferIssue } from './offer.ts';
+import { disclosureRefusals } from './rosca-disclosure.ts';
 import { purchaseRecordKey, rememberPurchase } from './checkout-credentials.ts';
 import { actWithNewKey, browserIdentifierUnavailable, uncertainAction } from './transport.ts';
 
@@ -249,7 +250,7 @@ const cartIssueCodes: Record<OfferIssue['code'], 'refused'> = {
   minimum_units: 'refused', maximum_units: 'refused', amount_overflow: 'refused',
 };
 export const checkoutRefusalClasses: Readonly<Record<string, 'refused' | 'unknown'>> = Object.freeze({
-  starter_input_invalid: 'refused', starter_email_invalid: 'refused', starter_terms_required: 'refused',
+  starter_input_invalid: 'refused', starter_email_invalid: 'refused', starter_terms_required: 'refused', ...disclosureRefusals,
   starter_expected_total_required: 'refused', starter_quote_price_changed: 'refused', starter_quote_refresh_required: 'refused',
   acquisition_terms_capability_required: 'refused', catalog_admission_quote_authority_required: 'refused', ...cartIssueCodes,
   // The host answers a late fresh create only while no order exists under the key, before writing anything.

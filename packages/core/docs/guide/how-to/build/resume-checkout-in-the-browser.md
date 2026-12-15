@@ -453,7 +453,7 @@ In each group every value equals its name, and a name is never renamed.
 
 | Attribute | Group | Names |
 | --- | --- | --- |
-| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `submit_payment`, `reload_payment_form`, `refresh_quote`, `sign_in`, `choose_purchase_mode`, `edit_selection`, `pause_subscription`, `resume_subscription`, `skip_delivery`, `reschedule_delivery`, `cancel_subscription`, `accept_save_offer`, `complete_order_payment`, `repair_payment` |
+| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `enter_delivery`, `review_order`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `submit_payment`, `reload_payment_form`, `refresh_quote`, `sign_in`, `choose_purchase_mode`, `edit_selection`, `pause_subscription`, `resume_subscription`, `skip_delivery`, `reschedule_delivery`, `cancel_subscription`, `accept_save_offer`, `complete_order_payment`, `repair_payment` |
 | `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_form_unavailable`, `payment_form_loading`, `payment_form_ready`, `payment_form_failed`, `quote_expired`, `quote_price_changed`, `quote_unavailable`, `quote_ready`, `consent_required`, `sign_in_required`, `selection_empty`, `selection_unsellable`, `mode_switch_conflict`, `subscription_active`, `subscription_paused`, `subscription_cancelled`, `subscription_payment_blocked`, `delivery_protected`, `save_offer_shown` |
 | `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `address_region`, `terms_accepted` |
 | `data-openlup-value` | Displayed values (`storefrontAnchor.value`) | `payable_total`, `recurring_total`, `delivery_amount`, `tax_amount`, `first_order_total`, `cadence`, `terms_revision` |
@@ -469,6 +469,8 @@ type Labels<Group> = Record<keyof Group, string>;
 
 export const actionLabels = {
   proceed_to_checkout: "Proceed to checkout",
+  enter_delivery: "Enter delivery details",
+  review_order: "Review order",
   place_order: "Place order",
   continue_payment: "Continue payment",
   retry_payment: "Try again",

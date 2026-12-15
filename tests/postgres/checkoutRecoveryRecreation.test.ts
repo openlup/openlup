@@ -22,6 +22,13 @@ function quote(sku:string,mode:'subscription'|'one_time'='subscription',unit=100
  discounts:[],context:{mode,cadenceDays:mode==='subscription'?28:null,promoCodes:[],pricingPolicy:{version:'frozen'},offerVersion:{version:1},offerEvidence:{binding:'frozen'},sizeConstraint:{minimum:1,maximum:10}},
  subtotalGross:money(unit),discountTotalGross:money(0),shippingGross:money(0),shippingDiscountGross:money(0),totalGross:money(unit),netTotal:money(unit),taxTotal:money(0)}};}
 
+function addSelection(snapshot:ReturnType<typeof quote>){
+ const {mode}=snapshot.quote.context;
+ const {sku,quantity}=snapshot.quote.lines[0]!;
+ Object.assign(snapshot.quote.context,{purchaseSelection:{schemaVersion:2,configuration:'demo',
+  lines:[{sku,quantity,lineKey:'selected',mode}],...(mode==='subscription'?{subscription:{offerVersion:'classic',cadenceDays:28}}:{})}});
+}
+
 describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
  let env:LifecycleInstallation;
  beforeAll(async()=>{env=await lifecycleInstallation(profile);},postgresSetupTimeoutMs);
@@ -32,7 +39,8 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
  const read=async(id:string)=>(await createPostgresCheckoutRecoveryOrderPort(env.runtime).getRecoveryOrder({orderId:id}))!;
  const simulator=()=>createPostgresSandboxPaymentSimulator(env.runtime,{dunningTemplateSlug:"dunning",recoveryUrlPath:"/recover",recoveryTemplateSlug:"recover"});
  const lane={run:async<T>(work:(db:unknown)=>Promise<T>)=>{const db=await env.runtime.connect();try{await db.query('BEGIN');const result=await work(db);await db.query('COMMIT');return result;}catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}}};
- async function subject(mode:'subscription'|'one_time'='subscription',stock=10,shared?:{sku:string;skuId:ReturnType<typeof randomUUID>;client:string;stockSource:string},cadenceDays=28,promotionTokenDigest?:string){
+ async function subject(mode:'subscription'|'one_time'='subscription',stock=10,shared?:{sku:string;skuId:ReturnType<typeof randomUUID>;client:string;stockSource:string},cadenceDays=28,
+  {promotionTokenDigest,selection}:{promotionTokenDigest?:string;selection?:boolean}={}){
   const {sku,skuId,client,stockSource}=shared??{sku:`RECOVERY-${randomUUID()}`,skuId:randomUUID(),client:randomUUID(),stockSource:randomUUID()};
   if(!shared){
   await env.owner.query('INSERT INTO public.clients(id,email)VALUES($1,$2)',[client,`${client}@example.invalid`]);
@@ -44,6 +52,7 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
    VALUES($1,$2,$3,$3,0,'sellable',clock_timestamp(),clock_timestamp()+interval '30 days','recovery',$1,$4)`,[stockSource,sku,stock,'a'.repeat(64)]);
   }
   const frozen=quote(sku,mode);if(mode==='subscription')frozen.quote.context.cadenceDays=cadenceDays;
+  if(selection)addSelection(frozen);
   const request={idempotencyKey:`source:${randomUUID()}`,quoteSnapshot:frozen};
   const draft=promotionTokenDigest ? await transaction(env.runtime,async db=>{
    const result=await createPostgresNativeCheckoutPersistence(db).createOrderDraft(request,{clientId:client});
@@ -122,6 +131,27 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   ['SELECT id,channel_key,status,amount_minor,currency_code FROM public.commerce_settlement_intents WHERE order_id=$1::uuid',[f.id]],
   ['SELECT public.payment_simulator_read_attempt($1::uuid,NULL::uuid) AS result',[f.intentId]],
  ];
+
+ it.each([['one_time','source'],['subscription','source'],['one_time','replacement']] as const)(
+  'refuses expired %s recreation with keyed %s even at identical prices',async (mode,side)=>{
+   const f=await subject(mode,10,undefined,28,{selection:side==='source'});
+   const before=await sourceRows(f);
+   expect(before[0].row.catalog_acceptance).toBeNull();
+   if(mode==='subscription')expect(f.order.initialActivationState).toBe('compensated');
+   const fresh=quote(f.sku,mode);
+   if(side==='replacement')addSelection(fresh);
+   const s=service(f);
+   s.quotePort.createQuote.mockResolvedValue(fresh);
+   expect(await s.validate(f.order)).toBe(false);
+   await expect(recreate(f,s)).rejects.toMatchObject(unavailable);
+   if(side==='source')expect(s.quotePort.createQuote).not.toHaveBeenCalled();
+   // Only the direct SQL caller supplies a replacement. The service must not have created a draft.
+   const id=await replacement(f,undefined,fresh);
+   await expect(admission(env.runtime,f,id)).rejects.toMatchObject(ineligible);
+   expect(await effects(id)).toMatchObject(noEffects);
+   expect(await children(f.id)).toEqual([]);
+   expect(await sourceRows(f)).toEqual(before);
+  });
 
  it.each(['source','replacement'] as const)('refuses a fresh link when the %s is marked before admission',async side=>{
   const f=await subject('one_time'),id=await replacement(f),mark=await marker(f);
@@ -382,7 +412,7 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   expect(await recreate(f)).toMatchObject({id:attempt.id,replayed:true});expect(await sourceRows(f)).toEqual(before);
  });
  it('recreates legacy first acquisition with recorded promotion acceptance from the snapshot',async()=>{
-  const tokenDigest='a'.repeat(64),f=await subject('subscription',10,undefined,28,tokenDigest);
+  const tokenDigest='a'.repeat(64),f=await subject('subscription',10,undefined,28,{promotionTokenDigest:tokenDigest});
   const before=await sourceRows(f);
   expect(before[0].row).toMatchObject({catalog_acceptance:null,metadata:{catalogAdmissionSubmit:{acceptanceTokenDigest:tokenDigest}}});
   const attempt=await recreate(f),[child]=await children(f.id);

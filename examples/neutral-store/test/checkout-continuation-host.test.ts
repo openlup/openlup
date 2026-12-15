@@ -35,18 +35,19 @@ const presented = (stored: Stored) => ({ orderRef: stored.id, status: stored.sta
   total: { amountMinor: stored.total_amount_minor, currency: stored.currency_code } });
 
 /** A fake held session in the style of the acquisition tests: every statement is named in `log`. */
-function continuation(stored: Stored | undefined, options: { admitted?: boolean; integrity?: unknown; issue?: unknown;
+function continuation(stored: Stored | undefined, options: { activationPending?: boolean; admitted?: boolean; integrity?: unknown; issue?: unknown;
   current?: { status: string; elapsed?: boolean }; safe?: boolean; cancel?: unknown; young?: boolean; predicate?: unknown } = {}) {
   const log: string[] = [];
   const args: Record<string, unknown[]> = {};
   const query = async (sql: string, values: unknown[] = []) => {
-    const step = [['pg_advisory_lock', 'lock'], ['pg_advisory_unlock', 'unlock'], ['commerce_order_draft_receipts', 'lookup'],
+    const step = [['public.subscription_activations', 'activation'], ['pg_advisory_lock', 'lock'], ['pg_advisory_unlock', 'unlock'], ['commerce_order_draft_receipts', 'lookup'],
       ['catalog_admission_replay_order_draft', 'integrity'], ['commerce_checkout_abandonment_safe_runtime', 'predicate'], ['initial_checkout', 'initial'],
       ['commerce_cancel_abandoned_purchase_checkout', 'cancel'], ['AS young', 'age'], ['FROM public.commerce_orders WHERE id=$1', 'reread']]
       .find(([text]) => sql.includes(text!))?.[1];
     if (!step) throw new Error(`unexpected statement: ${sql}`);
     log.push(step);
     args[step] = values;
+    if (step === 'activation') return { rows: options.activationPending ? [{ id: 'pending' }] : [] };
     if (step === 'lookup') return { rows: stored ? [stored] : [] };
     if (step === 'integrity' && options.integrity) throw options.integrity;
     if (step === 'initial') return { rows: [{ initial_checkout: true }] };
@@ -119,6 +120,18 @@ test('a limited resume returns the order without a token', async () => {
   const host = continuation(stored, { admitted: false });
   assert.deepEqual(await host.call('resume'), { ok: true, value: presented(stored), replayed: true });
   assert.ok(host.log.includes('meter') && !host.log.includes('issue'));
+});
+
+test('resuming a paid order reports pending activation without another payment link', async () => {
+  const paid = order({ status: 'paid' });
+  const host = continuation(paid, { activationPending: true });
+  assert.deepEqual(await host.call('resume'), {
+    ok: true, value: { ...presented(paid), activationPending: true }, replayed: true,
+  });
+  assert.deepEqual(host.log, ['connect', 'lock', 'lookup', 'meter', 'integrity', 'initial', 'activation', 'unlock', 'release']);
+  const denied = continuation(order({ ...paid, owned: false }), { activationPending: true });
+  assert.equal((await denied.call('resume', signedIn)).ok, false);
+  assert.ok(!denied.log.includes('activation'));
 });
 
 test('paid and closed orders resume without a token', async () => {
@@ -338,7 +351,11 @@ test('checkout.read with a recovery token treats fulfillment_pending and fulfill
   for (const status of ['fulfillment_pending', 'fulfilled'] as const) {
     // Direct inspect path when the order has already moved past paid.
     const directDb = {
-      async query(sql: string) {
+      async query(sql: string, params: unknown[]) {
+        if (sql.includes('FROM public.subscription_activations')) {
+          assert.deepEqual(params, [orderId]);
+          return { rows: [] }; // No outstanding subscription activation on this paid order.
+        }
         if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
         throw new Error(`unexpected statement: ${sql}`);
       },
@@ -360,7 +377,11 @@ test('checkout.read with a recovery token treats fulfillment_pending and fulfill
     // Concurrent transition between initial inspect() (pending_payment) and authorizedOrder() (no pending row).
     let inspectCalls = 0;
     const raceDb = {
-      async query(sql: string) {
+      async query(sql: string, params: unknown[]) {
+        if (sql.includes('FROM public.subscription_activations')) {
+          assert.deepEqual(params, [orderId]);
+          return { rows: [] }; // No outstanding subscription activation on this paid order.
+        }
         if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
         if (sql.includes('FROM public.commerce_orders')) return { rows: [] };
         throw new Error(`unexpected statement: ${sql}`);
@@ -450,6 +471,7 @@ test('checkout.create honors fulfillment_pending and fulfilled on exact replay, 
       const query = async (sql: string) => {
         if (sql.includes('pg_advisory_lock') || sql.includes('pg_advisory_unlock')) return { rows: [] };
         if (sql.includes('commerce_order_draft_receipts')) return { rows: [row] };
+        if (sql.includes('FROM public.subscription_activations')) return { rows: [] };
         if (sql.includes('catalog_admission_replay_order_draft')) return { rows: [] };
         if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
         if (sql.includes('FROM public.commerce_orders')) return { rows: [{ ...row, created_at: row.created_at ?? '2030-01-01T00:00:00.000Z' }] };

@@ -204,6 +204,7 @@ export const storefrontRegistryDefinition: StorefrontRegistryDefinition = {
           control: { kind: "block_read", negates: "paid_pending_activation", commands: ["read", "create"], from: 4, outcomes: "kept" },
         },
         requiredTiers: ["fixture_preview"],
+        checkoutEvidence: true,
         readinessReason: "A captured subscription payment must show activation pending and prevent a second payment.",
       },
       {
@@ -295,6 +296,7 @@ export const storefrontRegistryDefinition: StorefrontRegistryDefinition = {
           control: { kind: "omit_action", action: "refresh_quote", negates: "consent_required", outcomes: "kept" },
         },
         requiredTiers: ["fixture_preview"],
+        checkoutEvidence: true,
         readinessReason: "A changed server quote must clear prior consent and withhold submit until the refreshed total is reviewed.",
       },
       {
@@ -343,6 +345,7 @@ export const storefrontRegistryDefinition: StorefrontRegistryDefinition = {
           control: { kind: "block_read", negates: "consent_required", commands: ["read"], from: 0 },
         },
         requiredTiers: ["fixture_preview"],
+        checkoutEvidence: true,
         readinessReason: "Recurring disclosures and terms version must be validated from the server quote before accepting terms.",
       },
       {
@@ -512,6 +515,15 @@ export const storefrontRegistryDefinition: StorefrontRegistryDefinition = {
       "A signed-in buyer completed payment recovery after a renewal decline.", [], "account"),
     fixture("account.delivery_late", "account", null, "address", [],
       "A signed-in buyer has a delayed shipment with monotonic forward cycle alignment protection.", [], "account"),
+  ],
+  checkoutRules: [
+    { capability: "purchase_continuation", when: "always", flows: ["purchase_continuation", "quote_session"],
+      defaultProofFlow: "purchase_continuation" },
+    { capability: "recurring_consent_evidence", when: "subscription", flows: ["purchase_continuation", "quote_session"] },
+    { capability: "mixed_purchase_modes_per_order", when: "mixed", flows: [], localV2: {
+      flows: ["purchase_continuation", "quote_session"],
+      limitation: "The mixed profile uses one recurring plan and excludes promotions. The paid proof must cover cycles 2 and 3.",
+    } },
   ],
   capabilities: [
     {

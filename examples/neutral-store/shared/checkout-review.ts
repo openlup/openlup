@@ -1,7 +1,7 @@
 import type { ActionInput, ActionResult } from './api.ts';
-import { isRecord, type Cart, type OfferQuote } from './offer.ts';
+import { isPurchaseSelection, isRecord, type Cart, type OfferQuote, type PurchaseSelection } from './offer.ts';
 import { checkoutPaymentTerms, checkoutQuoteReview } from './operation-types.ts';
-import { buildRoscaDisclosure, type RoscaDisclosure } from './rosca-disclosure.ts';
+import { buildRoscaDisclosure, disclosureRefusals, type RoscaDisclosure } from './rosca-disclosure.ts';
 
 type QuoteView = OfferQuote & Record<string, unknown>;
 
@@ -23,14 +23,34 @@ export function isOfferQuoteView(input: unknown): input is OfferQuote & Record<s
     && (input.subtotalMinor as number) - (input.discountMinor as number) + (input.shippingMinor as number) + exclusiveTax === input.totalMinor;
 }
 
+function samePurchaseLines(selection: PurchaseSelection, lines: OfferQuote['lines'] | PurchaseSelection['lines']): boolean {
+  return selection.lines.length === lines.length && selection.lines.every(line => lines.some(item =>
+    item.lineKey === line.lineKey && item.mode === line.mode && item.sku === line.sku && item.quantity === line.quantity));
+}
+
+export function sameSelection(selection: PurchaseSelection, other: unknown): boolean {
+  return isPurchaseSelection(other) && other.configuration === selection.configuration
+    && other.subscription?.cadenceDays === selection.subscription?.cadenceDays
+    && other.subscription?.offerVersion === selection.subscription?.offerVersion
+    && samePurchaseLines(selection, other.lines);
+}
+
+/** Equal totals never excuse a different renewal scope or a response from the other wire version. */
+export function matchesPurchaseSelection(cart: unknown, quote: QuoteView): boolean {
+  if (!isRecord(cart) || cart.schemaVersion !== 2) return quote.purchaseSelection === undefined;
+  return isPurchaseSelection(cart) && sameSelection(cart, quote.purchaseSelection) && samePurchaseLines(cart, quote.lines)
+    && quote.mode === (cart.subscription ? 'subscription' : 'one_time')
+    && quote.cadenceDays === (cart.subscription?.cadenceDays ?? null);
+}
+
 function observe(quote: QuoteView, binding: string) {
   const review = checkoutQuoteReview(quote);
   if (!review || (quote.mode === 'subscription' && (!Number.isSafeInteger(quote.cadenceDays) || quote.cadenceDays! <= 0))) return;
   const terms = JSON.stringify([
     quote.mode, quote.cadenceDays, quote.currency,
-    quote.lines.map(line => [line.sku, line.quantity, line.unitMinor, line.lineMinor, line.baseUnitMinor]),
+    quote.lines.map(line => [line.sku, line.quantity, line.unitMinor, line.lineMinor, line.baseUnitMinor, line.lineKey, line.mode]),
     quote.subtotalMinor, quote.productPayableMinor ?? null, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
-    review.total.amountMinor, review.total.currency, review.terms, quote.secondTotalMinor,
+    review.total.amountMinor, review.total.currency, review.terms, quote.secondTotalMinor, quote.renewalSchedule, quote.renewalNotice,
   ]);
   return { ...review, binding, terms };
 }
@@ -116,12 +136,15 @@ export function createCheckoutReview(options: ReviewOptions) {
     // Loading can replace the display while the same input still has a presented review.
     pending = true;
     options.render({ kind: 'loading' });
-    const result = await options.validate(options.bindCheckoutScope ? { ...review, checkoutScope: true } : review);
+    const result = await options.validate({ ...review,
+      ...(options.bindCheckoutScope ? { checkoutScope: true } : {}),
+      ...(isRecord(review.cart) && (review.cart.mode === 'subscription' || review.cart.subscription !== undefined) ? { locale: options.disclosure.locale } : {}),
+    });
     if (disposed || ownGeneration !== generation) return false;
     pending = false;
     if (!options.isActive()) { clear(); return false; }
     const quote = result.ok && options.isQuote(result.value) ? result.value : undefined;
-    if (!quote || quote.currency !== options.currency) {
+    if (!quote || quote.currency !== options.currency || !matchesPurchaseSelection(review.cart, quote)) {
       estimate = false;
       clear();
       options.render({ kind: 'unavailable', code: result.ok ? 'starter_quote_unavailable' : result.code });
@@ -143,6 +166,17 @@ export function createCheckoutReview(options: ReviewOptions) {
       let disclosure: RoscaDisclosure | null;
       try {
         disclosure = quote.mode === 'subscription' ? buildRoscaDisclosure({ ...options.disclosure, quote }) : null;
+        // A scheduled quote may be waiting for a destination or may have changed in transit.
+        // Never turn it into a payable review using an earlier disclosure.
+        if (quote.renewalSchedule || quote.renewalNotice) {
+          const notice = quote.renewalNotice;
+          if (!disclosure || !quote.renewalSchedule || !isRecord(notice)
+            || disclosure.disclosureVersion !== notice.disclosureVersion
+            || disclosure.renderedDisclosure !== notice.renderedDisclosure
+            || (quote.secondTotalMinor !== undefined && quote.secondTotalMinor !== quote.renewalSchedule.nextTotalMinor)) {
+            throw new Error('subscription_disclosure_mismatch');
+          }
+        }
       } catch {
         options.render({ kind: 'unavailable' });
         return false;
@@ -177,17 +211,16 @@ export function createCheckoutReview(options: ReviewOptions) {
       consent = checked;
       notify();
     },
-    // A definitive total refusal writes nothing. Review again under the existing purchase key.
+    // A definitive review refusal writes nothing. Review again under the existing purchase key.
     refused(code: string, mode: Cart['mode'], input: () => ActionInput) {
       if (disposed) return;
       const totalRefused = code === 'starter_expected_total_required' || code === 'starter_quote_price_changed';
       if (totalRefused || code === 'starter_checkout_review_session_changed' || (code === 'starter_quote_refresh_required' && mode === 'one_time')) {
-        ++generation;
-        clear();
+        reset();
         void refresh(input());
-      } else if (code === 'starter_quote_refresh_required' || code.startsWith('acquisition_terms_')) {
-        ++generation;
-        clear();
+      } else if (code === 'starter_quote_refresh_required' || code.startsWith('acquisition_terms_')
+        || code === 'starter_terms_required' || Object.hasOwn(disclosureRefusals, code)) {
+        reset();
         options.render({ kind: 'refresh' });
       }
     },
@@ -196,8 +229,12 @@ export function createCheckoutReview(options: ReviewOptions) {
       const matching = current?.binding === JSON.stringify(normalized(input)) ? current : undefined;
       const reviewed = hasConsent() ? matching : undefined;
       const oneTime = mode === 'one_time';
+      const oneTimeTerms = (review: NonNullable<typeof reviewed>) => ({
+        ...checkoutPaymentTerms(review),
+        ...(review.acceptance === null ? {} : { quoteAcceptance: review.acceptance }),
+      });
       if (oneTime && !options.revalidateOneTime) {
-        if (!pending && reviewed && reviewed.validUntil > Date.now() && options.isActive()) return { ...input, ...checkoutPaymentTerms(reviewed) };
+        if (!pending && reviewed && reviewed.validUntil > Date.now() && options.isActive()) return { ...input, ...oneTimeTerms(reviewed) };
         if (!matching && !pending) {
           const ownGeneration = generation + 1;
           await refresh(input);
@@ -209,7 +246,7 @@ export function createCheckoutReview(options: ReviewOptions) {
       const ownGeneration = generation + 1;
       if (!await refresh(input) || ownGeneration !== generation) return null;
       if (reviewed && reviewed === current && options.isActive() && hasConsent() && reviewed.validUntil > Date.now()) {
-        if (oneTime) return { ...input, ...checkoutPaymentTerms(reviewed) };
+        if (oneTime) return { ...input, ...oneTimeTerms(reviewed) };
         if (!options.requireDisclosure) return { ...input, quoteAcceptance: reviewed.acceptance, ...checkoutPaymentTerms(reviewed) };
         if (reviewed.disclosure) return {
           ...input,

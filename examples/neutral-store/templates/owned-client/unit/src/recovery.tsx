@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { routes } from '@starter/shared/routes';
+import { isPolish, routes } from '@starter/shared/routes';
 import type { StoreConfig } from '@starter/shared/config';
 import type { Locale } from '@starter/shared/locales';
 import { createCheckoutFlow } from './bindings';
@@ -23,7 +23,7 @@ export function CompletionView({ config, locale, sandboxPayments, title }: {
   }));
   const { payment } = snapshot;
   const paid = payment.kind === 'paid' || payment.kind === 'paid_pending_activation';
-  const headingTitle = paid ? (locale === 'pl' ? 'Zamówienie potwierdzone' : 'Order confirmed') : title;
+  const headingTitle = paid ? (isPolish(locale) ? 'Zamówienie potwierdzone' : 'Order confirmed') : title;
   const actionKey = 'actions' in payment ? payment.actions.map(item => `${item.id}:${item.kind}:${'state' in item ? item.state.busy : 'idle'}`).join(',') : payment.kind;
   usePaymentRegionFocus(region, heading, true, `${snapshot.paymentView}:${actionKey}`);
   return <main className="recovery">

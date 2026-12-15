@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { attachPaymentElement, storefrontAnchor, type PaymentElementBinding, type PaymentElementView } from '@openlup/platform/storefront';
-import { checkoutStateCopy, continuationMessage } from '@starter/shared/checkout-browser';
+import { checkoutStateCopy, continuationMessage, purchaseSummary } from '@starter/shared/checkout-browser';
 import {
   sandboxOutcomeAttribute, type CardView, type CheckoutFlow, type FormOutput, type OrderAmount, type PaymentAction,
   type PaymentActionOutput, type PaymentMethodKey, type PaymentSnapshot, type SafeOrder, type SimulatedOutcome, type StateAnchor,
 } from '@starter/shared/checkout-flow';
-import { routes } from '@starter/shared/routes';
+import { isPolish, routes } from '@starter/shared/routes';
 import type { Locale } from '@starter/shared/locales';
 
 const { action, attribute, state } = storefrontAnchor;
@@ -337,15 +337,14 @@ function OrderTotal({ order, currency, locale, shown }: {
   if (!shown) return null;
   const usable = order?.total && (!currency || order.total.currency === currency) ? order.total : null;
   const nextCharge = order?.mode === 'subscription' && order.cadenceDays
-    ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(
-        new Date(Date.now() + order.cadenceDays * 86_400_000))
+    ? (isPolish(locale) ? `${order.cadenceDays} dni od płatności` : `${order.cadenceDays} days after payment`)
     : null;
   return <>
     {usable
       ? <p className="order-total" data-order-total="">Order total {orderAmount(usable, locale)}</p>
       : <p className="order-total muted" data-order-total-unavailable="">Order total unavailable</p>}
     {nextCharge && <p className="order-next-charge" data-order-next-charge="">
-      {(locale as string) === 'pl' ? `Kolejne obciążenie: ${nextCharge}` : `Next charge: ${nextCharge}`}
+      {isPolish(locale) ? `Kolejne obciążenie: ${nextCharge}` : `Next charge: ${nextCharge}`}
     </p>}
   </>;
 }
@@ -365,12 +364,15 @@ export function PaymentState({ flow, payment, locale, currency }: {
         <Details value={{ orderRef: payment.order.orderRef }} />
         <p>Confirming your payment status.</p>
       </>;
-    case 'paid': case 'paid_pending_activation':
+    case 'paid': case 'paid_pending_activation': {
+      const summary = purchaseSummary(payment.details, locale);
       return <>
         {payment.copy && <p>{recoveryCopy.recoveryPaid}</p>}
         <OrderTotal order={payment.order} currency={currency} locale={locale} shown={Boolean(payment.order?.total)} />
-        <Details value={payment.details} />
+        <Details value={summary.details} />
+        {summary.lines.map(line => <p key={line.key}>{line.text}</p>)}
       </>;
+    }
     case 'closed':
       return <><p>{recoveryCopy[payment.copy]}</p><Details value={payment.details} />
         {payment.next === 'builder' && <a href={routes.builder[locale]}>Build a new order</a>}

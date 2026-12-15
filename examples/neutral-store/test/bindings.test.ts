@@ -29,7 +29,7 @@ import { uncertainAction } from '../shared/transport.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
-import { managedOperations, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
+import { managedOperations, operationTypes, purchaseSelectionInputs, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 
 const context: ActionContext = {
   commandKey: 'test-command-123456', actor: { customerRef: null, operatorRef: null }, config: Object.values(configurations)[0]!,
@@ -539,6 +539,46 @@ function actionOn(port: number, operation: string, input: unknown, key = context
     outgoing.end(JSON.stringify(input));
   });
 }
+
+test('v1 refuses unsupported commercial intent before dropping extra fields or calling the binding', async t => {
+  const bindings = pendingBindings();
+  let calls = 0;
+  bindings.resolveCatalogue = async () => { calls++; return { ok: true, value: { products: [] } }; };
+  const server = createApplication(bindings, config).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  const line = cart.lines[0];
+  const published = { ...line, sku: 'ARTICLE-SIBLING' };
+  const technical = { ...cart, metadata: { note: 'example' }, lines: [{ ...line, unitMinor: 1 }] };
+  for (const operation of ['offer.validate', 'checkout.create'] as const) {
+    bindings.actions[operation] = async () => { calls++; return { ok: false, code: 'binding_called' }; };
+    const input = operation === 'offer.validate' ? {} : createInput;
+    const schema = operationTypes[operation].input;
+    assert.equal(schema.safeParse({ ...input, cart: technical }).success, true);
+    for (const [invalid, path] of [
+      [{ ...cart, planId: 'unknown' }, 'cart.planId'],
+      [{ ...cart, bundleId: 'unknown' }, 'cart.bundleId'],
+      [{ ...cart, lines: [line, line] }, 'cart.lines.1.sku'],
+      ...['mode', 'modeAtLine', 'cadenceDays', 'sellingPlanId', 'bundleCode'].map(field =>
+        [{ ...cart, lines: [line, { ...published, [field]: 'private-example' }] }, 'cart.lines.1.' + field] as const),
+    ] as const) {
+      const body = { ...input, cart: invalid };
+      const response = await actionOn(port, operation, body);
+      const refusal = JSON.parse(response.bytes);
+      assert.equal(refusal.code, path.endsWith('.sku') ? 'duplicate_sku' : 'cart_invalid', response.bytes);
+      assert.equal(refusal.path, path);
+      assert.ok(refusal.message && refusal.fix);
+      assert.ok(!response.bytes.includes('private-example'));
+      assert.equal(schema.safeParse(body).success, false, path);
+    }
+    assert.equal(calls, 0);
+    const response = await actionOn(port, operation, { ...input, cart: technical });
+    assert.equal(JSON.parse(response.bytes).code, 'binding_called');
+    assert.equal(calls, 1);
+    calls = 0;
+  }
+});
 
 test('the storefront returns an admitted seed product with an empty title unchanged', async t => {
   const owned = structuredClone(config);
@@ -1507,4 +1547,40 @@ test('operationTypes match tracking.read, research.submit, and ingest.submit for
   assert.equal(ops['research.submit'].input.safeParse({ topic: 'sleep', notes: 'n' }).success, false);
   assert.equal(ops['ingest.submit'].input.safeParse({ order: { externalOrderId: 'ext-1' } }).success, true);
   assert.equal(ops['ingest.submit'].input.safeParse({ source: 'shopify', payload: {} }).success, false);
+});
+
+test('a valid v2 selection is refused before quote or payment when the store has not opted in', async () => {
+  const sku = config.offer.products[0]!.sku;
+  const cart = { schemaVersion: 2, configuration: config.id,
+    lines: [{ lineKey: 'a', sku, quantity: 1, mode: 'subscription' }, { lineKey: 'b', sku, quantity: 1, mode: 'one_time' }],
+    subscription: { offerVersion: 'classic', cadenceDays: 28 } };
+  const bindings = pendingBindings();
+  let calls = 0;
+  for (const operation of ['offer.validate', 'checkout.create'] as const) {
+    const result = await dispatchAction({ ...bindings, actions: {
+      [operation]: async () => { calls++; return { ok: false, code: 'unexpected' }; },
+    } }, operation, { cart, configuration: config.id, acquisitionCapability: 'subscription-acquisition.v1' }, context);
+    assert.deepEqual(result, { ok: false, code: 'purchase_mode_unavailable' });
+  }
+  assert.equal(calls, 0);
+});
+
+test('v2 typed callers retain line identity and require the host acknowledgment on every mode', () => {
+  const once = { lineKey: 'b', mode: 'one_time', sku: cart.lines[0].sku, quantity: 1 };
+  const recurring = { ...once, lineKey: 'a', mode: 'subscription' };
+  const single = { schemaVersion: 2, configuration: config.id, lines: [once] };
+  const mixed = { ...single, lines: [recurring, once], subscription: { offerVersion: 'classic', cadenceDays: 28 } };
+  const capability = { acquisitionCapability: 'subscription-acquisition.v1' };
+  const submit = { ...createInput, ...capability, quoteAcceptance: 'test-review' };
+  for (const selection of [single, mixed]) {
+    const offer = { cart: selection, ...capability };
+    const accepted = { ...submit, cart: selection };
+    assert.deepEqual(purchaseSelectionInputs.offer.parse(offer).cart, selection);
+    assert.deepEqual(purchaseSelectionInputs.checkout.parse(accepted).cart, selection);
+    assert.equal(purchaseSelectionInputs.checkout.safeParse({ ...accepted, quoteAcceptance: '' }).success, false);
+    assert.equal(purchaseSelectionInputs.checkout.safeParse({ ...accepted, configuration: 'other' }).success, false);
+    assert.equal(operationTypes['checkout.create'].input.safeParse(accepted).success, false);
+  }
+  assert.equal(purchaseSelectionInputs.offer.safeParse({ cart: mixed }).success, false);
+  assert.equal(purchaseSelectionInputs.checkout.safeParse({ ...submit, cart: mixed, acquisitionCapability: undefined }).success, false);
 });

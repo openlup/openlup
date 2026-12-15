@@ -371,6 +371,43 @@ it("refuses malformed facts, unsupported real rails, unavailable declarations an
   }
 });
 
+it("keeps the paid attachment repairable until the accepted terms are durably recorded", async () => {
+  const p = await purchase();
+  const client = (await runtime.query("SELECT client_id FROM public.commerce_orders WHERE id=$1", [p.orderId])).rows[0].client_id;
+  const accepted = (subscriptionId: string) => rpc("subscription_terms_acceptance_record", [
+    client, p.orderId, subscriptionId, "frozen-v1", "Accepted recurring terms", "gross_fixed", at,
+  ]);
+  let calls = 0;
+  const interrupted = await api.activateNativePurchaseWithRenewal(executor, {
+    ...p, facts,
+    async beforeRenewalCompletion() { calls++; throw new Error("synthetic acceptance failure"); },
+  });
+  const sub = String(interrupted.activation.subscriptionId);
+  expect(interrupted.renewalAttachment).toBe("pending");
+  expect(calls).toBe(1);
+  expect(await api.createPostgresPurchaseRenewalWriter(executor).pending()).toContainEqual({
+    orderId: p.orderId, subscriptionId: sub, hasPurchaseFacts: true,
+  });
+  expect(await rpc("subscription_renewal_purchase_facts", [sub])).toBeNull();
+  const lostAck = await api.activateNativePurchaseWithRenewal(executor, {
+    ...p, facts,
+    async beforeRenewalCompletion(id) { await accepted(id); throw new Error("synthetic lost acceptance acknowledgement"); },
+  });
+  expect(lostAck.renewalAttachment).toBe("pending");
+  expect(await rpc("subscription_renewal_purchase_facts", [sub])).toBeNull();
+  const repair = () => api.activateNativePurchaseWithRenewal(executor, {
+    ...p, facts, async beforeRenewalCompletion(id) { await accepted(id); },
+  });
+  const results = await Promise.all([repair(), repair()]);
+  for (const result of results) expect(result).toMatchObject({
+    activation: { subscriptionId: sub, replayed: true }, renewalAttachment: "complete",
+  });
+  expect(await rpc("subscription_terms_acceptance_list", [client, p.orderId, sub])).toEqual([
+    expect.objectContaining({ subscriptionId: sub, renderedDisclosure: "Accepted recurring terms" }),
+  ]);
+  expect(await rpc("subscription_renewal_purchase_facts", [sub])).toMatchObject({ templateId: facts.templateId });
+});
+
 it("an attachment failure leaves paid service active with restartable saved facts and no partial renewal rows", async () => {
   const p = await purchase();
   const failing: SubscriptionQueryExecutor = { query(sql, values) {

@@ -1,4 +1,4 @@
-import { resolveLocale as configuredLocale } from '../shared/locales.ts';
+import { isPolish, resolveLocale as configuredLocale } from '../shared/locales.ts';
 import { createPostgresBuyerCheckoutLinkPort, createPostgresCheckoutRecoveryWaves, createPostgresOperatorCheckoutLinkStore, createOutboxCheckoutRecoveryEmailHandler, createOutboxCheckoutExpiredEmailHandler } from '@openlup/platform/commerce/server';
 import type { OrderPaymentLifecyclePort } from '@openlup/platform/commerce';
 import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger';
@@ -18,6 +18,7 @@ import type { OrderPaidLinesPort,
   OrderRecipientPort, TransactionalEmailPort } from '@openlup/platform/commerce';
 import type { CommerceEmailRuntime } from '@openlup/platform/commerce/server';
 import { resolveProp65Warning, type StoreConfig, type Locale } from '../shared/config.ts';
+import { isPurchaseSelection, purchaseLabel } from '../shared/offer.ts';
 import { assertRenewalConfig } from '../shared/renewal-config.ts';
 import { composeSizedPaidEmailNote } from './editor-mail.ts';
 import { createPaidMailArtifacts, paidMailKey } from './paid-mail-artifact.ts';
@@ -53,15 +54,16 @@ export interface RenewalReceiptFormatInput {
 /** Pure formatter for MA/MC per-charge subscription renewal receipts. */
 export function formatRenewalReceiptEmail(input: RenewalReceiptFormatInput): { subject: string; body: string } {
   const { locale, copy } = input;
-  const subject = locale === 'pl' ? 'Potwierdzenie odnowienia subskrypcji' : 'Subscription renewal receipt';
-  const taxCopy = copy.tax ?? (locale === 'pl' ? 'Podatek' : 'Sales tax');
+  const pl = isPolish(locale);
+  const subject = pl ? 'Potwierdzenie odnowienia subskrypcji' : 'Subscription renewal receipt';
+  const taxCopy = copy.tax ?? (pl ? 'Podatek' : 'Sales tax');
   const taxHeading = input.subdivisionCode ? `${taxCopy} (${input.subdivisionCode})` : taxCopy;
   const cancelUrl = new URL(routes.account[locale], input.publicOrigin);
   cancelUrl.searchParams.set('sub', input.subscriptionId);
   cancelUrl.hash = 'subscriptions';
   const lines = [
     subject,
-    locale === 'pl'
+    pl
       ? `Opłata za cykliczne odnowienie subskrypcji (${input.subscriptionId}) — co ${input.cadenceDays} dni`
       : `Recurring subscription renewal charge (${input.subscriptionId}) — every ${input.cadenceDays} days`,
     `${copy.order}: ${input.orderId}`,
@@ -70,15 +72,15 @@ export function formatRenewalReceiptEmail(input: RenewalReceiptFormatInput): { s
   if (input.subtotalLabel != null) lines.push(`${copy.subtotal}: ${input.subtotalLabel}`);
   if (input.discountLabel != null) lines.push(`${copy.discount}: ${input.discountLabel}`);
   if (input.shippingLabel != null) {
-    lines.push(`${locale === 'pl' ? 'Dostawa' : 'Shipping'}: ${input.shippingLabel}`);
+    lines.push(`${pl ? 'Dostawa' : 'Shipping'}: ${input.shippingLabel}`);
   }
   if (input.taxLabel != null) lines.push(`${taxHeading}: ${input.taxLabel}`);
   lines.push(`${copy.total}: ${input.totalLabel}`);
   if (input.nextCycleAt) {
-    lines.push(`${locale === 'pl' ? 'Następne zaplanowane odnowienie' : 'Next scheduled renewal'}: ${input.nextCycleAt}`);
+    lines.push(`${pl ? 'Następne zaplanowane odnowienie' : 'Next scheduled renewal'}: ${input.nextCycleAt}`);
   }
   lines.push(
-    locale === 'pl'
+    pl
       ? `Zarządzaj lub anuluj online jednym kliknięciem przed kolejnym obciążeniem: ${cancelUrl.href}`
       : `Manage or cancel online in 1 click before your next charge: ${cancelUrl.href}`,
   );
@@ -116,8 +118,8 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
   };
   const linesPort: OrderPaidLinesPort = {
     async read(orderUuid) {
-      const order = (await executor.query(`SELECT currency_code,total_amount_minor,COALESCE(tax_minor,0) AS tax_minor,metadata
-        FROM public.commerce_orders WHERE id=$1::uuid`, [orderUuid])).rows[0];
+      const order = (await executor.query(`SELECT o.currency_code,o.total_amount_minor,COALESCE(o.tax_minor,0) AS tax_minor,o.metadata,c.country
+        FROM public.commerce_orders o LEFT JOIN public.clients c ON c.id=o.client_id WHERE o.id=$1::uuid`, [orderUuid])).rows[0];
       if (!order || !text(order.currency_code)) return null;
       const rows = (await executor.query(`SELECT quantity,line_ordinal,source_line_ordinal,line_amount_minor,catalog_line_amount_minor,
         promotion_discount_allocated_minor FROM public.commerce_order_items
@@ -128,13 +130,19 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       const renewalLines = Array.isArray(record(cycleSnapshot.orderSnapshot).lines)
         ? (record(cycleSnapshot.orderSnapshot).lines as unknown[]) : [];
       const snapshots = Array.isArray(draft.lines) ? draft.lines : [];
+      const selection = record(draft.context).purchaseSelection;
+      const accepted = isPurchaseSelection(selection) ? selection.lines : undefined;
+      const locale = resolveLocale(accepted ? text(order.country) : null);
       const lines = rows.map(row => {
         const index = Number(row.source_line_ordinal ?? row.line_ordinal) - 1;
         const snapshot = record(snapshots[index]);
         const renewalLine = record(renewalLines[index]);
         const sku = text(snapshot.sku) ?? text(renewalLine.sku);
         const product = sku ? config.offer.products.find(item => item.sku === sku) : undefined;
-        return { label: text(snapshot.title) ?? text(snapshot.name) ?? product?.name[resolveLocale(null)] ?? sku,
+        const item = accepted?.[index];
+        if (accepted && (!item || item.sku !== sku)) throw new Error('starter_paid_mail_identity_unavailable');
+        const label = text(snapshot.title) ?? text(snapshot.name) ?? product?.name[locale] ?? sku;
+        return { label: item ? `${label} — ${purchaseLabel(item.mode, locale)}` : label,
           quantity: Number(row.quantity),
           lineTotalMinor: amount(row.catalog_line_amount_minor ?? row.line_amount_minor) };
       });
@@ -218,7 +226,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
           subject = formatted.subject;
           bodyText = formatted.body;
         } else {
-          const taxCopy = (copy as { tax?: string }).tax ?? (locale === 'pl' ? 'Podatek' : 'Sales tax');
+          const taxCopy = (copy as { tax?: string }).tax ?? (isPolish(locale) ? 'Podatek' : 'Sales tax');
           const body = [copy.subject, `${copy.order}: ${send.orderId}`,
             ...send.items.map(item => `${item.name} — ${copy.quantity}: ${item.quantity} — ${item.lineTotalLabel}`)];
           if (send.totals?.subtotalLabel != null) body.push(`${copy.subtotal}: ${send.totals.subtotalLabel}`);

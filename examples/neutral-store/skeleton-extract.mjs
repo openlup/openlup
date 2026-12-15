@@ -343,6 +343,9 @@ function skeletonReadmeMd() {
     'npm run upgrade',
     '```',
     '',
+    'If a paid sandbox order shows `activationPending`, run `./lifecycle repair-activation` for that order inside the application container.',
+    'See “Repair a paid sandbox subscription” in `node_modules/@openlup/core/docs/guide/concepts/checkout.md`.',
+    '',
   ].join('\n');
 }
 

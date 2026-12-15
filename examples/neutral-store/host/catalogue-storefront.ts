@@ -29,9 +29,9 @@ const failure = (code: string, message: string, cause?: unknown) =>
   Object.defineProperty({ ok: false as const, code, message, status: 503 as const }, 'cause', { value: cause });
 
 type Transactions = Pick<PostgresRoleFreeTransactionLane<PgQueryExecutor>, 'run'>;
-export function composeCatalogueStorefront(transactions: Transactions, readPage = readPostgresCatalogStorefrontPage,
+export function composeCatalogueStorefront(defaultTransactions: Transactions, readPage = readPostgresCatalogStorefrontPage,
   readCatalogue = starterCatalogue) {
-  async function resolveCatalogue(config: StoreConfig) {
+  async function resolveCatalogue(config: StoreConfig, transactions = defaultTransactions) {
     try {
       const products = new Map<string, StarterCatalogueItem>(config.offer.products.map(item => [item.sku, item]));
       const seedCount = new Set(editorProducts(config).filter(item => item.permittedPurchaseModes.length).map(item => item.sku)).size;

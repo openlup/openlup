@@ -24,6 +24,10 @@ to this directory until `./lifecycle down` stops it and clears the record.
 See “Run a bounded background pass” in the installed starter guide for the
 project-qualified maintenance commands.
 
+If a paid sandbox order shows `activationPending`, run `./lifecycle repair-activation`
+for that order inside the application container. See “Repair a paid sandbox
+subscription” in `node_modules/@openlup/core/docs/guide/concepts/checkout.md`.
+
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).

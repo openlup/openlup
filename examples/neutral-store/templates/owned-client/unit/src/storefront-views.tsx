@@ -1,19 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { requestLiveQuote } from '@starter/shared/transport';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatAmount, storefrontAnchor, toDisplayAmount } from '@openlup/platform/storefront';
-import { createBrowserCart } from '@starter/shared/cart-draft';
+import { addProduct, createBrowserCart, lineProductLabel, selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StoreConfig } from '@starter/shared/config';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import type { Locale } from '@starter/shared/locales';
-import { productPath, routes } from '@starter/shared/routes';
+import { isPolish, productPath, routes } from '@starter/shared/routes';
 
 const { action, attribute } = storefrontAnchor;
-
-export function selectProduct(products: readonly StarterCatalogueItem[], slug: string, sku: string | null) {
-  if (sku === null) return products.find(p => p.slug === slug);
-  const matches = products.filter(p => p.slug === slug && p.sku === sku);
-  return matches.length === 1 ? matches[0] : undefined;
-}
 
 const uiCopy = {
   en: { nav: 'Storefront navigation', catalog: 'Catalog', builder: 'Build your box', cart: 'Cart', account: 'Account', details: 'View product', preview: 'Store preview', sandboxOnly: 'Simulated preview environment. Live provider credentials require explicit host composition.', terms: 'Terms', limits: 'View storefront limits', offerCta: 'Configure & checkout', packContents: 'Pack contents', quantity: 'Quantity', addToCart: 'Add to cart', added: 'Saved to your cart.', qtyInvalid: 'Enter a valid quantity within the product minimum and store limit.', maxUnits: 'Total cart units exceed the store maximum.', unavailable: 'Catalogue temporarily unavailable. Please try again later.', notFound: 'Page not found (404)', notFoundBody: 'The requested storefront route does not exist.', goHome: 'Store home', subscribeOption: 'Subscription offer', days: 'days' },
@@ -54,6 +49,25 @@ export function NotFoundView({ locale, alert }: { locale: Locale; alert?: boolea
   );
 }
 
+function UnitPrice({ config, product, locale }: { config: StoreConfig; product: StarterCatalogueItem; locale: Locale }) {
+  const [amount, setAmount] = useState<number | null>(product.unitPrice.amountMinor);
+  useEffect(() => {
+    // Published variants already carry the price from the catalogue reader.
+    // Seeded products carry a configured reference price that can be superseded.
+    if (product.minQuantity !== undefined) return;
+    let active = true;
+    void requestLiveQuote({ schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+      lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }, config.market.currency, locale).then(result => {
+      if (active) setAmount(result.ok ? result.quote.lines[0]!.unitMinor : null);
+    });
+    return () => { active = false; };
+  }, [config, product, locale]);
+  return <p className="price" aria-live="polite" {...{ [attribute.value]: 'unit_price' }}>
+    {amount === null ? (isPolish(locale) ? 'Cena niedostępna' : 'Price unavailable')
+      : formatAmount(toDisplayAmount(amount, product.unitPrice.currency), { locale })}
+  </p>;
+}
+
 function ProductGrid({ config, locale, products, catalogueError }: { config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; catalogueError: string | null }) {
   const t = uiCopy[locale];
   return (
@@ -64,7 +78,7 @@ function ProductGrid({ config, locale, products, catalogueError }: { config: Sto
           {p.media ? <img src={p.media} alt={p.mediaAlt[locale]} width={320} height={320} loading="lazy" /> : null}
           <div>
             <h3>{p.name[locale]}</h3>{p.variantTitle ? <p className="small">{p.variantTitle}</p> : null}<p>{p.description[locale]}</p>
-            <p className="price" {...{ [attribute.value]: 'unit_price' }}>{formatAmount(toDisplayAmount(p.unitPrice.amountMinor, p.unitPrice.currency), { locale })}</p>
+            <UnitPrice config={config} product={p} locale={locale} />
             <a href={itemHref(p, locale)}>{t.details}</a>
           </div>
         </article>
@@ -113,27 +127,28 @@ function prop65WarningText(product: StarterCatalogueItem, locale: Locale): strin
   return typeof localized === 'string' && localized.trim() ? localized.trim() : null;
 }
 
+export function Prop65Warnings({ products, locale }: { products: readonly StarterCatalogueItem[]; locale: Locale }) {
+  const warnings = new Set(products.map(product => prop65WarningText(product, locale)));
+  return <>{[...warnings].map(warning => warning && <aside key={warning} className="prop65-warning" role="note" data-prop65="true">{warning}</aside>)}</>;
+}
+
 export function ProductView({ config, locale, products, slug, selections, catalogueError, offers }: {
   config: StoreConfig; locale: Locale; products: readonly StarterCatalogueItem[]; slug: string; selections: readonly string[];
   catalogueError: string | null; offers?: readonly ProductOfferFacts[] | undefined;
 }) {
   const t = uiCopy[locale];
-  const product = selections.length <= 1 ? selectProduct(products, slug, selections[0] ?? null) : undefined;
+  const product = selections.length <= 1 ? selectCatalogueProduct(products, slug, selections[0] ?? null) : undefined;
   const [qtyText, setQtyText] = useState(() => String(product?.minQuantity ?? 1));
   const [feedback, setFeedback] = useState<'none' | 'added' | 'qty_invalid' | 'max_units'>('none');
   if (!product) return <NotFoundView locale={locale} alert={Boolean(catalogueError)} />;
-  const minimum = product.minQuantity ?? 1, warning = prop65WarningText(product, locale);
+  const minimum = product.minQuantity ?? 1;
   const siblings = products.filter(item => item.slug === slug && item.sku !== product.sku);
   const subOffer = offers?.find(o => o.mode === 'subscription');
   const add = () => {
     const count = Number(qtyText);
     if (!Number.isSafeInteger(count) || count < minimum || count > config.offer.maxUnits) { setFeedback('qty_invalid'); return; }
-    const storeCart = createBrowserCart(config, () => {}, () => products), next = storeCart.get();
-    if (product.minQuantity !== undefined && !next.lines.length && !product.permittedPurchaseModes.includes(next.mode)) {
-      next.mode = product.permittedPurchaseModes[0]!; next.cadenceDays = next.mode === 'subscription' ? config.offer.defaultCadenceDays : null;
-    }
-    const existing = next.lines.find(line => line.sku === product.sku);
-    if (existing) existing.quantity += count; else next.lines.push({ sku: product.sku, quantity: count });
+    const storeCart = createBrowserCart(config, () => {}, () => products);
+    const next = addProduct(config, storeCart.get(), product, count);
     if (next.lines.reduce((sum, line) => sum + line.quantity, 0) > config.offer.maxUnits) { storeCart.close(); setFeedback('max_units'); return; }
     storeCart.set(next); storeCart.close(); setFeedback('added');
   };
@@ -142,20 +157,20 @@ export function ProductView({ config, locale, products, slug, selections, catalo
       {product.media ? <img src={product.media} alt={product.mediaAlt[locale]} width={440} height={440} /> : null}
       <div>
         <p><a href={routes.catalog[locale]}>{t.catalog}</a></p><h1>{product.name[locale]}</h1>
-        {product.variantTitle ? <p className="small">{product.variantTitle}</p> : null}
+        {product.variantTitle ? <p className="small">{lineProductLabel(products, product.sku, locale)}</p> : null}
         {siblings.length > 0 && <div className="actions">{siblings.map(item => <a key={item.sku} className="button-link secondary" href={itemHref(item, locale)}>{item.variantTitle ?? item.name[locale]}</a>)}</div>}
         {product.description[locale] ? <p>{product.description[locale]}</p> : null}
         {product.details[locale] ? <p>{product.details[locale]}</p> : null}
         {product.contents ? <p className="small">{t.packContents}: {product.contents}</p> : null}
-        {warning ? <aside className="prop65-warning" role="note" data-prop65="true">{warning}</aside> : null}
-        <p className="price" {...{ [attribute.value]: 'unit_price' }}>{formatAmount(toDisplayAmount(product.unitPrice.amountMinor, product.unitPrice.currency), { locale })}</p>
+        <Prop65Warnings products={[product]} locale={locale} />
+        <UnitPrice config={config} product={product} locale={locale} />
         {subOffer && (
           <p className="small">
             {t.subscribeOption}: <span {...{ [attribute.value]: 'recurring_total' }}>
               {new Intl.NumberFormat(locale, { style: 'currency', currency: subOffer.priceCurrency }).format(Number(subOffer.recurringPrice ?? subOffer.price))}
-            </span> {(locale as string) === 'pl' ? 'za sztukę' : 'per unit'} / {subOffer.billingDurationDays ?? config.offer.defaultCadenceDays} {t.days}
+            </span> {isPolish(locale) ? 'za sztukę' : 'per unit'} / {subOffer.billingDurationDays ?? config.offer.defaultCadenceDays} {t.days}
             {config.quote.acquisition.enabled && config.quote.acquisition.initialDiscountBps > 0
-              ? ((locale as string) === 'pl'
+              ? (isPolish(locale)
                 ? ` (pierwsze zamówienie z rabatem ${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% w koszyku)`
                 : ` (${Math.round(config.quote.acquisition.initialDiscountBps / 100)}% first-order discount in cart)`)
               : ''}

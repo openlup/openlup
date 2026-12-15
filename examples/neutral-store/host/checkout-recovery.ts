@@ -66,7 +66,7 @@ import { createPostgresNativeCheckoutHostPort } from '@openlup/platform/commerce
 import { createPostgresNativeCheckoutSubscriptionPort } from '@openlup/platform/subscriptions';
 import { createPostgresPurchaseReservationPort } from '@openlup/platform/inventory';
 import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot } from './quote-composition.ts';
-import { installedAcquisitionPredecessors, createInitialPurchaseActivation } from './acquisition-predecessors.ts';
+import { installedAcquisitionPredecessors, createInitialPurchaseActivation, paidOrderState } from './acquisition-predecessors.ts';
 import { createAcquisitionFinancialPolicy, checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
 import { isRecord } from '../shared/offer.ts';
 import { sameUuid, isInitialCheckoutOrder } from './recurring-fence.ts';
@@ -203,7 +203,8 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
     if (action === 'inspect' && latest.paymentIntentStatus === 'succeeded'
       && ['paid','fulfillment_pending','fulfilled'].includes(latest.status)
       && await isInitialCheckoutOrder(pool, original.orderId) && await isInitialCheckoutOrder(pool, latest.orderId)) {
-      return linkRefusal({ ok: true, value: { ...lineage, recoverable: false, terminalStatus: 'paid' } });
+      const paid = await paidOrderState(pool, latest.orderId);
+      return linkRefusal({ ok: true, value: { ...lineage, recoverable: false, terminalStatus: 'paid', ...paid } });
     }
     // An attached cycle means the order was paid. The simulate refuses it like any settled attempt.
     if (original.subscriptionCycleId !== null || latest.subscriptionCycleId !== null)

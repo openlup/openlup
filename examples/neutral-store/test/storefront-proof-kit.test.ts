@@ -17,7 +17,7 @@ import { runStorefrontScenario, serializeStorefrontVerdict, storefrontFixtureSta
 import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, verifyApp, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
-  judgeStorefrontVerdict, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
+  judgeStorefrontVerdict, needsPurchaseProbe, postgresProofOutcomes, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
   starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontProofReadiness, storefrontProofReport, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
 } from '../browser/storefront-proof-kit.ts';
 import { assertFixtureMarker, writeStatesSheet } from '../browser/states-sheet.ts';
@@ -303,6 +303,32 @@ const runOf = (target: StorefrontScenario) => ({ runId, scenario: target.id, wid
 const judge = (target: StorefrontScenario, verdict: unknown) =>
   judgeStorefrontVerdict(expectedStorefrontResult(target, declared), verdict as StorefrontVerdict, runOf(target));
 const notAdmittedFindings = () => [finding('tier_unreachable', null, null)];
+
+test('checkout evidence is opt-in and a changed amount cannot pass a retained PostgreSQL verdict', () => {
+  assert.deepEqual(postgresProofOutcomes(), declared);
+  assert.deepEqual(storefrontScenarios.filter(row => needsPurchaseProbe(row.id)).map(row => row.id).sort(),
+    ['disclosures_and_consent', 'paid_pending_activation', 'price_changed']);
+  const target = storefrontScenarios.find(row => row.id === 'price_changed')!;
+  const expected = expectedStorefrontResult(target, postgresProofOutcomes(true));
+  assert.equal(expected.result, 'passed');
+  assert.equal(expectedStorefrontResult(target, declared).result, 'not_run');
+  const verdict = verdictFor(target, 'passed', [], row => {
+    row.harness.declaredOutcomes = expected.declared;
+    row.control.action = 'refresh_quote';
+    row.purchaseEvidence = { client: 'managed', purchaseMode: 'subscription',
+      lines: [{ sku: 'FIXTURE', quantity: 1 }], currency: 'XTS', cadenceDays: 28, quotedMinor: 111,
+      displayedMinor: 111, previousQuotedMinor: 100, previousDisplayedMinor: 100, consentRequired: true };
+  });
+  const result = () => judgeStorefrontVerdict(expected, JSON.stringify(verdict), runOf(target)).ok;
+  assert.equal(result(), true);
+  verdict.purchaseEvidence!.client = 'owned';
+  assert.equal(result(), false);
+  verdict.purchaseEvidence!.client = 'managed';
+  verdict.purchaseEvidence!.quotedMinor += 1;
+  assert.equal(result(), false);
+  delete verdict.purchaseEvidence;
+  assert.equal(result(), false);
+});
 
 async function retain(root: string, verdict: StorefrontVerdict, tag = 'retained-proof') {
   const { runId, scenario, width, tier, profile: configuration } = verdict;
@@ -1957,4 +1983,74 @@ test('fixture build and manifest refusals give the fixture recheck command', asy
     assertFourParts(error, code);
     assert.equal(error.recheck, 'Run `npm run proof:fixture` again.');
   }
+});
+
+test('checkout verification selects one profile and reports the same missing evidence through the installed CLI and MCP', async () => {
+  const app = await application({ ...verificationPackages, 'dist/index.html': 'managed build',
+    'owned/storefront-proof.json': await shippedText() });
+  const profile = configurations[shippedStorefrontProof.configurations[0]!]!;
+  const goal = {
+    configuration: profile.id, client: 'managed' as const, cadenceDays: profile.offer.defaultCadenceDays,
+    lines: [{ sku: profile.offer.products[0]!.sku, quantity: profile.offer.minUnits, mode: 'subscription' as const }],
+  };
+  const observations = await createVerificationInput(app, undefined, goal);
+  assert.equal(observations.storefront?.checkoutClient, 'managed');
+  assert.deepEqual(observations.storefront?.checkoutSelection, { accepted: true, configuration: goal.configuration,
+    lines: goal.lines, cadenceDays: goal.cadenceDays });
+  const lines = [{ ...goal.lines[0]!, mode: 'one_time' as const }];
+  const once = { configuration: goal.configuration, client: goal.client, lines };
+  assert.deepEqual((await createVerificationInput(app, undefined, once)).storefront?.checkoutSelection,
+    { accepted: true, configuration: goal.configuration, lines });
+  const keyed = { ...once, schemaVersion: 2, lines: [{ ...lines[0]!, lineKey: 'item' }] } as const;
+  configurations[goal.configuration] = { ...profile, offer: { ...profile.offer, purchaseSelectionVersion: 2 } };
+  try {
+    assert.deepEqual((await createVerificationInput(app, undefined, keyed)).storefront?.checkoutSelection,
+      { accepted: true, schemaVersion: 2, configuration: goal.configuration, lines: keyed.lines });
+  } finally {
+    configurations[goal.configuration] = profile;
+  }
+  assert.equal((await createVerificationInput(app, undefined, { ...goal,
+    lines: [{ ...goal.lines[0]!, sku: 'NO-SUCH-PRODUCT' }] })).storefront?.checkoutSelection?.code, 'unknown_sku');
+  const mixed = { ...goal, lines: [...goal.lines, { ...goal.lines[0]!, mode: 'one_time' as const }] };
+  const report = await verifyApp(await createVerificationInput(app, undefined, mixed), mixed);
+  const assessment = report.storefront!.checkoutGoal!;
+  assert.equal(assessment.ok, false);
+  assert.ok(assessment.findings.some(row => row.code === 'checkout_mixed_purchase_modes_unsupported'));
+  assert.ok(assessment.findings.some(row => row.code === 'checkout_inventory_incomplete'));
+  const entry = new URL('../verification-input.ts', import.meta.url).href;
+  await writeFile(join(app, 'verify.mjs'), `import { createVerificationInput as assemble } from ${JSON.stringify(entry)};
+    export const createVerificationInput = () => assemble(process.cwd());
+    export const createCheckoutVerificationInput = goal => assemble(process.cwd(), undefined, goal);`);
+  const binary = async (name: string, executable: string) => {
+    const path = createRequire(import.meta.url).resolve(`@openlup/${name}/package.json`);
+    return join(dirname(path), JSON.parse(await readFile(path, 'utf8')).bin[executable]);
+  };
+  const cli = await binary('platform', 'openlup');
+  const verify = (...args: string[]) => spawnSync(process.execPath, [cli, 'verify', '--app', './verify.mjs', '--json', ...args],
+    { cwd: app, encoding: 'utf8' });
+  assert.equal(Object.hasOwn(JSON.parse(verify().stdout).storefront, 'checkoutGoal'), false);
+  await writeFile(join(app, 'goal.json'), JSON.stringify(mixed));
+  const result = verify('--checkout', 'goal.json');
+  assert.equal(result.status, 2, result.stderr);
+  const printed = JSON.parse(result.stdout).storefront.checkoutGoal;
+  const recheck = "openlup verify --app './verify.mjs' --checkout 'goal.json' --json";
+  assert.deepEqual(printed, { ...assessment, findings: assessment.findings.map(row =>
+    row.code === 'checkout_proof_missing' ? row : { ...row, recheck }) });
+  assert.equal(printed.findings.find((row: { code: string }) => row.code === 'checkout_inventory_incomplete')?.recheck, recheck);
+  await writeFile(join(app, 'checkout-report.json'), result.stdout);
+  const mcp = spawnSync(process.execPath, [await binary('core', 'openlup-context'), 'mcp', '--checkout-report', 'checkout-report.json'],
+    { cwd: app, encoding: 'utf8', input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'read_checkout_verification', arguments: {} } }) + '\n' });
+  assert.equal(mcp.status, 0, mcp.stderr);
+  const snapshot = JSON.parse(mcp.stdout).result.structuredContent;
+  assert.equal(snapshot.ok, false);
+  assert.equal(snapshot.configuration, goal.configuration);
+  assert.deepEqual(snapshot.requirements, printed.requirements);
+  assert.deepEqual(snapshot.findings.map((row: { recheck: string }) => row.recheck),
+    printed.findings.map((row: { recheck: string }) => row.recheck));
+  assert.deepEqual(snapshot.findings.map((row: { code: string }) => row.code), assessment.findings.map(row => row.code));
+  await writeFile(join(app, 'goal.json'), '{"unrelated":"withheld"}');
+  const invalid = verify('--checkout', 'goal.json');
+  assert.equal(invalid.status, 64);
+  assert.doesNotMatch(invalid.stdout + invalid.stderr, /withheld/);
 });

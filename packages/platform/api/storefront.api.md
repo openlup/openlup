@@ -100,6 +100,8 @@ export declare const storefrontAnchor: Readonly<{
     }>;
     readonly action: Readonly<{
         readonly proceed_to_checkout: "proceed_to_checkout";
+        readonly enter_delivery: "enter_delivery";
+        readonly review_order: "review_order";
         readonly place_order: "place_order";
         readonly continue_payment: "continue_payment";
         readonly retry_payment: "retry_payment";

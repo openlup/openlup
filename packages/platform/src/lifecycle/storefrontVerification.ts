@@ -1,9 +1,9 @@
 import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
-import { evaluateObservedStorefrontFlow, hasStorefrontRecipeReceipt, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+import { evaluateObservedStorefrontFlow, hasStorefrontRecipeReceipt, observeStorefront, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
 import { storefrontRegistry } from "../storefront/registry/index.js";
-import { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
+import { assessCheckout, storefrontFlows } from "./checkoutGoal.js";
+import type { CheckoutGoal, CheckoutGoalReport } from "./storefrontContracts.js";
 import { storefrontCapabilities, type StorefrontCapability } from "./storefrontCapabilities.js";
-import { parseStorefrontVerdict } from "./storefrontVerdict.js";
 
 type Condition = "applies" | "does_not_apply" | "undeclared";
 
@@ -22,6 +22,7 @@ export interface StorefrontSellStatus {
 export interface StorefrontVerificationReport {
   flows: readonly StorefrontFlowReadiness[];
   sellStatus: StorefrontSellStatus;
+  checkoutGoal?: CheckoutGoalReport;
 }
 
 /** Read the same sell-status summary used by application verification. @experimental */
@@ -29,53 +30,44 @@ export function storefrontSellStatus(input: Partial<StorefrontReadinessObservati
   return describeStorefrontVerification(input).sellStatus;
 }
 
-function describeSellStatus(input: Partial<StorefrontReadinessObservation>, continuation: StorefrontFlowReadiness): StorefrontSellStatus {
+function describeSellStatus(input: Partial<StorefrontReadinessObservation>, flows: readonly StorefrontFlowReadiness[], checkout?: CheckoutGoalReport): StorefrontSellStatus {
   const capabilities = storefrontCapabilities.map(capability => {
     const conditions = input.conditions;
     const applies = conditions && Object.hasOwn(conditions, capability.appliesTo.id) ? conditions[capability.appliesTo.id] : undefined;
     const condition: Condition = applies === true ? "applies" : applies === false ? "does_not_apply" : "undeclared";
-    const bound = input.boundCapabilities?.includes(capability.id) || hasStorefrontRecipeReceipt(input, capability.id);
-    const proof: StorefrontSellStatus["capabilities"][number]["proof"] = capability.id === continuation.id
-      ? continuation.proven.state === "met" ? "proven" : continuation.proven.state
-      : "not_run";
+    const assessed = checkout?.requirements.find(row => row.id === capability.id);
+    const bound = assessed ? assessed.configuration === "bound"
+      : input.boundCapabilities?.includes(capability.id) || hasStorefrontRecipeReceipt(input, capability.id);
+    const rule = storefrontRegistry.checkoutRules.find(row => row.capability === capability.id);
+    const state = flows.find(flow => flow.id === rule?.defaultProofFlow)?.proven.state;
+    const proof = assessed?.proof ?? (state === "met" ? "proven" : state ?? "not_run");
     return {
-      ...capability, condition, hostBinding: bound ? "bound" as const : "unconfirmed" as const, proof,
+      ...capability, condition,
+      ...(assessed?.support === "local_only" && rule?.localV2
+        ? { level: "local_only", condition: "applies" as const, meanwhile: rule.localV2.limitation } : {}),
+      hostBinding: bound ? "bound" as const : "unconfirmed" as const, proof,
       guide: `reference/storefront-capabilities.md#${capability.id}`,
     };
   });
   const applicable = capabilities.filter(row => row.condition === "applies");
   const unsupported = applicable.filter(row => row.level === "unsupported").map(row => row.id);
-  const supported = applicable.filter(row => row.level === "supported");
+  const supported = applicable.filter(row => row.level === "supported" || row.level === "local_only");
   const unbound = supported.filter(row => row.hostBinding === "unconfirmed").map(row => row.id);
   const pending = supported.filter(row => row.proof !== "proven").map(row => row.id);
   const undeclared = [...new Set(capabilities.filter(row => row.condition === "undeclared").map(row => row.appliesTo.id))];
   const summary = `Sell status: unsupported ${unsupported.join(", ") || "none declared"} | bindings unconfirmed ${unbound.join(", ") || "none declared"} | proof pending ${pending.join(", ") || "none declared"} | conditions undeclared ${undeclared.join(", ") || "none"}.`;
-  return { summary, capabilities };
+  return { summary: [summary, ...(checkout?.limitations ?? [])].join(" "), capabilities };
 }
 
-export function describeStorefrontVerification(input: Partial<StorefrontReadinessObservation>): StorefrontVerificationReport {
-  const snapshot = input.judgedVerdicts;
-  const judged = Array.isArray(snapshot);
-  const observations = judged ? snapshot : input.verdicts;
-  const verdicts = (observations ?? []).flatMap(value => {
-    try {
-      const text = JSON.stringify(value);
-      if (text === undefined) return [];
-      const parsed = parseStorefrontVerdict(text);
-      return parsed.ok ? [parsed.verdict] : [];
-    } catch {
-      return [];
-    }
-  });
-  const observation = {
-    ...input, verdicts,
-    configurations: input.configurations ?? [],
-    declaredOperations: input.declaredOperations ?? {},
-    boundOperations: input.boundOperations ?? [],
-    bindingFile: input.bindingFile ?? "application composition",
-    recheck: input.recheck ?? "Run the matching storefront proof, then run openlup verify.",
-  };
-  const flows = storefrontRegistry.flows.map(flow => evaluateObservedStorefrontFlow(flow, observation, judged));
-  const continuation = flows.find(flow => flow.id === purchaseContinuationFlow.id)!;
-  return { flows, sellStatus: describeSellStatus(input, continuation) };
+export function describeStorefrontVerification(
+  input: Partial<StorefrontReadinessObservation> = {},
+  goal?: CheckoutGoal,
+): StorefrontVerificationReport {
+  if (goal !== undefined) {
+    const { flows, checkoutGoal } = assessCheckout(goal, input);
+    return { flows, checkoutGoal, sellStatus: describeSellStatus(input, flows, checkoutGoal) };
+  }
+  const { observation, judged } = observeStorefront(input);
+  const flows = storefrontFlows.map(flow => evaluateObservedStorefrontFlow(flow, observation, judged));
+  return { flows, sellStatus: describeSellStatus(input, flows) };
 }

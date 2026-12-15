@@ -222,13 +222,14 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
   };
   const executor: SqlExecutor = {
     async query<Row extends Record<string, unknown> = Record<string, unknown>>(sql: string): Promise<{ rows: Row[] }> {
-      if (sql.includes('JOIN public.clients')) {
+      if (sql.includes('SELECT c.email,c.first_name,c.country')) {
         return { rows: [{ email: 'buyer@example.test', first_name: 'Buyer', country: 'US' }] as unknown as Row[] };
       }
-      if (sql.includes('COALESCE(tax_minor,0)')) {
+      if (sql.includes('COALESCE(o.tax_minor,0)')) {
         return {
           rows: [{
             currency_code: 'USD',
+            country: 'US',
             total_amount_minor: 4183,
             tax_minor: 283,
             metadata: {
@@ -285,7 +286,7 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
   }, new AbortController().signal);
   assert.equal(outcome.kind, 'processed');
   const mail = [...captured.values()][0] as { body: string };
-  const expectedTaxLabel = locale === 'pl' ? 'Podatek' : 'Sales tax';
+  const expectedTaxLabel = { pl: 'Podatek', en: 'Sales tax' }[locale];
   const expectedAmount = formatCurrencyMinor(283, { currency: 'USD', locale });
   assert.ok(mail.body.includes(`${expectedTaxLabel}: ${expectedAmount}`), `expected tax line in:\n${mail.body}`);
   assert.match(mail.body, /P65Warnings\.ca\.gov/);

@@ -1,3 +1,5 @@
+import { basename, dirname } from 'node:path';
+
 /** Later, more specific patterns take precedence; the remainder covers every other journey. */
 export function journeySelections(patterns) {
   const any = values => values.map(value => `(?:${value})`).join('|');
@@ -12,6 +14,9 @@ export function journeySelections(patterns) {
 
 // Playwright greps the project, the relative spec path, then the suite and test titles.
 const catalogueProductsPattern = '^\\s*\\S+ browser[/\\\\]catalogue-products\\.spec\\.ts ';
+// The supplements review uses three more checkout creates. Run it beside
+// the storefront proof, whose installed profile and host are independent of group 4.
+const storefrontPattern = 'storefront proof |subscription review keeps the second and regular charges through settlement$';
 const patterns = [
   'database subscription care',
   'portal ',
@@ -21,7 +26,7 @@ const patterns = [
   'payment guidance |account preferences |embedded browser |billing profiles |checkout-expected-total\\.spec\\.ts|selection entry ',
   'payment retry ',
   // The storefront runner's titles; the group installs only the proof file's configuration.
-  'storefront proof ',
+  storefrontPattern,
   // The pending-attempt journeys advance the status re-read's gaps on the page clock where they can, so two groups
   // hold them: hosted runs measured about 141-143 s and 144-145 s of journeys for these selections, inside the
   // per-group command time limit. Per project database, which admits 36 checkout creates in 180 s, the first group
@@ -37,7 +42,7 @@ const patterns = [
 export const browserJourneyGroups = journeySelections(patterns);
 
 /** The browser group of the storefront proof. */
-export const storefrontProofGroupIndex = patterns.indexOf('storefront proof ');
+export const storefrontProofGroupIndex = patterns.indexOf(storefrontPattern);
 export const accountCareGroupIndex = patterns.indexOf('database subscription care');
 export const catalogueProductsGroupIndex = patterns.indexOf(catalogueProductsPattern);
 export const remainderGroupIndex = patterns.length;
@@ -57,11 +62,24 @@ export function browserGroupConfigurations(index, proofConfiguration, allConfigu
   return [proofConfiguration];
 }
 
+// Playwright matches full paths. In a store named "owned", an unanchored owned/browser/ also selects managed journeys.
+export function storefrontProofFiles(managedRoot = import.meta.dirname) {
+  const root = basename(managedRoot) === '_managed' ? dirname(managedRoot) : managedRoot;
+  const base = '^' + RegExp.escape(root) + '/';
+  return {
+    runner: new RegExp('^' + RegExp.escape(managedRoot) + '/browser/storefront-runner\\.spec\\.ts$'),
+    owned: new RegExp(base + 'owned/browser/.*\\.spec\\.ts$', 'i'),
+    testIgnore: ['**/node_modules/**', new RegExp(base + '(?:\\.context|dist|artifacts)/')],
+  };
+}
+
 /**
- * The Playwright arguments of `proof:postgres`: the runner spec and every spec under `owned/browser/`. A scenario id
+ * The Playwright arguments of the storefront proofs: the runner spec and every spec under `owned/browser/`. A scenario id
  * narrows the run to that scenario's runner tests, so the owned specs are left out of it.
  */
-export function storefrontProofPlaywrightArguments(scenarioId) {
-  if (scenarioId === undefined) return ['browser/storefront-runner.spec.ts', 'owned/browser/'];
-  return ['--grep', `storefront proof ${scenarioId} `, 'browser/storefront-runner.spec.ts'];
+export function storefrontProofPlaywrightArguments(scenarioId, managedRoot, width) {
+  const { runner, owned } = storefrontProofFiles(managedRoot);
+  if (scenarioId === undefined) return [runner.source, owned.source];
+  const atWidth = width === undefined ? '' : `at ${width}$`;
+  return ['--grep', `storefront proof ${scenarioId} ${atWidth}`, runner.source];
 }

@@ -12,6 +12,11 @@ export interface LocaleMarket { locales: readonly Locale[]; defaultLocale: Local
 export const supportedLocales = ['en', 'pl'] as const satisfies readonly PlatformLocale[];
 export const configuredLocales = market.locales;
 
+// Copy selectors work across the platform languages even when a store configures just one.
+export function isPolish(locale: PlatformLocale): boolean {
+  return locale === 'pl';
+}
+
 export function assertLocaleMarket(market: LocaleMarket): void {
   if (!Array.isArray(market.locales) || !market.locales.length
     || new Set(market.locales).size !== market.locales.length) throw starterDiagnostic('starter_locales_invalid');

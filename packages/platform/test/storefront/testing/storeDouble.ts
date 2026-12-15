@@ -155,6 +155,8 @@ export type StoreDoubleSwitches = {
    * - `rejects`: shown and fillable, but `fill` rejects with a timeout error, as on a disabled input.
    */
   readonly fields?: Readonly<Record<string, FieldKind>>;
+  /** Contact, then delivery, then a review with the consent and submit controls. */
+  readonly steppedCheckout?: boolean;
 };
 
 /** How a buyer field on the double's checkout differs from a plain input (see `StoreDoubleSwitches.fields`). */
@@ -221,6 +223,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   const tasks = new Set<Promise<unknown>>();
   let decide: Decide | null = null;
   let view: View = "blank";
+  let checkoutStep: "contact" | "delivery" | "review" = "contact";
   let fields: Record<string, string | boolean> = {};
   /** Fields a `vanishesAfterFill` switch removed after their first fill. */
   const removed = new Set<string>();
@@ -418,8 +421,14 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
     const shown = new Map<string, boolean>();
     if (view === "cart") shown.set("action:proceed_to_checkout", true);
     if (view === "checkout") {
-      shown.set("action:place_order", true);
-      for (const field of FIELDS) if (switches.fields?.[field] !== "absent" && !removed.has(field)) shown.set(`field:${field}`, switches.fields?.[field] !== "hidden");
+      if (!switches.steppedCheckout || checkoutStep === "review") shown.set("action:place_order", true);
+      else shown.set(checkoutStep === "contact" ? "action:enter_delivery" : "action:review_order", true);
+      for (const field of FIELDS) {
+        if (switches.fields?.[field] === "absent" || removed.has(field)) continue;
+        const group = field === "terms_accepted" ? "review" : ["address_line1", "city", "postal_code"].includes(field) ? "delivery" : "contact";
+        const active = !switches.steppedCheckout || group === checkoutStep;
+        shown.set(`field:${field}`, active && switches.fields?.[field] !== "hidden");
+      }
     }
     if (view === "awaiting_payment") {
       if (switches.wrongState === true) shown.set("state:declined", true);
@@ -480,6 +489,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
         return;
       }
       if (view === "awaiting_payment") view = "checkout";
+      checkoutStep = "contact";
       load(true);
     },
     path: () => ({
@@ -493,7 +503,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       findTimeouts.push([name, timeoutMs]);
       const shown = unbounded(timeoutMs) ? undefined : present().get(name);
       if (shown === undefined) return null;
-      return name.startsWith("field:") ? measureField(switches.fields?.[name.slice("field:".length)]) : measure(shown);
+      return name.startsWith("field:") ? measureField(shown ? switches.fields?.[name.slice("field:".length)] : "hidden") : measure(shown);
     },
     async observeOffers(state, offers, opts) {
       return {
@@ -521,7 +531,12 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       acted(`perform ${name}`);
       if (unbounded(timeoutMs) || present().get(name) !== true) return false;
       focus(name);
+      if (name === "action:enter_delivery" || name === "action:review_order") {
+        checkoutStep = name === "action:enter_delivery" ? "delivery" : "review";
+        return true;
+      }
       if (name === "action:proceed_to_checkout") {
+        checkoutStep = "contact";
         view = "checkout";
         fields = {};
         void track(send("POST", "/api/quote", null));

@@ -47,7 +47,9 @@ test('a discounted first-subscription purchase settled through the sandbox', asy
   await page.getByLabel(copy[market.defaultLocale].email, { exact: true }).blur();
   await expect(page.locator('main')).toContainText(`${quoteCopy[market.defaultLocale].second}:`);
   await expect(page.locator('.summary')).toBeVisible();
-  await page.getByLabel(copy[market.defaultLocale].termsAccept).check();
+  const consent = page.locator('input[name="termsAccepted"]');
+  await expect(consent).not.toBeChecked();
+  await consent.check();
   const created = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.create'));
   await page.getByRole('button', { name: copy[market.defaultLocale].placeOrder, exact: true }).click();
   const result = await (await created).json();
@@ -320,7 +322,7 @@ async function purchase(page: Page, existingEmail?: string, checkWire = false): 
     cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
       lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] } };
   const quote = await call(page, 'offer.validate', data); expect(quote.ok).toBe(true);
-  const created = await call(page, 'checkout.create', { ...data, quoteAcceptance: quote.value?.quoteAcceptance, expectedTotal: quote.value?.expectedTotal });
+  const created = await call(page, 'checkout.create', { ...data, ...quote.value.renewalNotice, quoteAcceptance: quote.value?.quoteAcceptance, expectedTotal: quote.value?.expectedTotal });
   expect(created.ok).toBe(true);
   if (checkWire) {
     expectOperationValue('offer.validate', quote);
@@ -1232,7 +1234,7 @@ async function pendingCheckout(page: Page, locale: Locale, mode: 'one_time' | 's
     cart: { schemaVersion: 1, configuration: config.id, mode, cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
       lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] } };
   const quote = await call(page, 'offer.validate', input); expect(quote.ok).toBe(true);
-  const created = await call(page, 'checkout.create', { ...input, quoteAcceptance: quote.value?.quoteAcceptance, expectedTotal: quote.value?.expectedTotal });
+  const created = await call(page, 'checkout.create', { ...input, ...quote.value.renewalNotice, quoteAcceptance: quote.value?.quoteAcceptance, expectedTotal: quote.value?.expectedTotal });
   expect(created.ok).toBe(true);
   return { email, orderRef: created.value.orderRef as string, token: created.value.token as string };
 }

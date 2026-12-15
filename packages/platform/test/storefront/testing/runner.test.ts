@@ -1445,6 +1445,35 @@ describe("consent after the page settled from the last text change (R48)", () =>
   });
 });
 
+describe("the default arrangement on a three-step checkout", () => {
+  it.each(["duplicate_submit", "lost_response_reload", "lost_response_edited_payload"])(
+    "clicks through visible steps before consent, including on rearrangement for %s", async (id) => {
+      const { verdict, double } = await run(id, { steppedCheckout: true, quoteOn: "change" });
+      expect(verdict.findings).toEqual([]);
+      expect(verdict.result).toBe(id === "duplicate_submit" ? "safety_only" : "passed");
+      const calls = double.calls.filter(call => call.startsWith("fill ") || call.startsWith("perform "));
+      const contactCount = calls.filter(call => call === "fill field:email").length;
+      expect(contactCount).toBeGreaterThanOrEqual(id === "duplicate_submit" ? 1 : 2);
+      expect(calls.filter(call => call === "perform action:enter_delivery")).toHaveLength(contactCount);
+      expect(calls.filter(call => call === "perform action:review_order")).toHaveLength(contactCount);
+      expect(calls.slice(1, 13)).toEqual([
+        "fill field:email", "fill field:first_name", "fill field:last_name", "fill field:phone", "perform action:enter_delivery",
+        "fill field:address_line1", "fill field:city", "fill field:postal_code", "perform action:review_order",
+        "fill field:terms_accepted", "fill field:terms_accepted", "perform action:place_order",
+      ]);
+    });
+
+  it.each(["address_line1", "terms_accepted"])("refuses a still-hidden %s after the transition", async field => {
+    const { verdict, double } = await run("duplicate_submit", { steppedCheckout: true, fields: { [field]: "hidden" } });
+    expect(verdict.result).toBe("not_run");
+    expect(codes(verdict)).toEqual(["anchor_hidden"]);
+    expect(finding(verdict, "anchor_hidden")!.observed).toContain(`field:${field}`);
+    expect(double.calls).toContain(field === "address_line1" ? "perform action:enter_delivery" : "perform action:review_order");
+    expect(double.calls).not.toContain(`fill field:${field}`);
+    expect(double.calls).not.toContain("perform action:place_order");
+  });
+});
+
 describe("a real bound on every anchor lookup", () => {
   // A page that sees nothing within 1 ms (as a Playwright wait does not) and sends nothing on place-order without consent.
   const switches = { boundedWaits: true, quoteOn: "change" } as const;
@@ -2330,7 +2359,13 @@ it("retains a sampling rejection after the step's observer fault without adding 
       return double.observer.ledger(subject);
     },
   };
-  const page = { ...double.page, async anchors() { throw new Error("anchors refused"); } };
+  const page = {
+    ...double.page,
+    async anchors() {
+      if (reads >= 2) throw new Error("anchors refused");
+      return double.page.anchors();
+    },
+  };
   const verdict = verdictOf(await runStorefrontScenario(options(double, "duplicate_submit", { page, observer })));
   expect(verdict.findings).toMatchObject([{ code: "observer_failed", run: "clean", step: 0 }]);
   const faults = finalTrace().passes[0]!.observations.filter(event => event.kind === "fault");

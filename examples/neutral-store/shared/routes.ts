@@ -2,6 +2,7 @@ import type { Locale, LocaleMarket } from './locales.ts';
 import { market as defaultMarket } from '../owned/market.config.ts';
 import { exactClientPrefixes, matchesOwnedClientPrefix, productPath, routes, type RouteKey } from './route-table.ts';
 
+export { isPolish } from './locales.ts';
 export { exactClientPrefixes, matchesOwnedClientPrefix, productPath, routes, type RouteKey };
 
 export interface ResolvedRoute {

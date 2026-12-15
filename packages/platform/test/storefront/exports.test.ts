@@ -153,7 +153,7 @@ it("holds the anchor names as frozen strings", async () => {
     }
   }
   expect(Object.keys(storefrontAnchor.action)).toEqual([
-    "proceed_to_checkout", "place_order", "continue_payment", "retry_payment", "start_over", "submit_payment", "reload_payment_form",
+    "proceed_to_checkout", "enter_delivery", "review_order", "place_order", "continue_payment", "retry_payment", "start_over", "submit_payment", "reload_payment_form",
     "refresh_quote", "sign_in", "choose_purchase_mode", "edit_selection",
     "pause_subscription", "resume_subscription", "skip_delivery", "reschedule_delivery",
     "cancel_subscription", "accept_save_offer", "complete_order_payment", "repair_payment",

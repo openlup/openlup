@@ -8,7 +8,7 @@ import { managedOperations, operations } from '../shared/operation-types.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
 import type { ActionInput, ActionResult, ManagedOperation, Operation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
-import { evaluateOffer, isRecord, parseCart, validateCart } from '../shared/offer.ts';
+import { evaluateOffer, isRecord, parseCheckoutCart, unsupportedCartField, validateCheckoutCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
 import type { PgQueryExecutor } from '@openlup/platform/data';
@@ -45,12 +45,16 @@ export interface ActionContext {
   actor: VerifiedActor;
   config: StoreConfig;
   quoteProducts?: readonly StarterCatalogueItem[];
+  resolveCheckoutCatalogue?: ApplicationBindings['resolveCatalogue'];
   setCookie?: (cookie: string) => void;
   accept?: () => Promise<void>;
   registerCatalogueBuildCheck?: (check: () => ReturnType<typeof installationFinding>) => void;
 }
 
-export type ActionBinding = (input: ActionInput, context: ActionContext) => Promise<ActionResult>;
+export type ActionBinding = ((input: ActionInput, context: ActionContext) => Promise<ActionResult>) & {
+  /** Native create owns fresh admission after reading the receipt under the key lock. */
+  readsCheckoutReceipt?: true;
+};
 
 export interface PaymentWebhookBinding {
   /** Exact webhook path derived from the mounted payment rail (e.g. `/api/webhooks/<provider>`). */
@@ -292,6 +296,15 @@ export function actionAdmission(admission: keyof ActionAdmissionClasses, actor: 
   if (admission === 'customer' && actor.customerRef === null) return { ok: false, code: 'customer_session_required' } as const;
 }
 
+export function unsupportedSelection(input: ActionInput): Refusal | undefined {
+  const field = unsupportedCartField(input.cart, input);
+  if (!field) return;
+  const path = field.join('.');
+  return { ok: false, code: 'cart_invalid', path, field: path,
+    message: 'Cart v1 accepts one purchase mode and one subscription cadence for all items. It does not accept a plan or bundle selection.',
+    fix: 'Use cart.mode and cart.cadenceDays with SKU and quantity per line. Review separate purchases for different terms.' };
+}
+
 export async function dispatchAction(
   bindings: ApplicationBindings,
   operation: ManagedOperation,
@@ -306,27 +319,42 @@ export async function dispatchAction(
   if (limit) return { ok: false, code: limit.code };
   const action = bindings.actions[operation];
   if (operation === 'offer.validate' || operation === 'checkout.create') {
-    const preCheck = parseCart(context.config.id, input.cart);
-    if (!preCheck.ok) return { ok: false, code: preCheck.issues[0]!.code };
+    const preCheck = parseCheckoutCart(context.config.id, input.cart);
+    if (!preCheck.ok) {
+      const { code, path } = preCheck.issues[0]!;
+      if (code === 'duplicate_sku' && path) return { ok: false, code, path, field: path,
+        message: 'Cart v1 accepts each SKU once.',
+        fix: 'Combine quantities with identical terms. Review separate purchases for different terms.' };
+      return unsupportedSelection(input) ?? { ok: false, code };
+    }
+    // A native receipt is still recoverable when a store switches off new v2 purchases.
+    const receiptReader = operation === 'checkout.create' && action?.readsCheckoutReceipt;
+    if (preCheck.selection && !receiptReader && (context.config.offer.purchaseSelectionVersion !== 2 || !action || !bindings.sandboxPayments)) {
+      return { ok: false, code: 'purchase_mode_unavailable' };
+    }
     if (action || operation === 'offer.validate') {
       const invalid = validateActionInput(operation, originalInput);
       if (invalid) return invalid;
     }
-    if (bindings.actions[operation] && bindings.resolveCatalogue) {
-      if (preCheck.cart.lines.some(({ sku }) => !context.config.offer.products.some(item => item.sku === sku)
-        && !context.config.subscriptionEditing.catalogue.some(item => item.sku === sku))) {
-        const result = await bindings.resolveCatalogue(context.config);
-        if (!result.ok) return result;
-        context = { ...context, quoteProducts: result.value.products };
-        if (operation === 'offer.validate') input = { ...input, cart: preCheck.cart };
-      }
+    const resolve = action && bindings.resolveCatalogue && preCheck.cart.lines.some(({ sku }) =>
+      !context.config.offer.products.some(item => item.sku === sku)
+      && !context.config.subscriptionEditing.catalogue.some(item => item.sku === sku)) ? bindings.resolveCatalogue : undefined;
+    if (operation === 'checkout.create' && action?.readsCheckoutReceipt) {
+      return action(input, resolve ? { ...context, resolveCheckoutCatalogue: resolve } : context);
     }
-    const preParsed = parseCart(context.config.id, input.cart);
-    if (preParsed.ok && preParsed.cart.mode === 'subscription' && context.config.purchase.taxBasis === 'tax_exclusive') {
+    const unsupported = unsupportedSelection(input);
+    if (unsupported) return unsupported;
+    if (resolve) {
+      const result = await resolve(context.config);
+      if (!result.ok) return result;
+      context = { ...context, quoteProducts: result.value.products };
+      if (operation === 'offer.validate') input = { ...input, cart: preCheck.selection ?? preCheck.cart };
+    }
+    if (preCheck.cart.mode === 'subscription' && context.config.purchase.taxBasis === 'tax_exclusive') {
       try {
         assertGovernedSubscriptionOffer({
           pricingMode: 'net_fixed',
-          cadenceDays: preParsed.cart.cadenceDays ?? 0,
+          cadenceDays: preCheck.cart.cadenceDays ?? 0,
           hasTrial: Boolean(input.hasTrial || input.trialDays),
           hasIntroOffer: Boolean(input.hasIntroOffer || input.introOffer),
           hasAcquisitionTerms: Boolean(context.config.quote.acquisition.enabled),
@@ -338,7 +366,7 @@ export async function dispatchAction(
       }
     }
     const selected = operation === 'checkout.create' && bindings.actions[operation]
-      ? preParsed : validateCart(context.config,input.cart,'checkout',context.quoteProducts);
+      ? preCheck : validateCheckoutCart(context.config, input.cart, context.quoteProducts);
     if (!selected.ok) return { ok: false,code: selected.issues[0]!.code };
     if (selected.cart.mode === 'subscription' && (operation === 'offer.validate' || !bindings.actions[operation])
       && input.acquisitionCapability !== 'subscription-acquisition.v1') return { ok: false,code: 'acquisition_terms_capability_required' };

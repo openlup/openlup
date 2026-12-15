@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { parseStorefrontVerdict, storefrontVerdictJsonSchema, type StorefrontVerdict } from "../../src/lifecycle/index.js";
-import { openSetExcept } from "../../src/lifecycle/storefrontVerdictSchema.js";
+import { hasStorefrontPurchaseEvidence, openSetExcept } from "../../src/lifecycle/storefrontVerdictSchema.js";
 
 const digest = `sha256:${"ab".repeat(32)}`;
 
@@ -365,4 +365,62 @@ describe("storefrontVerdictJsonSchema", () => {
     const branches = storefrontVerdictJsonSchema.anyOf as { properties: { steps: { items: { properties: { commands: { items: { properties: { key: { properties: object } } } } } } } } }[];
     for (const branch of branches) expect(Object.keys(branch.properties.steps.items.properties.commands.items.properties.key.properties).sort()).toEqual(["present", "sameAs"]);
   });
+});
+
+
+it("checks each independent amount and the acceptance after reading back a checkout proof", () => {
+  const proof = browserVerdict();
+  proof.scenario = "paid_pending_activation";
+  proof.findings = [];
+  proof.steps[1]!.ledger = { orders: 1, captures: 1, payableOrders: 0, holds: 0, attempts: 1 };
+  proof.purchaseEvidence = {
+    client: "managed", purchaseMode: "subscription", lines: [{ sku: "FIXTURE", quantity: 1 }],
+    currency: "XTS", cadenceDays: 56, quotedMinor: 230, displayedMinor: 230, consentRequired: true,
+    submittedMinor: 230, orderMinor: 230, settledMinor: 230, pendingCaptures: 1, completedCaptures: 1,
+    activations: 1, acceptances: 1, termsMatch: true,
+  };
+  const accepted = (verdict: StorefrontVerdict) => {
+    const read = parseStorefrontVerdict(JSON.stringify(verdict));
+    return read.ok && hasStorefrontPurchaseEvidence(read.verdict);
+  };
+  expect(accepted(proof)).toBe(true);
+  for (const column of ["quotedMinor", "displayedMinor", "submittedMinor", "orderMinor", "settledMinor",
+    "pendingCaptures", "completedCaptures", "activations", "acceptances"] as const) {
+    expect(accepted({ ...proof, purchaseEvidence: { ...proof.purchaseEvidence, [column]: proof.purchaseEvidence[column] + 1 } })).toBe(false);
+  }
+  expect(accepted({ ...proof, purchaseEvidence: { ...proof.purchaseEvidence, termsMatch: false } })).toBe(false);
+  expect(accepted({ ...proof, purchaseEvidence: { ...proof.purchaseEvidence, quotedMinor: 0, displayedMinor: 0,
+    submittedMinor: 0, orderMinor: 0, settledMinor: 0 } })).toBe(false);
+  for (const run of ["clean", "control"]) {
+    const inconsistent = { ...proof.steps[0]!, run, ledger: { ...proof.steps[0]!.ledger!, captures: 1 } };
+    expect(accepted({ ...proof, steps: [inconsistent, ...proof.steps] })).toBe(false);
+  }
+  expect(accepted({ ...proof, result: "safety_only" })).toBe(false);
+  expect(accepted({ ...proof, tier: "fixture_preview" })).toBe(false);
+  delete proof.purchaseEvidence;
+  expect(accepted(proof)).toBe(false);
+});
+
+it("requires a real change with matching visible amounts and no order before assent", () => {
+  const proof = browserVerdict();
+  proof.scenario = "price_changed";
+  proof.findings = [];
+  proof.steps[1]!.ledger = { orders: 0, captures: 0, payableOrders: 0, holds: 0, attempts: 0 };
+  proof.purchaseEvidence = {
+    client: "owned", purchaseMode: "subscription", lines: [{ sku: "FIXTURE", quantity: 1 }],
+    currency: "XTS", cadenceDays: 56, quotedMinor: 230, displayedMinor: 230, consentRequired: true,
+    previousQuotedMinor: 210, previousDisplayedMinor: 210,
+  };
+  expect(hasStorefrontPurchaseEvidence(proof)).toBe(true);
+  for (const change of [{ submittedMinor: 230 }, { orderMinor: 230 }, { settledMinor: 230 }, { pendingCaptures: 1 },
+    { completedCaptures: 1 }, { activations: 1 }, { acceptances: 1 }, { termsMatch: true }]) {
+    expect(hasStorefrontPurchaseEvidence({ ...proof, purchaseEvidence: { ...proof.purchaseEvidence, ...change } })).toBe(false);
+  }
+  proof.purchaseEvidence.previousDisplayedMinor = 230;
+  expect(hasStorefrontPurchaseEvidence(proof)).toBe(false);
+  proof.purchaseEvidence.previousQuotedMinor = 230;
+  expect(hasStorefrontPurchaseEvidence(proof)).toBe(false);
+  proof.purchaseEvidence.previousDisplayedMinor = proof.purchaseEvidence.previousQuotedMinor = 210;
+  proof.steps[1]!.ledger.orders = 1;
+  expect(hasStorefrontPurchaseEvidence(proof)).toBe(false);
 });

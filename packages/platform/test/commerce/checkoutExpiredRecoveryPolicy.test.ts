@@ -93,6 +93,15 @@ describe("checkout expired recovery policy", () => {
     )).toBe(false);
   });
 
+  it("refuses keyed quotes for expired payment links even when totals match", () => {
+    const keyed = quote();
+    Object.assign(keyed.quote.context!, { purchaseSelection: { schemaVersion: 2, configuration: "demo",
+      lines: [{ lineKey: "today", mode: "one_time", sku: "item-a", quantity: 1 }] } });
+    expect(quotesMatchForRecovery(keyed, quote())).toBe(false);
+    expect(quotesMatchForRecovery(quote(), keyed)).toBe(false);
+    expect(quotesMatchForRecovery(keyed, keyed)).toBe(false);
+  });
+
   it("compares numeric shipping agreements including absence, independently of current money", () => {
     const base = quote();
     const terms = { version: "shipping-threshold.v1" as const, currency: "XTS", flatMinor: 1000, freeThresholdMinor: 6000 };

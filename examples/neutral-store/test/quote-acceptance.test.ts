@@ -219,6 +219,78 @@ function headless(t: TestContext, overrides: Partial<Parameters<typeof createChe
 
 const input = { email: '  buyer@example.test ', termsAccepted: true, locale: config.market.defaultLocale };
 
+test('a change to regular terms alone invalidates consent and an incomplete or inconsistent notice cannot be accepted', async t => {
+  const { review, reply, disclosure, accept, states, views } = headless(t, { requireDisclosure: true });
+  const offer = (regularCadenceDays: number) => {
+    const value = { ...quote, renewalSchedule: { version: 1 as const, revision: (regularCadenceDays === 28 ? 'a' : 'b').repeat(64),
+      changesAfterSecond: true, nextTotalMinor: 95, nextShippingMinor: 0, regularTotalMinor: 100,
+      regularShippingMinor: 0, regularCadenceDays } };
+    const { renderedDisclosure, disclosureVersion } = buildRoscaDisclosure({ quote: value, ...disclosure });
+    return { ...value, renewalNotice: { renderedDisclosure, disclosureVersion } };
+  };
+  const initial = offer(28), changed = offer(56);
+  const loaded = review.refresh(input);
+  reply(0, initial);
+  assert.equal(await loaded, true);
+  accept();
+  const prepared = review.prepare(input, 'subscription');
+  reply(1, changed);
+  assert.equal(await prepared, null);
+  assert.equal(states.at(-1)?.consentChecked, false);
+  let index = 2;
+  for (const inconsistent of [{ ...changed, renewalNotice: undefined }, { ...changed, renewalNotice: initial.renewalNotice },
+    { ...changed, secondTotalMinor: 96 }, { ...changed, renewalSchedule: { ...changed.renewalSchedule, regularTotalMinor: 101 } }]) {
+    const loading = review.refresh(input);
+    reply(index++, inconsistent);
+    assert.equal(await loading, false);
+    assert.equal(views.at(-1)?.kind, 'unavailable');
+  }
+});
+
+test('an all-one-time line selection submits the reviewed token, while version 1 keeps its existing body', async t => {
+  const { review, reply, accept } = headless(t);
+  const cart = { schemaVersion: 2, configuration: config.id,
+    lines: [{ lineKey: 'a', sku: quote.lines[0]!.sku, quantity: 1, mode: 'one_time' }] };
+  const payload = { ...input, cart };
+  const pending = review.refresh(payload);
+  reply(0, { ...oneTime, purchaseSelection: cart, quoteAcceptance: 'line-selection',
+    lines: [{ ...oneTime.lines[0], ...cart.lines[0] }] });
+  assert.equal(await pending, true);
+  accept();
+  assert.deepEqual(await review.prepare(payload, 'one_time'), { ...payload, expectedTotal: quote.expectedTotal, quoteAcceptance: 'line-selection' });
+});
+
+test('same totals and SKU cannot hide a changed renewal assignment or a v2 downgrade', async t => {
+  const { review, reply, accept, requests, states } = headless(t);
+  const cart = { schemaVersion: 2, configuration: config.id, subscription: { offerVersion: 'classic', cadenceDays: 28 },
+    lines: ['subscription', 'one_time'].map((mode, i) => ({ sku: quote.lines[0]!.sku, quantity: 1, lineKey: String(i), mode })) };
+  const payload = { ...input, cart };
+  const mixed = { ...unsigned, purchaseSelection: cart, quoteAcceptance: 'mixed',
+    lines: cart.lines.map(line => ({ ...line, unitMinor: 50, baseUnitMinor: 50, lineMinor: 50 })) };
+  const pending = review.refresh(payload);
+  assert.deepEqual(requests[0]!.input.cart, cart);
+  assert.equal(requests[0]!.input.locale, input.locale);
+  reply(0, mixed);
+  assert.equal(await pending, true);
+  accept();
+  const changed = structuredClone(mixed);
+  changed.purchaseSelection.lines.reverse();
+  changed.lines[0]!.mode = 'one_time';
+  changed.lines[1]!.mode = 'subscription';
+  const attempt = review.prepare(payload, 'subscription');
+  reply(1, changed);
+  assert.equal(await attempt, null);
+  assert.equal(states.at(-1)?.consentChecked, false);
+  const downgraded = review.refresh(payload);
+  reply(2, unsigned);
+  assert.equal(await downgraded, false);
+  const otherKey = structuredClone(mixed);
+  otherKey.purchaseSelection.lines[0]!.lineKey = 'other';
+  const rebound = review.refresh(payload);
+  reply(3, otherKey);
+  assert.equal(await rebound, false);
+});
+
 test('one-time submit binds presentation and consent to normalized buyer input, without refreshing', async t => {
   const { review, reply, ready, requests } = headless(t);
   const loaded = review.refresh(input);
@@ -383,8 +455,10 @@ test('oversized UTF-8 disclosure withholds subscription acceptance', async t => 
   assert.equal(views.at(-1)!.kind, 'unavailable');
 });
 
+const needsRefresh = ['starter_quote_refresh_required', 'acquisition_terms_changed', 'starter_terms_required',
+  'subscription_disclosure_required', 'subscription_disclosure_mismatch', 'subscription_disclosure_too_large'];
 for (const code of ['starter_expected_total_required', 'starter_quote_price_changed',
-  'starter_checkout_review_session_changed', 'starter_quote_refresh_required', 'acquisition_terms_changed']) {
+  'starter_checkout_review_session_changed', ...needsRefresh]) {
   test(`${code} retires consent and supersedes pending replies`, async t => {
     const { review, requests, reply, accept, states, views } = headless(t);
     const loaded = review.refresh(input);
@@ -396,7 +470,7 @@ for (const code of ['starter_expected_total_required', 'starter_quote_price_chan
     assert.equal(states.at(-1)!.consentChecked, false);
     reply(1, equal);
     assert.equal(await stale, false);
-    if (code === 'starter_quote_refresh_required' || code.startsWith('acquisition_terms_')) {
+    if (needsRefresh.includes(code)) {
       assert.equal(views.at(-1)!.kind, 'refresh');
       assert.equal(requests.length, 2);
     } else {

@@ -59,6 +59,59 @@ it.each([149, 150, 151])("retained threshold after discounts at %i charges once 
   expect(d.execute).toHaveBeenCalledTimes(1); expect(await allPublicRows(admin)).toEqual(before);
 }, 30_000);
 
+it("defers a fresh charge for missing purchase evidence and resumes after repair", async () => {
+  const { binding } = await import("./subscriptionPublicRenewalCases.js");
+  const f = await active(), d = await driver(f.subscriptionId);
+  let when = now;
+  const issue = vi.fn(async (_id: string): Promise<string | null> => null)
+    .mockResolvedValueOnce("subscription_disclosure_required");
+  const tested = binding(d, () => when, transaction, runtime, undefined, 7, issue);
+  expect(await tested.services.run()).toMatchObject({
+    renewals: [{ subscriptionId: f.subscriptionId, status: "deferred", reason: "subscription_disclosure_required" }],
+  });
+  expect(issue).toHaveBeenCalledExactlyOnceWith(f.subscriptionId);
+  expect(tested.prepare).not.toHaveBeenCalled();
+  expect(d.execute).not.toHaveBeenCalled();
+  when = days(now, 1);
+  expect(await tested.services.run()).toMatchObject({ renewals: [{ subscriptionId: f.subscriptionId, status: "succeeded" }] });
+  expect(d.execute).toHaveBeenCalledOnce();
+});
+
+it("after a lost consent acknowledgement, charges cycles 2–4 once and keeps the 56 → 28 day anchor", async () => {
+  const purchaseRow = await purchase(true, true, at, undefined, 56);
+  const retained = terms();
+  retained.normalCadenceDays = [28];
+  retained.starterPack!.starterIntervalDays = 56;
+  retained.starterPack!.graduation.cadenceDays = 28;
+  const input = { ...purchaseRow, facts: { ...facts, cadenceDays: 56, renewalTerms: retained } };
+  const save = (id: string) => rpc("subscription_terms_acceptance_record", [
+    purchaseRow.clientId, purchaseRow.orderId, id, "agreed-v1", "Two 56-day intervals, then 28 days", "gross_fixed", at,
+  ]);
+  const interrupted = await api.activateNativePurchaseWithRenewal(executor, {
+    ...input, async beforeRenewalCompletion(id) { await save(id); throw new Error("synthetic acknowledgement loss"); },
+  });
+  const sub = String(interrupted.activation.subscriptionId);
+  expect(interrupted.renewalAttachment).toBe("pending");
+  const store = api.createPostgresRenewalStore(executor, api.createNativeRenewalCodec(), transaction);
+  expect((await store.listDue(500, days(at, 56))).some(row => row.subscriptionId === sub)).toBe(false);
+  const recovered = await api.activateNativePurchaseWithRenewal(executor, {
+    ...input, async beforeRenewalCompletion(id) { await save(id); },
+  });
+  expect(recovered).toMatchObject({ activation: { replayed: true, subscriptionId: sub }, renewalAttachment: "complete" });
+  expect(await rpc("subscription_terms_acceptance_list", [purchaseRow.clientId, purchaseRow.orderId, sub])).toHaveLength(1);
+  // 200 - 51 falls below 150, adding 37. Graduation replaces two units with three.
+  for (const [offset, amount, next] of [[56, 186, 112], [112, 300, 140], [140, 300, 168]] as const) {
+    const when = days(at, offset), d = await driver(sub, when);
+    expect(Date.parse(d.due.scheduledAt)).toBe(Date.parse(when));
+    expect((await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, when)).status).toBe("succeeded");
+    expect((await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, when)).status).toBe("terminal_replay");
+    expect(d.execute).toHaveBeenCalledOnce();
+    expect(d.execute.mock.calls[0][0].amountMinor).toBe(amount);
+    const row = (await runtime.query("SELECT next_cycle_at FROM public.subscriptions WHERE id=$1", [sub])).rows[0];
+    expect(row.next_cycle_at.toISOString()).toBe(days(at, next));
+  }
+}, 30_000);
+
 it("graduates before delivery three, leaves the due anchor, and repeats the frozen snapshot", async () => {
   const f = await active(), d = await driver(f.subscriptionId);
   expect((await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, now)).status).toBe("succeeded");

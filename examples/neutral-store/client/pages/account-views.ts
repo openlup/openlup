@@ -6,9 +6,10 @@ import { actWithNewKey } from '../api.ts';
 import { currentRecoveryToken } from '../recovery-session.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
+import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { isRecord } from '../../shared/offer.ts';
 import type { Operation } from '../../shared/api.ts';
-import { routes } from '../../shared/routes.ts';
+import { isPolish, routes } from '../../shared/routes.ts';
 import { downloadInvoice } from '../invoice-download.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
 import { actionForm, nativeActions, readPanel, refusal, type FieldSpec } from '../forms.ts';
@@ -107,7 +108,7 @@ export function addressForm(context: PageContext, operation: Operation): HTMLEle
       { name: 'postalCode', maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode' },
       { name: 'city', maxLength: context.config.purchase.inputLimits.text, label: 'city' },
       ...(needsSubdivision
-        ? [{ name: 'subdivisionCode', anchor: storefrontAnchor.field.address_region, label: { label: context.locale === 'pl' ? 'Stan / region' : 'State' }, maxLength: 16, required: true }]
+        ? [{ name: 'subdivisionCode', anchor: storefrontAnchor.field.address_region, label: { label: isPolish(context.locale) ? 'Stan / region' : 'State' }, maxLength: 16, required: true }]
         : []),
       { name: 'phone', maxLength: context.config.purchase.inputLimits.phone, label: 'phone', type: 'tel' },
     ], input: () => ({ countryCode: context.config.market.country }),
@@ -167,7 +168,9 @@ export function orderPortal(context: PageContext): HTMLElement {
     for (const order of result.value.orders) {
       if (!isRecord(order) || typeof order.orderId !== 'string') continue;
       const orderRef = order.orderId;
-      const card = el('article', { class: 'panel', 'data-order': order.orderId }, el('h3', {}, order.orderId), renderValue(order));
+      const summary = purchaseSummary(order, context.locale);
+      const card = el('article', { class: 'panel', 'data-order': order.orderId }, el('h3', {}, order.orderId),
+        renderValue(summary.details), ...summary.lines.map(line => el('p', {}, line.text)));
       if (order.recoverableCheckout === true) append(card, actionForm(context, { operation: 'checkout.recoveryStart', submit: 'completeOrderPayment',
         input: () => ({ orderRef: order.orderId }), onSuccess(value) {
           if (!isRecord(value)) return;

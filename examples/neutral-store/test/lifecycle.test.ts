@@ -339,6 +339,23 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 
+test('repair-activation requires one order UUID and its configuration before opening the runtime', () => {
+  const order = randomUUID();
+  for (const [args, code] of [
+    [[], 'starter_activation_repair_refused'],
+    [['not-an-order', '--configuration', 'supplements'], 'starter_activation_repair_refused'],
+    [[order], 'starter_activation_repair_refused'],
+    [[order, '--configuration', 'unknown-configuration'], 'starter_configuration_unknown'],
+    [[order, randomUUID(), '--configuration', 'supplements'], 'starter_argument_unknown'],
+  ] as const) {
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'repair-activation', ...args], { cwd: root, encoding: 'utf8', env: {} });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.equal(run.stderr.split('\n')[0], code);
+    assert.match(run.stderr, /\nFix: .+\nRecheck: .+/u);
+  }
+});
+
 test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no configuration', () => {
   const invoke = (...args: string[]) => spawnSync('./lifecycle', ['refusals', ...args], { cwd: root, encoding: 'utf8', env: { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } });
   const json = invoke('--json'), text = invoke();
@@ -1477,7 +1494,12 @@ test('proof postgres T5 rows 1 and 9: refusals of the proof file, the scenario o
     const extra = invoke('proof', 'postgres', '--width', '1280');
     assert.equal(extra.status, 2);
     assert.equal(fourParts.exec(extra.stderr)?.[1], 'starter_argument_unknown');
-    assert.match(extra.stderr, /Fix: Use \.\/lifecycle proof postgres \[--scenario <id>\] \[--database-url <url>\] \[--static-root <directory>\] \[--target-url <url>\]\./u);
+    assert.match(extra.stderr, /Fix: Use \.\/lifecycle proof postgres \[--checkout\] \[--scenario <id>\] \[--database-url <url>\] \[--static-root <directory>\] \[--target-url <url>\]\./u);
+    for (const flag of ['--database-url', '--static-root', '--target-url']) {
+      const external = invoke('proof', 'postgres', '--checkout', flag, 'external');
+      assert.equal(external.status, 2);
+      assert.match(external.stderr, /local disposable sandbox/);
+    }
     const invalidUrl = invoke('proof', 'postgres', '--database-url', 'not-a-database-url');
     assert.equal(invalidUrl.status, 2);
     assert.equal(fourParts.exec(invalidUrl.stderr)?.[1], 'starter_proof_database_url_invalid');

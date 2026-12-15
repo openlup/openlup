@@ -33,19 +33,21 @@ function projectControls(scenario: StorefrontScenario): ScenarioControls {
 }
 
 export function projectStorefrontRegistry(definition: StorefrontRegistryDefinition) {
-  const { flows, fixtureStates, capabilities } = structuredClone(definition);
+  const { flows, fixtureStates, capabilities, checkoutRules } = structuredClone(definition);
   const scenarioRows = flows.flatMap(flow => flow.scenarios);
   const scenarios = scenarioRows.map(row => row.scenario);
   const scenariosByFlow = new Map(flows.map(flow => [flow.id, flow.scenarios.map(row => row.scenario.id)]));
   const reasons = Object.fromEntries(scenarioRows.map(row => [row.scenario.id, row.readinessReason.trim()]));
   const requiredTiers = Object.fromEntries(scenarioRows.map(row => [row.scenario.id, row.requiredTiers]));
 
-  const descriptors = flows.map(({ scenarios, gaps, tierWidths, ...flow }): StorefrontFlowDescriptor => {
+  const descriptors = (mode?: "subscription" | "one_time") => flows.map(({ scenarios, gaps, tierWidths, ...flow }): StorefrontFlowDescriptor => {
     type Requirement = StorefrontFlowDescriptor["tiers"][number]["scenarios"][number];
     const byTier = new Map<string, Requirement[]>();
-    for (const { scenario, requiredTiers } of scenarios) {
+    for (const { scenario, requiredTiers, checkoutEvidence } of scenarios) {
+      if (mode === "one_time" && scenario.purchaseMode !== mode) continue;
       const row: Requirement = { id: scenario.id, result: scenario.control.kind === "none" ? "safety_only" : "passed" };
-      for (const tier of requiredTiers) {
+      const tiers = checkoutEvidence && mode === scenario.purchaseMode ? [...requiredTiers, "postgres_sandbox"] : requiredTiers;
+      for (const tier of tiers) {
         const requirements = byTier.get(tier) ?? [];
         requirements.push(row);
         byTier.set(tier, requirements);
@@ -55,11 +57,14 @@ export function projectStorefrontRegistry(definition: StorefrontRegistryDefiniti
       const widths = tierWidths?.[id];
       return widths === undefined ? { id, scenarios } : { id, widths, scenarios };
     });
-    return { ...flow, tiers, ...(gaps === undefined ? {} : { gaps }) };
+    return { ...flow, tiers, ...(mode || gaps === undefined ? {} : { gaps }) };
   });
 
   return deepFreeze({
-    flows: descriptors,
+    flows: descriptors(),
+    checkoutRules,
+    checkoutFlows: { one_time: descriptors("one_time"), subscription: descriptors("subscription") },
+    checkoutEvidence: scenarioRows.filter(row => row.checkoutEvidence).map(row => row.scenario.id),
     scenarios,
     fixtureStates: fixtureStates.map((state): StorefrontFixtureState => ({
       ...state,

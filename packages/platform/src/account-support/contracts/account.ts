@@ -183,6 +183,8 @@ export interface AccountInvoiceDocument extends Omit<AccountInvoiceSummary, "tot
 }
 
 export interface AccountOrderSummary {
+  /** Original checkout assignments, independent of subsequent subscription edits. */
+  purchaseLines?: Array<{ lineKey: string; sku: string; quantity: number; mode: "one_time" | "subscription" }>;
   orderId: string;
   orderRef: string;
   orderNumber: string | null;
@@ -208,6 +210,9 @@ export interface AccountOrderSummary {
 }
 
 export interface AccountOrderLine {
+  /** A promoted physical split can reference the same logical checkout line. */
+  lineKey?: string;
+  purchaseMode?: "one_time" | "subscription";
   lineId: string;
   skuId: string | null;
   title: string;

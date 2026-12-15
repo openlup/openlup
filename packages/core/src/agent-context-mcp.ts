@@ -241,10 +241,52 @@ async function callRepositoryTool(params: ObjectValue, search: RepositorySearch)
   }
 }
 
-export function runMcp(cwd: string, input: Readable, output: Writable, hooks: ReadHooks = {}): Promise<void> {
+const checkoutTool = {
+  name: "read_checkout_verification",
+  description: "Read checkout requirements, proof limits and corrections from the openlup verify --checkout report selected at startup. Rerun verify to check the current build.",
+  annotations: { readOnlyHint: true },
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+};
+
+function readCheckoutReport(cwd: string, file: string): ObjectValue {
+  try {
+    const path = join(cwd, file);
+    const value: unknown = JSON.parse(readOrdinaryFile(path, cwd, realpathSync(cwd), "File", {}));
+    requireParams(object(value) && value.formatVersion === 1 && value.command === "verify" && object(value.storefront));
+    const report = value.storefront.checkoutGoal;
+    requireParams(object(report) && object(report.goal) && typeof report.goal.configuration === "string" &&
+      typeof report.ok === "boolean" && Array.isArray(report.findings));
+    const findings = report.findings.map((row: unknown) => {
+      requireParams(object(row) && ["code", "observed", "cause", "fix", "recheck"].every(field => typeof row[field] === "string"));
+      const { code, observed, cause, fix, recheck, file } = row;
+      return { code, observed, cause, fix, recheck, ...(typeof file === "string" ? { file } : {}) };
+    });
+    const strings = (value: unknown) => Array.isArray(value) && value.every(item => typeof item === "string");
+    requireParams(report.scope === undefined || report.scope === "local_profile");
+    requireParams(report.limitations === undefined || strings(report.limitations));
+    requireParams(Array.isArray(report.requirements));
+    const requirements = report.requirements.map((row: unknown) => {
+      requireParams(object(row) && strings(row.flows)
+        && ["id", "support", "configuration", "proof", "action", "guide"].every(key => typeof row[key] === "string"));
+      const { id, support, configuration, proof, action, guide, flows } = row;
+      return { id, support, configuration, proof, action, guide, flows };
+    });
+    return { snapshot: true, configuration: report.goal.configuration, ok: report.ok, findings, requirements,
+      ...(report.scope ? { scope: report.scope } : {}), ...(report.limitations ? { limitations: report.limitations } : {}) };
+  } catch {
+    throw new Error("Provide an application-relative JSON report from openlup verify --app <module> --checkout <selection> --json.");
+  }
+}
+
+export function runMcp(cwd: string, input: Readable, output: Writable, hooks: ReadHooks = {}, checkoutFile?: string): Promise<void> {
+  const snapshot = checkoutFile === undefined ? undefined : readCheckoutReport(cwd, checkoutFile);
   const instructions = "Search concise English OpenLup terms or exact public symbols when an installed package owner or extension seam is unclear. Read cited installed files and follow exports, callers and tests; ranked hits do not prove complete coverage. The application's own instructions govern.";
   return runSession(input, output, (method, params) =>
-    dispatch(method, params, tools, instructions, args => callTool(cwd, args, hooks)));
+    dispatch(method, params, snapshot ? [...tools, checkoutTool] : tools, instructions, async args => {
+      if (!snapshot || args.name !== checkoutTool.name) return callTool(cwd, args, hooks);
+      requireParams(args.arguments === undefined || (object(args.arguments) && !Object.keys(args.arguments).length));
+      return { content: [{ type: "text", text: JSON.stringify(snapshot) }], structuredContent: snapshot };
+    }));
 }
 
 export function runRepoMcp(root: string, input: Readable, output: Writable, search: RepositorySearch): Promise<void> {

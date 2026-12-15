@@ -159,6 +159,28 @@ describe('purchase continuation over the neutral starter', () => {
     await closePostgres(container, [owner, migration].filter((pool): pool is Pool => pool !== undefined));
   }, postgresTeardownTimeoutMs);
 
+  it('v1 refuses new line intent but preserves the original submit and its one reservation across concurrent creates', async () => {
+    const email = address('line-intent');
+    const { body } = await reviewed(email);
+    const key = randomUUID();
+    const changed = { ...body, cart: { ...body.cart, lines: [{ ...body.cart.lines[0], modeAtLine: 'subscription' }] } };
+    for (const operation of ['offer.validate', 'checkout.create'] as const) {
+      expect(await action(operation, changed, key)).toMatchObject({
+        ok: false, code: 'cart_invalid', path: 'cart.lines.0.modeAtLine',
+      });
+    }
+    expect(await contactOrders(email)).toEqual([]);
+    const pair = await Promise.all([action('checkout.create', body, key), action('checkout.create', body, key)]);
+    const orders = await contactOrders(email);
+    expect(orders).toHaveLength(1);
+    expect(pair.map(result => result.ok ? valueOf(result).orderRef : result.code)).toEqual([orders[0], orders[0]]);
+    expect(await action('checkout.create', changed, key)).toMatchObject({ ok: false, code: 'starter_checkout_changed' });
+    expect(await action('checkout.create', body, key)).toMatchObject({ ok: true, replayed: true, value: { orderRef: orders[0] } });
+    expect(await contactOrders(email)).toEqual(orders);
+    expect(await heldFor(orders)).toBe(1);
+    expect((await owner!.query('SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1', orders)).rows).toHaveLength(1);
+  }, 60_000);
+
   it('E1 settled: a captured payment read by key is paid, clears the record and refuses a later submit', async () => {
     const p = purchase();
     const payload = await reviewed(address('settled'));

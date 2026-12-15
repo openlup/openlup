@@ -23,6 +23,8 @@ export {
   type AppVerificationFinding,
   type AppVerificationReport,
 } from "./appVerification.js";
+/** Validate opt-in observations on a retained checkout proof. @experimental */
+export { hasStorefrontPurchaseEvidence } from "./storefrontVerdictSchema.js";
 export {
   parseStorefrontVerdict,
   storefrontVerdictJsonSchema,
@@ -37,12 +39,16 @@ export {
 } from "./storefrontProofFile.js";
 export type {
   Finding,
+  CheckoutGoal,
+  CheckoutGoalRequirement,
+  CheckoutGoalReport,
   StorefrontCapability,
   StorefrontFlowDescriptor,
 } from "./storefrontContracts.js";
 export {
   storefrontCapabilities,
 } from "./storefrontCapabilities.js";
+export { checkoutGoalSchema, evaluateCheckoutGoal, storefrontFlows, storefrontScenarioResult } from "./checkoutGoal.js";
 export { storefrontSellStatus, type StorefrontSellStatus, type StorefrontVerificationReport } from "./storefrontVerification.js";
 export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 export { quoteSessionFlow } from "./quoteSessionFlow.js";

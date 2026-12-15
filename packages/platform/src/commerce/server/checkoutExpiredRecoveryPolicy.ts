@@ -71,11 +71,17 @@ export function createExpiredCheckoutRecoveryPolicy<Order extends CheckoutRecove
   return { classifyExpiredRecovery, classifyOrderRecoveryEligibility };
 }
 
+/** Expired checkout can only rebuild a single-mode cart. A fresh checkout must confirm keyed lines again. */
+export function supportsRecreationQuote(snapshot: { quote: { context?: unknown } }): boolean {
+  return !Object.hasOwn(snapshot.quote.context ?? {}, "purchaseSelection");
+}
+
 export function quotesMatchForRecovery(
   frozen: RecoveryQuoteSnapshot,
   fresh: RecoveryQuoteSnapshot,
 ): boolean {
-  return JSON.stringify(commercialFingerprint(frozen)) === JSON.stringify(commercialFingerprint(fresh));
+  return supportsRecreationQuote(frozen) && supportsRecreationQuote(fresh)
+    && JSON.stringify(commercialFingerprint(frozen)) === JSON.stringify(commercialFingerprint(fresh));
 }
 
 function commercialFingerprint(snapshot: RecoveryQuoteSnapshot) {

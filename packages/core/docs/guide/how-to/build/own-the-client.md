@@ -1,6 +1,6 @@
 # Own the client
 
-Requires starter 1.5.0 or later; check `.starter-origin.json`.
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
 
 The owned-client build integration and the fixture proof and state-list
 commands shown here first ship in the 1.6.0 starter. If you use an older
@@ -64,6 +64,74 @@ retained edits and merge `host` from the staged proposal. Inspect a
 nonregular entry without following it and resolve it under exclusive access
 before publishing a regular proof file. Run `npm run proof:fixture` before
 removing the recovery directory.
+
+## Split checkout into contact, delivery and payment steps
+
+Start with the [shipping threshold](customize-the-starter.md#change-the-free-shipping-threshold),
+`owned/store.config.ts` and the theme for changes to prices or appearance.
+Copy the client only for changes that need new views. On a starter whose
+`CheckoutView` supports `layout`, use the [scaffold](#copy-the-checkout-client)
+once. You maintain the files in `owned/client/` from then on.
+
+On a clean starter with the recipe, run the browser example before
+scaffolding. It builds the template in a temporary directory. Install
+the starter's browser dependencies first.
+
+```sh
+npm run test:browser -- --project=fixture_preview browser/fixture-mode.spec.ts --grep "checkout recipe"
+```
+
+After scaffolding, run `npm run dev -- --data-mode fixture`. From the same
+store try `/cart` and `/build-your-box`. Save a selection to the cart or
+continue straight to checkout. Compare `/checkout` (one page) with
+`/checkout?layout=steps` (three steps). To make the three steps the
+default, replace the layout expression with `layout="steps"` on
+`CheckoutView` in `owned/client/src/main.tsx`. Edit field groups in
+`owned/client/src/checkout.tsx` and mobile spacing in `style.css`.
+The same form and quote review stay mounted. Going back to edit the
+delivery address requires a fresh review and consent. The final step
+submits the order once and then hands off to payment. The preview
+simulates pending address tax. Verify the destination rules separately
+against your PostgreSQL profile before accepting orders.
+
+When using this layout, keep the `enter_delivery` action on the button
+after email, first name, last name and phone. Keep `review_order` on
+the button after the address fields. The default proof clicks these
+buttons before filling the next group and only ticks checkout consent
+on the review screen. Keep `place_order` on the final submit button.
+Check your default layout on a narrow screen after scaffolding.
+
+```sh
+npm run proof:fixture -- --scenario duplicate_submit --width 320
+npm run proof:postgres -- --scenario duplicate_submit
+```
+
+## Quiz to cart without replacing the buyer's selection
+
+Open `/build-your-box?quiz=1` in the generated client. Choose items and
+a purchase mode. A quiz answer sends the SKU, quantity, mode and optional
+cadence through the cart's selection entry. The cart checks the current
+catalogue and asks before replacing a different selection. Keep the
+existing cart or explicitly use the proposal. Leave prices and consent
+out of the link. See [mixed cart limits](../../reference/limits.md#mixed-cart-with-a-subscription-and-a-one-time-product)
+before offering different purchase modes together.
+
+## Keep a mode per cart line
+
+On a starter configured for a local [mixed cart](../../reference/limits.md#mixed-cart-with-a-subscription-and-a-one-time-product),
+open `/cart`. Choose **Every delivery** or **This order only** for each
+line. Use the plus button to buy a second unit of the same SKU in the
+other mode. The delivery interval applies to every recurring item.
+Opening the configurator with a saved version 2 cart reuses the line
+editor, so both entries survive a return visit.
+
+The managed client and the React scaffold share the editor operations in
+`shared/cart-draft.ts`. Preserve each `lineKey` on quantity and mode
+changes. A new line needs a fresh key. When two loose lines match by SKU
+and mode, the editor combines their quantities. In host code, build links with
+`selectionEntryPath(locale, selection)` in `shared/selection-entry.ts`.
+Pass the same version 2 selection through quote review and checkout.
+Verify each line and the renewal terms again when the selection changes.
 
 ## Supply your own client
 
@@ -170,7 +238,7 @@ provider script and frame sources through the payment element binding.
 | `shared/transport.ts` | `configuration()` and `act()`. |
 | `shared/storefront-bindings.ts` | Checkout storage and serialization, replay policy and outcome classification. Use `createCheckoutBindings` to get its submit-failure classifier. |
 | `shared/rosca-disclosure.ts` | Named `buildRoscaDisclosure` for displaying and submitting the recurring-billing disclosure with the host's quote. |
-| `shared/offer.ts` | Named imports `parseCart` and `validateCart`, and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
+| `shared/offer.ts` | Named imports `parseCart`, `validateCart`, `validateCheckoutCart` and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
 | `shared/config.ts`, `shared/locales.ts` | `StoreConfig`, `Locale` and `LocaleMarket`. Use named `import type` or `export type` declarations. |
 | `owned/store.config.ts`, `owned/market.config.ts`, `owned/copy.ts`, `owned/editor-copy.ts`, `owned/quote-copy.ts` | Owned configuration and copy. Read the host's active configuration before sending actions. |
 | Browser-safe package entries | Platform's published `/contracts` entries (see the tax entry below), `account-support/read-contracts`, `operations` and `storefront`, plus the public UI entries and Core `bundle`. |
@@ -222,6 +290,45 @@ with an `unknown` success value. A successful offer can be a bare estimate
 without `expectedTotal`. Request a checkout-ready quote and use its
 `expectedTotal` before calling `checkout.create`.
 
+### Present a subscription before placing the order
+
+Use the scaffold's checkout flow when possible. A custom UI using the
+database host must request the buyer's locale and display the full quote
+before collecting consent. On starters with `renewalSchedule` version 1:
+
+- Show `expectedTotal` for today. Show `nextTotalMinor` for the next
+  payment after `cadenceDays` days. The third charge uses
+  `regularTotalMinor` after another initial interval. Apply
+  `regularCadenceDays` to subsequent intervals. A late delivery can move
+  the charge later. A browser clock cannot predict a payment date.
+- Each renewal amount already includes its own shipping amount. With
+  `taxIncluded: false`, the recurring amount is a net price plus tax
+  calculated at renewal. Collect the destination before requesting consent.
+- Display `renewalNotice.renderedDisclosure` as text next to an unchecked
+  renewal checkbox. On assent, send `disclosureVersion` and
+  `renderedDisclosure` from that notice along with `termsAccepted: true`,
+  the reviewed total and any required acquisition token. A null
+  `quoteAcceptance` still requires the notice for a subscription.
+- Discard consent when the selection, customer, price, delivery, tax or
+  renewal terms change. If the notice is missing on a payable subscription,
+  stop and update the client or refresh the quote. The host can return
+  `subscription_disclosure_required` or `subscription_disclosure_mismatch`.
+  On either refusal clear assent immediately, refresh the review and ask
+  for consent again. Preserve the original body and key for a retry of an
+  uncertain submission.
+
+A paid order with `activationPending: true` still needs its subscription
+attached. Show that activation is pending and read the same order again.
+Do not start a second payment. After an interruption the operator can
+[repair a paid sandbox subscription](../../concepts/checkout.md#repair-a-paid-sandbox-subscription).
+
+On older starter promotions, the original paid sandbox order may hold the
+only copy of the buyer's acceptance. Before renewing a gross-price plan,
+the worker can restore that record from the matching accepted draft. It
+keeps the original notice and timestamp. A missing acceptance on a new
+plan or a conflict with the saved notice blocks renewal. Check the original
+order before retrying. Never substitute the current notice.
+
 ## Use typed operations
 
 If your starter provides a typed operation map, it covers `offer.validate`,
@@ -272,6 +379,26 @@ before showing payment as settled.
 The host owns the paths and parameters in its e-mailed recovery and payment
 status links. A replacement client serves `/account/complete-payment` and its
 localized equivalents from `shared/routes.ts` and preserves their query parameters.
+
+## Offer an upsell before payment
+
+Propose an extra item before checkout submission. Use the
+[order bump](#propose-an-order-bump) to quote the full revised selection.
+Ask the buyer before applying it, then collect consent to the new total.
+After payment, start a separate order. Check that the selected profile
+supports the offer, payment provider and purchase mode. The example
+does not enable promotion codes or subscription-only SKUs.
+
+Run the installed HTTP example with
+`node --experimental-strip-types --test --test-name-pattern=store.orderBump test/store-operations.test.ts`.
+The test mounts the handler only on a temporary local host. It checks
+that declining leaves the first quote intact and that earlier consent
+cannot authorize the larger order. To adopt the example, copy
+`BumpInput`, `BumpResult` and `orderBump` from that test into
+`owned/host-mount.ts`. Bring the `StoreOperation` type and
+`operationTypes`, `OperationInput` and `OperationValue` imports with
+them. Register the operation in `storeOperations` and follow the steps
+below. The example admits only one-time selections.
 
 ## Propose an order bump
 

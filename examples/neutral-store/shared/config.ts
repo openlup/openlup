@@ -138,6 +138,8 @@ export interface StoreConfig {
     timezone: string;
   };
   offer: {
+    /** Select v2 only for stores with native per-line order and renewal support. */
+    purchaseSelectionVersion?: 2;
     layout: 'cards' | 'list';
     products: readonly Product[];
     minUnits: number;

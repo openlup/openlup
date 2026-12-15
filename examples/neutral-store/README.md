@@ -725,6 +725,15 @@ material refuses. A later claim must refuse a missing artifact and cannot
 regenerate its bearer. Preserve these private files separately when moving a
 store; database transfer alone does not preserve them.
 
+### Finish a paid sandbox subscription
+
+If `checkout.read` reports `paid` with `activationPending: true`, keep the
+same order and follow [Repair a paid sandbox subscription](../../packages/core/docs/guide/concepts/checkout.md#repair-a-paid-sandbox-subscription).
+The [activation handler](host/acquisition-predecessors.ts) reuses the accepted
+quote and recorded payment. The operator command `./lifecycle repair-activation`
+exits with 0 for completion, 1 for a pending attachment and 2 for a refusal or
+error. Status reads leave activation unchanged.
+
 ### Scheduled sandbox renewal checkpoint
 
 The installer and public configuration share [the owned renewal configuration

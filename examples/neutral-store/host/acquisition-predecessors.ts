@@ -2,14 +2,47 @@ import type { CreateExclusiveQuoteResponse, NativeAcquisitionCheckoutPool, Nativ
 import * as promotions from '@openlup/platform/promotions';
 import * as checkout from '@openlup/platform/commerce/server/native-checkout';
 import type { Pool } from 'pg';
+import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
+import type { StoreConfig } from '../shared/config.ts';
+import { isInitialCheckoutOrder } from './recurring-fence.ts';
 import type { AcquisitionFinancialPolicy, CommerceQuoteDiscount, CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { PromotionRow } from '@openlup/core/promo';
 import { activateNativePurchaseWithRenewal, createPostgresNativeCheckoutSubscriptionPort, type GovernedPricingMode, type NativeRenewalPurchaseFacts } from '@openlup/platform/subscriptions';
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { parseShippingTerms, resolveThresholdShipping, type ShippingTerms } from '@openlup/platform/shipping';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
+import { isPurchaseSelection, type PurchaseSelection } from '../shared/offer.ts';
+import { MAX_DISCLOSURE_BYTES, ROSCA_DISCLOSURE_VERSION_PREFIX, utf8ByteLength } from '../shared/rosca-disclosure.ts';
 
 type AcceptedQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
+
+// Read only the accepted document. Resuming an order must not consult today's offer.
+function acceptedPurchaseSelection(snapshot: AcceptedQuoteSnapshot): PurchaseSelection | undefined {
+  const { quote } = snapshot;
+  const context = quote.context as { purchaseSelection?: unknown; mode?: string; cadenceDays?: number | null } | undefined;
+  if (!context || !Object.hasOwn(context, 'purchaseSelection')) return;
+  const selection = context.purchaseSelection;
+  if (!isPurchaseSelection(selection)
+    || context.mode !== (selection.subscription ? 'subscription' : 'one_time')
+    || (context.cadenceDays ?? null) !== (selection.subscription?.cadenceDays ?? null)
+    || selection.lines.length !== quote.lines.length
+    || selection.lines.some((item, index) => item.sku !== quote.lines[index]?.sku || item.quantity !== quote.lines[index]?.quantity)) {
+    throw new Error('starter_quote_refresh_required');
+  }
+  return selection;
+}
+
+export function isAcceptedSubscriptionPurchase(snapshot: AcceptedQuoteSnapshot): boolean {
+  const selection = acceptedPurchaseSelection(snapshot);
+  return selection ? Boolean(selection.subscription) : snapshot.quote.context?.mode === 'subscription';
+}
+
+function renewalLines(snapshot: AcceptedQuoteSnapshot, selection = acceptedPurchaseSelection(snapshot)) {
+  return snapshot.quote.lines.flatMap((line, index) => {
+    if (selection?.lines[index]?.mode === 'one_time') return [];
+    return [{ lineOrdinal: index + 1, sku: line.sku, quantity: line.quantity, unitAmountMinor: line.unitPriceGross.amountMinor }];
+  });
+}
 
 export interface StoredTermsDisclosure {
   readonly disclosureVersion: string;
@@ -76,23 +109,139 @@ export async function listSubscriptionTermsAcceptances(
   return Array.isArray(value) ? (value as SubscriptionTermsAcceptanceRecord[]) : [];
 }
 
-function readStoredTermsDisclosure(snapshot: AcceptedQuoteSnapshot): StoredTermsDisclosure | null {
-  const ctx = snapshot.quote.context as Record<string, unknown> | undefined;
-  const raw = ctx?.termsDisclosure;
+function readStoredTermsDisclosure(raw: unknown): StoredTermsDisclosure | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
-  if (typeof record.disclosureVersion !== 'string'
-    || typeof record.renderedDisclosure !== 'string'
+  if (typeof record.disclosureVersion !== 'string' || !record.disclosureVersion.trim()
+    || typeof record.renderedDisclosure !== 'string' || !record.renderedDisclosure.trim()
     || (record.pricingMode !== 'net_fixed' && record.pricingMode !== 'gross_fixed')
-    || typeof record.acceptedAt !== 'string') {
-    return null;
+    || typeof record.acceptedAt !== 'string' || !Number.isFinite(Date.parse(record.acceptedAt))) return null;
+  return { disclosureVersion: record.disclosureVersion, renderedDisclosure: record.renderedDisclosure,
+    pricingMode: record.pricingMode, acceptedAt: record.acceptedAt };
+}
+
+function disclosureIssue(disclosure: StoredTermsDisclosure | null, pricingMode: GovernedPricingMode,
+  versioned: boolean, schedule: unknown, legal: unknown, hasEvidence: boolean) {
+  // Gross-fixed purchases made before the schedule contract did not require a notice.
+  if (!disclosure) return pricingMode === 'net_fixed' || versioned || hasEvidence ? 'subscription_disclosure_required' : null;
+  if (disclosure.pricingMode !== pricingMode) return 'subscription_disclosure_mismatch';
+  if (!versioned) return null;
+  if (typeof schedule !== 'string' || !schedule.trim() || typeof legal !== 'string' || !legal.trim()
+    || disclosure.disclosureVersion !== `${ROSCA_DISCLOSURE_VERSION_PREFIX}:${schedule}:${legal}`.slice(0, 128)) {
+    return 'subscription_disclosure_mismatch';
   }
+  return null;
+}
+
+// The caller has already authorized the paid order. Keep the token response
+// minimal and never return quote metadata, customer details or payment data.
+export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string) {
+  const { rows: [order] } = await db.query(`SELECT (
+      SELECT a.id FROM public.subscription_activations a
+      LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
+      WHERE a.order_id=o.id AND a.state IN ('provisional','active') AND t.subscription_id IS NULL
+    ) AS id, o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' AS selection
+    FROM public.commerce_orders o WHERE o.id=$1::uuid`, [orderRef]);
   return {
-    disclosureVersion: record.disclosureVersion,
-    renderedDisclosure: record.renderedDisclosure,
-    pricingMode: record.pricingMode,
-    acceptedAt: record.acceptedAt,
+    ...(order?.id ? { activationPending: true as const } : {}),
+    ...(isPurchaseSelection(order?.selection) ? { purchaseLines: order.selection.lines } : {}),
   };
+}
+
+/** Operator retry for one initial order. Resolve both the accepted receipt and
+ * the captured method on the server. No quote, payment or dispatch is started. */
+export async function repairPaidSandboxActivation(db: Pool, config: StoreConfig, orderRef: string) {
+  if (!await isInitialCheckoutOrder(db, orderRef)) return null;
+  const stockSourceKey = `starter-demo:${config.id}`;
+  const { rows } = await db.query(`SELECT DISTINCT o.id, o.client_id, o.currency_code, i.id AS intent,
+      coalesce(i.external_ref,i.id::text) AS reference, e.source_evidence->>'attemptRef' AS attempt,
+      public.catalog_admission_replay_order_draft(r.idempotency_key,o.client_id,'starter-checkout',
+        coalesce(o.metadata#>>'{catalogAdmissionSubmit,submitDigest}',r.request_fingerprint))#>'{orderDraft,quoteSnapshot}' AS quote
+    FROM public.commerce_orders o
+    JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
+    JOIN public.commerce_order_draft_receipts r ON r.order_id=o.id
+    JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+    JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id
+    WHERE o.id=$1 AND o.status IN ('paid','fulfillment_pending','fulfilled') AND a.state IN ('provisional','active')
+      AND i.status='settled' AND i.channel_key='sandbox' AND e.state='settled' AND e.outcome='captured'
+      AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL
+      AND (o.metadata#>>'{catalogAdmissionSubmit,ownerNamespace}'=$2 OR
+        (NOT o.metadata ? 'catalogAdmissionSubmit' AND EXISTS (SELECT 1 FROM public.fulfillment_inventory_reservations f
+          WHERE f.purchase_order_id=o.id AND f.source_key=$2)))`, [orderRef, stockSourceKey]);
+  const order = rows[0];
+  if (rows.length !== 1 || !order?.quote || !isAcceptedSubscriptionPurchase(order.quote)) return null;
+  const attempt = await createPostgresSandboxPaymentSimulator(db, config.purchase.sandbox)
+    .readAttempt({ settlementIntentId: order.intent });
+  if (attempt?.state !== 'captured' || attempt.id !== order.attempt || attempt.orderId !== order.id) return null;
+  return createInitialPurchaseActivation(db).activateWithResult({
+    orderId: order.id, clientId: order.client_id, currency: order.currency_code, acceptedQuote: order.quote,
+    capturedReference: order.reference, settlementChannelKey: 'sandbox', methodFacts: attempt.methodFacts,
+    editWindowHours: config.subscriptionCreation.editWindowHours, stockSourceKey, templateId: `starter:${config.id}`,
+  });
+}
+
+// Before renewal schedules, a paid starter promotion kept the accepted notice
+// on the draft but skipped the separate acceptance when attaching the plan.
+// Only project that receipt if the immutable draft and completed purchase agree.
+async function hasLegacyAcquisitionReceipt(db: NativeCheckoutQuery, subscriptionId: string,
+  orderId: string, original: StoredTermsDisclosure) {
+  const prefix = `${ROSCA_DISCLOSURE_VERSION_PREFIX}:`;
+  if (!original.disclosureVersion.startsWith(prefix) || !original.disclosureVersion.slice(prefix.length).trim()
+    || original.disclosureVersion !== original.disclosureVersion.trim() || original.disclosureVersion.length > 128
+    || utf8ByteLength(original.renderedDisclosure) > MAX_DISCLOSURE_BYTES
+    || new Date(original.acceptedAt).toISOString() !== original.acceptedAt) return false;
+  const { rows } = await db.query(`SELECT 1 FROM public.commerce_orders o
+    JOIN public.subscription_activations a ON a.order_id=o.id AND a.client_id=o.client_id
+    JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+    JOIN public.commerce_order_draft_receipts r ON r.order_id=o.id
+    CROSS JOIN LATERAL (SELECT o.metadata#>'{quoteSnapshot,quote,context}' AS context,
+      public.subscription_renewal_purchase_terms(a.subscription_id) AS retained) purchase
+    WHERE a.subscription_id=$1::uuid AND o.id=$2::uuid AND a.state='active'
+      AND o.status IN ('paid','fulfillment_pending','fulfilled') AND i.status='settled' AND i.channel_key='sandbox'
+      AND r.invalidated_at IS NULL AND r.response_payload#>>'{orderDraft,orderId}'='order_'||o.id::text
+      AND r.response_payload#>>'{orderDraft,idempotencyKey}'=r.idempotency_key
+      AND r.response_payload#>'{orderDraft,quoteSnapshot}'=o.metadata->'quoteSnapshot'
+      AND r.request_fingerprint=md5((o.metadata->'quoteSnapshot')::text||'|'||(o.metadata->'orderDraftSnapshot')::text||'|'||o.client_id::text)
+      AND context=o.metadata#>'{orderDraftSnapshot,context}' AND context->>'mode'='subscription'
+      AND NOT (context ? 'purchaseSelection') AND context->'termsDisclosure'=$3::jsonb
+      AND retained->>'acquisitionRef'=context#>>'{acquisitionTerms,sourcePromotionId}'
+      AND retained->'renewalTerms'=context->'starterRenewalTerms'
+      AND jsonb_typeof(retained#>'{renewalTerms,starterPack}')='object'`, [subscriptionId, orderId, JSON.stringify(original)]);
+  return rows.length === 1;
+}
+
+/** Defer a charge when purchase evidence conflicts. Repair a missing legacy receipt only from the accepted draft.
+ * The catalogue also contains imported subscriptions with no starter checkout contract. */
+export async function ensureStarterRenewalEvidence(db: NativeCheckoutQuery, subscriptionId: string) {
+  const { rows: [purchase] } = await db.query(`SELECT a.order_id, a.client_id, a.subscription_id, i.channel_key, t.settlement_channel_key,
+      o.metadata#>'{quoteSnapshot,quote,context,termsDisclosure}' AS disclosure,
+      o.metadata#>'{quoteSnapshot,quote,context,renewalScheduleRevision}' AS schedule,
+      o.metadata#>'{quoteSnapshot,quote,context,renewalLegalRevision}' AS legal,
+      (o.metadata#>'{quoteSnapshot,quote,context}') ?| ARRAY['renewalScheduleRevision','renewalLegalRevision'] AS versioned,
+      ((o.metadata#>'{quoteSnapshot,quote,context}') ? 'termsDisclosure'
+        OR (o.metadata#>'{orderDraftSnapshot,context}') ? 'termsDisclosure') AS has_evidence,
+      o.metadata#>'{quoteSnapshot,quote,taxIncluded}' AS tax_included
+    FROM public.subscription_activations a JOIN public.commerce_orders o ON o.id=a.order_id
+    LEFT JOIN public.commerce_settlement_intents i ON i.order_id=a.order_id
+    LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
+    WHERE a.subscription_id=$1::uuid AND o.metadata#>>'{quoteSnapshot,quote,context,starterRequest}' IS NOT NULL`, [subscriptionId]);
+  if (!purchase) return null;
+  if (!purchase.channel_key || purchase.channel_key !== purchase.settlement_channel_key) return 'starter_subscription_settlement_mismatch';
+  const original = readStoredTermsDisclosure(purchase.disclosure);
+  const issue = disclosureIssue(original, purchase.tax_included === false ? 'net_fixed' : 'gross_fixed',
+    purchase.versioned === true, purchase.schedule, purchase.legal, purchase.has_evidence === true);
+  if (issue || !original) return issue;
+  const identity = { clientId: String(purchase.client_id), orderId: String(purchase.order_id) };
+  let [saved] = await listSubscriptionTermsAcceptances(db, identity);
+  if (!saved && purchase.versioned === false && purchase.tax_included === true
+    && await hasLegacyAcquisitionReceipt(db, subscriptionId, identity.orderId, original)) {
+    saved = await recordSubscriptionTermsAcceptance(db, { ...identity, subscriptionId, ...original });
+  }
+  if (!saved) return 'subscription_disclosure_required';
+  return saved.subscriptionId === purchase.subscription_id
+    && original.disclosureVersion === saved.disclosureVersion && original.renderedDisclosure === saved.renderedDisclosure
+    && original.pricingMode === saved.pricingMode && Date.parse(original.acceptedAt) === Date.parse(saved.acceptedAt)
+    ? null : 'subscription_disclosure_mismatch';
 }
 
 /** Local integration seam until the installed predecessor's API is frozen. */
@@ -126,6 +275,8 @@ export interface AcquisitionRenewalBinding {
   assertAvailable(acceptedQuote?: AcceptedQuoteSnapshot): void;
   activate(input: { orderId: string; acceptedQuote: AcceptedQuoteSnapshot; capturedReference: string;
     editWindowHours?: number;
+    settlementChannelKey?: string;
+    beforeRenewalCompletion?: (subscriptionId: string) => Promise<void>;
     methodFacts: Pick<import('@openlup/platform/subscriptions').NativeRenewalPurchaseFacts,
       'authorizationRef' | 'unattendedChargeAuthorizedAt' | 'payerAccountRef' | 'methodRef' | 'methodEvidenceRef'>; stockSourceKey: string; templateId: string }): Promise<string>;
 }
@@ -136,14 +287,15 @@ export function createAcquisitionRenewalBinding(db: Pool): AcquisitionRenewalBin
     async activate(input) {
       const renewalTerms = retainedQuoteTerms(input.acceptedQuote);
       const quote = input.acceptedQuote.quote;
-      const facts: NativeRenewalPurchaseFacts = { settlementChannelKey: 'sandbox', ...input.methodFacts,
+      if (!input.settlementChannelKey) throw new Error('starter_subscription_channel_required');
+      const facts: NativeRenewalPurchaseFacts = { ...input.methodFacts, settlementChannelKey: input.settlementChannelKey,
         stockSourceKey: input.stockSourceKey, templateId: input.templateId, currency: quote.currency,
         cadenceDays: quote.context!.cadenceDays!, shippingAmountMinor: (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0),
         acquisitionRef: (quote.context as NonNullable<typeof quote.context> & { acquisitionTerms: { sourcePromotionId: string } }).acquisitionTerms.sourcePromotionId,
-        lines: quote.lines.map((line, index) => ({ lineOrdinal: index + 1, sku: line.sku,
-          quantity: line.quantity, unitAmountMinor: line.unitPriceGross.amountMinor })), renewalTerms };
+        lines: renewalLines(input.acceptedQuote), renewalTerms };
       return (await activateNativePurchaseWithRenewal(db, { orderId: input.orderId,
         idempotencyKey: `activate:${input.orderId}`, capturedReference: input.capturedReference, facts,
+        ...(input.beforeRenewalCompletion ? { beforeRenewalCompletion: input.beforeRenewalCompletion } : {}),
         ...(input.editWindowHours === undefined ? {} : { editWindowHours: input.editWindowHours }) })).renewalAttachment;
     },
   };
@@ -163,65 +315,74 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
       clientId?: string;
     },
   ): Promise<{ renewalAttachment: string; subscriptionId: string | null } | undefined> {
+    const selection = acceptedPurchaseSelection(input.acceptedQuote);
     const cadenceDays = await subscriptionHost.readActivationCadenceDays(input.orderId);
+    if (selection && (selection.subscription?.cadenceDays ?? null) !== cadenceDays) throw new Error('starter_quote_refresh_required');
     if (cadenceDays === null) return undefined;
-    if (hasAcquisitionTerms(input.acceptedQuote)) {
-      const { currency: _currency, settlementChannelKey: _channel, pricingMode: _mode, clientId: _clientId, ...acquisitionInput } = input;
-      const renewalAttachment = await renewal.activate(acquisitionInput);
-      return { renewalAttachment, subscriptionId: null };
-    }
+    const payment = (await db.query(`SELECT i.channel_key, o.client_id
+      FROM public.commerce_settlement_intents i JOIN public.commerce_orders o ON o.id=i.order_id
+      WHERE i.order_id=$1::uuid AND i.status='settled' AND coalesce(i.external_ref,i.id::text)=$2`,
+    [input.orderId, input.capturedReference])).rows[0];
+    if (!payment?.channel_key || (input.settlementChannelKey !== undefined && input.settlementChannelKey !== payment.channel_key)
+      || (input.clientId !== undefined && input.clientId !== payment.client_id)) throw new Error('starter_subscription_settlement_mismatch');
     const quote = input.acceptedQuote.quote;
     const quoteContext = quote.context as { shippingTerms?: ShippingTerms; pricingMode?: GovernedPricingMode } | undefined;
-    const shippingTerms = quoteContext?.shippingTerms;
+    const shippingTerms = selection ? parseShippingTerms(quoteContext?.shippingTerms) : quoteContext?.shippingTerms;
+    if (selection && (input.currency !== quote.currency || (shippingTerms && shippingTerms.currency !== quote.currency))) {
+      throw new Error('starter_quote_refresh_required');
+    }
     const explicitPricingMode: GovernedPricingMode | undefined = input.pricingMode
       ?? quoteContext?.pricingMode
       ?? ((quote as { taxIncluded?: boolean }).taxIncluded === false ? 'net_fixed' : undefined);
+    let subscriptionId: string | null = null;
+    // The durable paid attachment stays pending if the accepted evidence cannot be saved.
+    // Replaying the same order retries the immutable record, including after an acknowledgement loss.
+    const beforeRenewalCompletion = async (id: string) => {
+      subscriptionId = id;
+      const context = quote.context as Record<string, unknown> | undefined;
+      const disclosure = readStoredTermsDisclosure(context?.termsDisclosure);
+      const issue = disclosureIssue(disclosure, explicitPricingMode ?? 'gross_fixed',
+        !!context && ('renewalScheduleRevision' in context || 'renewalLegalRevision' in context),
+        context?.renewalScheduleRevision, context?.renewalLegalRevision, !!context && 'termsDisclosure' in context);
+      if (issue) throw new Error(issue);
+      if (!disclosure) return;
+      const saved = await recordSubscriptionTermsAcceptance(db, {
+        ...disclosure, clientId: payment.client_id, orderId: input.orderId, subscriptionId: id,
+      });
+      if (!saved || Date.parse(saved.acceptedAt) !== Date.parse(disclosure.acceptedAt)) throw new Error('subscription_disclosure_mismatch');
+    };
+    if (hasAcquisitionTerms(input.acceptedQuote)) {
+      const renewalAttachment = await renewal.activate({ ...input, settlementChannelKey: payment.channel_key, beforeRenewalCompletion });
+      return { renewalAttachment, subscriptionId };
+    }
+    const lines = renewalLines(input.acceptedQuote, selection);
+    const shippingAmountMinor = selection && shippingTerms
+      ? resolveThresholdShipping(shippingTerms, lines.reduce((sum, line) => sum + line.quantity * line.unitAmountMinor, 0)).grossMinor
+      : (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0);
     const facts: NativeRenewalPurchaseFacts = {
-      settlementChannelKey: input.settlementChannelKey ?? 'sandbox',
       ...input.methodFacts,
+      settlementChannelKey: payment.channel_key,
       stockSourceKey: input.stockSourceKey,
       templateId: input.templateId,
       cadenceDays,
       currency: input.currency,
-      shippingAmountMinor: (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0),
+      shippingAmountMinor,
       acquisitionRef: null,
       renewalTerms: {
         version: 'native.renewal-terms.v1',
         ...(explicitPricingMode ? { pricingMode: explicitPricingMode } : {}),
         ...(shippingTerms === undefined ? {} : { shippingTerms }),
       },
-      lines: quote.lines.map((line, index) => ({
-        lineOrdinal: index + 1,
-        sku: line.sku,
-        quantity: line.quantity,
-        unitAmountMinor: line.unitPriceGross.amountMinor,
-      })),
+      lines,
     };
     const result = await activateNativePurchaseWithRenewal(db, {
       orderId: input.orderId,
       idempotencyKey: `activate:${input.orderId}`,
       capturedReference: input.capturedReference,
-      facts,
+      facts, beforeRenewalCompletion,
       ...(input.editWindowHours === undefined ? {} : { editWindowHours: input.editWindowHours }),
     });
-    const subscriptionId = typeof result.activation.subscriptionId === 'string' ? result.activation.subscriptionId : null;
-    const disclosure = readStoredTermsDisclosure(input.acceptedQuote);
-    if (disclosure && subscriptionId) {
-      const resolvedClientId = input.clientId ?? String(
-        (await db.query('SELECT client_id FROM public.commerce_orders WHERE id = $1::uuid', [input.orderId])).rows[0]?.client_id ?? '',
-      );
-      if (resolvedClientId) {
-        await recordSubscriptionTermsAcceptance(db, {
-          clientId: resolvedClientId,
-          orderId: input.orderId,
-          subscriptionId,
-          disclosureVersion: disclosure.disclosureVersion,
-          renderedDisclosure: disclosure.renderedDisclosure,
-          pricingMode: explicitPricingMode ?? disclosure.pricingMode,
-          acceptedAt: disclosure.acceptedAt,
-        });
-      }
-    }
+    subscriptionId = typeof result.activation.subscriptionId === 'string' ? result.activation.subscriptionId : null;
     return { renewalAttachment: result.renewalAttachment, subscriptionId };
   }
   return {
@@ -249,7 +410,8 @@ export function retainedQuoteTerms(snapshot?: AcceptedQuoteSnapshot): RenewalRet
   const terms = context?.starterRenewalTerms, marker = terms?.starterPack;
   let shipping;
   try { shipping = parseShippingTerms(context?.shippingTerms); } catch { throw new Error('starter_quote_refresh_required'); }
-  if (!quote || context?.mode !== 'subscription' || !context.acquisitionTerms
+  if (!snapshot || !quote || context?.mode !== 'subscription' || !context.acquisitionTerms
+    || acceptedPurchaseSelection(snapshot)?.lines.some(line => line.mode === 'one_time')
     || typeof context.acquisitionTerms.sourcePromotionId !== 'string' || !context.acquisitionTerms.sourcePromotionId
     || terms?.version !== 'native.renewal-terms.v1'
     || canonicalCatalogDraftJson(terms.shippingTerms ?? null) !== canonicalCatalogDraftJson(shipping ?? null)

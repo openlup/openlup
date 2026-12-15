@@ -1,7 +1,7 @@
 import { createReviewRenderer } from '../quote-acceptance.ts';
 import type { PageContext } from '../context.ts';
-import { validateCart } from '../../shared/offer.ts';
-import { routes } from '../../shared/routes.ts';
+import { validateCheckoutCart } from '../../shared/offer.ts';
+import { isPolish, routes } from '../../shared/routes.ts';
 import { append, el, link, button, renderValue } from '../dom.ts';
 import { field, nativeActions, refusal, type FieldSpec } from '../forms.ts';
 import { offerIssues, selectionForPage } from './storefront.ts';
@@ -17,12 +17,13 @@ import {
 
 /** The managed checkout: the form, review and continuation panel render the shared flow's snapshot. */
 export function checkoutPage(context: PageContext): HTMLElement {
+  const pl = isPolish(context.locale);
   const page = el('div', {}, el('h1', {}, context.t('checkout')),
     el('p', { class: 'notice' }, context.t('sandboxOnly')),
     el('p', {}, context.t('demoContact')));
   const cart = context.query.has('line') || context.query.has('mode') ? selectionForPage(context, page) : context.getCart();
   if (cart === null) return page;
-  const result = validateCart(context.config, cart, 'checkout', context.catalogueProducts);
+  const result = validateCheckoutCart(context.config, cart, context.catalogueProducts);
   if (!result.ok) {
     if (context.catalogueSettled === false && result.issues.some(issue => issue.code === 'unknown_sku')) {
       append(page, el('p', { role: 'status' }, context.t('loading')));
@@ -60,13 +61,16 @@ export function checkoutPage(context: PageContext): HTMLElement {
     { name: 'line2', anchor: checkoutFieldAnchors.line2, maxLength: context.config.purchase.inputLimits.text, label: 'address2', required: false },
     { name: 'city', anchor: checkoutFieldAnchors.city, maxLength: context.config.purchase.inputLimits.text, label: 'city', value: context.t('demoCity') },
     ...(context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive'
-      ? [{ name: 'subdivisionCode', anchor: checkoutFieldAnchors.subdivisionCode, label: { label: context.locale === 'pl' ? 'Stan / region' : 'State' },
+      ? [{ name: 'subdivisionCode', anchor: checkoutFieldAnchors.subdivisionCode, label: { label: pl ? 'Stan / region' : 'State' },
           maxLength: 16, pattern: '^[A-Z0-9-]{1,16}$',
           value: context.config.purchase.taxExclusive?.registeredSubdivisions[0] ?? 'NY',
           required: context.config.market.country === 'US' }]
       : []),
     { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', value: context.config.market.country === 'US' ? '10001' : '00-001' },
-    { name: 'termsAccepted', anchor: checkoutFieldAnchors.termsAccepted, label: 'termsAccept', type: 'checkbox', required: false },
+    { name: 'termsAccepted', anchor: checkoutFieldAnchors.termsAccepted, label: isSubscription ? {
+      label: pl ? 'Zgadzam się na automatyczne obciążenia według powyższych warunków.'
+        : 'I authorize automatic renewal charges on the terms shown above.',
+    } : 'termsAccept', type: 'checkbox', required: false },
   ];
   const controls = new Map<string, HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>();
   for (const spec of fields) {
@@ -79,6 +83,9 @@ export function checkoutPage(context: PageContext): HTMLElement {
   append(form, el('div', { class: 'actions' }, submit), output);
   const termsWrapper = controls.get('termsAccepted')?.closest('.field');
   if (termsWrapper) form.insertBefore(disclosureBox, termsWrapper);
+  if (isSubscription) submit.parentElement?.before(el('p', { class: 'small' },
+    pl ? 'Składając zamówienie, akceptujesz ' : 'By placing the order you agree to the ',
+    link(pl ? 'regulamin sklepu' : 'store terms', routes.terms[context.locale])));
   review.attach(form);
 
   /** The buyer's details as the form holds them. */

@@ -123,8 +123,13 @@ export const customerAccountV2SubscriptionSchema = z
   })
   .strict();
 
+const purchaseModeSchema = z.enum(["one_time", "subscription"]);
+const purchaseLineKeySchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+
 export const customerOrderLineSchema = z
   .object({
+    lineKey: purchaseLineKeySchema.optional(),
+    purchaseMode: purchaseModeSchema.optional(),
     lineId: uuidSchema,
     skuId: uuidSchema.nullable(),
     title: z.string().min(1).max(240),
@@ -179,6 +184,12 @@ export const customerOrderFulfillmentSummarySchema = z
 
 export const customerOrderSummarySchema = z
   .object({
+    purchaseLines: z.array(z.object({
+      lineKey: purchaseLineKeySchema,
+      sku: z.string().min(1),
+      quantity: z.number().int().positive(),
+      mode: purchaseModeSchema,
+    }).strict()).optional(),
     orderId: uuidSchema,
     orderRef: z.string().regex(/^order_[a-z0-9-]+$/),
     orderNumber: z.string().max(80).nullable(),

@@ -271,7 +271,7 @@ export async function withOccupiedRenewalPrefix(work: (target: {
   });
 }
 
-export async function purchase(captured = true, declared = true, paidAt = at, target = { connectionString: runtimeUrl, db: runtime }) {
+export async function purchase(captured = true, declared = true, paidAt = at, target = { connectionString: runtimeUrl, db: runtime }, cadenceDays = 28) {
   const accounts = identity.createPostgresAccountLinkStore({ connectionString: target.connectionString });
   let clientId: string;
   try { clientId = (await accounts.createAccount({ email: `${randomUUID()}@example.invalid`, principalId: randomUUID(), acquisitionSource: "fixture", lifecycleStage: "customer" })).id; }
@@ -282,7 +282,7 @@ export async function purchase(captured = true, declared = true, paidAt = at, ta
       lines: [{ sku: "G7-REFILL", productSlug: "g7-refill", quantity: 2, unitPriceGross: money(100), lineSubtotalGross: money(200),
         tax: { included: true, country: "ZZ", category: "standard", vatRateBps: 0, legalBasis: "Synthetic test tax",
           netAmount: money(200), vatAmount: money(0), grossAmount: money(200) } }],
-      discounts: [], context: { mode: "subscription", cadenceDays: 28, promoCodes: [] },
+      discounts: [], context: { mode: "subscription", cadenceDays, promoCodes: [] },
       subtotalGross: money(200), discountTotalGross: money(0), shippingGross: money(0), shippingDiscountGross: money(0),
       totalGross: money(200), netTotal: money(200), taxTotal: money(0) } } }, { clientId });
   const orderId = String(made.orderDraft.orderId).replace(/^order_/, "");
@@ -292,7 +292,7 @@ export async function purchase(captured = true, declared = true, paidAt = at, ta
     { settlementIntentId: intent.settlement.id, key, at: paidAt })).toMatchObject({ status: 200 });
   await destinations.createPostgresDestinationPort(target.db).registerOrder({ idempotencyKey: `destination:${key}`, orderId,
     address: { recipientName: "Synthetic recipient", line1: "Synthetic street 1", city: "Fixture", postalCode: "00000", country: "ZZ" }, now: at });
-  if (declared) await rpc("subscription_declare_provisional_activation", [`declare:${key}`, orderId, 28, at], target.db);
+  if (declared) await rpc("subscription_declare_provisional_activation", [`declare:${key}`, orderId, cadenceDays, at], target.db);
   const settled = (await target.db.query("SELECT external_ref,id FROM public.commerce_settlement_intents WHERE id=$1", [intent.settlement.id])).rows[0];
   return { orderId, clientId, capturedReference: settled.external_ref ?? settled.id, idempotencyKey: `activate:${key}` };
 }

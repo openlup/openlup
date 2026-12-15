@@ -34,6 +34,9 @@ export function createNativeSubscriptionBinding(input: {
   /** Explicit provider lifecycle selection; the default sandbox binding stays separate. */
   providerLifecycle?: { failureHandoff: AutomaticRenewalRunDeps["failureHandoff"]; settlement: RenewalSettlementPort };
   policy: AutomaticRenewalRunDeps["policy"];
+  /** Optional host check for the original purchase before any fresh charge.
+   * Return a safe reason code to defer. Prepared attempts still reconcile. */
+  initialPurchaseIssue?: (subscriptionId: string) => Promise<string | null>;
   /** Optional dynamic tax resolver for net_fixed renewals. */
   dynamicTax?: RenewalDynamicTaxPort;
   retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence">;
@@ -50,19 +53,35 @@ export function createNativeSubscriptionBinding(input: {
   }
   const schema = nativeSubscriptionSchema(input.catalogue);
   const native = createPostgresRenewalStore(input.executor, input.codec, input.withTransaction);
-  const store = withNativeDeliveryAlignmentRenewalAdmission({ ...native,
+  const aligned = withNativeDeliveryAlignmentRenewalAdmission({ ...native,
     async buildCycleSnapshots(schedule) {
       const snapshot = await native.buildCycleSnapshots(schedule);
       correlatedLogicalCycle(snapshot); // Refuse ambiguous history before prepare or provider execution.
       return snapshot;
     },
   }, input.executor, input.now);
+  const checkPurchase = input.initialPurchaseIssue;
+  const store: typeof aligned = !checkPurchase ? aligned : {
+    ...aligned,
+    async admitDeliveryAlignment(schedule) {
+      const admission = await aligned.admitDeliveryAlignment(schedule);
+      if (!admission.allowed) return admission;
+      const reason = await checkPurchase(schedule.subscriptionId);
+      return reason ? { allowed: false, state: "purchase", reason, deferred: true } : admission;
+    },
+  };
   const stock = createPostgresStockWaitStore({ ...input, codec: input.codec });
   const stockScheduler = createPostgresStockWaitScheduler(input);
   const lifecycle = input.providerLifecycle ?? createPostgresRetryLifecycleBinding({ ...input, retryCadence: input.retry.retryCadence,
     correlate: (wire) => input.codec.decode(wire).cycle,
   });
   const retry = createNativeRetryDriver({ ...input, ...input.retry,
+    // The retry driver only reads a mandate when preparing a new attempt.
+    async readFrozenMandate(snapshot) {
+      const issue = await checkPurchase?.(snapshot.subscriptionId);
+      if (issue) throw new Error(issue);
+      return input.retry.readFrozenMandate(snapshot);
+    },
     decode: input.codec.decode, validateInput: input.policy.validateInput, classifyFailure: input.policy.classifyFailure,
   });
   const capabilities: SubscriptionCapabilities = Object.freeze({ ...NATIVE_SUBSCRIPTION_CAPABILITIES, stockRecovery: "selected",

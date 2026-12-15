@@ -99,7 +99,7 @@ const shippingScript = String.raw`
       config.offer.freeShippingFromMinor=threshold;
       const view=(await call('offer.validate',input)).value;
       assert.equal(view.shippingMinor,shipping,'shipping_boundary');assert.equal(view.totalMinor,4497+shipping);
-      const made=(await call('checkout.create',{...input,quoteAcceptance:view.quoteAcceptance,expectedTotal:view.expectedTotal})).value;
+      const made=(await call('checkout.create',{...input,...view.renewalNotice,quoteAcceptance:view.quoteAcceptance,expectedTotal:view.expectedTotal})).value;
       assert.equal(made.total.amountMinor,view.totalMinor);
       assert.deepEqual(await money(made.orderRef),{total:view.totalMinor,products:4497,shipping,charges:shipping?1:0});
     }
@@ -125,7 +125,7 @@ const shippingScript = String.raw`
     assert.equal(view.subtotalMinor,4260);assert.ok(view.subtotalMinor>=4000);
     assert.ok(view.subtotalMinor-view.discountMinor<4000);assert.equal(view.shippingMinor,640);
     assert.equal(view.secondTotalMinor,3958+640);
-    const made=(await call('checkout.create',{...subscription,quoteAcceptance:view.quoteAcceptance,expectedTotal:view.expectedTotal})).value;
+    const made=(await call('checkout.create',{...subscription,...view.renewalNotice,quoteAcceptance:view.quoteAcceptance,expectedTotal:view.expectedTotal})).value;
     assert.equal(made.total.amountMinor,view.totalMinor);
     assert.deepEqual(await money(made.orderRef),{total:view.totalMinor,products:view.subtotalMinor-view.discountMinor,shipping:640,charges:1});
     const agreement=view.quote.quote.context.shippingTerms;
@@ -157,7 +157,7 @@ const shippingScript = String.raw`
     const ordinary={...subscription,cart:{...subscription.cart,lines:[{sku:cart.lines[0].sku,quantity:1}]}};
     const ordinaryView=(await call('offer.validate',ordinary)).value;assert.equal(ordinaryView.acquisitionTerms,undefined);
     await requireTotal(ordinary);
-    const ordinaryOrder=(await call('checkout.create',{...ordinary,expectedTotal:ordinaryView.expectedTotal})).value;
+    const ordinaryOrder=(await call('checkout.create',{...ordinary,...ordinaryView.renewalNotice,expectedTotal:ordinaryView.expectedTotal})).value;
     config.offer.shippingMinor=19;config.offer.freeShippingFromMinor=0;
     assert.equal((await call('payment.simulate',{orderRef:ordinaryOrder.orderRef,token:ordinaryOrder.token,outcome:'captured'})).value.renewalAttachment,'complete');
     const ordinaryTerms=(await owner.query('SELECT subscription_id,purchase_facts FROM public.subscription_renewal_attachments WHERE order_id=$1',[ordinaryOrder.orderRef])).rows[0];
@@ -303,7 +303,7 @@ const bundleProof = String.raw`
       email:'derived-bundle@example.test',firstName:'Example',lastName:'Buyer',phone:'00000',line1:'1 Example Lane',city:'Example',postalCode:'00000',
       cart:subscription,acquisitionCapability:'subscription-acquisition.v1'};
     const quoted = await call('offer.validate',buyer);
-    const made = await call('checkout.create',{...buyer,quoteAcceptance:quoted.quoteAcceptance,expectedTotal:quoted.expectedTotal});
+    const made = await call('checkout.create',{...buyer,...quoted.renewalNotice,quoteAcceptance:quoted.quoteAcceptance,expectedTotal:quoted.expectedTotal});
     const {total,metadata} = (await owner.query('SELECT total_amount_minor::int AS total,metadata FROM public.commerce_orders WHERE id=$1',
       [made.orderRef])).rows[0];
     const [saved] = metadata.orderDraftSnapshot.lines;
@@ -611,7 +611,11 @@ function runQuoteProof({ configuration, multiSize, ownerUrl, runtimeUrl }: Await
           cart,acquisitionCapability:'subscription-acquisition.v1'};
         const quote=async(payload)=>{const response=(await call('offer.validate',payload)).body;assert.equal(response.ok,true,response.code);assert.equal(JSON.stringify(response).includes('starterRenewalTerms'),false);return response.value;};
         const observed=await quote(input);assert.ok(observed.discountMinor>0);
-        const accepted={...input,quoteAcceptance:observed.quoteAcceptance,expectedTotal:observed.expectedTotal};
+        const accepted={...input,...observed.renewalNotice,quoteAcceptance:observed.quoteAcceptance,expectedTotal:observed.expectedTotal};
+        assert.equal(observed.renewalSchedule.version,1);
+        assert.match(observed.renewalNotice.renderedDisclosure,/second charge/i);
+        await refused('checkout.create',{...input,expectedTotal:observed.expectedTotal,quoteAcceptance:observed.quoteAcceptance},'subscription_disclosure_required');
+        await refused('checkout.create',{...accepted,renderedDisclosure:accepted.renderedDisclosure+'!'},'subscription_disclosure_mismatch');
         const incapable={...input};delete incapable.acquisitionCapability;
         await refused('offer.validate',incapable,'acquisition_terms_capability_required');
         await refused('checkout.create',incapable,'acquisition_terms_capability_required');
@@ -672,7 +676,7 @@ function runQuoteProof({ configuration, multiSize, ownerUrl, runtimeUrl }: Await
         const challenge=messages.filter(message=>message.email===linkedEmail).at(-1);assert.ok(challenge);
         assert.equal((await call('auth.verify',{token:challenge.token})).body.ok,true);
         const linked={...input,email:linkedEmail};const linkedQuote=await quote(linked);assert.ok(linkedQuote.discountMinor>0);
-        const second=(await call('checkout.create',{...linked,quoteAcceptance:linkedQuote.quoteAcceptance,expectedTotal:linkedQuote.expectedTotal})).body;
+        const second=(await call('checkout.create',{...linked,...linkedQuote.renewalNotice,quoteAcceptance:linkedQuote.quoteAcceptance,expectedTotal:linkedQuote.expectedTotal})).body;
         assert.equal(second.ok,true,second.code);assert.equal(/"(?:linked|created|clientId|principalId|email|account)"/.test(JSON.stringify(second)),false);
         const secondPaid=(await call('payment.simulate',{orderRef:second.value.orderRef,token:second.value.token,outcome:'captured'})).body;
         assert.equal(secondPaid.ok,true,secondPaid.code);assert.equal(secondPaid.value.renewalAttachment,'complete');
@@ -1296,7 +1300,138 @@ describe.sequential('installed quote proofs', () => {
     });
   });
 
-  it('checks out and replays the installed derived quote without a stored subscription price', async () => {
+  it.each([
+    { scenario: 'mixed recovery around settlement and activation', promotion: undefined },
+    { scenario: 'Dawn + Noon, 56 then 28 days', promotion: { units: 1, days: 56, today: 6384, second: 7392, regular: 7970 } },
+    { scenario: 'three of each, 56 then 28 days', promotion: { units: 3, days: 56, today: 19152, second: 22176, regular: 23910 } },
+    { scenario: 'Dawn + Noon, 28 days', promotion: { units: 1, days: 28, today: 6384, second: 7392, regular: 7970 } },
+  ])('handles $scenario through the installed host', async ({ promotion }) => {
+    const { runPurchaseProof } = await import('./neutralStorePurchaseProof.js');
+    const database = clonedQuoteCaseFixture('supplements', false);
+    try {
+      const { ownerUrl, runtimeUrl } = await database.setup();
+      runPurchaseProof({ consumer, ownerUrl, runtimeUrl, scenarioHelper, ...(promotion ? { promotion } : {}) });
+    } finally { await database.teardown(); }
+  }, 60_000);
+
+  it('recovers the original gross v1 acquisition acceptance once before the next renewal', async () => {
+    const database = clonedQuoteCaseFixture('supplements', false);
+    try {
+      const { ownerUrl, runtimeUrl } = await database.setup();
+      const script = String.raw`
+        import assert from 'node:assert/strict';
+        import pg from 'pg';
+        import { bindScenarioServer } from ${JSON.stringify(scenarioHelper)};
+        import { applyDemoSeed } from './application/installation/install.ts';
+        import { composeNativeBindings } from './application/host/native-composition.ts';
+        import { createOriginPolicy } from './application/host/origin-policy.ts';
+        import { configurations } from './application/owned/store.config.ts';
+        import { ensureStarterRenewalEvidence } from './application/host/acquisition-predecessors.ts';
+        import { runScheduledRenewal } from './application/host/scheduled-renewal.ts';
+        const owner = new pg.Pool({ connectionString: fixture.ownerUrl });
+        const runtime = new pg.Pool({ connectionString: fixture.runtimeUrl });
+        const { server, base, port } = await bindScenarioServer();
+        const { createApplication } = await import('./application/host/server.ts');
+        const query = pg.Client.prototype.query;
+        let bindings;
+        try {
+          const config = configurations.supplements;
+          config.renewal.enabled = true;
+          config.renewal.sandbox.initial = 'succeeded';
+          await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime', close: async () => {} });
+          bindings = await composeNativeBindings(fixture.runtimeUrl, createOriginPolicy(config, port), config, { current: 'fixture-only-acceptance-key-00000000000000' });
+          server.on('request', createApplication(bindings).listeners('request')[0]);
+          const call = async (operation, body) => {
+            const response = await fetch(base + '/api/actions/' + operation, { method: 'POST', headers: {
+              Origin: base, 'Content-Type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': crypto.randomUUID(),
+            }, body: JSON.stringify(body) });
+            const result = await response.json();
+            assert.equal(result.ok, true, result.code);
+            return result.value;
+          };
+          const buyer = { locale: 'en', configuration: config.id, email: 'legacy@example.test', country: config.market.country,
+            termsAccepted: true, termsRevision: config.legal.revision, acquisitionCapability: 'subscription-acquisition.v1',
+            firstName: 'Example', lastName: 'Buyer', phone: '00000', line1: '1 Example Lane', city: 'Example', postalCode: '00000',
+            cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: 56,
+              lines: ['ASTER-DAWN-60', 'ASTER-NOON-60'].map(sku => ({ sku, quantity: 1 })) } };
+          const purchaseFor = async input => {
+            const view = await call('offer.validate', input);
+            const { orderRef, token } = await call('checkout.create', { ...input, ...view.renewalNotice,
+              quoteAcceptance: view.quoteAcceptance, expectedTotal: view.expectedTotal });
+            assert.equal((await call('payment.simulate', { orderRef, token, outcome: 'captured' })).renewalAttachment, 'complete');
+            const { rows: [purchase] } = await owner.query("SELECT o.id, o.metadata, s.id AS subscription, s.next_cycle_at AS due " +
+              "FROM public.commerce_orders o JOIN public.subscription_activations a ON a.order_id=o.id " +
+              "JOIN public.subscriptions s ON s.id=a.subscription_id WHERE o.id=$1", [orderRef]);
+            // Reproduce an active paid subscription with no secondary acceptance.
+            assert.equal((await owner.query("DELETE FROM public.subscription_terms_acceptances WHERE order_id=$1", [orderRef])).rowCount, 1);
+            return purchase;
+          };
+          // Use the previous starter's input to the native writer so the real draft
+          // receipt and both immutable snapshots carry the same original notice.
+          pg.Client.prototype.query = function (sql, ...args) {
+            if (typeof sql === 'string' && sql.includes('SELECT public.commerce_create_promoted_order_draft_with_outbox(')) {
+              const values = args[0], snapshot = JSON.parse(values[1]), draft = JSON.parse(values[2]);
+              const context = snapshot.quote.context;
+              delete context.renewalScheduleRevision;
+              delete context.renewalLegalRevision;
+              context.termsDisclosure.disclosureVersion = 'rosca-arl-v1:legacy';
+              context.termsDisclosure.renderedDisclosure = 'Automatic renewal terms: your subscription renews automatically every 56 days until canceled. Recurring total: XTS 63.84 (taxes included). You authorize recurring charges until you cancel online anytime before your next charge at /account#subscriptions.';
+              values[1] = JSON.stringify(snapshot);
+              values[2] = JSON.stringify({ ...draft, context });
+            }
+            return query.call(this, sql, ...args);
+          };
+          const { id, metadata, subscription, due } = await purchaseFor(buyer);
+          pg.Client.prototype.query = query;
+          const check = () => ensureStarterRenewalEvidence(runtime, subscription);
+          const receipts = async () => (await owner.query("SELECT subscription_id, disclosure_version, rendered_disclosure, pricing_mode, accepted_at FROM public.subscription_terms_acceptances WHERE order_id=$1", [id])).rows;
+          const context = metadata.quoteSnapshot.quote.context;
+          assert.ok(context.acquisitionTerms.sourcePromotionId);
+          const original = context.termsDisclosure;
+          assert.equal(original.disclosureVersion, 'rosca-arl-v1:legacy');
+          await owner.query("UPDATE public.commerce_orders SET metadata=jsonb_set(metadata,'{quoteSnapshot,quote,context,termsDisclosure,renderedDisclosure}',to_jsonb('changed'::text)) WHERE id=$1", [id]);
+          assert.equal(await check(), 'subscription_disclosure_required', 'a conflicting draft receipt must defer the charge');
+          assert.deepEqual(await receipts(), []);
+          await owner.query("UPDATE public.commerce_orders SET metadata=metadata #- '{quoteSnapshot,quote,context,termsDisclosure}' WHERE id=$1", [id]);
+          assert.equal(await check(), 'subscription_disclosure_required');
+          assert.deepEqual(await receipts(), []);
+          await owner.query("UPDATE public.commerce_orders SET metadata=$2 WHERE id=$1", [id, metadata]);
+          assert.deepEqual(await Promise.all([check(), check()]), [null, null]);
+          assert.deepEqual(await receipts(), [{ subscription_id: subscription, disclosure_version: original.disclosureVersion,
+            rendered_disclosure: original.renderedDisclosure, pricing_mode: original.pricingMode, accepted_at: new Date(original.acceptedAt) }]);
+          const run = async () => (await runScheduledRenewal(fixture.runtimeUrl, config, {
+            now: () => new Date(+due + 1000).toISOString(), diagnostics: true,
+          })).diagnostics;
+          assert.equal((await run()).updated, 1);
+          assert.equal((await run()).state, 'idle');
+          assert.equal((await receipts()).length, 1);
+          const renewal = await owner.query("SELECT i.amount_minor::int AS amount FROM public.subscription_cycles c " +
+            "JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id JOIN public.commerce_settlement_intents i ON i.order_id=o.id " +
+            "WHERE c.subscription_id=$1 AND c.scheduled_at=$2 AND i.status='settled'", [subscription, due]);
+          assert.deepEqual(renewal.rows, [{ amount: 7392 }]);
+          await owner.query("UPDATE public.subscription_terms_acceptances SET accepted_at=accepted_at+interval '1 second' WHERE order_id=$1", [id]);
+          const conflict = await receipts();
+          assert.equal(await check(), 'subscription_disclosure_mismatch');
+          assert.deepEqual(await receipts(), conflict);
+
+          const current = await purchaseFor({ ...buyer, email: 'current@example.test' });
+          assert.ok(current.metadata.quoteSnapshot.quote.context.renewalScheduleRevision);
+          assert.equal(await ensureStarterRenewalEvidence(runtime, current.subscription), 'subscription_disclosure_required');
+          assert.equal((await owner.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1", [current.id])).rowCount, 0);
+        } finally {
+          pg.Client.prototype.query = query;
+          server.close();
+          await Promise.all([bindings?.close(), owner.end(), runtime.end()]);
+        }
+      `;
+      execFileSync(process.execPath, ['--input-type=module', '-', '--configuration', 'supplements'], {
+        cwd: consumer, input: 'const fixture = ' + JSON.stringify({ ownerUrl, runtimeUrl }) + ';\n' + script,
+        stdio: ['pipe', 'pipe', 'inherit'], timeout: 20_000,
+      });
+    } finally { await database.teardown(); }
+  }, 60_000);
+
+  it.each([1, 2])('checks out and replays the installed derived quote without a stored subscription price (cart v%i)', async version => {
     const database = clonedQuoteCaseFixture('coffee', false);
     try {
       const { ownerUrl, runtimeUrl } = await database.setup();
@@ -1312,19 +1447,47 @@ describe.sequential('installed quote proofs', () => {
         import {createOriginPolicy} from './application/host/origin-policy.ts';
         const config = configurations.coffee;
         config.offer.products[0].unitPrice.amountMinor = 1499;
+        if (fixture.version === 2) {
+          config.offer.products[1].unitPrice.amountMinor = 1499;
+          config.offer.purchaseSelectionVersion = 2;
+          config.quote.acquisition.enabled = false;
+          config.offer.freeShippingFromMinor = 3000;
+          config.renewal.enabled = true;
+          config.renewal.sandbox.initial = 'succeeded';
+        }
         const owner = new pg.Pool({connectionString:fixture.ownerUrl});
         const runtime = new pg.Pool({connectionString:fixture.runtimeUrl});
         try {
           await applyDemoSeed(config,{connection:owner,installRole:'postgres',runtimeRole:'starter_runtime',close:async()=>{}});
           assert.equal((await owner.query("SELECT id FROM public.price_entries WHERE mode IN ('subscription','any')")).rowCount,0);
           const sku=config.offer.products[0].sku;
-          const cart={schemaVersion:1,configuration:config.id,mode:'subscription',cadenceDays:config.offer.defaultCadenceDays,lines:[{sku,quantity:3}]};
+          const cart=fixture.version === 1
+            ? {schemaVersion:1,configuration:config.id,mode:'subscription',cadenceDays:config.offer.defaultCadenceDays,lines:[{sku,quantity:3}]}
+            : {schemaVersion:2,configuration:config.id,subscription:{offerVersion:'classic',cadenceDays:config.offer.defaultCadenceDays},
+              lines:[{sku,lineKey:'a',mode:'subscription',quantity:1},{sku,lineKey:'b',mode:'one_time',quantity:1},
+                {sku:config.offer.products[1].sku,lineKey:'c',mode:'one_time',quantity:1}]};
           const input={locale:'en',configuration:config.id,country:config.market.country,termsAccepted:true,termsRevision:config.legal.revision,
             email:'derived-quote@example.test',firstName:'Example',lastName:'Buyer',phone:'00000',line1:'1 Example Lane',city:'Example',postalCode:'00000',
             cart,acquisitionCapability:'subscription-acquisition.v1'};
           const keyring={current:'fixture-only-acceptance-key-00000000000000'};
           const quotes=createNativeQuoteService(runtime,installedAcquisitionPredecessors(),keyring);
           const observed=await quotes.quote(input,{config,actor:{customerRef:null,operatorRef:null},commandKey:crypto.randomUUID()});
+          if (fixture.version === 2) {
+            for (const mode of ['one_time','subscription']) {
+              const subscribe=mode==='subscription';
+              const original={schemaVersion:1,configuration:config.id,mode,
+                cadenceDays:subscribe?cart.subscription.cadenceDays:null,lines:[{sku,quantity:1}]};
+              const keyed={schemaVersion:2,configuration:config.id,lines:[{lineKey:'a',sku,quantity:1,mode}],
+                ...(subscribe?{subscription:cart.subscription}:{})};
+              const view=async selection=>{
+                const result=await quotes.quote({...input,cart:selection},{config,actor:{customerRef:null,operatorRef:null},commandKey:crypto.randomUUID()});
+                const value=result.projection;
+                return [value.mode,value.cadenceDays,value.currency,value.totalMinor,value.shippingMinor,
+                  value.renewalSchedule?.nextTotalMinor,value.renewalSchedule?.regularTotalMinor];
+              };
+              assert.deepEqual(await view(keyed),await view(original));
+            }
+          }
           const quoted=observed.snapshot.quote.lines[0];
           const price=(await owner.query("SELECT e.id AS base,p.id AS revision,p.digest FROM public.price_entries e JOIN public.catalog_skus s ON s.id=e.variant_id JOIN public.subscription_price_policy_revisions p ON p.price_list_id=e.price_list_id WHERE s.sku=$1 AND e.mode='one_time' AND e.min_qty=1",[sku])).rows;
           const evidence=line=>[line.catalogFacts.basePriceEntryId,line.catalogFacts.policyRevisionId,line.catalogFacts.policyDigest,line.unitPriceGross.amountMinor];
@@ -1341,7 +1504,30 @@ describe.sequential('installed quote proofs', () => {
             })).json();
             const checked=await call('offer.validate',input);
             assert.equal(checked.ok,true,checked.code);
-            const accepted={...input,quoteAcceptance:checked.value.quoteAcceptance,expectedTotal:checked.value.expectedTotal};
+            const accepted={...input,...checked.value.renewalNotice,quoteAcceptance:checked.value.quoteAcceptance,expectedTotal:checked.value.expectedTotal};
+            if (fixture.version === 2) {
+              assert.equal(checked.value.totalMinor,4418);
+              assert.equal(checked.value.shippingMinor,0);
+              assert.equal(checked.value.renewalSchedule.nextTotalMinor,2060);
+              assert.equal(checked.value.renewalSchedule.regularTotalMinor,2060);
+              assert.deepEqual(checked.value.lines.map(line=>[line.lineKey,line.mode,line.unitMinor]),
+                [['a','subscription',1420],['b','one_time',1499],['c','one_time',1499]]);
+              const pair={...cart,lines:[cart.lines[0],cart.lines[2]]};
+              const first=await call('offer.validate',{...input,cart:pair});
+              assert.equal(first.ok,true,first.code);
+              for(const [prior,changed] of [
+                [checked.value,{...cart,lines:cart.lines.map((line,i)=>i===0?{...line,lineKey:'z'}:line)}],
+                [first.value,{...pair,lines:pair.lines.map((line,i)=>({...line,mode:i===0?'one_time':'subscription'}))}],
+              ]) {
+                const revised=await call('offer.validate',{...input,cart:changed});
+                assert.equal(revised.ok,true,revised.code);
+                assert.deepEqual(revised.value.expectedTotal,prior.expectedTotal);
+                const stale=await call('checkout.create',{...input,cart:changed,...revised.value.renewalNotice,
+                  quoteAcceptance:prior.quoteAcceptance,expectedTotal:prior.expectedTotal});
+                assert.equal(stale.code,'starter_quote_refresh_required');
+              }
+              assert.equal((await owner.query("SELECT id FROM public.commerce_orders")).rowCount,0);
+            }
             const key=crypto.randomUUID();
             const made=await call('checkout.create',accepted,key);
             assert.equal(made.ok,true,made.code);
@@ -1350,7 +1536,7 @@ describe.sequential('installed quote proofs', () => {
             const retained=saved.quoteSnapshot.quote.lines[0];
             assert.deepEqual(evidence(retained),evidence(quoted));
             assert.deepEqual(saved.orderDraftSnapshot.lines[0].catalogFacts,retained.catalogFacts);
-            assert.equal(saved.orderDraftSnapshot.lines[0].lineSubtotalGross.amountMinor,4260);
+            assert.equal(saved.orderDraftSnapshot.lines[0].lineSubtotalGross.amountMinor,fixture.version === 1 ? 4260 : 1420);
             const receipts=async()=>(await owner.query("SELECT response_payload::text FROM public.commerce_order_draft_receipts WHERE order_id=$1",[made.value.orderRef])).rows;
             const beforeReplay=await receipts();
             assert.equal(beforeReplay.length,1);
@@ -1359,12 +1545,40 @@ describe.sequential('installed quote proofs', () => {
             assert.equal(replay.replayed,true);
             assert.equal(replay.value.orderRef,made.value.orderRef);
             assert.deepEqual(await receipts(),beforeReplay);
+            if(fixture.version === 2) {
+              assert.deepEqual(saved.orderDraftSnapshot.context.purchaseSelection,cart);
+              assert.deepEqual(saved.quoteSnapshot.quote.context.purchaseSelection,cart);
+              // Closing new v2 purchases must not strand an already accepted, unpaid order.
+              delete config.offer.purchaseSelectionVersion;
+              const paid=await call('payment.simulate',{orderRef:made.value.orderRef,token:made.value.token,outcome:'captured'});
+              assert.equal(paid.ok,true,paid.code);
+              assert.equal(paid.value.status,'paid');
+              const attachment=(await owner.query('SELECT subscription_id,purchase_facts,completed_at FROM public.subscription_renewal_attachments WHERE order_id=$1',[made.value.orderRef])).rows[0];
+              assert.ok(attachment.completed_at);
+              assert.deepEqual(attachment.purchase_facts.lines,[{lineOrdinal:1,sku,quantity:1,unitAmountMinor:1420}]);
+              const {runScheduledRenewal}=await import('./application/host/scheduled-renewal.ts');
+              const sub=attachment.subscription_id;
+              const next=async()=>(await owner.query('SELECT next_cycle_at FROM public.subscriptions WHERE id=$1',[sub])).rows[0].next_cycle_at;
+              for(const cycle of [2,3]){
+                const now=new Date((await next()).getTime()+1000).toISOString();
+                const run=async()=>(await runScheduledRenewal(fixture.runtimeUrl, config, {now:()=>now,diagnostics:true})).diagnostics;
+                const processed=await run();
+                assert.equal(processed.updated,1,JSON.stringify(processed));
+                assert.equal((await run()).state,'idle');
+                const rows=(await owner.query("SELECT k.sku,l.quantity,i.amount_minor::integer AS total FROM public.subscription_cycles c JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id JOIN public.commerce_settlement_intents i ON i.order_id=o.id JOIN public.commerce_order_items l ON l.order_id=o.id JOIN public.catalog_skus k ON k.id=l.sku_id WHERE c.subscription_id=$1 AND o.id<>$2 AND i.status='settled'",[sub,made.value.orderRef])).rows;
+                assert.deepEqual(rows,Array.from({length:cycle-1},()=>({sku,quantity:1,total:2060})));
+              }
+              const old=await call('checkout.create',accepted,key);
+              assert.equal(old.replayed,true);
+              assert.equal(old.value.orderRef,made.value.orderRef);
+              assert.equal((await call('offer.validate',input)).code,'purchase_mode_unavailable');
+            }
           } finally {await new Promise(resolve=>{server.close(resolve);server.closeIdleConnections();});await bindings.close();}
         } finally {await runtime.end();await owner.end();}
       `;
       try {
         execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-', '--configuration', 'coffee'], {
-          cwd: consumer, input: `const fixture = ${JSON.stringify({ ownerUrl, runtimeUrl })};\n${script}`, stdio: 'pipe', timeout: 20_000,
+          cwd: consumer, input: `const fixture = ${JSON.stringify({ ownerUrl, runtimeUrl, version })};\n${script}`, stdio: 'pipe', timeout: 30_000,
         });
       } catch (error) {
         throw new Error((error as { stderr?: Buffer }).stderr?.toString() ?? 'Installed derived price proof failed', { cause: error });

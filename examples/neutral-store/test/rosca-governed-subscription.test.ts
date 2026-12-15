@@ -209,7 +209,7 @@ test('lifecycle-notices renders enrollment confirmation and cancellation confirm
     const createdArtifact = await artifacts.read(createdKey);
     assert.ok(createdArtifact);
     assert.equal(createdArtifact.kind, 'subscription.created');
-    assert.equal(createdArtifact.subject, locale === 'pl' ? 'Potwierdzenie subskrypcji' : 'Subscription enrollment confirmation');
+    assert.equal(createdArtifact.subject, { pl: 'Potwierdzenie subskrypcji', en: 'Subscription enrollment confirmation' }[locale]);
     assert.match(createdArtifact.body, /30/);
     assert.match(createdArtifact.body, /net_fixed/);
     assert.match(createdArtifact.body, /3400/);
@@ -239,7 +239,7 @@ test('lifecycle-notices renders enrollment confirmation and cancellation confirm
     const cancelledArtifact = await artifacts.read(cancelledKey);
     assert.ok(cancelledArtifact);
     assert.equal(cancelledArtifact.kind, 'subscription.cancelled');
-    assert.equal(cancelledArtifact.subject, locale === 'pl' ? 'Potwierdzenie anulowania subskrypcji' : 'Subscription cancellation confirmation');
+    assert.equal(cancelledArtifact.subject, { pl: 'Potwierdzenie anulowania subskrypcji', en: 'Subscription cancellation confirmation' }[locale]);
     assert.match(cancelledArtifact.body, new RegExp(subscriptionId));
     assert.match(cancelledArtifact.body, /cancelled/i);
     assert.match(cancelledArtifact.body, /no further recurring charges|żadne kolejne opłaty cykliczne/i);

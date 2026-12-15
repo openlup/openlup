@@ -7,6 +7,7 @@ import { createCheckoutFlow, recoveryLineage, type CheckoutFlow, type CheckoutFl
 import { completionHandoffPath, createCredentialStore, handoffToCompletion, purchaseRecordKey } from '../shared/checkout-credentials.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutRecordKey } from '../shared/storefront-bindings.ts';
+import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { isOfferQuoteView } from '../client/live-quote.ts';
 import { configurations, selectConfiguration } from '../owned/store.config.ts';
 import { createFixtureBindings } from '@openlup/platform/storefront/testing';
@@ -269,21 +270,27 @@ test('a definite price refusal re-reviews and needs fresh assent before a create
 // A stale subscription review: the reviewed acquisition total expired, or a create was refused for a refresh.
 const subscriptionCart = { ...cart, mode: 'subscription' as const, cadenceDays: 28 };
 const subscriptionQuote = {
-  ...quote, mode: 'subscription', cadenceDays: 28, secondTotalMinor: 95, quoteAcceptance: 'reviewed-token',
+  ...quote, mode: 'subscription' as const, cadenceDays: 28, secondTotalMinor: 95, quoteAcceptance: 'reviewed-token',
   acquisitionTerms: { schemaVersion: 'subscription-acquisition.v1', revision: 'offer-v1', initialDiscountBps: 1000,
     delivery2DiscountBps: 500, effectiveFrom: '2026-01-01T00:00:00Z', effectiveTo: null },
   validUntil: new Date(now + 1000).toISOString(),
 };
 
 test('a stale subscription review lets Place order read a fresh review, which needs fresh assent before a create', async t => {
-  const fresh = { ...subscriptionQuote, quoteAcceptance: 'fresh-token', validUntil: new Date(now + 120_000).toISOString() };
-  for (const cause of ['the reviewed total expires', 'a create is refused for a refresh'] as const) {
-    await t.test(cause, async t => {
-      const refusal = cause === 'a create is refused for a refresh';
+  const scheduled = { ...subscriptionQuote, renewalSchedule: { version: 1 as const, revision: 'a'.repeat(64),
+    changesAfterSecond: true, nextTotalMinor: 95, nextShippingMinor: 0, regularTotalMinor: 100,
+    regularShippingMinor: 0, regularCadenceDays: 28 } };
+  const renewalNotice = buildRoscaDisclosure({ quote: scheduled, locale, legalRevision: config.legal.revision,
+    money: String, cancelPath: '/account#subscriptions' });
+  const initial = { ...scheduled, renewalNotice };
+  const fresh = { ...initial, quoteAcceptance: 'fresh-token', validUntil: new Date(now + 120_000).toISOString() };
+  for (const refusal of [undefined, 'starter_quote_refresh_required', 'subscription_disclosure_mismatch',
+    'subscription_disclosure_required', 'subscription_disclosure_too_large', 'starter_terms_required']) {
+    await t.test(refusal ?? 'the reviewed total expires', async t => {
       const { flow, calls } = harness(t, { entry: { kind: 'checkout', mode: 'subscription' }, replies: {
         // A refused create was prepared by one more read of the same review.
-        'offer.validate': [...refusal ? [{ ok: true, value: subscriptionQuote } as const] : [], { ok: true, value: subscriptionQuote }, { ok: true, value: fresh }],
-        'checkout.create': [...refusal ? [{ ok: false, code: 'starter_quote_refresh_required', status: 409 } as const] : [],
+        'offer.validate': [...refusal ? [{ ok: true, value: initial } as const] : [], { ok: true, value: initial }, { ok: true, value: fresh }],
+        'checkout.create': [...refusal ? [{ ok: false, code: refusal, status: 409 } as const] : [],
           { ok: true, value: pending('order-1') }],
       } });
       flow.begin();
@@ -294,6 +301,8 @@ test('a stale subscription review lets Place order read a fresh review, which ne
       const stale = flow.getSnapshot();
       assert.equal(stale.review.kind, 'refresh_required');
       assert.equal(stale.review.consent, false, 'assent was withdrawn');
+      assert.equal(stale.review.disclosure, null);
+      if (refusal) assert.equal(JSON.parse(creates(calls)[0]!.body).renderedDisclosure, renewalNotice.renderedDisclosure);
       assert.equal(stale.checkout!.submitDisabled, false, 'Place order stays available to read a fresh review');
       const sent = creates(calls).length;
       // The buyer edits nothing: Place order reads a fresh review of the same details and creates nothing.
@@ -305,11 +314,14 @@ test('a stale subscription review lets Place order read a fresh review, which ne
       assert.deepEqual([review.consent, review.canPlaceOrder], [false, false]);
       assert.equal(creates(calls).length, sent, 'no create before fresh assent');
       flow.markReviewPresented(review.revision);
+      flow.setConsent(first, true);
+      assert.equal(flow.getSnapshot().review.canPlaceOrder, false, 'the previous review cannot reapply consent');
       flow.setConsent(review.revision, true);
       await flow.placeOrder();
       await settle();
       const created = creates(calls);
       assert.equal(created.length, sent + 1);
+      if (refusal) assert.equal(created[1]!.key, created[0]!.key);
       assert.equal(JSON.parse(created.at(-1)!.body).quoteAcceptance, 'fresh-token');
     });
   }
@@ -1023,6 +1035,18 @@ test('a paid read that awaits activation names the pending activation without th
   const payment = flow.getSnapshot().payment;
   assert.deepEqual(payment.kind === 'paid_pending_activation' && [payment.anchor, payment.copy], ['paid_pending_activation', false]);
 });
+
+for (const pending of [true, false]) {
+  test(`recovery reload reports the current paid activation state without another payment (pending=${pending})`, async t => {
+    const { flow, ops } = harness(t, { entry: { kind: 'completion' }, credential: { orderRef: original, token: 'token-1' },
+      replies: { 'checkout.recovery': [recovery({ terminalStatus: 'paid', recoverable: false,
+        ...(pending ? { activationPending: true } : {}) })] } });
+    flow.begin();
+    await settle();
+    assert.equal(flow.getSnapshot().payment.kind, pending ? 'paid_pending_activation' : 'paid');
+    assert.deepEqual(ops(), ['checkout.recovery']);
+  });
+}
 
 test('a reply that arrives after disposal changes nothing and sends nothing', async t => {
   let release!: (value: ActionResult) => void;

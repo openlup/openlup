@@ -176,7 +176,7 @@ it('paid sized renewal receipts include the frozen parcel note while classic rec
             cart:{schemaVersion:1,configuration:config.id,mode:'subscription',cadenceDays:28,
               lines:[{sku:config.offer.products[0].sku,quantity:6},{sku:config.offer.products[1].sku,quantity:2}]}};
           const quote=await call('offer.validate',purchase);
-          const bought=await call('checkout.create',{...purchase,quoteAcceptance:quote.quoteAcceptance,expectedTotal:quote.expectedTotal});
+          const bought=await call('checkout.create',{...purchase,...quote.renewalNotice,quoteAcceptance:quote.quoteAcceptance,expectedTotal:quote.expectedTotal});
           await call('payment.simulate',{orderRef:bought.orderRef,outcome:'captured'});
           const [initial]=await readEditorSubscriptions(pool,actor);
           const context=async()=>(await pool.query(

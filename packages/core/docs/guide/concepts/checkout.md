@@ -1,5 +1,11 @@
 # Checkout
 
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
+
+The examples for checkout verification and per-line selection require a
+starter that includes these opt-in features. Check the installed starter's
+`./lifecycle verify --help` and offer configuration before using them.
+
 Turn a buyer's selected items and contact details into an
 accepted quote, an order and payment interaction. Keep the checkout journey
 distinct from an individual payment attempt.
@@ -20,12 +26,164 @@ remains application-owned. Consult
 [configuration](../reference/configuration.md), [exports](../reference/exports.md)
 and [maturity](../reference/maturity.md) for the selectable boundaries.
 
-Fresh governed catalogue purchases are unavailable on this native rail.
-`catalog_admission_quote_authority_required` means the installation has no
-enabled governed checkout owner. Use an eligible legacy offer or replay the
-original authorized request with its key. A catalogue read or quote does not
-enable a purchase. Exact replay uses the stored receipt and can continue during
-a catalogue withdrawal or quote outage.
+## Check a selection before building a view
+
+In an extracted starter, create `checkout.json` in the application root.
+For the managed supplements example, start with one subscription line.
+
+```json
+{
+  "configuration": "supplements",
+  "client": "managed",
+  "lines": [{ "sku": "ASTER-DAWN-60", "quantity": 1, "mode": "subscription" }],
+  "cadenceDays": 28
+}
+```
+
+```sh
+./lifecycle verify --checkout checkout.json --json > checkout-report.json
+./node_modules/.bin/openlup-context mcp --checkout-report checkout-report.json
+```
+
+Inspect the [checkout goal](../reference/storefront-capabilities.md#verify-a-checkout-goal)
+even when the command reports incomplete inventory. The default starter reports
+that gap and leaves host bindings unconfirmed. An application can additionally
+export `createCheckoutVerificationInput(goal)` alongside `createVerificationInput()`
+to supply observations for the selected profile, the client serving checkout
+and the result of its own offer validation. Keep both functions read-only.
+Use `owned` when your application serves its own checkout. For a one-time order,
+set every mode to `one_time` and omit `cadenceDays`.
+
+The optional `read_checkout_verification` MCP tool returns the saved requirements,
+proof scope, limitations, findings and next actions. The recheck command uses
+the application and selection paths from the original invocation. It reads a single application-relative report of up
+to 200,000 bytes at startup. Rerun verification and restart the tool after
+changing the application. Keep local reports out of source control.
+
+To exercise the subscription controls on a disposable starter database,
+run `./lifecycle proof postgres --checkout`. A filtered scenario helps diagnose
+one failure. Check all required tiers and the matching build before publishing.
+
+### Try two purchase modes in one sandbox order
+
+Use a fresh extracted starter and a disposable database. For the supplements
+exercise, edit the following application settings **before** the first seed.
+
+| File in `owned/` | Local exercise |
+| --- | --- |
+| `store.config.ts` | In the supplements offer, set `purchaseSelectionVersion: 2` and `freeShippingFromMinor: 6000`. |
+| `quote.config.ts` | Set the supplements acquisition campaign's `enabled` to `false`. A paused definition in an existing database still counts as a configured campaign. |
+| `renewal.config.ts` | Enable the local renewal worker and set `sandbox.initial` to `'succeeded'` in the demo renewal configuration. |
+
+Use this goal in `checkout.json`. Set `client` to `owned` if you scaffolded and
+built the React client. The goal names the expected purchase. It cannot turn
+on the feature or change host bindings.
+
+```json
+{
+  "schemaVersion": 2,
+  "configuration": "supplements",
+  "client": "managed",
+  "lines": [
+    { "lineKey": "a", "sku": "ASTER-DAWN-60", "quantity": 1, "mode": "subscription" },
+    { "lineKey": "b", "sku": "ASTER-DAWN-60", "quantity": 1, "mode": "one_time" },
+    { "lineKey": "c", "sku": "ASTER-NOON-60", "quantity": 1, "mode": "one_time" }
+  ],
+  "cadenceDays": 28
+}
+```
+
+Run both proof tiers on the same build. Then repeat the verification commands
+above. The PostgreSQL command creates a disposable local database and needs
+the starter's browser and database prerequisites.
+
+```sh
+npm run build
+./lifecycle proof fixture
+./lifecycle proof postgres --checkout
+```
+
+By default the mixed proof selects one unit
+of the first product in each mode and one unit of the second product for today.
+For another catalogue supply your cart URL in
+`routes.selectionEntry.per_line` in the storefront proof file. Keep its keys,
+line order and cadence identical to the goal. The proof compares the accepted
+terms with two actual sandbox renewals. For the demo the first purchase is
+121.00 XTS. Each renewal includes one Dawn and delivery for 43.40 XTS in all.
+A missing binding or stale proof can still block publication.
+
+For this exact demo, run `./lifecycle browser --project=supplements --grep 'mixed checkout'`
+to check the order, two renewals, event amounts and local receipts.
+For the scaffolded client set `OPENLUP_TEST_SCAFFOLD_BROWSER=1` for this
+command. The browser runs the test for the client that serves checkout
+and skips the other client.
+
+For an actual quote pass the same keyed lines, configuration and version in
+`cart`. Replace the goal's `cadenceDays` with
+`subscription: { offerVersion: 'classic', cadenceDays: 28 }` and omit `client`.
+Omit `subscription` for one-time items alone. Typed starter callers can use
+`purchaseSelectionInputs.offer` and `purchaseSelectionInputs.checkout` in
+`shared/operation-types.ts` to validate these inputs. Preserve the accepted line keys
+and send the host's current `quoteAcceptance`, total and renewal disclosure on
+submit. Requote and collect consent again after an edit, even if the total
+stays the same. Never derive the next shipment by matching SKU alone.
+
+This exercise covers a single plan, one address, one currency, tax-inclusive
+catalogue prices and sandbox payments. Mixed introductory discounts,
+separately priced bundles, tax-exclusive mixed orders, per-item refunds and
+live payment adapters remain outside it. Use the original cart for single-mode
+stores. Remove `purchaseSelectionVersion` to stop new v2 purchases. Keep the
+migration, accepted orders, payment recovery and renewal worker in place.
+An accepted sandbox order stays on that payment channel. If you switch
+providers, you can still read a completed order. To resume an unpaid v2
+order that is still payable, restore the original sandbox and retry with the
+same request and key. After technical expiry a v2 order cannot be recreated
+from a recovery link. Start a new checkout with a fresh review after
+confirming that the original payment did not settle.
+The host refuses a new payment on a different channel with
+`purchase_mode_unavailable`.
+
+An older owned client needs a manual merge of the updated templates before
+it can present a v2 review.
+
+## Repair a paid sandbox subscription
+
+If the starter reports `activationPending: true` on a paid order, keep
+showing that order. Reading its status does not retry activation. After an
+interruption, the operator can finish it in the local Compose project.
+
+From the starter root, set `ORDER_UUID` to the original `orderRef` and
+`CONFIGURATION` to the store configuration used for that purchase. Run
+
+```sh
+PROJECT=$( (cd .context && cat compose-project) 2>/dev/null) && [ -n "$PROJECT" ] ||
+  { printf '%s\n' 'Run ./lifecycle up first.' >&2; exit 1; }
+docker compose --project-name "$PROJECT" exec -T application \
+  ./lifecycle repair-activation "$ORDER_UUID" --configuration "$CONFIGURATION"
+```
+
+The command uses the recorded sandbox capture and the accepted quote,
+including the original consent. It can complete an accepted purchase after
+you disable new v2 purchases. It never requests another payment.
+
+- For `renewalAttachment: "complete"`, read the original order again.
+  The pending flag should be absent.
+- For `pending`, resolve the interruption and run the same command again.
+  You can also repeat the command after a lost response.
+- For `starter_activation_repair_refused`, check the original configuration,
+  order and payment evidence. Only paid initial sandbox subscriptions are
+  eligible. Use the provider's reconciliation path for provider payments.
+
+## Purchase admission and replay
+
+The native starter can complete an eligible one-time purchase of a
+[published SKU](../reference/limits.md#published-starter-catalogue-limits).
+The server checks the current offer and reviewed total for each fresh order.
+`catalog_admission_quote_authority_required` means the requested operation
+lacks purchase authority. Exact authorized replay uses the original key and
+stored receipt and can continue during a catalogue withdrawal or quote outage.
+[Recreating an expired checkout](../how-to/build/checkout-recovery.md)
+requires a separate decision.
 
 For tokenless legacy checkout, equal payable does not establish equal owner
 evidence. The private record reports a comparison only when the owner can

@@ -187,7 +187,7 @@ test('owned client import diagnostics name the forbidden import and allowed alte
   const file = 'owned/client/src/index.ts';
   const inspect = (source: string) => ownedClientImportViolations(file, source).map(({ message }) => message);
   assert.deepEqual(inspect(`
-    import { parseCart as parse, validateCart, type Cart } from '../../../shared/offer.ts';
+    import { parseCart as parse, validateCart, validateCheckoutCart, type Cart } from '../../../shared/offer.ts';
     import type { OfferEstimate, OfferQuote } from '../../../shared/offer.ts';
     import { act } from '../../../shared/transport.ts';
     import { isOperationValue, type OperationInput } from '../../../shared/operation-types.ts';
@@ -258,7 +258,7 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     assert.equal(messages.length, 1, source);
     assert.ok(messages[0]?.includes(subject), messages.join('\n'));
     assert.match(messages[0]!, /^starter_owned_client_import_forbidden\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+$/u);
-    assert.match(messages[0]!, /Allowed: .*shared\/transport.*shared\/offer \(parseCart, validateCart and named types\)/u);
+    assert.match(messages[0]!, /Allowed: .*shared\/transport.*shared\/offer \(parseCart, validateCart, validateCheckoutCart and named types\)/u);
   }
 });
 

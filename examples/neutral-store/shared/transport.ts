@@ -1,5 +1,8 @@
+import type { StarterCatalogueItem } from './catalogue-products.ts';
+import type { Locale } from './locales.ts';
 import { actionRequestTimeoutMs, checkoutScopeHeader, type ActionInput, type ActionResult, type AppConfigurationResponse, type Operation } from './api.ts';
-import { isRecord } from './offer.ts';
+import { isRecord, type Cart } from './offer.ts';
+import { isOfferQuoteView } from './checkout-review.ts';
 import { actionPath } from './action-path.ts';
 import type { OperationInput, OperationValue, TypedOperation, TypedStoreOperation } from './operation-types.ts';
 
@@ -101,4 +104,26 @@ export async function configuration(
   const response = await fetch('/api/config', { credentials: 'same-origin', cache: 'no-store', signal });
   if (!response.ok) throw new Error('starter_configuration_unavailable');
   return response.json() as Promise<AppConfigurationResponse>;
+}
+
+/** Unit prices in both clients come from the host for the requested selection. */
+export async function requestLiveQuote(cart: Cart, currency: string, locale?: Locale) {
+  const result = await actWithNewKey('offer.validate', { cart, locale, acquisitionCapability: 'subscription-acquisition.v1' });
+  if (!result.ok) return result;
+  const quote = result.value;
+  if (!isOfferQuoteView(quote) || quote.currency !== currency || quote.mode !== cart.mode
+    || quote.lines.length !== cart.lines.length || !cart.lines.every(line =>
+      quote.lines.filter(item => item.sku === line.sku && item.quantity === line.quantity).length === 1)) {
+    return { ok: false as const, code: 'quote_mismatch' };
+  }
+  return { ok: true as const, quote };
+}
+
+export async function storefrontCatalogue() {
+  const result = await actWithNewKey('storefront.catalogue', {});
+  if (!result.ok) return result;
+  const value = result.value;
+  return isRecord(value) && Array.isArray(value.products)
+    ? { ok: true as const, products: value.products as StarterCatalogueItem[] }
+    : { ok: false as const, code: 'starter_response_invalid' };
 }

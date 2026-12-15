@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createQuoteSession, formatAmount, toDisplayAmount, toReportingNumber } from '@openlup/platform/storefront';
+import { fixtureQuote } from '../host/fixture-quote.ts';
+import { selectConfiguration } from '../owned/store.config.ts';
+import { requestLiveQuote } from '../shared/transport.ts';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
 import { createNativeQuoteService } from '../host/quote-composition.ts';
 import { checkoutQuoteReview } from '../shared/operation-types.ts';
@@ -243,6 +246,35 @@ test('projectStarterQuoteView derives recurringTotal, termsRevision and localize
   assert.equal(toReportingNumber(explicitSecond.recurringTotal!), 8800);
 });
 
+test('the quote session and live preview request renewal disclosures in the storefront locale', async t => {
+  const config = selectConfiguration();
+  const cadenceDays = config.offer.cadenceDays.find(days => days !== config.quote.acquisition.graduationCadenceDays)
+    ?? config.offer.defaultCadenceDays;
+  const cart: Cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays,
+    lines: config.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity: 1 })) };
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const input = JSON.parse(String(init.body));
+    return Response.json(await fixtureQuote(config, input.cart, Date.UTC(2035, 0, 1), 0, undefined, { locale: input.locale }));
+  });
+
+  for (const locale of config.market.locales) {
+    const expected = new RegExp({
+      pl: `Trzecie obciążenie po kolejnych ${cadenceDays} dniach`,
+      en: `Third charge after another ${cadenceDays} days`,
+    }[locale], 'u');
+    const session = createStarterQuoteSession({ locale, expectedCurrency: config.market.currency });
+    t.after(() => session.dispose());
+    const snapshot = await session.refresh(cart);
+    assert.match(snapshot.quote?.disclosures.find(item => item.kind === 'regular')?.summary ?? '', expected);
+
+    const preview = await requestLiveQuote(cart, config.market.currency, locale);
+    assert.ok(preview.ok);
+    const checked = checkQuoteResponseParity(preview.quote, cart, config.market.currency);
+    assert.ok(checked.ok);
+    assert.match(checked.quoteView.disclosures.find(item => item.kind === 'regular')?.summary ?? '', expected);
+  }
+});
+
 test('R-08: createStarterQuoteSession enforces expectedCurrency parity against host response', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify({
@@ -276,6 +308,34 @@ test('R-08: createStarterQuoteSession enforces expectedCurrency parity against h
     assert.equal(snap.errorCode, 'quote_mismatch');
     session.dispose();
   } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('a different server total for the same subscription requires review before fresh consent', async () => {
+  const originalFetch = globalThis.fetch;
+  const cart: Cart = { schemaVersion: 1, configuration: 'supplements', mode: 'subscription', cadenceDays: 30,
+    lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
+  let price = 12000;
+  globalThis.fetch = async () => {
+    const value = { mode: 'subscription' as const, currency: 'USD', cadenceDays: 30, totalMinor: price + 1500,
+      secondTotalMinor: price + 1500, subtotalMinor: price, discountMinor: 0, modeDiscountMinor: 0, shippingMinor: 1500,
+      lines: [{ ...cart.lines[0]!, baseUnitMinor: price, unitMinor: price, lineMinor: price }] };
+    return Response.json({ ok: true, value: { ...value, quoteView: sampleQuoteView(value) } });
+  };
+  const session = createStarterQuoteSession({ clock: { now: () => Date.parse('2030-01-15T10:00:00.000Z') } });
+  try {
+    await session.refresh(cart);
+    assert.equal(session.setConsent(true).canSubmit, true);
+    price += 137;
+    const changed = await session.refresh(cart, { force: true });
+    assert.equal(deriveQuotePresentation(cart, true, changed).anchor, 'quote_price_changed');
+    assert.equal(session.setConsent(true).canSubmit, false);
+    const reviewed = await session.refresh(cart, { force: true });
+    assert.equal(deriveQuotePresentation(cart, true, reviewed).anchor, 'consent_required');
+    assert.equal(session.setConsent(true).canSubmit, true);
+  } finally {
+    session.dispose();
     globalThis.fetch = originalFetch;
   }
 });
@@ -379,7 +439,9 @@ test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry 
 
   const resolvedView = quotedNoAddr.public({
     ...baseObserved,
-    projection: { ...baseObserved.projection, taxMinor: 352, totalMinor: 4752 },
+    projection: { ...baseObserved.projection, taxMinor: 352, totalMinor: 4752,
+      renewalSchedule: { version: 1, revision: 'a'.repeat(64), changesAfterSecond: false, nextTotalMinor: 4400, regularTotalMinor: 4400,
+        nextShippingMinor: 500, regularShippingMinor: 500, regularCadenceDays: 28 } },
     snapshot: {
       quote: {
         ...baseObserved.snapshot.quote,
@@ -388,6 +450,10 @@ test('R-11: tax_calculated_at_address omits $0.00 tax and allows checkout entry 
       },
     },
   } as never);
+  assert.equal(pendingView.renewalNotice, undefined);
+  assert.match(resolvedView.renewalNotice!.renderedDisclosure, /39\.00/);
+  assert.match(resolvedView.renewalNotice!.renderedDisclosure, /5\.00/);
+  assert.match(resolvedView.renewalNotice!.renderedDisclosure, /47\.52/);
   assert.equal((resolvedView as { taxMinor?: number }).taxMinor, 352);
   assert.deepEqual(resolvedView.quoteView.derivedAmounts?.tax, toDisplayAmount(352, 'USD'));
   assert.equal(resolvedView.quoteView.notAcceptableReason, null);

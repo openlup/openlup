@@ -29,7 +29,8 @@ import type { NativeRetryDriverOptions } from "@openlup/platform/subscriptions";
 import type { RenewalReadback } from "@openlup/platform/subscriptions/contracts";
 
 export function binding(d: Awaited<ReturnType<typeof deps>>, clock: () => string, transact = transaction, dbPool = runtime,
-  retry?: ReturnType<typeof retryDriver>["options"], batchLimit = 7) {
+  retry?: ReturnType<typeof retryDriver>["options"], batchLimit = 7,
+  initialPurchaseIssue?: (subscriptionId: string) => Promise<string | null>) {
   const unused = async (): Promise<never> => { throw new Error("unexpected_retry_on_stock_fixture"); };
   const queries = vi.fn<typeof executor.query>((sql, values) => dbPool.query(sql, values));
   const prepare = vi.fn(async (db: Parameters<typeof settlement>[1], request: Parameters<ReturnType<typeof settlement>["prepareRenewal"]>[0]) =>
@@ -43,6 +44,7 @@ export function binding(d: Awaited<ReturnType<typeof deps>>, clock: () => string
       } finally { db.release(); }
     }, codec: d.codec, settlement: db => ({ ...settlement(d.codec, db), prepareRenewal: request => prepare(db, request) }), inventory: d.input.inventory,
     paymentRails: d.input.paymentRails, policy: d.input.policy,
+    ...(initialPurchaseIssue ? { initialPurchaseIssue } : {}),
     retry: retry ?? { readFrozenMandate: unused, retryInput: () => { throw new Error("unexpected_retry"); }, payments: { execute: unused, readOutcome: unused }, recoveredTemplate: "recovered" },
     failureTemplate: "failed", recoveryPath: "/recover", workerId: "public-binding", now: clock,
     catalogue: { version: "complete-test-catalogue", migration: "native-test-catalogue" },

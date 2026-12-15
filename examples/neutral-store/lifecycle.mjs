@@ -24,7 +24,7 @@ const [command, ...args] = process.argv.slice(npmSilent ? 3 : 2);
 const packageNames = ['core', 'outbox', 'platform'];
 const installationHintLimit = 240;
 const json = args.includes('--json');
-const proofUsage = './lifecycle proof postgres [--scenario <id>] [--database-url <url>] [--static-root <directory>] [--target-url <url>]';
+const proofUsage = './lifecycle proof postgres [--checkout] [--scenario <id>] [--database-url <url>] [--static-root <directory>] [--target-url <url>]';
 const markDisposableUsage = './lifecycle mark-disposable --database-url <url>';
 
 function run(executable, argv, input, toStderr = false) {
@@ -88,7 +88,8 @@ function commandRefusal(error, stage, allowLegacy = false) {
   const code = diagnostic?.code ?? (!json && allowLegacy && error instanceof Error ? error.message : undefined);
   const guidance = code && starterGuidance(code);
   if (!guidance) return installationFinding(installationFailure(error, stage, 'launch'));
-  const prerequisite = stage === '/installation' ? 'demonstration installation' : 'selected configuration';
+  const prerequisite = stage === '/installation' ? 'demonstration installation'
+    : stage === '/activation' ? 'sandbox activation' : 'selected configuration';
   const { cause = `The ${prerequisite} failed a starter prerequisite.`, fix, recheck } = guidance;
   const observed = Object.hasOwn(argumentObserved, code) ? argumentObserved[code] : `The starter refused the ${prerequisite}.`;
   if (command === 'up' && stage === '/arguments' && code === 'starter_port_invalid')
@@ -506,7 +507,8 @@ if (command === 'refusals') {
   await markDisposable(args);
 } else if (command === 'settings' && args.slice(0, [...args, '--'].indexOf('--')).includes('--help')) {
   delegate(resolve(root, 'node_modules/.bin/openlup'), ['settings', ...args]);
-} else if (['checkout-recovery', 'care', 'renewal', 'settings'].includes(command)) {
+} else if (['checkout-recovery', 'repair-activation', 'care', 'renewal', 'settings'].includes(command)) {
+  const repair = command === 'repair-activation';
   try {
     if (command === 'settings') {
       if (!runtimeMounted() || !['show', 'preview'].includes(args[0])) throw starterDiagnostic('starter_argument_unknown');
@@ -522,21 +524,35 @@ if (command === 'refusals') {
     } else {
       const { selectConfiguration } = await import('./owned/store.config.ts');
       const { parseHostArguments, assertConfig } = await import('./shared/config.ts');
+      const orderRef = repair ? args.shift() : undefined;
+      if (repair && !(await import('./host/recurring-fence.ts')).isUuid(orderRef))
+        throw starterDiagnostic('starter_activation_repair_refused');
       const diagnostics = command === 'renewal' && args.includes('--diagnostics');
       if (diagnostics && args.indexOf('--diagnostics') !== args.lastIndexOf('--diagnostics'))
         throw starterDiagnostic('starter_argument_duplicate');
       const hostArgs = diagnostics ? args.filter(arg => arg !== '--diagnostics') : args;
-      const options = parseHostArguments(hostArgs, false), config = selectConfiguration(options.configuration);
+      const options = parseHostArguments(hostArgs, false);
+      if (repair && !options.configuration) throw starterDiagnostic('starter_activation_repair_refused');
+      const config = selectConfiguration(options.configuration);
       assertConfig(config);
       const connectionString = runtimeConnectionString(options.databaseUrl);
       if (!connectionString) throw new Error('starter_runtime_connection_required');
       const publicOrigin = config.publicOrigin ?? `http://127.0.0.1:${options.port}`;
-      if (command === 'checkout-recovery') {
-        const { runCheckoutRecovery } = await import('./host/paid-mail.ts');
+      if (command === 'checkout-recovery' || repair) {
         const { default: pg } = await import('pg');
         const pool = new pg.Pool({ connectionString });
-        try { process.stdout.write(JSON.stringify(await runCheckoutRecovery({ executor: pool, config, publicOrigin })) + '\n'); }
-        finally { await pool.end(); }
+        try {
+          if (repair) {
+            const { repairPaidSandboxActivation } = await import('./host/acquisition-predecessors.ts');
+            const result = await repairPaidSandboxActivation(pool, config, orderRef);
+            if (!result) throw starterDiagnostic('starter_activation_repair_refused');
+            process.stdout.write(JSON.stringify(result) + '\n');
+            if (result.renewalAttachment !== 'complete') process.exitCode = 1;
+          } else {
+            const { runCheckoutRecovery } = await import('./host/paid-mail.ts');
+            process.stdout.write(JSON.stringify(await runCheckoutRecovery({ executor: pool, config, publicOrigin })) + '\n');
+          }
+        } finally { await pool.end(); }
       } else {
         const { runScheduledCare, runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
         let result;
@@ -549,9 +565,11 @@ if (command === 'refusals') {
       }
     }
   } catch (error) {
-    if (!runtimeMounted()) throw error;
-    const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code ?? 'starter_installation_failed';
-    const finding = commandRefusal(starterDiagnostic(code), '/installation');
+    if (!runtimeMounted() && !repair) throw error;
+    const fallback = repair ? 'starter_activation_repair_failed' : 'starter_installation_failed';
+    const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code
+      ?? (repair && starterGuidance(error?.message) ? error.message : fallback);
+    const finding = commandRefusal(starterDiagnostic(code), repair ? '/activation' : '/installation');
     if (json) await emit({ command, ...installReport('', [], finding) });
     else {
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
@@ -611,7 +629,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 
@@ -1139,10 +1157,10 @@ function parseFixtureProofArgs(argv) {
 }
 
 async function runPublishGate({ verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths }) {
-  const { evaluateStorefrontPublishGate, purchaseContinuationFlow, quoteSessionFlow } = await import('@openlup/platform/lifecycle');
+  const { evaluateStorefrontPublishGate, storefrontFlows, storefrontScenarioResult } = await import('@openlup/platform/lifecycle');
   const verdicts = await Promise.all(verdictFiles.map(async file =>
     JSON.parse(await readFile(resolve(root, verdictDirectory, file), 'utf8'))));
-  const flows = [purchaseContinuationFlow, quoteSessionFlow].flatMap(flow => {
+  const flows = storefrontFlows.flatMap(flow => {
     const filtered = flow.tiers
       .filter(entry => entry.id === tier)
       .map(entry => !scenarioId ? entry : {
@@ -1152,7 +1170,10 @@ async function runPublishGate({ verdictDirectory, verdictFiles, identity, config
     return filtered.some(entry => entry.scenarios.length > 0) ? [{ ...flow, tiers: filtered }] : [];
   });
   if (flows.length === 0 && scenarioId) {
-    const result = verdicts[0]?.result === 'safety_only' ? 'safety_only' : 'passed';
+    const result = storefrontScenarioResult(scenarioId, tier);
+    if (!result) throw refusal('starter_publish_gate_refused', scenarioId, 'The installed registry has no expectation for this scenario.',
+      'A filtered proof needs an independent expectation.', 'Check the scenario and tier in the installed registry.',
+      'Run the proof for a registered scenario.');
     flows.push({
       id: `scenario_${scenarioId}`,
       supported: true,
@@ -1267,7 +1288,7 @@ async function storefrontProofFixture(argv) {
       await writeFile(stampFile, `${JSON.stringify({ digest: buildDigest })}\n`);
     }
   }
-  const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', `${managedPrefix}browser/storefront-runner.spec.ts`] : [];
+  const select = scenario ? ['--workers', '1', ...storefrontProofPlaywrightArguments(scenario, moduleDir, width ?? '[0-9]+')] : [];
   const reporters = env.PLAYWRIGHT_JSON_OUTPUT_FILE ? ['--reporter', 'dot,json'] : [];
   const profiles = proof.proofFile.configurations;
   const projects = profiles.flatMap(id => ['--project', profiles.length === 1 ? tier : `${tier}-${id}`]);
@@ -1372,7 +1393,12 @@ async function storefrontProofPostgres(argv) {
   let options;
   let targetUrl;
   try {
-    options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root', '--target-url'], ['--allow-local-target']);
+    options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root', '--target-url'], ['--allow-local-target', '--checkout']);
+    if (options['--checkout'] && (options['--target-url'] || options['--static-root'] || options['--database-url'])) {
+      throw refusal('starter_argument_unknown', '--checkout', 'Checkout evidence needs the local disposable sandbox.',
+        'The checkout test runs controlled changes on a fresh starter database.', 'Omit target, static root and database overrides.',
+        'Run npm run proof:postgres -- --checkout.');
+    }
     if (options['--allow-local-target'] && options['--target-url'] === undefined) {
       throw refusal('starter_argument_unknown', '--allow-local-target', 'Option `--allow-local-target` requires `--target-url`.',
         'Local target opt-in applies only to external `--target-url` proofs.', `Use ${proofUsage}.`, 'Run the corrected command again.');
@@ -1443,7 +1469,7 @@ async function storefrontProofPostgres(argv) {
     try {
       await writeFile(ownerUrlFile, databaseUrl.href + '\n', { mode: 0o600, flag: 'wx' });
       const result = spawnSync('npx', ['--no', '--', 'playwright', 'test', '--config', `${managedPrefix}playwright.database.config.ts`,
-        '--workers', '1', ...storefrontProofPlaywrightArguments(scenarioId).map(arg => arg === 'browser/storefront-runner.spec.ts' ? `${managedPrefix}${arg}` : arg)], {
+        '--workers', '1', ...storefrontProofPlaywrightArguments(scenarioId)], {
         cwd: root,
         stdio: 'inherit',
         env: {
@@ -1462,7 +1488,8 @@ async function storefrontProofPostgres(argv) {
   } else {
     try {
       playwrightExit = await databaseBrowserRecipe(storefrontProofPlaywrightArguments(scenarioId), false,
-        { configurations: proof.proofFile.configurations, environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag },
+        { configurations: proof.proofFile.configurations, environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag,
+          OPENLUP_STOREFRONT_PURCHASE_EVIDENCE: options['--checkout'] ? '1' : '0' },
           databaseUrl, staticRoot, phases, returnTestExit: true });
     } catch (error) {
       if (!databaseUrl && !error.observed) throw error;
@@ -1473,7 +1500,7 @@ async function storefrontProofPostgres(argv) {
     }
   }
   const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
-    proof: { ...proof, configuration }, ...(identity ? { identity } : {}), staticRoot, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot),
+    proof: { ...proof, configuration }, ...(identity ? { identity } : {}), staticRoot, scenarios, playwrightExit, checkout: options['--checkout'] === true, suppliedClient: Boolean(staticRoot),
   })));
   process.stdout.write(`${Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join('')}${reports.map(report => report.text).join('\n')}\n`);
   process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
@@ -1729,7 +1756,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     await writeFile(resolve(application, '.context/database-ui-hosts.json'), JSON.stringify(entries.map(({ id, baseURL }) => ({ id, baseURL }))), { mode: 0o600 });
     await writeFile(resolve(directory, 'fixtures.json'), JSON.stringify(entries), { mode: 0o600 });
     try {
-      await child('npx', ['--no', '--', 'playwright', 'test', '--config', `${managedPrefix}playwright.database.config.ts`, '--workers', '1', ...argv.map(arg => arg === 'browser/storefront-runner.spec.ts' ? `${managedPrefix}${arg}` : arg)],
+      await child('npx', ['--no', '--', 'playwright', 'test', '--config', `${managedPrefix}playwright.database.config.ts`, '--workers', '1', ...argv],
         { ...options.environment, OPENLUP_STOREFRONT_PROOF_STATIC_ROOT: options.staticRoot ?? '' });
     } catch (error) {
       if (!options.returnTestExit || error.exitCode === undefined) throw error;

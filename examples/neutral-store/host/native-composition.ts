@@ -45,6 +45,7 @@ import { resolveCustomerSessionBinding, createCapturedCustomerChallengeDelivery,
 import { createPostgresDataGateway, createPostgresRoleFreeTransactionLane, type PgGatewayClient } from '@openlup/platform/data';
 import { createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubscriptionSnapshotPort,
   createPostgresCustomerNewsletterPreferencesPort } from '@openlup/platform/account-support';
+import type { OmsControlPlaneDetailResponse } from '@openlup/platform/commerce';
 import { createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
 import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type NormalizedProviderPaymentWebhook, type PaymentProviderExecutor, type PaymentWebhookControlPort, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentAdapter, PostgresPaymentTruthOptions } from '@openlup/platform/payments/contracts';
@@ -53,7 +54,7 @@ import type { EmailTransport } from '@openlup/platform/communications';
 import type { InvoiceProviderPort } from '@openlup/platform/invoicing/contracts';
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
-import { createInitialPurchaseActivation } from './acquisition-predecessors.ts';
+import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, paidOrderState } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import { createUsTaxLifecycleBridge, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
@@ -76,6 +77,13 @@ const refused = (code: string) => ({ ok: false as const, code });
 const success = (value: unknown) => ({ ok: true as const, value });
 const uuid = (value: unknown): value is string => typeof value === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+
+// Project the original checkout lines only for an authorized detail read. The OMS list stays a header-only read.
+export async function operatorPurchaseDetail(pool: pg.Pool, detail: OmsControlPlaneDetailResponse) {
+  if (!['paid', 'fulfillment_pending', 'fulfilled', 'refunded'].includes(detail.order.status)) return detail;
+  const { purchaseLines } = await paidOrderState(pool, detail.order.orderId);
+  return purchaseLines ? { ...detail, purchaseLines } : detail;
+}
 
 const starterIdentityPrivacyPolicy: IdentityPrivacyPolicy = {
   retainedContactFields: Object.fromEntries(['lifecycle_stage', 'acquisition_source'].map(field => [field, {
@@ -495,12 +503,19 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             const order = rows[0];
             if (!order || !isRecord(order.metadata) || !isRecord(order.metadata.quoteSnapshot)) return;
             const storedQuote = order.metadata.quoteSnapshot as unknown as CreateQuoteResponse | CreateExclusiveQuoteResponse;
-            if ((storedQuote.quote?.context as { mode?: string } | undefined)?.mode !== 'subscription') return;
+            const context = storedQuote.quote?.context as Record<string, unknown> | undefined;
+            if (!context || !isAcceptedSubscriptionPurchase(storedQuote)) return;
             const methodRef = event.reusableMethod?.providerMethodRef?.trim();
             const storedMethod = methodRef ? await paymentMethodStore.read(event.provider, methodRef) : null;
             if (!storedMethod || !storedMethod.active || storedMethod.status !== 'active'
               || storedMethod.client_id !== order.client_id) return;
-            await webhookActivation.activateWithResult({
+            // Distinct verified events can report the same successful payment. The new
+            // checkout records consent once, independently of provider delivery time.
+            // Legacy purchases keep their original event-bound registration on replay.
+            const acceptedAt = isRecord(context.termsDisclosure) ? context.termsDisclosure.acceptedAt : undefined;
+            const checkoutConsent = typeof context.renewalScheduleRevision === 'string'
+              && typeof acceptedAt === 'string' && Number.isFinite(Date.parse(acceptedAt));
+            const activation = await webhookActivation.activateWithResult({
               editWindowHours: config.subscriptionCreation.editWindowHours,
               orderId: order.id,
               clientId: order.client_id,
@@ -509,8 +524,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
               capturedReference: order.external_ref ?? paymentIntentId,
               settlementChannelKey: event.provider,
               methodFacts: {
-                authorizationRef: `provider-event:${event.providerEventId}`,
-                unattendedChargeAuthorizedAt: event.occurredAt,
+                authorizationRef: checkoutConsent ? `payment-intent:${paymentIntentId}` : `provider-event:${event.providerEventId}`,
+                unattendedChargeAuthorizedAt: checkoutConsent ? acceptedAt : event.occurredAt,
                 payerAccountRef: storedMethod.provider_customer_ref,
                 methodRef: storedMethod.provider_method_ref,
                 methodEvidenceRef: storedMethod.id,
@@ -518,6 +533,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
               stockSourceKey: `starter-demo:${config.id}`,
               templateId: `starter:${config.id}`,
             });
+            // Request redelivery while the paid activation is missing its durable terms.
+            if (activation?.renewalAttachment === 'pending') throw new Error('starter_renewal_attachment_pending');
           },
         };
         const ownedComposed = ownedRailModule?.createOwnedPaymentRail?.({
@@ -704,6 +721,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     });
     // Native owned headers, explicitly selected fields. No metadata or invented rich projection.
     const present = (row: Record<string, unknown>) => ({ orderId: row.id, status: row.status,
+      ...(Array.isArray(row.purchase_lines) ? { purchaseLines: row.purchase_lines } : {}),
       total: { amountMinor: row.total_cents, currency: row.currency }, createdAt: row.created_at,
       recoverableCheckout: row.status === 'pending_payment' && row.subscription_cycle_id == null });
     const parsed = accountSchemas.accountOrdersInput.safeParse(payload);
@@ -735,7 +753,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const parsed = operatorOrderInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
     const value = await oms.getOrderDetail({ view: 'control_plane_v1', orderId: parsed.data });
-    return value ? success(value) : refused('starter_order_not_found');
+    return value ? success(await operatorPurchaseDetail(pool, value)) : refused('starter_order_not_found');
   };
   const ownedPaymentSummary = activePaymentRail
     ? { mode: 'provider' as const, providerKinds: [activePaymentRail.provider] }

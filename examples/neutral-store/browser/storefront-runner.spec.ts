@@ -10,12 +10,12 @@ import { test, expect, type Frame, type APIRequestContext, type Page, type Reque
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { createPageHandle, runStorefrontScenario, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
+import { createPageHandle, readPostgresStorefrontPurchase, readPostgresStorefrontRenewal, runStorefrontScenario, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { installExternalGateImportGuard } from './external-gate-guard.ts';
 import {
-  assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
-  failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, loadProofConfigurations, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes, storefrontProofWidths,
+  assertRunnerIsolates, checkoutProofFile, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
+  failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, loadProofConfigurations, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, needsPurchaseProbe, postgresProofOutcomes, storefrontProofWidths,
   starterStorefrontCommands, starterStorefrontKeyHeader, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
   type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
@@ -330,12 +330,218 @@ async function lateAnswerRefusesAnotherOrder(subject: string, credential: () => 
   }
 }
 
-function databaseSession(page: Page, handle: ReturnType<typeof createPageHandle>) {
+type PurchaseEvidence = NonNullable<import('@openlup/platform/lifecycle').StorefrontVerdict['purchaseEvidence']>;
+type ObservedQuote = import('../shared/offer.ts').OfferQuote & {
+  renewalNotice: { disclosureVersion: string; renderedDisclosure: string };
+};
+const checkoutProof = env.OPENLUP_STOREFRONT_PURCHASE_EVIDENCE === '1' && !externalTarget && !fixtureProject;
+
+// Only disposable database proofs may move a price or settle a sandbox intent.
+// No application route or fixture outcome can select this driver.
+function purchaseProbe(page: Page, scenario: string, runId: string) {
+  const clean = `storefront-${runId}-clean@example.test`;
+  const config = configurations[proof.configuration]!;
+  const pool = new pg.Pool({ connectionString: material.ownerUrl, max: 2 });
+  let latest: Promise<ObservedQuote | undefined> = Promise.resolve(undefined);
+  let submitted: { expectedTotal?: { amountMinor: number; currency: string }; termsAccepted?: boolean;
+    disclosureVersion?: string; renderedDisclosure?: string } | undefined;
+  let observed: PurchaseEvidence | undefined;
+  let reviewed: ObservedQuote['renewalNotice'] | undefined;
+  let schedule: ObservedQuote['renewalSchedule'];
+  let repair: (() => Promise<void>) | undefined;
+  const restore: (() => Promise<void>)[] = [];
+  const answered = (response: Response) => {
+    if (new URL(response.url()).pathname === actionPath('offer.validate')) {
+      latest = response.json().then(body => body.ok ? body.value : undefined).catch(() => undefined);
+    }
+  };
+  const sent = (request: Request) => {
+    if (new URL(request.url()).pathname !== actionPath('checkout.create')) return;
+    const { expectedTotal, termsAccepted, disclosureVersion, renderedDisclosure } = request.postDataJSON();
+    submitted = { expectedTotal, termsAccepted, disclosureVersion, renderedDisclosure };
+  };
+  page.on('response', answered);
+  page.on('request', sent);
+  async function quote() {
+    const value = await latest;
+    if (!value?.renewalNotice || value.mode !== 'subscription' || !value.cadenceDays) throw new Error('proof_subscription_quote_required');
+    const currency = value.currency;
+    const displayed = page.locator('[data-openlup-value="payable_total"] dd:visible, .summary dl > div:last-child dd:visible').first();
+    await expect(displayed).toBeVisible();
+    const expected = new Intl.NumberFormat(config.market.defaultLocale, { style: 'currency', currency }).format(value.totalMinor / 100);
+    await expect(displayed).toHaveText(expected);
+    const selection = value.purchaseSelection;
+    if (config.offer.purchaseSelectionVersion === 2 && !selection) throw new Error('proof_purchase_selection_required');
+    if (selection) {
+      expect(selection.lines).toEqual(value.lines.map(({ sku, quantity, lineKey, mode }) => ({ sku, quantity, lineKey, mode })));
+      for (const line of selection.lines) {
+        const row = page.locator(`[data-line-key="${line.lineKey}"]:visible`).first();
+        await expect(row).toBeVisible();
+        if (scenario === 'paid_pending_activation') {
+          await expect(row).toHaveAttribute('data-purchase-mode', line.mode);
+        } else {
+          await expect(row.locator('select[data-line-mode]')).toHaveValue(line.mode);
+          await expect(row.locator('input[type="number"]')).toHaveValue(String(line.quantity));
+        }
+      }
+    }
+    const evidence: PurchaseEvidence = {
+      client: proofOwnsCheckout(proof) ? 'owned' : 'managed', purchaseMode: 'subscription',
+      ...(selection ? { schemaVersion: 2 as const } : {}),
+      lines: selection?.lines ?? value.lines.map(({ sku, quantity }) => ({ sku, quantity })), cadenceDays: value.cadenceDays,
+      currency, quotedMinor: value.totalMinor, displayedMinor: value.totalMinor, consentRequired: true,
+    };
+    return { evidence, notice: value.renewalNotice, schedule: value.renewalSchedule };
+  }
+  async function changePrice(before: PurchaseEvidence) {
+    const { demoIdentifier } = await import('../host/editor-catalogue.ts');
+    const entry = demoIdentifier(config, 'price', `${before.lines[0]!.sku}:one_time`);
+    const changed = await pool.query(`UPDATE public.price_entries SET unit_price_minor=unit_price_minor+137
+      WHERE id=$1 AND active AND mode='one_time' AND min_qty=1
+      AND shobj_description((SELECT oid FROM pg_database WHERE datname=current_database()),'pg_database')='openlup-neutral-store-demo-v1'
+      RETURNING unit_price_minor`, [entry]);
+    if (changed.rowCount !== 1) throw new Error('proof_demo_price_required');
+    restore.push(async () => {
+      const result = await pool.query('UPDATE public.price_entries SET unit_price_minor=unit_price_minor-137 WHERE id=$1 AND unit_price_minor=$2',
+        [entry, changed.rows[0].unit_price_minor]);
+      if (result.rowCount !== 1) throw new Error('proof_demo_price_restore_failed');
+    });
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === actionPath('offer.validate'));
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('openlup:quote-sync')));
+    await refreshed;
+    await expect(page.locator('[data-openlup-state="quote_price_changed"]')).toBeVisible();
+  }
+  async function pending(subject: string) {
+    const { createPostgresSandboxPaymentSimulator } = await import('@openlup/platform/payments');
+    const { createInitialPurchaseActivation, repairPaidSandboxActivation } = await import('../host/acquisition-predecessors.ts');
+    const selected = await pool.query(`SELECT o.id, o.metadata->'quoteSnapshot' AS quote,
+      i.id AS intent FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
+      JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+      WHERE lower(c.email)=lower($1) AND i.channel_key='sandbox' AND o.status='pending_payment'`, [subject]);
+    if (selected.rowCount !== 1) throw new Error('proof_unique_sandbox_order_required');
+    const order = selected.rows[0];
+    const activation = createInitialPurchaseActivation(pool);
+    activation.assertCaptureAvailable(order.quote);
+    const simulator = createPostgresSandboxPaymentSimulator(pool, config.purchase.sandbox);
+    const key = randomUUID();
+    const attempt = await simulator.beginAttempt({ settlementIntentId: order.intent, idempotencyKey: key,
+      requestFingerprint: createHash('sha256').update(key).digest('hex'), at: new Date().toISOString() });
+    const event = await simulator.recordObservation({ attemptId: attempt.id, idempotencyKey: `${key}:capture`,
+      outcome: 'captured', occurredAt: attempt.dispatchedAt });
+    const receipt = await simulator.ingress.receive({ rawBody: new TextEncoder().encode(JSON.stringify({
+      settlementIntentId: order.intent, attemptId: attempt.id, observationId: event.id })), headers: {}, receivedAt: attempt.dispatchedAt });
+    if (receipt.status !== 200) throw new Error('proof_capture_refused');
+    if (subject === clean) {
+      const input = submitted;
+      const evidence = observed;
+      const reference = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as
+        { orderRef: string; token: string } | null, purchaseRecordKey(proof.configuration));
+      if (!reference || reference.orderRef !== order.id || !reference.token) throw new Error('proof_purchase_record_required');
+      if (!input?.termsAccepted || !input.disclosureVersion || !input.renderedDisclosure || !evidence
+        || reviewed?.disclosureVersion !== input.disclosureVersion || reviewed.renderedDisclosure !== input.renderedDisclosure
+        || !input.expectedTotal || input.expectedTotal.currency !== evidence.currency) throw new Error('proof_consent_required');
+      const plan = schedule;
+      if (evidence.schemaVersion === 2 && !plan) throw new Error('proof_purchase_schedule_required');
+      const expected = { currency: evidence.currency, cadenceDays: evidence.cadenceDays,
+        ...(evidence.schemaVersion === 2 && plan ? { selection: { lines: evidence.lines, scheduleRevision: plan.revision } } : {}),
+        disclosureVersion: input.disclosureVersion, renderedDisclosure: input.renderedDisclosure };
+      const inspect = async () => {
+        const db = await pool.connect();
+        try { return await readPostgresStorefrontPurchase(db, subject, expected); } finally { db.release(); }
+      };
+      const before = await inspect();
+      if (before.attached || before.acceptances || before.activations || before.captures !== 1) throw new Error('proof_pending_required');
+      evidence.pendingCaptures = before.captures;
+      evidence.submittedMinor = input.expectedTotal.amountMinor;
+      repair = async () => {
+        const result = await repairPaidSandboxActivation(pool, config, reference.orderRef);
+        if (result?.renewalAttachment !== 'complete') throw new Error('proof_activation_repair_failed');
+        const current = await page.request.post(new URL(actionPath('checkout.read'), material.baseURL).href, {
+          data: { orderRef: reference.orderRef, token: reference.token },
+          headers: { Origin: material.baseURL, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+        });
+        const status = await current.json();
+        if (!status.ok || status.value.orderRef !== order.id || status.value.status !== 'paid' || status.value.activationPending) {
+          throw new Error('proof_activation_readback_required');
+        }
+        const final = await inspect();
+        Object.assign(evidence, { completedCaptures: final.captures, activations: final.activations,
+          acceptances: final.acceptances, termsMatch: final.attached && final.termsMatch,
+          orderMinor: final.orderMinor, settledMinor: final.settledMinor });
+        if (evidence.schemaVersion === 2) {
+          expect(status.value.purchaseLines).toEqual(evidence.lines);
+          if (plan && evidence.lines.some(line => line.mode === 'one_time')) {
+            if (!result.subscriptionId || !material.runtimeUrl) throw new Error('proof_purchase_runtime_required');
+            const { runScheduledRenewal } = await import('../host/scheduled-renewal.ts');
+            evidence.renewals = [];
+            for (const cycle of [2, 3] as const) {
+              const { rows: [sub] } = await pool.query('SELECT next_cycle_at FROM public.subscriptions WHERE id=$1', [result.subscriptionId]);
+              const at = new Date(sub.next_cycle_at.getTime() + 1000).toISOString();
+              const job = await runScheduledRenewal(material.runtimeUrl, config, { now: () => at, diagnostics: true });
+              if (!job.diagnostics || !('updated' in job.diagnostics) || job.diagnostics.updated !== 1) throw new Error('proof_renewal_not_processed');
+              const quotedMinor = cycle === 2 ? plan.nextTotalMinor : plan.regularTotalMinor;
+              const db = await pool.connect();
+              try {
+                const settled = await readPostgresStorefrontRenewal(db, subject, evidence.currency, cycle);
+                evidence.termsMatch = evidence.termsMatch === true && settled.settledMinor === quotedMinor && settled.cadenceDays === evidence.cadenceDays;
+                evidence.renewals.push({ cycle, quotedMinor, ...settled });
+              } finally { db.release(); }
+            }
+          }
+        }
+      };
+    }
+    await page.reload();
+  }
+  return {
+    async beforeSubmit() {
+      if (scenario !== 'paid_pending_activation' || observed) return;
+      const { evidence, notice, schedule: confirmedSchedule } = await quote();
+      const consent = page.locator('[data-openlup-field="terms_accepted"]');
+      await expect(consent).toBeChecked();
+      const disclosure = page.locator('[data-rosca-disclosure-text]');
+      await expect(disclosure).toBeVisible();
+      await expect(disclosure).toHaveText(notice.renderedDisclosure);
+      reviewed = notice;
+      schedule = confirmedSchedule;
+      observed = evidence;
+    },
+    async produce(outcome: string, subject: string) {
+      if (outcome === 'activation_pending') return pending(subject);
+      if (outcome === 'quote_disclosures' && subject !== clean) return; // Reads are blocked by the control.
+      await expect(page.locator('[data-openlup-state="consent_required"]')).toBeVisible();
+      const before = (await quote()).evidence;
+      if (outcome === 'quote_disclosures') { observed = before; return; }
+      const consent = page.locator('[data-openlup-field="terms_accepted"]');
+      if (await consent.count() === 1) await consent.check();
+      await changePrice(before);
+      const after = (await quote()).evidence;
+      if (subject === clean) observed = { ...after, previousQuotedMinor: before.quotedMinor, previousDisplayedMinor: before.displayedMinor };
+    },
+    async finish() {
+      try {
+        await repair?.();
+        return observed;
+      } finally {
+        page.off('response', answered);
+        page.off('request', sent);
+        try { for (const reset of restore.reverse()) await reset(); } finally { await pool.end(); }
+      }
+    },
+  };
+}
+
+function databaseSession(page: Page, handle: ReturnType<typeof createPageHandle>, probe?: ReturnType<typeof purchaseProbe>) {
   const credential = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as { orderRef: string; token: string } | null,
     purchaseRecordKey(proof.configuration));
   const lateAnswer = createStarterLateAnswer({ request: page.request, baseURL: material.baseURL, ownerUrl: material.ownerUrl, credential });
   let lateAnswerChecked = false;
-  const outcomes = createStarterOutcomeDriver(handle, { timeoutMs: 10_000, counter: page, async lateAnswer(subject) {
+  const outcomes = createStarterOutcomeDriver(handle, { timeoutMs: 10_000, counter: page,
+    ...(checkoutProof ? { purchase: async (outcome: string, subject: string) => {
+      if (!probe) throw new Error('proof_purchase_probe_required');
+      await probe.produce(outcome, subject);
+    } } : {}),
+    async lateAnswer(subject) {
     if (!lateAnswerChecked) { lateAnswerChecked = true; await lateAnswerRefusesAnotherOrder(subject, credential); }
     await lateAnswer(subject);
   } });
@@ -421,8 +627,11 @@ for (const scenario of storefrontScenarios) {
       const create = proof.createCommand ?? starterStorefrontCommands.create;
       const checkout = proofOwnsCheckout(proof) ? measureCheckout(page, origin, create) : undefined;
       const handle = checkout?.handle ?? createPageHandle(page, { origin });
-      const session = fixture ? fixtureScenarioSession(page, origin, scenario.id, proof.configuration, handle) : databaseSession(page, handle);
       const runId = randomUUID();
+      const probe = checkoutProof && needsPurchaseProbe(scenario.id)
+        ? purchaseProbe(page, scenario.id, runId) : undefined;
+      const session = fixture ? fixtureScenarioSession(page, origin, scenario.id, proof.configuration, handle) : databaseSession(page, handle, probe);
+      let purchaseEvidence: PurchaseEvidence | undefined;
       const documentBuilds: { path: string; build: string | null }[] = [];
       let documentBuild: string | null = null;
       const rememberBuild = (response: Response) => {
@@ -431,7 +640,11 @@ for (const scenario of storefrontScenarios) {
           documentBuild = response.headers()[clientBuildHeader] ?? null;
       };
       page.on('response', rememberBuild);
-      const measuredPage = { ...session.handle, path() {
+      const measuredPage: typeof session.handle = { ...session.handle,
+        async perform(target, options) {
+          if ('attribute' in target && target.attribute === 'action' && target.value === 'place_order') await probe?.beforeSubmit();
+          return session.handle.perform(target, options);
+        }, path() {
         const path = session.handle.path();
         if (path !== null) documentBuilds.push({ path, build: documentBuild });
         return path;
@@ -444,29 +657,32 @@ for (const scenario of storefrontScenarios) {
         ...storefrontRunnerOptions(tier),
         scenario, profile: proof.configuration, width, page: measuredPage, observer: session.observer, tier,
         commands: { ...starterStorefrontCommands, create, read }, keyHeader: starterStorefrontKeyHeader,
-        proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
+        proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) }
+          : probe ? await checkoutProofFile(proof.proofFile, configurations[proof.configuration]!) : proof.proofFile,
         build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
         outcomes: session.outcomes,
-      }).finally(() => {
+      }).finally(async () => {
+        purchaseEvidence = await probe?.finish();
         page.off('response', rememberBuild);
         checkout?.close();
       });
       if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
       const observed = documentBuilds.values();
-      const verdict = { ...result.verdict, ...(checkout ? { checkoutCreates: checkout.creates } : {}), steps: result.verdict.steps.map(step => {
+      const verdict = { ...result.verdict, ...(purchaseEvidence ? { purchaseEvidence } : {}), ...(checkout ? { checkoutCreates: checkout.creates } : {}), steps: result.verdict.steps.map(step => {
         if (step.path === null) return { ...step, clientBuild: null };
         const document = observed.next().value;
         return { ...step, clientBuild: document?.path === step.path ? document.build : null };
       }) };
-      const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, fixture ? fixtureOutcomes : Object.keys(starterSandboxOutcomes)), verdict,
+      const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, fixture ? fixtureOutcomes : postgresProofOutcomes(checkoutProof)), verdict,
         { runId, scenario: scenario.id, width, proof, identity, tier });
       const stored = !judgement.ok && (positiveStorefrontVerdict(verdict) || judgement.refusal || checkout && verdict.result === 'not_run')
         ? failedStorefrontVerdict(verdict, { run: null, step: null, ...(judgement.refusal ?? {
           code: judgement.reason, observed: judgement.detail,
           cause: 'The browser verdict did not satisfy the proof contract.',
           fix: 'Check the browser diagnostics and correct the proof settings or checkout flow.',
-          recheck: fixture ? fixtureRecheck(scenario.id, width) : `npm run proof:postgres -- --scenario ${scenario.id}`,
+          recheck: fixture ? fixtureRecheck(scenario.id, width) : checkoutProof ? 'npm run proof:postgres -- --checkout'
+            : `npm run proof:postgres -- --scenario ${scenario.id}`,
         }) })
         : verdict;
       await writeStorefrontVerdict(root, stored);
@@ -483,27 +699,16 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
   test('scaffold sends a host-valid subscription create after displaying renewal terms', async ({ page, baseURL }) => {
     const { action, attribute, field } = storefrontAnchor;
     const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
-    const checkoutPaths = Object.values(routes.checkout);
+    const locales = configurations[proof.configuration]!.market.locales;
+    const pathsFor = (...keys: (keyof typeof routes)[]) => keys.flatMap(key => locales.map(locale => routes[key][locale]));
+    const checkoutPaths = pathsFor('checkout');
     const pathsByClient = {
-      managed: [
-        ...Object.values(routes.admin),
-        ...Object.values(routes.invoices),
-        ...Object.values(routes.classicEdit),
-        ...Object.values(routes.sizedEdit),
-      ],
+      managed: pathsFor('admin', 'invoices', 'classicEdit', 'sizedEdit'),
       owned: [
-        ...Object.values(routes.home),
-        ...Object.values(routes.catalog),
-        ...Object.values(routes.cart),
-        ...Object.values(routes.builder),
+        ...pathsFor('home', 'catalog', 'cart', 'builder'),
         ...checkoutPaths,
         ...checkoutPaths.map(path => `${path}/status`),
-        ...Object.values(routes.completion),
-        ...Object.values(routes.account),
-        ...Object.values(routes.auth),
-        ...Object.values(routes.callback),
-        ...Object.values(routes.repair),
-        ...Object.values(routes.terms),
+        ...pathsFor('completion', 'account', 'auth', 'callback', 'repair', 'terms'),
       ],
     };
     for (const [client, paths] of Object.entries(pathsByClient)) {
@@ -560,6 +765,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     expect(body).toMatchObject(requested);
     const reviewed = await (await quoted.response())!.json();
     expect(sent.headers()[checkoutScopeHeader]).toBe(reviewed.value.checkoutScope);
+    expect(body).toMatchObject(reviewed.value.renewalNotice);
     const { acquisitionCapability: _absent, ...incomplete } = body;
     const refused = await page.request.post(`${baseURL}${actionPath('checkout.create')}`, {
       headers: { Origin: baseURL!, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, data: incomplete,
@@ -915,13 +1121,11 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
       if (expiry) await page.route(`**${actionPath('offer.validate')}`, async route => {
         const response = await route.fetch();
         const answer = await response.json();
-        // The first complete review carries acquisition terms that expire shortly; later reviews are the host's own.
+        // Shorten the first complete review without replacing the host's renewal terms.
         if (!shortened && answer.ok && route.request().postDataJSON().postalCode === '00-001') {
           shortened = true;
-          Object.assign(answer.value, { quoteAcceptance: 'expiring-review', secondTotalMinor: answer.value.totalMinor,
-            acquisitionTerms: { schemaVersion: ACQUISITION_TERMS_CAPABILITY, revision: 'offer-v1', initialDiscountBps: 0,
-              delivery2DiscountBps: 0, effectiveFrom: '2026-01-01T00:00:00Z', effectiveTo: null },
-            validUntil: new Date(Date.now() + 4_000).toISOString() });
+          answer.value.validUntil = new Date(Date.now() + 4_000).toISOString();
+          answer.value.quoteView.validUntil = answer.value.validUntil;
         }
         await route.fulfill({ response, json: answer });
       });
@@ -1325,18 +1529,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
       consentSelector, submitSelector,
     });
 
-    // Case 2: subscription reply with patched secondTotalMinor and added-tax net basis (before dispatch).
-    let interceptedSub = false;
-    await page.route(`**${actionPath('offer.validate')}`, async route => {
-      const response = await route.fetch();
-      const answer = await response.json();
-      if (!interceptedSub && answer.ok && route.request().postDataJSON().postalCode === '00-001') {
-        interceptedSub = true;
-        answer.value.secondTotalMinor = answer.value.totalMinor + 777;
-        answer.value.taxIncluded = false;
-      }
-      await route.fulfill({ response, json: answer });
-    });
+    // The host prices each phase, including delivery, for the selection the buyer made.
     const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
       && response.request().postDataJSON().postalCode === '00-001');
     await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
@@ -1346,13 +1539,58 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     const q2 = (await (await subReply).json()).value;
     await assertQuoteTermsPresented(page, {
       shippingText: formatStarterMoney(q2.shippingMinor, q2.currency),
-      taxLabel: 'Tax',
+      taxLabel: 'Tax included',
       taxText: formatStarterMoney(q2.taxMinor, q2.currency),
       totalText: formatStarterMoney(q2.totalMinor, q2.currency),
-      secondTotalText: formatStarterMoney(q2.totalMinor + 777, q2.currency),
+      secondTotalText: formatStarterMoney(q2.renewalSchedule.nextTotalMinor, q2.currency),
       consentSelector, submitSelector,
     });
+    expect(q2.renewalSchedule.nextTotalMinor).not.toBe(q2.totalMinor);
+    await expect(page.locator('[data-regular-charge]')).toContainText(formatStarterMoney(q2.renewalSchedule.regularTotalMinor, q2.currency));
     await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
+    await expect(page.locator('[data-rosca-disclosure-text]')).toHaveText(q2.renewalNotice.renderedDisclosure);
+  });
+
+  test('scaffold buyer UI separates the recurring net basis from tax on the first charge', async ({ page, baseURL }) => {
+    const { action, attribute, field } = storefrontAnchor;
+    const { fixtureQuote } = await import('../host/fixture-quote.ts');
+    const net = structuredClone(configurations[proof.configuration]!);
+    net.purchase.taxBasis = 'tax_exclusive';
+    net.quote.acquisition.enabled = false;
+    const consentSelector = `[${attribute.field}="${field.terms_accepted}"]`;
+    const submitSelector = `[${attribute.action}="${action.place_order}"]`;
+    const review = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
+    await page.route(`**${actionPath('offer.validate')}`, async route => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      const { cart, locale, postalCode } = route.request().postDataJSON();
+      if (answer.ok && postalCode === '00-001') {
+        // Simulate an addressed exclusive quote, keeping the session scope from the host.
+        const addressed = await fixtureQuote(net, cart, Date.parse(answer.value.quote.taxEvidence.taxDate), 0,
+          undefined, { locale, hasSubdivision: true });
+        if (!addressed.ok) throw new Error(addressed.code);
+        Object.assign(answer.value, addressed.value);
+      }
+      await route.fulfill({ response, json: answer });
+    });
+    await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    await page.locator(consentSelector).check();
+    await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+    await fillCheckoutByKeyboard(page, `terms-net-${randomUUID()}@example.test`);
+    const quote = (await (await review).json()).value;
+    expect(quote.taxMinor).toBeGreaterThan(0);
+    const basis = quote.totalMinor - quote.taxMinor;
+    await assertQuoteTermsPresented(page, {
+      shippingText: formatStarterMoney(quote.shippingMinor, quote.currency),
+      taxLabel: 'Tax',
+      taxText: formatStarterMoney(quote.taxMinor, quote.currency),
+      totalText: formatStarterMoney(quote.totalMinor, quote.currency),
+      secondTotalText: formatStarterMoney(basis, quote.currency) + ' + tax',
+      consentSelector, submitSelector,
+    });
+    await expect(page.locator('[data-regular-charge]')).toHaveCount(0);
+    await expect(page.locator('[data-rosca-disclosure-text]')).toHaveText(quote.renewalNotice.renderedDisclosure);
   });
 
   test('scaffold buyer UI displays order totals, card pair and fallback across valid and malformed cases', async ({ page, baseURL }) => {
@@ -1491,6 +1729,23 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     await assertRejectsControl(() => assertViewportReflow(page, 320));
   });
 
+  test('scaffold buyer UI rejects a link with one obscured line', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.setContent('<p style="font:16px/24px monospace;width:17ch">Read our <a href="#terms">store’s terms</a></p>');
+    await assertViewportReflow(page, 320);
+    const fragments = await page.locator('a').evaluate(link => {
+      const parts = link.getClientRects();
+      const last = parts[parts.length - 1]!;
+      const cover = document.createElement('span');
+      Object.assign(cover.style, { position: 'fixed', left: last.left + 'px', top: last.top + 'px',
+        width: last.width + 'px', height: last.height + 'px', background: 'white' });
+      document.body.append(cover);
+      return parts.length;
+    });
+    expect(fragments).toBe(2);
+    await expect(assertViewportReflow(page, 320)).rejects.toThrow(/control fragment obscured/u);
+  });
+
   test('scaffold buyer UI rejects planted defect: hidden_quote_terms_and_consent', async ({ page, baseURL }) => {
     const { action, attribute, field } = storefrontAnchor;
     const quoteReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
@@ -1518,47 +1773,32 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
     });
     await assertRejectsControl(() => assertQuoteTermsPresented(page, boundedTerms));
 
-    let patchedSub = false;
-    const patchSubQuote: Parameters<Page['route']>[1] = async route => {
-      const response = await route.fetch();
-      const answer = await response.json();
-      if (!patchedSub && answer.ok && route.request().postDataJSON().postalCode === '00-001') {
-        patchedSub = true;
-        answer.value.secondTotalMinor = answer.value.totalMinor + 777;
-      }
-      await route.fulfill({ response, json: answer });
+    const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
+      && response.request().postDataJSON().postalCode === '00-001');
+    await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    await page.locator(`[${attribute.field}="${field.terms_accepted}"]`).check();
+    await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+    await fillCheckoutByKeyboard(page, `defect-sub-${randomUUID()}@example.test`);
+    const subQuote = (await (await subReply).json()).value;
+    const subTermsOptions = {
+      shippingText: formatStarterMoney(subQuote.shippingMinor, subQuote.currency),
+      taxLabel: subQuote.taxIncluded === false ? 'Tax' as const : 'Tax included' as const,
+      taxText: formatStarterMoney(subQuote.taxMinor, subQuote.currency),
+      totalText: formatStarterMoney(subQuote.totalMinor, subQuote.currency),
+      secondTotalText: formatStarterMoney(subQuote.renewalSchedule.nextTotalMinor, subQuote.currency),
+      consentSelector: termsOptions.consentSelector,
+      submitSelector: termsOptions.submitSelector,
     };
-    await page.route(`**${actionPath('offer.validate')}`, patchSubQuote);
-    try {
-      const subReply = page.waitForResponse(response => response.url().endsWith(actionPath('offer.validate'))
-        && response.request().postDataJSON().postalCode === '00-001');
-      await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
-      await page.locator(`[${attribute.field}="${field.terms_accepted}"]`).check();
-      await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
-      await fillCheckoutByKeyboard(page, `defect-sub-${randomUUID()}@example.test`);
-      const subQuote = (await (await subReply).json()).value;
-      const subTermsOptions = {
-        shippingText: formatStarterMoney(subQuote.shippingMinor, subQuote.currency),
-        taxLabel: subQuote.taxIncluded === false ? 'Tax' as const : 'Tax included' as const,
-        taxText: formatStarterMoney(subQuote.taxMinor, subQuote.currency),
-        totalText: formatStarterMoney(subQuote.totalMinor, subQuote.currency),
-        secondTotalText: formatStarterMoney(subQuote.totalMinor + 777, subQuote.currency),
-        consentSelector: termsOptions.consentSelector,
-        submitSelector: termsOptions.submitSelector,
-      };
-      await assertQuoteTermsPresented(page, subTermsOptions);
-      for (const hiddenCss of [
-        '[data-openlup-value="recurring_total"] { display: none !important; }',
-        '[data-openlup-value="recurring_total"] { opacity: 0 !important; }',
-        '[data-openlup-value="recurring_total"] { color: transparent !important; }',
-        '[data-openlup-value="recurring_total"] { transform: translateX(-9999px) !important; }',
-      ]) {
-        const styleTag = await page.addStyleTag({ content: hiddenCss });
-        await assertRejectsControl(() => assertQuoteTermsPresented(page, { ...subTermsOptions, timeoutMs: 1_500 }));
-        await styleTag.evaluate(node => { if (node instanceof Element) node.remove(); });
-      }
-    } finally {
-      await page.unroute(`**${actionPath('offer.validate')}`, patchSubQuote);
+    await assertQuoteTermsPresented(page, subTermsOptions);
+    for (const hiddenCss of [
+      '[data-openlup-value="recurring_total"] { display: none !important; }',
+      '[data-openlup-value="recurring_total"] { opacity: 0 !important; }',
+      '[data-openlup-value="recurring_total"] { color: transparent !important; }',
+      '[data-openlup-value="recurring_total"] { transform: translateX(-9999px) !important; }',
+    ]) {
+      const styleTag = await page.addStyleTag({ content: hiddenCss });
+      await assertRejectsControl(() => assertQuoteTermsPresented(page, { ...subTermsOptions, timeoutMs: 1_500 }));
+      await styleTag.evaluate(node => { if (node instanceof Element) node.remove(); });
     }
   });
 

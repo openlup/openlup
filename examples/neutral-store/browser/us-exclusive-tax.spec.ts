@@ -11,6 +11,8 @@ import { createPostgresDataGateway } from '@openlup/platform/data';
 import { createPostgresInvoiceStore } from '@openlup/platform/invoicing';
 import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { createCatalogPriceSetupHandlerV2, createPostgresCatalogPriceSetupV2Store } from '@openlup/platform/pricing';
+import { readClientUnit } from '../client-unit.mjs';
+import { clientBuildHeader } from '../host/client-builds.ts';
 import { createApplication } from '../host/server.ts';
 import { composeNativeBindings } from '../host/native-composition.ts';
 import { createOriginPolicy } from '../host/origin-policy.ts';
@@ -19,7 +21,6 @@ import type { CaptureValue } from '../host/private-capture.ts';
 import { createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
 import { readStarterCatalogueRules } from '../host/editor-catalogue.ts';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../installation/install.ts';
-import { copy } from '../owned/copy.ts';
 import { configurations } from '../owned/store.config.ts';
 import { productPath, routes } from '../shared/routes.ts';
 import type { StoreConfig } from '../shared/config.ts';
@@ -121,7 +122,8 @@ async function loopbackPort(): Promise<number> {
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
-test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynamic NY/CA tax, Prop 65 (PDP/checkout/paid-mail), and sales tax draft line', async ({ page, baseURL }, info) => {
+const owned = Boolean(readClientUnit());
+test((owned ? 'owned client: ' : '') + 'US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynamic NY/CA tax, Prop 65 (PDP/checkout/paid-mail), and sales tax draft line', async ({ page, baseURL }, info) => {
   const firstConfigId = Object.keys(configurations)[0]!;
   test.skip(info.project.name !== firstConfigId, 'Run the US exclusive-tax E2E once on a disposable clone of catalogue_browser_template');
   test.setTimeout(90_000);
@@ -130,8 +132,7 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
   const usConfig = buildUsStoreConfig(baseConfig);
   const locale = usConfig.market.defaultLocale;
   const firstProduct = usConfig.offer.products[0]!;
-  const localizedCopy = copy[locale];
-  const taxLabel = locale === 'pl' ? 'Podatek' : 'Sales tax';
+  const taxLabel = { pl: 'Podatek', en: 'Sales tax' }[locale];
   const formatUsd = (minor: number) => formatCurrencyMinor(minor, { currency: 'USD', locale });
 
   const entries = JSON.parse(readFileSync('.context/care-browser/fixtures.json', 'utf8')) as Fixture[];
@@ -275,18 +276,49 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
     await once(server, 'listening');
 
     // 1) PDP: verify Prop 65 warning and net base price, then add to cart.
-    await page.goto(`${usBaseUrl}${productPath(firstProduct.slug, locale)}`);
+    const served = await page.goto(`${usBaseUrl}${productPath(firstProduct.slug, locale)}`);
+    expect(served?.headers()[clientBuildHeader]).toMatch(owned ? /^owned:sha256:/u : /^managed:sha256:/u);
     await expect(page.locator('[data-prop65="true"]')).toContainText('P65Warnings.ca.gov');
     await expect(page.locator('.price')).toContainText(formatUsd(3900));
-    await page.getByRole('button', { name: localizedCopy.buy }).click();
+    await page.locator('.product-detail button').click();
+
+    // The estimate cannot create an order. It must let the buyer reach the address form.
+    await page.setViewportSize({ width: 640, height: 800 });
+    await page.goto(usBaseUrl + routes.builder.pl);
+    await page.evaluate(() => { document.documentElement.style.zoom = '200%'; });
+    await expect(page.locator('[data-tax-pending-address]')).toContainText('po podaniu adresu');
+    await expect(page.locator('[data-openlup-action="proceed_to_checkout"]')).toBeEnabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto(usBaseUrl + routes.builder[locale]);
+    const estimate = page.locator('[data-tax-pending-address]');
+    await expect(estimate).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await expect(page.locator('.summary')).toContainText(formatUsd(4400));
+    await expect(page.locator('[data-openlup-action="refresh_quote"]')).toHaveCount(0);
+    const proceed = page.locator('[data-openlup-action="proceed_to_checkout"]');
+    await expect(proceed).toBeEnabled();
+    await proceed.focus();
+    await expect(proceed).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(usBaseUrl + routes.checkout[locale]);
 
     // 2) Checkout: verify subdivisionCode field, NY sales tax quote, and Prop 65 notice.
-    await page.goto(`${usBaseUrl}${routes.checkout[locale]}`);
+    if (owned) {
+      await expect(page.locator('input[name="email"]')).toBeFocused();
+      await expect(page.locator('[data-openlup-action="place_order"]')).toBeDisabled();
+      await expect(page.locator('input[name="termsAccepted"]')).toBeHidden();
+      for (const [name, value] of Object.entries({ email: 'ny@example.test', firstName: 'Example', lastName: 'Buyer',
+        phone: '+12125550199', line1: '350 Fifth Ave', city: 'New York', subdivisionCode: 'NY', postalCode: '10001' })) {
+        await page.locator(`input[name="${name}"]`).fill(value);
+      }
+      await page.keyboard.press('Tab');
+    }
     const subdivisionInput = page.locator('input[name="subdivisionCode"]');
     await expect(subdivisionInput).toBeVisible();
     await expect(subdivisionInput).toHaveValue('NY');
     // Subtotal $39.00 + Shipping $5.00 = $44.00; NY 8.88% tax = 346 + 44 = 390 -> Total 4790
-    await expect(page.locator('.summary')).toContainText(taxLabel);
+    await expect(page.locator('.summary')).toContainText(owned ? 'Tax' : taxLabel);
     await expect(page.locator('.summary')).toContainText(formatUsd(390));
     await expect(page.locator('.summary')).toContainText(formatUsd(4790));
     await expect(page.locator('.summary [data-prop65="true"]')).toContainText('P65Warnings.ca.gov');
@@ -328,8 +360,8 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
     assert.equal(calcRow?.calculation_id, orderRow.tax_calculation_id);
 
     // 5) Settle order in sandbox via browser completion page.
-    await page.getByRole('link', { name: localizedCopy.completion }).click();
-    const simulatePaidBtn = page.getByRole('button', { name: localizedCopy.simulatePaid });
+    await page.locator(`main a[href="${routes.completion[locale]}"]`).first().click();
+    const simulatePaidBtn = page.locator('[data-starter-sandbox-outcome="captured"]');
     await expect(simulatePaidBtn).toBeVisible();
     await simulatePaidBtn.click();
     await expect(page.locator('[data-openlup-state="paid"]')).toBeVisible();

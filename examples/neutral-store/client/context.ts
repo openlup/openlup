@@ -1,5 +1,5 @@
 import type { StoreConfig, Locale } from '../shared/config.ts';
-import type { Cart } from '../shared/offer.ts';
+import type { CheckoutSelection } from '../shared/offer.ts';
 import type { CopyKey } from '../owned/copy.ts';
 import type { ResolvedRoute } from '../shared/routes.ts';
 import type { CustomizationFragments } from '../owned/fragments.ts';
@@ -17,8 +17,8 @@ export interface PageContext {
   fragments: CustomizationFragments;
   t: (key: CopyKey) => string;
   money: (minor: number) => string;
-  getCart: () => Cart;
-  setCart: (cart: Cart) => void;
+  getCart: () => CheckoutSelection;
+  setCart: (cart: CheckoutSelection) => void;
   navigate: (path: string, options?: { replace?: boolean }) => void;
   /** Registers a callback that client routing runs before it replaces this page; a page stops its timers there. */
   onDispose: (callback: () => void) => void;

@@ -4,7 +4,8 @@ import type { Operation } from '../../shared/api.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { operationLimitDefinitions } from '../../shared/limits.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { routes } from '../../shared/routes.ts';
+import { purchaseSummary } from '../../shared/checkout-browser.ts';
+import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, renderValue } from '../dom.ts';
 import { refusal, actionForm, nativeActions, otherRefusal, readPanel, refusedAction, type FieldSpec } from '../forms.ts';
 
@@ -216,7 +217,7 @@ function catalogDraftActions(context: PageContext): HTMLElement {
     });
 
 
-  const polski = context.locale === 'pl';
+  const polski = isPolish(context.locale);
   const example = actionForm(context, { operation: 'operator.catalogDrafts',
     submit: { label: polski ? 'Wczytaj przykładowy szkic' : 'Load draft example' }, input: () => ({ action: 'example' }),
     onSuccess(value) {
@@ -304,7 +305,9 @@ function operatorOrderPortal(context: PageContext): HTMLElement {
         if (current === generation && fresh.ok) await show(fresh.value);
       })();
     };
-    append(controls, el('h3', {}, orderId), renderValue(value));
+    const summary = purchaseSummary(value, context.locale);
+    append(controls, el('h3', {}, orderId), ...summary.lines.map(line => el('p', { 'data-line-key': line.key }, line.text)),
+      renderValue(summary.details));
     if (!order.activeHoldReasons || !Array.isArray(order.activeHoldReasons)) return;
     const holds = order.activeHoldReasons;
     if (['pending_payment', 'expired', 'cancelled'].includes(String(order.status))) {

@@ -1,19 +1,21 @@
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
 import {
-  createQuoteSession, quoteViewSchema, storefrontAnchor,
+  createQuoteSession, quoteViewSchema, storefrontAnchor, toReportingNumber,
   type QuoteSession, type QuoteSessionSnapshot, type QuoteView,
 } from '@openlup/platform/storefront';
-import { isOfferQuoteView } from './checkout-review.ts';
+import { isOfferQuoteView, matchesPurchaseSelection, sameSelection } from './checkout-review.ts';
 import type { Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { supportedLocales } from './locales.ts';
-import { emptyCart, isRecord, validateCart, type Cart, type CartLine, type OfferIssue } from './offer.ts';
+import { emptyCart, isRecord, isPurchaseSelection, parseCheckoutCart, validateCheckoutCart, type Cart, type CartLine, type CheckoutSelection, type OfferIssue, type PurchaseSelection } from './offer.ts';
+import { selectionCadence, selectionMode, withPlan } from './cart-draft.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { routes } from './route-table.ts';
 import { actWithNewKey } from './transport.ts';
 
 /**
  * The cart route reads a selection from these query parameters, and only these:
- * `line=<sku>:<quantity>` (repeated), `mode` and `cadence`. Every other parameter,
+ * `line=<sku>:<quantity>` (repeated), `mode` and `cadence`. With `mode=per_line`,
+ * each line starts with `<lineKey>:<mode>:`. Every other parameter,
  * price-like ones included, is never read and stays in the address.
  */
 export const selectionEntryParameter = Object.freeze({ line: 'line', mode: 'mode', cadence: 'cadence' } as const);
@@ -26,6 +28,7 @@ const maximumLines = 50;
 const read = new Set<string>(Object.values(selectionEntryParameter));
 
 export interface SelectionEntrySelection {
+  schemaVersion?: 1;
   mode: PurchaseMode;
   /** Subscription cadence in days; absent or null means the store's default cadence. */
   cadenceDays?: number | null;
@@ -33,8 +36,15 @@ export interface SelectionEntrySelection {
 }
 
 /** Builds the localized cart address of a selection. Throws for a SKU outside the grammar, so a broken link fails where it is written. */
-export function selectionEntryPath(locale: Locale, selection: SelectionEntrySelection): string {
+export function selectionEntryPath(locale: Locale, selection: SelectionEntrySelection | PurchaseSelection): string {
   const query = new URLSearchParams();
+  if (selection.schemaVersion === 2) {
+    if (!isPurchaseSelection(selection)) throw new Error('starter_selection_entry_lines_invalid');
+    query.append('mode', 'per_line');
+    if (selection.subscription) query.append('cadence', String(selection.subscription.cadenceDays));
+    for (const { lineKey, mode, sku, quantity } of selection.lines) query.append('line', `${lineKey}:${mode}:${sku}:${quantity}`);
+    return `${routes.cart[locale]}?${query}`;
+  }
   query.append(selectionEntryParameter.mode, selection.mode);
   if (selection.mode === 'subscription' && selection.cadenceDays != null) {
     if (!Number.isSafeInteger(selection.cadenceDays) || selection.cadenceDays < 1) throw new Error('starter_selection_entry_cadence_invalid');
@@ -52,14 +62,17 @@ export function selectionEntryPath(locale: Locale, selection: SelectionEntrySele
 export type SelectionEntryParse =
   | { kind: 'none'; ignored: string[] }
   | { kind: 'read'; candidate: Cart; ignored: string[] }
+  | { kind: 'read_per_line'; candidate: PurchaseSelection; ignored: string[] }
   | { kind: 'refused'; issues: OfferIssue[]; ignored: string[] };
 
 /**
- * Reads an address into the cart shape `validateCart` takes. An address without a `line` is not an entry.
- * Only SKU, quantity, purchase mode and cadence are read; `ignored` names every other parameter.
+ * Reads an address into the selection shape `validateCheckoutCart` takes. An address without a `line` is not an entry.
+ * Only SKU, quantity, line identity, purchase mode and cadence are read; `ignored` names every other parameter.
  */
 export function parseSelectionEntry(config: StoreConfig, query: URLSearchParams): SelectionEntryParse {
   const ignored: string[] = [], modes: string[] = [], cadences: string[] = [], lines: CartLine[] = [], issues: OfferIssue[] = [];
+  const perLine = query.get('mode') === 'per_line';
+  const keyed: PurchaseSelection['lines'] = [];
   let entry = false, overflow = false;
   for (const [name, value] of query) {
     if (!read.has(name)) { if (!ignored.includes(name)) ignored.push(name); continue; }
@@ -67,9 +80,16 @@ export function parseSelectionEntry(config: StoreConfig, query: URLSearchParams)
     if (name === selectionEntryParameter.cadence) { cadences.push(value); continue; }
     entry = true;
     if (overflow) continue;
-    if (lines.length + issues.length >= maximumLines) { overflow = true; continue; }
+    if (lines.length + keyed.length + issues.length >= maximumLines) { overflow = true; continue; }
     const split = value.lastIndexOf(':');
     const sku = split < 0 ? '' : value.slice(0, split), quantity = value.slice(split + 1);
+    if (perLine) {
+      const match = /^([A-Za-z0-9_-]{1,64}):(one_time|subscription):(.+)$/.exec(sku);
+      if (!match || !quantityGrammar.test(quantity)) { issues.push({ code: 'cart_invalid' }); continue; }
+      keyed.push({ lineKey: match[1]!, mode: match[2] === 'subscription' ? 'subscription' : 'one_time',
+        sku: match[3]!, quantity: Number(quantity) });
+      continue;
+    }
     if (!skuGrammar.test(sku)) { issues.push({ code: 'cart_invalid' }); continue; }
     if (!quantityGrammar.test(quantity)) { issues.push({ code: 'quantity_invalid', sku }); continue; }
     lines.push({ sku, quantity: Number(quantity) });
@@ -79,6 +99,13 @@ export function parseSelectionEntry(config: StoreConfig, query: URLSearchParams)
   const invalid = refuse([{ code: 'cart_invalid' }]);
   if (overflow || issues.some(issue => issue.code === 'cart_invalid')) return invalid;
   if (modes.length > 1) return invalid;
+  if (perLine) {
+    if (config.offer.purchaseSelectionVersion !== 2 || cadences.length > 1) return invalid;
+    const cadence = cadences[0];
+    if (cadence !== undefined && (!cadenceGrammar.test(cadence) || !keyed.some(line => line.mode === 'subscription'))) return invalid;
+    const parsed = parseCheckoutCart(config.id, withPlan(config, keyed, cadence === undefined ? null : Number(cadence)));
+    return parsed.ok && parsed.selection ? { kind: 'read_per_line', candidate: parsed.selection, ignored } : invalid;
+  }
   const mode = modes[0] ?? 'one_time';
   if (mode !== 'one_time' && mode !== 'subscription') return invalid;
   let cadenceDays: number | null = null;
@@ -113,12 +140,12 @@ export type SelectionEntryDecision =
   | { kind: 'wait' }
   | { kind: 'catalogue_unavailable' }
   | { kind: 'refuse'; issues: OfferIssue[]; ignored: string[] }
-  | { kind: 'apply' | 'ask'; cart: Cart; ignored: string[] }
+  | { kind: 'apply' | 'ask'; cart: CheckoutSelection; ignored: string[] }
   | { kind: 'same'; ignored: string[] };
 
 /** Replace an empty cart, ask before replacing a different one, never merge. Nothing is validated before the catalogue answered. */
 export function decideSelectionEntry(config: StoreConfig, input: {
-  query: URLSearchParams; cart: Cart; products: readonly StarterCatalogueItem[]; catalogue: SelectionEntryCatalogue;
+  query: URLSearchParams; cart: CheckoutSelection; products: readonly StarterCatalogueItem[]; catalogue: SelectionEntryCatalogue;
 }): SelectionEntryDecision {
   if (!input.query.has(selectionEntryParameter.line)) return { kind: 'none' };
   if (input.catalogue === 'loading') return { kind: 'wait' };
@@ -127,12 +154,19 @@ export function decideSelectionEntry(config: StoreConfig, input: {
   if (parsed.kind === 'none') return { kind: 'none' };
   if (parsed.kind === 'refused') return { kind: 'refuse', issues: parsed.issues, ignored: parsed.ignored };
   const products = input.catalogue === 'unbound' ? config.offer.products : input.products;
-  const validated = validateCart(config, parsed.candidate, 'checkout', products);
+  const validated = validateCheckoutCart(config, parsed.candidate, products);
   if (!validated.ok) return { kind: 'refuse', issues: validated.issues, ignored: parsed.ignored };
-  const { cart } = validated, held = input.cart;
+  const cart = validated.selection ?? validated.cart, held = input.cart;
   if (!held.lines.length) return { kind: 'apply', cart, ignored: parsed.ignored };
-  const quantities = new Map(held.lines.map(line => [line.sku, line.quantity]));
-  const same = held.mode === cart.mode && held.cadenceDays === cart.cadenceDays && held.lines.length === cart.lines.length
+  if (cart.schemaVersion === 2) {
+    return sameSelection(cart, held) ? { kind: 'same', ignored: parsed.ignored } : { kind: 'ask', cart, ignored: parsed.ignored };
+  }
+  // An unkeyed link may reopen a selection the cart editor already upgraded.
+  // Keep the original keys for replay only when every line has that same mode.
+  const sameMode = held.schemaVersion === 2 ? held.lines.every(line => line.mode === cart.mode) : held.mode === cart.mode;
+  const quantities = new Map(held.lines.map(line => [line.sku, line.quantity] as const));
+  const same = held.configuration === cart.configuration && sameMode
+    && selectionCadence(held) === cart.cadenceDays && held.lines.length === cart.lines.length
     && quantities.size === cart.lines.length && cart.lines.every(line => quantities.get(line.sku) === line.quantity);
   return same ? { kind: 'same', ignored: parsed.ignored } : { kind: 'ask', cart, ignored: parsed.ignored };
 }
@@ -195,15 +229,16 @@ export async function resolveFixtureQuoteAction(actionName: string): Promise<voi
 }
 
 export interface StarterQuoteSessionOptions {
+  readonly locale?: Locale | undefined;
   readonly clock?: { readonly now: () => number } | undefined;
   readonly expectedCurrency?: string | undefined;
-  readonly onQuoteValue?: ((value: unknown, req: Cart) => void) | undefined;
+  readonly onQuoteValue?: ((value: unknown, req: CheckoutSelection) => void) | undefined;
 }
 
 /** Verifies server quote response parity (currency, mode, cadenceDays, SKUs and quantities) against the requested cart. */
 export function checkQuoteResponseParity(
   value: unknown,
-  req: Cart,
+  req: CheckoutSelection,
   expectedCurrency?: string,
 ): { readonly ok: true; readonly quoteView: QuoteView } | { readonly ok: false; readonly code: string } {
   if (!isRecord(value) || !('quoteView' in value) || !value.quoteView) {
@@ -215,8 +250,9 @@ export function checkQuoteResponseParity(
   if (expectedCurrency !== undefined && quoteView.currency !== expectedCurrency) {
     return { ok: false, code: 'quote_mismatch' };
   }
-  if (quoteView.mode !== req.mode) return { ok: false, code: 'quote_mismatch' };
-  if (req.mode === 'subscription' && req.cadenceDays !== null && quoteView.cadenceDays !== req.cadenceDays) {
+  const mode = selectionMode(req), cadence = selectionCadence(req);
+  if (quoteView.mode !== mode) return { ok: false, code: 'quote_mismatch' };
+  if (mode === 'subscription' && cadence !== null && quoteView.cadenceDays !== cadence) {
     return { ok: false, code: 'quote_mismatch' };
   }
   if (!isOfferQuoteView(value)) return { ok: false, code: 'quote_mismatch' };
@@ -224,12 +260,12 @@ export function checkQuoteResponseParity(
   if (expectedCurrency !== undefined && value.currency !== expectedCurrency) {
     return { ok: false, code: 'quote_mismatch' };
   }
-  if (value.mode !== req.mode) return { ok: false, code: 'quote_mismatch' };
-  if (req.mode === 'subscription' && req.cadenceDays !== null && value.cadenceDays !== req.cadenceDays) {
+  if (value.mode !== mode || !matchesPurchaseSelection(req, value)) return { ok: false, code: 'quote_mismatch' };
+  if (mode === 'subscription' && cadence !== null && value.cadenceDays !== cadence) {
     return { ok: false, code: 'quote_mismatch' };
   }
-  if (value.lines.length !== req.lines.length || !req.lines.every(line =>
-    value.lines.filter(item => item.sku === line.sku && item.quantity === line.quantity).length === 1)) {
+  if (req.schemaVersion === 1 && (value.lines.length !== req.lines.length || !req.lines.every(line =>
+    value.lines.filter(item => item.sku === line.sku && item.quantity === line.quantity).length === 1))) {
     return { ok: false, code: 'quote_mismatch' };
   }
   return { ok: true, quoteView };
@@ -238,34 +274,36 @@ export function checkQuoteResponseParity(
 /** Binds one independent browser quote session to starter `offer.validate`. */
 export function createStarterQuoteSession(
   optionsOrClock: StarterQuoteSessionOptions | { readonly now: () => number } = { now: () => Date.now() },
-  onQuoteValue?: (value: unknown, req: Cart) => void,
-): QuoteSession<Cart> {
+  onQuoteValue?: (value: unknown, req: CheckoutSelection) => void,
+): QuoteSession<CheckoutSelection> {
   const options: StarterQuoteSessionOptions = 'now' in optionsOrClock
     ? { clock: optionsOrClock, onQuoteValue }
     : optionsOrClock;
   const clock = options.clock ?? { now: () => Date.now() };
   const expectedCurrency = options.expectedCurrency;
   const callback = options.onQuoteValue ?? onQuoteValue;
-  return createQuoteSession<Cart>({
+  const session: QuoteSession<CheckoutSelection> = createQuoteSession<CheckoutSelection>({
     clock,
-    requestKeyFor: req => JSON.stringify({
-      configuration: req.configuration,
-      mode: req.mode,
-      cadenceDays: req.cadenceDays,
-      lines: req.lines,
-    }),
+    requestKeyFor: req => JSON.stringify(req),
     fetchQuote: async req => {
+      // The session retains a quote during refresh only for the same unexpired selection.
+      const prior = session.getSnapshot().quote;
       const result = await actWithNewKey('offer.validate', {
-        cart: req,
-        ...(req.mode === 'subscription' ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
+        cart: req, locale: options.locale,
+        ...(selectionMode(req) === 'subscription' ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
       });
       if (!result.ok) return { ok: false, code: result.code };
       const parity = checkQuoteResponseParity(result.value, req, expectedCurrency);
       if (!parity.ok) return parity;
       callback?.(result.value, req);
-      return { ok: true, quote: parity.quoteView };
+      const current = parity.quoteView;
+      const priceChanged = current.mode === 'subscription' && current.notAcceptableReason === null
+        && prior?.mode === 'subscription' && prior.notAcceptableReason === null
+        && toReportingNumber(prior.total) !== toReportingNumber(current.total);
+      return { ok: true, quote: priceChanged ? { ...current, notAcceptableReason: 'quote_price_changed' } : current };
     },
   });
+  return session;
 }
 
 export type QuotePresentation = {
@@ -279,7 +317,7 @@ const transportFailureCodes = new Set(['quote_fetch_failed', 'starter_transport_
 
 /** Maps cart selection + `QuoteSessionSnapshot` to the canonical storefront state anchor and offered actions. */
 export function deriveQuotePresentation(
-  cart: Cart,
+  cart: CheckoutSelection,
   localValid: boolean,
   snapshot: QuoteSessionSnapshot,
 ): QuotePresentation {

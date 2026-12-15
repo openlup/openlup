@@ -949,6 +949,9 @@ export declare function activateNativePurchaseWithRenewal(executor: Subscription
     facts: NativeRenewalPurchaseFacts;
     /** Frozen on creation; omission retains the database default of 72 hours. */
     editWindowHours?: number;
+    /** Persist application evidence after paid activation, before publishing renewal terms.
+     * May repeat after acknowledgement loss. Use the original evidence on every retry. */
+    beforeRenewalCompletion?: (subscriptionId: string) => Promise<void>;
 }): Promise<{
     activation: Record<string, unknown>;
     renewalAttachment: "pending";
@@ -1083,6 +1086,9 @@ export declare function createNativeSubscriptionBinding(input: {
         settlement: RenewalSettlementPort;
     };
     policy: AutomaticRenewalRunDeps["policy"];
+    /** Optional host check for the original purchase before any fresh charge.
+     * Return a safe reason code to defer. Prepared attempts still reconcile. */
+    initialPurchaseIssue?: (subscriptionId: string) => Promise<string | null>;
     /** Optional dynamic tax resolver for net_fixed renewals. */
     dynamicTax?: RenewalDynamicTaxPort;
     retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence">;

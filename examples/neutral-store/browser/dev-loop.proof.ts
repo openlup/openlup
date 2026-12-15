@@ -204,7 +204,7 @@ test('scaffold preview serves live owned checkout with the fixture label', {
   const source = 'owned/client/src/checkout.tsx';
   const original = readFileSync(source, 'utf8');
   const marker = 'Live owned checkout witness';
-  const edited = original.replace('<h1>Checkout</h1>', `<h1>${marker}</h1>`);
+  const edited = original.replace('<h1>', `<h1>${marker} `);
   assert.notEqual(edited, original, 'The checkout source edit must change the heading');
   const tools = mkdtempSync(resolve(tmpdir(), 'preview-tools-'));
   const path = env.PATH;

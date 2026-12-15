@@ -3,7 +3,7 @@ import { MAX_CADENCE_DAYS } from '@openlup/core/subscription';
 import { createCommerceQuoteSchemas, type CreateQuoteResponse } from '../../pricing/index.js';
 import { CommerceOrderDraftPriceChangedError } from '../orderDraftErrors.js';
 import { createCheckoutRecoveryValidationPolicy, type NativeCheckoutRecoveryOrder } from './checkoutRecoveryInspection.js';
-import { quotesMatchForRecovery } from './checkoutExpiredRecoveryPolicy.js';
+import { quotesMatchForRecovery, supportsRecreationQuote } from './checkoutExpiredRecoveryPolicy.js';
 import { isStockUnavailableCheckoutConflict } from './checkoutConflictClassifiers.js';
 import { catalogAdmissionRefusal } from './catalogAdmissionRefusal.js';
 
@@ -30,7 +30,8 @@ function orderedJson(value:unknown):unknown {
 }
 /** Internal normalization preserves JSON values across JSONB key ordering. */
 export function parseRecoveryRecreationQuote(value:unknown):CreateQuoteResponse|null {
- const result=createQuoteResponseSchema.safeParse(value);if(!result.success)return null;
+ const result=createQuoteResponseSchema.safeParse(value);
+ if(!result.success || !supportsRecreationQuote(result.data))return null;
  try{return orderedJson(JSON.parse(JSON.stringify(result.data))) as CreateQuoteResponse;}catch{return null;}
 }
 

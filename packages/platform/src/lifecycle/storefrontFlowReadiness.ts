@@ -2,7 +2,7 @@ import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
 import { storefrontRegistry } from "../storefront/registry/index.js";
 import { sameStorefrontBuild } from "./storefrontBuildIdentity.js";
 import type { Finding, StorefrontFlowDescriptor } from "./storefrontContracts.js";
-import type { StorefrontVerdict } from "./storefrontVerdict.js";
+import { parseStorefrontVerdict, type StorefrontVerdict } from "./storefrontVerdict.js";
 
 export type { StorefrontFlowDescriptor } from "./storefrontContracts.js";
 
@@ -77,6 +77,32 @@ export function hasStorefrontRecipeReceipt(input: Pick<StorefrontReadinessObserv
     typeof receipt.mountProof === "string" && receipt.mountProof.trim() !== "") ?? false;
 }
 
+/** @internal Normalize the same judged snapshot for general verification and opt-in checkout assessments. */
+export function observeStorefront(input: Partial<StorefrontReadinessObservation>) {
+  const snapshot = input.judgedVerdicts;
+  const judged = Array.isArray(snapshot);
+  const observations = judged ? snapshot : input.verdicts;
+  const verdicts = (observations ?? []).flatMap(value => {
+    try {
+      const text = JSON.stringify(value);
+      if (text === undefined) return [];
+      const parsed = parseStorefrontVerdict(text);
+      return parsed.ok ? [parsed.verdict] : [];
+    } catch {
+      return [];
+    }
+  });
+  const observation = {
+    ...input, verdicts,
+    configurations: input.configurations ?? [],
+    declaredOperations: input.declaredOperations ?? {},
+    boundOperations: input.boundOperations ?? [],
+    bindingFile: input.bindingFile ?? "application composition",
+    recheck: input.recheck ?? "Run the matching storefront proof, then run openlup verify.",
+  };
+  return { observation, judged, malformed: verdicts.length !== (observations?.length ?? 0) };
+}
+
 /** Compare only supplied observations. No route, binding or runner is invoked. @experimental */
 export function evaluateStorefrontFlow(
   descriptor: StorefrontFlowDescriptor,
@@ -90,6 +116,7 @@ export function evaluateObservedStorefrontFlow(
   descriptor: StorefrontFlowDescriptor,
   input: Parameters<typeof evaluateStorefrontFlow>[1],
   judged: boolean,
+  checkVerdict?: (verdict: StorefrontVerdict) => string | undefined,
 ): StorefrontFlowReadiness {
   const { build, recheck } = input;
   const supported: Level = descriptor.supported ? { state: "met", findings: [] } : { state: "unmet", findings: [{
@@ -166,10 +193,13 @@ export function evaluateObservedStorefrontFlow(
           "Proof requires the scenario to catch its planted defect.", currentFix);
       } else if (expected) {
         const requiredControl = controlRequirement(verdict, expected.result);
+        const reason = checkVerdict?.(verdict);
         if (result !== expected.result || requiredControl) {
           const observedControl = `${control.kind}${control.action ? ` for ${control.action}` : ""}${control.negates ? ` negating ${control.negates}` : ""}`;
           refusal = refuse(`${place}: ${result} with control ${observedControl}.`,
             `The scenario requires ${expected.result}${requiredControl ? ` with ${requiredControl}` : ""}.`, currentFix);
+        } else if (reason) {
+          refusal = refuse(`${place}: the checkout observation did not match.`, reason, currentFix);
         }
       } else if (result !== "not_run" || observers === undefined) {
         const requiring = descriptor.tiers.filter(item => item.scenarios.some(entry => entry.id === scenario)).map(item => item.id);

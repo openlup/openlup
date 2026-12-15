@@ -21,7 +21,7 @@ it("keeps explicit subscription prices and legacy any prices in the same precede
   expect(sql).toContain("price.mode IN (COALESCE(o.metadata#>>'{orderDraftSnapshot,context,mode}','one_time'),'any')");
   expect(sql).toContain("ORDER BY (price.mode=COALESCE(o.metadata#>>'{orderDraftSnapshot,context,mode}','one_time')) DESC,");
   expect(sql).toContain("price.min_qty DESC,price.id LIMIT 1");
-  expect(values).toEqual([orderId]);
+  expect(values).toEqual([orderId, null, null]);
 });
 
 it.each([true, false])("requires the native verifier to accept the persisted amount (accepted: %s)", async accepted => {
@@ -35,7 +35,7 @@ it.each([true, false])("requires the native verifier to accept the persisted amo
   const [sql, values] = query.mock.calls[1]!;
   expect(sql).toContain("public.catalog_admission_derived_subscription_prices($1,$2,$3,$4)");
   expect(sql).toContain("verified.units[item.position::int] IS NOT NULL");
-  expect(values).toEqual([order.currency_code, order.quote, order.draft, order.created_at]);
+  expect(values).toEqual([order.currency_code, order.quote, order.draft, order.created_at, null]);
 });
 
 it("verifies a mixed draft's stored rows against the list bound by its derived rows", async () => {
@@ -45,5 +45,14 @@ it("verifies a mixed draft's stored rows against the list bound by its derived r
   await expect(resolveNativePurchasePriceList({ query }, orderId)).resolves.toEqual({ priceListId, currency: "XXX" });
   const [sql, values] = query.mock.calls[2]!;
   expect(sql).toContain("IS DISTINCT FROM 'catalog_facts_v2'");
-  expect(values).toEqual([orderId, priceListId]);
+  expect(values).toEqual([orderId, priceListId, null]);
+});
+
+it("keeps both snapshots intact but resolves only the registered derived renewal unit at ordinal two", async () => {
+  const order = derivedOrder([{ ...pricedLine, catalogFacts: { version: "catalog_facts_v1" } }, pricedLine]);
+  const query = vi.fn<SubscriptionQueryExecutor["query"]>()
+    .mockResolvedValueOnce({ rows: [order] }).mockResolvedValueOnce({ rows: [storedList] });
+  await expect(resolveNativePurchasePriceList({ query }, orderId, [2])).resolves.toEqual({ priceListId, currency: "XXX" });
+  expect(query).toHaveBeenCalledTimes(2);
+  expect(query.mock.calls[1]![1]).toEqual([order.currency_code, order.quote, order.draft, order.created_at, [2]]);
 });

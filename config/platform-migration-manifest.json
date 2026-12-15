@@ -1064,9 +1064,13 @@
     {
       "file": "db/platform/migrations/20261207140010_platform_runtime_identity.sql",
       "sha256": "6f8b4c7eda4743f7f6e8f447da382a09e90c44562f8b42e7eded973e6eccedcf"
+    },
+    {
+      "file": "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
+      "sha256": "a88d5ceeb053f9da9bc0dbc4ab14f7f0c5f043938603f24c7bcb7617b41ac0da"
     }
   ],
-  "objectInventorySha256": "bfa2461d4c695130774ffda2e88f71ddeb6cb325d3c8fc2d8023f9db543317ed",
+  "objectInventorySha256": "18940069e0cf0a91676b558626e9a6736431eb57705ade2dcad30de1ed36fe3c",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2156,14 +2160,18 @@
       {
         "file": "db/platform/migrations/20261207140010_platform_runtime_identity.sql",
         "sha256": "6f8b4c7eda4743f7f6e8f447da382a09e90c44562f8b42e7eded973e6eccedcf"
+      },
+      {
+        "file": "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
+        "sha256": "a88d5ceeb053f9da9bc0dbc4ab14f7f0c5f043938603f24c7bcb7617b41ac0da"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "f21db11277eba0a94befc1348b2e9ac058f8bebfbccae55d68094f3f3691c764"
+        "withRestore": "7d65eb3a09d6f1d23763e6917a4151668fefecda8bc1c225c2cbbb11837d7cad"
       },
       "separateMigrator": {
-        "withRestore": "1144e1c83a21f1663ef33e45ab2d8893f246c3a4884b8656f93d7b2a8e480010"
+        "withRestore": "03386ef9f4b8cdbae8e3068551acf0f7beccc9409901503aea5b7483533f5b24"
       }
     }
   },
@@ -3248,11 +3256,15 @@
       {
         "file": "db/platform/migrations/20261207140010_platform_runtime_identity.sql",
         "sha256": "6f8b4c7eda4743f7f6e8f447da382a09e90c44562f8b42e7eded973e6eccedcf"
+      },
+      {
+        "file": "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
+        "sha256": "a88d5ceeb053f9da9bc0dbc4ab14f7f0c5f043938603f24c7bcb7617b41ac0da"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "daeba2340f82a06bdd552ad8208c4bb83c200ce47f562698d7701c35b56bf8ee",
-      "operatorProvisioned": "71f4382f779a23f515f22fff392fae7986e2b4cf2801dc4604493d713c05db15"
+      "installerManaged": "52bf8890e195678f353de6ce3df65973d3c119616580a0c3d8fedd563b2d05a5",
+      "operatorProvisioned": "49734424225ec229946859e020b1ce3655de4ddb020fdf62bf2332dbaf6c135a"
     }
   }
 }

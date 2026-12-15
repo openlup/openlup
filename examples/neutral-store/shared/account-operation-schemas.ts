@@ -29,7 +29,9 @@ export const accountOrdersInput = z.object({ orderRef: z.unknown().optional(), o
     ctx.addIssue({ code: 'custom', path: ['orderRef'], message: 'Expected a UUID' });
     return z.NEVER;
   });
-const orderSummary = z.object({ orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
+export const purchaseLines = z.array(z.strictObject({ lineKey: id, sku: id, quantity: count,
+  mode: z.enum(['one_time', 'subscription']) })).min(1).max(50);
+const orderSummary = z.object({ purchaseLines: purchaseLines.optional(), orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
 export const accountOrder = z.object({ order: orderSummary, orders: z.never().optional() });
 export const accountOrderList = z.object({ orders: z.array(orderSummary), order: z.never().optional() });
 

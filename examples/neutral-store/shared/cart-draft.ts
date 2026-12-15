@@ -1,31 +1,42 @@
-import type { StoreConfig } from './config.ts';
-import { emptyCart, parseCart, validateCart, type Cart } from './offer.ts';
+import type { Locale, StoreConfig } from './config.ts';
+import { checkoutSubscriptionOfferVersion, emptyCart, parseCart, parseCheckoutCart, validateCart, type CheckoutSelection, type PurchaseSelection } from './offer.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
+import { browserIdentifierUnavailable, createBrowserIdentifier } from './transport.ts';
 
 export interface BrowserCart {
-  get(): Cart;
-  set(cart: Cart): void;
+  get(): CheckoutSelection;
+  set(cart: CheckoutSelection): void;
   clear(): void;
   reconcile(): void;
   close(): void;
 }
 
 export function createBrowserCart(config: StoreConfig, notice: (kind: 'storageUnavailable' | 'cartReset' | 'storageChanged') => void,
-  products: () => readonly StarterCatalogueItem[] | undefined = () => config.offer.products): BrowserCart {
+  products?: () => readonly StarterCatalogueItem[] | undefined): BrowserCart {
   const key = `neutral-store:cart:v1:${config.id}`;
-  let current = emptyCart(config);
+  let current: CheckoutSelection = emptyCart(config);
   let storage: Storage | null = null;
   try { storage = window.localStorage; } catch { notice('storageUnavailable'); }
 
-  function read(raw: string | null): Cart {
+  function read(raw: string | null): CheckoutSelection {
     if (raw === null) return emptyCart(config);
     try {
-      const candidate: unknown = JSON.parse(raw), catalogue = products();
+      const candidate: unknown = JSON.parse(raw), catalogue = products?.();
+      if (typeof candidate === 'object' && candidate && 'schemaVersion' in candidate && candidate.schemaVersion === 2) {
+        const saved = parseCheckoutCart(config.id, candidate);
+        if (saved.ok && saved.selection && config.offer.purchaseSelectionVersion === 2) return saved.selection;
+        notice('cartReset');
+        return emptyCart(config);
+      }
       const parsed = parseCart(config.id, candidate);
-      if (parsed.ok && !catalogue && parsed.cart.lines.some(({ sku }) => !config.offer.products.some(item => item.sku === sku))) return parsed.cart;
+      // A linked catalogue can change or still be loading. Keep affected lines
+      // editable without ever treating a restored draft as an accepted quote.
+      if (products && !catalogue && parsed.ok) return parsed.cart;
       const result = validateCart(config, candidate, 'checkout', catalogue);
       if (result.ok) return result.cart;
       if (result.selection) return result.selection;
+      if (products && parsed.ok && result.issues.some(issue => issue.code === 'unknown_sku'
+        || issue.code === 'purchase_mode_unavailable' || issue.code === 'quantity_invalid')) return parsed.cart;
       // An empty saved cart is valid application state, although it cannot be checked out.
       if (typeof candidate === 'object' && candidate !== null
         && 'configuration' in candidate && candidate.configuration === config.id
@@ -63,3 +74,86 @@ export function createBrowserCart(config: StoreConfig, notice: (kind: 'storageUn
     close: () => window.removeEventListener('storage', changed),
   };
 }
+
+export function selectionMode(cart: CheckoutSelection) {
+  return cart.schemaVersion === 2 ? (cart.subscription ? 'subscription' : 'one_time') : cart.mode;
+}
+
+export function selectionCadence(cart: CheckoutSelection) {
+  return cart.schemaVersion === 2 ? cart.subscription?.cadenceDays ?? null : cart.cadenceDays;
+}
+
+type Line = PurchaseSelection['lines'][number];
+
+function newLineKey(): string {
+  const key = createBrowserIdentifier();
+  if (!key) throw new Error(browserIdentifierUnavailable);
+  return key;
+}
+
+export { purchaseLabel } from './offer.ts';
+
+/** Only the cart editor opts a fresh selection into line modes. The order and its replay keep their wire version. */
+export function editableCart(config: StoreConfig, cart: CheckoutSelection): CheckoutSelection {
+  if (config.offer.purchaseSelectionVersion !== 2 || cart.schemaVersion === 2 || !cart.lines.length) return cart;
+  return withPlan(config, cart.lines.map(line => ({ ...line, mode: cart.mode, lineKey: newLineKey() })), cart.cadenceDays);
+}
+
+export function withPlan(config: StoreConfig, lines: Line[], cadence?: number | null): PurchaseSelection {
+  return { schemaVersion: 2, configuration: config.id, lines,
+    ...(lines.some(line => line.mode === 'subscription') ? {
+      subscription: { offerVersion: checkoutSubscriptionOfferVersion, cadenceDays: cadence ?? config.offer.defaultCadenceDays },
+    } : {}),
+  };
+}
+
+/** A mode change preserves identity. Adding another unit in a different mode creates a separate line. */
+export function lineActions(config: StoreConfig, cart: PurchaseSelection, line: Line, product?: StarterCatalogueItem) {
+  const other: Line['mode'] = line.mode === 'subscription' ? 'one_time' : 'subscription';
+  const existing = cart.lines.find(item => item.sku === line.sku && item.mode === other);
+  const cadence = cart.subscription?.cadenceDays;
+  const canChange = product?.permittedPurchaseModes.includes(other) === true;
+  return {
+    other, canChange,
+    canAdd: canChange && !existing,
+    add: () => withPlan(config, [...cart.lines, { sku: line.sku, lineKey: newLineKey(), mode: other,
+      quantity: product?.minQuantity ?? 1 }], cadence),
+    change: () => withPlan(config, cart.lines.flatMap(item => {
+      if (item.lineKey === existing?.lineKey) return [{ ...item, quantity: item.quantity + line.quantity }];
+      if (item.lineKey !== line.lineKey) return [item];
+      return existing ? [] : [{ ...item, mode: other }];
+    }), cadence),
+  } as const;
+}
+
+export function removeCartLine(config: StoreConfig, cart: CheckoutSelection, key: string): CheckoutSelection {
+  if (cart.lines.length === 1) return emptyCart(config);
+  if (cart.schemaVersion === 1) return { ...cart, lines: cart.lines.filter(line => line.sku !== key) };
+  return withPlan(config, cart.lines.filter(line => line.lineKey !== key), cart.subscription?.cadenceDays);
+}
+
+export function addProduct(config: StoreConfig, cart: CheckoutSelection, product: StarterCatalogueItem, quantity: number) {
+  const { sku, permittedPurchaseModes } = product;
+  if (cart.schemaVersion === 2) {
+    const mode = permittedPurchaseModes.includes('one_time') ? 'one_time' : 'subscription';
+    const line = cart.lines.find(item => item.sku === sku && item.mode === mode);
+    if (line) line.quantity += quantity;
+    else cart.lines.push({ sku, quantity, mode, lineKey: newLineKey() });
+    return withPlan(config, cart.lines, cart.subscription?.cadenceDays);
+  }
+  if (product.minQuantity !== undefined && !cart.lines.length && !permittedPurchaseModes.includes(cart.mode)) {
+    cart.mode = permittedPurchaseModes[0]!;
+    cart.cadenceDays = cart.mode === 'subscription' ? config.offer.defaultCadenceDays : null;
+  }
+  const previous = cart.lines.find(item => item.sku === sku);
+  if (previous) previous.quantity += quantity;
+  else cart.lines.push({ sku, quantity });
+  return cart;
+}
+
+export function lineProductLabel(products: readonly StarterCatalogueItem[], sku: string, locale: Locale): string {
+  const product = products.find(item => item.sku === sku);
+  return product?.variantTitle ? `${product.variantTitle} · ${sku}` : product?.name[locale] ?? sku;
+}
+
+export { selectCatalogueProduct } from './catalogue-products.ts';

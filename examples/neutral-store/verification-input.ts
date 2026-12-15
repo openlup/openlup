@@ -1,17 +1,18 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/core/readiness';
-import { parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
+import { parseStorefrontVerdict, type CheckoutGoal, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import { storefrontScenarios } from '@openlup/platform/storefront/testing';
 import {
   expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
   judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, readStorefrontRunContexts,
-  starterSandboxOutcomes, storefrontProofWidths, summaryClientDigest, verdictDirectory,
+  postgresProofOutcomes, proofOwnsCheckout, storefrontProofWidths, summaryClientDigest, verdictDirectory,
 } from './browser/storefront-proof-kit.ts';
 import { applicationRoot } from './client-unit.mjs';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
 import { configurations, defaultConfigurationId } from './owned/store.config.ts';
 import { installationFinding } from './shared/refusals.ts';
+import { validateCart, validateCheckoutCart } from './shared/offer.ts';
 import { starterSellingConditions } from './shared/selling-conditions.ts';
 
 const appRoot = applicationRoot;
@@ -96,7 +97,8 @@ function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typ
       recheck,
     };
   }
-  const expected = expectedStorefrontResult(target, fixture ? fixtureOutcomes : Object.keys(starterSandboxOutcomes));
+  const expected = expectedStorefrontResult(target, fixture ? fixtureOutcomes : postgresProofOutcomes(
+    !!verdict.purchaseEvidence || verdict.harness.declaredOutcomes.includes('activation_pending')));
   const judged = judgeStorefrontVerdict(expected, verdict, {
     runId, scenario, width, proof: { ...proof, configuration: profile }, identity,
     tier: proofTier,
@@ -113,7 +115,8 @@ function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typ
 }
 
 /** Reports the local database-less composition by default. A host can supply its already composed bindings. */
-export async function createVerificationInput(root = appRoot, bindings: ApplicationBindings = pendingBindings()): Promise<ReadinessInput> {
+export async function createVerificationInput(root = appRoot, bindings: ApplicationBindings = pendingBindings(),
+  goal?: CheckoutGoal): Promise<ReadinessInput> {
   const declaration: {
     proof?: Awaited<ReturnType<typeof readStorefrontProof>>;
     proofFileRefusal?: StorefrontReadinessObservation['proofFileRefusal'];
@@ -144,7 +147,8 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
   const loadedPackages: ReadinessInput['loadedPackages'] = build.packages.map(({ name, version }) => ({
     name, version, kind: name === '@openlup/core' ? 'kernel' : 'rail', modules: [],
   }));
-  const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: proof?.configuration ?? defaultConfigurationId,
+  const profile = goal && Object.hasOwn(configurations, goal.configuration) ? configurations[goal.configuration] : undefined;
+  const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: profile?.id ?? proof?.configuration ?? defaultConfigurationId,
     environment: 'local', database: 'unobserved', schema: 'unobserved' };
   return {
     candidate, inventoryComplete: false, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
@@ -153,10 +157,42 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     storefront: {
       configurations: proof?.proofFile.configurations ?? Object.keys(configurations), declaredOperations, bindingFile,
       boundOperations: Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function'),
-      conditions: starterSellingConditions(), judgedVerdicts, verdictRefusals,
+      ...(goal && proof ? { checkoutClient: proofOwnsCheckout(proof) ? 'owned' : 'managed' } : {}),
+      ...(profile && goal ? { checkoutSelection: observeSelection(profile, goal) } : {}),
+      conditions: starterSellingConditions(goal ? (profile ? [profile] : []) : undefined), judgedVerdicts, verdictRefusals,
       ...(proofFileRefusal ? { proofFileRefusal } : { build }),
-      recheckByTier: { fixture_preview: 'npm run proof:fixture -- --scenario {scenario} --width {width}' },
+      recheckByTier: { fixture_preview: 'npm run proof:fixture -- --scenario {scenario} --width {width}',
+        ...(goal?.lines.some(line => line.mode === 'subscription') ? { postgres_sandbox: 'npm run proof:postgres -- --checkout' } : {}) },
       recheck: 'npm run proof:postgres -- --scenario {scenario}',
     } satisfies StorefrontReadinessObservation,
   };
+}
+
+/** A goal selects one local profile. No host, schema or payment is started. */
+export function createCheckoutVerificationInput(goal: CheckoutGoal): Promise<ReadinessInput> {
+  return createVerificationInput(appRoot, pendingBindings(), goal);
+}
+
+function observeSelection(profile: typeof configurations[string], goal: CheckoutGoal) {
+  if (goal.schemaVersion === 2) {
+    const result = validateCheckoutCart(profile, {
+      schemaVersion: 2, configuration: profile.id, lines: goal.lines,
+      ...(goal.cadenceDays == null ? {} : { subscription: { offerVersion: 'classic', cadenceDays: goal.cadenceDays } }),
+    });
+    if (!result.ok || !result.selection) return { schemaVersion: 2 as const, accepted: false,
+      code: result.ok ? 'cart_invalid' : result.issues[0]?.code ?? 'cart_invalid' };
+    const { schemaVersion, configuration, lines, subscription } = result.selection;
+    return { accepted: true, schemaVersion, configuration, lines,
+      ...(subscription ? { cadenceDays: subscription.cadenceDays } : {}) };
+  }
+  const mode = goal.lines[0]?.mode;
+  if (goal.lines.some(line => line.mode !== mode)) return { accepted: false, code: 'mixed_cart_unavailable' };
+  const selection = validateCart(profile, {
+    schemaVersion: 1, configuration: profile.id, mode, cadenceDays: goal.cadenceDays ?? null,
+    lines: goal.lines.map(({ sku, quantity }) => ({ sku, quantity })),
+  });
+  if (!selection.ok) return { accepted: false, code: selection.issues[0]?.code ?? 'cart_invalid' };
+  const { cart } = selection;
+  return { accepted: true, configuration: cart.configuration, lines: cart.lines.map(line => ({ ...line, mode: cart.mode })),
+    ...(cart.cadenceDays === null ? {} : { cadenceDays: cart.cadenceDays }) };
 }

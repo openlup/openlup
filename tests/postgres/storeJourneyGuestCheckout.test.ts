@@ -107,7 +107,8 @@ it.each(["one_time", "subscription"] as const)("joins anonymous %s purchase, tra
     expect((await source.owner.query("SELECT count(*)::int AS count FROM public.clients")).rows).toEqual([{ count: 0 }]);
     const quote = await actions[0]!["offer.validate"]!(input, context);
     if (!quote.ok || !isRecord(quote.value)) throw new Error("Guest quote refused");
-    const payload = { ...input, quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal };
+    const payload = { ...input, ...(isRecord(quote.value.renewalNotice) ? quote.value.renewalNotice : {}),
+      quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal };
     const made = await actions[0]!["checkout.create"]!(payload, context);
     expect(made, JSON.stringify(made)).toMatchObject({ ok: true, replayed: false, value: { status: "pending_payment", total: { amountMinor: 274, currency: "XXX" } } });
     if (!made.ok) throw new Error("Guest checkout refused");
