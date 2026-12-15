@@ -609,6 +609,41 @@ test('the storefront returns an admitted seed product with an empty title unchan
   assert.deepEqual(JSON.parse(response.bytes), { ok: true, value: { products: owned.offer.products } });
 });
 
+test('catalogue uses request metadata only for the registered public binding', async t => {
+  const bindings = pendingBindings();
+  let requests = 0, authentications = 0;
+  const catalogue = composeCatalogueStorefront({ async run(work) {
+    return work({ query: async () => ({ rows: [{ count: config.offer.products.length }] }) } as Parameters<typeof work>[0]);
+  } }, legacyCataloguePage);
+  bindings.actions['storefront.catalogue'] = catalogue.action;
+  bindings.authenticate = async () => {
+    authentications++;
+    return { kind: 'delegate', customerRef: null, operatorRef: null };
+  };
+  bindings.authenticate.publicCatalogue = { action: catalogue.action, requester() {
+    requests++;
+    return { customerRef: null, operatorRef: null, requesterKey: 'a'.repeat(64) };
+  } };
+  const server = createApplication(bindings).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+
+  assert.equal((await actionOn(port, 'storefront.catalogue', {})).status, 200);
+  assert.equal(JSON.parse((await actionOn(port, 'storefront.catalogue', { unexpected: true })).bytes).code, 'starter_input_invalid');
+  assert.equal(JSON.parse((await actionOn(port, 'account.read', {})).bytes).code, 'starter_principal_not_admitted');
+
+  bindings.actions['storefront.catalogue'] = async () => {
+    assert.fail('replacement catalogue must still enforce ordinary actor admission');
+  };
+  assert.equal(JSON.parse((await actionOn(port, 'storefront.catalogue', {})).bytes).code, 'starter_principal_not_admitted');
+  bindings.actions['storefront.catalogue'] = catalogue.action;
+  const authenticate = bindings.authenticate;
+  bindings.authenticate = request => authenticate(request);
+  assert.equal(JSON.parse((await actionOn(port, 'storefront.catalogue', {})).bytes).code, 'starter_principal_not_admitted');
+  assert.deepEqual({ requests, authentications }, { requests: 2, authentications: 3 });
+});
+
 test('managed entry refuses malformed create and retry before fixture effects', async t => {
   const owned = structuredClone(config);
   const scenario = 'client_action_pending_reload_return';

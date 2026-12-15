@@ -97,7 +97,10 @@ export interface ApplicationBindings {
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
-  authenticate(request: IncomingMessage): Promise<VerifiedActor>;
+  authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {
+    /** Specific to the native authenticator and its actor-independent catalogue binding. */
+    publicCatalogue?: { action: ActionBinding; requester(request: IncomingMessage): VerifiedActor };
+  };
   close(): Promise<void>;
 }
 

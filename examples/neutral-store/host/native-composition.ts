@@ -778,6 +778,29 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(ownedInvoiceComposition ? { invoicing: ownedInvoiceComposition } : {}),
   };
   const closeReadiness = readinessPrincipal && startCatalogueReadinessJobs(connectionString, readinessPrincipal);
+  const requestMetadata = (request: IncomingMessage) => {
+    // Every quota consumer reads this one value; see requesterKeyFor.
+    const key = requesterKey(request);
+    const admittedOrigin = origin.originFor(request.headers.host ?? '');
+    return { ...(key ? { requesterKey: key } : {}),
+      ...(admittedOrigin ? { requestOrigin: admittedOrigin } : {}) };
+  };
+  const authenticate: ApplicationBindings['authenticate'] = async request => {
+    const requester = requestMetadata(request);
+    const found = sessions.read(request);
+    if (!found) return { ...nobody(), ...requester };
+    const { session, token } = found;
+    if (session.kind === 'operator') {
+      const authorized = await operatorAuth.authorize(token, { allowedRoles: ['admin'] });
+      // Reduced reads require native human admin authority, not a Commerce
+      // mutation actor. The control-plane resolver cannot provision that actor.
+      return authorized.ok ? { ...requester, customerRef: null, operatorRef: authorized.principalId,
+        principalRef: authorized.principalId, sessionToken: token } : { ...nobody(), ...requester };
+    }
+    const profile = await asCustomer(session.principalId, db => createPostgresCustomerMePort(db).getCustomerMe(session.principalId));
+    return profile ? { ...requester, customerRef: profile.clientId, operatorRef: null, principalRef: session.principalId, sessionToken: token } : { ...nobody(), ...requester };
+  };
+  authenticate.publicCatalogue = { action: storefront.action, requester: request => ({ ...nobody(), ...requestMetadata(request) }) };
   return {
     personalData,
     ...(activePaymentRail ? {
@@ -797,25 +820,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       return row?.stale ? 0 : row?.availableForNewPurchases ?? null;
     },
     actions,
-    async authenticate(request) {
-      // Every quota consumer reads this one value; see requesterKeyFor.
-      const key = requesterKey(request);
-      const admittedOrigin = origin.originFor(request.headers.host ?? '');
-      const requester = { ...(key ? { requesterKey: key } : {}),
-        ...(admittedOrigin ? { requestOrigin: admittedOrigin } : {}) };
-      const found = sessions.read(request);
-      if (!found) return { ...nobody(), ...requester };
-      const { session, token } = found;
-      if (session.kind === 'operator') {
-        const authorized = await operatorAuth.authorize(token, { allowedRoles: ['admin'] });
-        // Reduced reads require native human admin authority, not a Commerce
-        // mutation actor. The control-plane resolver cannot provision that actor.
-        return authorized.ok ? { ...requester, customerRef: null, operatorRef: authorized.principalId,
-          principalRef: authorized.principalId, sessionToken: token } : { ...nobody(), ...requester };
-      }
-      const profile = await asCustomer(session.principalId, db => createPostgresCustomerMePort(db).getCustomerMe(session.principalId));
-      return profile ? { ...requester, customerRef: profile.clientId, operatorRef: null, principalRef: session.principalId, sessionToken: token } : { ...nobody(), ...requester };
-    },
+    authenticate,
     async close() { sessions.close(); await Promise.all([closeReadiness && closeReadiness(), capabilities.close(),
       taxLane.close(), checkoutRecoveryTokenLane.close(), contacts.close(), operators.close(), publication?.close(), options?.savedCartPool?.end(), pool.end()]); },
   };

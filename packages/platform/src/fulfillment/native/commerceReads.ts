@@ -115,14 +115,16 @@ export function createPostgresFulfillmentCommerceReadPort(input: {
       shipmentRef: tracking.externalId ? { order_id: String(order.id), provider_tracking_id: String(tracking.externalId), active: true } : null,
       activeHoldCount: Number(facts.holds), subscriptionCycleStatus: (record(facts.cycle).status ?? null) as Parameters<typeof buildCommerceFulfillmentOrderDetailResponse>[0]['subscriptionCycleStatus'],
     }, input.policy);
-    const [current] = await rows(`SELECT id FROM public.fulfillment_shipments WHERE order_id=$1::uuid
-      ORDER BY sequence_no DESC,id DESC LIMIT 1`, [order.id]);
     let deliveryContact = null;
-    if (current?.id === shipment.id && !input.destinations) {
-      const resolution = await createPostgresDeliveryContactReadPort(input.executor).resolve(String(order.id));
-      const refs = await rows(`SELECT status,external_ref FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1::uuid
-        UNION ALL SELECT 'unknown',external_id FROM public.shipment_external_refs WHERE shipment_id=$1::uuid AND ref_role='dispatch'`, [shipment.id]);
-      deliveryContact = nativeDeliveryContactProjection(resolution, String(shipment.status), refs.map(ref => ({ status: String(ref.status), external_ref: typeof ref.external_ref === 'string' ? ref.external_ref : null })));
+    if (!input.destinations) {
+      const [current] = await rows(`SELECT id FROM public.fulfillment_shipments WHERE order_id=$1::uuid
+        ORDER BY sequence_no DESC,id DESC LIMIT 1`, [order.id]);
+      if (current?.id === shipment.id) {
+        const resolution = await createPostgresDeliveryContactReadPort(input.executor).resolve(String(order.id));
+        const refs = await rows(`SELECT status,external_ref FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1::uuid
+          UNION ALL SELECT 'unknown',external_id FROM public.shipment_external_refs WHERE shipment_id=$1::uuid AND ref_role='dispatch'`, [shipment.id]);
+        deliveryContact = nativeDeliveryContactProjection(resolution, String(shipment.status), refs.map(ref => ({ status: String(ref.status), external_ref: typeof ref.external_ref === 'string' ? ref.external_ref : null })));
+      }
     }
     return nativeFulfillmentCommerceResponseSchemas.detail.parse({ ...response, order: { ...response.order, deliveryContact } });
   }
