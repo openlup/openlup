@@ -73,7 +73,7 @@ export const storeJobs = composeStoreJobs(
 );
 ```
 
-- Pass the composed `jobs` array as `schedulerJobs` and matching in-process handlers as `scheduledJobHandlers` to `createNodeHost().serveNode` (or configure reachable guarded HTTP entrypoints) as described in [Self-host background work](self-host.md#select-background-work).
+- Pass `() => storeJobs.jobs` to `createNodeHost({ scheduledJobs, jobLease, ... })` to execute composed `ScheduledJob[]` entries in-process via `runScheduledJob`; or map `projectCronManifest(storeJobs).crons` entries (`{ jobId: cron.instanceKey, schedule: cron.schedule, path: cron.path }`) into `serveNode({ schedulerJobs, scheduledJobHandlers })` when hosting `ScheduledJobDeclaration[]` routes — see [Self-host background work](self-host.md#select-background-work).
 - `composeStoreJobs` produces a static JSON-safe `projection` and deterministic `definitionDigest` independent of wall-clock timestamps. Keep time-dependent state (`asOf`, `pausedUntil`, active overrides, live schedule previews) in `projectStoreJobsDeployment`.
 - Marking a custom job `editability: "codeLocked"` (or listing it in `locked`) prevents overrides in `composeStoreJobs` (`store_jobs_locked_cannot_unlock` / `store_jobs_locked_effects_immutable`) and surfaces `job_code_locked_override_detected` if a stale database override exists.
 
