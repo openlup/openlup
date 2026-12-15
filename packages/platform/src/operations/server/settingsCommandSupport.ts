@@ -124,7 +124,7 @@ export const allConfigurationsCheckResultSchema = z.strictObject({
 });
 
 const diffStoreSchema = z.discriminatedUnion("state", [
-  z.strictObject({ state: z.literal("override"), value: z.json(), revision: z.string().nullable() }),
+  z.strictObject({ state: z.literal("override"), value: z.json(), revision: z.string().nullable(), digest: z.string().optional() }),
   z.strictObject({ state: z.literal("fallback"), value: z.json() }),
   z.strictObject({ state: z.literal("absent"), value: z.json() }),
   z.strictObject({ state: z.literal("rail-unsupported"), missingRequirements: z.array(z.string()) }),

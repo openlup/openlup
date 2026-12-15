@@ -491,6 +491,7 @@ type SettingsHost = {
             rail: "native" | "managed";
         };
         expectedRevision?: string;
+        expectedDigest?: string;
         targets: readonly {
             key: string;
             value: unknown;
@@ -792,6 +793,7 @@ declare const diffRowSchema: z.ZodObject<{
         state: z.ZodLiteral<"override">;
         value: z.ZodJSONSchema;
         revision: z.ZodNullable<z.ZodString>;
+        digest: z.ZodOptional<z.ZodString>;
     }, z.core.$strict>, z.ZodObject<{
         state: z.ZodLiteral<"fallback">;
         value: z.ZodJSONSchema;
@@ -862,6 +864,7 @@ export declare const diffResultSchema: z.ZodObject<{
             state: z.ZodLiteral<"override">;
             value: z.ZodJSONSchema;
             revision: z.ZodNullable<z.ZodString>;
+            digest: z.ZodOptional<z.ZodString>;
         }, z.core.$strict>, z.ZodObject<{
             state: z.ZodLiteral<"fallback">;
             value: z.ZodJSONSchema;

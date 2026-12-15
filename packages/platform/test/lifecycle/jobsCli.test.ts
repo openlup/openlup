@@ -345,4 +345,158 @@ describe("openlup jobs CLI (read-only list|show|explain|doctor)", () => {
     expect(errBody.exitCode).toBe(74);
     expect(errBody.findings[0]?.code).toBe("OPENLUP_E_CLI_FAILURE");
   });
+
+  it("validates diff/apply/receipt CLI guards, approval digests, critical locks, and SQL export", async () => {
+    for (const code of [
+      "OPENLUP_E_JOB_APPROVAL_DIGEST_MISMATCH",
+      "OPENLUP_E_JOB_CRITICAL_FORCE_REQUIRED",
+      "OPENLUP_E_JOB_CODE_LOCKED",
+      "OPENLUP_E_JOB_REVISION_CONFLICT",
+      "OPENLUP_E_JOB_IDEMPOTENCY_CONFLICT",
+      "OPENLUP_E_JOB_CONTROL_NOT_FOUND",
+      "OPENLUP_E_JOB_RECEIPT_NOT_FOUND",
+      "OPENLUP_E_JOB_V4_REQUIRED",
+    ]) {
+      const explained = await runCli(["jobs", "explain", code, "--json"]);
+      expect(explained.exitCode, code).toBe(0);
+    }
+
+    const dir = await makeTempDir("openlup-jobs-cli-ctl-");
+    const appPath = join(dir, "jobs-app.mjs");
+    const compositionUrl = new URL("../../dist/composition/index.js", import.meta.url).href;
+    const ledgerUrl = new URL("../../dist/job-ledger/index.js", import.meta.url).href;
+    const { computeJobConfigPatchDigest } = (await import(ledgerUrl)) as typeof import("../../src/job-ledger/index.js");
+    await fs.writeFile(
+      appPath,
+      [
+        `import { composeStoreJobs, createOutboxDispatchStoreJob, createPromotionClaimSweepStoreJob } from ${JSON.stringify(compositionUrl)};`,
+        "export function createJobsInput() {",
+        "  const composition = composeStoreJobs([",
+        "    createOutboxDispatchStoreJob({ requiredEffects: ['email'], budgetMs: 8000, hostTimeoutMs: 60000, runDispatch: async () => {} }),",
+        "    createPromotionClaimSweepStoreJob({ runSweep: async () => ({ checked: 0, updated: 0 }) }),",
+        "    {",
+        "      definitionId: 'erp-sync',",
+        "      scope: 'erp',",
+        "      owner: 'store',",
+        "      editability: 'codeLocked',",
+        "      sourcePointer: 'application/erp-sync',",
+        "      schedule: { kind: 'cadence_seconds', seconds: 300 },",
+        "      fencing: 'outer_lease',",
+        "      lease: { seconds: 300 },",
+        "      run: async () => {},",
+        "    },",
+        "  ], { storeId: 'cli-ctl', profile: 'native', buildId: 'build-ctl-1', locked: ['erp-sync'] });",
+        "  return { composition, asOf: '2099-01-01T00:00:00.000Z' };",
+        "}",
+      ].join("\n"),
+    );
+
+    const noApp = await runCli(["jobs", "diff", "outbox-dispatch", "--database-url", "postgresql://u:p@localhost/db", "--pause-for", "5m", "--json"]);
+    expect(noApp.exitCode).toBe(64);
+
+    const missingKey = await runCli(["jobs", "receipt", "outbox-dispatch", "--key", "short", "--database-url", "postgresql://u:p@localhost/db", "--json"]);
+    expect(missingKey.exitCode).toBe(64);
+
+    const noTtl = await runCli([
+      "jobs", "apply", "outbox-dispatch", "--app", appPath,
+      "--expected-head", "1", "--approve-digest", "a".repeat(64),
+      "--idempotency-key", "idem-no-ttl-1", "--executor", "op-1", "--approved-by", "ticket-1",
+      "--runtime-config", '{"batchSize":5}', "--export-sql", "--json",
+    ]);
+    expect(noTtl.exitCode).toBe(64);
+
+    const patchNoTtl = await runCli([
+      "jobs", "apply", "outbox-dispatch", "--app", appPath,
+      "--expected-head", "1", "--approve-digest", "a".repeat(64),
+      "--idempotency-key", "idem-patch-no-ttl", "--executor", "op-1", "--approved-by", "ticket-1",
+      "--patch", '{"overrideRuntimeConfig":{"batchSize":5}}', "--export-sql", "--json",
+    ]);
+    expect(patchNoTtl.exitCode).toBe(64);
+
+    const badDigest = await runCli([
+      "jobs", "apply", "outbox-dispatch", "--app", appPath,
+      "--expected-head", "1", "--approve-digest", "0".repeat(64),
+      "--idempotency-key", "idem-bad-digest-1", "--executor", "op-1", "--approved-by", "ticket-1",
+      "--pause-for", "5m", "--force-critical", "--export-sql", "--json",
+    ]);
+    expect(badDigest.exitCode).toBe(1);
+    expect(JSON.parse(badDigest.stdout).findings[0]?.code).toBe("OPENLUP_E_JOB_APPROVAL_DIGEST_MISMATCH");
+
+    const criticalPatch = { pausedUntil: "2099-01-01T00:05:00.000Z" };
+    const criticalDigest = computeJobConfigPatchDigest(criticalPatch);
+    const noForce = await runCli([
+      "jobs", "apply", "outbox-dispatch", "--app", appPath, "--as-of", "2099-01-01T00:00:00.000Z",
+      "--expected-head", "1", "--approve-digest", criticalDigest,
+      "--idempotency-key", "idem-no-force-1", "--executor", "op-1", "--approved-by", "ticket-1",
+      "--pause-for", "5m", "--export-sql", "--json",
+    ]);
+    expect(noForce.exitCode).toBe(1);
+    expect(JSON.parse(noForce.stdout).findings[0]?.code).toBe("OPENLUP_E_JOB_CRITICAL_FORCE_REQUIRED");
+
+    const lockedDigest = computeJobConfigPatchDigest({ enabled: false });
+    const lockedRefused = await runCli([
+      "jobs", "apply", "erp-sync", "--app", appPath,
+      "--expected-head", "1", "--approve-digest", lockedDigest,
+      "--idempotency-key", "idem-locked-1", "--executor", "op-1", "--approved-by", "ticket-1",
+      "--disable", "--force-critical", "--export-sql", "--json",
+    ]);
+    expect(lockedRefused.exitCode).toBe(1);
+    expect(JSON.parse(lockedRefused.stdout).findings[0]?.code).toBe("OPENLUP_E_JOB_CODE_LOCKED");
+
+    const runtimePatch = {
+      overrideRuntimeConfig: { batchSize: 4 },
+      overrideExpiresAt: "2099-01-01T00:15:00.000Z",
+    };
+    const runtimeDigest = computeJobConfigPatchDigest(runtimePatch);
+    const exportOk = await runCli([
+      "jobs", "apply", "outbox-dispatch", "--app", appPath, "--as-of", "2099-01-01T00:00:00.000Z",
+      "--expected-head", "1", "--approve-digest", runtimeDigest,
+      "--idempotency-key", "idem-export-ok-1", "--executor", "op-1", "--approved-by", "ticket-1",
+      "--runtime-config", '{"batchSize":4}', "--ttl", "15m", "--export-sql", "--json",
+    ]);
+    expect(exportOk.exitCode).toBe(0);
+    const exported = JSON.parse(exportOk.stdout) as { mode: string; instanceKey: string; approvalDigest: string; sql: string };
+    expect(exported.mode).toBe("export-sql");
+    expect(exported.instanceKey).toBe("outbox-dispatch");
+    expect(exported.approvalDigest).toBe(runtimeDigest);
+    expect(exported.sql).toContain("public.platform_control_set_job_config(");
+
+    // Regression checks: __proto__ rejection, orphan overrideExpiresAt, invalid pausedUntil, out-of-bounds --expected-head, invalid --database-url-file
+    const protoPatch = await runCli([
+      "jobs", "diff", "outbox-dispatch", "--app", appPath,
+      "--patch", '{"__proto__":{"enabled":false},"minIntervalSeconds":10}',
+      "--database-url", "postgresql://u:p@localhost/db", "--json",
+    ]);
+    expect(protoPatch.exitCode).toBe(64);
+
+    const orphanExp = await runCli([
+      "jobs", "diff", "outbox-dispatch", "--app", appPath,
+      "--patch", '{"overrideRuntimeConfig":null,"overrideExpiresAt":"2099-01-01T00:00:00.000Z"}',
+      "--database-url", "postgresql://u:p@localhost/db", "--json",
+    ]);
+    expect(orphanExp.exitCode).toBe(64);
+
+    const badPause = await runCli([
+      "jobs", "diff", "outbox-dispatch", "--app", appPath,
+      "--patch", '{"pausedUntil":"not-a-date"}',
+      "--database-url", "postgresql://u:p@localhost/db", "--json",
+    ]);
+    expect(badPause.exitCode).toBe(64);
+
+    const headOverflow = await runCli([
+      "jobs", "apply", "outbox-dispatch", "--app", appPath,
+      "--expected-head", "2147483648", "--approve-digest", runtimeDigest,
+      "--idempotency-key", "idem-overflow-1", "--executor", "op-1", "--approved-by", "ticket-1",
+      "--runtime-config", '{"batchSize":4}', "--ttl", "15m", "--export-sql", "--json",
+    ]);
+    expect(headOverflow.exitCode).toBe(64);
+
+    const urlFile = join(dir, "bad-db-url.txt");
+    await fs.writeFile(urlFile, "not-a-postgres-url\nsecond-line\n");
+    const badUrlFile = await runCli([
+      "jobs", "diff", "outbox-dispatch", "--app", appPath,
+      "--pause-for", "5m", "--database-url-file", urlFile, "--json",
+    ]);
+    expect(badUrlFile.exitCode).toBe(64);
+  });
 });

@@ -59,7 +59,7 @@ const diffHelp = `openlup settings (experimental) diff [<key>] --app <module> [-
 Read-only comparison of application installed policy values against a connected database, with rail capability probing.
 Exit codes: 0 in sync, 1 drift or invalid input, 64 invalid syntax or configuration, 74 unavailable.`;
 
-const applyHelp = `openlup settings (experimental) apply [<key>] (--value <json-or-> | --app <module> [--configuration <id>]) (--database-url <owner-url> | --database-url-file <path> | --export-sql --rail <native|managed>) [--dry-run] [--expected-revision <rev>] [--json]
+const applyHelp = `openlup settings (experimental) apply [<key>] (--value <json-or-> | --app <module> [--configuration <id>]) (--database-url <owner-url> | --database-url-file <path> | --export-sql --rail <native|managed>) [--dry-run] [--expected-revision <rev>] [--expected-digest <sha256|absent>] [--json]
 Apply installed policy values in READ COMMITTED with rail capability and revision guards (CLI-only; MCP remains read-only).
 Exit codes: 0 applied or SQL exported, 1 refused or validation failed, 64 invalid syntax or input, 74 unavailable.`;
 

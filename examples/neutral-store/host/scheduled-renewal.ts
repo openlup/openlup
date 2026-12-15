@@ -14,6 +14,7 @@ import {
   createPostgresSubscriptionAutoResume,
   createPostgresLifecycleMessages,
   createPostgresSubscriptionWinback,
+  readSubscriptionRetrySchedulePolicy,
   type NativeRetryDiagnosticReason,
   type NativeRetryDriverOptions,
 } from '@openlup/platform/subscriptions';
@@ -236,6 +237,18 @@ export async function runScheduledRenewal(
         taxLifecycle: effectiveTaxLifecycle,
       });
     }
+    const baseRetry = providerRail ? providerRail.subscriptionPorts.retry : sandbox.retry;
+    const retry = config.policyAuthority === 'database'
+      ? providerRail
+        ? (() => {
+            const { retryCadence: _ignored, ...rest } = baseRetry;
+            return rest;
+          })()
+        : {
+            ...baseRetry,
+            retryCadence: { backoffHours: (await readSubscriptionRetrySchedulePolicy(pool)).backoffHours },
+          }
+      : baseRetry;
     const binding = createRenewalJob({
       config: config.renewal,
       withSession,
@@ -255,7 +268,7 @@ export async function runScheduledRenewal(
         ...(providerRail ? { providerLifecycle: providerRail.subscriptionPorts.providerLifecycle } : {}),
         policy,
         ...(dynamicTax ? { dynamicTax } : {}),
-        retry: providerRail ? providerRail.subscriptionPorts.retry : sandbox.retry,
+        retry,
         ...(options.diagnostics === undefined ? {} : { retryDiagnostics: options.diagnostics }),
         failureTemplate: config.purchase.sandbox.dunningTemplateSlug,
         recoveryPath: config.purchase.sandbox.recoveryUrlPath,

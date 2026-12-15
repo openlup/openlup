@@ -327,19 +327,21 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       throw new Error('starter_checkout_attempt_ledger_check_failed');
     if (!readiness.executable) throw new Error('starter_checkout_attempt_ledger_execute_required');
     const installed = await readRenewalStockProtectionPolicy(pool);
-    const expected = config.inventory.renewalProtection;
-    if (installed.revision !== expected.revision || installed.renewalProtectionDays !== expected.renewalProtectionDays) {
-      throw new Error('starter_installed_policy_drift');
-    }
     const reminders = await readCheckoutRecoveryReminderSchedule(pool);
-    const expectedReminders = config.checkoutRecoveryReminders;
-    if (reminders.revision !== expectedReminders.revision
-      || ['abandonedCart', 'checkoutRecovery'].some(key => {
-        const field = key as 'abandonedCart' | 'checkoutRecovery';
-        return reminders[field].length !== expectedReminders[field].length
-          || reminders[field].some((wave, i) => wave.stage !== expectedReminders[field][i]?.stage
-            || wave.afterHours !== expectedReminders[field][i]?.afterHours);
-      })) throw new Error('starter_installed_policy_drift');
+    if (config.policyAuthority !== 'database') {
+      const expected = config.inventory.renewalProtection;
+      if (installed.revision !== expected.revision || installed.renewalProtectionDays !== expected.renewalProtectionDays) {
+        throw new Error('starter_installed_policy_drift');
+      }
+      const expectedReminders = config.checkoutRecoveryReminders;
+      if (reminders.revision !== expectedReminders.revision
+        || ['abandonedCart', 'checkoutRecovery'].some(key => {
+          const field = key as 'abandonedCart' | 'checkoutRecovery';
+          return reminders[field].length !== expectedReminders[field].length
+            || reminders[field].some((wave, i) => wave.stage !== expectedReminders[field][i]?.stage
+              || wave.afterHours !== expectedReminders[field][i]?.afterHours);
+        })) throw new Error('starter_installed_policy_drift');
+    }
     if (!(await pool.query("SELECT to_regprocedure('public.invoicing_capture_duty_with_buyer(text,text,uuid,uuid,jsonb,timestamp with time zone)') IS NOT NULL AS ready")).rows[0]?.ready)
       throw new Error('starter_billing_installation_required');
   } catch (error) { await Promise.all([pool.end(), publication?.close()]); throw error; }

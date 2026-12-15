@@ -2,28 +2,31 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { JOBS_CONTROL_EXPLANATIONS, runJobsControlSubcommand } from "./jobsControl.mjs";
 
 const JOBS_CATALOG_URL = new URL("../../../jobs-catalog.json", import.meta.url);
 
-const JOBS_HELP = `openlup jobs (experimental, read-only)
+const JOBS_HELP = `openlup jobs (experimental)
 Usage:
   openlup jobs list [--app <module>] [--domain <domain>] [--json]
   openlup jobs show <id-or-alias> [--app <module>] [--json]
   openlup jobs explain <code-or-job-id> [--app <module>] [--json]
   openlup jobs doctor [--app <module>] [--runner-mode <http-cron|worker|none>] [--tick-granularity-seconds <n>] [--host-timeout-seconds <n>] [--as-of <iso>] [--json]
+  openlup jobs diff <id-or-alias> --app <module> (--database-url <url> | --database-url-file <path>) [--patch <json-or->] [--enable | --disable] [--pause-for <dur> | --paused-until <iso> | --clear-pause] [--min-interval-seconds <n> | --clear-min-interval] [--runtime-config <json-or-> (--ttl <dur> | --permanent-base) | --clear-override] [--allowed-triggers <csv>] [--code-locked] [--as-of <iso>] [--json]
+  openlup jobs apply <id-or-alias> --app <module> --expected-head <rev> --approve-digest <sha256> --idempotency-key <key> --executor <id> --approved-by <ref> (--database-url <url> | --database-url-file <path> | --export-sql) [patch flags] [--force-critical] [--dry-run] [--as-of <iso>] [--json]
+  openlup jobs receipt <id-or-alias> --key <idempotency-key> [--app <module>] (--database-url <url> | --database-url-file <path>) [--json]
 
 Boundary:
-  Reads the packaged jobs-catalog.json offline by default. Passing --app <module>
-  imports trusted application code exporting createJobsInput() (returning a
-  StoreJobsComposition or { composition, runnerMode, runtimeIdentityStatus, observations })
-  which must not boot a host or execute side effects.
+  list/show/explain/doctor read packaged jobs-catalog.json offline by default;
+  passing --app <module> imports trusted code exporting createJobsInput().
+  diff/apply/receipt operate atomically on one job instance via versioned SQL v4.
 
 Exit codes:
   0  completed / healthy (or degraded warnings only)
-  1  unhealthy finding in doctor, or unknown job id in show
+  1  unhealthy finding in doctor, unknown job id in show, or refused control operation
   2  missing --app in doctor, or unknown explain target
   64 invalid CLI syntax or option value
-  74 failed to load --app or read catalog
+  74 failed to load --app, read catalog, or connect to PostgreSQL
 `;
 
 const DIAGNOSTIC_EXPLANATIONS = new Map([
@@ -395,6 +398,7 @@ const DIAGNOSTIC_EXPLANATIONS = new Map([
     fix: "Pass a known code (e.g. cron_cadence_quantized) or job definitionId/alias from `openlup jobs list`.",
     recheck: "Run `openlup jobs explain cron_cadence_quantized --json`.",
   }],
+  ...JOBS_CONTROL_EXPLANATIONS,
 ]);
 
 function readCatalog() {
@@ -487,11 +491,21 @@ function formatCatalogLine(entry) {
   return `- ${entry.definitionId} [${entry.domain}/${entry.defaultFencing}] ${entry.defaultSchedule.expression} (${criticalTag})${aliases}: ${entry.summary}`;
 }
 
+const DIFF_FLAGS = [
+  "app", "as-of", "database-url", "database-url-file", "patch", "enable", "disable",
+  "pause-for", "paused-until", "clear-pause", "min-interval-seconds", "clear-min-interval",
+  "runtime-config", "ttl", "permanent-base", "clear-override", "allowed-triggers", "code-locked",
+  "json", "help",
+];
+
 const SUBCOMMAND_FLAGS = new Map([
   ["list", new Set(["app", "domain", "json", "help"])],
   ["show", new Set(["app", "json", "help"])],
   ["explain", new Set(["app", "json", "help"])],
   ["doctor", new Set(["app", "runner-mode", "tick-granularity-seconds", "host-timeout-seconds", "as-of", "json", "help"])],
+  ["diff", new Set(DIFF_FLAGS)],
+  ["apply", new Set([...DIFF_FLAGS, "expected-head", "approve-digest", "idempotency-key", "executor", "approved-by", "force-critical", "dry-run", "export-sql"])],
+  ["receipt", new Set(["app", "database-url", "database-url-file", "key", "json", "help"])],
   ["help", new Set(["json", "help"])],
 ]);
 
@@ -508,6 +522,31 @@ export async function runJobsCommand(args) {
         "tick-granularity-seconds": { type: "string" },
         "host-timeout-seconds": { type: "string" },
         "as-of": { type: "string" },
+        "database-url": { type: "string" },
+        "database-url-file": { type: "string" },
+        patch: { type: "string" },
+        enable: { type: "boolean" },
+        disable: { type: "boolean" },
+        "pause-for": { type: "string" },
+        "paused-until": { type: "string" },
+        "clear-pause": { type: "boolean" },
+        "min-interval-seconds": { type: "string" },
+        "clear-min-interval": { type: "boolean" },
+        "runtime-config": { type: "string" },
+        ttl: { type: "string" },
+        "permanent-base": { type: "boolean" },
+        "clear-override": { type: "boolean" },
+        "allowed-triggers": { type: "string" },
+        "code-locked": { type: "boolean" },
+        "expected-head": { type: "string" },
+        "approve-digest": { type: "string" },
+        "idempotency-key": { type: "string" },
+        executor: { type: "string" },
+        "approved-by": { type: "string" },
+        "force-critical": { type: "boolean" },
+        "dry-run": { type: "boolean" },
+        "export-sql": { type: "boolean" },
+        key: { type: "string" },
         json: { type: "boolean" },
         help: { type: "boolean" },
       },
@@ -546,7 +585,7 @@ export async function runJobsCommand(args) {
     const finding = makeFinding(
       "OPENLUP_E_CLI_INPUT",
       `Unknown \`openlup jobs\` subcommand "${targetSub}".`,
-      "Supported subcommands are list, show, explain, and doctor.",
+      "Supported subcommands are list, show, explain, doctor, diff, apply, and receipt.",
       "Run `openlup jobs --help` to inspect the command syntax.",
       "openlup jobs --help",
     );
@@ -644,6 +683,25 @@ export async function runJobsCommand(args) {
       }, `${finding.code}: ${finding.observed}`);
     }
     loadedApp = appResult.input;
+  }
+
+  if (subcommand === "diff" || subcommand === "apply" || subcommand === "receipt") {
+    return runJobsControlSubcommand(
+      subcommand,
+      { values, positionals, loadedApp, appRaw: values.app },
+      { makeFinding, emitResult, resolveComposedJob, diagnosticExplanations: DIAGNOSTIC_EXPLANATIONS },
+    );
+  }
+
+  const controlFlag = [
+    "database-url", "database-url-file", "patch", "enable", "disable", "pause-for", "paused-until",
+    "clear-pause", "min-interval-seconds", "clear-min-interval", "runtime-config", "ttl", "permanent-base",
+    "clear-override", "allowed-triggers", "code-locked", "expected-head", "approve-digest", "idempotency-key",
+    "executor", "approved-by", "force-critical", "dry-run", "export-sql", "key",
+  ].find(flag => values[flag] !== undefined && values[flag] !== false);
+  if (controlFlag) {
+    const finding = makeFinding("OPENLUP_E_CLI_INPUT", `Option --${controlFlag} is only valid with \`openlup jobs diff|apply|receipt\`.`, "Read-only inspection subcommands reject mutation flags.", "Run `openlup jobs --help`.", "openlup jobs --help");
+    return emitResult(json, { command: `jobs ${subcommand}`, state: "refused", exitCode: 64, findings: [finding] }, `${finding.code}: ${finding.observed}`);
   }
 
   if (subcommand === "list") {

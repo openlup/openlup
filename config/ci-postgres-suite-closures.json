@@ -563,6 +563,9 @@
     "tests/postgres/jobLedgerV4ControlsReceipts.test.ts": [
       "@managedCompat"
     ],
+    "tests/postgres/jobsCliAndSettingsCas.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/m05CatalogComposition.test.ts": [
       "@src"
     ],

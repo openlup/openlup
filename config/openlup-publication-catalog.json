@@ -8370,6 +8370,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/openlup-cli/jobsControl.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/openlup-cli/settings.mjs",
       "class": "public-output"
     },
@@ -32631,6 +32635,10 @@
     },
     {
       "path": "tests/postgres/jobLedgerV4ControlsReceipts.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/jobsCliAndSettingsCas.test.ts",
       "class": "public-output"
     },
     {

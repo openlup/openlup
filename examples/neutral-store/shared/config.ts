@@ -117,6 +117,8 @@ export interface StoreConfig {
   subscriptionOffers: SubscriptionOffers;
   renewal: RenewalConfig;
   recovery?: RecoveryConfiguration;
+  /** Optional policy source authority: `'repo'` (default) enforces static config; `'database'` seeds-if-absent and honors DB-applied updates. */
+  policyAuthority?: 'repo' | 'database';
   /** Optional owned origin; absence preserves the two local HTTP authorities. */
   publicOrigin?: string;
   /** Explicit opt-in for a non-loopback HTTP origin. Prefer TLS. */
@@ -232,6 +234,9 @@ export function assertConfig(config: StoreConfig): void {
   if (!Number.isInteger(config.subscriptionCreation?.editWindowHours)
     || config.subscriptionCreation.editWindowHours < 1 || config.subscriptionCreation.editWindowHours > 720) {
     throw starterDiagnostic('starter_subscription_creation_invalid');
+  }
+  if (config.policyAuthority !== undefined && config.policyAuthority !== 'repo' && config.policyAuthority !== 'database') {
+    throw starterDiagnostic('starter_configuration_invalid');
   }
   assertRenewalConfig(config.renewal, config.market.locales);
   assertRetention(config.renewal.subscriptionCare);

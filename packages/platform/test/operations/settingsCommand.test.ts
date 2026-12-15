@@ -1685,9 +1685,13 @@ it("validates CLI syntax for diff, apply, --database-url-file, and --all-configu
     [["apply", "--app", "./app.ts", "--export-sql", "--rail", "native", "--database-url", url], "export-sql"],
     [["apply", "--app", "./app.ts", "--export-sql", "--rail", "native", "--dry-run"], "dry-run"],
     [["apply", "--app", "./app.ts", "--export-sql", "--rail", "native", "--expected-revision", "r1"], "expected-revision"],
+    [["apply", key, "--value", "{}", "--export-sql", "--rail", "native", "--expected-digest", "a".repeat(64)], "expected-digest"],
     [["apply", "--database-url", url], "app"],
     [["apply", "--value", "{}", "--database-url", url], "key"],
     [["apply", "--app", "./app.ts", "--database-url", url, "--expected-revision", "r1"], "expected-revision"],
+    [["apply", "--app", "./app.ts", "--database-url", url, "--expected-digest", "absent"], "expected-digest"],
+    [["apply", key, "--value", "{}", "--database-url", url, "--expected-digest", "not-a-digest"], "expected-digest"],
+    [["apply", key, "--value", "{}", "--database-url", url, "--expected-revision", "r1", "--expected-digest", "absent"], "expected-digest"],
     [["show", key, "--database-url", url, "--database-url-file", "./url.txt"], "database-url-file"],
     [["check", "--app", "./app.ts", "--configuration", "sample", "--all-configurations"], "configuration"],
     [["check", "--app", "./app.ts", "--all-configurations", "--database-url-file", "./url.txt"], "database-url-file"],
@@ -1864,12 +1868,16 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
             }
             if (sql.includes("INSERT INTO public.commerce_settings")) {
               const sqlKey = String(params[0]);
+              const doNothing = sql.includes("ON CONFLICT (key) DO NOTHING");
+              if (doNothing && workingStore.has(sqlKey)) {
+                return { rows: [] };
+              }
               if (sql.includes("VALUES ($1, $2, NULL, now())") && sql.includes("(key, value_minor")) {
                 workingStore.set(sqlKey, { value_minor: Number(params[1]), value_text: null });
               } else {
                 workingStore.set(sqlKey, { value_text: String(params[1]), value_minor: null });
               }
-              return { rows: [] };
+              return { rows: sql.includes("RETURNING key") ? [{ key: sqlKey }] : [] };
             }
             if (sql.includes("commerce_install_checkout_recovery_reminder_schedule")) {
               workingStore.set(String(params[0]), { value_text: String(params[1]), value_minor: null });
@@ -2003,6 +2011,60 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
     ]);
     expect(repaired.exit).toBe(0);
     expect(repaired.body.results[0].action).toBe("updated");
+
+    // 11. --expected-digest absent / <sha256> CAS + diff digest + --export-sql absent guard
+    committedSnapshot.delete("shipping_flat_minor");
+    const absentCreate = await invokeCli([
+      "apply", "shipping_flat_minor", "--value", "620", "--expected-digest", "absent", "--database-url", url,
+    ]);
+    expect(absentCreate.exit).toBe(0);
+    expect(absentCreate.body.results[0].action).toBe("updated");
+
+    const secondAbsent = await invokeCli([
+      "apply", "shipping_flat_minor", "--value", "630", "--expected-digest", "absent", "--database-url", url,
+    ]);
+    expect(secondAbsent.exit).toBe(1);
+    expect(secondAbsent.body.refusal.code).toBe("commerce_setting_revision_conflict");
+
+    const diffAfter = await invokeCli(["diff", "--app", appPath, "--database-url", url]);
+    expect(diffAfter.body.state).toBe("drift");
+    const flatRow = (diffAfter.body.rows as Array<{ key: string; store: { state: string; digest?: string } }>).find(r => r.key === "shipping_flat_minor");
+    expect(flatRow?.store.state).toBe("override");
+    expect(flatRow?.store.digest).toMatch(/^[0-9a-f]{64}$/u);
+
+    const wrongDigest = await invokeCli([
+      "apply", "shipping_flat_minor", "--value", "640", "--expected-digest", "f".repeat(64), "--database-url", url,
+    ]);
+    expect(wrongDigest.exit).toBe(1);
+    expect(wrongDigest.body.refusal.code).toBe("commerce_setting_revision_conflict");
+
+    const matchDigest = await invokeCli([
+      "apply", "shipping_flat_minor", "--value", "640", "--expected-digest", flatRow!.store.digest!, "--database-url", url,
+    ]);
+    expect(matchDigest.exit).toBe(0);
+    expect(matchDigest.body.results[0].action).toBe("updated");
+
+    const exportAbsent = await invokeCli([
+      "apply", "shipping_flat_minor", "--value", "650", "--expected-digest", "absent", "--export-sql", "--rail", "native",
+    ]);
+    expect(exportAbsent.exit).toBe(0);
+    expect(exportAbsent.body.sql).toContain("ON CONFLICT (key) DO NOTHING");
+    expect(exportAbsent.body.sql).toContain("40001");
+
+    // Existing non-revisioned row continues to accept --expected-revision null
+    const nonRevUpdate = await invokeCli([
+      "apply", "shipping_flat_minor", "--value", "660", "--expected-revision", "null", "--database-url", url,
+    ]);
+    expect(nonRevUpdate.exit).toBe(0);
+    expect(nonRevUpdate.body.results[0].action).toBe("updated");
+
+    // $$ inside JSON string does not break DO dollar-quoting on --export-sql --expected-digest absent
+    const dollarExport = await invokeCli([
+      "apply", "inventory_renewal_protection", "--value", '{"revision":"rev$$1","renewalProtectionDays":21}',
+      "--expected-digest", "absent", "--export-sql", "--rail", "native",
+    ]);
+    expect(dollarExport.exit).toBe(0);
+    expect(dollarExport.body.sql).toContain("DO $openlup_cas$");
   } finally {
     delete (globalThis as Record<string, unknown>).__testSettingsApp;
     vi.doUnmock("pg");

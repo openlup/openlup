@@ -2476,6 +2476,7 @@
     "tests/postgres/invoicingStoreContract.test.ts": 47840,
     "tests/postgres/jobLedgerPruneAndRuntimeIdentity.test.ts": 25000,
     "tests/postgres/jobLedgerV4ControlsReceipts.test.ts": 15000,
+    "tests/postgres/jobsCliAndSettingsCas.test.ts": 25000,
     "tests/postgres/m05CatalogComposition.test.ts": 7171,
     "tests/postgres/m14InstallQualification.test.ts": 1881,
     "tests/postgres/m14ManagedCatchup.test.ts": 57627,
