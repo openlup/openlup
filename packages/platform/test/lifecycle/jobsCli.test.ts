@@ -263,7 +263,7 @@ describe("openlup jobs CLI (read-only list|show|explain|doctor)", () => {
     const gateCodes = await extractCodes("packages/platform/src/lifecycle/backgroundWorkPublishGate.ts", "BackgroundWorkPublishGateFinding");
     const healthCodes = await extractCodes("packages/platform/src/composition/storeJobsDiagnostics.ts", "JobHealthFinding");
     expect(gateCodes.length).toBe(10);
-    expect(healthCodes.length).toBe(11);
+    expect(healthCodes.length).toBe(12);
 
     const extraCodes = [
       "store_jobs_cron_cadence_unsupported",
