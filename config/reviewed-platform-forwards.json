@@ -16893,7 +16893,7 @@
       "prefixSha256": "6ba22bcf1c8c83735d041a5d55004095c3e2b9916b179fefe657529d2867ed74"
     },
     {
-      "path": "supabase/migrations/20261207140014_managed_job_ledger_v4_controls_receipts.sql",
+      "path": "supabase/migrations/20261207140018_managed_job_ledger_v4_controls_receipts.sql",
       "sha256": "2c5df39c5eba1fdeb2b2cef7396557a7b78ae5bb320538d6cb35fbb764883fe2",
       "prefixSha256": "d4485c79d7cfbbea2f9d132d9e98da6a0c1724b02c51324194bc561bdfaec971"
     }
