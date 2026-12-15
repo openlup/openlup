@@ -4,6 +4,7 @@ import { act, browserIdentifierUnavailable, createBrowserIdentifier } from '../a
 import { el, button } from '../dom.ts';
 import { isRecord } from '../../shared/offer.ts';
 import type { EditorSubscription } from '../../shared/subscription-edit.ts';
+import type { readAccountData } from '../../shared/account-client.ts';
 import { editorText, type EditorCopyKey } from '../../owned/editor-copy.ts';
 
 export class EditorFailure extends Error {}
@@ -17,10 +18,12 @@ export async function editorAction(operation: Parameters<typeof act>[0],input: R
   if (!result.ok) throw new EditorFailure(result.code);
   return result.value;
 }
-export async function editorAccount(): Promise<EditorSubscription[]> {
-  const result = await editorAction('account.read',{});
-  if (!isRecord(result) || !Array.isArray(result.subscriptionEditors)) throw new EditorFailure('starter_account_projection_binding_required');
-  return result.subscriptionEditors as EditorSubscription[];
+export async function editorAccount(initialAccount?: ReturnType<typeof readAccountData>): Promise<EditorSubscription[]> {
+  const result = await (initialAccount ?? act('account.read', {}, key('editor')));
+  if (!result.ok) throw new EditorFailure(result.code);
+  const account = result.value;
+  if (!isRecord(account) || !Array.isArray(account.subscriptionEditors)) throw new EditorFailure('starter_account_projection_binding_required');
+  return account.subscriptionEditors as EditorSubscription[];
 }
 export function text(context: PageContext,key: EditorCopyKey,values?: Record<string,string | number>): string {
   return editorText(context.locale,key,values);

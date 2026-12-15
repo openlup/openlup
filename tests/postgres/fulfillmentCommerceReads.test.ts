@@ -148,7 +148,9 @@ it('maps routine owner mismatch, preserves an unmapped routine error and permits
     policy: { evaluateCommerceFulfillmentEligibility }, orderMode: () => 'one_time' });
   await expect(unmapped.getCommerceFulfillmentOrderDetail({ orderId: f.order })).rejects.toMatchObject({ code: '22023', message: 'commerce_destination_invalid_scope' });
   const injected = createPostgresFulfillmentCommerceReadPort({ executor: { query(sql, values) {
-    expect(sql).not.toContain('commerce_view_shipment_destination'); return runtime.query(sql, values);
+    expect(sql).not.toContain('commerce_view_shipment_destination');
+    expect(sql).not.toMatch(/^SELECT id FROM public\.fulfillment_shipments WHERE order_id/);
+    return runtime.query(sql, values);
   } }, destinations: { async read(scope, id) {
     expect([scope, id]).toEqual(['shipment', f.shipment]);
     return { ...f.destination, address: { ...f.destination.address, line1: 'Override street' } };

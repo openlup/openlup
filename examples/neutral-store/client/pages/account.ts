@@ -3,6 +3,7 @@ import { careAvailability, type CareAction, type PortalSubscription } from '../.
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
+import { readAccountData } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
 import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
@@ -23,15 +24,16 @@ import {
 export { accountReturn, addressForm, addressOutcomeMessage, authPage, callbackPage, invoicesPage } from './account-views.ts';
 
 export function accountPage(context: PageContext): HTMLElement {
+  const initialAccount = readAccountData();
   return el('div', {}, el('h1', {}, context.t('account')),
     el('p', {}, context.t('accountBody')),
     el('div', { class: 'actions' }, link(context.t('signIn'), routes.auth[context.locale] + '?' + new URLSearchParams({ returnTo: accountReturn(context) }), 'button-link'),
       link(context.t('invoices'), routes.invoices[context.locale], 'button-link secondary')),
     readPanel(context, 'account', 'account.read'),
-    orderPortal(context), profileEditor(context),
+    orderPortal(context), profileEditor(context, initialAccount),
     accountPreferences(context), billingProfiles(context),
-    subscriptionPortal(context),
-    subscriptionEditorEntries(context),
+    subscriptionPortal(context, initialAccount),
+    subscriptionEditorEntries(context, initialAccount),
     addressForm(context, 'subscription.address'),
     communicationChoices(context),
     nativeActions(context, ['N5', 'N6', 'N8', 'N9']),
@@ -53,7 +55,7 @@ const careRemedies = [
   ['subscription_command_operation_busy subscription_command_payment_blocked subscription_lifecycle_payment_blocked',
     'Wait for the operation to finish or resolve the payment issue, then refresh.', 'Poczekaj na zakończenie operacji lub rozwiąż problem z płatnością, a następnie odśwież kartę.'],
 ] as const;
-export function subscriptionPortal(context: PageContext): HTMLElement {
+export function subscriptionPortal(context: PageContext, initialAccount: ReturnType<typeof readAccountData>): HTMLElement {
   const care = context.config.renewal.subscriptionCare;
   const output = el('div', { 'aria-live': 'polite' });
   const section = el('section', { class: 'panel', id: 'subscriptions' }, el('h2', {}, context.t('subscriptions')),
@@ -89,9 +91,9 @@ export function subscriptionPortal(context: PageContext): HTMLElement {
     const remedy = careRemedies.find(([codes]) => codes.split(' ').includes(code));
     return refusal(context, code, remedy?.[isPolish(context.locale) ? 2 : 1] ?? context.t('careUnavailable'));
   }
-  async function refresh() {
+  async function refresh(account = readAccountData()) {
     const sequence = ++readSequence;
-    const result = await actWithNewKey('account.read', {});
+    const result = await account;
     if (sequence !== readSequence || !output.isConnected) return;
     if (!result.ok) { notice.replaceChildren(careRefusal(result.code)); return; }
     const data = isRecord(result.value) && isRecord(result.value.renewal) ? result.value.renewal.subscriptions : null;
@@ -295,7 +297,7 @@ export function subscriptionPortal(context: PageContext): HTMLElement {
     dialog.addEventListener('cancel', () => dialog.remove());
   }
   append(section, button(context.t('careRead'), refresh, 'secondary'), notice, output);
-  void refresh();
+  void refresh(initialAccount);
   return section;
 }
 

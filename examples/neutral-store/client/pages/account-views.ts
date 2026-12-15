@@ -8,6 +8,7 @@ import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { isRecord } from '../../shared/offer.ts';
+import { readAccountData } from '../../shared/account-client.ts';
 import type { Operation } from '../../shared/api.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { downloadInvoice } from '../invoice-download.ts';
@@ -186,11 +187,11 @@ export function orderPortal(context: PageContext): HTMLElement {
   void refresh(); return section;
 }
 
-export function profileEditor(context: PageContext): HTMLElement {
+export function profileEditor(context: PageContext, initialAccount: ReturnType<typeof readAccountData>): HTMLElement {
   const output = el('div', { 'aria-live': 'polite' });
   const section = el('section', { class: 'panel', 'data-profile-editor': '' }, el('h2', {}, context.t('editProfile')), output);
-  async function refresh() {
-    const result = await actWithNewKey('account.read', {});
+  async function refresh(account = readAccountData()) {
+    const result = await account;
     if (!section.isConnected) return;
     output.replaceChildren();
     if (!result.ok || !isRecord(result.value) || !isRecord(result.value.profile)) {
@@ -204,7 +205,7 @@ export function profileEditor(context: PageContext): HTMLElement {
         { name: 'phone', label: 'phone', required: false, type: 'tel', maxLength: 30, value: String(profile.phone ?? '') }],
       onSuccess: () => { void refresh(); } }));
   }
-  void refresh(); return section;
+  void refresh(initialAccount); return section;
 }
 
 export function accountPreferences(context: PageContext): HTMLElement {

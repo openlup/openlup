@@ -1,11 +1,26 @@
 import { test, expect } from '@playwright/test';
 import { routes } from '../shared/routes.ts';
+import { copy } from '../owned/copy.ts';
 import { editorComponent, fixtureId } from './editor-component-fixtures.ts';
 
 const classic = `${routes.classicEdit.en}?subscription=${fixtureId(90)}`;
 const sized = `${routes.sizedEdit.en}?subscription=${fixtureId(90)}`;
 const line = (n: number) => `[data-testid="editor-line-${fixtureId(n)}"]`;
 const group = (n: number) => `[data-testid="editor-group-${fixtureId(n+100)}"]`;
+test('account uses one initial projection and refreshes subscriptions on demand', async ({ page }) => {
+  const state = await editorComponent(page);
+  const accountReads = () => state.requests.filter(request => request.operation === 'account.read');
+  await page.goto(routes.account.en);
+  await expect(page.locator('[data-profile-editor] .refusal')).toContainText('customer_session_required');
+  await expect(page.locator(`[data-subscription="${state.sub.subscriptionId}"]`)).toBeVisible();
+  await expect(page.locator(`[data-editor-subscription="${state.sub.subscriptionId}"]`)).toBeVisible();
+  expect(accountReads().map(request => request.payload)).toEqual([{}]);
+
+  await page.getByRole('button', { name: copy.en.careRead, exact: true }).click();
+  await expect.poll(() => accountReads().length).toBe(2);
+  expect(accountReads()[1]?.key).not.toBe(accountReads()[0]?.key);
+});
+
 test('classic keeps independent counts, removes explicitly, adds one unit and distributes the remainder',async ({ page }) => {
   await editorComponent(page); await page.goto(classic);
   await expect(page.locator(line(3)).getByRole('button',{ name: 'Remove one unit: Item 3',exact: true })).toBeDisabled();
