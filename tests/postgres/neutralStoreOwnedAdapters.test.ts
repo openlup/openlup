@@ -643,10 +643,10 @@ it('wires owned tax and payment adapters automatically in host startup and lifec
   expect(resumed.body.ok).toBe(true);
   expect(resumed.body.value!.orderRef).toBe(orderId);
   expect(resumed.body.value!.total).toEqual(created.body.value!.total);
-  const original = created.body.value!.paymentHandoff as { attemptRef: string };
-  expect(resumed.body.value!.paymentHandoff).toMatchObject({
-    kind: 'client-confirmed', originalReviewAccepted: true, attemptRef: original.attemptRef,
-  });
+  expect(created.body.value).not.toHaveProperty('originalReviewAccepted');
+  expect(resumed.body.value!.originalReviewAccepted).toBe(true);
+  expect(resumed.body.value!.paymentHandoff).toStrictEqual(created.body.value!.paymentHandoff);
+  expect(resumed.body.value!.paymentHandoff).not.toHaveProperty('originalReviewAccepted');
   expect(executions()).toBe(beforeResume);
 
   const initialLogs = readAdapterLog();

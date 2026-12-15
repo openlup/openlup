@@ -75,6 +75,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
 
   const notice = el('div', {});
   const form = el('form', { class: 'action-form' });
+  const layout = el('div', { class: 'checkout-layout' }, form, summary);
   const output = el('div', { class: 'action-result', role: 'status', 'aria-live': 'polite' });
   const newAction = button(context.t('newAction'), () => { flow.resetCheckout(); }, 'secondary');
   const fields: FieldSpec[] = [
@@ -245,6 +246,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       notice.replaceChildren(el('p', { class: 'notice', 'data-storage-notice': '' }, el('code', {}, code), ' ', text(code)),
         ...(code === 'starter_checkout_storage_unreadable' ? [] : [el('div', { class: 'actions' }, newAction)]));
     }
+    layout.hidden = view.resumedPayment;
     drawReview(snapshot.review);
     review.setCardConfirmation(view.links.content.kind === 'card');
     submit.disabled = view.submitDisabled;
@@ -284,7 +286,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
   };
   flow.subscribe(render);
 
-  append(page, notice, el('div', { class: 'checkout-layout' }, form, summary),
+  append(page, notice, layout,
     state.line, links, panel.node,
     el('section', { class: 'panel' }, link(context.t('terms'), routes.terms[context.locale])),
     nativeActions(context, ['N1', 'N6']));

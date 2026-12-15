@@ -283,7 +283,9 @@ guest cart is empty or saved carts have since been disabled. A native card
 attempt can resume with its original amount when the provider supports
 readback and the host verifies the original review. A new subscription
 order still requires fresh consent. Custom clients should use the checkout
-flow's `resume()` and keep any returned card handoff in memory.
+flow's `resume()` and keep any returned card handoff in memory. While
+`checkout.resumedPayment` is true, hide the current form, quote and renewal
+terms. They describe a different purchase.
 
 Loading keeps the guest cart underneath the active selection. Imported choices
 and their edits live only in this tab until explicitly saved. Reloading or

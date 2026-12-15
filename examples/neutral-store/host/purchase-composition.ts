@@ -732,7 +732,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         ...success({
           ...present(order),
           token: issued.token,
-          ...(paymentHandoff ? { paymentHandoff: { ...paymentHandoff, originalReviewAccepted: true } } : {}),
+          ...(paymentHandoff ? { paymentHandoff, originalReviewAccepted: true } : {}),
         }),
         replayed: true,
       };

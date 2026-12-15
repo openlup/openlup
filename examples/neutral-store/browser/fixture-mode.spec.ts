@@ -1637,10 +1637,12 @@ test('account cart compares, checks the revision, quotes on load and clears the 
   await expect(load).toHaveCount(0);
 });
 
-for (const [mode, handoff] of [
+for (const [mode, handoff, guestQuote] of [
   ['one_time', 'accepted'], ['subscription', 'accepted'], ['subscription', 'unverified'], ['subscription', 'absent'],
+  ['subscription', 'accepted', 'before'], ['subscription', 'accepted', 'after'],
 ] as const) {
-  test(`account cart reload after a lost ${mode} response with ${handoff} card handoff`, async ({ page }) => {
+  const timing = guestQuote ? ` and guest quote ${guestQuote} resume` : '';
+  test(`account cart reload after a lost ${mode} response with ${handoff} card handoff${timing}`, async ({ page }) => {
     const cart = { schemaVersion: 1, configuration: config.id, mode,
       cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
       lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] };
@@ -1648,9 +1650,15 @@ for (const [mode, handoff] of [
     const value = { scope: 'a'.repeat(64), sessionExpiresAt: expiresAt, revision: randomUUID(), saved: { cart, expiresAt } };
     await page.route('**/api/config', route => route.fulfill({ json: { config, accountCart: true } }));
     await page.route('**/api/actions/account.cart', route => route.fulfill({ json: { ok: true, value } }));
-    // Stage an embedded payment without following the scenario's selection URL. The guest cart stays empty.
+    // Stage an embedded payment without following the scenario's selection URL.
     const staged = await page.request.get(origin + '/api/fixtures/scenario/client_action_pending_reload_return', { maxRedirects: 0 });
     expect(staged.status()).toBe(303);
+    const guestKey = 'neutral-store:cart:v1:' + config.id;
+    const guest = { ...cart, lines: [{ sku: cart.lines[0]!.sku, quantity: 2 }] };
+    if (guestQuote) {
+      await page.goto(origin);
+      await page.evaluate(({ guestKey, guest }) => localStorage.setItem(guestKey, JSON.stringify(guest)), { guestKey, guest });
+    }
     await page.goto(origin + '/cart');
     await page.getByRole('button', { name: 'Review account cart' }).click();
     await page.getByRole('button', { name: 'Replace this tab’s cart' }).click();
@@ -1690,11 +1698,31 @@ for (const [mode, handoff] of [
       const answer = await response.json();
       expect(answer).toMatchObject({ ok: true, replayed: true, value: original });
       // Only the native host can attest the original review. Preserve the fixture's order, attempt and frozen amount.
-      if (handoff === 'accepted') answer.value.paymentHandoff.originalReviewAccepted = true;
+      expect(answer.value.paymentHandoff).toEqual(original.paymentHandoff);
+      if (handoff === 'accepted') answer.value.originalReviewAccepted = true;
       if (handoff === 'absent') delete answer.value.paymentHandoff;
       await route.fulfill({ response, json: answer });
     });
-    if (mode === 'subscription' && handoff === 'accepted') {
+    const disclosure = page.locator('[data-rosca-disclosure]');
+    const quote = page.locator('[data-checkout-quote-summary]');
+    const consent = page.locator('[data-openlup-field="terms_accepted"]');
+    let releaseQuote!: () => void;
+    if (guestQuote) {
+      const delayed = new Promise<void>(resolve => { releaseQuote = resolve; });
+      const validate = '**/api/actions/offer.validate';
+      await page.route(validate, async route => {
+        if (guestQuote === 'after') await delayed;
+        await route.continue();
+      });
+      const requested = page.waitForRequest(validate);
+      await page.reload();
+      expect((await requested).postDataJSON().cart).toEqual(guest);
+      await expect(consent).not.toBeChecked();
+      if (guestQuote === 'before') {
+        await expect(disclosure).toBeVisible();
+        await expect(quote).toBeVisible();
+      } else await expect(disclosure).toBeHidden();
+    } else if (mode === 'subscription' && handoff === 'accepted') {
       let release!: () => void;
       const delayed = new Promise<void>(resolve => { release = resolve; });
       const catalogue = '**/api/actions/storefront.catalogue';
@@ -1706,18 +1734,33 @@ for (const [mode, handoff] of [
       release();
     } else await page.reload();
     await expect(resume).toBeVisible();
-    await expect(page.locator('[data-openlup-action="place_order"]')).toHaveCount(0);
+    await expect(page.locator('[data-openlup-action="place_order"]')).toHaveCount(guestQuote ? 1 : 0);
     expect(resumes).toBe(0);
     await resume.click();
     const { orderRef, paymentHandoff, total } = original;
     if (handoff === 'accepted') {
       await expect(page.locator('[data-stub-card-element="mounted"]')).toBeVisible();
+      if (guestQuote) {
+        releaseQuote();
+        // Wait for the guest review to finish even when its response arrives after the original card.
+        await expect(disclosure.locator('[data-rosca-disclosure-text]')).toBeAttached();
+        await expect(page.locator('form.action-form').filter({ has: consent })).toBeHidden();
+        await expect(disclosure).toBeHidden();
+        await expect(quote).toBeHidden();
+        await expect(consent).not.toBeChecked();
+        expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), guestKey)).toEqual(guest);
+      }
       const amount = new Intl.NumberFormat('en', { style: 'currency', currency: total.currency, currencyDisplay: 'code' });
       await expect(page.locator('[data-card-payment-total]')).toContainText(amount.format(total.amountMinor / 100));
       const read = page.waitForRequest('**/api/actions/checkout.read');
       await page.locator('[data-payment-element-confirm]').click();
       expect((await read).postDataJSON().orderRef).toBe(orderRef);
       await expect(page.locator('[data-openlup-state="awaiting_authority"]')).toBeVisible();
+      if (guestQuote) {
+        await expect(disclosure).toBeHidden();
+        await expect(quote).toBeHidden();
+        await expect(consent).toBeHidden();
+      }
       const key = `neutral-store:card-return:v1:${config.id}:${orderRef}`;
       expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)!), key)).toEqual([paymentHandoff.attemptRef]);
     } else {

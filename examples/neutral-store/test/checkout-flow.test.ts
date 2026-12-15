@@ -334,7 +334,7 @@ const recovery = (value: Record<string, unknown>): ActionResult => ({ ok: true, 
 
 test('only an inspected continuation can present the original card without a new review', async t => {
   const order = { ...pending(latest), total: quote.expectedTotal,
-    paymentHandoff: { kind: 'client-confirmed', clientSecret: 'transient-card', attemptRef: attempt, originalReviewAccepted: true } };
+    paymentHandoff: { kind: 'client-confirmed', clientSecret: 'transient-card', attemptRef: attempt }, originalReviewAccepted: true };
   const inspected = { orderRef: latest, attemptRef: null, state: null, paymentBlocked: false };
   await t.test('a different subscription form cannot withdraw the original review or inherit its consent', async t => {
     const tab = new Map([[checkoutRecordKey(config.id), JSON.stringify({ v: 1, id: uuid(900), sentAt: now })]]);
@@ -350,10 +350,12 @@ test('only an inspected continuation can present the original card without a new
     assert.ok(payment.kind === 'card');
     assert.equal(flow.getSnapshot().review.consent, false);
     assert.equal(flow.getSnapshot().checkout?.submitDisabled, true);
+    assert.equal(flow.getSnapshot().checkout?.resumedPayment, true);
     payment.card.recordReturn();
     await settle();
     await flow.updateReview({ cart: subscriptionCart, buyer });
     assert.equal(flow.getSnapshot().payment.kind, 'paid');
+    assert.equal(flow.getSnapshot().checkout?.resumedPayment, true);
     assert.equal(creates(calls).length, 0);
   });
   for (const [label, inspection, show] of [

@@ -281,7 +281,7 @@ const fixtureRead = fixtureOrder.refine(retainedAmounts, taxCurrencyIssue);
 const fixtureCreate = fixtureOrder.extend({ token: recoveryToken }).refine(retainedAmounts, taxCurrencyIssue);
 const createWire = z.union([nativeCreate.refine(retainedAmounts, taxCurrencyIssue), fixtureCreate]);
 const resumeWire = z.union([nativeCreate.extend({
-  paymentHandoff: handoff.extend({ originalReviewAccepted: z.literal(true).optional() }).optional(),
+  originalReviewAccepted: z.literal(true).optional(),
 }).refine(retainedAmounts, taxCurrencyIssue), fixtureCreate]);
 const terminalOrder = z.object({ orderRef: uuid, status: z.enum(['paid', 'cancelled', 'expired']),
   activationPending: z.literal(true).optional(), purchaseLines: accountSchemas.purchaseLines.optional(),
