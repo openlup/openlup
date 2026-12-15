@@ -88,6 +88,7 @@ export function validateChangelogFragment(path: string, bytes: string | Buffer, 
   if (!body.trim()) throw new Error(`${path}: empty or malformed changelog fragment`);
   if (/^\s{0,3}#{1,2}(?:\s|$)/mu.test(body)) throw new Error(`${path}: fragment refuses # and ## headings`);
   if (body.includes(PLACEHOLDER_LITERAL)) throw new Error(`${path}: fragment refuses placeholder "${PLACEHOLDER_LITERAL}"`);
+  if (/^\s*[-*+]\s*\*\*Migration:/mu.test(body)) throw new Error(`${path}: fragment refuses bold bullet "**Migration:**"; use a standalone "Migration:" paragraph instead`);
   const migration = /^\s*Migration:/mu.exec(body);
   if (migration) {
     const beforeMigration = body.slice(0, migration.index);

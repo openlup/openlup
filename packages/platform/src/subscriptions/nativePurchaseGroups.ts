@@ -18,7 +18,7 @@ const response = z.object({
   })).min(2),
 });
 
-/** Trusted sandbox host. Use independent commits for registration and resumption.
+/** @experimental Trusted sandbox host. Use independent commits for registration and resumption.
  * The single paid order and its acceptance cover every group in the receipt. */
 export async function activateNativePurchaseGroups(executor: SubscriptionQueryExecutor, input: {
   orderId: string; idempotencyKey: string; capturedReference: string; facts: NativeRenewalPurchaseFacts;
@@ -33,7 +33,7 @@ export async function activateNativePurchaseGroups(executor: SubscriptionQueryEx
   return resumeNativePurchaseGroups(executor, input.orderId);
 }
 
-/** Retry registered duties without replaying purchase payment or consulting the current offer.
+/** @experimental Retry registered duties without replaying purchase payment or consulting the current offer.
  * Earlier interruptions before registration require the original purchase facts. */
 export async function resumeNativePurchaseGroups(executor: SubscriptionQueryExecutor, orderId: string) {
   const { activation, groups } = response.parse((await executor.query(
@@ -64,7 +64,7 @@ const refund = z.object({
   lines: z.array(z.object({ sourceOrdinal: z.number().int().positive(), quantity: z.number().int().positive() })),
 });
 
-/** Operator-only irreversible decision for an unactivated group. Return remaining
+/** @experimental Operator-only irreversible decision for an unactivated group. Return remaining
  * paid units for the order refund port. Call again after verified reconciliation.
  * This command itself never contacts a payment provider. */
 export async function resolveNativePurchaseGroupRefund(executor: SubscriptionQueryExecutor, orderId: string, cadenceDays: number) {
@@ -82,7 +82,7 @@ const simulation = z.object({
   })).min(1),
 });
 
-/** Explicit simulator-only completion of a previously fenced group. One
+/** @experimental Explicit simulator-only completion of a previously fenced group. One
  * receipt per order and cadence. No bank, provider or tax authority effect. */
 export async function simulateNativePurchaseGroupRefund(executor: SubscriptionQueryExecutor, orderId: string, cadenceDays: number) {
   return simulation.parse((await executor.query("SELECT public.subscription_simulate_group_refund($1::uuid,$2::integer) AS result",

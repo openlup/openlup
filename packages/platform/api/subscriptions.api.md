@@ -952,7 +952,7 @@ export declare function createSubscriptionLifecycleMessages(delivery: Subscripti
 ```ts
 import type { NativeRenewalPurchaseFacts } from "./nativePurchaseRenewal.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-/** Trusted sandbox host. Use independent commits for registration and resumption.
+/** @experimental Trusted sandbox host. Use independent commits for registration and resumption.
  * The single paid order and its acceptance cover every group in the receipt. */
 export declare function activateNativePurchaseGroups(executor: SubscriptionQueryExecutor, input: {
     orderId: string;
@@ -972,7 +972,7 @@ export declare function activateNativePurchaseGroups(executor: SubscriptionQuery
     }[];
     renewalAttachment: "pending" | "complete";
 }>;
-/** Retry registered duties without replaying purchase payment or consulting the current offer.
+/** @experimental Retry registered duties without replaying purchase payment or consulting the current offer.
  * Earlier interruptions before registration require the original purchase facts. */
 export declare function resumeNativePurchaseGroups(executor: SubscriptionQueryExecutor, orderId: string): Promise<{
     activation: Record<string, unknown>;
@@ -986,7 +986,7 @@ export declare function resumeNativePurchaseGroups(executor: SubscriptionQueryEx
     }[];
     renewalAttachment: "pending" | "complete";
 }>;
-/** Operator-only irreversible decision for an unactivated group. Return remaining
+/** @experimental Operator-only irreversible decision for an unactivated group. Return remaining
  * paid units for the order refund port. Call again after verified reconciliation.
  * This command itself never contacts a payment provider. */
 export declare function resolveNativePurchaseGroupRefund(executor: SubscriptionQueryExecutor, orderId: string, cadenceDays: number): Promise<{
@@ -996,7 +996,7 @@ export declare function resolveNativePurchaseGroupRefund(executor: SubscriptionQ
         quantity: number;
     }[];
 }>;
-/** Explicit simulator-only completion of a previously fenced group. One
+/** @experimental Explicit simulator-only completion of a previously fenced group. One
  * receipt per order and cadence. No bank, provider or tax authority effect. */
 export declare function simulateNativePurchaseGroupRefund(executor: SubscriptionQueryExecutor, orderId: string, cadenceDays: number): Promise<{
     kind: "sandbox_group_refund";

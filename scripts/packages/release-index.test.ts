@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -322,6 +322,49 @@ describe("release-index", () => {
       if (i + 1 < index.releases.length) {
         expect(entry.previousVersion).toBe(index.releases[i + 1]!.version);
       }
+    }
+  });
+
+  it("extracts non-empty migration metadata from standalone Migration: paragraphs including current platform fragments", () => {
+    const f = gitFixture();
+    const fragmentNames = [
+      "job-ledger-prune-and-runtime-identity.md",
+      "store-jobs-composition-and-publish-gate.md",
+      "domain-store-jobs-and-reference-proof.md",
+      "jobs-catalogue-and-cli.md",
+      "checkout-goal.md",
+    ];
+    const onDisk = fragmentNames
+      .map((name) => ({ name, path: `packages/platform/changes/${name}` }))
+      .filter(({ path }) => existsSync(resolve(path)))
+      .map(({ name, path }) => ({ name, path, contents: readFileSync(resolve(path), "utf8") }));
+
+    const representative = [
+      {
+        path: "packages/platform/changes/rep-ledger.md",
+        contents: "- Add `@openlup/platform/job-ledger` prune.\n\nMigration: Apply 20261207140008, 20261207140009, and 20261207140010.\n",
+      },
+      {
+        path: "packages/platform/changes/rep-checkout.md",
+        contents: "---\nkind: feature\naudience: npm\n---\n- Add `@openlup/platform/lifecycle` goal.\n\nMigration: Apply 20261207140011_checkout_purchase_selection.sql first.\n",
+      },
+    ];
+    const inputs = onDisk.length > 0 ? onDisk.map(({ path, contents }) => ({ path, contents })) : representative;
+    const entry = deriveReleaseIndexEntry({
+      root: f.root,
+      version: "1.14.0",
+      previousVersion: "1.4.0",
+      since: "openlup-core-v1.4.0",
+      fragments: inputs,
+    });
+    expect(entry.changes?.length).toBeGreaterThan(0);
+    if (onDisk.length === fragmentNames.length) {
+      const migrations = (entry.changes ?? []).map((change) => change.migration).filter(Boolean);
+      expect(migrations.length).toBeGreaterThanOrEqual(fragmentNames.length);
+      expect(migrations.some((m) => m?.includes("20261207140008") && m?.includes("20261207140009") && m?.includes("20261207140010"))).toBe(true);
+      expect(migrations.some((m) => m?.includes("20261207140011_checkout_purchase_selection.sql"))).toBe(true);
+    } else {
+      expect(entry.changes?.every((change) => typeof change.migration === "string" && change.migration.length > 0)).toBe(true);
     }
   });
 });

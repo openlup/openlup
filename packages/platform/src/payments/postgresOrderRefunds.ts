@@ -3,16 +3,19 @@ import { PAYMENT_FAILURE_CLASSES } from "@openlup/core/payment";
 import type { PaymentAdapter, PaymentRefundCreateResult } from "./contracts/adapter.js";
 import type { PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
 
+/** @experimental */
 export type OrderRefundTarget =
   | { kind: "remaining" }
   | { kind: "lines"; lines: readonly { sourceOrdinal: number; quantity: number }[] };
 
+/** @experimental */
 export interface OrderRefundCommand {
   orderId: string;
   idempotencyKey: string;
   target: OrderRefundTarget;
 }
 
+/** @experimental */
 export interface OrderRefundPosition {
   /** One-based source line. Zero is reserved for delivery VAT buckets. */
   sourceOrdinal: number;
@@ -24,6 +27,7 @@ export interface OrderRefundPosition {
   taxDeltaMinor: number;
 }
 
+/** @experimental */
 export interface OrderRefundSummary {
   status: "pending" | "unknown" | "settled";
   currency: string;
@@ -31,6 +35,7 @@ export interface OrderRefundSummary {
   positions: OrderRefundPosition[];
 }
 
+/** @experimental */
 export interface OrderRefundReceipt extends Omit<OrderRefundSummary, "status"> {
   id: string;
   status: OrderRefundSummary["status"] | "refused";
@@ -51,6 +56,7 @@ type RefundAdapter = Pick<PaymentAdapter, "createRefund"> & {
   capabilities: Pick<PaymentAdapter["capabilities"], "providerKind" | "supportedCurrencies" | "refundCreate" | "refundObservation">;
 };
 
+/** @experimental */
 export interface PostgresOrderRefunds {
   request(input: OrderRefundCommand): Promise<OrderRefundReceipt | { status: "unsupported" }>;
   /** Unknown dispatches require the provider-confirmed key as verified providerAuditPayload.refundIdempotencyKey. */
@@ -91,6 +97,7 @@ function receipt(row: z.infer<typeof response>): OrderRefundReceipt {
 }
 
 /**
+ * @experimental
  * Bind an auto-committing executor. Never wrap dispatch in a caller transaction.
  * Authorize operator commands/readback in the host and pass verified account IDs only.
  * A reservation commits before the only call to createRefund. Even "succeeded"
