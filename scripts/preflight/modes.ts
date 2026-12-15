@@ -264,6 +264,7 @@ export async function defaultPreflight(
   timings: CheckTiming[],
   toolchain: CheckResult,
   affected: boolean,
+  fullAffected = false,
 ): Promise<number> {
   const fork = readForkChanges();
   if ("error" in fork) {
@@ -292,7 +293,7 @@ export async function defaultPreflight(
           return [...testLineChecks(added, now), testChangeCheck(removedTestLines(base, changes, new Set(untrackedPaths)), added)];
         }],
         ["gitleaks", () => gitleaks(base, untrackedPaths)],
-        ["test discovery", () => { selection = discoverTests(changes, affected); return testDiscoveryVerdict(selection); }],
+        ["test discovery", () => { selection = discoverTests(changes, affected, fullAffected); return testDiscoveryVerdict(selection); }],
         ["eslint changed", () => eslintChanged(changes)],
         ["client-secret-boundary", () => runTriggeredGuard(
           "client-secret-boundary", changes, CLIENT_SECRET_BOUNDARY_TRIGGER,
@@ -339,18 +340,20 @@ export async function defaultPreflight(
         ["release-gates headroom", () => releaseGatesHeadroom(changes, typecheckPassed)],
       ],
     },
-    // Wave 2d: SQL inventory check (may run Docker).
+    // Wave 2d: SQL inventory check (may run Docker). Skip if an earlier wave failed.
     {
       parallel: false,
+      skipOnPriorFailure: true,
       checks: [
         ["inventory", () => inventory(changes)],
       ],
     },
-    // Wave 2e: changed root Vitest suites.
+    // Wave 2e: changed root Vitest suites. Skip if an earlier wave failed.
     {
       parallel: false,
+      skipOnPriorFailure: true,
       checks: [
-        ["hosted tests", () => hostedTests(selection, built)],
+        ["hosted tests", () => hostedTests(selection, built, fullAffected)],
       ],
     },
   ]);

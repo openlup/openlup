@@ -20,6 +20,10 @@ broker or wrapper. Each broker invocation must wrap a single bounded command
 rather than holding a lease open across idle polling or editing loops, and
 lightweight checks (`lint`, `preflight`) must use non-database profiles such as
 `openlup:typecheck` or the default lane rather than `openlup:postgres:*`.
+Never raise broker or command timeouts to push through a slow local verification
+run (>10–15 minutes is an anomaly to stop and diagnose), and never run
+`test:scoped` or `verify-local.mjs` locally to clear a budget-cap `WARN` from
+`preflight -- --affected`.
 
 ## Optional SonarQube Cloud diagnostics
 
@@ -571,7 +575,10 @@ admission remain hosted checks; this optional command is local feedback.
 
 For a shorter opt-in local loop after review, use `node scripts/verify-local.mjs
 --layered`. It keeps the same fast phases and package gates, then runs
-`npm test -- <affected paths>` selected by `scripts/affected-tests.mjs`. If no
+`npm test -- <affected paths>` selected by `scripts/affected-tests.mjs` without
+a local budget cap (check `npm run test:affected -- --dry-run` first on
+shared-contract edits, and never run `--layered` to clear a budget-cap `WARN`
+from `preflight -- --affected`). If no
 Vitest file is affected, the tests phase reports `0 affected Vitest files
 (full suite runs in hosted CI)` and succeeds. The default command still runs
 `test:scoped`; hosted CI and Merge Queue run all ten Vitest shards.

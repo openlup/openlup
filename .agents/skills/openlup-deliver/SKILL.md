@@ -35,18 +35,45 @@ description: Use when writing, checking, or handing off a repository contributio
    after edits and `npm run lint` before committing.
    [Contribution checks](../../../CONTRIBUTING.md#contribution-checks)
 5. Run `git commit --signoff`, then run `npm run preflight -- --affected` once
-   on the final committed HEAD as the blocking gate before push and prepare.
-   After a fix, rerun it once on the new HEAD. Require exit zero, act on
-   `FAIL <check>` and its indented diagnostics, and explain each `WARN` in the
-   task record. For `test removals`, name the surviving assertion's `file:line`
-   or the retired criterion. If the removed item witnessed a money,
-   subscription, authorization or durable-state rule, show that the named
-   survivor fails on a deliberate local break. A skipped case is not evidence.
-   Report the total and longest check from `preflight: wall time`.
-   Within submission authority, run
-   `npm run pr:open -- create --title "$TITLE" --body-file "$TASK_RECORD"`
-   to push and open a draft. Promote it when review starts, or immediately for CI-only changes (reviewer floor zero).
-   Use `npm run pr:open -- ready "$PR" --skip-preflight --reason "Affected preflight passed on this HEAD"` after the gate passes on that same HEAD.
+   on the final committed HEAD as the budget-capped blocking gate before push
+   and prepare. Require exit zero, act on `FAIL <check>` and its indented
+   diagnostics, and explain each `WARN` in the task record:
+   - **Budget-cap `WARN hosted tests`** is expected and passing (exit 0): copy
+     the narrowed/deferred summary into the task record and push so hosted
+     10-shard CI covers the remaining transitive files. **Never** run
+     `--full-affected`, `npm run test:scoped`, bare `npm test`, or
+     `verify-local.mjs` locally to turn a budget-cap `WARN` into `PASS`.
+   - **Mandatory local real-PG witnesses:** if high-risk money, subscriptions,
+     authorization, durable-state, or SQL/migration paths changed and
+     auto-narrowing deferred their owning `tests/postgres/` witness, run that
+     owning witness explicitly via `npm run test:hosted -- <witness>` and record
+     it (auto-narrowing does not waive mandatory local real-PG proof). If
+     `packages/core/src/` changed, run `npm --workspace @openlup/core run test:smoke`
+     because `hosted tests` does not run `packages/core/test/`.
+   - **Failure isolation & anti-loop:** on a cheap-check `FAIL`, fix and
+     re-verify that check first. On a `hosted tests` `FAIL`, reproduce and fix
+     **only** the failing file(s) with `npm run test:hosted -- <failing-files>`
+     until green, then commit and run `preflight -- --affected` once on the new
+     HEAD. Never rerun the same heavy command back-to-back on the same commit;
+     after a host/Docker/timeout fault, diagnose and clear it before at most one
+     bounded retry, then stop and report the host fault if it recurs.
+   - **Hard anomaly stop:** never raise command or resource-broker timeouts for
+     a slow local run (>10–15 min is an anomaly to stop and diagnose). For SQL
+     iteration, use `npm run sql:admit` + targeted `test:hosted` and run
+     `npm run inventory:refresh` only once SQL stabilizes.
+   - For `test removals`, name the surviving assertion's `file:line` or the
+     retired criterion. If the removed item witnessed a money, subscription,
+     authorization or durable-state rule, show that the named survivor fails on
+     a deliberate local break. A skipped case is not evidence (check for skipped
+     cases even inside a budget-cap `WARN`). Report the total and longest check
+     from `preflight: wall time`.
+   - Within submission authority, run
+     `npm run pr:open -- create --title "$TITLE" --body-file "$TASK_RECORD"`
+     (never pass `--ready` after already running preflight on this HEAD) to
+     push and open a draft. Promote it when review starts, or immediately for
+     CI-only changes (reviewer floor zero), using:
+     `npm run pr:open -- ready "$PR" --skip-preflight --reason "preflight --affected exited 0 on HEAD <sha>"`
+     (a budget-cap `WARN hosted tests` with exit 0 satisfies this reason).
    [Delivery sequence](../../../CONTRIBUTING.md#deliver-a-change) · [Run and inspect](../../../docs/platform/contributing/testing.md#run-and-inspect) · [PR commands](../../../docs/platform/contributing/delivery.md#agent-coordination-harness) · [Ready options](../../../scripts/harness/pr-open.mjs)
 6. Use the native review commands with the approved intent and confirmed reports.
    [Native review and accountability](../../../docs/platform/contributing/delivery.md#native-review-and-accountability)

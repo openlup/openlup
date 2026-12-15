@@ -72,8 +72,8 @@ export function hostedTestRun(argv, environment) {
   return { command: "npm", args: ["test", "--", ...args], env: hostedEnv, files, ignored };
 }
 
-export const HOSTED_POSTGRES_QUEUE_TIMEOUT_SECONDS = 600;
-export const HOSTED_POSTGRES_EXECUTION_TIMEOUT_SECONDS = 1800;
+export const HOSTED_POSTGRES_QUEUE_TIMEOUT_SECONDS = 300;
+export const HOSTED_POSTGRES_EXECUTION_TIMEOUT_SECONDS = 900;
 
 const isExecutableFile = (candidate) => {
   try {

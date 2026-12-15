@@ -415,6 +415,9 @@ export function promotePullRequestReady(options = {}) {
 
   // 3. Preflight gate (unless explicitly skipped with --reason)
   if (!skipPreflight) {
+    process.stderr.write(
+      `pr:open: running npm run preflight -- --affected (if it already exited 0 on ${head.sha.slice(0, 12)}, use --skip-preflight --reason "preflight --affected exited 0 on ${head.sha.slice(0, 12)}")\n`,
+    );
     const preflight = runPreflight(repoDir, exec, preflightStdio);
     if (!preflight.ok) {
       return {

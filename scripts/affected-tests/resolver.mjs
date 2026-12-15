@@ -8,7 +8,7 @@ import {
 } from "./shared.mjs";
 
 const VITEST_MOCK_METHODS = new Set(["mock", "doMock", "importActual", "importMock"]);
-const VITEST_MOCK_HINT = /\bvi\.(?:mock|doMock|importActual|importMock)\s*\(/u;
+const DYNAMIC_OR_MOCK_HINT = /\b(?:import\s*\(|require\s*\(|vi\.(?:mock|doMock|importActual|importMock)\s*\()/u;
 
 function scriptKindForPath(filePath) {
   const lower = filePath.toLowerCase();
@@ -18,37 +18,75 @@ function scriptKindForPath(filePath) {
   return ts.ScriptKind.TS;
 }
 
+function addSpecifier(specifiers, node) {
+  if (!node || !ts.isStringLiteralLike(node)) {
+    return;
+  }
+  const value = node.text.trim();
+  if (value) {
+    specifiers.add(value);
+  }
+}
+
 export function extractStaticImports(sourceText, filePath = "module.ts") {
   const specifiers = new Set();
-  const preprocessed = ts.preProcessFile(sourceText, true, true);
-  for (const entry of preprocessed.importedFiles) {
-    const value = entry.fileName.trim();
-    if (value) {
-      specifiers.add(value);
+  const sourceFile = ts.createSourceFile(
+    filePath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    false,
+    scriptKindForPath(filePath),
+  );
+
+  for (const statement of sourceFile.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      const clause = statement.importClause;
+      if (!clause) {
+        addSpecifier(specifiers, statement.moduleSpecifier);
+      } else if (!clause.isTypeOnly) {
+        const nb = clause.namedBindings;
+        const hasRuntimeBinding = Boolean(clause.name)
+          || !nb
+          || ts.isNamespaceImport(nb)
+          || (ts.isNamedImports(nb) && (nb.elements.length === 0 || nb.elements.some((el) => !el.isTypeOnly)));
+        if (hasRuntimeBinding) {
+          addSpecifier(specifiers, statement.moduleSpecifier);
+        }
+      }
+    } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier) {
+      if (!statement.isTypeOnly) {
+        const clause = statement.exportClause;
+        const hasRuntimeExport = !clause
+          || ts.isNamespaceExport(clause)
+          || (ts.isNamedExports(clause) && (clause.elements.length === 0 || clause.elements.some((el) => !el.isTypeOnly)));
+        if (hasRuntimeExport) {
+          addSpecifier(specifiers, statement.moduleSpecifier);
+        }
+      }
+    } else if (
+      ts.isImportEqualsDeclaration(statement)
+      && !statement.isTypeOnly
+      && ts.isExternalModuleReference(statement.moduleReference)
+    ) {
+      addSpecifier(specifiers, statement.moduleReference.expression);
     }
   }
 
-  if (VITEST_MOCK_HINT.test(sourceText)) {
-    const sourceFile = ts.createSourceFile(
-      filePath,
-      sourceText,
-      ts.ScriptTarget.Latest,
-      false,
-      scriptKindForPath(filePath),
-    );
+  if (DYNAMIC_OR_MOCK_HINT.test(sourceText)) {
     const visit = (node) => {
-      if (
-        ts.isCallExpression(node)
-        && node.arguments.length >= 1
-        && ts.isPropertyAccessExpression(node.expression)
-        && ts.isIdentifier(node.expression.expression)
-        && node.expression.expression.text === "vi"
-        && VITEST_MOCK_METHODS.has(node.expression.name.text)
-        && ts.isStringLiteralLike(node.arguments[0])
-      ) {
-        const value = node.arguments[0].text.trim();
-        if (value) {
-          specifiers.add(value);
+      if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        const expr = node.expression;
+        if (
+          expr.kind === ts.SyntaxKind.ImportKeyword
+          || (ts.isIdentifier(expr) && expr.text === "require")
+          || (
+            ts.isPropertyAccessExpression(expr)
+            && ts.isIdentifier(expr.expression)
+            && expr.expression.text === "vi"
+            && VITEST_MOCK_METHODS.has(expr.name.text)
+          )
+        ) {
+          addSpecifier(specifiers, node.arguments[0]);
         }
       }
       ts.forEachChild(node, visit);

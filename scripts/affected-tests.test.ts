@@ -113,8 +113,15 @@ describe("affected-tests", () => {
         ${longNamedImports}
       } from "./moduleA.js";
       import type { Contract } from "@openlup/core/bundle";
+      import { type TypeOnlyNamed } from "./type-only-named.js";
+      import DefaultWithType, { type InlineType } from "./default-plus-type.js";
+      import { type MixedType, runtimeValue } from "./mixed-named.js";
+      export type { ExportedType } from "./exported-type.js";
+      export type * from "./exported-star-type.js";
+      export { type ReExportTypeOnly } from "./reexport-type-only.js";
       export { helper } from "../shared/helper.js";
       export * from "@openlup/outbox";
+      type Probe = import("./import-type-node.js").Foo;
       export const message = "hello";
       const text = "not from './fake.js'";
       async function load(dynamicName: string) {
@@ -123,6 +130,7 @@ describe("affected-tests", () => {
         await import(dynamicName);
       }
       vi.mock("#deployment-route-policy", () => ({}));
+      vi.mock(import("./mock-dynamic-target.js"), () => ({}));
       vi.doMock("./do-mock-target.js", () => ({}));
       const actual = await vi.importActual("./actual-target.js");
     `;
@@ -130,12 +138,14 @@ describe("affected-tests", () => {
       "#deployment-route-policy",
       "../shared/helper.js",
       "./actual-target.js",
+      "./default-plus-type.js",
       "./do-mock-target.js",
       "./dynamic-target.js",
+      "./mixed-named.js",
+      "./mock-dynamic-target.js",
       "./moduleA.js",
       "./side-effect.mjs",
       "./template-target.js",
-      "@openlup/core/bundle",
       "@openlup/outbox",
     ]);
   });
@@ -665,7 +675,7 @@ describe("affected-tests", () => {
       schemaVersion: number;
       files: Record<string, { mtimeMs: number; size: number; specifiers: string[] }>;
     };
-    expect(cached.schemaVersion).toBe(1);
+    expect(cached.schemaVersion).toBe(2);
     expect(cached.files["src/feature.test.ts"]?.specifiers).toEqual(["./a"]);
 
     // 3. Cache hit serves cached specifiers when (mtimeMs, size) match; bypass ignores stale cache.
@@ -688,10 +698,11 @@ describe("affected-tests", () => {
     };
     expect(refreshed.files["src/feature.test.ts"]?.specifiers).toEqual(["./a", "./b"]);
 
-    // 5. Corrupt JSON, array files, and mismatched schemaVersion recover cleanly.
+    // 5. Corrupt JSON, array files, legacy schemaVersion 1, and mismatched schemaVersion recover cleanly.
     for (const badPayload of [
       "{not-valid-json",
-      JSON.stringify({ schemaVersion: 1, files: [] }),
+      JSON.stringify({ schemaVersion: 2, files: [] }),
+      JSON.stringify({ schemaVersion: 1, files: { "src/feature.test.ts": { mtimeMs: 0, size: 0, specifiers: [] } } }),
       JSON.stringify({ schemaVersion: 99, files: { "src/feature.test.ts": { mtimeMs: 0, size: 0, specifiers: [] } } }),
     ]) {
       writeFileSync(cacheFile, badPayload, "utf8");
@@ -702,8 +713,33 @@ describe("affected-tests", () => {
         schemaVersion: number;
         files: Record<string, { specifiers: string[] }>;
       };
-      expect(recovered.schemaVersion).toBe(1);
+      expect(recovered.schemaVersion).toBe(2);
       expect(recovered.files["src/feature.test.ts"]?.specifiers).toEqual(["./a", "./b"]);
     }
+  });
+
+  it("reports per-file fan-out culprits and minimum reverse-import depths", () => {
+    const dir = createTempRepo({
+      "src/hub.ts": "export const hub = 1;\n",
+      "src/mid.ts": 'import { hub } from "./hub";\nexport const mid = hub + 1;\n',
+      "src/leaf.ts": "export const leaf = 2;\n",
+      "src/hub.test.ts": 'import { hub } from "./hub";\nexport const x = hub;\n',
+      "tests/postgres/hubPg.test.ts": 'import { mid } from "../../src/mid";\nexport const y = mid;\n',
+      "src/leaf.test.ts": 'import { leaf } from "./leaf";\nexport const z = leaf;\n',
+    });
+    const result = findAffectedTests({
+      changedFiles: ["src/hub.ts", "src/leaf.ts"],
+      rootDir: dir,
+      env: { OPENLUP_PREFLIGHT_NO_CACHE: "1" },
+    });
+    expect(result.culprits).toEqual([
+      { path: "src/hub.ts", testCount: 2, postgresCount: 1 },
+      { path: "src/leaf.ts", testCount: 1, postgresCount: 0 },
+    ]);
+    expect(result.depthByTest).toEqual({
+      "src/hub.test.ts": 1,
+      "src/leaf.test.ts": 1,
+      "tests/postgres/hubPg.test.ts": 2,
+    });
   });
 });

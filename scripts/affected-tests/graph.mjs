@@ -22,6 +22,8 @@ import {
   toPosixRelative,
 } from "./shared.mjs";
 
+const CACHE_SCHEMA_VERSION = 2;
+
 export function findAffectedTests({
   changedFiles = [],
   rootDir = REPOSITORY_ROOT,
@@ -36,7 +38,9 @@ export function findAffectedTests({
   )].sort(compareCodeUnits);
 
   const reasonsByTest = new Map();
-  const addReason = (testPath, reason) => {
+  const minDepthByTest = new Map();
+  const testsByChangedFile = new Map();
+  const addReason = (testPath, reason, depth = 0, sourceFile = null) => {
     if (!includePostgres && testPath.startsWith("tests/postgres/")) {
       return;
     }
@@ -46,26 +50,38 @@ export function findAffectedTests({
       reasonsByTest.set(testPath, reasons);
     }
     reasons.add(reason);
+    const prevDepth = minDepthByTest.get(testPath);
+    if (prevDepth === undefined || depth < prevDepth) {
+      minDepthByTest.set(testPath, depth);
+    }
+    if (sourceFile) {
+      let reached = testsByChangedFile.get(sourceFile);
+      if (!reached) {
+        reached = new Set();
+        testsByChangedFile.set(sourceFile, reached);
+      }
+      reached.add(testPath);
+    }
   };
 
   // 1. Direct test matches
   for (const changedFile of normalizedChanged) {
     if (isTestFile(changedFile) && isExistingFile(rootDir, changedFile)) {
-      addReason(changedFile, "direct");
+      addReason(changedFile, "direct", 0, changedFile);
     }
   }
 
   // 2. Contract-pin rules
   for (const changedFile of normalizedChanged) {
     for (const pinnedTest of matchContractPinRules(changedFile, rootDir)) {
-      addReason(pinnedTest, "contract-pin");
+      addReason(pinnedTest, "contract-pin", 0, changedFile);
     }
   }
 
   // 3. Sibling CLI tests for scripts/ entrypoints invoked as subprocesses
   for (const changedFile of normalizedChanged) {
     for (const siblingTest of matchSiblingScriptTests(changedFile, rootDir)) {
-      addReason(siblingTest, "sibling-test");
+      addReason(siblingTest, "sibling-test", 0, changedFile);
     }
   }
 
@@ -86,7 +102,7 @@ export function findAffectedTests({
     if (useDiskCache) {
       try {
         const parsed = JSON.parse(readFileSync(cacheFilePath, "utf8"));
-        if (parsed && parsed.schemaVersion === 1 && parsed.files && typeof parsed.files === "object" && !Array.isArray(parsed.files)) {
+        if (parsed && parsed.schemaVersion === CACHE_SCHEMA_VERSION && parsed.files && typeof parsed.files === "object" && !Array.isArray(parsed.files)) {
           diskCache = Object.assign(Object.create(null), parsed.files);
         }
       } catch {
@@ -180,7 +196,7 @@ export function findAffectedTests({
       const tmpPath = `${cacheFilePath}.${process.pid}.tmp`;
       try {
         mkdirSync(dirname(cacheFilePath), { recursive: true });
-        writeFileSync(tmpPath, JSON.stringify({ schemaVersion: 1, files: diskCache }));
+        writeFileSync(tmpPath, JSON.stringify({ schemaVersion: CACHE_SCHEMA_VERSION, files: diskCache }));
         renameSync(tmpPath, cacheFilePath);
       } catch {
         try { unlinkSync(tmpPath); } catch { /* ignore cleanup error */ }
@@ -188,33 +204,30 @@ export function findAffectedTests({
       }
     }
 
-    // BFS along reverse edges from changedFiles up to `maxDepth`.
-    const visitedDepth = new Map();
-    const queue = [];
+    // BFS along reverse edges per changed file up to `maxDepth` to record both minimum depth and culprit fan-out.
     for (const changedFile of normalizedChanged) {
-      visitedDepth.set(changedFile, 0);
-      queue.push({ filePath: changedFile, depth: 0 });
-    }
-
-    let head = 0;
-    while (head < queue.length) {
-      const { filePath, depth } = queue[head++];
-      if (depth >= maxDepth) {
-        continue;
-      }
-      const dependents = reverseAdj.get(filePath);
-      if (!dependents) {
-        continue;
-      }
-      const nextDepth = depth + 1;
-      for (const dependent of dependents) {
-        if (testFileSet.has(dependent)) {
-          addReason(dependent, "import-graph");
+      const visitedDepth = new Map([[changedFile, 0]]);
+      const queue = [{ filePath: changedFile, depth: 0 }];
+      let head = 0;
+      while (head < queue.length) {
+        const { filePath, depth } = queue[head++];
+        if (depth >= maxDepth) {
+          continue;
         }
-        const prevDepth = visitedDepth.get(dependent);
-        if (prevDepth === undefined || nextDepth < prevDepth) {
-          visitedDepth.set(dependent, nextDepth);
-          queue.push({ filePath: dependent, depth: nextDepth });
+        const dependents = reverseAdj.get(filePath);
+        if (!dependents) {
+          continue;
+        }
+        const nextDepth = depth + 1;
+        for (const dependent of dependents) {
+          if (testFileSet.has(dependent)) {
+            addReason(dependent, "import-graph", nextDepth, changedFile);
+          }
+          const prevDepth = visitedDepth.get(dependent);
+          if (prevDepth === undefined || nextDepth < prevDepth) {
+            visitedDepth.set(dependent, nextDepth);
+            queue.push({ filePath: dependent, depth: nextDepth });
+          }
         }
       }
     }
@@ -227,9 +240,28 @@ export function findAffectedTests({
       reasons: [...reasons].sort(compareCodeUnits),
     }));
 
+  const depthByTest = Object.fromEntries(
+    [...minDepthByTest.entries()].sort(([left], [right]) => compareCodeUnits(left, right)),
+  );
+
+  const culprits = [...testsByChangedFile.entries()]
+    .map(([path, reached]) => {
+      let postgresCount = 0;
+      for (const testPath of reached) {
+        if (testPath.startsWith("tests/postgres/")) {
+          postgresCount += 1;
+        }
+      }
+      return { path, testCount: reached.size, postgresCount };
+    })
+    .filter(({ testCount }) => testCount > 0)
+    .sort((a, b) => (b.testCount - a.testCount) || (b.postgresCount - a.postgresCount) || compareCodeUnits(a.path, b.path));
+
   return {
     changedFiles: normalizedChanged,
     affectedTests,
     runners: partitionByRunner(affectedTests),
+    depthByTest,
+    culprits,
   };
 }
