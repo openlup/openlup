@@ -113,7 +113,21 @@ import {promises as fs} from "node:fs";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 import * as lifecycle from "@openlup/platform/lifecycle";
-assert.deepEqual(Object.keys(lifecycle).sort(),["APP_VERIFICATION_BOUNDARY","AppUpgradeConflictError","applyAppUpgrade","createStorefrontEslintConfig","digestStorefrontFiles","evaluateBackgroundWorkPublishGate","evaluateStorefrontFlow","evaluateStorefrontPublishGate","inspectLegacyPostgresInstallRoles","parseBackgroundWorkVerdict","parseStorefrontProofFile","parseStorefrontVerdict","planAppUpgrade","purchaseContinuationFlow","quoteSessionFlow","storefrontCapabilities","storefrontProofFileJsonSchema","storefrontSellStatus","storefrontVerdictJsonSchema","verifyApp"]);
+// The installed type entry selects one exact runtime surface, including on older starter targets.
+const declarations=await fs.readFile(new URL("./index.d.ts",import.meta.resolve("@openlup/platform/lifecycle")),"utf8");
+const expected=["APP_VERIFICATION_BOUNDARY","AppUpgradeConflictError","applyAppUpgrade","createStorefrontEslintConfig","digestStorefrontFiles","evaluateBackgroundWorkPublishGate","evaluateStorefrontFlow","evaluateStorefrontPublishGate","inspectLegacyPostgresInstallRoles","parseBackgroundWorkVerdict","parseStorefrontProofFile","parseStorefrontVerdict","planAppUpgrade","purchaseContinuationFlow","quoteSessionFlow","storefrontCapabilities","storefrontProofFileJsonSchema","storefrontSellStatus","storefrontVerdictJsonSchema","verifyApp"];
+const checkoutNames=["checkoutGoalSchema","evaluateCheckoutGoal","hasStorefrontPurchaseEvidence","storefrontFlows","storefrontScenarioResult"];
+const checkout=checkoutNames.some(name=>declarations.includes(name));
+if(checkout){
+ assert.ok(checkoutNames.every(name=>declarations.includes(name)),"installed lifecycle exports require the full checkout declaration");
+ expected.push(...checkoutNames);
+}
+assert.deepEqual(Object.keys(lifecycle).sort(),expected.sort(),"installed lifecycle exports must match the declared API");
+if(checkout){
+ const goal={configuration:"supplements",client:"managed",lines:[{sku:"A",quantity:1,mode:"subscription"}]};
+ assert.equal(lifecycle.checkoutGoalSchema.safeParse(goal).success,false);
+ assert.equal(lifecycle.checkoutGoalSchema.safeParse({...goal,cadenceDays:28}).success,true);
+}
 assert.equal(lifecycle.evaluateBackgroundWorkPublishGate({verdicts:[],expectedStoreId:"s1",expectedBuildId:"b1",configuration:"node-postgres",expectedConfigDigest:"sha256:0",requiredScenarios:["sc1"]}).state,"refused");
 assert.ok(Object.isFrozen(lifecycle.storefrontCapabilities)&&lifecycle.storefrontCapabilities.length>0&&lifecycle.storefrontCapabilities.every((entry)=>typeof entry.level==="string"));
 const roleRequest={migrationLogin:"migration",runtimeLogin:"migration",roleMode:"installer-managed"};
