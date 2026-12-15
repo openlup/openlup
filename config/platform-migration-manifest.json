@@ -1071,14 +1071,14 @@
     },
     {
       "file": "db/platform/migrations/20261207140012_checkout_bundles.sql",
-      "sha256": "a2ca735b3f1a687d0416483a8b2a30ce4e881f818954149bac0f55f2b5a12b30"
+      "sha256": "4baa94e6c349ef0ba51c3a45f9e40b14e702580ad159e9b9364b356f8433607f"
     },
     {
       "file": "db/platform/migrations/20261207140013_order_refunds.sql",
       "sha256": "89d375830731e59cc4f8a6153db4b6a516c7d19b81971c567bd08081e559310d"
     }
   ],
-  "objectInventorySha256": "6b0209d0a18c2027a7381d8e031356ca71c73a052833797f4a82204704fad635",
+  "objectInventorySha256": "50d4e511bb2672850a7327b5a36f7599a3a8387fe3f8a9b1b095307db68c8376",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2175,7 +2175,7 @@
       },
       {
         "file": "db/platform/migrations/20261207140012_checkout_bundles.sql",
-        "sha256": "a2ca735b3f1a687d0416483a8b2a30ce4e881f818954149bac0f55f2b5a12b30"
+        "sha256": "4baa94e6c349ef0ba51c3a45f9e40b14e702580ad159e9b9364b356f8433607f"
       },
       {
         "file": "db/platform/migrations/20261207140013_order_refunds.sql",
@@ -2184,10 +2184,10 @@
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "802cf550b03631d7905dffd6317133b8c380ade68b4e43accc3b12c0f8068e7c"
+        "withRestore": "e9ca0240e9c3835110f4432f13092e55d8a572992534a4f74ef0f4ff17751134"
       },
       "separateMigrator": {
-        "withRestore": "24116c0ed9cd59c1a86bead3ff589bb0b37ab5c24a69ef73662bce60011e8504"
+        "withRestore": "fef6a5e0fec2aa49dfed8f18c66fbf871395924cd866677ff17e4099a6d721bf"
       }
     }
   },
@@ -3279,7 +3279,7 @@
       },
       {
         "file": "db/platform/migrations/20261207140012_checkout_bundles.sql",
-        "sha256": "a2ca735b3f1a687d0416483a8b2a30ce4e881f818954149bac0f55f2b5a12b30"
+        "sha256": "4baa94e6c349ef0ba51c3a45f9e40b14e702580ad159e9b9364b356f8433607f"
       },
       {
         "file": "db/platform/migrations/20261207140013_order_refunds.sql",
@@ -3287,8 +3287,8 @@
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "61c81d1591efc0f5437a73424c18f4515cfb1609ca878f091aae2a27de3d133b",
-      "operatorProvisioned": "da7825bfda678e71e56389155e4b3808aee21fab3ea66f991e43c3409060d22e"
+      "installerManaged": "699377fc8b582e6abe8035b0fa4521319bbdcc0ba28a0a37837122989989fd20",
+      "operatorProvisioned": "9b5c1ead6c079f235c6a423609c430fff38d56cb416a380df425448179063735"
     }
   }
 }

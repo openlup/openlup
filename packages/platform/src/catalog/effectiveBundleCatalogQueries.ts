@@ -53,9 +53,11 @@ export const CURRENCY_LIST_SQL = `
   SELECT id, currency, region_code FROM public.price_lists
   WHERE currency = $1::text AND status = 'active' AND ($2::text IS NULL OR region_code = $2::text)
     AND valid_from <= $3::timestamptz AND (valid_to IS NULL OR valid_to > $3::timestamptz)`;
-export const FEED_SQL = `
+// The existing fixed feed works with column grants that exclude the price row ID.
+const feedSql = (checkout: boolean) => `
   SELECT b.id, b.code, b.title, b.fulfillment_mode, b.composition_constraint,
-    (extract(epoch from b.updated_at)*1000000)::bigint::text AS revision, p.id AS price_id, p.mode, p.target_price_minor, p.price_list_id, list.currency, list.region_code
+    ${checkout ? "(extract(epoch from b.updated_at)*1000000)::bigint::text AS revision, p.id AS price_id," : ""}
+    p.mode, p.target_price_minor, p.price_list_id, list.currency, list.region_code
   FROM public.catalog_bundles b
   JOIN public.catalog_bundle_prices p ON p.bundle_id = b.id AND p.active
   JOIN public.price_lists list ON list.id = p.price_list_id
@@ -65,6 +67,9 @@ export const FEED_SQL = `
     AND p.valid_from <= $3::timestamptz AND (p.valid_to IS NULL OR p.valid_to > $3::timestamptz)
     AND list.valid_from <= $3::timestamptz AND (list.valid_to IS NULL OR list.valid_to > $3::timestamptz)
   ORDER BY b.code, p.valid_from DESC`;
+
+export const FEED_SQL = feedSql(false);
+export const CHECKOUT_FEED_SQL = feedSql(true);
 
 const SUMMARY_COLUMNS = `b.id, b.code, b.title, b.status, b.fulfillment_mode, b.updated_at,
   b.composition_constraint, b.metadata,

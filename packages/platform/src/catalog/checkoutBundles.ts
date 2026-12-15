@@ -58,7 +58,7 @@ interface Market { currency: string; regionCode: string; atTime: string }
 
 /** @experimental Read only eligible virtual bundles. Stock is checked for the chosen basket. */
 export async function listCheckoutBundles(db: PgQueryExecutor, input: Market & { mode: Mode }): Promise<CheckoutBundleOffer[]> {
-  const active = await readEffectiveBundles(db, input);
+  const active = await readEffectiveBundles(db, input, "checkout");
   return active.flatMap(({ row, components }): CheckoutBundleOffer[] => {
     if (!evaluateBundleFulfillmentMode(row.fulfillment_mode).ok || !evaluateBundleComposition(components).ok
       || components.some(c => c.isAddon) || !row.revision || !row.price_id) return [];

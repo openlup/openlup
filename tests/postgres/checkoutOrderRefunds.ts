@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
-import { createPostgresCustomerOrderHistoryReadStore } from "@openlup/platform/account-support";
+import { createPostgresCustomerOrderHistoryReadStore, readCustomerOrderDetail, toOrderMoneyHeader, toOrderMoneyItem } from "@openlup/platform/account-support";
+import { deriveOrderMoney } from "@openlup/platform/commerce";
 import { createPostgresOrderRefunds, type OrderRefundCommand } from "@openlup/platform/payments";
 import type { PaymentRefundCreateRequest } from "@openlup/platform/payments/contracts";
 import { taxReverseRequestV1Schema } from "@openlup/platform/tax/contracts";
@@ -250,6 +251,37 @@ export function installOrderRefundTests(getEnv: () => LifecycleInstallation, cap
     await env.runtime.query("SELECT public.oms_mark_refunded($1,$2,'test external refund')", [randomUUID(), orderId]);
     await expect(port.request(command(1))).rejects.toThrow("payment_refund_reconciliation_required");
     expect(calls).toEqual([]);
+  });
+
+  it("shows one bundle source and reconciles single-rate VAT when an odd discount splits its paid units", async () => {
+    const env = getEnv(), fixture = await bundleFixture(env, "XTS");
+    const sku = await fixture.component();
+    const code = await fixture.offer({ [sku]: 2 }, 7600);
+    const basket = await fixture.purchase([{ lineKey: "pair", quantity: 1, mode: "one_time", bundle: { code } }], 7);
+    const { orderId, quote } = await basket.submitQuoted(2000);
+    expect(quote).toMatchObject({ vatAllocation: "effective_lines_v1", totalGross: { amountMinor: 7593 },
+      netTotal: { amountMinor: 6328 }, taxTotal: { amountMinor: 1265 } });
+    await capture(orderId, new Date().toISOString(), 7593, "XTS");
+    expect((await env.runtime.query(`SELECT source_line_ordinal AS source, line_amount_minor::int AS paid
+      FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_amount_minor`, [orderId])).rows)
+      .toEqual([{ source: 1, paid: 3796 }, { source: 1, paid: 3797 }]);
+    const { clientId } = fixture, principalId = randomUUID();
+    await env.owner.query("UPDATE public.clients SET principal_id=$2 WHERE id=$1", [clientId, principalId]);
+    const account = createPostgresCustomerOrderHistoryReadStore(env.runtime, {
+      clientId, principalId, readInvoiceSummaries: async () => new Map(),
+    });
+    const detail = await readCustomerOrderDetail(account, clientId, orderId, {
+      automaticHoldSource: "test.hold", automaticReleaseSource: "test.release", orderReference: id => id,
+      presentation: { display: () => ({ title: sku, variantName: null, productSlug: sku, displayLabel: null, accentColor: null }) },
+      fulfillmentEvidence: () => ({ trackingReferences: [], trackingNumbers: [], trackingNumber: null,
+        trackingUrl: null, carrierKind: null, service: null, trackingTimeline: [] }),
+    });
+    expect(detail?.order).toMatchObject({ total: quote.totalGross, tax: quote.taxTotal, discount: quote.discountTotalGross,
+      lines: [{ quantity: 2, total: { amountMinor: 7600 }, listTotal: { amountMinor: 7800 }, discount: { amountMinor: 200 } }] });
+    const header = await account.readCustomerOrder(clientId, orderId);
+    const lines = await account.readOrderLines(orderId);
+    expect(deriveOrderMoney(toOrderMoneyHeader(header!), lines.map(toOrderMoneyItem)))
+      .toMatchObject({ reconciled: true, lines: [{ effectiveNet: quote.netTotal.amountMinor }] });
   });
 
   it("uses the same single-rate VAT cents from the discounted bundle quote through invoice and reversal", async () => {

@@ -686,6 +686,7 @@ DECLARE
   proposed jsonb;
   chosen jsonb;
   keyset text[];
+  minimum_text text;
   demand record;
 BEGIN
   SELECT * INTO s FROM public.subscriptions WHERE id=p_subscription_id AND client_id=p_client_id FOR UPDATE;
@@ -728,6 +729,19 @@ BEGIN
   END IF;
   PERFORM public.catalog_admission_check_legacy_draft(event_key,p_draft,p_client_id,true);
   keyset:=public.commerce_validate_bundle_allocations(p_draft);
+  -- Lock the installed servicing rule through the write. A completed command
+  -- replays above even if the shop later changes its minimum.
+  SELECT value_text INTO minimum_text FROM public.commerce_settings
+    WHERE key='subscription_minimum_base_units' FOR SHARE;
+  IF minimum_text IS NULL OR minimum_text !~ '^[1-9][0-9]{0,9}$' OR (length(minimum_text)=10 AND minimum_text>'2147483647') THEN
+    RAISE EXCEPTION 'subscription_reprice_minimum_base_units_unavailable' USING ERRCODE='22023';
+  END IF;
+  IF p_draft#>>'{context,bundleEditMinimumBaseUnits}' IS DISTINCT FROM minimum_text THEN
+    RAISE EXCEPTION 'subscription_reprice_terms_not_admitted' USING ERRCODE='22023';
+  END IF;
+  IF (SELECT sum((l->>'quantity')::integer) FROM jsonb_array_elements(chosen->'lines') l)<minimum_text::bigint THEN
+    RAISE EXCEPTION 'subscription_edit_below_minimum_order_units' USING ERRCODE='22023';
+  END IF;
   proposed:=public.subscription_bundle_template(p_draft);
   -- A fixed sibling may stay on the plan. Compare its commercial identity,
   -- physical contents and allocated money independently of regenerated keys.

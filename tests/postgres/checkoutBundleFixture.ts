@@ -86,7 +86,7 @@ export async function bundleFixture(env: LifecycleInstallation, currency = "XXX"
       }));
       const engine = createDbBackedCommerceQuotePort({
         quoteCatalogReadPort: { async listQuoteCatalogItems() { return catalog; } },
-        isStrictD1Quote: true, commercePriceAuthorityPort: { async resolvePrice({ variantId, atTime }) {
+        isStrictD1Quote: true, commercePriceAuthorityPort: { async resolvePrice({ variantId, atTime = new Date().toISOString() }) {
           const ref = Array.from(refs.values()).find(row => row.skuId === variantId)!;
           return { kind: "one_time", unitPriceMinor: ref.unitPriceMinor, base: { variantId, mode: "one_time", matchedMinQty: 1,
             unitPriceMinor: ref.unitPriceMinor, amountKind: "gross", priceListId: priceList, priceEntryId: ref.entry, resolvedAt: atTime } };

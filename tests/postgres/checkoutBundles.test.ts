@@ -197,6 +197,11 @@ async function renewTwice(subscriptionId: string, expected: number, sku: string,
   }
 }
 
+async function installServicingMinimum(units: number) {
+  await env.owner.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('subscription_minimum_base_units',$1)
+    ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text`, [String(units)]);
+}
+
 it("edits a recurring choice before freeze and renews two split sets twice without the one-time extra", async () => {
   const f = await bundleFixture(env);
   const a = await f.component(), b = await f.component();
@@ -212,6 +217,14 @@ it("edits a recurring choice before freeze and renews two split sets twice witho
     (await env.runtime.query("SELECT public.subscription_edit_bundle_template($1,$2,$3,$4,$5) AS result",
       [subscriptionId, actor, version, draft, idempotencyKey])).rows[0].result;
   await expect(edit(1, key, randomUUID())).rejects.toThrow("subscription_edit_bundle_not_allowed");
+  await installServicingMinimum(2_147_483_648);
+  await expect(edit(1)).rejects.toThrow("subscription_reprice_minimum_base_units_unavailable");
+  await installServicingMinimum(6);
+  Object.assign(draft.context, { bundleEditMinimumBaseUnits: 6 });
+  await expect(edit(1)).rejects.toThrow("subscription_edit_below_minimum_order_units");
+  await installServicingMinimum(4);
+  await expect(edit(1)).rejects.toThrow("subscription_reprice_terms_not_admitted");
+  Object.assign(draft.context, { bundleEditMinimumBaseUnits: 4 });
   await env.owner.query("UPDATE public.fulfillment_stock_current SET for_sale_quantity=3 WHERE sku=$1", [b]);
   await expect(edit(1)).rejects.toThrow("subscription_edit_inventory_unavailable");
   await env.owner.query("UPDATE public.fulfillment_stock_current SET for_sale_quantity=20 WHERE sku=$1", [b]);
@@ -223,6 +236,7 @@ it("edits a recurring choice before freeze and renews two split sets twice witho
   const next = (await env.owner.query("SELECT next_cycle_at FROM public.subscriptions WHERE id=$1", [subscriptionId])).rows[0].next_cycle_at;
   await env.owner.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '1 hour' WHERE id=$1", [subscriptionId]);
   await expect(edit(2, randomUUID())).rejects.toThrow("subscription_edit_window_closed");
+  await installServicingMinimum(6);
   expect(await edit(1)).toEqual({ replay: true, templateVersion: 2 });
   await env.owner.query("UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1", [subscriptionId, next]);
   await env.owner.query("UPDATE public.catalog_bundles SET status='archived' WHERE code=$1", [code]);
@@ -242,9 +256,10 @@ it("keeps a fixed sibling unchanged and recalculates shipping after a sum-priced
   Object.assign(first.draft.context, { shippingTerms });
   const { subscriptionId } = await activate(f, first);
   const key = randomUUID();
+  await installServicingMinimum(4);
   const replace = async (second: string) => {
     const { draft } = await f.purchase([choose(second, "fixed"), choose(b)]);
-    Object.assign(draft.context, { bundleEditRequest: { second, review: "accepted" } });
+    Object.assign(draft.context, { bundleEditMinimumBaseUnits: 4, bundleEditRequest: { second, review: "accepted" } });
     return (await env.runtime.query("SELECT public.subscription_edit_bundle_template($1,$2,1,$3,$4) AS result",
       [subscriptionId, f.clientId, draft, key])).rows[0].result;
   };

@@ -333,6 +333,8 @@ const product = config.offer.products[0], alternative = config.offer.products[1]
 const card = { code: 'PAIR', title: { en: 'Pair', pl: 'Para' },
   contents: [{ sku: product.sku, quantity: 2 }], permittedPurchaseModes: ['one_time', 'subscription'] };
 config.offer.purchaseSelectionVersion = 2;
+const classic = config.subscriptionOffers.classic;
+classic.minimumBaseUnits = config.subscriptionEditing.minimumBaseUnits = 2;
 const configurable = { ...card, code: 'PICK', contents: { pricing: 'fixed', groups: [
   { quantity: 2, skus: [product.sku,alternative.sku] },
 ] } };
@@ -381,6 +383,8 @@ try {
     return answer;
   };
   for (const mode of ['one_time','subscription']) {
+    // Two recurring units and one one-time extra meet the three-unit purchase minimum.
+    if (mode === 'subscription') config.offer.minUnits = 3;
     const selected = mode === 'subscription'
       ? addBundle(config,emptyCart(config),configurable,mode,[product.sku,product.sku])
       : addBundle(config,emptyCart(config),card,mode,[]);
@@ -423,15 +427,41 @@ try {
       const request = { subscriptionId,action:'edit_checkout_bundle',expectedTemplateVersion:before.templateVersion,
         bundleLineKey:selected.lines[0].lineKey,choices:[{sku:alternative.sku,quantity:2}] };
       const actions = composeSubscriptionEditors(runtime,keyring);
-      const preview = await actions['subscription.preview']({request,locale:'en'},context);
+      // New buyers can now select only 56 days. The accepted 28-day cadence remains serviceable.
+      classic.checkoutDays = { kind:'set',values:[56] };
+      classic.defaultDays = 56;
+      const previewEdit = () => actions['subscription.preview']({request,locale:'en'},context);
+      const preview = await previewEdit();
       assert.equal(preview.ok,true,preview.code);
       assert.equal(preview.value.newTotal.amountMinor,7799);
       const change = { ...request,quoteAcceptance:preview.value.quoteAcceptance };
       const save = () => actions['subscription.command']({request:change,locale:'en'},context);
+      const installMinimum = value => owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='subscription_minimum_base_units'",[value]);
+      const refusedEdit = async code => {
+        assert.equal((await previewEdit()).code,code);
+        assert.equal((await save()).code,code);
+        assert.equal((await read()).templateVersion,before.templateVersion);
+      };
+      // Isolate the servicing floor from all checkout restrictions.
+      config.offer.minUnits = 1;
+      delete classic.checkoutDays;
+      classic.minimumBaseUnits = 6;
+      await installMinimum('6');
+      await refusedEdit('subscription_reprice_below_minimum_order_units');
+      classic.minimumBaseUnits = 2;
+      await installMinimum('1');
+      await refusedEdit('subscription_reprice_terms_not_admitted');
+      await installMinimum('02');
+      await refusedEdit('subscription_reprice_minimum_base_units_unavailable');
+      config.offer.minUnits = 3;
+      classic.checkoutDays = { kind:'set',values:[56] };
+      await installMinimum('2');
       const saved = await save();
       assert.equal(saved.ok,true,saved.code);
       assert.equal(saved.value.status,'applied');
+      await installMinimum('6');
       assert.equal((await save()).value.status,'replayed');
+      await installMinimum('2');
       const after = await read();
       assert.deepEqual(after.lines.map(line=>[line.sku,line.unitPrice.amountMinor]),[[alternative.sku,3900],[alternative.sku,3899]]);
       // A purchase token or a token for the same cart at an older version cannot authorize this edit.

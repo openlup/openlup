@@ -1,4 +1,4 @@
-import type { SubscriptionQueryExecutor } from '@openlup/platform/subscriptions';
+import { createPostgresPackageEditReadPort, type SubscriptionQueryExecutor } from '@openlup/platform/subscriptions';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { CheckoutBundleExpansion } from '@openlup/platform/catalog';
 import { parseShippingTerms, resolveThresholdShipping } from '@openlup/platform/shipping';
@@ -102,9 +102,18 @@ export async function editBundle(db: SubscriptionQueryExecutor, context: ActionC
   if (!pkg || !target?.choices || !pkg.bundles.some(b => b.lineKey === bundleLineKey && b.editable)) throw new Error('subscription_edit_bundle_not_allowed');
   target.choices = choices;
   const config = context.config;
+  const classic = config.subscriptionOffers.classic;
+  const minimum = await createPostgresPackageEditReadPort(db).readMinimumBaseUnits();
+  if (minimum !== classic.minimumBaseUnits) throw new Error('subscription_reprice_terms_not_admitted');
+  // Reuse the quote's per-SKU aggregation with servicing terms. One-time extras
+  // and checkout-only cadence and quantity restrictions belong to the initial order.
+  const servicing = { ...config,
+    offer: { ...config.offer, bundleSales: true, minUnits: minimum },
+    subscriptionOffers: { ...config.subscriptionOffers,
+      classic: { ...classic, checkoutDays: classic.days, checkoutMinimumBaseUnits: minimum } } };
   const service = createNativeQuoteService(db, installedAcquisitionPredecessors(), keyring);
   const observed = await service.quote({ cart: pkg.cart, acquisitionCapability: 'subscription-acquisition.v1' },
-    { ...context, config: { ...config, offer: { ...config.offer, bundleSales: true } },
+    { ...context, config: servicing,
       bundleEdit: { action, subscriptionId, expectedTemplateVersion, bundleLineKey, nextCycleAt: state.nextCycleAt } });
   if (!isInclusiveQuoteSnapshot(observed.snapshot) || !observed.token) throw new Error('subscription_edit_price_context_missing');
   const { quote } = observed.snapshot;
@@ -112,7 +121,7 @@ export async function editBundle(db: SubscriptionQueryExecutor, context: ActionC
     || quote.totalGross.amountMinor !== pkg.total(quote.subtotalGross.amountMinor)) throw new Error('subscription_edit_price_context_missing');
   if (phase === 'preview') return { action, quoteAcceptance: observed.token, newTotal: quote.totalGross };
   service.verify(observed, { quoteAcceptance, expectedTotal: quote.totalGross });
-  const draft = { ...quote, context: { ...quote.context, bundleEditRequest: request },
+  const draft = { ...quote, context: { ...quote.context, bundleEditRequest: request, bundleEditMinimumBaseUnits: minimum },
     totals: { subtotalGross: quote.subtotalGross, discountTotalGross: quote.discountTotalGross,
       shippingGross: quote.shippingGross, shippingDiscountGross: quote.shippingDiscountGross,
       totalGross: quote.totalGross, netTotal: quote.netTotal, taxTotal: quote.taxTotal } };

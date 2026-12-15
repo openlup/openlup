@@ -3,7 +3,7 @@ import { assertPrimaryUnitGtinAuthority, type CatalogSkuIdentifier } from "./con
 import { BundleCatalogReadError, type BundleCatalogReadPort, type BundleComponentRow, type GetBundleInput } from "./bundleCatalogReadPort.js";
 import { uniqueBundlePrice, selectEffectiveBundleTargetPrice } from "./bundlePriceSelection.js";
 import { COUNT_SQL } from "./bundleCatalogQueries.js";
-import { LIST_SQL, DETAIL_SQL, COMPONENT_SQL, FEED_COMPONENT_SQL, PRICE_SQL, OWN_LIST_SQL, CURRENCY_LIST_SQL, FEED_SQL } from "./effectiveBundleCatalogQueries.js";
+import { LIST_SQL, DETAIL_SQL, COMPONENT_SQL, FEED_COMPONENT_SQL, PRICE_SQL, OWN_LIST_SQL, CURRENCY_LIST_SQL, FEED_SQL, CHECKOUT_FEED_SQL } from "./effectiveBundleCatalogQueries.js";
 import {
   createBundleRowReader,
   groupBundleComponents,
@@ -32,8 +32,8 @@ interface PriceRow extends BasePriceRow {
 }
 
 interface ActiveBundleRow {
-  price_id: string;
-  revision: string;
+  price_id?: string;
+  revision?: string;
   composition_constraint: Record<string, unknown>;
   id: string;
   code: string;
@@ -113,10 +113,10 @@ function componentReady(row: ComponentRow, mode: string): boolean {
 }
 
 export async function readEffectiveBundles(executor: PgQueryExecutor,
-  input: NonNullable<Parameters<BundleCatalogReadPort["listActiveBundleCompositions"]>[0]>) {
+  input: NonNullable<Parameters<BundleCatalogReadPort["listActiveBundleCompositions"]>[0]>, purpose: "feed" | "checkout" = "feed") {
   const rows = createBundleRowReader(executor);
   const atTime = input.atTime ?? new Date().toISOString(), mode = input.mode ?? "one_time";
-  const feed = await rows<ActiveBundleRow>(FEED_SQL, [input.currency ?? null, input.regionCode ?? null, atTime, mode]);
+  const feed = await rows<ActiveBundleRow>(purpose === "checkout" ? CHECKOUT_FEED_SQL : FEED_SQL, [input.currency ?? null, input.regionCode ?? null, atTime, mode]);
   const selected = new Map<string, ActiveBundleRow>();
   const listReads = new Map<string, Promise<{ id: string }[]>>();
   for (const row of feed) {

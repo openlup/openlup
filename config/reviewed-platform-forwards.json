@@ -16384,7 +16384,7 @@
     },
     {
       "path": "db/platform/migrations/20261207140012_checkout_bundles.sql",
-      "sha256": "a2ca735b3f1a687d0416483a8b2a30ce4e881f818954149bac0f55f2b5a12b30",
+      "sha256": "4baa94e6c349ef0ba51c3a45f9e40b14e702580ad159e9b9364b356f8433607f",
       "functions": [
         {
           "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
@@ -16454,7 +16454,7 @@
         {
           "signature": "public.subscription_edit_bundle_template(uuid,uuid,integer,jsonb,text)",
           "beforeSha256": null,
-          "afterSha256": "b35196aac02a7d98f5851f1505bf27379a09a2c8e6cb98dad77303cc371c8196"
+          "afterSha256": "42c31f38c070ae08a1a1e0fd7f10fbb19f860e0da611b558207a85084b7410ce"
         }
       ]
     },

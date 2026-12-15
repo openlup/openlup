@@ -69,12 +69,13 @@ command. Transport responses and route mounting remain application-owned.
 ## Sell a virtual bundle
 
 Use a normal SKU for a prepacked product with its own inventory. For a virtual
-bundle, publish the physical SKUs and configure their active gross prices
-for each supported purchase mode in the same effective price list. A matching
-`any` entry can cover both modes. A subscription price derived only from a
-discount policy cannot price a bundle. Set an active bundle target price
-and activate the bundle. Keep the target entry even for sum pricing. It
-identifies which price list and purchase mode admit the offer.
+bundle, publish the physical SKUs. The native starter needs an active gross
+`one_time` price for every component. For recurring boxes, add explicit
+`subscription` prices on the same list. Use a list with no subscription
+discount policy history for this channel. Set an active target price for
+the bundle and activate it. A target with mode `any` covers both modes.
+Keep the target even for sum pricing. It identifies which price list and
+purchase mode admit the offer.
 
 Use an empty composition constraint for fixed contents. For a configurable
 box, store this versioned constraint with the bundle. Every component
@@ -155,7 +156,8 @@ A loose copy of the same SKU has a separate line.
 
 ## Change a future box
 
-Install both migrations and upgrade renewal workers before enabling sales.
+Apply both migrations before deploying the new account and operator readers,
+even if sales stay disabled. Upgrade renewal workers before enabling sales.
 The account editor uses `subscription.preview` with action
 `edit_checkout_bundle`, subscription ID, expected template version, bundle
 line key and new choices. Show the proposed total and send the returned
@@ -163,6 +165,11 @@ line key and new choices. Show the proposed total and send the returned
 the command key until the result is known. A swap needs confirmation even
 if the amount stays the same. A change to a line with multiple copies
 applies to all copies. A frozen cycle cannot be edited.
+
+The starter checks the recurring contents against the classic plan's
+`minimumBaseUnits` and servicing cadence. One-time extras count only at
+checkout. If the installed `subscription_minimum_base_units` differs
+from the plan, update the installation before accepting edits.
 
 Set `offer.bundleSales` to `false` to stop new sales. Keep the cards,
 catalogue, payment reconciliation and workers for accepted purchases and

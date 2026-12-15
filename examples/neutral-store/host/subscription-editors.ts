@@ -163,7 +163,11 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
       if (error instanceof Error && error.message === 'starter_subscription_resize_unconfigured') return refused(error.message);
       if (request.action === 'edit_checkout_bundle') {
         const code = error instanceof Error ? error.message : '';
-        if (['bundle_stock_unavailable', 'subscription_edit_inventory_unavailable', 'subscription_edit_window_closed',
+        if (code === 'minimum_units' || code === 'subscription_edit_below_minimum_order_units') {
+          return refused('subscription_reprice_below_minimum_order_units');
+        }
+        if (['subscription_reprice_minimum_base_units_unavailable', 'subscription_reprice_terms_not_admitted',
+          'bundle_stock_unavailable', 'subscription_edit_inventory_unavailable', 'subscription_edit_window_closed',
           'subscription_edit_stale_template', 'subscription_edit_idempotency_conflict', 'subscription_edit_bundle_not_allowed',
           'edit_window_closed', 'payment_blocked', 'cycle_locked', 'not_active', 'missing_payment_method'].includes(code)) return refused(code);
         return refused('starter_quote_refresh_required');
