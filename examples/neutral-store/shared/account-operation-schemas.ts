@@ -30,7 +30,7 @@ export const accountOrdersInput = z.object({ orderRef: z.unknown().optional(), o
     return z.NEVER;
   });
 export const purchaseLines = z.array(z.strictObject({ lineKey: id, sku: id, quantity: count,
-  mode: z.enum(['one_time', 'subscription']) })).min(1).max(50);
+  mode: z.enum(['one_time', 'subscription']), cadenceDays: count.optional() })).min(1).max(50);
 export const orderRefunds = z.array(money.extend({
   status: z.enum(['pending', 'unknown', 'settled']),
   positions: z.array(z.object({ sourceOrdinal: minor, lineKey: id, quantity: count, amountMinor: minor,

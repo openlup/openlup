@@ -1,4 +1,13 @@
 import { editCutoff, createPostgresAccountReadSources, createPostgresCustomerOrderHistoryReadStore } from '@openlup/platform/account-support';
+import { parseShippingTerms, resolveThresholdShipping } from '@openlup/platform/shipping';
+
+/** Bundles and independent checkout groups retain their own shipping promise. */
+export function retainedTotal(value: unknown, currency: string) {
+  const facts = value as { shippingAmountMinor: number; renewalTerms?: { shippingTerms?: unknown } };
+  const terms = parseShippingTerms(facts.renewalTerms?.shippingTerms);
+  if (terms && terms.currency !== currency) throw new Error('subscription_shipping_currency_mismatch');
+  return (minor: number) => minor + (terms ? resolveThresholdShipping(terms, minor).grossMinor : facts.shippingAmountMinor);
+}
 
 interface Executor { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> }
 const unavailable = async (): Promise<never> => { throw new Error('starter_account_section_unavailable'); };
@@ -22,20 +31,17 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
       const result = await executor.query(`SELECT s.id,
         CASE WHEN op.id IS NULL THEN 'retained_terms' ELSE 'frozen_obligation' END AS source,
         COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'totalAmountMinor',
-          (bundle.subtotal + CASE WHEN bundle.shipping IS NULL THEN bundle.original_shipping
-            WHEN bundle.subtotal >= (bundle.shipping->>'freeThresholdMinor')::bigint THEN 0
-            ELSE (bundle.shipping->>'flatMinor')::bigint END)::text,
+          (SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)::text
+            FROM jsonb_array_elements(to_jsonb(terms)#>'{bundle_template,lines}') l),
           (SELECT sum(line.quantity::bigint*line.unit_amount_minor)::text FROM public.subscription_renewal_term_lines line
             WHERE line.subscription_id=s.id)) AS amount,
+        CASE WHEN op.id IS NULL AND (jsonb_typeof(to_jsonb(terms)->'bundle_template')='object'
+          OR EXISTS(SELECT FROM public.subscription_purchase_group_links(NULL,s.id) WHERE status='active'))
+          THEN public.subscription_renewal_purchase_terms(s.id) END AS facts,
         COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'currency',terms.currency_code) AS currency,
         to_char(COALESCE(op.scheduled_at,s.next_cycle_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS charge_at
         FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id
         JOIN public.subscription_renewal_terms terms ON terms.subscription_id=s.id
-        LEFT JOIN LATERAL (SELECT
-          (SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)
-            FROM jsonb_array_elements(to_jsonb(terms)#>'{bundle_template,lines}') l) AS subtotal,
-          public.subscription_renewal_purchase_terms(s.id)#>'{renewalTerms,shippingTerms}' AS shipping,
-          (public.subscription_renewal_purchase_terms(s.id)->>'shippingAmountMinor')::bigint AS original_shipping) bundle ON true
         LEFT JOIN LATERAL (SELECT operation.* FROM public.subscription_renewal_operations operation
           JOIN public.commerce_settlement_intents intent ON intent.renewal_operation_id=operation.id
           JOIN public.commerce_orders o ON o.id=intent.order_id
@@ -45,7 +51,7 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
         WHERE s.id=ANY($1::uuid[]) AND c.id=$2::uuid AND c.principal_id=$3::uuid`,
       [rows.map(row => row.id), clientId, scope.principalId]);
       return new Map(result.rows.map(row => {
-        const amountMinor = Number(row.amount);
+        const amountMinor = row.facts ? retainedTotal(row.facts, String(row.currency))(Number(row.amount)) : Number(row.amount);
         if (row.amount == null || !Number.isSafeInteger(amountMinor) || amountMinor < 0
           || typeof row.currency !== 'string' || !/^[A-Z]{3}$/.test(row.currency)) throw new Error('starter_account_charge_unavailable');
         return [String(row.id), { source: row.source, amountMinor, currency: row.currency, chargeAt: row.charge_at }];

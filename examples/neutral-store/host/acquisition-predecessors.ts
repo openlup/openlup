@@ -11,7 +11,8 @@ import { activateNativePurchaseGroups, activateNativePurchaseWithRenewal, create
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { parseShippingTerms, resolveThresholdShipping, type ShippingTerms } from '@openlup/platform/shipping';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
-import { isStoredPurchaseSelection, type PurchaseSelection } from '../shared/offer.ts';
+import { orderPurchaseLines } from '@openlup/platform/account-support';
+import { isRecord, isStoredPurchaseSelection, type PurchaseSelection } from '../shared/offer.ts';
 import { MAX_DISCLOSURE_BYTES, ROSCA_DISCLOSURE_VERSION_PREFIX, utf8ByteLength } from '../shared/rosca-disclosure.ts';
 
 type AcceptedQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
@@ -133,6 +134,12 @@ function disclosureIssue(disclosure: StoredTermsDisclosure | null, pricingMode: 
   return null;
 }
 
+// The accepted quote and its order draft share the same physical lines and context.
+export function purchaseReceipt(quote: unknown) {
+  if (!isRecord(quote) || !isRecord(quote.context) || !isStoredPurchaseSelection(quote.context.purchaseSelection)) return {};
+  return { purchaseLines: orderPurchaseLines({ quoteSnapshot: { quote } }) };
+}
+
 // The caller has already authorized the paid order. Keep the token response
 // minimal and never return quote metadata, customer details or payment data.
 export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, operatorDetail = false) {
@@ -140,7 +147,7 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
       SELECT a.id FROM public.subscription_activations a
       LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
       WHERE a.order_id=o.id AND a.state IN ('provisional','active') AND t.subscription_id IS NULL
-    ) AS id, o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' AS selection,
+    ) AS id, o.metadata#>'{quoteSnapshot,quote}' AS quote,
       EXISTS (SELECT 1 FROM public.subscription_purchase_group_links(o.id,NULL) g WHERE g.order_id=o.id
         AND g.status IN ('pending','refund_required')) AS group_pending
       ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds' : ''}
@@ -148,7 +155,7 @@ export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, 
   return {
     ...(order?.id || order?.group_pending ? { activationPending: true as const } : {}),
     ...(operatorDetail && Array.isArray(order?.refunds) ? { refunds: order.refunds } : {}),
-    ...(isStoredPurchaseSelection(order?.selection) ? { purchaseLines: order.selection.lines } : {}),
+    ...purchaseReceipt(order?.quote),
   };
 }
 

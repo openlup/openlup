@@ -9,6 +9,9 @@ import {
   createPostgresSandboxRenewalRail, createSandboxRenewalPolicy, resolveNativePurchaseGroupRefund,
   resumeNativePurchaseGroups, runOneAutomaticSubscriptionRenewal, simulateNativePurchaseGroupRefund, type SubscriptionQueryExecutor,
 } from "@openlup/platform/subscriptions";
+import { readAccountRenewal } from "../../examples/neutral-store/host/account-renewal.ts";
+import { readEditorSubscriptions } from "../../examples/neutral-store/host/subscription-editors.ts";
+import { paidOrderState } from "../../examples/neutral-store/host/acquisition-predecessors.ts";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { transaction } from "./catalogPublicationFixture.js";
 import { groupDraft, paidGroupOrder } from "./checkoutGroupFixture.js";
@@ -23,7 +26,7 @@ it("rejects a fabricated partition before a receipt, including splitting a bundl
   const [short, long] = renewalGroups;
   const [high, low] = short!.lineKeys;
   for (const invalid of [
-    [], [short], [short, { ...long, cadenceDays: 28 }], [long, short],
+    [], [short], [short, { ...long, cadenceDays: 28 }], [short, { ...long, cadenceDays: 14 }], [long, short],
     [short, { ...long, lineKeys: ["extra"] }], [short, { ...long, lineKeys: ["loose", high] }],
     [short, { ...long, shippingMinor: 0, totalMinor: 3900 }],
     [{ ...short, lineKeys: ["loose", low] }, { ...long, lineKeys: [high] }],
@@ -74,6 +77,39 @@ it("persists two paid duties before callback and refuses the single writer, wron
   expect(await writer.transitionMethod(event)).toMatchObject({ replayed: true });
   expect(await writer.readMethod(event.subscriptionId)).toMatchObject({ healthState: "method_missing" });
   expect(await writer.readMethod(activated.groups[0]!.subscriptionId!)).toMatchObject({ healthState: "healthy" });
+});
+
+// Let registration commit in PostgreSQL, then lose the reply before any child starts.
+async function registerOnly(input: Awaited<ReturnType<typeof paidGroupOrder>>) {
+  await expect(activateNativePurchaseGroups({ async query(text, values) {
+    await env.runtime.query(text, values);
+    throw new Error("registration reply lost");
+  } }, input)).rejects.toThrow("registration reply lost");
+}
+
+it("refuses a used activation key before registration and repairs a concurrent collision without another charge", async () => {
+  const { runtime, owner } = env;
+  const inputs = [await paidGroupOrder(env), await paidGroupOrder(env)];
+  const idempotencyKey = randomUUID();
+  await Promise.all(inputs.map(input => registerOnly({ ...input, idempotencyKey })));
+  const results = await Promise.allSettled(inputs.map(input => resumeNativePurchaseGroups(runtime, input.orderId)));
+  expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  const loser = results.findIndex(result => result.status === "rejected");
+  expect(results[loser]).toMatchObject({ reason: { message: "subscription_activation_key_conflict", code: "23505" } });
+  const retry = inputs[loser]!;
+  await expect(activateNativePurchaseGroups(runtime, { ...retry, editWindowHours: 24 }))
+    .rejects.toThrow("subscription_renewal_purchase_conflict");
+  expect(await activateNativePurchaseGroups(runtime, retry)).toMatchObject({ renewalAttachment: "complete" });
+  const next = await paidGroupOrder(env);
+  await expect(activateNativePurchaseGroups(runtime, { ...next, idempotencyKey })).rejects.toThrow("subscription_activation_key_conflict");
+  await expect(resumeNativePurchaseGroups(runtime, next.orderId)).rejects.toThrow("subscription_purchase_groups_not_ready");
+  expect(await activateNativePurchaseGroups(runtime, next)).toMatchObject({ renewalAttachment: "complete" });
+  const orders = [...inputs, next].map(input => input.orderId);
+  expect((await owner.query(`SELECT count(DISTINCT a.activation_idempotency_key)::int AS keys,
+    count(DISTINCT i.id)::int AS captures,count(DISTINCT s.id)::int AS contracts
+    FROM public.subscription_activations a JOIN public.commerce_settlement_intents i ON i.order_id=a.order_id
+    JOIN public.subscriptions s ON s.client_id=a.client_id WHERE a.order_id=ANY($1::uuid[]) AND i.status='settled'`,
+  [orders])).rows).toEqual([{ keys: 3, captures: 3, contracts: 6 }]);
 });
 
 async function interruptedChild(input: Awaited<ReturnType<typeof paidGroupOrder>>, days: 28 | 56) {
@@ -168,6 +204,36 @@ it("fences an impossible bundle and attributes the paid shares without its sibli
     .toEqual([{ simulations: 1, provider_requests: 0 }]);
 });
 
+it.each([false, true])("closes only the last refund and replays without cancelling the paid one-time line (registered %s)", async registered => {
+  const { runtime, owner } = env;
+  const input = await paidGroupOrder(env);
+  const { orderId } = input;
+  if (registered) await registerOnly(input);
+  for (const days of [28, 56]) {
+    expect(await resolveNativePurchaseGroupRefund(runtime, orderId, days)).toMatchObject({ status: "refund_required" });
+  }
+  const simulate = (days: number) => simulateNativePurchaseGroupRefund(runtime, orderId, days);
+  const first = await simulate(28);
+  expect(await paidOrderState(runtime, orderId)).toMatchObject({ activationPending: true });
+  const gap = async () => (await owner.query("SELECT order_id FROM public.subscription_paid_activation_gaps WHERE order_id=$1", [orderId])).rows;
+  expect(await gap()).toHaveLength(1);
+  const last = await simulate(56);
+  expect(await simulate(56)).toEqual(last);
+  expect(await resolveNativePurchaseGroupRefund(runtime, orderId, 56)).toEqual({ status: "refunded", lines: [] });
+  expect([...first.positions, ...last.positions].map(line => line.sourceOrdinal)).toEqual([2, 3, 4]);
+  expect(first.amountMinor + last.amountMinor).toBe(15599 - 3900);
+  expect(await gap()).toEqual([]);
+  expect(await paidOrderState(runtime, orderId)).not.toHaveProperty("activationPending");
+  const replay = await resumeNativePurchaseGroups(runtime, orderId);
+  expect(replay).toMatchObject({ activation: { state: "compensated", subscriptionId: null, replayed: true },
+    groups: [{ status: "refunded" }, { status: "refunded" }], renewalAttachment: "complete" });
+  expect(await activateNativePurchaseGroups(runtime, input)).toEqual(replay);
+  expect((await owner.query(`SELECT o.status,o.total_amount_minor::int AS paid,i.status AS payment,
+    (SELECT count(*)::int FROM public.subscriptions WHERE client_id=o.client_id) AS contracts
+    FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id WHERE o.id=$1`,
+  [orderId])).rows).toEqual([{ status: "paid", paid: 15599, payment: "settled", contracts: 0 }]);
+});
+
 it("runs both schedules on day 56, recovers one decline and keeps the shorter plan running after sibling cancellation", async () => {
   const input = await paidGroupOrder(env);
   const { runtime, owner } = env;
@@ -246,4 +312,47 @@ it("runs both schedules on day 56, recovers one decline and keeps the shorter pl
     count(DISTINCT i.id)::int AS captures FROM public.commerce_orders o
     JOIN public.commerce_settlement_intents i ON i.order_id=o.id WHERE o.client_id=$1 AND o.status='paid' AND i.status='settled'`, [client]);
   expect(totals.rows).toEqual([{ orders: [4400, 7799, 7799, 15599], captures: 4 }]);
+});
+
+it("shows shipping in both account views until the edited group qualifies for free delivery", async () => {
+  const { runtime, owner } = env;
+  const input = await paidGroupOrder(env);
+  const { groups } = await activateNativePurchaseGroups(runtime, input);
+  const short = groups[0]!.subscriptionId!, long = groups[1]!.subscriptionId!;
+  const { clientId } = await createPostgresDestinationPort(runtime).read("order", input.orderId);
+  const principalId = randomUUID();
+  await owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [principalId, `${principalId}@example.invalid`]);
+  await owner.query("UPDATE public.clients SET principal_id=$2 WHERE id=$1", [clientId, principalId]);
+  const money = (amountMinor: number) => ({ amountMinor, currency: input.facts.currency });
+  const store = createPostgresRenewalStore(runtime, codec, work => transaction(runtime, work));
+  async function check(amount: number, version: number) {
+    const { subscriptions } = await readAccountRenewal(runtime, { principalId, clientId });
+    const editor = await readEditorSubscriptions(runtime, { customerRef: clientId, principalRef: principalId, operatorRef: null });
+    const due = await store.listDue(100, new Date(Date.now() + 57 * 86_400_000).toISOString());
+    for (const [id, total, templateVersion] of [[long, amount, version], [short, 7799, 1]] as const) {
+      expect(subscriptions.find(row => row.subscriptionId === id)?.nextCharge).toMatchObject({ ...money(total), source: "retained_terms" });
+      expect(editor.find(row => row.subscriptionId === id)).toMatchObject({ recurringTotal: money(total), templateVersion });
+      const snapshot = await store.buildCycleSnapshots(due.find(row => row.subscriptionId === id)!);
+      expect(snapshot.pricingSnapshot.totalAmountMinor).toBe(total);
+    }
+    return editor.find(row => row.subscriptionId === long)!;
+  }
+  const loose = await check(4400, 1);
+  expect(loose.canEditUpcomingPackage).toBe(true);
+  const { variantId, sku } = loose.lines[0]!;
+  const base = [{ variantId, qty: 2 }], compositionConstraint = { kind: "plan_days", value: 56 };
+  const request = { planDays: 56, nominalPlanDays: 56, base, addons: [], compositionConstraint };
+  const quoteLine = { sku, quantity: 2, unitPriceGross: money(3900), lineSubtotalGross: money(7800) };
+  const snapshot = { baseLines: [{ ...base[0], quoteLine }], addonLines: [], compositionConstraint };
+  const totals = { currentRecurringPrice: money(4400), newRecurringPrice: money(7800), delta: money(3400) };
+  const acceptedQuoteHash = "a".repeat(64), expectedTemplateVersion = loose.templateVersion, now = new Date().toISOString();
+  await owner.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('subscription_minimum_base_units','2')
+    ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text`);
+  await call(runtime, "subscription_quote_preview_record", [principalId, clientId, long, "update_package_template",
+    acceptedQuoteHash, expectedTemplateVersion, new Date(Date.now() + 900_000).toISOString(), request, snapshot, totals, now]);
+  const payload = { ...request, ...snapshot, ...totals, acceptedQuoteHash, expectedTemplateVersion,
+    request: { ...request, acceptedQuoteHash, expectedTemplateVersion } };
+  expect(await call(runtime, "subscription_package_edit_apply", [principalId, clientId, randomUUID(), long, payload, now]))
+    .toMatchObject({ status: "applied", templateVersion: 2 });
+  await check(7800, 2);
 });

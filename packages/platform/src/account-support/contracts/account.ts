@@ -184,7 +184,7 @@ export interface AccountInvoiceDocument extends Omit<AccountInvoiceSummary, "tot
 
 export interface AccountOrderSummary {
   /** Original checkout assignments, independent of subsequent subscription edits. */
-  purchaseLines?: Array<{ lineKey: string; sku: string; quantity: number; mode: "one_time" | "subscription" }>;
+  purchaseLines?: Array<{ lineKey: string; sku: string; quantity: number; mode: "one_time" | "subscription"; cadenceDays?: number }>;
   orderId: string;
   orderRef: string;
   orderNumber: string | null;

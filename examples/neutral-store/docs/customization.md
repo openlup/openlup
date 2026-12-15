@@ -235,7 +235,9 @@ delivery, using its own subtotal and the accepted shipping threshold.
 Prices include tax. A delayed delivery can move a linked cycle later.
 Manage future addresses, changes, cancellations and payment recovery by
 subscription ID. These intervals count days, without calendar billing or
-prepayment for multiple cycles.
+prepayment for multiple cycles. Use the native sandbox renewal worker.
+The separate v3 renewal flow cannot register an inherited v2 destination
+for a second subscription on the same initial order.
 
 Set `offer.independentRenewals` to `false` to stop new grouped purchases.
 Keep the workers and migrations. If activation stops after capture, retry

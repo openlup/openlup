@@ -36,6 +36,7 @@ DECLARE
   selection jsonb;
   shipping jsonb:=context->'shippingTerms';
   plan jsonb;
+  previous_cadence integer:=0;
   subtotal numeric;
   charge numeric;
 BEGIN
@@ -49,7 +50,6 @@ BEGIN
     OR draft->'discounts' IS DISTINCT FROM '[]'::jsonb
     OR draft#>'{totals,discountTotalGross,amountMinor}' IS DISTINCT FROM '0'::jsonb
     OR coalesce(draft#>'{totals,shippingDiscountGross,amountMinor}','0')<>'0'
-    OR EXISTS (SELECT FROM jsonb_array_elements(plans) p GROUP BY p->'cadenceDays' HAVING count(*)>1)
     OR (SELECT jsonb_agg(k ORDER BY k) FROM jsonb_array_elements(plans) p
          CROSS JOIN LATERAL jsonb_array_elements(p->'lineKeys') k) IS DISTINCT FROM
        (SELECT jsonb_agg(l->'lineKey' ORDER BY l->'lineKey') FROM jsonb_array_elements(selection->'lines') l
@@ -67,12 +67,13 @@ BEGIN
     charge:=CASE WHEN shipping IS NULL THEN coalesce((draft#>>'{totals,shippingGross,amountMinor}')::numeric,0)
       WHEN subtotal>=(shipping->>'freeThresholdMinor')::numeric THEN 0 ELSE (shipping->>'flatMinor')::numeric END;
     IF jsonb_typeof(plan->'cadenceDays') IS DISTINCT FROM 'number' OR plan->>'cadenceDays' !~ '^[1-9][0-9]{0,3}$'
-      OR (plan->>'cadenceDays')::integer>3660 OR charge IS NULL OR charge<0
+      OR (plan->>'cadenceDays')::integer NOT BETWEEN previous_cadence+1 AND 3660 OR charge IS NULL OR charge<0
       OR subtotal IS NULL OR subtotal<=0 OR subtotal+charge>9007199254740991
       OR plan IS DISTINCT FROM jsonb_build_object('lineKeys',plan->'lineKeys','cadenceDays',plan->'cadenceDays',
         'productMinor',subtotal,'shippingMinor',charge,'totalMinor',subtotal+charge) THEN
       RAISE EXCEPTION 'commerce_order_draft_invalid_renewal_groups' USING ERRCODE='22023';
     END IF;
+    previous_cadence:=(plan->>'cadenceDays')::integer;
   END LOOP;
   RETURN NEW;
 END;
@@ -201,7 +202,9 @@ BEGIN
     WHERE order_id=p_order_id AND client_id=purchase.client_id AND subscription_id IS NULL AND pricing_mode='gross_fixed'
       AND disclosure_version=disclosure->>'disclosureVersion' AND rendered_disclosure=disclosure->>'renderedDisclosure'
       AND pricing_mode=disclosure->>'pricingMode' AND accepted_at=(disclosure->>'acceptedAt')::timestamptz;
-  IF acceptance IS NULL OR activation.id IS NULL OR activation.state='compensated'
+  IF acceptance IS NULL OR activation.id IS NULL
+    OR (activation.state='compensated' AND EXISTS (SELECT FROM public.subscription_purchase_groups
+      WHERE order_id=p_order_id AND status<>'refunded'))
     OR activation.client_id IS DISTINCT FROM purchase.client_id OR p_key IS NULL OR length(btrim(p_key))<8
     OR purchase.status NOT IN ('paid','fulfillment_pending','fulfilled')
     OR NOT EXISTS(SELECT FROM public.subscription_purchase_groups WHERE order_id=p_order_id)
@@ -214,6 +217,10 @@ BEGIN
   END IF;
   IF p_fingerprint IS DISTINCT FROM encode(sha256(convert_to(coalesce(intent.external_ref,intent.id::text),'UTF8')),'hex') THEN
     RAISE EXCEPTION 'subscription_activation_payment_fingerprint_conflict' USING ERRCODE='23505';
+  END IF;
+  IF activation.state='provisional' AND EXISTS (SELECT FROM public.subscription_activations
+      WHERE activation_idempotency_key=p_key) THEN
+    RAISE EXCEPTION 'subscription_activation_key_conflict' USING ERRCODE='23505';
   END IF;
   PERFORM public.subscription_register_renewal_purchase_with_shipping__validate(p_facts,purchase,activation);
   PERFORM public.subscription_validate_purchase_lines(purchase,p_facts);
@@ -239,7 +246,14 @@ BEGIN
         (facts,acceptance,coalesce(p_edit_window_hours,72)) THEN
         RAISE EXCEPTION 'subscription_renewal_purchase_conflict' USING ERRCODE='23505';
       END IF;
-    ELSE
+      -- Registration and activation commit separately. If another order won
+      -- the key in between, retry only the key after checking the frozen facts.
+      IF activation.state='provisional' AND EXISTS (SELECT FROM public.subscription_activations
+          WHERE activation_idempotency_key=duty.activation_key) THEN
+        UPDATE public.subscription_purchase_groups SET activation_key=p_key
+          WHERE order_id=p_order_id AND cadence_days=duty.cadence_days;
+      END IF;
+    ELSIF activation.state<>'compensated' THEN
       UPDATE public.subscription_purchase_groups SET purchase_facts=facts,acceptance_id=acceptance,
         activation_key=p_key,edit_window_hours=coalesce(p_edit_window_hours,72)
         WHERE order_id=p_order_id AND cadence_days=duty.cadence_days;
@@ -327,13 +341,16 @@ DECLARE
   duty public.subscription_purchase_groups;
   initial_cycle uuid;
   replay boolean:=true;
+  failed_constraint text;
   result jsonb;
 BEGIN
   SELECT * INTO purchase FROM public.commerce_orders WHERE id=p_order_id FOR UPDATE;
   SELECT * INTO activation FROM public.subscription_activations WHERE order_id=p_order_id FOR UPDATE;
   SELECT * INTO intent FROM public.commerce_settlement_intents WHERE order_id=p_order_id FOR UPDATE;
-  IF NOT EXISTS(SELECT FROM public.subscription_purchase_groups WHERE order_id=p_order_id AND purchase_facts IS NOT NULL)
-    OR activation.id IS NULL OR activation.state='compensated' OR purchase.client_id IS DISTINCT FROM activation.client_id
+  IF NOT EXISTS(SELECT FROM public.subscription_purchase_groups WHERE order_id=p_order_id)
+    OR EXISTS(SELECT FROM public.subscription_purchase_groups WHERE order_id=p_order_id AND status<>'refunded'
+      AND (purchase_facts IS NULL OR activation.state='compensated'))
+    OR activation.id IS NULL OR purchase.client_id IS DISTINCT FROM activation.client_id
     OR intent.status IS DISTINCT FROM 'settled' OR intent.channel_key IS DISTINCT FROM 'sandbox' THEN
     RAISE EXCEPTION 'subscription_purchase_groups_not_ready' USING ERRCODE='22023';
   END IF;
@@ -359,6 +376,10 @@ BEGIN
       END IF;
       replay:=false;
     EXCEPTION WHEN data_exception OR integrity_constraint_violation OR raise_exception OR lock_not_available THEN
+      GET STACKED DIAGNOSTICS failed_constraint=CONSTRAINT_NAME;
+      IF failed_constraint='subscription_activations_activation_idempotency_key_key' THEN
+        RAISE EXCEPTION 'subscription_activation_key_conflict' USING ERRCODE='23505';
+      END IF;
       UPDATE public.subscription_purchase_groups SET failure_code=SQLSTATE
         WHERE order_id=p_order_id AND cadence_days=duty.cadence_days;
     END;
@@ -370,6 +391,22 @@ BEGIN
   RETURN jsonb_build_object('activation',public.subscription_activation_answer(activation,replay),'groups',result);
 END;
 $$;
+
+-- Both refund writers hold the order lock. Only the last settled group can
+-- close a provisional declaration. The paid order may include one-time goods.
+CREATE FUNCTION public.subscription_close_refunded_groups() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.status='refunded' AND NOT EXISTS (SELECT FROM public.subscription_purchase_groups
+      WHERE order_id=NEW.order_id AND status<>'refunded') THEN
+    UPDATE public.subscription_activations SET state='compensated',compensated_at=clock_timestamp()
+      WHERE order_id=NEW.order_id AND state='provisional';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER subscription_close_refunded_groups AFTER UPDATE OF status ON public.subscription_purchase_groups
+  FOR EACH ROW EXECUTE FUNCTION public.subscription_close_refunded_groups();
 
 -- Permanently fence just this unactivated group. Return the outstanding
 -- physical units for the existing refund owner. Only settled positions with
@@ -739,6 +776,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.subscription_purchase_groups_check(),
+    public.subscription_close_refunded_groups(),
     public.subscription_purchase_groups_capture(),
     public.subscription_reject_group_attachment(),
     public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz),
@@ -753,6 +791,7 @@ DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
   EXECUTE 'REVOKE ALL ON FUNCTION public.subscription_purchase_groups_check(),
+    public.subscription_close_refunded_groups(),
     public.subscription_purchase_groups_capture(),
     public.subscription_reject_group_attachment(),
     public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz),
@@ -768,6 +807,7 @@ DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THE
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN
   EXECUTE 'REVOKE ALL ON FUNCTION public.subscription_purchase_groups_check(),
+    public.subscription_close_refunded_groups(),
     public.subscription_purchase_groups_capture(),
     public.subscription_reject_group_attachment(),
     public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz),
@@ -783,6 +823,7 @@ DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN
   EXECUTE 'REVOKE ALL ON FUNCTION public.subscription_purchase_groups_check(),
+    public.subscription_close_refunded_groups(),
     public.subscription_purchase_groups_capture(),
     public.subscription_reject_group_attachment(),
     public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz),

@@ -35,7 +35,10 @@ export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, act
   return rows.map(row => {
     const id = String(row.id), nextCycleAt = cycles.get(id) ?? null, cutoff = editCutoff(nextCycleAt,Number(row.edit_window_hours));
     if (row.configured_offer_version !== 'classic' && row.configured_offer_version !== 'sized.v1') throw new Error('subscription_edit_invalid_offer_binding');
-    const items = lines.get(id) ?? [], pkg = packages.get(id);
+    const items = lines.get(id) ?? [], retained = packages.get(id), pkg = retained?.bundle;
+    const subtotal = recurringPrice(items)?.subtotalGross;
+    const recurringTotal = pkg?.recurringTotal ?? (subtotal && retained
+      ? { ...subtotal, amountMinor: retained.total(subtotal.amountMinor) } : subtotal ?? null);
     const state = computeEditState({ subscriptionId: id,status: row.status as 'active',nextCycleAt,editCutoffAt: cutoff,
       paymentMethodKind: 'native',paymentMethodRefPresent: methods.get(id)?.healthState === 'healthy' },blockers,() => true);
     const templatePresent = pkg ? pkg.bundles.some(bundle => bundle.editable) : items.some(line => !line.isAddon) && typeof row.price_list_id === 'string' && typeof row.currency_code === 'string';
@@ -43,7 +46,7 @@ export async function readEditorSubscriptions(db: SubscriptionQueryExecutor, act
       templateVersion: Number(row.template_version),compositionConstraint: isRecord(row.size_constraint) ? row.size_constraint : null,
       offerVersion: row.configured_offer_version,canEditUpcomingPackage: state.canEdit && templatePresent,
       editBlockedReason: state.reason ?? (templatePresent ? null : 'starter_subscription_template_unavailable'),
-      recurringTotal: pkg?.recurringTotal ?? recurringPrice(items)?.totalGross ?? null,
+      recurringTotal,
       ...(pkg ? { bundles: pkg.bundles } : {}),
       lines: pkg?.lines ?? items.map(line => ({ lineId: line.lineId,variantId: line.variantId,qty: line.qty,isAddon: line.isAddon,sortOrder: line.sortOrder,
         sku: line.sku,title: line.title,unitPrice: line.unitPrice ?? null,lineSubtotal: line.lineSubtotal ?? null })) };

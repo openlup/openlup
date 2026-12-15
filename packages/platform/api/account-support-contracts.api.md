@@ -199,6 +199,7 @@ export interface AccountOrderSummary {
         sku: string;
         quantity: number;
         mode: "one_time" | "subscription";
+        cadenceDays?: number;
     }>;
     orderId: string;
     orderRef: string;

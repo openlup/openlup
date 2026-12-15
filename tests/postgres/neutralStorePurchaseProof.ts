@@ -516,6 +516,8 @@ try {
   assert.deepEqual(rows.map(g=>[g.cadence_days,g.status,g.source_ordinals]),[[28,'active',[1,2]],[56,'active',[3]]]);
   assert.equal(new Set(rows.map(g=>g.subscription_id)).size,2);
   assert.equal(new Set(rows.map(g=>g.cycle_id)).size,2);
+  const receipt = (await call('checkout.read',{orderRef:order.orderRef,token:order.token})).value;
+  assert.deepEqual(receipt.purchaseLines.map(line=>line.cadenceDays),[28,28,56]);
   const { ensureStarterRenewalEvidence } = await import('./application/host/acquisition-predecessors.ts');
   for (const row of rows) assert.equal(await ensureStarterRenewalEvidence(runtime,row.subscription_id),null);
 } finally {

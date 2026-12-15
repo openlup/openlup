@@ -18,7 +18,8 @@ import type { OrderPaidLinesPort,
   OrderRecipientPort, TransactionalEmailPort } from '@openlup/platform/commerce';
 import type { CommerceEmailRuntime } from '@openlup/platform/commerce/server';
 import { resolveProp65Warning, type StoreConfig, type Locale } from '../shared/config.ts';
-import { isStoredPurchaseSelection, purchaseLabel } from '../shared/offer.ts';
+import { purchaseReceipt } from './acquisition-predecessors.ts';
+import { purchaseLabel } from '../shared/offer.ts';
 import { assertRenewalConfig } from '../shared/renewal-config.ts';
 import { composeSizedPaidEmailNote } from './editor-mail.ts';
 import { createPaidMailArtifacts, paidMailKey } from './paid-mail-artifact.ts';
@@ -130,8 +131,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       const renewalLines = Array.isArray(record(cycleSnapshot.orderSnapshot).lines)
         ? (record(cycleSnapshot.orderSnapshot).lines as unknown[]) : [];
       const snapshots = Array.isArray(draft.lines) ? draft.lines : [];
-      const selection = record(draft.context).purchaseSelection;
-      const accepted = isStoredPurchaseSelection(selection) ? selection.lines : undefined;
+      const accepted = purchaseReceipt(draft).purchaseLines;
       const locale = resolveLocale(accepted ? text(order.country) : null);
       const lines = rows.map(row => {
         const index = Number(row.source_line_ordinal ?? row.line_ordinal) - 1;
@@ -142,7 +142,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
         const item = accepted?.[index];
         if (accepted && (!item || item.sku !== sku)) throw new Error('starter_paid_mail_identity_unavailable');
         const label = text(snapshot.title) ?? text(snapshot.name) ?? product?.name[locale] ?? sku;
-        return { label: item ? `${label} — ${purchaseLabel(item.mode, locale)}` : label,
+        return { label: item ? `${label} — ${purchaseLabel(item.mode, locale, item.cadenceDays)}` : label,
           quantity: Number(row.quantity),
           lineTotalMinor: amount(row.catalog_line_amount_minor ?? row.line_amount_minor) };
       });

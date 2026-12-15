@@ -184,21 +184,42 @@ async function companions(
 /** Only the accepted, logical checkout rows are customer-facing. Never expose the underlying metadata. */
 export function orderPurchaseLines(metadata: unknown): AccountOrderSummary["purchaseLines"] {
   const quote = record(record(record(metadata).quoteSnapshot).quote);
-  const selection = record(record(quote.context).purchaseSelection);
+  const context = record(quote.context);
+  const selection = record(context.purchaseSelection);
   if (selection.schemaVersion !== 2) return undefined;
   const lines = Array.isArray(quote.lines) ? quote.lines : [];
   if (!Array.isArray(selection.lines) || !lines.length || selection.lines.length !== lines.length) {
     throw new Error("native_account_order_line_snapshot_mismatch");
   }
-  return selection.lines.map((value, index) => {
+  const groups = context.renewalGroups;
+  const cadences = new Map<string, number>();
+  if (groups !== undefined) {
+    if (!Array.isArray(groups) || groups.length < 2) throw new Error("native_account_order_line_snapshot_mismatch");
+    for (const group of groups) {
+      const { cadenceDays, lineKeys } = record(group);
+      if (typeof cadenceDays !== "number" || !Number.isSafeInteger(cadenceDays) || cadenceDays < 1
+        || !Array.isArray(lineKeys) || !lineKeys.length) throw new Error("native_account_order_line_snapshot_mismatch");
+      for (const key of lineKeys) {
+        if (typeof key !== "string" || cadences.has(key)) throw new Error("native_account_order_line_snapshot_mismatch");
+        cadences.set(key, cadenceDays);
+      }
+    }
+  }
+  const result: NonNullable<AccountOrderSummary["purchaseLines"]> = selection.lines.map((value, index) => {
     const { lineKey, sku, quantity, mode } = record(value);
     const line = record(lines[index]);
     if (typeof lineKey !== "string" || !lineKey || typeof sku !== "string" || sku !== line.sku
       || typeof quantity !== "number" || quantity !== line.quantity || (mode !== "subscription" && mode !== "one_time")) {
       throw new Error("native_account_order_line_snapshot_mismatch");
     }
-    return { lineKey, sku, quantity, mode };
+    if (groups === undefined || mode === "one_time") return { lineKey, sku, quantity, mode };
+    const cadenceDays = cadences.get(lineKey);
+    if (!cadenceDays) throw new Error("native_account_order_line_snapshot_mismatch");
+    cadences.delete(lineKey);
+    return { lineKey, sku, quantity, mode, cadenceDays };
   });
+  if (cadences.size) throw new Error("native_account_order_line_snapshot_mismatch");
+  return result;
 }
 
 function summary(

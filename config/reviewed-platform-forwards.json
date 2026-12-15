@@ -11054,6 +11054,10 @@
             "searchPath": "pg_catalog, pg_temp"
           },
           {
+            "signature": "public.subscription_close_refunded_groups()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
             "signature": "public.subscription_purchase_group_refund(uuid,integer)",
             "searchPath": "pg_catalog, pg_temp"
           },
@@ -11083,6 +11087,11 @@
             "name": "subscription_reject_group_attachment",
             "table": "public.subscription_renewal_attachments",
             "sha256": "f0fe8d4e6b2f514e1d81eddf072ce3c4af46ab01b966af0fbc5c7f8819775f24"
+          },
+          {
+            "name": "subscription_close_refunded_groups",
+            "table": "public.subscription_purchase_groups",
+            "sha256": "fc9e5db7d02e331161f99627029c41fe0c0eaf1e4d2a4aaa56342f25c1648ff0"
           }
         ]
       },
@@ -16665,7 +16674,7 @@
     },
     {
       "path": "db/platform/migrations/20261207140014_subscription_purchase_groups.sql",
-      "sha256": "b61275a0c3efc663af6809f2c1b6a6e2bd6eefe790eb5f38815d38950b5a8e6e",
+      "sha256": "eab14c6c2ee341289256f9136427b7a208dd964e7aa8cb7da15ee9ceffe7a3a1",
       "functions": [
         {
           "signature": "public.subscription_reconcile_paid_activation_gaps(integer,timestamptz)",
@@ -16695,7 +16704,7 @@
         {
           "signature": "public.subscription_purchase_groups_check()",
           "beforeSha256": null,
-          "afterSha256": "4164e8982cfcfa3e77e31d9e9577d4dde1e3c910b43e7c0320ca7349dea9ed76"
+          "afterSha256": "8b3175dd07a6d75e3339a2ffe7b6a58248609668bae79dbf4189673107883953"
         },
         {
           "signature": "public.subscription_capture_purchase_groups(uuid)",
@@ -16715,7 +16724,7 @@
         {
           "signature": "public.subscription_register_purchase_groups(text,uuid,text,integer,jsonb)",
           "beforeSha256": null,
-          "afterSha256": "b690df7f01aad9ee38bb53e34215b439d229eb7db0c27c2d477567ca42220801"
+          "afterSha256": "ed0ab1dcd13d8ba14d4408ae603730029b0afff06e983b5232aaa1e00c2f770f"
         },
         {
           "signature": "public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz)",
@@ -16725,7 +16734,12 @@
         {
           "signature": "public.subscription_resume_purchase_groups(uuid)",
           "beforeSha256": null,
-          "afterSha256": "c9d54bb1dda905fb7775ee8ca14286f1621d1a0c436d12ea7b7fb93f5a12df88"
+          "afterSha256": "e4c8b22869a52a4f078f22d21d7028660b0141355e5fb46d17c3a532ac4b3a6e"
+        },
+        {
+          "signature": "public.subscription_close_refunded_groups()",
+          "beforeSha256": null,
+          "afterSha256": "aedcddac9b78f49bf27f6443f3ee5754f3dfe708cb821bd8757e28590394f5f8"
         },
         {
           "signature": "public.subscription_purchase_group_refund(uuid,integer)",
