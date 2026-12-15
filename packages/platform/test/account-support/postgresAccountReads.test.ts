@@ -39,7 +39,10 @@ describe("native account persistence boundary", () => {
       discount_cents: 100, shipping_cents: 200, shipping_discount_cents: 200, tax_cents: 183, total_cents: 1100 });
     expect(await port.readOrderLines(orderId)).toMatchObject([{ quantity: 2, unit_price_cents: 600, total_cents: 1200,
       product_snapshot: { quoteLine: { sku: "NEUTRAL-1" } }, vat_rate_bps: 2000 }]);
-    for (const [sql, values] of query.mock.calls) {
+    const [probeCall, ...dataCalls] = query.mock.calls;
+    expect(probeCall?.[0]).toContain("to_regprocedure('public.payment_order_refunds(uuid)')");
+    expect(dataCalls).toHaveLength(2);
+    for (const [sql, values] of dataCalls) {
       expect(sql).toContain("c.principal_id=$1::uuid AND c.id=$2::uuid");
       expect(values).toEqual([scope.principalId, scope.clientId, orderId]);
       expect(sql).not.toContain(scope.principalId);
@@ -171,8 +174,9 @@ describe("native account persistence boundary", () => {
     await expect(snapshot.getSnapshot()).rejects.toThrow();
     await expect(consent.getPreferences()).rejects.toThrow();
   });
-  it("falls back cleanly without payment_order_refunds when a rolling-upgrade database returns 42883", async () => {
+  it("probes payment_order_refunds via to_regprocedure and caches availability without raising 42883", async () => {
     const query = vi.fn(async (sql: string) => {
+      if (sql.includes("to_regprocedure")) return { rows: [{ supported: false }] };
       if (sql.includes("payment_order_refunds")) {
         throw Object.assign(new Error("function public.payment_order_refunds(uuid) does not exist"), { code: "42883" });
       }
@@ -182,8 +186,19 @@ describe("native account persistence boundary", () => {
     expect(await port.readCustomerOrders(scope.clientId, [], 20)).toMatchObject([{ id: orderId, total_cents: 1100 }]);
     expect(await port.readCustomerOrder(scope.clientId, orderId)).toMatchObject({ id: orderId, total_cents: 1100 });
     expect(query).toHaveBeenCalledTimes(3);
-    expect(query.mock.calls[0]?.[0]).toContain("payment_order_refunds");
+    expect(query.mock.calls[0]?.[0]).toContain("to_regprocedure('public.payment_order_refunds(uuid)')");
     expect(query.mock.calls[1]?.[0]).not.toContain("payment_order_refunds");
     expect(query.mock.calls[2]?.[0]).not.toContain("payment_order_refunds");
+
+    const supportedQuery = vi.fn(async (sql: string) => (
+      sql.includes("to_regprocedure") ? { rows: [{ supported: true }] } : { rows: [{ row: order }] }
+    ));
+    const supportedPort = createPostgresCustomerOrderHistoryReadStore({ query: supportedQuery }, { ...scope, readInvoiceSummaries: async () => new Map() });
+    expect(await supportedPort.readCustomerOrders(scope.clientId, [], 20)).toMatchObject([{ id: orderId, total_cents: 1100 }]);
+    expect(await supportedPort.readCustomerOrder(scope.clientId, orderId)).toMatchObject({ id: orderId, total_cents: 1100 });
+    expect(supportedQuery).toHaveBeenCalledTimes(3);
+    expect(supportedQuery.mock.calls[0]?.[0]).toContain("to_regprocedure('public.payment_order_refunds(uuid)')");
+    expect(supportedQuery.mock.calls[1]?.[0]).toContain("public.payment_order_refunds(o.id) AS refunds");
+    expect(supportedQuery.mock.calls[2]?.[0]).toContain("public.payment_order_refunds(o.id) AS refunds");
   });
 });
