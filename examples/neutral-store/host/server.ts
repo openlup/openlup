@@ -22,6 +22,7 @@ import { selectConfiguration } from '../owned/store.config.ts';
 import { dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreMount, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
+import { createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
@@ -222,12 +223,21 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
-  const { operations: mountOperations, providerBindings, providerWebhookRoutes } = resolveStoreMountInput(mount);
+  const { operations: mountOperations, providerBindings, providerWebhookRoutes, storeJobs } = resolveStoreMountInput(mount);
+  const cronRoutes = storeJobs !== undefined && mode.dataMode !== 'fixture' ? createStarterCronRoutes(storeJobs) : [];
   if (activeBindings.paymentWebhook && providerWebhookRoutes.some(route => route.path === activeBindings.paymentWebhook!.path)) {
     throw hostOptionRefusal('starter_store_mount_invalid',
       `providerWebhookRoutes duplicates active webhook ${activeBindings.paymentWebhook.path}.`,
       'A mounted provider webhook path cannot collide with the active payment rail webhook path.',
       'Choose a unique /api/webhooks/<provider> path in owned/host-mount.ts.',
+      'Run `npm start` again.');
+  }
+  if (cronRoutes.some(route => providerWebhookRoutes.some(wh => wh.path === route.path)
+    || activeBindings.paymentWebhook?.path === route.path)) {
+    throw hostOptionRefusal('starter_store_mount_invalid',
+      'storeJobs cron route path collides with a webhook route.',
+      'Cron routes cannot share a URL path with webhook routes.',
+      'Ensure storeJobs cron paths remain distinct under /api/cron/.',
       'Run `npm start` again.');
   }
   const storeOperations = composeStoreOperations(mountOperations, activeBindings.actions);
@@ -254,7 +264,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const overridden = overrideConfig || overridePort !== undefined;
   let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort, undefined, undefined, Boolean(allowedFrame)) : originPolicy;
   const server = createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -374,7 +384,8 @@ async function readWebhookBuffer(request: IncomingMessage, response: ServerRespo
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
   activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode,
   storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined, viteDev?: ViteDevHandle,
-  providerWebhookRoutes: readonly ProviderWebhookRoute[] = []): Promise<void> {
+  providerWebhookRoutes: readonly ProviderWebhookRoute[] = [],
+  cronRoutes: readonly StarterCronRoute[] = []): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -411,6 +422,11 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       receivedAt: new Date().toISOString(),
     });
     sendJson(response, result.status, result.data);
+    return;
+  }
+  const cronRoute = cronRoutes.find(route => route.path === parsedUrl.pathname);
+  if (cronRoute) {
+    await cronRoute.handle(request, response);
     return;
   }
   const admission = admitRequest(activeOriginPolicy, request.method ?? '', request.rawHeaders);

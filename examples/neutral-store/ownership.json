@@ -158,6 +158,7 @@
     "host/operator-composition.ts",
     "host/origin-policy.ts",
     "host/server.ts",
+    "host/store-jobs.ts",
     "host/store-operations.ts",
     "host/sessions.ts",
     "index.html",

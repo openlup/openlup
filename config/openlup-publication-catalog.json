@@ -2198,6 +2198,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/store-jobs.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/store-operations.ts",
       "class": "public-output"
     },
@@ -32103,6 +32107,10 @@
     },
     {
       "path": "tests/postgres/checkoutRecoveryWaves.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/coffeeStoreNorthStar.test.ts",
       "class": "public-output"
     },
     {

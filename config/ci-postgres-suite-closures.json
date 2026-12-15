@@ -255,6 +255,10 @@
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/coffeeStoreNorthStar.test.ts": [
+      "@starter",
+      "scripts/packages/starter-snapshot.ts"
+    ],
     "tests/postgres/commerceComposition.test.ts": [
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
