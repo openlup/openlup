@@ -1,6 +1,7 @@
 /** Operations, portability, lifecycle, and risk installed-consumer proofs. */
 import assert from "node:assert/strict";
 import { buildSync } from "esbuild";
+import ts from "typescript";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PORTABILITY_CONSUMER_PROOF } from "../portability-consumer-proof.ts";
@@ -106,6 +107,30 @@ try {
 
 /** Installed lifecycle operations retain file ownership and finite legacy-role refusals. */
 export function proveLifecycleConsumer(consumer: string): void {
+  // Resolve the installed declaration as an ESM consumer. Its module value excludes type-only re-exports.
+  const options = { module: ts.ModuleKind.NodeNext, types: [], noLib: true };
+  const entry = ts.resolveModuleName("@openlup/platform/lifecycle", join(consumer, "proof.mts"), options, ts.sys,
+    undefined, undefined, ts.ModuleKind.ESNext).resolvedModule;
+  assert.ok(entry, "installed lifecycle exports require a declaration entry");
+  const program = ts.createProgram([entry.resolvedFileName], options);
+  const source = program.getSourceFile(entry.resolvedFileName);
+  const checker = program.getTypeChecker();
+  const lifecycle = source && checker.getSymbolAtLocation(source);
+  assert.ok(source && lifecycle, "installed lifecycle exports require a module declaration");
+  const diagnostics = [...program.getSyntacticDiagnostics(source), ...program.getSemanticDiagnostics(source)];
+  assert.deepEqual(diagnostics.map(error => error.messageText), [], "installed lifecycle exports must resolve");
+  const declared = checker.getTypeOfSymbolAtLocation(lifecycle, source).getProperties().map(symbol => symbol.name);
+  const expected = [
+    "APP_VERIFICATION_BOUNDARY", "AppUpgradeConflictError", "applyAppUpgrade", "createStorefrontEslintConfig",
+    "digestStorefrontFiles", "evaluateBackgroundWorkPublishGate", "evaluateStorefrontFlow", "evaluateStorefrontPublishGate",
+    "inspectLegacyPostgresInstallRoles", "parseBackgroundWorkVerdict", "parseStorefrontProofFile", "parseStorefrontVerdict",
+    "planAppUpgrade", "purchaseContinuationFlow", "quoteSessionFlow", "storefrontCapabilities", "storefrontProofFileJsonSchema",
+    "storefrontSellStatus", "storefrontVerdictJsonSchema", "verifyApp",
+  ];
+  const checkoutNames = ["checkoutGoalSchema", "evaluateCheckoutGoal", "hasStorefrontPurchaseEvidence", "storefrontFlows", "storefrontScenarioResult"];
+  const checkout = checker.getExportsOfModule(lifecycle).some(symbol => checkoutNames.includes(symbol.name));
+  if (checkout) expected.push(...checkoutNames);
+  assert.deepEqual(declared.sort(), expected.sort(), "installed lifecycle exports require a complete set of declared values");
   consumerNode(consumer, `
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
@@ -113,7 +138,14 @@ import {promises as fs} from "node:fs";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 import * as lifecycle from "@openlup/platform/lifecycle";
-assert.deepEqual(Object.keys(lifecycle).sort(),["APP_VERIFICATION_BOUNDARY","AppUpgradeConflictError","applyAppUpgrade","createStorefrontEslintConfig","digestStorefrontFiles","evaluateStorefrontFlow","evaluateStorefrontPublishGate","inspectLegacyPostgresInstallRoles","parseStorefrontProofFile","parseStorefrontVerdict","planAppUpgrade","purchaseContinuationFlow","quoteSessionFlow","storefrontCapabilities","storefrontProofFileJsonSchema","storefrontSellStatus","storefrontVerdictJsonSchema","verifyApp"]);
+assert.deepEqual(Object.keys(lifecycle).sort(),${JSON.stringify(expected)},"installed lifecycle exports must match the declared API");
+const checkout=${checkout};
+if(checkout){
+ const goal={configuration:"supplements",client:"managed",lines:[{sku:"A",quantity:1,mode:"subscription"}]};
+ assert.equal(lifecycle.checkoutGoalSchema.safeParse(goal).success,false);
+ assert.equal(lifecycle.checkoutGoalSchema.safeParse({...goal,cadenceDays:28}).success,true);
+}
+assert.equal(lifecycle.evaluateBackgroundWorkPublishGate({verdicts:[],expectedStoreId:"s1",expectedBuildId:"b1",configuration:"node-postgres",expectedConfigDigest:"sha256:0",requiredScenarios:["sc1"]}).state,"refused");
 assert.ok(Object.isFrozen(lifecycle.storefrontCapabilities)&&lifecycle.storefrontCapabilities.length>0&&lifecycle.storefrontCapabilities.every((entry)=>typeof entry.level==="string"));
 const roleRequest={migrationLogin:"migration",runtimeLogin:"migration",roleMode:"installer-managed"};
 const role={name:"migration",login:true,superuser:true,inherit:false,createRole:false,createDatabase:false,replication:false,bypassRls:false};

@@ -112,6 +112,85 @@ export declare const APP_VERIFICATION_BOUNDARY = "Read-only diagnosis of supplie
 /** Reuses the one readiness evaluator; the caller owns read-only observation. */
 export declare function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGoal): Promise<AppVerificationReport>;
 ```
+## dist/lifecycle/backgroundWorkPublishGate.d.ts
+
+```ts
+import type { StorefrontVerdict } from "./storefrontVerdict.js";
+/** Actionable finding returned when external background-work publish-gate checks refuse a release. @experimental */
+export interface BackgroundWorkPublishGateFinding {
+    readonly code: "background_work_gate_verdict_invalid" | "background_work_gate_provenance_untrusted" | "background_work_gate_store_mismatch" | "background_work_gate_build_mismatch" | "background_work_gate_config_digest_mismatch" | "background_work_gate_observer_untrusted" | "background_work_gate_scenario_unmet" | "background_work_gate_negative_control_unmet" | "background_work_gate_effect_unproven" | "background_work_gate_duration_budget_exceeded" | (string & {});
+    readonly scenario?: string;
+    readonly tier?: string;
+    readonly observed: string;
+    readonly cause: string;
+    readonly fix: string;
+    readonly recheck: string;
+}
+/** Trusted background-work scenario verdict emitted by a verification harness. @experimental */
+export interface BackgroundWorkVerdict {
+    readonly formatVersion: 1;
+    readonly storeId: string;
+    readonly profile: string;
+    readonly buildId: string;
+    readonly configDigest: string;
+    readonly build?: StorefrontVerdict["build"];
+    readonly provenance: "ci" | "local" | (string & {});
+    readonly tier: "fixture_preview" | "postgres_sandbox" | (string & {});
+    readonly observer: "fixture" | "package" | "store" | (string & {});
+    readonly scenario: string;
+    readonly passed: boolean;
+    readonly completedAt: string;
+    readonly durationMs?: number;
+    readonly negativeControlPassed?: boolean;
+    readonly requiredEffectsVerified?: readonly string[];
+}
+/** Inputs evaluated by the import-free background-work publish gate. @experimental */
+export interface BackgroundWorkPublishGateInput {
+    readonly verdicts: readonly unknown[];
+    readonly expectedStoreId: string;
+    readonly expectedBuildId: string;
+    readonly configuration: string;
+    readonly expectedConfigDigest: string;
+    readonly expectedStorefrontBuild?: StorefrontVerdict["build"];
+    readonly tiers?: readonly ("fixture_preview" | "postgres_sandbox" | (string & {}))[];
+    readonly requiredScenarios: readonly string[];
+    readonly requiredEffects?: readonly string[];
+    readonly requireNegativeControl?: boolean;
+    readonly maxDurationMsByTier?: Readonly<Partial<Record<string, number>>>;
+}
+/** Trust-isolation and scenario-proof report for background work before publish/deploy. @experimental */
+export interface BackgroundWorkPublishGateReport {
+    readonly ok: boolean;
+    readonly state: "admitted" | "refused";
+    readonly storeId: string;
+    readonly buildId: string;
+    readonly configuration: string;
+    readonly configDigest: string;
+    readonly tiers: readonly string[];
+    readonly measuredDurationMsByTier: Readonly<Record<string, number>>;
+    readonly findings: readonly BackgroundWorkPublishGateFinding[];
+}
+/**
+ * Parse and validate one background-work verdict without trusting unknown prototypes.
+ *
+ * @experimental
+ */
+export declare function parseBackgroundWorkVerdict(raw: unknown): {
+    readonly ok: true;
+    readonly verdict: BackgroundWorkVerdict;
+} | {
+    readonly ok: false;
+    readonly refusal: BackgroundWorkPublishGateFinding;
+};
+/**
+ * Evaluate externally collected background-work verdicts against store, build identity,
+ * configuration digest, trusted observer provenance, required scenarios/effects, and separate
+ * per-tier timing budgets without importing composition or scheduler code.
+ *
+ * @experimental
+ */
+export declare function evaluateBackgroundWorkPublishGate(input: BackgroundWorkPublishGateInput): BackgroundWorkPublishGateReport;
+```
 ## dist/lifecycle/checkoutGoal.d.ts
 
 ```ts
@@ -182,6 +261,7 @@ export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 export { quoteSessionFlow } from "./quoteSessionFlow.js";
 export { evaluateStorefrontFlow, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
 export { evaluateStorefrontPublishGate, type StorefrontPublishGateFinding, type StorefrontPublishGateInput, type StorefrontPublishGateReport, } from "./storefrontPublishGate.js";
+export { evaluateBackgroundWorkPublishGate, parseBackgroundWorkVerdict, type BackgroundWorkPublishGateFinding, type BackgroundWorkPublishGateInput, type BackgroundWorkPublishGateReport, type BackgroundWorkVerdict, } from "./backgroundWorkPublishGate.js";
 export { createStorefrontEslintConfig, type StorefrontEslintConfigOptions, type StorefrontEslintFlatConfigEntry, type StorefrontEslintRule, } from "./storefrontGuardrails.js";
 ```
 ## dist/lifecycle/postgresInstallQualification.d.ts

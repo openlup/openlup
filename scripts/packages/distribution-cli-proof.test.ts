@@ -409,16 +409,7 @@ it("binds proof diagnostics to literal sites and rejects contract mutations", ()
   }
 });
 
-it.each([
-  ["refused payment", "payment_validation", { paid: { ok: false }, orderRef: "original", step: "fixture" }, "payment_validation.fixture exit=none"],
-  ["payment for another order", "payment_validation", { paid: { ok: true, value: { status: "paid", orderRef: "other" } }, orderRef: "original", step: "fixture" }, "payment_validation.fixture exit=none"],
-  ["missing mount name", "predecessor_volume_missing", { project: "fixture", volume: undefined }, "predecessor_volume_missing exit=none"],
-  ["wrong mount name", "predecessor_volume_missing", { project: "fixture", volume: "other_database" }, "predecessor_volume_missing exit=none"],
-  ["missing Compose v2", "both_compose_releases_required", { olderCompose: undefined, currentCompose: "v5" }, "both_compose_releases_required exit=none"],
-  ["missing Compose v5", "both_compose_releases_required", { olderCompose: "v2", currentCompose: undefined }, "both_compose_releases_required exit=none"],
-  ["both Compose paths missing", "both_compose_releases_required", { olderCompose: undefined, currentCompose: undefined }, "both_compose_releases_required exit=none"],
-  ["reserved occupied port", "unsafe_occupied_port", { occupied: "4319" }, "unsafe_occupied_port exit=0"],
-] as const)("refuses %s at its guarded decision", (_description, reason, bindings, diagnostic) => {
+function guardedDecision(reason: string) {
   const path = contractPaths[0]!;
   const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
   const guards: ts.CallExpression[] = [];
@@ -429,8 +420,21 @@ it.each([
   }
   find(source);
   expect(guards).toHaveLength(1);
+  return guards[0]!;
+}
+
+it.each([
+  ["refused payment", "payment_validation", { paid: { ok: false }, orderRef: "original", step: "fixture" }, "payment_validation.fixture exit=none"],
+  ["payment for another order", "payment_validation", { paid: { ok: true, value: { status: "paid", orderRef: "other" } }, orderRef: "original", step: "fixture" }, "payment_validation.fixture exit=none"],
+  ["missing mount name", "predecessor_volume_missing", { project: "fixture", volume: undefined }, "predecessor_volume_missing exit=none"],
+  ["wrong mount name", "predecessor_volume_missing", { project: "fixture", volume: "other_database" }, "predecessor_volume_missing exit=none"],
+  ["missing Compose v2", "both_compose_releases_required", { olderCompose: undefined, currentCompose: "v5" }, "both_compose_releases_required exit=none"],
+  ["missing Compose v5", "both_compose_releases_required", { olderCompose: "v2", currentCompose: undefined }, "both_compose_releases_required exit=none"],
+  ["both Compose paths missing", "both_compose_releases_required", { olderCompose: undefined, currentCompose: undefined }, "both_compose_releases_required exit=none"],
+  ["reserved occupied port", "unsafe_occupied_port", { occupied: "4319" }, "unsafe_occupied_port exit=0"],
+] as const)("refuses %s at its guarded decision", (_description, reason, bindings, diagnostic) => {
   // Execute the checked-in decision with inert inputs, without duplicating its predicate.
-  const evaluate = new Function("site", "assert", ...Object.keys(bindings), `return (${guards[0]!.getText(source)});`);
+  const evaluate = new Function("site", "assert", ...Object.keys(bindings), `return (${guardedDecision(reason).getText()});`);
   expect(() => evaluate(site, assert, ...Object.values(bindings))).toThrow(expect.objectContaining({
     message: `${diagnostic} reason=${reason}`,
   }));
@@ -626,6 +630,30 @@ it("selects the greatest numeric stable tagged release visible in the complete n
   expect(() => previousPublishedSet("latest", tags, [visible])).toThrow("upgrade_pair_invalid");
 });
 
+const checkoutAssets = ["shared/checkout-review.ts", "shared/rosca-disclosure.ts", "templates/owned-client/unit/src/checkout.tsx"];
+
+it("checks each managed checkout file present in the occupied upgrade target", () => {
+  const loop = ts.findAncestor(guardedDecision("operation_map_installed"), ts.isForOfStatement);
+  assert(loop);
+  const evaluate = new Function("site", "assert", "readFileSync", "join", "from", "next", loop.getText());
+  const { directory, write } = fixture();
+  const files: Record<string, string> = {};
+  const check = () => evaluate(site, assert, readFileSync, join, directory, { files });
+  expect(check).not.toThrow();
+  for (const [index, path] of ["shared/operation-types.ts", ...checkoutAssets].entries()) {
+    files[path] = path + "\n";
+    expect(check, path).toThrow(expect.objectContaining({
+      message: `operation_map_read.${index} exit=none reason=operation_map_read`,
+    }));
+    write(path, path + "\r\n");
+    expect(check, path).toThrow(expect.objectContaining({
+      message: `operation_map_installed.${index} exit=none reason=operation_map_installed`,
+    }));
+    write(path, files[path]);
+    expect(check, path).not.toThrow();
+  }
+});
+
 it("derives snapshots from ownership, excludes generated and owned bytes, and admits newly managed paths", () => {
   const { directory, write } = fixture();
   expect(Object.keys(starterUpgradeSnapshot(directory, "0.40.0").files)).toEqual(["package.json", "z.ts"]);
@@ -634,7 +662,9 @@ it("derives snapshots from ownership, excludes generated and owned bytes, and ad
   expect(starterUpgradeSnapshot(directory, "0.40.0").files["nested/new.ts"]).toBe("new bytes");
   const starter = resolve("examples/neutral-store");
   const { files } = starterUpgradeSnapshot(starter, "1.5.1");
-  for (const path of ["shared/operation-types.ts", "test/owned-client-imports.ts", "test/import-boundary.test.ts", "browser/storefront-runner.spec.ts"]) {
+  expect(files["owned/client/src/checkout.tsx"]).toBeUndefined();
+  for (const path of ["shared/operation-types.ts", ...checkoutAssets,
+    "test/owned-client-imports.ts", "test/import-boundary.test.ts", "browser/storefront-runner.spec.ts"]) {
     expect(files[path], path).toBe(readFileSync(join(starter, path), "utf8"));
   }
   ownership.managed.push("owned.ts"); write("ownership.json", ownership);
@@ -1516,7 +1546,7 @@ it("upgrades the starter document readers together and preserves reconciled cust
 it.each([true, false])("upgrades the operation map, client import checks and root dispatch and preserves client source, pristine=%s", pristine => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
   const operationMap = "shared/operation-types.ts";
-  const checks = ["test/owned-client-imports.ts", "test/import-boundary.test.ts", operationMap, "dev.mjs"];
+  const checks = ["test/owned-client-imports.ts", "test/import-boundary.test.ts", operationMap, "dev.mjs", ...checkoutAssets];
   const client = "owned/client/src/index.ts";
   const source = "export { cartStatusSchema } from '@openlup/platform/commerce';\r\n";
   const ownership = { managed: ["package.json", ...checks],
@@ -1555,8 +1585,12 @@ it.each([true, false])("upgrades the operation map, client import checks and roo
   expect(readFileSync(join(app, client), "utf8")).toBe(source);
   const expected = starterUpgradeSnapshot(target, "999999.0.0");
   expect(() => assertCompleteStarter(app, expected)).not.toThrow();
-  write(operationMap, "// Previous client import check.\n");
-  expect(() => assertCompleteStarter(app, expected)).toThrow("incomplete_application_upgrade");
+  for (const path of [operationMap, ...checkoutAssets]) {
+    write(path, "// Stale managed file.\n");
+    expect(() => assertCompleteStarter(app, expected), path).toThrow("incomplete_application_upgrade");
+    write(path, expected.files[path]!);
+  }
+  expect(() => assertCompleteStarter(app, expected)).not.toThrow();
 });
 
 it.each([true, false])("reconciles owned package.json across adjacent upgrades when neither snapshot manages it, pristine=%s", pristine => {
