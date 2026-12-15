@@ -235,6 +235,30 @@ const DIAGNOSTIC_EXPLANATIONS = new Map([
     fix: "Supply a valid 5-field UTC cron expression (minute hour dom month dow).",
     recheck: "Run `openlup jobs list --app <module> --json`.",
   }],
+  ["store_jobs_cron_never_fires", {
+    code: "store_jobs_cron_never_fires",
+    severity: "error",
+    summary: "A syntactically valid 5-field UTC cron expression matches zero calendar dates within the evaluation horizon.",
+    cause: "Impossible calendar combinations (such as February 30 or 31, or April 31) pass field-range syntax checks but never fire.",
+    fix: "Update the cron day-of-month and month fields to a valid recurring calendar schedule.",
+    recheck: "Run `openlup jobs list --app <module> --json`.",
+  }],
+  ["store_jobs_invalid_timestamp", {
+    code: "store_jobs_invalid_timestamp",
+    severity: "error",
+    summary: "An asOf, lastSuccessAt, pausedUntil, or overrideExpiresAt timestamp is not a valid ISO-8601 UTC date-time string.",
+    cause: "composeStoreJobs deployment projection or evaluateJobHealth received a non-string or unparseable timestamp (for example in --as-of or observation records).",
+    fix: "Supply a valid ISO-8601 timestamp string (e.g. 2099-01-01T00:00:00.000Z) in observations and --as-of.",
+    recheck: "Run `openlup jobs doctor --app <module> --json`.",
+  }],
+  ["store_jobs_tick_granularity_invalid", {
+    code: "store_jobs_tick_granularity_invalid",
+    severity: "error",
+    summary: "The configured tickGranularitySeconds is not a positive integer.",
+    cause: "projectCronManifest and evaluateJobHealth require tickGranularitySeconds to be a positive integer >= 1 (default 60).",
+    fix: "Pass a positive integer >= 1 to tickGranularitySeconds or --tick-granularity-seconds (e.g. 60).",
+    recheck: "Run `openlup jobs doctor --app <module> --tick-granularity-seconds 60 --json`.",
+  }],
   ["store_jobs_conflict_include_exclude", {
     code: "store_jobs_conflict_include_exclude",
     severity: "error",
@@ -508,28 +532,49 @@ export async function runJobsCommand(args) {
 
   const { values, positionals } = parsed;
   const json = values.json === true;
+  if (values.help) {
+    return emitResult(json, {
+      command: "jobs help",
+      state: "complete",
+      exitCode: 0,
+      help: JOBS_HELP.trimEnd(),
+    }, JOBS_HELP.trimEnd());
+  }
   const targetSub = positionals.length === 0 ? "help" : positionals[0];
   const allowedFlags = SUBCOMMAND_FLAGS.get(targetSub);
-  if (allowedFlags) {
-    const disallowed = Object.keys(values).filter((flag) => values[flag] !== undefined && !allowedFlags.has(flag));
-    if (disallowed.length > 0) {
-      const flagsList = disallowed.map((flag) => `--${flag}`).join(", ");
-      const finding = makeFinding(
-        "OPENLUP_E_CLI_INPUT",
-        `Flag ${flagsList} is not supported on \`openlup jobs ${targetSub}\`.`,
-        `\`openlup jobs ${targetSub}\` accepts only: ${[...allowedFlags].map((flag) => `--${flag}`).join(", ")}.`,
-        "Remove unsupported flags or run `openlup jobs --help`.",
-        "openlup jobs --help",
-      );
-      return emitResult(json, {
-        command: targetSub === "help" ? "jobs" : `jobs ${targetSub}`,
-        state: "refused",
-        exitCode: 64,
-        findings: [finding],
-      }, `${finding.code}: ${finding.observed}\n${JOBS_HELP.trimEnd()}`);
-    }
+  if (!allowedFlags) {
+    const finding = makeFinding(
+      "OPENLUP_E_CLI_INPUT",
+      `Unknown \`openlup jobs\` subcommand "${targetSub}".`,
+      "Supported subcommands are list, show, explain, and doctor.",
+      "Run `openlup jobs --help` to inspect the command syntax.",
+      "openlup jobs --help",
+    );
+    return emitResult(json, {
+      command: "jobs",
+      state: "refused",
+      exitCode: 64,
+      findings: [finding],
+    }, `${finding.code}: ${finding.observed}\n${JOBS_HELP.trimEnd()}`);
   }
-  if (values.help || positionals.length === 0 || positionals[0] === "help") {
+  const disallowed = Object.keys(values).filter((flag) => values[flag] !== undefined && !allowedFlags.has(flag));
+  if (disallowed.length > 0) {
+    const flagsList = disallowed.map((flag) => `--${flag}`).join(", ");
+    const finding = makeFinding(
+      "OPENLUP_E_CLI_INPUT",
+      `Flag ${flagsList} is not supported on \`openlup jobs ${targetSub}\`.`,
+      `\`openlup jobs ${targetSub}\` accepts only: ${[...allowedFlags].map((flag) => `--${flag}`).join(", ")}.`,
+      "Remove unsupported flags or run `openlup jobs --help`.",
+      "openlup jobs --help",
+    );
+    return emitResult(json, {
+      command: targetSub === "help" ? "jobs" : `jobs ${targetSub}`,
+      state: "refused",
+      exitCode: 64,
+      findings: [finding],
+    }, `${finding.code}: ${finding.observed}\n${JOBS_HELP.trimEnd()}`);
+  }
+  if (targetSub === "help") {
     return emitResult(json, {
       command: "jobs help",
       state: "complete",
@@ -538,7 +583,7 @@ export async function runJobsCommand(args) {
     }, JOBS_HELP.trimEnd());
   }
 
-  const subcommand = positionals[0];
+  const subcommand = targetSub;
   let catalog;
   try {
     catalog = readCatalog();
@@ -850,18 +895,4 @@ export async function runJobsCommand(args) {
       ...(cronManifest ? { cronManifest } : {}),
     }, lines.join("\n"));
   }
-
-  const finding = makeFinding(
-    "OPENLUP_E_CLI_INPUT",
-    `Unknown \`openlup jobs\` subcommand "${subcommand}".`,
-    "Supported subcommands are list, show, explain, and doctor.",
-    "Run `openlup jobs --help` to inspect the command syntax.",
-    "openlup jobs --help",
-  );
-  return emitResult(json, {
-    command: "jobs",
-    state: "refused",
-    exitCode: 64,
-    findings: [finding],
-  }, `${finding.code}: ${finding.observed}\n${JOBS_HELP.trimEnd()}`);
 }

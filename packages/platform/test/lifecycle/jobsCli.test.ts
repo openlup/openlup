@@ -258,6 +258,9 @@ describe("openlup jobs CLI (read-only list|show|explain|doctor)", () => {
     const extraCodes = [
       "store_jobs_cron_cadence_unsupported",
       "store_jobs_cron_invalid",
+      "store_jobs_cron_never_fires",
+      "store_jobs_invalid_timestamp",
+      "store_jobs_tick_granularity_invalid",
       "store_jobs_conflict_include_exclude",
       "store_jobs_conflict_excluded_modified",
       "store_jobs_conflict_override_and_replace",
@@ -276,6 +279,21 @@ describe("openlup jobs CLI (read-only list|show|explain|doctor)", () => {
       expect(body.kind, code).toBe("diagnostic_code");
       expect(body.explanation.code).toBe(code);
     }
+  });
+
+  it("handles --help with --app and rejects unknown subcommands with exit 64 before loading --app", async () => {
+    const helpWithApp = await runCli(["jobs", "--app", "/nonexistent/app-does-not-exist.mjs", "--help", "--json"]);
+    expect(helpWithApp.exitCode).toBe(0);
+    const helpBody = JSON.parse(helpWithApp.stdout) as { command: string; state: string; help: string };
+    expect(helpBody.command).toBe("jobs help");
+    expect(helpBody.state).toBe("complete");
+    expect(helpBody.help).toContain("openlup jobs");
+
+    const unknownSub = await runCli(["jobs", "unknown-cmd", "--app", "/nonexistent/app-does-not-exist.mjs", "--json"]);
+    expect(unknownSub.exitCode).toBe(64);
+    const unknownBody = JSON.parse(unknownSub.stdout) as { state: string; findings: Array<{ code: string }> };
+    expect(unknownBody.state).toBe("refused");
+    expect(unknownBody.findings[0]?.code).toBe("OPENLUP_E_CLI_INPUT");
   });
 
   it("rejects disallowed flags per subcommand with exit 64 and catches doctor evaluation errors with exit 74", async () => {

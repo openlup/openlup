@@ -49,6 +49,7 @@ describe("installed agent context", () => {
       ["Jak działają grupy odnowień i niezależne interwały?", "Separate renewal intervals", "checkout.md"],
       ["How does saved cart across devices work?", "Cross-device saved selections", "checkout.md"],
       ["Jak działa zapisany koszyk i odtwarzanie koszyka?", "Save a cart across devices", "own-the-client.md"],
+      ["Jak odtworzyć zapisany koszyk na innym urządzeniu?", "Save a cart across devices", "own-the-client.md"],
     ] as const;
     for (const [question, title, page] of cases) {
       const { hits } = searchContext(root, question, false, false, { limit: 3 });
