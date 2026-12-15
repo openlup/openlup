@@ -198,6 +198,57 @@ creates verified opaque documents and uses the public stock writer. A real
 application must replace these fictional data and resolvers with its own owned
 facts. Neither a product label nor illustrative coverage is usage advice.
 
+## Offer a virtual bundle
+
+Use the tax-inclusive native sandbox with `offer.purchaseSelectionVersion` set to
+`2`. A prepacked item with its own stock and SKU is an ordinary product. A virtual
+bundle sells one offer and reserves the individual products. In
+`owned/store.config.ts`, add cards to the selected profile’s `offer.bundleOffers`.
+For example, the supplements profile can show a pair and a six-item selector.
+
+```ts
+bundleOffers: [
+  {
+    code: 'PAIR', title: { en: 'Dawn pair', pl: 'Para Świt' },
+    permittedPurchaseModes: ['one_time'],
+    contents: [{ sku: 'ASTER-DAWN-60', quantity: 2 }],
+    fixtureTargetMinor: 7799,
+  },
+  {
+    code: 'SIX', title: { en: 'Choose six', pl: 'Wybierz sześć' },
+    permittedPurchaseModes: ['one_time', 'subscription'],
+    contents: { pricing: 'sum', groups: [
+      { quantity: 2, skus: ['ASTER-DAWN-60', 'ASTER-DUSK-30'] },
+      { quantity: 4, skus: ['ASTER-NOON-60'] },
+    ] },
+  },
+],
+```
+
+On each card, choose one variant per slot and select the purchase mode.
+Add a loose product from its own page for a one-time extra. The cart quantity
+counts sets. Checkout shows each allocated amount, set number and renewal
+scope. Use the card or `addBundle` from `shared/cart-draft.ts` for bundle
+lines. Cart links below accept ordinary SKUs only.
+
+These cards control which offers shoppers may select. The scripted fixture
+uses `fixtureTargetMinor` for fixed prices. The native sandbox ignores that
+field. Publish an active virtual offer with the same code, products, quantity
+rules and effective price in the store’s currency and market. Use
+`pricing: 'fixed'` to allocate its target across the chosen products or
+`'sum'` to use their current prices. The subscription profile requires
+explicit component prices for each mode on a price list without a derived
+subscription policy. Disable `quote.acquisition.enabled` for recurring bundles.
+The default demonstration seed alone cannot supply these recurring offers.
+
+A v2 line carries either `sku` or `bundle`. The latter contains only
+`{ code }` for a fixed composition, or `{ code, choices: [{ sku, quantity }, …] }`
+for one set. Send the original selection to both `offer.validate` and
+`checkout.create`. Preserve the returned acceptance, total and any renewal
+notice. Reconfirm after changes to the composition, price or revision.
+Set `offer.bundleSales` to `false` to stop new bundle sales while retaining
+accepted orders, returns and subscription contracts.
+
 ## Open the cart with a selection
 
 The cart route of each locale (`routes.cart` in `shared/routes.ts`) accepts a

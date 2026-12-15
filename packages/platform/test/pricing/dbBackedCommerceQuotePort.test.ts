@@ -780,6 +780,22 @@ describe("db backed commerce quote port", () => {
     // A client-supplied field cannot set the server quote option.
     const clientInput = { ...request, oneTimeOfferPricing: offer };
     expect((await port.createQuote(clientInput)).quote.subtotalGross.amountMinor).toBe(2000);
+    const split = { ...request, lines: ["hi", "lo", "loose"].map(lineKey => ({
+      lineKey, sku: request.lines[0]!.sku, quantity: 1,
+    })) };
+    const bundlePricing = split.lines.slice(0, 2).map((part, i) => ({
+      ...part, unitGrossMinor: 1000 - i, priceReference: "bundle:pair",
+    }));
+    const { quote } = await port.createServerAuthoritativeQuote(split, { bundlePricing });
+    expect(quote.lines.map(part => part.unitPriceGross.amountMinor)).toEqual([1000, 999, 1000]);
+    expect(quote.subtotalGross.amountMinor).toBe(2999);
+    expect(quote.totalGross.amountMinor).toBe(3049);
+    expect(quote.netTotal.amountMinor + quote.taxTotal.amountMinor).toBe(3049);
+    expect((await port.createQuote({ ...split, ...{ bundlePricing } })).quote.subtotalGross.amountMinor).toBe(3000);
+    await expect(port.createServerAuthoritativeQuote(split, {
+      bundlePricing: bundlePricing.map(part => ({ ...part, quantity: 2 })),
+    })).rejects.toThrow();
+
   });
 
   it("refuses unsafe or incomplete offer allocations instead of using retail as a fallback", async () => {

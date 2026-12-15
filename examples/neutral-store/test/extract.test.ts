@@ -306,6 +306,7 @@ test('settings check names the offer member when zero cadence prevents configura
 
 test('settings list finds starter declarations by customer and operator goals', async () => {
   const goals = [
+    ['virtual bundles', 'offer.bundleSales'],
     ['per-SKU quantity rules', 'subscriptionOffers.deliveryCycles'],
     ['delivery interval', 'subscriptionOffers.deliveryCycles'],
     ['payment retry', 'renewal.retryBackoffHours'],
@@ -333,9 +334,10 @@ test('settings list finds starter declarations by customer and operator goals', 
   }
 });
 
-test('settings show reports the six existing declarations from the selected file', async () => {
+test('settings show reports the selected declarations from the selected file', async () => {
   for (const [configuration, config] of Object.entries(configurations)) {
     const settings = {
+      'offer.bundleSales': config.offer.bundleSales ?? true,
       'offer.freeShippingFromMinor': config.offer.freeShippingFromMinor,
       'offer.subscriptionDiscountBps': config.offer.subscriptionDiscountBps,
       'purchase.reservationMinutes': config.purchase.reservationMinutes,

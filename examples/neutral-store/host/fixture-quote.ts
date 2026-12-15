@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { expandCheckoutBundles, type CheckoutBundleExpansion, type CheckoutBundleOffer } from '@openlup/platform/catalog';
 import { evaluatePromos, evaluatePromotionAdjustmentsV2, promoEligibilityFailure, type PromoEvaluationCart } from '@openlup/core/promo';
 import { ACQUISITION_TERMS_CAPABILITY, calculateIncludedVat, composeCommerceQuoteMoneyV2, planCommerceQuoteMoneyV2, quoteDigest,
   type CommerceQuoteMoneyV2Plan, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
@@ -9,7 +10,7 @@ import { resolveLocale } from '../shared/locales.ts';
 import { evaluateOffer, isRecord, validateCheckoutCart, type OfferEstimate, type OfferResult } from '../shared/offer.ts';
 import { estimateOffer } from '../shared/offer-estimate.ts';
 import { demoAcquisitionPromotion, demoBundlePromotion } from '../shared/quote-config.ts';
-import { makeRenewalSchedule, renewalNotice } from './quote-composition.ts';
+import { projectBundleAllocation, makeRenewalSchedule, renewalNotice } from './quote-composition.ts';
 import { projectStarterQuoteView } from './quote-view.ts';
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -79,17 +80,49 @@ async function exclusiveEvidence(market: string, planned: CommerceQuoteMoneyV2Pl
 // The fixture composes discounts and delivery below, once for the whole basket.
 type FixtureEstimate = Extract<OfferResult, { ok: false }>
   | { ok: true; quote: Omit<OfferEstimate, 'discountMinor' | 'shippingMinor' | 'totalMinor'> };
+function fixtureBundles(config: StoreConfig): CheckoutBundleOffer[] {
+  return (config.offer.bundleOffers ?? []).flatMap(card => card.permittedPurchaseModes.map(mode => {
+    const choice = 'groups' in card.contents ? { pricing: card.contents.pricing, editable: false,
+      groups: card.contents.groups.map(group => ({ quantity: group.quantity, skus: [...group.skus] })) } : undefined;
+    const contents = 'groups' in card.contents
+      ? card.contents.groups.flatMap(group => group.skus.map(sku => ({ sku, quantity: group.quantity })))
+      : card.contents;
+    const components = contents.map(item => ({ ...item, unitPriceMinor: estimateOffer(config, mode, [item]).lines[0]!.unitMinor }));
+    const targetPriceMinor = card.fixtureTargetMinor ?? components.reduce((sum, item) => sum + item.unitPriceMinor * item.quantity, 0);
+    return { code: card.code, title: card.title[config.market.defaultLocale], mode, bundleId: fixtureId(card.code),
+      priceId: fixtureId([card.code, mode, targetPriceMinor]), revision: digest(card), components, targetPriceMinor,
+      ...(choice ? { choice } : {}) };
+  }));
+}
+
 function fixtureEstimate(config: StoreConfig, input: unknown): FixtureEstimate {
   if (!isRecord(input) || input.schemaVersion !== 2) return evaluateOffer(config, input);
   const parsed = validateCheckoutCart(config, input);
   if (!parsed.ok) return parsed;
   const { cart, selection } = parsed;
   if (!selection) return { ok: false, issues: [{ code: 'cart_invalid' }] };
-  const lines = selection.lines.map(line => ({
-    ...estimateOffer(config, line.mode, [line]).lines[0]!, lineKey: line.lineKey, mode: line.mode,
-  }));
+  let expanded: CheckoutBundleExpansion | undefined;
+  if (selection.lines.some(line => line.bundle)) {
+    try { expanded = expandCheckoutBundles({ lines: selection.lines, offers: fixtureBundles(config) }); }
+    catch { return { ok: false, issues: [{ code: 'cart_invalid' }] }; }
+    const demand = new Map<string, number>();
+    for (const item of expanded.lines) {
+      const count = (demand.get(item.sku) ?? 0) + item.quantity;
+      if (count > (config.purchase.stock.quantities[item.sku] ?? 0)) return { ok: false, issues: [{ code: 'purchase_mode_unavailable' }] };
+      demand.set(item.sku, count);
+    }
+  }
+  const physical = expanded?.lines ?? selection.lines.filter(line => !line.bundle);
+  let modeDiscountMinor = 0;
+  const lines = physical.map(line => {
+    const estimate = estimateOffer(config, line.mode, [line]).lines[0]!;
+    modeDiscountMinor += (estimate.baseUnitMinor - estimate.unitMinor) * line.quantity;
+    const allocation = expanded?.bundleAllocations.find(item => item.lineKey === line.lineKey);
+    const unitMinor = expanded?.bundlePricing.find(item => item.lineKey === line.lineKey)?.unitGrossMinor ?? estimate.unitMinor;
+    return { ...estimate, lineKey: line.lineKey, mode: line.mode, ...projectBundleAllocation(allocation),
+      unitMinor, lineMinor: unitMinor * line.quantity };
+  });
   const subtotalMinor = lines.reduce((sum, line) => sum + line.lineMinor, 0);
-  const modeDiscountMinor = lines.reduce((sum, line) => sum + (line.baseUnitMinor - line.unitMinor) * line.quantity, 0);
   if (![subtotalMinor, modeDiscountMinor, ...lines.map(line => line.lineMinor)].every(Number.isSafeInteger)) {
     return { ok: false, issues: [{ code: 'amount_overflow' }] };
   }
@@ -235,7 +268,8 @@ export async function fixtureQuote(config: StoreConfig, cart: unknown, clock: nu
     quote: { ...unsigned, quoteDigest: quoteDigest('commerce.quote.v2', unsigned) },
     expectedTotal: { amountMinor: totalMinor, currency },
     // This marker is reproducible only for a matching scripted quote. It is not a native receipt.
-    quoteAcceptance: purchaseSelection ? `fixture:${digest([purchaseSelection, composed.moneyDigest, renewalSchedule?.revision, termsRevision])}` : null,
+    quoteAcceptance: purchaseSelection ? `fixture:${digest([purchaseSelection, composed.moneyDigest, renewalSchedule?.revision,
+      termsRevision, ...result.quote.lines.flatMap(line => line.bundleRevision ? [line.bundleRevision] : [])])}` : null,
     ...(validUntil !== null ? { validUntil } : {}),
   };
   return {

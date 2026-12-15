@@ -25,7 +25,9 @@ empty copy.
 A published SKU needs one-time selling enabled and a positive one-time price
 in the configured market currency and tax basis to appear. The starter excludes
 a SKU without one-time selling and reports `starter_catalogue_one_time_required`.
-The home and catalogue cards show the one-time amount in either cart mode.
+Ordinary product cards show the one-time amount in either cart mode.
+[Virtual bundle cards](customization.md#offer-a-virtual-bundle) list the
+components or selectable slots. Review the price and purchase mode in the cart.
 The cart and configurator use the server quote for the selected mode.
 The subscription offer must also admit the SKU, quantity and cadence.
 

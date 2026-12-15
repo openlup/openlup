@@ -16,7 +16,7 @@ export function createPostgresCustomerOrderHistoryReadStore(
   const rows = accountRows(executor, options), clientId = options.clientId;
   const { readInvoiceSummaries } = options;
   const orderHeaders = async (predicate: string, values: unknown[], detail = false) => (await rows(`
-    SELECT o.*, cycle.subscription_id FROM owned_orders o
+    SELECT o.*, cycle.subscription_id, public.payment_order_refunds(o.id) AS refunds FROM owned_orders o
     LEFT JOIN public.subscription_cycles cycle ON cycle.id=o.subscription_cycle_id ${predicate}`, values))
     .map(row => header(row, detail));
   const ownedIds = async (ids: string[]) => (await rows("SELECT id FROM owned_orders WHERE id=ANY($3::uuid[])", [ids])).map(row => text(row.id));

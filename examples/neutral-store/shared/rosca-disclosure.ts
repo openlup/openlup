@@ -88,7 +88,7 @@ export function buildRoscaDisclosure(input: {
 
   const items = quote.purchaseSelection?.lines;
   const summary = (mode: 'one_time' | 'subscription') => items?.filter(line => line.mode === mode)
-    .map(line => `${line.sku} × ${line.quantity}`).join(', ');
+    .map(line => `${line.bundle?.code ?? line.sku} × ${line.quantity}`).join(', ');
   const renderedDisclosure = items?.some(line => line.mode === 'one_time')
     ? (pl
       ? `Dziś płacisz ${money(quote.totalMinor)}. Tylko dziś kupujesz ${summary('one_time')}. W każdej dostawie otrzymasz ${summary('subscription')}. `

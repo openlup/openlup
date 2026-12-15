@@ -217,7 +217,9 @@ export function createNativeRenewalCodec(): NativeRenewalCodec {
       assertNativeRenewalCadence(due.cadenceDays);
       const facts = subscriptionRecord(row.purchase_facts);
       if (due.cycle.status !== "correlated") throw new Error("subscription_renewal_cycle_correlation_required");
-      const frozenLines = lines(row.lines);
+      // Inventory terms aggregate demand by SKU. Bundle money and identities
+      // remain positional, including equal-priced shares in different offers.
+      const frozenLines = lines(row.bundle_template == null ? row.lines : subscriptionRecord(row.bundle_template).lines);
       const retained = nativeRetainedTerms(row);
       const pricing = nativeRenewalPrice(row, frozenLines, due.cycle.logicalCycleNumber, retained ?? null);
       const snapshot: RenewalFrozenSnapshot = { subscriptionId: due.subscriptionId, scheduledAt: instant(due.scheduledAt),

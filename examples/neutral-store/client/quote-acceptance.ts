@@ -4,7 +4,7 @@ import { createCheckoutReview, type CheckoutReviewState } from '../shared/checko
 import type { LocaleCopy } from '../shared/locales.ts';
 import { resolveProp65Warning } from '../shared/config.ts';
 import type { OfferQuote } from '../shared/offer.ts';
-import { lineProductLabel, purchaseLabel, selectionMode } from '../shared/cart-draft.ts';
+import { quoteLineLabel, purchaseLabel, selectionMode } from '../shared/cart-draft.ts';
 import type { RoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { isPolish, routes } from '../shared/routes.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
@@ -235,7 +235,7 @@ function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement,
   if (quote.purchaseSelection) {
     summaryNode.prepend(el('ul', {}, ...quote.lines.map(line => el('li', {
       'data-line-key': line.lineKey, 'data-purchase-mode': line.mode,
-    }, `${line.quantity} × ${lineProductLabel(products, line.sku, context.locale)} — ${purchaseLabel(line.mode!, context.locale)} · ${context.money(line.lineMinor)}`))));
+    }, `${line.quantity} × ${quoteLineLabel(products, quote.purchaseSelection, line, context.locale)} — ${purchaseLabel(line.mode!, context.locale)} · ${context.money(line.lineMinor)}`))));
   }
   const warnings = [...new Set(quote.lines
     .map(line => resolveProp65Warning(products.find(item => item.sku === line.sku), context.locale))

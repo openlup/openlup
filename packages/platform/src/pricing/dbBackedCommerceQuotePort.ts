@@ -88,6 +88,14 @@ export function createDbBackedCommerceQuotePort<
       }
       const atTime = now();
       const offer = resolveOneTimeOfferPricing(options?.oneTimeOfferPricing, request, currency, isStrictD1Quote);
+      const bundle = new Map(options?.bundlePricing?.map(line => [line.lineKey, line]));
+      if (options?.bundlePricing && (!isStrictD1Quote || offer || !bundle.size || bundle.size !== options.bundlePricing.length
+        || request.lines.filter(line => line.lineKey && bundle.has(line.lineKey)).length !== bundle.size
+        || options.bundlePricing.some(part => !part.lineKey || !part.priceReference.startsWith("bundle:")
+          || !Number.isSafeInteger(part.unitGrossMinor) || part.unitGrossMinor < 1
+          || !request.lines.some(line => line.lineKey === part.lineKey && line.sku === part.sku && line.quantity === part.quantity)))) {
+        throw invalidOfferPricing();
+      }
       const skuIndex = await buildSkuIndex(quoteCatalogReadPort);
       const pricedLines = await Promise.all(request.lines.map(async (requestLine) => {
         const entry = skuIndex.get(requestLine.sku);
@@ -172,8 +180,13 @@ export function createDbBackedCommerceQuotePort<
           oneTime,
           vatRateBps: lineTaxProfile.vatRateBps,
         });
-        const allocated = offer?.bySku.get(requestLine.sku);
-        const unitPriceGrossMinor = allocated?.unitGrossMinor ?? toGrossMinor(resolved, lineTaxProfile.vatRateBps);
+        const part = requestLine.lineKey === undefined ? undefined : bundle.get(requestLine.lineKey);
+        const allocated = part ?? offer?.bySku.get(requestLine.sku);
+        const reference = toGrossMinor(resolved, lineTaxProfile.vatRateBps);
+        if (part && (strictResolution?.policy || resolved.amountKind !== "gross" || part.unitGrossMinor > reference)) {
+          throw invalidOfferPricing();
+        }
+        const unitPriceGrossMinor = allocated?.unitGrossMinor ?? reference;
         const baseUnitGrossMinor = oneTime ? toGrossMinor(oneTime, lineTaxProfile.vatRateBps) : unitPriceGrossMinor;
         if (allocated && (oneTime?.amountKind !== "gross" || unitPriceGrossMinor > baseUnitGrossMinor
           || !Number.isSafeInteger(baseUnitGrossMinor * requestLine.quantity))) throw invalidOfferPricing();
@@ -183,11 +196,11 @@ export function createDbBackedCommerceQuotePort<
           variant_id: entry.item.variantId,
           line_qty: requestLine.quantity,
           base_unit_price_minor: baseUnitGrossMinor,
-          resolved_unit_price_minor: unitPriceGrossMinor,
+          resolved_unit_price_minor: part ? reference : unitPriceGrossMinor,
           matched_tier_min_qty: resolved.matchedMinQty,
           mode_at_line: modeAtLine,
           mode_resolved_via_fallback: resolved.mode === "any",
-          ...(allocated ? { bundle_allocated_discount_minor: baseUnitGrossMinor * requestLine.quantity - grossMinor } : {}),
+          ...(allocated ? { bundle_allocated_discount_minor: (part ? reference : baseUnitGrossMinor) * requestLine.quantity - grossMinor } : {}),
         }).map((component) => mapPricingComponent(component, "line"));
         const catalogFacts = isStrictD1Quote
           ? catalogFactsForQuoteLine(true, entry.item, resolved, oneTime!, modeAtLine, atTime, currency, unitPriceGrossMinor, grossMinor, toGrossMinor(oneTime!, lineTaxProfile.vatRateBps), strictResolution?.policy, offer?.priceReference)

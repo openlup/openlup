@@ -388,7 +388,7 @@ function purchaseProbe(page: Page, scenario: string, runId: string) {
     const evidence: PurchaseEvidence = {
       client: proofOwnsCheckout(proof) ? 'owned' : 'managed', purchaseMode: 'subscription',
       ...(selection ? { schemaVersion: 2 as const } : {}),
-      lines: selection?.lines ?? value.lines.map(({ sku, quantity }) => ({ sku, quantity })), cadenceDays: value.cadenceDays,
+      lines: value.lines.map(({ sku, quantity, lineKey, mode }) => ({ sku, quantity, ...(lineKey && mode ? { lineKey, mode } : {}) })), cadenceDays: value.cadenceDays,
       currency, quotedMinor: value.totalMinor, displayedMinor: value.totalMinor, consentRequired: true,
     };
     return { evidence, notice: value.renewalNotice, schedule: value.renewalSchedule };

@@ -1,6 +1,6 @@
 import { createPostgresBillingInvoiceStore } from '@openlup/platform/invoicing';
 import type { InvoicePostgresExecutor } from '@openlup/platform/invoicing/postgres';
-import { isPurchaseSelection } from '../shared/offer.ts';
+import { isStoredPurchaseSelection } from '../shared/offer.ts';
 
 /** Authorized local evidence only. No artifact bytes, provider URL
  * or unfiltered error is returned to the operator. Caller owns authorization. */
@@ -54,7 +54,7 @@ export async function readOperatorInvoiceSummary(db: InvoicePostgresExecutor, or
   const invoice = current ?? documents.at(-1) ?? null;
   const failed = invoice?.request?.status === 'failed';
   return { kind: 'found' as const, summary: { orderId,
-    ...(isPurchaseSelection(source.selection) ? { purchaseLines: source.selection.lines } : {}),
+    ...(isStoredPurchaseSelection(source.selection) ? { purchaseLines: source.selection.lines } : {}),
     customerPrincipalRef: source.principal_id,
     status: failed ? 'outbox_failed' : invoice?.status ?? 'missing',
     invoice, documents: documents.map(document => ({ ...document, isCurrent: document === current })),

@@ -54,7 +54,8 @@ export const CURRENCY_LIST_SQL = `
   WHERE currency = $1::text AND status = 'active' AND ($2::text IS NULL OR region_code = $2::text)
     AND valid_from <= $3::timestamptz AND (valid_to IS NULL OR valid_to > $3::timestamptz)`;
 export const FEED_SQL = `
-  SELECT b.id, b.code, b.title, b.fulfillment_mode, p.mode, p.target_price_minor, p.price_list_id, list.currency, list.region_code
+  SELECT b.id, b.code, b.title, b.fulfillment_mode, b.composition_constraint,
+    (extract(epoch from b.updated_at)*1000000)::bigint::text AS revision, p.id AS price_id, p.mode, p.target_price_minor, p.price_list_id, list.currency, list.region_code
   FROM public.catalog_bundles b
   JOIN public.catalog_bundle_prices p ON p.bundle_id = b.id AND p.active
   JOIN public.price_lists list ON list.id = p.price_list_id

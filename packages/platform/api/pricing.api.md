@@ -1494,6 +1494,8 @@ export interface CommerceMoney {
     currency: CommerceCurrency;
 }
 export interface CartLineInput {
+    /** Stable physical source key for a server-expanded basket. @experimental */
+    lineKey?: string;
     sku: string;
     quantity: number;
     variantId?: string;
@@ -2982,6 +2984,14 @@ export interface CreateQuoteOptions {
     pricingPolicy?: PricingPolicySnapshot;
     /** Resolved and authorized by the host, outside the public quote request. */
     oneTimeOfferPricing?: OneTimeOfferPricing;
+    /** Server allocations from resolveCheckoutBundles. Never copy from buyer input. @experimental */
+    bundlePricing?: readonly {
+        lineKey: string;
+        sku: string;
+        quantity: number;
+        unitGrossMinor: number;
+        priceReference: string;
+    }[];
 }
 export interface CommerceQuotePort<Request = CreateQuoteRequest, Response = CreateQuoteResponse> {
     createQuote(request: Request, options?: CreateQuoteOptions): Promise<Response>;

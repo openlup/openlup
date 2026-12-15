@@ -1,3 +1,4 @@
+import { bundleChoices, bundleSlots, lineProductLabel } from '../../shared/cart-draft.ts';
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PackageEditPreview } from '@openlup/platform/subscriptions/contracts';
 import type { EditorCandidate, EditorSubscription } from '../../shared/subscription-edit.ts';
@@ -127,6 +128,7 @@ export function classicEditorPage(context: PageContext): HTMLElement {
     try {
       const found = (await editorAccount()).find(item => item.subscriptionId === id && item.offerVersion === 'classic');
       if (!found) throw new Error('subscription_unavailable');
+      if (found.bundles) return replaceEditor(root, bundleEditor(context, found));
       subscription = found; baseline = classicDraft(found); draft = structuredClone(baseline); render();
       try {
         const result = await editorAction('subscription.catalog',{ subscriptionRef: id,mode: 'classic' });
@@ -138,4 +140,68 @@ export function classicEditorPage(context: PageContext): HTMLElement {
       caught instanceof Error ? notice(context,caught.message) : text(context,'unavailable')),link(text(context,'close'),routes.account[context.locale])); }
   })();
   return root;
+}
+
+function bundleEditor(context: PageContext, subscription: EditorSubscription): HTMLElement {
+  const page = el('section', { class: 'panel' }, el('h1', {}, text(context, 'proposedPackage')),
+    el('p', {}, text(context, 'nextCycle', { date: date(context, subscription.nextCycleAt) })));
+  const current = subscription.recurringTotal;
+  if (!subscription.canEditUpcomingPackage || !current) {
+    page.append(el('p', { role: 'alert' }, notice(context, subscription.editBlockedReason ?? 'unavailable')));
+  } else for (const bundle of subscription.bundles ?? []) {
+    const card = context.config.offer.bundleOffers?.find(item => item.code === bundle.code);
+    const title = card?.title[context.locale] ?? bundle.code;
+    const group = el('fieldset', {}, el('legend', {}, `${bundle.quantity} × ${title}`));
+    page.append(group);
+    if (!card || !bundle.editable || !('groups' in card.contents)) {
+      for (const choice of bundle.choices) group.append(el('p', {},
+        `${choice.quantity} × ${lineProductLabel(context.catalogueProducts, choice.sku, context.locale)}`));
+      continue;
+    }
+    const remaining = new Map(bundle.choices.map(item => [item.sku, item.quantity]));
+    const slots = bundleSlots(card).map((allowed, index) => {
+      const currentSku = allowed.find(sku => remaining.get(sku));
+      if (!currentSku) throw new Error('subscription_edit_stale_template');
+      remaining.set(currentSku, remaining.get(currentSku)! - 1);
+      const slot = el('select', { 'aria-label': `${title} · ${index + 1}` }, ...allowed.map(sku =>
+        el('option', { value: sku, selected: sku === currentSku }, lineProductLabel(context.catalogueProducts, sku, context.locale))));
+      group.append(slot);
+      return slot;
+    });
+    const output = el('div', { role: 'status' });
+    const review = control(text(context, 'review'), async () => {
+      const request = { subscriptionId: subscription.subscriptionId, expectedTemplateVersion: subscription.templateVersion,
+        action: 'edit_checkout_bundle', bundleLineKey: bundle.lineKey, choices: bundleChoices(slots.map(slot => slot.value)) };
+      group.disabled = true;
+      output.replaceChildren();
+      try {
+        const { quoteAcceptance, newTotal } = await editorAction('subscription.preview', { request }) as {
+          quoteAcceptance: string; newTotal: typeof current };
+        const identity = key('bundle-edit');
+        const confirm = control(text(context, 'confirm'), async () => {
+          group.disabled = true;
+          try {
+            await editorAction('subscription.command', { request: { ...request, quoteAcceptance } }, identity);
+            context.navigate(`${routes.account[context.locale]}?packageSaved=1`);
+          } catch {
+            group.disabled = false;
+            output.append(el('p', { role: 'alert' }, text(context, 'saveFailed')));
+          }
+        });
+        output.append(quoteRows(context, current, newTotal, { ...newTotal, amountMinor: newTotal.amountMinor - current.amountMinor }), confirm);
+      } catch {
+        output.append(el('p', { role: 'alert' }, text(context, 'pricingFailed')));
+      } finally { group.disabled = false; }
+    });
+    const original = slots.map(slot => slot.value);
+    const change = () => {
+      output.replaceChildren();
+      review.disabled = slots.every((slot, i) => slot.value === original[i]);
+    };
+    for (const slot of slots) slot.addEventListener('change', change);
+    change();
+    group.append(review, output);
+  }
+  page.append(link(text(context, 'close'), routes.account[context.locale]));
+  return page;
 }

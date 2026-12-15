@@ -293,6 +293,8 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261207140009_job_run_ledger_prune.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/20261207140009_job_run_ledger_prune.sql) |
 | [`20261207140010_platform_runtime_identity.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/20261207140010_platform_runtime_identity.sql) |
 | [`20261207140011_checkout_purchase_selection.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/20261207140011_checkout_purchase_selection.sql) |
+| [`20261207140012_checkout_bundles.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/20261207140012_checkout_bundles.sql) |
+| [`20261207140013_order_refunds.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/20261207140013_order_refunds.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.13.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |

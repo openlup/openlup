@@ -2010,6 +2010,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/bundle-editor.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/catalogue-media.ts",
       "class": "public-output"
     },
@@ -5347,6 +5351,10 @@
     },
     {
       "path": "packages/platform/src/catalog/catalogStorefrontPage.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/catalog/checkoutBundles.ts",
       "class": "public-output"
     },
     {
@@ -9026,6 +9034,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/postgresOrderRefunds.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/payments/postgresPaymentMethods.ts",
       "class": "public-output"
     },
@@ -10851,6 +10863,10 @@
     },
     {
       "path": "packages/platform/test/catalog/catalogReadsBatching.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/catalog/checkoutBundles.test.ts",
       "class": "public-output"
     },
     {
@@ -31910,7 +31926,19 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/checkoutBundleFixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/checkoutBundles.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/checkoutInlineRecovery.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/checkoutOrderRefunds.ts",
       "class": "public-output"
     },
     {

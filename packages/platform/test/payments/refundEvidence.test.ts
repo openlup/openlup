@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createPostgresOrderRefunds } from "../../src/payments/postgresOrderRefunds.js";
 import { createVerifiedPaymentIngress } from "@openlup/platform/payments";
 import type { PaymentRefundObservation, RefundEvidencePolicy, VerifiedPaymentEvidence } from "@openlup/platform/payments/contracts";
 
@@ -23,6 +24,44 @@ async function deliver(refund: PaymentRefundObservation | undefined, policy?: Re
   }).receive(deliveryInput);
   return { ingest, apply, result };
 }
+
+describe("outbound refund evidence", () => {
+  it("keeps indeterminate refusals and mismatched acknowledgements unknown without recording acceptance or release", async () => {
+    const capabilities = { providerKind: "provider-a", supportedCurrencies: ["XXX"],
+      refundCreate: "supported", refundObservation: "supported" } as const;
+    const command = { orderId: "order", idempotencyKey: "customer-request", target: { kind: "remaining" } } as const;
+    const held = { ...original, dispatch: true, id: "44444444-4444-4444-8444-444444444444", status: "unknown",
+      fromMinor: 0, evidenceId: null, replayed: false, providerPaymentRef: "charge", positions: [
+        { sourceOrdinal: 1, lineKey: "line", quantity: 1, amountMinor: 9000, vatRateBps: 0, netDeltaMinor: -9000, taxDeltaMinor: 0 },
+      ] };
+    for (const result of [
+      { kind: "refused" as const, refusal: { code: "indeterminate" as const, hints: [] } },
+      { kind: "accepted" as const, providerRefundRef: "unrelated", status: "succeeded" as const, money: { ...original, currency: "XTS" } },
+      { kind: "accepted" as const, providerRefundRef: "unrelated", status: "pending" as const, money: { ...original, amountMinor: 1 } },
+      { kind: "accepted" as const, providerRefundRef: " ", status: "succeeded" as const, money: original },
+    ]) {
+      const query = vi.fn(async () => ({ rows: [{ result: held }] }));
+      const createRefund = vi.fn(async () => result);
+      const port = createPostgresOrderRefunds({ db: { query }, adapter: { capabilities, createRefund } });
+      expect(await port.request(command)).toMatchObject({ status: "unknown", correction: null });
+      expect(createRefund).toHaveBeenCalledWith({ providerIdempotencyKey: held.id, providerPaymentRef: "charge", money: original });
+      expect(query).toHaveBeenCalledTimes(1);
+    }
+    const query = vi.fn();
+    const disabled = createPostgresOrderRefunds({ db: { query }, adapter: { capabilities: { ...capabilities, refundObservation: "unsupported" } } });
+    expect(await disabled.request(command)).toEqual({ status: "unsupported" });
+    await expect(disabled.recordExternal({ ...command, providerEventId: "external" })).rejects.toThrow("payment_refund_observation_unsupported");
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("keeps the adapter-confirmed idempotency key alongside the verified delta for dispatch recovery", async () => {
+    const refund = { ...snapshot(2100), kind: "event-delta" as const };
+    const f = await deliver(refund, undefined, { providerAuditPayload: { refundIdempotencyKey: "confirmed-key" } });
+    expect(f.ingest.mock.calls[0][0]).toMatchObject({ rawPayload: {
+      refundIdempotencyKey: "confirmed-key", openlupEvidence: { refund },
+    } });
+  });
+});
 
 describe("refund truth witnesses and evidence policy", () => {
   it.each([[9000, "refunded"], [2100, "partially_refunded"]] as const)(

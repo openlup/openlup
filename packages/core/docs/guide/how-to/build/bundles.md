@@ -65,3 +65,123 @@ an unsupported fulfillment mode with `fulfillment_mode_unsupported`, an empty
 composition with `composition_required_to_sell`, and a missing active price with
 `price_required_to_sell`. Fix the named prerequisite before submitting another
 command. Transport responses and route mounting remain application-owned.
+
+## Sell a virtual bundle
+
+Use a normal SKU for a prepacked product with its own inventory. For a virtual
+bundle, publish the physical SKUs and configure their active gross prices
+for each supported purchase mode in the same effective price list. A matching
+`any` entry can cover both modes. A subscription price derived only from a
+discount policy cannot price a bundle. Set an active bundle target price
+and activate the bundle. Keep the target entry even for sum pricing. It
+identifies which price list and purchase mode admit the offer.
+
+Use an empty composition constraint for fixed contents. For a configurable
+box, store this versioned constraint with the bundle. Every component
+belongs to one group. Set each component quantity to the maximum number of
+that SKU allowed in one box.
+
+```json
+{
+  "kind": "choice",
+  "version": 1,
+  "data": {
+    "groups": [
+      { "quantity": 2, "skus": ["RED", "BLUE"] },
+      { "quantity": 4, "skus": ["SMALL", "LARGE"] }
+    ],
+    "pricing": "fixed",
+    "editable": true
+  }
+}
+```
+
+In a tax-inclusive starter with sandbox payments, disable introductory
+offers and set `offer.purchaseSelectionVersion` to `2`. Add a card to
+`offer.bundleOffers` in the store configuration. Use the same groups and
+pricing as the catalogue. Both starter clients use these cards.
+
+```ts
+const card = {
+  code: "BOX6",
+  title: { en: "Choose six", pl: "Wybierz sześć" },
+  permittedPurchaseModes: ["one_time", "subscription"],
+  contents: {
+    groups: [
+      { quantity: 2, skus: ["RED", "BLUE"] },
+      { quantity: 4, skus: ["SMALL", "LARGE"] }
+    ],
+    pricing: "fixed"
+  }
+} as const;
+```
+
+Use `contents: [{ sku: "RED", quantity: 2 }]` for fixed contents and omit
+`choices` on that purchase line. Set `pricing` to `sum` in the rule and
+card to charge the selected components at their current prices. The card
+controls presentation. The server resolves the composition and price
+again when the buyer confirms.
+
+For a recurring box and a single extra, send these lines in the
+[v2 cart](../../concepts/checkout.md#try-two-purchase-modes-in-one-sandbox-order)
+with a supported cadence. Use your own SKUs and unique line keys.
+
+```json
+[
+  { "lineKey": "box", "quantity": 1, "mode": "subscription",
+    "bundle": { "code": "BOX6", "choices": [
+      { "sku": "RED", "quantity": 2 }, { "sku": "LARGE", "quantity": 4 }
+    ] } },
+  { "lineKey": "extra", "mode": "one_time", "sku": "RED", "quantity": 1 }
+]
+```
+
+For a custom host, call `resolveCheckoutBundles` from
+`@openlup/platform/catalog` with the buyer's lines, market, time and the
+`readInstalled` function from `createPostgresStockAvailability` as
+`readStock`. Use the expanded lines in order, preserving each key and mapping
+`mode` to `modeAtLine`. Pass `bundlePricing` as a server quote option.
+Keep the physical `purchaseSelection`, original `bundleSelection` and
+`bundleAllocations` in the trusted quote context. Bind them to acceptance.
+Reserve only the physical items. Reuse the accepted snapshot for retries.
+Nested bundles and more than 50 expanded lines are refused.
+
+Each box priced at 77.99 for two equal units gets one 39.00 line and one
+38.99 line. Match each payment share by its original position. Group the
+positions by `bundleLineKey` and `bundleIndex` for one complete box.
+A loose copy of the same SKU has a separate line.
+
+## Change a future box
+
+Install both migrations and upgrade renewal workers before enabling sales.
+The account editor uses `subscription.preview` with action
+`edit_checkout_bundle`, subscription ID, expected template version, bundle
+line key and new choices. Show the proposed total and send the returned
+`quoteAcceptance` with the same request to `subscription.command`. Retain
+the command key until the result is known. A swap needs confirmation even
+if the amount stays the same. A change to a line with multiple copies
+applies to all copies. A frozen cycle cannot be edited.
+
+Set `offer.bundleSales` to `false` to stop new sales. Keep the cards,
+catalogue, payment reconciliation and workers for accepted purchases and
+edits. Archived offers can continue to renew from retained terms. They
+cannot supply a new quote. Existing governed catalogue agreements remain
+read-only in this editor.
+
+## Refund paid components
+
+Bind `createPostgresOrderRefunds` from `@openlup/platform/payments` to an
+auto-committing executor and an adapter. Authorize the operator first.
+For a paid tax-inclusive native v2 order, call `request` with the order ID,
+a stable idempotency key and `target: { kind: "lines", lines: [{ sourceOrdinal: 1, quantity: 1 }] }`.
+Positions start at one. Use `{ kind: "remaining" }` to close the balance
+including any remaining delivery charge. The server uses paid shares after
+discounts and subtracts settled and reserved amounts.
+
+A dispatch requires both refund creation and observation. On an unknown
+outcome, keep the reservation. Reconcile only after verified provider
+ingress identifies the operation. For a lost response the provider audit
+payload must bind `refundIdempotencyKey` to the held receipt ID. Use
+`recordExternal` to assign a verified external refund before requesting
+another payout. Only a settled receipt provides a tax correction. The host
+posts it once and confirms any physical return separately.

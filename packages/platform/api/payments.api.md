@@ -498,6 +498,8 @@ export { DEFAULT_PAYMENT_METHOD_EXPIRY_WARNING_DAYS, validatePaymentMethodExpiry
 export type { PaymentMethodExpiryWarningDaysPolicy } from "./methodExpiryWarningPolicy.js";
 export { DEFAULT_PAYMENT_DECLINE_NOTICE_DELAY_MINUTES, DEFAULT_PAYMENT_DECLINE_LINK_LIFETIME_HOURS, validatePaymentDeclineNoticeTiming, installPaymentDeclineNoticeTimingPolicy, readPaymentDeclineNoticeTimingOverride, readPaymentDeclineNoticeTimingPolicy, } from "./declineNoticeTimingPolicy.js";
 export type { PaymentDeclineNoticeTimingPolicy } from "./declineNoticeTimingPolicy.js";
+export { createPostgresOrderRefunds } from "./postgresOrderRefunds.js";
+export type { OrderRefundCommand, OrderRefundTarget, OrderRefundPosition, OrderRefundSummary, OrderRefundReceipt, PostgresOrderRefunds } from "./postgresOrderRefunds.js";
 ```
 ## dist/payments/methodExpiryWarningPolicy.d.ts
 
@@ -821,6 +823,98 @@ export declare function createPostgresPaymentMethodSetup(db: PaymentProviderExec
         readonly reason: "subscription_not_owned_or_missing";
     }>;
 };
+```
+## dist/payments/postgresOrderRefunds.d.ts
+
+```ts
+import type { PaymentAdapter } from "./contracts/adapter.js";
+import type { PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
+export type OrderRefundTarget = {
+    kind: "remaining";
+} | {
+    kind: "lines";
+    lines: readonly {
+        sourceOrdinal: number;
+        quantity: number;
+    }[];
+};
+export interface OrderRefundCommand {
+    orderId: string;
+    idempotencyKey: string;
+    target: OrderRefundTarget;
+}
+export interface OrderRefundPosition {
+    /** One-based source line. Zero is reserved for delivery VAT buckets. */
+    sourceOrdinal: number;
+    lineKey: string;
+    quantity: number;
+    amountMinor: number;
+    vatRateBps: number;
+    netDeltaMinor: number;
+    taxDeltaMinor: number;
+}
+export interface OrderRefundSummary {
+    status: "pending" | "unknown" | "settled";
+    currency: string;
+    amountMinor: number;
+    positions: OrderRefundPosition[];
+}
+export interface OrderRefundReceipt extends Omit<OrderRefundSummary, "status"> {
+    id: string;
+    status: OrderRefundSummary["status"] | "refused";
+    replayed: boolean;
+    /** Only settled refunds have a tax correction. The host owns posting and recovery. */
+    correction: {
+        currency: string;
+        fromMinor: number;
+        toMinor: number;
+        refundEvidenceRef: string;
+        reversalRef: string;
+        positions: {
+            originalPositionRef: string;
+            netDeltaMinor: number;
+            taxDeltaMinor: number;
+            feeDeltaMinor: 0;
+        }[];
+    } | null;
+}
+type Key = Pick<OrderRefundCommand, "orderId" | "idempotencyKey">;
+type RefundAdapter = Pick<PaymentAdapter, "createRefund"> & {
+    capabilities: Pick<PaymentAdapter["capabilities"], "providerKind" | "supportedCurrencies" | "refundCreate" | "refundObservation">;
+};
+export interface PostgresOrderRefunds {
+    request(input: OrderRefundCommand): Promise<OrderRefundReceipt | {
+        status: "unsupported";
+    }>;
+    /** Unknown dispatches require the provider-confirmed key as verified providerAuditPayload.refundIdempotencyKey. */
+    reconcile(input: Key & {
+        providerEventId: string;
+        providerRefundRef: string;
+    }): Promise<OrderRefundReceipt>;
+    /** Assign verified externally initiated money. Never dispatches a refund. */
+    recordExternal(input: OrderRefundCommand & {
+        providerEventId: string;
+    }): Promise<OrderRefundReceipt>;
+    forAccount(input: {
+        principalId: string;
+        clientId: string;
+        orderId: string;
+    }): Promise<OrderRefundSummary[] | null>;
+    forOperator(input: {
+        orderId: string;
+    }): Promise<OrderRefundSummary[] | null>;
+}
+/**
+ * Bind an auto-committing executor. Never wrap dispatch in a caller transaction.
+ * Authorize operator commands/readback in the host and pass verified account IDs only.
+ * A reservation commits before the only call to createRefund. Even "succeeded"
+ * awaits verified ingress and explicit reconciliation against the same operation.
+ */
+export declare function createPostgresOrderRefunds({ db, adapter }: {
+    db: PaymentProviderExecutor;
+    adapter: RefundAdapter;
+}): PostgresOrderRefunds;
+export {};
 ```
 ## dist/payments/postgresPaymentMethods.d.ts
 

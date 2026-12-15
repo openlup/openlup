@@ -208,7 +208,7 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Enter checkout promotion codes | Nonempty promotion-code input is rejected. | `starter_promotion_codes_unsupported` |
 | Publish a catalogue draft from the operator UI | The button displays a local refusal. Use the [operator API to prepare, approve and publish a saved version 3 draft](../how-to/build/customize-the-starter.md#publish-a-saved-catalogue-draft). | `starter_catalog_publication_unavailable` |
 | Evaluate a promotion with line targeting | `line_with_variant` and `line_with_category` are stored. The Core promotion evaluator calculates each kind as `order_total`. | — |
-| Purchase an activated bundle | Activation does not make a bundle available to this storefront or checkout. | —; no purchase control |
+| Purchase an activated bundle | Opt in to v2 and [configure a card](../how-to/build/bundles.md#sell-a-virtual-bundle) for an eligible virtual bundle. | `purchase_mode_unavailable` |
 | Buy a published SKU | The native starter can complete an eligible one-time checkout. Publication alone grants neither subscription eligibility nor authority to recreate an expired order. See [published starter catalogue limits](#published-starter-catalogue-limits). | `catalog_admission_quote_authority_required` when the required purchase authority is missing |
 | List a published SKU without one-time sellability | The starter lists only SKUs sellable for one-time purchase. Enable that mode through the catalogue workflow, then reread the SKU. | `starter_catalogue_one_time_required` |
 | Use lot traceability, locations or stock movements | The starter supplies none of these inventory facilities. The limits-page action refuses. | `starter_inventory_traceability_unavailable` |
@@ -673,12 +673,11 @@ a live payment integration.
 
 ## Sell bundles or a configurable box
 
-A published bundle definition does not enable bundle checkout. To sell
-several items together in the starter, let the buyer configure a box of
-ordinary eligible SKUs in one mode. Use the [configurator](../how-to/build/own-the-client.md#quiz-to-cart-without-replacing-the-buyers-selection)
-and review each line. If you need a bundle price, component stock allocation
-or coordinated returns, verify those capabilities before advertising a
-bundle. Sending a bundle identifier in a v1 cart cannot activate them.
+Use [virtual bundles](../how-to/build/bundles.md#sell-a-virtual-bundle) for a
+priced kit or a constrained choice of physical SKUs. Enable the card in a
+tax-inclusive v2 sandbox with explicit prices. A subscription bundle
+requires introductory offers to be off. The v1 [configurator](../how-to/build/own-the-client.md#quiz-to-cart-without-replacing-the-buyers-selection)
+can still select ordinary SKUs in one mode. It cannot accept a bundle code.
 
 ## Published starter catalogue limits
 

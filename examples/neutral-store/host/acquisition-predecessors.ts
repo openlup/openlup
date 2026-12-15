@@ -11,7 +11,7 @@ import { activateNativePurchaseWithRenewal, createPostgresNativeCheckoutSubscrip
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { parseShippingTerms, resolveThresholdShipping, type ShippingTerms } from '@openlup/platform/shipping';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
-import { isPurchaseSelection, type PurchaseSelection } from '../shared/offer.ts';
+import { isStoredPurchaseSelection, type PurchaseSelection } from '../shared/offer.ts';
 import { MAX_DISCLOSURE_BYTES, ROSCA_DISCLOSURE_VERSION_PREFIX, utf8ByteLength } from '../shared/rosca-disclosure.ts';
 
 type AcceptedQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
@@ -22,7 +22,7 @@ function acceptedPurchaseSelection(snapshot: AcceptedQuoteSnapshot): PurchaseSel
   const context = quote.context as { purchaseSelection?: unknown; mode?: string; cadenceDays?: number | null } | undefined;
   if (!context || !Object.hasOwn(context, 'purchaseSelection')) return;
   const selection = context.purchaseSelection;
-  if (!isPurchaseSelection(selection)
+  if (!isStoredPurchaseSelection(selection)
     || context.mode !== (selection.subscription ? 'subscription' : 'one_time')
     || (context.cadenceDays ?? null) !== (selection.subscription?.cadenceDays ?? null)
     || selection.lines.length !== quote.lines.length
@@ -135,16 +135,18 @@ function disclosureIssue(disclosure: StoredTermsDisclosure | null, pricingMode: 
 
 // The caller has already authorized the paid order. Keep the token response
 // minimal and never return quote metadata, customer details or payment data.
-export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string) {
+export async function paidOrderState(db: NativeCheckoutQuery, orderRef: string, operatorDetail = false) {
   const { rows: [order] } = await db.query(`SELECT (
       SELECT a.id FROM public.subscription_activations a
       LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id=a.subscription_id
       WHERE a.order_id=o.id AND a.state IN ('provisional','active') AND t.subscription_id IS NULL
     ) AS id, o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' AS selection
+      ${operatorDetail ? ', public.payment_order_refunds(o.id) AS refunds' : ''}
     FROM public.commerce_orders o WHERE o.id=$1::uuid`, [orderRef]);
   return {
     ...(order?.id ? { activationPending: true as const } : {}),
-    ...(isPurchaseSelection(order?.selection) ? { purchaseLines: order.selection.lines } : {}),
+    ...(operatorDetail && Array.isArray(order?.refunds) ? { refunds: order.refunds } : {}),
+    ...(isStoredPurchaseSelection(order?.selection) ? { purchaseLines: order.selection.lines } : {}),
   };
 }
 

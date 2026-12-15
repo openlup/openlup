@@ -18,7 +18,7 @@ import type { OrderPaidLinesPort,
   OrderRecipientPort, TransactionalEmailPort } from '@openlup/platform/commerce';
 import type { CommerceEmailRuntime } from '@openlup/platform/commerce/server';
 import { resolveProp65Warning, type StoreConfig, type Locale } from '../shared/config.ts';
-import { isPurchaseSelection, purchaseLabel } from '../shared/offer.ts';
+import { isStoredPurchaseSelection, purchaseLabel } from '../shared/offer.ts';
 import { assertRenewalConfig } from '../shared/renewal-config.ts';
 import { composeSizedPaidEmailNote } from './editor-mail.ts';
 import { createPaidMailArtifacts, paidMailKey } from './paid-mail-artifact.ts';
@@ -131,7 +131,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
         ? (record(cycleSnapshot.orderSnapshot).lines as unknown[]) : [];
       const snapshots = Array.isArray(draft.lines) ? draft.lines : [];
       const selection = record(draft.context).purchaseSelection;
-      const accepted = isPurchaseSelection(selection) ? selection.lines : undefined;
+      const accepted = isStoredPurchaseSelection(selection) ? selection.lines : undefined;
       const locale = resolveLocale(accepted ? text(order.country) : null);
       const lines = rows.map(row => {
         const index = Number(row.source_line_ordinal ?? row.line_ordinal) - 1;

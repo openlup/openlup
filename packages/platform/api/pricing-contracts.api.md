@@ -296,6 +296,8 @@ export interface CommerceMoney {
     currency: CommerceCurrency;
 }
 export interface CartLineInput {
+    /** Stable physical source key for a server-expanded basket. @experimental */
+    lineKey?: string;
     sku: string;
     quantity: number;
     variantId?: string;

@@ -1,5 +1,5 @@
-import type { Locale, StoreConfig } from './config.ts';
-import { checkoutSubscriptionOfferVersion, emptyCart, parseCart, parseCheckoutCart, validateCart, type CheckoutSelection, type PurchaseSelection } from './offer.ts';
+import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
+import { bundleContents, checkoutSubscriptionOfferVersion, emptyCart, parseCart, parseCheckoutCart, validateCart, type CartLine, type CheckoutSelection, type OfferQuote, type PurchaseSelection } from './offer.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { browserIdentifierUnavailable, createBrowserIdentifier } from './transport.ts';
 
@@ -110,13 +110,14 @@ export function withPlan(config: StoreConfig, lines: Line[], cadence?: number | 
 /** A mode change preserves identity. Adding another unit in a different mode creates a separate line. */
 export function lineActions(config: StoreConfig, cart: PurchaseSelection, line: Line, product?: StarterCatalogueItem) {
   const other: Line['mode'] = line.mode === 'subscription' ? 'one_time' : 'subscription';
-  const existing = cart.lines.find(item => item.sku === line.sku && item.mode === other);
+  const card = line.bundle && bundleCards(config).find(item => item.code === line.bundle.code);
+  const existing = !line.bundle ? cart.lines.find(item => item.sku === line.sku && item.mode === other) : undefined;
   const cadence = cart.subscription?.cadenceDays;
-  const canChange = product?.permittedPurchaseModes.includes(other) === true;
+  const canChange = (card ?? product)?.permittedPurchaseModes.includes(other) === true;
   return {
     other, canChange,
     canAdd: canChange && !existing,
-    add: () => withPlan(config, [...cart.lines, { sku: line.sku, lineKey: newLineKey(), mode: other,
+    add: () => withPlan(config, [...cart.lines, { ...line, lineKey: newLineKey(), mode: other,
       quantity: product?.minQuantity ?? 1 }], cadence),
     change: () => withPlan(config, cart.lines.flatMap(item => {
       if (item.lineKey === existing?.lineKey) return [{ ...item, quantity: item.quantity + line.quantity }];
@@ -130,6 +131,47 @@ export function removeCartLine(config: StoreConfig, cart: CheckoutSelection, key
   if (cart.lines.length === 1) return emptyCart(config);
   if (cart.schemaVersion === 1) return { ...cart, lines: cart.lines.filter(line => line.sku !== key) };
   return withPlan(config, cart.lines.filter(line => line.lineKey !== key), cart.subscription?.cadenceDays);
+}
+
+export function bundleCards(config: StoreConfig): readonly BundleCard[] {
+  if (config.offer.bundleSales === false || config.offer.purchaseSelectionVersion !== 2 || config.purchase.taxBasis === 'tax_exclusive') return [];
+  const cards = config.offer.bundleOffers ?? [];
+  if (!config.quote.acquisition.enabled) return cards;
+  return cards.filter(card => card.permittedPurchaseModes.includes('one_time'))
+    .map(card => ({ ...card, permittedPurchaseModes: ['one_time'] }));
+}
+
+/** Each select represents one slot. Equal SKUs become one choice with a quantity. */
+export function bundleSlots(card: BundleCard) {
+  return 'groups' in card.contents
+    ? card.contents.groups.flatMap(group => Array.from({ length: group.quantity }, () => group.skus)) : [];
+}
+
+export function bundleChoices(slots: readonly string[]) {
+  const choices: CartLine[] = [];
+  for (const sku of slots) {
+    const item = choices.find(line => line.sku === sku);
+    if (item) item.quantity++;
+    else choices.push({ sku, quantity: 1 });
+  }
+  return choices;
+}
+
+export function addBundle(config: StoreConfig, cart: CheckoutSelection, card: BundleCard,
+  mode: PurchaseMode, slots: readonly string[]): PurchaseSelection | undefined {
+  const choices = bundleChoices(slots);
+  const bundle = { code: card.code, ...(choices.length ? { choices } : {}) };
+  if (!bundleCards(config).some(item => item.code === card.code && item.permittedPurchaseModes.includes(mode))
+    || !bundleContents(card, bundle)) return;
+  const current = editableCart(config, cart);
+  const lines = current.schemaVersion === 2 ? current.lines : [];
+  return withPlan(config, [...lines, { bundle, mode, quantity: 1, lineKey: newLineKey() }], selectionCadence(current));
+}
+
+export function selectionLineLabel(products: readonly StarterCatalogueItem[], line: CartLine | Line, locale: Locale) {
+  if (!('bundle' in line) || !line.bundle) return lineProductLabel(products, line.sku, locale);
+  const names = line.bundle.choices?.map(choice => `${choice.quantity} × ${lineProductLabel(products, choice.sku, locale)}`);
+  return [line.bundle.code, ...(names ?? [])].join(' · ');
 }
 
 export function addProduct(config: StoreConfig, cart: CheckoutSelection, product: StarterCatalogueItem, quantity: number) {
@@ -149,6 +191,13 @@ export function addProduct(config: StoreConfig, cart: CheckoutSelection, product
   if (previous) previous.quantity += quantity;
   else cart.lines.push({ sku, quantity });
   return cart;
+}
+
+export function quoteLineLabel(products: readonly StarterCatalogueItem[], selection: PurchaseSelection | undefined,
+  line: OfferQuote['lines'][number], locale: Locale) {
+  const name = lineProductLabel(products, line.sku, locale);
+  const parent = selection?.lines.find(item => item.lineKey === line.bundleLineKey);
+  return parent?.bundle ? `${parent.bundle.code} #${line.bundleIndex} · ${name}` : name;
 }
 
 export function lineProductLabel(products: readonly StarterCatalogueItem[], sku: string, locale: Locale): string {

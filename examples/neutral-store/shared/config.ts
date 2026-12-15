@@ -39,6 +39,19 @@ export function isValidMarketTimeZone(timeZone: string): boolean {
 
 export type PurchaseMode = 'one_time' | 'subscription';
 
+export interface BundleCard {
+  code: string;
+  title: Localized;
+  permittedPurchaseModes: readonly PurchaseMode[];
+  /** A fixed composition or groups of alternatives. Native pricing and availability always come from the server. */
+  contents: readonly { sku: string; quantity: number }[] | {
+    groups: readonly { quantity: number; skus: readonly string[] }[];
+    pricing: 'fixed' | 'sum';
+  };
+  /** Optional price for the scripted preview only. Ignored by native checkout. */
+  fixtureTargetMinor?: number;
+}
+
 export interface Product extends SellableCatalogItem {
   physical: SeedPhysical;
   slug: string;
@@ -140,6 +153,9 @@ export interface StoreConfig {
   offer: {
     /** Select v2 only for stores with native per-line order and renewal support. */
     purchaseSelectionVersion?: 2;
+    bundleOffers?: readonly BundleCard[];
+    /** Close only fresh bundle sales. Existing orders and recurring contracts keep their terms. */
+    bundleSales?: boolean;
     layout: 'cards' | 'list';
     products: readonly Product[];
     minUnits: number;
@@ -313,6 +329,22 @@ export function assertConfig(config: StoreConfig): void {
     }
     seen.add(product.sku);
     slugs.add(product.slug);
+  }
+  if (offer.bundleSales !== undefined && typeof offer.bundleSales !== 'boolean') throw starterDiagnostic('starter_configuration_invalid');
+  const cards = new Set<string>();
+  for (const card of offer.bundleOffers ?? []) {
+    const groups = 'groups' in card.contents ? card.contents.groups
+      : card.contents.map(({ sku, quantity }) => ({ quantity, skus: [sku] }));
+    const skus = groups.flatMap(group => group.skus);
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(card.code) || cards.has(card.code)
+      || !groups.length || groups.some(group => !group.skus.length || !Number.isSafeInteger(group.quantity) || group.quantity < 1)
+      || groups.reduce((sum, group) => sum + group.quantity, 0) > offer.maxUnits
+      || !card.permittedPurchaseModes.length || card.permittedPurchaseModes.some(mode => !['one_time', 'subscription'].includes(mode))
+      || skus.length !== new Set(skus).size || skus.some(sku => !seen.has(sku))
+      || (card.fixtureTargetMinor !== undefined && (!Number.isSafeInteger(card.fixtureTargetMinor) || card.fixtureTargetMinor < 1))) {
+      throw starterDiagnostic('starter_product_invalid');
+    }
+    cards.add(card.code);
   }
   if (Object.keys(purchase.stock.quantities).some(sku => !seen.has(sku))) throw starterDiagnostic('starter_purchase_configuration_invalid');
 }

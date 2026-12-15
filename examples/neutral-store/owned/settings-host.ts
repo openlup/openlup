@@ -15,6 +15,20 @@ export function createSettingsBindings({ db, configuration }: {
   const config = selectConfiguration(configuration);
   const file = 'owned/store.config.ts';
   const entries: Record<string, SettingsFileEntry> = {
+    'offer.bundleSales': {
+      value: config.offer?.bundleSales ?? true,
+      location: { file, symbol: 'offer.bundleSales' },
+      descriptor: {
+        domain: 'commerce',
+        goal: 'Open or close new purchases of configured virtual bundles in a v2 sandbox store.',
+        schema: z.boolean(),
+        effect: {
+          appliesTo: 'The starter displays bundle cards and admits new bundle purchases only when enabled.',
+          frozenOn: ['Accepted orders, returns and subscription contracts keep their recorded components and prices.'],
+          impact: 'customer-promise',
+        },
+      },
+    },
     'offer.freeShippingFromMinor': {
       value: config.offer?.freeShippingFromMinor,
       location: { file, symbol: 'offer.freeShippingFromMinor' },

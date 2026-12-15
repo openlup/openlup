@@ -31,7 +31,12 @@ export const accountOrdersInput = z.object({ orderRef: z.unknown().optional(), o
   });
 export const purchaseLines = z.array(z.strictObject({ lineKey: id, sku: id, quantity: count,
   mode: z.enum(['one_time', 'subscription']) })).min(1).max(50);
-const orderSummary = z.object({ purchaseLines: purchaseLines.optional(), orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
+export const orderRefunds = z.array(money.extend({
+  status: z.enum(['pending', 'unknown', 'settled']),
+  positions: z.array(z.object({ sourceOrdinal: minor, lineKey: id, quantity: count, amountMinor: minor,
+    vatRateBps: minor.max(10_000), netDeltaMinor: signedMinor.nonpositive(), taxDeltaMinor: signedMinor.nonpositive() })).min(1),
+}));
+const orderSummary = z.object({ refunds: orderRefunds.optional(), purchaseLines: purchaseLines.optional(), orderId: guid, status: id, total: money, createdAt: date, recoverableCheckout: z.boolean() });
 export const accountOrder = z.object({ order: orderSummary, orders: z.never().optional() });
 export const accountOrderList = z.object({ orders: z.array(orderSummary), order: z.never().optional() });
 
@@ -230,7 +235,11 @@ export const saveOfferInput = z.discriminatedUnion('kind', [
 
 const acceptance = { subscriptionId: uuid, expectedTemplateVersion: count.optional(), acceptedQuoteHash: digest.optional() };
 const editLine = z.strictObject({ variantId: uuid, qty: count });
+export const bundleEditRequest = z.strictObject({ action: z.literal('edit_checkout_bundle'), subscriptionId: uuid,
+  expectedTemplateVersion: count, bundleLineKey: id, choices: z.array(z.strictObject({ sku: id, quantity: count })).min(1).max(50),
+  quoteAcceptance: id.optional() });
 export const editorRequest = z.union([
+  bundleEditRequest,
   z.strictObject({ ...acceptance, planDays: count, base: z.array(editLine).min(1), addons: z.array(editLine).optional() }),
   z.discriminatedUnion('action', [
     z.strictObject({ ...acceptance, action: z.literal('swap_base_line'), fromVariantId: uuid, toVariantId: uuid }),
@@ -272,6 +281,7 @@ const absentPreviewPrices = { currentTotal: z.never().optional(), newTotal: z.ne
 const sameMoney = (left: z.infer<typeof money>, right: z.infer<typeof money>) =>
   left.amountMinor === right.amountMinor && left.currency === right.currency;
 export const previewResult = z.union([
+  z.strictObject({ action: z.literal('edit_checkout_bundle'), quoteAcceptance: id, newTotal: money }),
   quotedPreview.extend(pricedPreview).refine(({ currentTotal, newTotal, delta, packageEdit }) =>
     sameMoney(currentTotal, packageEdit.currentRecurringPrice) && sameMoney(newTotal, packageEdit.newRecurringPrice)
     && sameMoney(delta, packageEdit.delta) && delta.currency === newTotal.currency
@@ -287,7 +297,9 @@ export const previewResult = z.union([
 ]);
 export const editorApplyResult = z.object({ status: z.enum(['applied', 'replayed', 'noop']), subscriptionId: uuid,
   action: editAction, subscriptionStatus: id, nextCycleAt: date.nullable(), templateVersion: count,
-  eventId: guid.nullable(), originalStatus: z.enum(['applied', 'noop']).optional(), outcome: z.never().optional() });
+  eventId: guid.nullable(), originalStatus: z.enum(['applied', 'noop']).optional(), outcome: z.never().optional() })
+  .or(z.strictObject({ status: z.enum(['applied', 'replayed']), subscriptionId: uuid,
+    action: z.literal('edit_checkout_bundle'), templateVersion: count }));
 
 const localized = z.object(Object.fromEntries(configuredLocales.map(key => [key, text]))).catchall(text);
 const candidate = z.object({ variantId: guid, sku: id, groupId: id, name: localized, isAddon: z.boolean(),

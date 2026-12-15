@@ -1277,6 +1277,15 @@ describe.sequential('installed quote proofs', () => {
     });
   });
 
+  it('buys installed virtual bundles through review, replay, payment and recurring activation', async () => {
+    const { runBundlePurchaseProof } = await import('./neutralStorePurchaseProof.js');
+    const database = clonedQuoteCaseFixture('supplements', false);
+    try {
+      const { ownerUrl, runtimeUrl } = await database.setup();
+      runBundlePurchaseProof({ consumer, ownerUrl, runtimeUrl, scenarioHelper });
+    } finally { await database.teardown(); }
+  }, postgresSetupTimeoutMs);
+
   describe('installed catalogue job lifecycle', () => {
     const database = clonedQuoteCaseFixture('coffee', false);
     let fixture: Awaited<ReturnType<typeof provisionQuoteCase>>;

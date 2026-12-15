@@ -32,6 +32,9 @@ interface PriceRow extends BasePriceRow {
 }
 
 interface ActiveBundleRow {
+  price_id: string;
+  revision: string;
+  composition_constraint: Record<string, unknown>;
   id: string;
   code: string;
   title: string;
@@ -86,30 +89,9 @@ export function createEffectiveBundleCatalogStore(executor: PgQueryExecutor, inc
       };
     },
     async listActiveBundleCompositions(input = {}) {
-      const atTime = input.atTime ?? new Date().toISOString(), mode = input.mode ?? "one_time";
-      const feed = await rows<ActiveBundleRow>(FEED_SQL, [input.currency ?? null, input.regionCode ?? null, atTime, mode]);
-      const selected = new Map<string, ActiveBundleRow>();
-      const listReads = new Map<string, Promise<{ id: string }[]>>();
-      for (const row of feed) {
-        const same = feed.filter(candidate => candidate.id === row.id);
-        const candidate = uniqueBundlePrice(same, mode)!;
-        const key = `${row.currency}:${row.region_code}`;
-        if (!listReads.has(key)) listReads.set(key, rows<{ id: string }>(CURRENCY_LIST_SQL, [row.currency, row.region_code ?? null, atTime]));
-        const lists = await listReads.get(key)!;
-        if (lists.length > 1) throw new BundleCatalogReadError("bundle_price_list_ambiguous");
-        if (lists[0]?.id !== row.price_list_id) throw new BundleCatalogReadError("bundle_price_list_changed");
-        selected.set(row.id, candidate);
-      }
-      if (!selected.size) return [];
-      const chosen = [...selected.values()];
-      const source = await rows<ComponentRow>(FEED_COMPONENT_SQL, [chosen.map(row => row.id), chosen.map(row => row.price_list_id), atTime, mode]);
-      const byBundle = groupBundleComponents(source, toComponent);
-      const sellable = chosen.filter(row => {
-        const components = source.filter(component => component.bundle_id === row.id);
-        return components.length > 0 && components.every(component => componentReady(component, mode));
-      });
-      return sellable.map(row => ({ code: row.code, title: row.title, fulfillmentMode: row.fulfillment_mode,
-        currency: row.currency, targetPriceMinor: row.target_price_minor, mode: row.mode, components: byBundle.get(row.id) ?? [] }));
+      const active = await readEffectiveBundles(executor, input);
+      return active.map(({ row, components }) => ({ code: row.code, title: row.title, fulfillmentMode: row.fulfillment_mode,
+        currency: row.currency, targetPriceMinor: row.target_price_minor, mode: row.mode, components }));
     },
   };
 }
@@ -126,4 +108,32 @@ function componentReady(row: ComponentRow, mode: string): boolean {
     && (mode === "subscription" ? row.sellable_in_subscription : row.sellable_standalone)
     && row.reference_unit_price_minor !== null && Number.isSafeInteger(Number(row.reference_unit_price_minor))
     && Number(row.reference_unit_price_minor) > 0;
+}
+
+export async function readEffectiveBundles(executor: PgQueryExecutor,
+  input: NonNullable<Parameters<BundleCatalogReadPort["listActiveBundleCompositions"]>[0]>) {
+  const rows = createBundleRowReader(executor);
+  const atTime = input.atTime ?? new Date().toISOString(), mode = input.mode ?? "one_time";
+  const feed = await rows<ActiveBundleRow>(FEED_SQL, [input.currency ?? null, input.regionCode ?? null, atTime, mode]);
+  const selected = new Map<string, ActiveBundleRow>();
+  const listReads = new Map<string, Promise<{ id: string }[]>>();
+  for (const row of feed) {
+    const same = feed.filter(candidate => candidate.id === row.id);
+    const candidate = uniqueBundlePrice(same, mode)!;
+    const key = `${row.currency}:${row.region_code}`;
+    if (!listReads.has(key)) listReads.set(key, rows<{ id: string }>(CURRENCY_LIST_SQL, [row.currency, row.region_code ?? null, atTime]));
+    const lists = await listReads.get(key)!;
+    if (lists.length > 1) throw new BundleCatalogReadError("bundle_price_list_ambiguous");
+    if (lists[0]?.id !== row.price_list_id) throw new BundleCatalogReadError("bundle_price_list_changed");
+    selected.set(row.id, candidate);
+  }
+  if (!selected.size) return [];
+  const chosen = [...selected.values()];
+  const source = await rows<ComponentRow>(FEED_COMPONENT_SQL, [chosen.map(row => row.id), chosen.map(row => row.price_list_id), atTime, mode]);
+  const byBundle = groupBundleComponents(source, toComponent);
+  const sellable = chosen.filter(row => {
+    const components = source.filter(component => component.bundle_id === row.id);
+    return components.length > 0 && components.every(component => componentReady(component, mode));
+  });
+  return sellable.map(row => ({ row, components: byBundle.get(row.id) ?? [] }));
 }

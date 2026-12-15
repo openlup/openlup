@@ -301,6 +301,7 @@
     "host/editor-catalogue.ts",
     "host/editor-mail.ts",
     "host/editor-ports.ts",
+    "host/bundle-editor.ts",
     "host/subscription-editors.ts",
     "playwright.editors.config.ts",
     "shared/subscription-edit.ts",
