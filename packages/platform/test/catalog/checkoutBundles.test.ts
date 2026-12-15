@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { expandCheckoutBundles, type CheckoutBundleOffer, type CheckoutBundleLine } from "../../src/catalog/checkoutBundles.js";
+import { describe, expect, it, vi } from "vitest";
+import { expandCheckoutBundles, listCheckoutBundles, type CheckoutBundleOffer, type CheckoutBundleLine } from "../../src/catalog/checkoutBundles.js";
+import { readEffectiveBundles } from "../../src/catalog/effectiveBundleCatalogStore.js";
 
 const pair: CheckoutBundleOffer = {
   code: "pair", title: "Pair", mode: "one_time", bundleId: "id", priceId: "price", revision: "1",
@@ -57,5 +58,86 @@ describe("purchase selection for virtual bundles", () => {
     expect(total(select(2, 4, "fixed", "c").bundlePricing)).toBe(7799);
     expect(total(select(2, 4, "sum").bundlePricing)).toBe(3900 * 2 + 3899 * 4);
     expect(total(select(2, 4, "sum", "c").bundlePricing)).toBe(3898 * 2 + 3899 * 4);
+  });
+
+  it("filters out misconfigured choice bundles in listCheckoutBundles before surfacing", async () => {
+    const gtin = (seed: number) => {
+      const body = `0000042${String(seed).padStart(5, "0")}`;
+      const sum = [...body].reverse().reduce((acc, digit, index) => acc + Number(digit) * (index % 2 ? 1 : 3), 0);
+      return body + String((10 - sum % 10) % 10);
+    };
+    const makeComponent = (bundleId: string, sku: string, quantity: number, seed: number) => ({
+      bundle_id: bundleId, sku, title: sku, product_slug: sku.toLowerCase(), variant_id: bundleId,
+      quantity, is_addon: false, sort_order: seed, sku_status: "active", product_status: "active",
+      net_weight_g: 250, sellable_standalone: true, sellable_in_subscription: true, document_ready: true,
+      identifiers: [{ issuer: "synthetic", normalizedValue: gtin(seed), kind: "gtin", packKind: "unit", packQuantity: 1, isPrimary: true }],
+      reference_unit_price_minor: 1000, reference_price_count: 1,
+    });
+    const feedRows = [
+      { id: "ok", code: "CHOICE-OK", title: "Valid", fulfillment_mode: "virtual", mode: "one_time", target_price_minor: 2000,
+        price_list_id: "pl-1", currency: "XXX", region_code: "ZZ", revision: "1", price_id: "p-ok",
+        composition_constraint: { kind: "choice", version: 1, data: { pricing: "fixed", editable: true, groups: [{ quantity: 2, skus: ["A", "B"] }] } } },
+      { id: "dup", code: "CHOICE-DUP", title: "Duplicate SKU", fulfillment_mode: "virtual", mode: "one_time", target_price_minor: 2000,
+        price_list_id: "pl-1", currency: "XXX", region_code: "ZZ", revision: "1", price_id: "p-dup",
+        composition_constraint: { kind: "choice", version: 1, data: { pricing: "fixed", editable: true, groups: [{ quantity: 1, skus: ["A"] }, { quantity: 1, skus: ["A"] }] } } },
+      { id: "part", code: "CHOICE-PART", title: "Missing Component", fulfillment_mode: "virtual", mode: "one_time", target_price_minor: 2000,
+        price_list_id: "pl-1", currency: "XXX", region_code: "ZZ", revision: "1", price_id: "p-part",
+        composition_constraint: { kind: "choice", version: 1, data: { pricing: "fixed", editable: true, groups: [{ quantity: 1, skus: ["A"] }] } } },
+      { id: "cap", code: "CHOICE-CAP", title: "Unreachable Capacity", fulfillment_mode: "virtual", mode: "one_time", target_price_minor: 2000,
+        price_list_id: "pl-1", currency: "XXX", region_code: "ZZ", revision: "1", price_id: "p-cap",
+        composition_constraint: { kind: "choice", version: 1, data: { pricing: "fixed", editable: true, groups: [{ quantity: 3, skus: ["A", "B"] }] } } },
+    ];
+    const componentRows = [
+      makeComponent("ok", "A", 1, 1), makeComponent("ok", "B", 1, 2),
+      makeComponent("dup", "A", 2, 3),
+      makeComponent("part", "A", 1, 4), makeComponent("part", "B", 1, 5),
+      makeComponent("cap", "A", 1, 6), makeComponent("cap", "B", 1, 7),
+    ];
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes("FROM public.catalog_bundles b")) return { rows: feedRows };
+      if (sql.includes("FROM public.price_lists")) return { rows: [{ id: "pl-1", currency: "XXX", region_code: "ZZ" }] };
+      if (sql.includes("FROM unnest")) return { rows: componentRows };
+      return { rows: [] };
+    });
+    const offers = await listCheckoutBundles({ query }, { currency: "XXX", regionCode: "ZZ", atTime: "2040-01-01T00:00:00Z", mode: "one_time" });
+    expect(offers.map(o => o.code)).toEqual(["CHOICE-OK"]);
+  });
+
+  it("groups feed rows by bundle id and selects mode-specific prices without duplicate list lookups", async () => {
+    const gtin = (seed: number) => {
+      const body = `0000042${String(seed).padStart(5, "0")}`;
+      const sum = [...body].reverse().reduce((acc, digit, index) => acc + Number(digit) * (index % 2 ? 1 : 3), 0);
+      return body + String((10 - sum % 10) % 10);
+    };
+    const feedRows = [
+      { id: "b1", code: "SET-1", title: "Set 1", fulfillment_mode: "virtual", composition_constraint: {}, mode: "any", target_price_minor: 1500, price_list_id: "pl-1", currency: "XXX", region_code: "ZZ" },
+      { id: "b1", code: "SET-1", title: "Set 1", fulfillment_mode: "virtual", composition_constraint: {}, mode: "one_time", target_price_minor: 1600, price_list_id: "pl-1", currency: "XXX", region_code: "ZZ" },
+      { id: "b2", code: "SET-2", title: "Set 2", fulfillment_mode: "virtual", composition_constraint: {}, mode: "one_time", target_price_minor: 1800, price_list_id: "pl-1", currency: "XXX", region_code: "ZZ" },
+    ];
+    const componentRows = [
+      {
+        bundle_id: "b1", sku: "SKU-1", title: "Sku 1", product_slug: "sku-1", variant_id: "v1", quantity: 1, is_addon: false, sort_order: 0,
+        sku_status: "active", product_status: "active", net_weight_g: 250, sellable_standalone: true, sellable_in_subscription: true, document_ready: true,
+        identifiers: [{ issuer: "synthetic", normalizedValue: gtin(1), kind: "gtin", packKind: "unit", packQuantity: 1, isPrimary: true }],
+        reference_unit_price_minor: 1000, reference_price_count: 1,
+      },
+      {
+        bundle_id: "b2", sku: "SKU-2", title: "Sku 2", product_slug: "sku-2", variant_id: "v2", quantity: 1, is_addon: false, sort_order: 0,
+        sku_status: "archived", product_status: "active", net_weight_g: 250, sellable_standalone: true, sellable_in_subscription: true, document_ready: true,
+        identifiers: [{ issuer: "synthetic", normalizedValue: gtin(2), kind: "gtin", packKind: "unit", packQuantity: 1, isPrimary: true }],
+        reference_unit_price_minor: 1000, reference_price_count: 1,
+      },
+    ];
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes("FROM public.catalog_bundles b")) return { rows: feedRows };
+      if (sql.includes("FROM public.price_lists")) return { rows: [{ id: "pl-1", currency: "XXX", region_code: "ZZ" }] };
+      if (sql.includes("FROM unnest")) return { rows: componentRows };
+      return { rows: [] };
+    });
+
+    const result = await readEffectiveBundles({ query }, { currency: "XXX", regionCode: "ZZ", atTime: "2040-01-01T00:00:00Z", mode: "one_time" });
+    expect(result).toHaveLength(1);
+    expect(result[0]?.row).toMatchObject({ id: "b1", target_price_minor: 1600, mode: "one_time" });
+    expect(query.mock.calls.filter(([sql]) => sql.includes("FROM public.price_lists"))).toHaveLength(1);
   });
 });

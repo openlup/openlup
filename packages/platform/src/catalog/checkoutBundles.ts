@@ -56,6 +56,18 @@ export interface CheckoutBundleExpansion {
 
 interface Market { currency: string; regionCode: string; atTime: string }
 
+function validChoicePartition(
+  choice: NonNullable<CheckoutBundleOffer["choice"]>,
+  components: readonly { sku: string; quantity: number }[],
+): boolean {
+  const bySku = new Map(components.map(c => [c.sku, c.quantity]));
+  if (bySku.size !== components.length) return false;
+  const allowed = choice.groups.flatMap(group => group.skus);
+  if (new Set(allowed).size !== allowed.length || allowed.length !== components.length) return false;
+  if (allowed.some(code => !bySku.has(code))) return false;
+  return choice.groups.every(group => group.skus.reduce((sum, code) => sum + (bySku.get(code) ?? 0), 0) >= group.quantity);
+}
+
 /** @experimental Read only eligible virtual bundles. Stock is checked for the chosen basket. */
 export async function listCheckoutBundles(db: PgQueryExecutor, input: Market & { mode: Mode }): Promise<CheckoutBundleOffer[]> {
   const active = await readEffectiveBundles(db, input, "checkout");
@@ -65,6 +77,7 @@ export async function listCheckoutBundles(db: PgQueryExecutor, input: Market & {
     const constraint = row.composition_constraint;
     const parsed = choiceRule.safeParse(constraint);
     if (!parsed.success && (!constraint || Object.keys(constraint).length > 0)) return [];
+    if (parsed.success && !validChoicePartition(parsed.data.data, components)) return [];
     return [{
       code: row.code, title: row.title, mode: input.mode, bundleId: row.id, priceId: row.price_id,
       revision: row.revision, targetPriceMinor: row.target_price_minor,
@@ -79,11 +92,12 @@ function selectedComponents(offer: CheckoutBundleOffer, choices?: { sku: string;
     if (choices !== undefined) throw new Error("bundle_choice_invalid");
     return offer.components;
   }
-  const allowed = offer.choice.groups.flatMap(group => group.skus);
-  const selected = new Map(choices?.map(c => [c.sku, c.quantity]));
-  if (!choices || selected.size !== choices.length || new Set(allowed).size !== allowed.length
-    || allowed.length !== offer.components.length || offer.components.some(c => !allowed.includes(c.sku))
-    || choices.some(c => !allowed.includes(c.sku))
+  if (!choices || !validChoicePartition(offer.choice, offer.components)) {
+    throw new Error("bundle_choice_invalid");
+  }
+  const allowed = new Set(offer.components.map(c => c.sku));
+  const selected = new Map(choices.map(c => [c.sku, c.quantity]));
+  if (selected.size !== choices.length || choices.some(c => !allowed.has(c.sku))
     || offer.choice.groups.some(group => group.skus.reduce((sum, code) => sum + (selected.get(code) ?? 0), 0) !== group.quantity)) {
     throw new Error("bundle_choice_invalid");
   }

@@ -91,6 +91,7 @@ export function createDbBackedCommerceQuotePort<
       const bundle = new Map(options?.bundlePricing?.map(line => [line.lineKey, line]));
       if (options?.bundlePricing && (!isStrictD1Quote || offer || !bundle.size || bundle.size !== options.bundlePricing.length
         || request.lines.filter(line => line.lineKey && bundle.has(line.lineKey)).length !== bundle.size
+        // `priceReference` is an input-shape assertion only; authoritative bundle price binding lives in `context.bundleAllocations`.
         || options.bundlePricing.some(part => !part.lineKey || !part.priceReference.startsWith("bundle:")
           || !Number.isSafeInteger(part.unitGrossMinor) || part.unitGrossMinor < 1
           || !request.lines.some(line => line.lineKey === part.lineKey && line.sku === part.sku && line.quantity === part.quantity)))) {

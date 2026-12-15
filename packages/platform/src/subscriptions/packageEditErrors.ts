@@ -9,6 +9,9 @@ export function mapPackageEditError(error: unknown, phase: "preview" | "apply", 
     return { status: 400, code: "BAD_REQUEST", message: message === "subscription_reprice_quote_not_accepted"
       ? "subscription_quote_not_accepted" : action === "update_plan_length" ? "plan_length_unavailable" : "subscription_edit_reprice_failed", reason: message };
   }
+  if (/subscription_edit_bundle_not_allowed/u.test(message)) {
+    return { status: 409, code: "CONFLICT", message: "Customer subscription action is not allowed", reason: "subscription_edit_bundle_not_allowed" };
+  }
   const durable = /(subscription_(?:edit|command|lifecycle)_(?:quote_|stale_|window_|below_|payment_|forbidden|not_found|conflict_|base_total_mismatch|invalid_|unsupported_|idempotency_|renewal_terms_missing)[a-z_]*)/u.exec(message);
   if (phase === "apply" && durable) {
     return { status: 409, code: "CONFLICT", message: "Customer subscription action is not allowed", reason: durable[1] };

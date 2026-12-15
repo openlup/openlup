@@ -407,3 +407,23 @@ it("tests the delivery threshold against all agreed and changed sized lines", as
   await expect(editor.apply(actor, "group-sized-key", { ...input, acceptedQuoteHash: preview.quoteHash }))
     .rejects.toThrow("subscription_reprice_quote_not_accepted");
 });
+
+it("refuses direct sized editor operations on virtual bundle subscriptions and maps the refusal cleanly", async () => {
+  const query = vi.fn(async (sql: string) => {
+    if (sql.startsWith("SELECT s.*")) {
+      return { rows: [{ configured_offer_version: "sized.v1", has_bundle: true }] };
+    }
+    throw new Error("bundle guard must stop before later reads");
+  });
+  const editor = createPostgresSizedEditor({ ...host(), policy, now: () => "2040-01-01T00:00:00Z", withTransaction: work => work({ query }) });
+  const actor = { actorId: ids.actor, clientId: ids.client };
+  await expect(editor.candidates(actor, ids.subscription)).rejects.toThrow("subscription_edit_bundle_not_allowed");
+  await expect(editor.preview(actor, parcel())).rejects.toThrow("subscription_edit_bundle_not_allowed");
+  await expect(editor.apply(actor, "bundle-sized-key", parcel())).rejects.toThrow("subscription_edit_bundle_not_allowed");
+  expect(query.mock.calls[0]?.[0]).toContain("to_jsonb(t)->'bundle_template' IS DISTINCT FROM 'null'::jsonb");
+  for (const phase of ["preview", "apply"] as const) {
+    expect(mapSizedEditError(new Error("subscription_edit_bundle_not_allowed"), phase)).toEqual({
+      status: 409, code: "CONFLICT", message: "Customer subscription action is not allowed", reason: "subscription_edit_bundle_not_allowed",
+    });
+  }
+});

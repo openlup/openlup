@@ -171,4 +171,19 @@ describe("native account persistence boundary", () => {
     await expect(snapshot.getSnapshot()).rejects.toThrow();
     await expect(consent.getPreferences()).rejects.toThrow();
   });
+  it("falls back cleanly without payment_order_refunds when a rolling-upgrade database returns 42883", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes("payment_order_refunds")) {
+        throw Object.assign(new Error("function public.payment_order_refunds(uuid) does not exist"), { code: "42883" });
+      }
+      return { rows: [{ row: order }] };
+    });
+    const port = createPostgresCustomerOrderHistoryReadStore({ query }, { ...scope, readInvoiceSummaries: async () => new Map() });
+    expect(await port.readCustomerOrders(scope.clientId, [], 20)).toMatchObject([{ id: orderId, total_cents: 1100 }]);
+    expect(await port.readCustomerOrder(scope.clientId, orderId)).toMatchObject({ id: orderId, total_cents: 1100 });
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls[0]?.[0]).toContain("payment_order_refunds");
+    expect(query.mock.calls[1]?.[0]).not.toContain("payment_order_refunds");
+    expect(query.mock.calls[2]?.[0]).not.toContain("payment_order_refunds");
+  });
 });
