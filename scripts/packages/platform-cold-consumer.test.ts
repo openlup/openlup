@@ -789,6 +789,19 @@ it("rejects a checkout declaration and lifecycle runtime from different packages
     expect(() => proveLifecycleConsumer(consumer)).toThrow(/installed lifecycle exports/);
   } finally { writeFileSync(path, original); }
 });
+it.each(["alias", "suffix", "type-only"])("rejects a lifecycle declaration missing a named value (%s)", mutation => {
+  const consumer = pristinePackedA1Fixture();
+  const path = join(consumer, "node_modules/@openlup/platform/dist/lifecycle/index.d.ts");
+  const original = readFileSync(path, "utf8");
+  const name = original.includes("checkoutGoalSchema") ? "checkoutGoalSchema" : "verifyApp";
+  const replacement = mutation === "alias" ? `${name} as otherSchema` : mutation === "suffix" ? `${name}V2` : `type ${name}`;
+  const changed = original.replace(name, replacement);
+  expect(changed).not.toBe(original);
+  try {
+    writeFileSync(path, changed);
+    expect(() => proveLifecycleConsumer(consumer)).toThrow(/installed lifecycle exports/);
+  } finally { writeFileSync(path, original); }
+});
 it("rejects an undeclared lifecycle runtime export even with a complete type entry", () => {
   const consumer = pristinePackedA1Fixture();
   const path = join(consumer, "node_modules/@openlup/platform/dist/lifecycle/index.js");
