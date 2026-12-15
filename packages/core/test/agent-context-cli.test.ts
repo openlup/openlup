@@ -43,6 +43,13 @@ describe("installed agent context", () => {
       ["Gdzie zmienic prog darmowej dostawy?", "Change the free shipping threshold", "customize-the-starter.md"],
       ["Jak zachować poprzedni koszyk po quizie?", "Quiz", "own-the-client.md"],
       ["How to add an upsell before payment?", "Offer an upsell", "own-the-client.md"],
+      ["How do background jobs and cron schedules work?", "Account for cron", "background-jobs.md"],
+      ["Jak działają zadania w tle i harmonogram cron?", "Compose store jobs", "background-jobs.md"],
+      ["How do independent renewal intervals work?", "Separate renewal intervals", "checkout.md"],
+      ["Jak działają grupy odnowień i niezależne interwały?", "Separate renewal intervals", "checkout.md"],
+      ["How does saved cart across devices work?", "Cross-device saved selections", "checkout.md"],
+      ["Jak działa zapisany koszyk i odtwarzanie koszyka?", "Save a cart across devices", "own-the-client.md"],
+      ["Jak odtworzyć zapisany koszyk na innym urządzeniu?", "Save a cart across devices", "own-the-client.md"],
     ] as const;
     for (const [question, title, page] of cases) {
       const { hits } = searchContext(root, question, false, false, { limit: 3 });

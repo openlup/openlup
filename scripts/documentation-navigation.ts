@@ -92,6 +92,8 @@ export function renderDocumentationSourceMap(state: DocumentationState): string 
       "Follow the [server quote](../../examples/neutral-store/host/quote-composition.ts) through [acceptance and replay](../../examples/neutral-store/host/purchase-composition.ts),",
       "[order persistence](../../packages/platform/src/commerce/server/native-checkout/_checkoutPersistence.ts) and [renewal](../../packages/platform/src/subscriptions/nativePurchaseRenewal.ts).",
       "For a virtual bundle, follow [component selection](../../packages/platform/src/catalog/checkoutBundles.ts), [future package edits](../../examples/neutral-store/host/bundle-editor.ts) and [refunds by paid position](../../packages/platform/src/payments/postgresOrderRefunds.ts).",
+      "For cross-device saved carts, follow [host cart storage](../../examples/neutral-store/host/account-cart.ts) and [client comparison](../../examples/neutral-store/client/account-cart.ts).",
+      "For independent renewal intervals, follow [grouped activation](../../packages/platform/src/subscriptions/nativePurchaseGroups.ts) and [grouped checkout tests](../../tests/postgres/checkoutGroups.test.ts).",
       "Check [allocation and renewal](../../tests/postgres/checkoutBundles.test.ts) and [refund settlement](../../tests/postgres/checkoutOrderRefunds.ts).",
       "Exercise [quote acceptance](../../examples/neutral-store/test/quote-acceptance.test.ts) and [the buyer review](../../examples/neutral-store/browser/checkout-expected-total.spec.ts).",
       "Run `npm run test:hosted -- tests/postgres/neutralStoreQuote.test.ts` for the database boundary.", "",
