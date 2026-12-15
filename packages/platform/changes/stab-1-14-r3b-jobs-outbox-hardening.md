@@ -1,0 +1,8 @@
+---
+kind: fix
+---
+
+- Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous `definitionId`, unincluded `overrides`/`replace`/`locked` targets, and duplicate alias-resolved targets), scope `createSubscriptionRenewalStoreJob`'s default `subscriptions-renewal` alias to `population === "default"`, ignore database `activeOverride` values on `codeLocked` entries in `projectStoreJobsDeployment`, emit `cron_cadence_unsupported` in `projectCronManifest` and `evaluateJobHealth` when non-divisor cadences fall back to `"* * * * *"`, reject `NaN`/negative numeric observations, pass `ScheduledJobContext` through all 9 domain builders (stopping prune loops on `signal.aborted`), reuse `prunePostgresJobRuns`, gate `min_host_margin_seconds` on `marginSeconds >= 1`, and enforce `lease` exclusion on `createPlatformWatchdogStoreJob`.
+- Fix `@openlup/platform/scheduler` (`summaryFromPreservedOutcome` unwrapping plain-object `OutboxScheduleResult.detail`, `createPollingWorker` `try/catch` callback isolation + `unrefTimers`, `createScheduledJobHttpEntry` `onError` isolation + bounded `backstop.readState()` deadline), `@openlup/platform/lifecycle` (`evaluateBackgroundWorkPublishGate` deduplicated `durationByTier`, missing-duration check under `maxDurationMsByTier`, and `negativeControlPassed === true` filtering for `requiredEffects`), and `@openlup/platform/job-ledger` (export `PLATFORM_RUNTIME_IDENTITY_SQL_URL` and include `20261207140010_platform_runtime_identity` in `JOB_RUN_LEDGER_MIGRATIONS`).
+
+Migration: None required.

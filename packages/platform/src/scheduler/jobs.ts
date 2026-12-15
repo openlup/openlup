@@ -95,12 +95,23 @@ function nonEmptyText(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null ? (value as Record<string, unknown>) : undefined;
+}
+
+function hasSummaryFields(record: Record<string, unknown>): boolean {
+  return "checked" in record || "updated" in record || "failures" in record || "skipped" in record;
+}
+
 function summaryFromPreservedOutcome(jobId: string, result: unknown): PlatformJobFinishSummary | void {
   if (result === null) {
     return { ...EMPTY_SUMMARY, skipped: true, reason: "skipped" };
   }
   if (typeof result !== "object" || result === undefined) return undefined;
   const record = result as Record<string, unknown>;
+  const detail = plainRecord(record.detail);
   if (record.outcome === "failed") {
     throw new Error(`scheduled_job_outcome_failed:${jobId}`);
   }
@@ -115,16 +126,22 @@ function summaryFromPreservedOutcome(jobId: string, result: unknown): PlatformJo
     return {
       ...EMPTY_SUMMARY,
       skipped: true,
-      reason: nonEmptyText(record.reason) ?? record.outcome,
+      reason: nonEmptyText(record.reason) ?? nonEmptyText(detail?.reason) ?? record.outcome,
     };
   }
-  if ("checked" in record || "updated" in record || "failures" in record || "skipped" in record) {
+  const source = hasSummaryFields(record)
+    ? record
+    : detail && hasSummaryFields(detail)
+      ? detail
+      : undefined;
+  if (source) {
+    const reason = nonEmptyText(source.reason) ?? nonEmptyText(record.reason);
     return {
-      checked: typeof record.checked === "number" ? record.checked : 0,
-      updated: typeof record.updated === "number" ? record.updated : 0,
-      failures: typeof record.failures === "number" ? record.failures : 0,
-      skipped: record.skipped === true,
-      ...(nonEmptyText(record.reason) !== undefined ? { reason: nonEmptyText(record.reason) } : {}),
+      checked: typeof source.checked === "number" ? source.checked : 0,
+      updated: typeof source.updated === "number" ? source.updated : 0,
+      failures: typeof source.failures === "number" ? source.failures : 0,
+      skipped: source.skipped === true,
+      ...(reason !== undefined ? { reason } : {}),
     };
   }
   return undefined;

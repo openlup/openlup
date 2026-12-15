@@ -10,6 +10,7 @@ export interface JobHealthFinding {
   readonly severity: "error" | "warning" | "info";
   readonly code:
     | "cron_cadence_quantized"
+    | "cron_cadence_unsupported"
     | "job_constraint_max_gap_exceeded"
     | "job_constraint_host_margin_exceeded"
     | "job_runtime_identity_unseeded"
@@ -110,6 +111,7 @@ function effectiveScheduleGap(
   readonly declaredIntervalSeconds: number;
   readonly effectiveIntervalSeconds: number;
   readonly quantizedFromSeconds: number | null;
+  readonly exactCronSupported: boolean;
 } {
   if (job.schedule.kind === "cron") {
     const parsed = parseUtcCron(job.schedule.expression);
@@ -119,6 +121,7 @@ function effectiveScheduleGap(
       declaredIntervalSeconds: stats.minimumIntervalSeconds,
       effectiveIntervalSeconds: stats.maximumGapSeconds,
       quantizedFromSeconds: null,
+      exactCronSupported: true,
     };
   }
   const declared = job.schedule.seconds;
@@ -128,16 +131,37 @@ function effectiveScheduleGap(
       declaredIntervalSeconds: declared,
       effectiveIntervalSeconds: declared,
       quantizedFromSeconds: null,
+      exactCronSupported: true,
     };
   }
   const quantized = Math.ceil(declared / tickGranularitySeconds) * tickGranularitySeconds;
-  const schedule = safeCronExpressionFromCadenceSeconds(quantized) ?? "* * * * *";
+  const exactCron = safeCronExpressionFromCadenceSeconds(quantized);
+  const schedule = exactCron ?? "* * * * *";
   // With a 60s HTTP tick and a >60s min interval gate (e.g. 90s), the second tick at 60s skips and fires at 120s.
   return {
     schedule,
     declaredIntervalSeconds: declared,
     effectiveIntervalSeconds: quantized,
     quantizedFromSeconds: quantized !== declared ? declared : null,
+    exactCronSupported: exactCron !== undefined,
+  };
+}
+
+function assertNonNegativeFinite(value: number | undefined, fallback: number, errorCode: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Error(errorCode);
+  return value;
+}
+
+function unsupportedCronFinding(job: StoreJobProjectedEntry, declared: number, quantized: number, tick: number, recheck: string): JobHealthFinding {
+  return {
+    severity: "error",
+    code: "cron_cadence_unsupported",
+    instanceKey: job.instanceKey,
+    observed: `${job.instanceKey} cadence ${declared}s (quantized=${quantized}s under ${tick}s HTTP tick) has no exact 5-field UTC cron expression and fell back to "* * * * *".`,
+    cause: "Standard 5-field UTC cron only expresses exact divisors of 60 minutes or 24 hours; non-divisor cadences >= 60s cannot be represented accurately by a crontab.",
+    fix: `Replace ${job.instanceKey} cadence with an explicit cron expression or divisor of 60s/60m/24h, or switch runnerMode to worker.`,
+    recheck: `Rerun \`${recheck}\` after updating the schedule or runnerMode.`,
   };
 }
 
@@ -164,6 +188,11 @@ export function projectCronManifest(
       throw new Error(`store_jobs_cron_cadence_unsupported:${job.instanceKey}:${job.schedule.seconds}`);
     }
     const gap = effectiveScheduleGap(job, "http-cron", tick);
+    if (!gap.exactCronSupported) {
+      findings.push(
+        unsupportedCronFinding(job, gap.declaredIntervalSeconds, gap.effectiveIntervalSeconds, tick, "projectCronManifest"),
+      );
+    }
     if (gap.quantizedFromSeconds !== null) {
       findings.push({
         severity: "warning",
@@ -222,6 +251,9 @@ export function evaluateJobHealth(input: EvaluateJobHealthInput): JobHealthRepor
   if (!Number.isInteger(tick) || tick < 1) {
     throw new Error(`store_jobs_tick_granularity_invalid:${tick}`);
   }
+  const hostTimeoutBudgetSeconds = input.hostTimeoutBudgetSeconds !== undefined
+    ? assertNonNegativeFinite(input.hostTimeoutBudgetSeconds, 0, "store_jobs_invalid_observation:hostTimeoutBudgetSeconds")
+    : undefined;
 
   const identityStatus = input.runtimeIdentityStatus ?? "unknown";
   const findings: JobHealthFinding[] = [];
@@ -247,6 +279,11 @@ export function evaluateJobHealth(input: EvaluateJobHealthInput): JobHealthRepor
       ? input.observations[job.instanceKey]
       : undefined;
     const gap = effectiveScheduleGap(job, input.runnerMode, tick);
+    if (input.runnerMode === "http-cron" && !gap.exactCronSupported) {
+      findings.push(
+        unsupportedCronFinding(job, gap.declaredIntervalSeconds, gap.effectiveIntervalSeconds, tick, "evaluateJobHealth"),
+      );
+    }
     if (input.runnerMode === "http-cron" && gap.quantizedFromSeconds !== null) {
       findings.push({
         severity: "warning",
@@ -259,8 +296,11 @@ export function evaluateJobHealth(input: EvaluateJobHealthInput): JobHealthRepor
       });
     }
 
-    const queueDelay = obs?.queueDelaySeconds ?? 0;
-    const runDuration = obs?.estimatedRunDurationSeconds ?? 0;
+    const queueDelay = assertNonNegativeFinite(obs?.queueDelaySeconds, 0, `store_jobs_invalid_observation:${job.instanceKey}:queueDelaySeconds`);
+    const runDuration = assertNonNegativeFinite(obs?.estimatedRunDurationSeconds, 0, `store_jobs_invalid_observation:${job.instanceKey}:estimatedRunDurationSeconds`);
+    const jobTimeoutSeconds = obs?.jobTimeoutSeconds !== undefined
+      ? assertNonNegativeFinite(obs.jobTimeoutSeconds, 0, `store_jobs_invalid_observation:${job.instanceKey}:jobTimeoutSeconds`)
+      : undefined;
     const isRunning = obs?.isRunning === true || obs?.lastStatus === "running";
     const projectedMaxGapSeconds = gap.effectiveIntervalSeconds + queueDelay + runDuration;
 
@@ -320,15 +360,15 @@ export function evaluateJobHealth(input: EvaluateJobHealthInput): JobHealthRepor
           });
         }
       }
-      if (constraint.kind === "min_host_margin_seconds" && input.hostTimeoutBudgetSeconds !== undefined && obs?.jobTimeoutSeconds !== undefined) {
-        if (obs.jobTimeoutSeconds + constraint.marginSeconds > input.hostTimeoutBudgetSeconds) {
+      if (constraint.kind === "min_host_margin_seconds" && hostTimeoutBudgetSeconds !== undefined && jobTimeoutSeconds !== undefined) {
+        if (jobTimeoutSeconds + constraint.marginSeconds > hostTimeoutBudgetSeconds) {
           findings.push({
             severity: "error",
             code: "job_constraint_host_margin_exceeded",
             instanceKey: job.instanceKey,
-            observed: `${job.instanceKey} timeout (${obs.jobTimeoutSeconds}s) + required ${constraint.marginSeconds}s safety margin exceeds host budget (${input.hostTimeoutBudgetSeconds}s).`,
+            observed: `${job.instanceKey} timeout (${jobTimeoutSeconds}s) + required ${constraint.marginSeconds}s safety margin exceeds host budget (${hostTimeoutBudgetSeconds}s).`,
             cause: constraint.reason,
-            fix: `Lower job timeout to <= ${Math.max(1, input.hostTimeoutBudgetSeconds - constraint.marginSeconds)}s or increase host timeout budget.`,
+            fix: `Lower job timeout to <= ${Math.max(1, hostTimeoutBudgetSeconds - constraint.marginSeconds)}s or increase host timeout budget.`,
             recheck: "Rerun `evaluateJobHealth` with updated timeout budget.",
           });
         }

@@ -300,10 +300,6 @@ export function evaluateBackgroundWorkPublishGate(
       });
     }
 
-    if (verdictTrusted && verdict.durationMs !== undefined) {
-      durationByTier[verdict.tier] = (durationByTier[verdict.tier] ?? 0) + verdict.durationMs;
-    }
-
     if (verdictTrusted) {
       const slotKey = JSON.stringify([verdict.tier, verdict.scenario]);
       const prev = latestBySlot.get(slotKey);
@@ -318,6 +314,12 @@ export function evaluateBackgroundWorkPublishGate(
           latestBySlot.set(slotKey, verdict);
         }
       }
+    }
+  }
+
+  for (const verdict of latestBySlot.values()) {
+    if (verdict.durationMs !== undefined) {
+      durationByTier[verdict.tier] = (durationByTier[verdict.tier] ?? 0) + verdict.durationMs;
     }
   }
 
@@ -346,6 +348,21 @@ export function evaluateBackgroundWorkPublishGate(
         fix: `Keep ${tier} loop within a finite non-negative budget and measure heavier database/sandbox tiers separately.`,
         recheck: "Rerun timed verification for this tier.",
       });
+    }
+    if (budgetMs !== undefined) {
+      for (const verdict of latestBySlot.values()) {
+        if (verdict.tier === tier && verdict.passed && verdict.durationMs === undefined) {
+          findings.push({
+            code: "background_work_gate_duration_budget_exceeded",
+            tier,
+            scenario: verdict.scenario,
+            observed: `Passing verdict for "${verdict.scenario}" in tier "${tier}" omitted durationMs while maxDurationMsByTier[${tier}]=${budgetMs}ms is configured.`,
+            cause: "Omitting durationMs on a passing verdict cannot bypass tier latency budget enforcement.",
+            fix: `Record finite non-negative durationMs on every ${tier} verdict when maxDurationMsByTier is configured.`,
+            recheck: "Rerun timed verification for this tier.",
+          });
+        }
+      }
     }
 
     for (const scenario of input.requiredScenarios) {
@@ -380,9 +397,11 @@ export function evaluateBackgroundWorkPublishGate(
 
   if (input.requiredEffects?.length) {
     const requireRuntimeEffectProof = selectedTiers.has("postgres_sandbox");
-    const effectPool = requireRuntimeEffectProof
-      ? newestTrustedPassing.filter((v) => v.tier === "postgres_sandbox")
-      : newestTrustedPassing;
+    const requireNegativeControl = input.requireNegativeControl !== false;
+    const effectPool = newestTrustedPassing.filter((v) =>
+      (!requireRuntimeEffectProof || v.tier === "postgres_sandbox")
+      && (!requireNegativeControl || v.negativeControlPassed === true),
+    );
     const verifiedEffects = new Set<string>();
     for (const verdict of effectPool) {
       for (const eff of verdict.requiredEffectsVerified ?? []) {

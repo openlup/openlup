@@ -591,6 +591,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./job-ledger` | `JOB_RUN_LEDGER_PRUNE_SQL_URL` | experimental | no |
 | `./job-ledger` | `JobRunPruneOptions` | experimental | no |
 | `./job-ledger` | `JobRunPruneResult` | experimental | no |
+| `./job-ledger` | `PLATFORM_RUNTIME_IDENTITY_SQL_URL` | experimental | no |
 | `./job-ledger` | `PlatformRuntimeIdentityCheck` | experimental | no |
 | `./job-ledger` | `PlatformRuntimeIdentityEnvironmentClass` | experimental | no |
 | `./job-ledger` | `PlatformRuntimeIdentityExpectation` | experimental | no |
@@ -598,6 +599,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./job-ledger` | `checkManagedRuntimeIdentity` | experimental | no |
 | `./job-ledger` | `checkPostgresRuntimeIdentity` | experimental | no |
 | `./job-ledger` | `createManagedJobRunV3Calls` | experimental | no |
+| `./job-ledger` | `normalizeJobRunPruneOptions` | experimental | no |
 | `./job-ledger` | `pruneManagedJobRuns` | experimental | no |
 | `./job-ledger` | `prunePostgresJobRuns` | experimental | no |
 | `./kernel` | `DEFAULT_PLATFORM_BUNDLE` | stable | yes |

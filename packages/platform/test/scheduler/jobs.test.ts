@@ -182,4 +182,55 @@ describe("running a job", () => {
     );
     await expect(runScheduledJob(failedJob!, { invocation })).rejects.toThrow("scheduled_job_outcome_failed:contrib-fail");
   });
+
+  it("unwraps plain-object OutboxScheduleResult.detail for skipped/disabled reasons and success summaries", async () => {
+    const [leaseSkipped] = scheduledJobsFromContribution(
+      [{
+        id: "outbox-dispatch",
+        cadenceSeconds: 60,
+        run: async () => ({
+          outcome: "skipped",
+          detail: { ok: true, checked: 0, updated: 0, failures: 0, skipped: true, reason: "lease_active" },
+        }),
+      }],
+      { preserveOutcome: true },
+    );
+    await expect(runScheduledJob(leaseSkipped!, { invocation })).resolves.toEqual({ status: "skipped", reason: "lease_active" });
+
+    const [disabledJob] = scheduledJobsFromContribution(
+      [{
+        id: "outbox-dispatch",
+        cadenceSeconds: 60,
+        run: async () => ({
+          outcome: "disabled",
+          detail: { ok: true, checked: 0, updated: 0, failures: 0, skipped: true, reason: "job_disabled" },
+        }),
+      }],
+      { preserveOutcome: true },
+    );
+    await expect(runScheduledJob(disabledJob!, { invocation })).resolves.toEqual({ status: "skipped", reason: "job_disabled" });
+
+    const [successJob] = scheduledJobsFromContribution(
+      [{
+        id: "outbox-dispatch",
+        cadenceSeconds: 60,
+        run: async () => ({
+          outcome: "success",
+          detail: { ok: true, checked: 7, updated: 5, failures: 2, skipped: false, reason: "partial" },
+          finishApplied: true,
+        }),
+      }],
+      { preserveOutcome: true },
+    );
+    await expect(runScheduledJob(successJob!, { invocation })).resolves.toEqual({
+      status: "completed",
+      summary: { checked: 7, updated: 5, failures: 2, skipped: false, reason: "partial" },
+    });
+
+    const [arrayDetailJob] = scheduledJobsFromContribution(
+      [{ id: "outbox-dispatch", cadenceSeconds: 60, run: async () => ({ outcome: "success", detail: ["ignored"] }) }],
+      { preserveOutcome: true },
+    );
+    await expect(runScheduledJob(arrayDetailJob!, { invocation })).resolves.toEqual({ status: "completed", summary: null });
+  });
 });

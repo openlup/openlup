@@ -147,4 +147,63 @@ describe("scheduled job HTTP entry", () => {
       vi.useRealTimers();
     }
   });
+
+  it("isolates throwing onError sinks and bounds hanging backstop.readState() calls with a finite deadline", async () => {
+    const throwingSink = vi.fn(() => {
+      throw new Error("sink_crashed");
+    });
+
+    // Completed run with throwing backstop + throwing onError still answers 200.
+    const backstopErrEntry = createScheduledJobHttpEntry(job(), {
+      env: () => env,
+      invocationSource: "hosted_cron",
+      onError: throwingSink,
+      backstop: {
+        readState: async () => {
+          throw new Error("backstop_down");
+        },
+      },
+    });
+    const okResp = response();
+    await backstopErrEntry(request("Bearer cron-secret"), okResp.res);
+    expect(okResp.sent).toEqual({ status: 200, body: { ok: true, result: summary } });
+    expect(throwingSink).toHaveBeenCalledOnce();
+
+    // Failed run with throwing onError still answers 500 without dropping the response.
+    const failedJobEntry = createScheduledJobHttpEntry(
+      job(async () => {
+        throw new Error("job_failed");
+      }),
+      {
+        env: () => env,
+        invocationSource: "hosted_cron",
+        onError: throwingSink,
+      },
+    );
+    const failResp = response();
+    await failedJobEntry(request("Bearer cron-secret"), failResp.res);
+    expect(failResp.sent).toEqual({ status: 500, body: { ok: false, error: "scheduled_job_failed" } });
+
+    // Hanging backstop.readState() times out cleanly and still responds 200.
+    vi.useFakeTimers();
+    try {
+      const onError = vi.fn();
+      const hangingBackstopEntry = createScheduledJobHttpEntry(job(), {
+        env: () => env,
+        invocationSource: "hosted_cron",
+        onError,
+        backstop: {
+          readState: () => new Promise(() => undefined),
+        },
+      });
+      const timedResp = response();
+      const pending = hangingBackstopEntry(request("Bearer cron-secret"), timedResp.res);
+      await vi.advanceTimersByTimeAsync(2_500);
+      await pending;
+      expect(timedResp.sent).toEqual({ status: 200, body: { ok: true, result: summary } });
+      expect(onError).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

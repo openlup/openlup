@@ -332,8 +332,8 @@ export {};
 export type { PlatformJobBackstopState, PlatformJobClaim, PlatformJobFinishStatus, PlatformJobFinishSummary, PlatformJobInvocation, PlatformJobRunLedgerPort, PlatformJobTriggerKind, } from "./ports.js";
 export type { PgQueryExecutor } from "../data/index.js";
 export { createPostgresPlatformJobRunLedger, type PostgresPlatformJobRunLedgerOptions, } from "./postgres.js";
-export { JOB_RUN_LEDGER_MIGRATIONS, JOB_RUN_LEDGER_PRUNE_SQL_URL, JOB_RUN_LEDGER_SQL_URL, JOB_RUN_LEDGER_V3_SQL_URL, } from "./sql.js";
-export { pruneManagedJobRuns, prunePostgresJobRuns, type JobRunPruneOptions, type JobRunPruneResult, } from "./retention.js";
+export { JOB_RUN_LEDGER_MIGRATIONS, JOB_RUN_LEDGER_PRUNE_SQL_URL, JOB_RUN_LEDGER_SQL_URL, JOB_RUN_LEDGER_V3_SQL_URL, PLATFORM_RUNTIME_IDENTITY_SQL_URL, } from "./sql.js";
+export { normalizeJobRunPruneOptions, pruneManagedJobRuns, prunePostgresJobRuns, type JobRunPruneOptions, type JobRunPruneResult, } from "./retention.js";
 export { checkManagedRuntimeIdentity, checkPostgresRuntimeIdentity, type PlatformRuntimeIdentityCheck, type PlatformRuntimeIdentityEnvironmentClass, type PlatformRuntimeIdentityExpectation, type PlatformRuntimeIdentityStatus, } from "./runtimeIdentity.js";
 export { createManagedJobRunCalls, createManagedJobRunV3Calls, createSupabasePlatformJobRunLedger, platformJobInvocationForDriver, type ManagedJobRunOptions, type PlatformJobClient, type PlatformJobDriver, type PlatformJobSupabaseClient, type SupabasePlatformJobRunLedgerOptions, } from "./supabase.js";
 ```
@@ -384,6 +384,12 @@ export interface JobRunPruneResult {
     deletedCount: number;
     remainingEligible: number;
 }
+/** @experimental Normalize and validate bounded `platform_job_runs_prune` options and protected UUIDs. */
+export declare function normalizeJobRunPruneOptions(options?: JobRunPruneOptions): {
+    olderThanDays: number;
+    batchLimit: number;
+    protectedRunIds: string[];
+};
 /**
  * @experimental Prune old terminal `public.platform_job_runs` rows through `platform_job_runs_prune`
  * on a direct PostgreSQL executor (`SECURITY DEFINER`), failing closed on malformed responses.
@@ -436,6 +442,8 @@ export declare const JOB_RUN_LEDGER_SQL_URL: URL;
 export declare const JOB_RUN_LEDGER_V3_SQL_URL: URL;
 /** @experimental SQL migration URL adding `public.platform_job_runs_prune`. */
 export declare const JOB_RUN_LEDGER_PRUNE_SQL_URL: URL;
+/** @experimental SQL migration URL adding `public.platform_runtime_identity` and `public.platform_runtime_identity_matches`. */
+export declare const PLATFORM_RUNTIME_IDENTITY_SQL_URL: URL;
 /** Every job-run ledger migration, ordered by migration identity. */
 export declare const JOB_RUN_LEDGER_MIGRATIONS: ReadonlyArray<{
     readonly id: string;

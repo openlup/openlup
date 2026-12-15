@@ -35,6 +35,14 @@ const DIAGNOSTIC_EXPLANATIONS = new Map([
     fix: "Use a cron expression aligned to 60s/60m divisors, switch runnerMode to worker, or size downstream SLOs for the quantized gap.",
     recheck: "Run `openlup jobs doctor --app <module> --runner-mode http-cron --json`.",
   }],
+  ["cron_cadence_unsupported", {
+    code: "cron_cadence_unsupported",
+    severity: "error",
+    summary: "A cadence_seconds interval has no exact 5-field UTC cron expression after tick quantization and fell back to '* * * * *'.",
+    cause: "Minute/hour cron fields cannot represent non-divisor cadences like 420s, 18000s, or 172800s without drifting from the declared interval.",
+    fix: "Replace cadence_seconds with an explicit cron expression or divisor of 60s/60m/24h, or run in worker mode.",
+    recheck: "Run `openlup jobs doctor --app <module> --runner-mode http-cron --json`.",
+  }],
   ["job_constraint_max_gap_exceeded", {
     code: "job_constraint_max_gap_exceeded",
     severity: "error",

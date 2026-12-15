@@ -326,74 +326,96 @@ function validatePolicyRefs(refs: readonly StoreJobPolicyRef[] | undefined, key:
 function resolveTargetLookup(
   definitions: readonly StoreJobDefinition[],
   customDefinitions: readonly StoreJobDefinition[] = [],
-): {
-  resolveBaseId(target: string): string;
-  resolveLockedId(target: string): string;
-} {
-  const baseLookup = new Map<string, string>();
-  const customLookup = new Map<string, string>();
-  const seenDefinitionIds = new Set<string>();
-  const seenBaseAliases = new Map<string, string>();
+) {
+  const baseKeys = new Set<string>();
+  const allKeys = new Set<string>();
+  const baseAliases = new Map<string, string>();
+  const allAliases = new Map<string, string>();
+  const baseDefIdToKeys = new Map<string, string[]>();
+  const allDefIdToKeys = new Map<string, string[]>();
 
-  const register = (def: StoreJobDefinition, targetMap: Map<string, string>): void => {
+  const register = (def: StoreJobDefinition, isBase: boolean): void => {
     const defId = assertNonEmptyText(def.definitionId, "store_jobs_definition_id_required");
-    if (seenDefinitionIds.has(defId) || targetMap.has(defId)) {
-      throw new Error(`store_jobs_duplicate_identity:${defId}`);
-    }
-    seenDefinitionIds.add(defId);
-    targetMap.set(defId, defId);
     const key = def.instanceKey?.trim() || defId;
-    if (key !== defId) {
-      if (targetMap.has(key)) throw new Error(`store_jobs_duplicate_identity:${key}`);
-      targetMap.set(key, defId);
+    if (allKeys.has(key)) throw new Error(`store_jobs_duplicate_identity:${key}`);
+    allKeys.add(key);
+    if (isBase) {
+      baseKeys.add(key);
+      baseDefIdToKeys.set(defId, [...(baseDefIdToKeys.get(defId) ?? []), key]);
     }
+    allDefIdToKeys.set(defId, [...(allDefIdToKeys.get(defId) ?? []), key]);
     for (const rawAlias of def.aliases ?? []) {
       const alias = assertNonEmptyText(rawAlias, "store_jobs_empty_identifier");
-      const owner = seenBaseAliases.get(alias);
-      if (owner && owner !== defId) throw new Error(`store_jobs_duplicate_identity:${alias}`);
-      seenBaseAliases.set(alias, defId);
-      if (!targetMap.has(alias)) targetMap.set(alias, defId);
+      const existingOwner = allAliases.get(alias);
+      if (existingOwner && existingOwner !== key) throw new Error(`store_jobs_duplicate_identity:${alias}`);
+      allAliases.set(alias, key);
+      if (isBase) baseAliases.set(alias, key);
     }
   };
 
-  for (const def of definitions) register(def, baseLookup);
-  for (const def of customDefinitions) register(def, customLookup);
+  for (const def of definitions) register(def, true);
+  for (const def of customDefinitions) register(def, false);
 
-  const resolveBaseId = (target: string): string => {
-    const defId = baseLookup.get(target.trim());
-    if (!defId) throw new Error(`store_jobs_unknown_target:${target}`);
-    return defId;
-  };
-  const resolveLockedId = (target: string): string => {
+  const resolveFrom = (
+    target: string,
+    keys: ReadonlySet<string>,
+    aliases: ReadonlyMap<string, string>,
+    defIdToKeys: ReadonlyMap<string, readonly string[]>,
+  ): string => {
     const trimmed = target.trim();
-    const defId = baseLookup.get(trimmed) ?? customLookup.get(trimmed);
-    if (!defId) throw new Error(`store_jobs_unknown_target:${target}`);
-    return defId;
+    if (keys.has(trimmed)) return trimmed;
+    const aliased = aliases.get(trimmed);
+    if (aliased) return aliased;
+    const byDefId = defIdToKeys.get(trimmed);
+    if (byDefId?.length === 1) return byDefId[0]!;
+    if (byDefId && byDefId.length > 1) throw new Error(`store_jobs_ambiguous_target:${trimmed}`);
+    throw new Error(`store_jobs_unknown_target:${target}`);
   };
-  return { resolveBaseId, resolveLockedId };
+
+  return {
+    resolveBaseKey: (target: string) => resolveFrom(target, baseKeys, baseAliases, baseDefIdToKeys),
+    resolveLockedKey: (target: string) => resolveFrom(target, allKeys, allAliases, allDefIdToKeys),
+    isBaseKey: (key: string) => baseKeys.has(key),
+  };
 }
 
-function assertOptionConflicts(
-  targets: ReturnType<typeof resolveTargetLookup>,
-  options: ComposeStoreJobsOptions,
-): void {
-  const includeIds = new Set((options.include ?? []).map(targets.resolveBaseId));
-  const excludeIds = new Set((options.exclude ?? []).map(targets.resolveBaseId));
-  const overrideIds = new Set(Object.keys(options.overrides ?? {}).map(targets.resolveBaseId));
-  const replaceIds = new Set(Object.keys(options.replace ?? {}).map(targets.resolveBaseId));
-  const lockedIds = new Set((options.locked ?? []).map(targets.resolveLockedId));
+function resolveComposeTargets(targets: ReturnType<typeof resolveTargetLookup>, options: ComposeStoreJobsOptions) {
+  const collectUnique = <T>(record: Readonly<Record<string, T>> | undefined, errCode: string): Map<string, T> => {
+    const map = new Map<string, T>();
+    for (const [target, value] of Object.entries(record ?? {})) {
+      const key = targets.resolveBaseKey(target);
+      if (map.has(key)) throw new Error(`${errCode}:${key}`);
+      map.set(key, value);
+    }
+    return map;
+  };
 
-  for (const id of includeIds) {
-    if (excludeIds.has(id)) throw new Error(`store_jobs_conflict_include_exclude:${id}`);
-  }
-  for (const id of excludeIds) {
-    if (overrideIds.has(id) || replaceIds.has(id) || lockedIds.has(id)) {
-      throw new Error(`store_jobs_conflict_excluded_modified:${id}`);
+  const includeKeys = options.include ? new Set(options.include.map(targets.resolveBaseKey)) : null;
+  const excludeKeys = new Set((options.exclude ?? []).map(targets.resolveBaseKey));
+  const overrideByKey = collectUnique(options.overrides, "store_jobs_duplicate_override_target");
+  const replaceByKey = collectUnique(options.replace, "store_jobs_duplicate_replace_target");
+  const lockedKeys = new Set((options.locked ?? []).map(targets.resolveLockedKey));
+
+  if (includeKeys) {
+    for (const key of includeKeys) {
+      if (excludeKeys.has(key)) throw new Error(`store_jobs_conflict_include_exclude:${key}`);
+    }
+    for (const key of [...overrideByKey.keys(), ...replaceByKey.keys(), ...lockedKeys]) {
+      if ((overrideByKey.has(key) || replaceByKey.has(key) || targets.isBaseKey(key)) && !includeKeys.has(key)) {
+        throw new Error(`store_jobs_conflict_unincluded_modified:${key}`);
+      }
     }
   }
-  for (const id of overrideIds) {
-    if (replaceIds.has(id)) throw new Error(`store_jobs_conflict_override_and_replace:${id}`);
+  for (const key of excludeKeys) {
+    if (overrideByKey.has(key) || replaceByKey.has(key) || lockedKeys.has(key)) {
+      throw new Error(`store_jobs_conflict_excluded_modified:${key}`);
+    }
   }
+  for (const key of overrideByKey.keys()) {
+    if (replaceByKey.has(key)) throw new Error(`store_jobs_conflict_override_and_replace:${key}`);
+  }
+
+  return { includeKeys, excludeKeys, overrideByKey, replaceByKey, lockedKeys };
 }
 
 function applyOverride(base: StoreJobDefinition, override: StoreJobOverride): StoreJobDefinition {
@@ -523,49 +545,36 @@ export function composeStoreJobs(
 
   const customList = options.custom ?? [];
   const targets = resolveTargetLookup(definitions, customList);
-  assertOptionConflicts(targets, options);
-
-  const includeIds = options.include ? new Set(options.include.map(targets.resolveBaseId)) : null;
-  const excludeIds = new Set((options.exclude ?? []).map(targets.resolveBaseId));
-  const lockedIds = new Set((options.locked ?? []).map(targets.resolveLockedId));
-
-  const overrideByDefId = new Map<string, StoreJobOverride>();
-  for (const [target, ov] of Object.entries(options.overrides ?? {})) {
-    overrideByDefId.set(targets.resolveBaseId(target), ov);
-  }
-  const replaceByDefId = new Map<string, StoreJobDefinition>();
-  for (const [target, rep] of Object.entries(options.replace ?? {})) {
-    replaceByDefId.set(targets.resolveBaseId(target), rep);
-  }
+  const { includeKeys, excludeKeys, overrideByKey, replaceByKey, lockedKeys } = resolveComposeTargets(targets, options);
 
   const effectiveDefinitions: StoreJobDefinition[] = [];
-  const activeDefIds = new Set<string>();
+  const activeInstanceKeys = new Set<string>();
 
   for (const base of definitions) {
     const defId = base.definitionId.trim();
-    if (includeIds && !includeIds.has(defId)) continue;
-    if (excludeIds.has(defId)) continue;
+    const baseKey = base.instanceKey?.trim() || defId;
+    if (includeKeys && !includeKeys.has(baseKey)) continue;
+    if (excludeKeys.has(baseKey)) continue;
 
     let current: StoreJobDefinition = base;
-    const replacement = replaceByDefId.get(defId);
+    const replacement = replaceByKey.get(baseKey);
     if (replacement) {
-      const priorKey = base.instanceKey?.trim() || defId;
       const repDefId = assertNonEmptyText(replacement.definitionId, "store_jobs_definition_id_required");
       if ((base.editability ?? "editable") === "codeLocked") {
         if ((replacement.editability ?? "editable") !== "codeLocked") {
-          throw new Error(`store_jobs_locked_cannot_unlock:${priorKey}`);
+          throw new Error(`store_jobs_locked_cannot_unlock:${baseKey}`);
         }
         const replacementEffects = new Set(replacement.requiredEffects ?? []);
         for (const required of base.requiredEffects ?? []) {
           if (!replacementEffects.has(required)) {
-            throw new Error(`store_jobs_locked_effects_immutable:${priorKey}`);
+            throw new Error(`store_jobs_locked_effects_immutable:${baseKey}`);
           }
         }
       }
       const nextKey = replacement.instanceKey?.trim() || repDefId;
       const carriedAliases = [
         ...(base.aliases ?? []),
-        ...(nextKey !== priorKey ? [priorKey] : []),
+        ...(nextKey !== baseKey ? [baseKey] : []),
         ...(replacement.aliases ?? []),
       ];
       current = {
@@ -575,29 +584,30 @@ export function composeStoreJobs(
       };
     }
 
-    const override = overrideByDefId.get(defId);
+    const override = overrideByKey.get(baseKey);
     if (override) {
       current = applyOverride(current, override);
     }
-    if (lockedIds.has(defId)) {
+    if (lockedKeys.has(baseKey)) {
       current = { ...current, editability: "codeLocked" };
     }
 
-    const currentDefId = current.definitionId.trim();
-    if (activeDefIds.has(currentDefId)) {
-      throw new Error(`store_jobs_duplicate_identity:${currentDefId}`);
+    const currentKey = current.instanceKey?.trim() || current.definitionId.trim();
+    if (activeInstanceKeys.has(currentKey)) {
+      throw new Error(`store_jobs_duplicate_identity:${currentKey}`);
     }
-    activeDefIds.add(currentDefId);
+    activeInstanceKeys.add(currentKey);
     effectiveDefinitions.push(current);
   }
 
   for (const customDef of customList) {
-    const customId = assertNonEmptyText(customDef.definitionId, "store_jobs_definition_id_required");
-    if (activeDefIds.has(customId)) {
-      throw new Error(`store_jobs_duplicate_identity:${customId}`);
+    const customDefId = assertNonEmptyText(customDef.definitionId, "store_jobs_definition_id_required");
+    const customKey = customDef.instanceKey?.trim() || customDefId;
+    if (activeInstanceKeys.has(customKey)) {
+      throw new Error(`store_jobs_duplicate_identity:${customKey}`);
     }
-    activeDefIds.add(customId);
-    const withLock = lockedIds.has(customId)
+    activeInstanceKeys.add(customKey);
+    const withLock = lockedKeys.has(customKey)
       ? { ...customDef, editability: "codeLocked" as const }
       : customDef;
     effectiveDefinitions.push(withLock);
@@ -727,7 +737,9 @@ export function projectStoreJobsDeployment(
     const overrideExpiresMs = overrideExpiresAt
       ? parseIsoUtcMs(overrideExpiresAt, `store_jobs_invalid_timestamp:${job.instanceKey}`)
       : undefined;
-    const overrideActive = live?.activeOverride != null && (overrideExpiresMs === undefined || overrideExpiresMs > asOfMs);
+    const overrideActive = job.editability !== "codeLocked"
+      && live?.activeOverride != null
+      && (overrideExpiresMs === undefined || overrideExpiresMs > asOfMs);
     const effectiveRuntimeConfig = overrideActive
       ? Object.freeze({ ...job.runtimeDefaults, ...(normalizeRuntimeDefaults(live.activeOverride, job.instanceKey)) })
       : job.runtimeDefaults;

@@ -193,4 +193,78 @@ describe("createPollingWorker", () => {
     await stopDuringRun;
     expect(syncStopResolved).toBe(true);
   });
+
+  it("isolates throwing onResult/onError callbacks and respects unrefTimers", async () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const onError = vi.fn(() => {
+      throw new Error("sink_boom");
+    });
+    const onResult = vi.fn(() => {
+      throw new Error("result_boom");
+    });
+
+    try {
+      const keepAliveWorker = createPollingWorker({
+        unrefTimers: false,
+        onError,
+        onResult,
+        jobs: [
+          {
+            id: "failing-job",
+            schedule: "* * * * *",
+            intervalMs: 100,
+            fencing: "self_fenced",
+            run: async () => {
+              throw new Error("job_boom");
+            },
+          },
+          {
+            id: "ok-job",
+            schedule: "* * * * *",
+            intervalMs: 100,
+            fencing: "self_fenced",
+            run: async () => ({ checked: 1, updated: 1, failures: 0, skipped: false }),
+          },
+        ],
+      });
+
+      const timerHandles = setIntervalSpy.mock.results.map((r) => r.value as { unref?: ReturnType<typeof vi.fn> });
+      expect(timerHandles.length).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(110);
+      expect(onError).toHaveBeenCalled();
+      expect(onResult).toHaveBeenCalled();
+      expect(consoleErrorSpy).toHaveBeenCalled();
+
+      // runOnce completes cleanly even when onResult throws.
+      await expect(keepAliveWorker.runOnce("ok-job")).resolves.toEqual({
+        status: "completed",
+        summary: { checked: 1, updated: 1, failures: 0, skipped: false },
+      });
+
+      await keepAliveWorker.stop();
+
+      // Verify unrefTimers: false skips handle.unref(), while default calls handle.unref().
+      const unrefSpy = vi.fn();
+      setIntervalSpy.mockReturnValue({ unref: unrefSpy } as unknown as ReturnType<typeof setInterval>);
+      const wNoUnref = createPollingWorker({
+        unrefTimers: false,
+        jobs: [{ id: "j1", schedule: "* * * * *", intervalMs: 100, fencing: "self_fenced", run: vi.fn() }],
+      });
+      expect(unrefSpy).not.toHaveBeenCalled();
+      await wNoUnref.stop();
+
+      const wDefaultUnref = createPollingWorker({
+        jobs: [{ id: "j2", schedule: "* * * * *", intervalMs: 100, fencing: "self_fenced", run: vi.fn() }],
+      });
+      expect(unrefSpy).toHaveBeenCalledOnce();
+      await wDefaultUnref.stop();
+    } finally {
+      setIntervalSpy.mockRestore();
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });
