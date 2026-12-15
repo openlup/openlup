@@ -12,7 +12,7 @@ import { readAccountRenewal } from "../../examples/neutral-store/host/account-re
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { codec, lifecycleInstallation, truth, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
-import { transaction } from "./catalogPublicationFixture.js";
+import { fixture, graph, insertGraph, installPublicationActors, transaction } from "./catalogPublicationFixture.js";
 import { bundleFixture } from "./checkoutBundleFixture.js";
 
 let env: LifecycleInstallation;
@@ -293,4 +293,363 @@ it("keeps a fixed sibling unchanged and recalculates shipping after a sum-priced
   const changed = await f.purchase([choose(a), choose(a, "fixed")]);
   await expect(env.runtime.query("SELECT public.subscription_edit_bundle_template($1,$2,2,$3,$4)",
     [subscriptionId, f.clientId, changed.draft, randomUUID()])).rejects.toThrow("subscription_edit_window_closed");
+});
+
+it("keeps catalog_bound_obligations_v2 complete for single-attachment editable virtual bundles before and after edit", async () => {
+  await installPublicationActors(env.owner);
+  const f = await bundleFixture(env);
+  const skuA = `BND-A-${randomUUID()}`;
+  const skuB = `BND-B-${randomUUID()}`;
+  const builtA = await transaction(env.owner, async db => {
+    const built = await graph(db, { ...fixture(), skuCode: skuA }, null, true, { lifecycle: "active", subscriptionEligible: true });
+    await insertGraph(db, built);
+    await db.query("UPDATE public.catalog_skus SET sellable_standalone=true, sellable_in_subscription=true, min_order_qty=1 WHERE id=$1", [built.skuId]);
+    await db.query(`INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor)
+      SELECT id,$1,'any',3900 FROM public.price_lists WHERE currency=$2 ORDER BY created_at DESC LIMIT 1`, [built.skuId, f.currency]);
+    await db.query(`INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,
+      reserved_unavailable_quantity,inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
+      VALUES($1,$2,20,20,0,'sellable',now(),now()+interval '1 year','fixture',$3,repeat('a',64))`,
+    [f.stockSourceKey, skuA, randomUUID()]);
+    return built;
+  });
+  const builtB = await transaction(env.owner, async db => {
+    const built = await graph(db, { ...fixture(), skuCode: skuB }, null, true, { lifecycle: "active", subscriptionEligible: true });
+    await insertGraph(db, built);
+    await db.query("UPDATE public.catalog_skus SET sellable_standalone=true, sellable_in_subscription=true, min_order_qty=1 WHERE id=$1", [built.skuId]);
+    await db.query(`INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor)
+      SELECT id,$1,'any',3900 FROM public.price_lists WHERE currency=$2 ORDER BY created_at DESC LIMIT 1`, [built.skuId, f.currency]);
+    await db.query(`INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,
+      reserved_unavailable_quantity,inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
+      VALUES($1,$2,20,20,0,'sellable',now(),now()+interval '1 year','fixture',$3,repeat('a',64))`,
+    [f.stockSourceKey, skuB, randomUUID()]);
+    return built;
+  });
+
+  const bundleId = randomUUID(), priceId = randomUUID(), code = randomUUID();
+  const priceListId = (await env.owner.query("SELECT id FROM public.price_lists WHERE currency=$1 ORDER BY created_at DESC LIMIT 1", [f.currency])).rows[0].id;
+  const revision = (await env.owner.query(`INSERT INTO public.catalog_bundles(id,code,title,status,composition_constraint)
+    VALUES($1,$2,$2,'active',$3) RETURNING (extract(epoch FROM updated_at)*1000000)::bigint::text AS revision`,
+  [bundleId, code, { kind: "choice", version: 1, data: { groups: [{ quantity: 2, skus: [skuA, skuB] }], editable: true, pricing: "fixed" } }])).rows[0].revision;
+  for (const skuId of [builtA.skuId, builtB.skuId]) {
+    await env.owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) VALUES($1,$2,2)", [bundleId, skuId]);
+  }
+  await env.owner.query("INSERT INTO public.catalog_bundle_prices(id,bundle_id,price_list_id,mode,target_price_minor) VALUES($1,$2,$3,'subscription',7799)",
+    [priceId, bundleId, priceListId]);
+  const entryA = (await env.owner.query("SELECT id FROM public.price_entries WHERE variant_id=$1 AND price_list_id=$2 LIMIT 1", [builtA.skuId, priceListId])).rows[0].id;
+  const entryB = (await env.owner.query("SELECT id FROM public.price_entries WHERE variant_id=$1 AND price_list_id=$2 LIMIT 1", [builtB.skuId, priceListId])).rows[0].id;
+
+  const makeDraft = async (chosenSku: string, skuId: string, entryId: string, minimumUnits?: number) => {
+    const at = new Date().toISOString();
+    const makeLine = (unit: number, lineKey: string) => ({
+      sku: chosenSku, productSlug: chosenSku, quantity: 1,
+      unitPriceGross: { amountMinor: unit, currency: f.currency },
+      lineSubtotalGross: { amountMinor: unit, currency: f.currency },
+      catalogFacts: { version: "catalog_facts_v1", skuId, resolvedPriceEntryId: entryId, mode: "subscription", currency: f.currency,
+        resolvedUnitAmountMinor: unit, resolvedLineAmountMinor: unit, baseUnitAmountMinor: 3900,
+        basePriceEntryId: entryId, documentRevisionId: randomUUID(), documentDigest: "a".repeat(64), atTime: at },
+      tax: { included: true, country: "ZZ", category: "standard", vatRateBps: 0, legalBasis: "Synthetic test tax",
+        netAmount: { amountMinor: unit, currency: f.currency }, vatAmount: { amountMinor: 0, currency: f.currency },
+        grossAmount: { amountMinor: unit, currency: f.currency } },
+      lineKey,
+    });
+    const l1 = makeLine(3900, "p1");
+    const l2 = makeLine(3899, "p2");
+    const stripKey = ({ lineKey: _k, ...rest }: ReturnType<typeof makeLine>) => rest;
+    const draft = {
+      contractVersion: "commerce.v0", source: "commerce.order_draft.bff.v0", status: "draft", paymentStatus: "not_started",
+      currency: f.currency, taxIncluded: true,
+      context: {
+        mode: "subscription", cadenceDays: 28, promoCodes: [],
+        bundleAllocations: [
+          { lineKey: "p1", bundleLineKey: "pair", bundleIndex: 1, bundleCode: code, bundleId, revision, priceId, referenceUnitPriceMinor: 3900 },
+          { lineKey: "p2", bundleLineKey: "pair", bundleIndex: 1, bundleCode: code, bundleId, revision, priceId, referenceUnitPriceMinor: 3900 },
+        ],
+        purchaseSelection: {
+          schemaVersion: 2, configuration: "bundle-demo",
+          lines: [
+            { lineKey: "p1", sku: chosenSku, quantity: 1, mode: "subscription" },
+            { lineKey: "p2", sku: chosenSku, quantity: 1, mode: "subscription" },
+          ],
+          subscription: { offerVersion: "classic", cadenceDays: 28 },
+        },
+        ...(minimumUnits !== undefined ? { bundleEditMinimumBaseUnits: String(minimumUnits) } : {}),
+      },
+      lines: [stripKey(l1), stripKey(l2)],
+      discounts: [],
+      totals: {
+        subtotalGross: { amountMinor: 7799, currency: f.currency },
+        discountTotalGross: { amountMinor: 0, currency: f.currency },
+        shippingGross: { amountMinor: 0, currency: f.currency },
+        shippingDiscountGross: { amountMinor: 0, currency: f.currency },
+        totalGross: { amountMinor: 7799, currency: f.currency },
+        netTotal: { amountMinor: 7799, currency: f.currency },
+        taxTotal: { amountMinor: 0, currency: f.currency },
+      },
+    };
+    const key = randomUUID();
+    return {
+      key, draft,
+      async submit() {
+        const snapshot = { contractVersion: "commerce.v0", quote: { currency: f.currency, taxIncluded: true, context: draft.context, lines: draft.lines, discounts: [], ...draft.totals } };
+        const row = (await env.runtime.query("SELECT public.commerce_create_order_draft_with_outbox($1,$2,$3,$4) AS result",
+          [key, snapshot, draft, f.clientId])).rows[0].result.orderDraft;
+        return { orderId: String(row.orderId).replace(/^order_/, ""), replayed: Boolean(row.replayed) };
+      },
+    };
+  };
+
+  const purchase = await makeDraft(skuA, builtA.skuId, entryA);
+  const { subscriptionId } = await activate(f, purchase as unknown as Purchase);
+  const censusA = (await env.owner.query("SELECT public.catalog_bound_obligations_v2($1) AS c", [builtA.skuId])).rows[0].c;
+  expect(censusA.outcome).toBe("complete");
+  expect(censusA.obligations).toEqual(expect.arrayContaining([
+    expect.objectContaining({ family: "template", subscriptionId, skuId: builtA.skuId }),
+  ]));
+
+  await installServicingMinimum(2);
+  const editedDraft = await makeDraft(skuB, builtB.skuId, entryB, 2);
+  expect((await env.runtime.query("SELECT public.subscription_edit_bundle_template($1,$2,1,$3,$4) AS r",
+    [subscriptionId, f.clientId, editedDraft.draft, randomUUID()])).rows[0].r).toEqual({ replay: false, templateVersion: 2 });
+
+  const censusB = (await env.owner.query("SELECT public.catalog_bound_obligations_v2($1) AS c", [builtB.skuId])).rows[0].c;
+  expect(censusB.outcome).toBe("complete");
+  expect(censusB.obligations).toEqual(expect.arrayContaining([
+    expect.objectContaining({ family: "template", subscriptionId, skuId: builtB.skuId }),
+  ]));
+});
+
+it("enforces read-committed isolation and 50ms lock_timeout cap in subscription_edit_bundle_template", async () => {
+  const f = await bundleFixture(env);
+  const a = await f.component(), b = await f.component();
+  const code = await f.offer({ [a]: 2, [b]: 2 }, 7799, "subscription",
+    { groups: [{ quantity: 2, skus: [a, b] }], editable: true, pricing: "fixed" });
+  const choose = (sku: string) => ({ lineKey: "pair", mode: "subscription" as const, quantity: 2,
+    bundle: { code, choices: [{ sku, quantity: 2 }] } });
+  const purchase = await f.purchase([choose(a)]);
+  const { subscriptionId } = await activate(f, purchase);
+  const { draft } = await f.purchase([choose(b)]);
+  Object.assign(draft.context, { bundleEditMinimumBaseUnits: "2" });
+  await installServicingMinimum(2);
+
+  await transaction(env.runtime, async db => {
+    await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    await expect(db.query("SELECT public.subscription_edit_bundle_template($1,$2,1,$3,$4)",
+      [subscriptionId, f.clientId, draft, randomUUID()])).rejects.toThrow("inventory_admission_isolation_unsupported");
+  });
+
+  const blocker = await env.owner.connect();
+  try {
+    await blocker.query("BEGIN");
+    await blocker.query("SELECT 1 FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2 FOR UPDATE", [f.stockSourceKey, b]);
+    const caller = await env.runtime.connect();
+    try {
+      await caller.query("BEGIN");
+      await caller.query("SET LOCAL lock_timeout = '5000ms'");
+      await expect(caller.query("SELECT public.subscription_edit_bundle_template($1,$2,1,$3,$4)",
+        [subscriptionId, f.clientId, draft, randomUUID()])).rejects.toMatchObject({ code: "55P03" });
+      await caller.query("ROLLBACK");
+    } finally { caller.release(); }
+    await blocker.query("ROLLBACK");
+  } finally { blocker.release(); }
+
+  await transaction(env.runtime, async db => {
+    await db.query("SET LOCAL lock_timeout = '5000ms'");
+    expect((await db.query("SELECT public.subscription_edit_bundle_template($1,$2,1,$3,$4) AS r",
+      [subscriptionId, f.clientId, draft, randomUUID()])).rows[0].r).toEqual({ replay: false, templateVersion: 2 });
+    expect((await db.query("SELECT current_setting('lock_timeout') AS lt")).rows[0].lt).toBe("50ms");
+  });
+});
+
+it("falls back to quantity weights for shipping on 0-minor items in payment_order_refund_positions and never returns NULL", async () => {
+  const f = await bundleFixture(env);
+  const skuA = await f.component(0), skuB = await f.component(0);
+  const idA = (await env.owner.query("SELECT id FROM public.catalog_skus WHERE sku=$1", [skuA])).rows[0].id;
+  const idB = (await env.owner.query("SELECT id FROM public.catalog_skus WHERE sku=$1", [skuB])).rows[0].id;
+  const orderId = randomUUID();
+  const quote = {
+    taxIncluded: true,
+    currency: f.currency,
+    shippingGross: { amountMinor: 400, currency: f.currency },
+    shippingDiscountGross: { amountMinor: 0, currency: f.currency },
+    context: {
+      purchaseSelection: {
+        schemaVersion: 2,
+        lines: [{ lineKey: "l1" }, { lineKey: "l2" }],
+      },
+    },
+    lines: [
+      { tax: { vatRateBps: 2300 } },
+      { tax: { vatRateBps: 800 } },
+    ],
+  };
+  await transaction(env.owner, async db => {
+    await db.query(
+      `INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor,metadata)
+       VALUES($1,$2,'paid',$3,400,$4)`,
+      [orderId, f.clientId, f.currency, { quoteSnapshot: { quote } }],
+    );
+    await db.query(
+      `INSERT INTO public.commerce_order_adjustments(order_id,kind,scope,amount_minor)
+       VALUES($1,'shipping_charge','shipping',400)`,
+      [orderId],
+    );
+    await db.query(
+      `INSERT INTO public.commerce_order_items(order_id,sku_id,line_ordinal,source_line_ordinal,quantity,unit_amount_minor,line_amount_minor,catalog_line_amount_minor)
+       VALUES($1,$2,1,1,3,0,0,0),($1,$3,2,2,1,0,0,0)`,
+      [orderId, idA, idB],
+    );
+  });
+
+  const positions = (await env.owner.query("SELECT public.payment_order_refund_positions($1,'{\"kind\":\"remaining\"}'::jsonb) AS p", [orderId])).rows[0].p;
+  expect(positions).toEqual([
+    expect.objectContaining({ sourceOrdinal: 1, lineKey: "l1", amountMinor: 0, quantity: 3, vatRateBps: 2300 }),
+    expect.objectContaining({ sourceOrdinal: 2, lineKey: "l2", amountMinor: 0, quantity: 1, vatRateBps: 800 }),
+    expect.objectContaining({ sourceOrdinal: 0, lineKey: "delivery:800", amountMinor: 100, vatRateBps: 800 }),
+    expect.objectContaining({ sourceOrdinal: 0, lineKey: "delivery:2300", amountMinor: 300, vatRateBps: 2300 }),
+  ]);
+
+  // Invalid VAT rate on amounts still leaves positions as '[]', never NULL
+  const emptyOrderId = randomUUID();
+  await transaction(env.owner, async db => {
+    await db.query(
+      `INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor,metadata)
+       VALUES($1,$2,'paid',$3,100,$4)`,
+      [emptyOrderId, f.clientId, f.currency, {
+        quoteSnapshot: {
+          quote: {
+            taxIncluded: true, currency: f.currency,
+            shippingGross: { amountMinor: 100, currency: f.currency },
+            shippingDiscountGross: { amountMinor: 0, currency: f.currency },
+            context: { purchaseSelection: { schemaVersion: 2, lines: [{ lineKey: "l1" }] } },
+            lines: [{ tax: { vatRateBps: 20000 } }],
+          },
+        },
+      }],
+    );
+    await db.query(
+      `INSERT INTO public.commerce_order_adjustments(order_id,kind,scope,amount_minor)
+       VALUES($1,'shipping_charge','shipping',100)`,
+      [emptyOrderId],
+    );
+    await db.query(
+      `INSERT INTO public.commerce_order_items(order_id,sku_id,line_ordinal,source_line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+       VALUES($1,$2,1,1,1,0,0)`,
+      [emptyOrderId, idA],
+    );
+  });
+  const emptyPositions = (await env.owner.query("SELECT public.payment_order_refund_positions($1,'{\"kind\":\"remaining\"}'::jsonb) AS p", [emptyOrderId])).rows[0].p;
+  expect(emptyPositions).toEqual([]);
+});
+
+it("locks subscriptions before commerce_orders in subscription_complete_renewal_attachment and avoids duplicate bundle subscription_lines", async () => {
+  const f = await bundleFixture(env);
+  const sku = `ATT-${randomUUID()}`;
+  const built = await transaction(env.owner, async db => {
+    const g = await graph(db, { ...fixture(), skuCode: sku }, null, true, { lifecycle: "active", subscriptionEligible: true });
+    await insertGraph(db, g);
+    await db.query("UPDATE public.catalog_skus SET sellable_standalone=true, sellable_in_subscription=true, min_order_qty=1 WHERE id=$1", [g.skuId]);
+    await db.query(`INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor)
+      SELECT id,$1,'any',3900 FROM public.price_lists WHERE currency=$2 ORDER BY created_at DESC LIMIT 1`, [g.skuId, f.currency]);
+    return g;
+  });
+  const bundleId = randomUUID(), priceId = randomUUID(), code = randomUUID();
+  const priceListId = (await env.owner.query("SELECT id FROM public.price_lists WHERE currency=$1 ORDER BY created_at DESC LIMIT 1", [f.currency])).rows[0].id;
+  const revision = (await env.owner.query(`INSERT INTO public.catalog_bundles(id,code,title,status,composition_constraint)
+    VALUES($1,$2,$2,'active','{}'::jsonb) RETURNING (extract(epoch FROM updated_at)*1000000)::bigint::text AS revision`,
+  [bundleId, code])).rows[0].revision;
+  await env.owner.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) VALUES($1,$2,2)", [bundleId, built.skuId]);
+  await env.owner.query("INSERT INTO public.catalog_bundle_prices(id,bundle_id,price_list_id,mode,target_price_minor) VALUES($1,$2,$3,'subscription',7799)",
+    [priceId, bundleId, priceListId]);
+  const entryId = (await env.owner.query("SELECT id FROM public.price_entries WHERE variant_id=$1 AND price_list_id=$2 LIMIT 1", [built.skuId, priceListId])).rows[0].id;
+  const at = new Date().toISOString();
+  const makeLine = (unit: number, lineKey: string) => ({
+    sku, productSlug: sku, quantity: 1,
+    unitPriceGross: { amountMinor: unit, currency: f.currency },
+    lineSubtotalGross: { amountMinor: unit, currency: f.currency },
+    catalogFacts: { version: "catalog_facts_v1", skuId: built.skuId, resolvedPriceEntryId: entryId, mode: "subscription", currency: f.currency,
+      resolvedUnitAmountMinor: unit, resolvedLineAmountMinor: unit, baseUnitAmountMinor: 3900,
+      basePriceEntryId: entryId, documentRevisionId: randomUUID(), documentDigest: "a".repeat(64), atTime: at },
+    tax: { included: true, country: "ZZ", category: "standard", vatRateBps: 0, legalBasis: "Synthetic test tax",
+      netAmount: { amountMinor: unit, currency: f.currency }, vatAmount: { amountMinor: 0, currency: f.currency },
+      grossAmount: { amountMinor: unit, currency: f.currency } },
+    lineKey,
+  });
+  const l1 = makeLine(3900, "h1"), l2 = makeLine(3899, "h2");
+  const strip = ({ lineKey: _k, ...rest }: ReturnType<typeof makeLine>) => rest;
+  const draft = {
+    contractVersion: "commerce.v0", source: "commerce.order_draft.bff.v0", status: "draft", paymentStatus: "not_started",
+    currency: f.currency, taxIncluded: true,
+    context: {
+      mode: "subscription", cadenceDays: 28, promoCodes: [],
+      bundleAllocations: [
+        { lineKey: "h1", bundleLineKey: "pair", bundleIndex: 1, bundleCode: code, bundleId, revision, priceId, referenceUnitPriceMinor: 3900 },
+        { lineKey: "h2", bundleLineKey: "pair", bundleIndex: 1, bundleCode: code, bundleId, revision, priceId, referenceUnitPriceMinor: 3900 },
+      ],
+      purchaseSelection: {
+        schemaVersion: 2, configuration: "bundle-demo",
+        lines: [{ lineKey: "h1", sku, quantity: 1, mode: "subscription" }, { lineKey: "h2", sku, quantity: 1, mode: "subscription" }],
+        subscription: { offerVersion: "classic", cadenceDays: 28 },
+      },
+    },
+    lines: [strip(l1), strip(l2)], discounts: [],
+    totals: {
+      subtotalGross: { amountMinor: 7799, currency: f.currency }, discountTotalGross: { amountMinor: 0, currency: f.currency },
+      shippingGross: { amountMinor: 0, currency: f.currency }, shippingDiscountGross: { amountMinor: 0, currency: f.currency },
+      totalGross: { amountMinor: 7799, currency: f.currency }, netTotal: { amountMinor: 7799, currency: f.currency }, taxTotal: { amountMinor: 0, currency: f.currency },
+    },
+  };
+  const key = randomUUID();
+  const snapshot = { contractVersion: "commerce.v0", quote: { currency: f.currency, taxIncluded: true, context: draft.context, lines: draft.lines, discounts: [], ...draft.totals } };
+  const row = (await env.runtime.query("SELECT public.commerce_create_order_draft_with_outbox($1,$2,$3,$4) AS result",
+    [key, snapshot, draft, f.clientId])).rows[0].result.orderDraft;
+  const orderId = String(row.orderId).replace(/^order_/, "");
+  const acceptance = { schemaVersion: 2, lines: [{
+    schemaVersion: 2, skuCode: sku, skuId: built.skuId, skuRevisionId: built.skuRevisionId,
+    publicationHead: built.head, typeRef: built.product.type, netContent: built.facts.netContent,
+    optionDigest: Reflect.get(built.facts, "optionDigest"), definitionDigest: Reflect.get(built.product, "definitionDigest"),
+  }] };
+  await env.owner.query("SELECT public.catalog_attach_order_acceptance($1,$2,$3,$4)", [orderId, acceptance, key, { [sku]: 2 }]);
+  const intent = (await env.runtime.query("SELECT public.commerce_open_settlement_intent($1,$2,'sandbox',$3,$4,'{}',$5) AS result",
+    [randomUUID(), orderId, 7799, f.currency, at])).rows[0].result.settlement.id;
+  const simulator = createPostgresSandboxPaymentSimulator(env.runtime, truth);
+  expect(await captureSandboxPurchase(simulator, { settlementIntentId: intent, key, at })).toMatchObject({ status: 200 });
+  const subId = randomUUID();
+  await env.owner.query("INSERT INTO public.subscriptions(id,client_id,status,cadence_days,next_cycle_at) VALUES($1,$2,'active',28,now()+interval '28 days')",
+    [subId, f.clientId]);
+  await env.owner.query(`INSERT INTO public.subscription_activations(order_id,client_id,subscription_id,state,cadence_days,activated_at,
+    payment_fingerprint,activation_idempotency_key,declare_idempotency_key)
+    VALUES($1,$2,$3,'active',28,$4,repeat('a',64),$5,$6)`, [orderId, f.clientId, subId, at, `act:${key}`, `dec:${key}`]);
+  await env.owner.query("UPDATE public.commerce_orders SET status='paid',paid_at=$2 WHERE id=$1", [orderId, at]);
+  await env.owner.query("INSERT INTO public.subscription_renewal_attachments(order_id,subscription_id,purchase_facts) VALUES($1,$2,$3)",
+    [orderId, subId, {
+      settlementChannelKey: "sandbox", authorizationRef: "sandbox:authorization", unattendedChargeAuthorizedAt: at,
+      payerAccountRef: null, methodRef: "sandbox:method", methodEvidenceRef: "sandbox:evidence", stockSourceKey: f.stockSourceKey,
+      templateId: "checkout-template", cadenceDays: 28, currency: f.currency, shippingAmountMinor: 0, acquisitionRef: null,
+      lines: [{ lineOrdinal: 1, sku, quantity: 1, unitAmountMinor: 3900 }, { lineOrdinal: 2, sku, quantity: 1, unitAmountMinor: 3899 }],
+    }]);
+  // Pre-seed a subscription_line to confirm NOT EXISTS guards duplicate insertion on completion
+  await env.owner.query("INSERT INTO public.subscription_lines(subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code) VALUES($1,$2,2,0,false,3900,$3)",
+    [subId, built.skuId, f.currency]);
+
+  // Verify lock order: holding commerce_orders FOR UPDATE blocks completion AFTER it has already acquired subscriptions FOR UPDATE
+  const holder = await env.owner.connect(), completer = await env.runtime.connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SELECT id FROM public.commerce_orders WHERE id=$1 FOR UPDATE", [orderId]);
+    const holderPid = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const completerPid = (await completer.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    await completer.query("BEGIN; SET LOCAL statement_timeout='10s'");
+    const running = completer.query("SELECT public.subscription_complete_renewal_attachment($1) AS res", [orderId]);
+    void running.catch(() => undefined);
+    await expect.poll(async () => (await env.owner.query(`SELECT $1::int=ANY(pg_blocking_pids($2)) AND EXISTS (
+      SELECT 1 FROM pg_locks WHERE pid=$2 AND relation='public.subscriptions'::regclass AND mode='RowShareLock' AND granted
+    ) AS ok`, [holderPid, completerPid])).rows[0].ok, { timeout: 4_000 }).toBe(true);
+    await holder.query("COMMIT");
+    expect((await running).rows[0].res).toEqual({ subscriptionId: subId, replayed: false });
+    await completer.query("COMMIT");
+  } finally {
+    await Promise.all([holder.query("ROLLBACK"), completer.query("ROLLBACK")]);
+    holder.release(); completer.release();
+  }
+  expect((await env.owner.query("SELECT count(*)::int AS c FROM public.subscription_lines WHERE subscription_id=$1", [subId])).rows[0].c).toBe(1);
 });
