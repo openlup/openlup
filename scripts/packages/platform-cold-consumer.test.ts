@@ -777,6 +777,40 @@ it("proves installed portability copy/resume and rejects a copy that skips byte 
     expect(() => provePortabilityConsumer(consumer)).toThrow(/installed byte copy must reach verified checkpoint/);
   } finally { writeFileSync(path, original); }
 });
+it("rejects a checkout declaration and lifecycle runtime from different packages", () => {
+  const consumer = pristinePackedA1Fixture();
+  const path = join(consumer, "node_modules/@openlup/platform/dist/lifecycle/index.d.ts");
+  const original = readFileSync(path, "utf8");
+  const other = original.includes("checkoutGoalSchema")
+    ? original.replaceAll("checkoutGoalSchema", "otherSchema")
+    : original + "\nexport declare const checkoutGoalSchema: unknown;\n";
+  try {
+    writeFileSync(path, other);
+    expect(() => proveLifecycleConsumer(consumer)).toThrow(/installed lifecycle exports/);
+  } finally { writeFileSync(path, original); }
+});
+it.each(["alias", "suffix", "type-only"])("rejects a lifecycle declaration missing a named value (%s)", mutation => {
+  const consumer = pristinePackedA1Fixture();
+  const path = join(consumer, "node_modules/@openlup/platform/dist/lifecycle/index.d.ts");
+  const original = readFileSync(path, "utf8");
+  const name = original.includes("checkoutGoalSchema") ? "checkoutGoalSchema" : "verifyApp";
+  const replacement = mutation === "alias" ? `${name} as otherSchema` : mutation === "suffix" ? `${name}V2` : `type ${name}`;
+  const changed = original.replace(name, replacement);
+  expect(changed).not.toBe(original);
+  try {
+    writeFileSync(path, changed);
+    expect(() => proveLifecycleConsumer(consumer)).toThrow(/installed lifecycle exports/);
+  } finally { writeFileSync(path, original); }
+});
+it("rejects an undeclared lifecycle runtime export even with a complete type entry", () => {
+  const consumer = pristinePackedA1Fixture();
+  const path = join(consumer, "node_modules/@openlup/platform/dist/lifecycle/index.js");
+  const original = readFileSync(path, "utf8");
+  try {
+    writeFileSync(path, original + "\nexport const unreviewedCheckout = true;\n");
+    expect(() => proveLifecycleConsumer(consumer)).toThrow(/installed lifecycle exports must match the declared API/);
+  } finally { writeFileSync(path, original); }
+});
 it("proves installed app-file upgrade and refuses a no-op apply implementation", () => {
   const consumer = pristinePackedA1Fixture(); assertConsumerIsolation(consumer, root);
   proveLifecycleConsumer(consumer);
