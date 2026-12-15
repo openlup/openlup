@@ -6,6 +6,7 @@ import {
   JOB_RUN_LEDGER_PRUNE_SQL_URL,
   JOB_RUN_LEDGER_SQL_URL,
   JOB_RUN_LEDGER_V3_SQL_URL,
+  JOB_RUN_LEDGER_V4_SQL_URL,
 } from "../../src/job-ledger/sql.js";
 import { createPostgresPlatformJobRunLedger } from "../../src/job-ledger/postgres.js";
 import { pruneManagedJobRuns, prunePostgresJobRuns } from "../../src/job-ledger/retention.js";
@@ -84,6 +85,15 @@ describe("v3 calls against the shipped v3 SQL", () => {
       "20260809150001_job_run_ledger_v3",
       "20261125070000_job_run_finish_lease_fence",
       "20261207140009_job_run_ledger_prune",
+      "20261207140017_job_ledger_v4_controls_receipts",
+    ]);
+    const v4 = functionParameters(readFileSync(JOB_RUN_LEDGER_V4_SQL_URL, "utf8"));
+    expect([...v4.keys()]).toEqual([
+      "platform_claim_job_run",
+      "platform_claim_job_run_v4",
+      "platform_control_set_job_config",
+      "platform_control_get_job_receipt",
+      "platform_control_get_job_config",
     ]);
     expect([...shippedV3.keys()]).toEqual(["platform_claim_job_run_v3", "platform_finish_job_run_v3"]);
     const v3 = readFileSync(JOB_RUN_LEDGER_V3_SQL_URL, "utf8");

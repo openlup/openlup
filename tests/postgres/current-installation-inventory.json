@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 272,
-        "exactTailCount": 162,
-        "objectInventorySha256": "798df42664bed755c58784536ca16ec367e05b23ef6204b1305c583703139124",
+        "count": 273,
+        "exactTailCount": 163,
+        "objectInventorySha256": "aa14d343b74636e3224a44466f56ab7c9b7d9676dac855f498b2fed7265767da",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql",
+            "sha256": "dedb26b9820c94ea573157a089011a1ee77cfd8cbb4f76426db091586ee8fa39"
+          },
           {
             "file": "db/platform/migrations/20261207140016_group_destinations.sql",
             "sha256": "661f6f1a6ac9697c2c5f6ae05edeb10b0249d61c9251e454be13a82a4127bc8d"
@@ -1097,10 +1101,14 @@
         ]
       },
       "bootstrap": {
-        "count": 278,
-        "exactTailCount": 163,
-        "objectInventorySha256": "b9386e20bb3abfc128e40166e2246cbf3e2d7c4f27976f66b99dc7ffbde20fda",
+        "count": 279,
+        "exactTailCount": 164,
+        "objectInventorySha256": "f24f0dd9bcc12baeb98ee2ab9e07bfb70b8adb38a7368b314a0e8821ec1704a4",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql",
+            "sha256": "dedb26b9820c94ea573157a089011a1ee77cfd8cbb4f76426db091586ee8fa39"
+          },
           {
             "file": "db/platform/migrations/20261207140016_group_destinations.sql",
             "sha256": "661f6f1a6ac9697c2c5f6ae05edeb10b0249d61c9251e454be13a82a4127bc8d"
@@ -2216,10 +2224,14 @@
         ]
       },
       "separate": {
-        "count": 278,
-        "exactTailCount": 163,
-        "objectInventorySha256": "a5690d54cbae257e020efc0645c1f3a4596335f4a83382b6c9cfcee3e304b790",
+        "count": 279,
+        "exactTailCount": 164,
+        "objectInventorySha256": "d884036d72b6c91db3fec5e5f06639a276270429da1c69058b4158a1b9224ce3",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql",
+            "sha256": "dedb26b9820c94ea573157a089011a1ee77cfd8cbb4f76426db091586ee8fa39"
+          },
           {
             "file": "db/platform/migrations/20261207140016_group_destinations.sql",
             "sha256": "661f6f1a6ac9697c2c5f6ae05edeb10b0249d61c9251e454be13a82a4127bc8d"
@@ -3335,10 +3347,14 @@
         ]
       },
       "admin-managed": {
-        "count": 276,
-        "exactTailCount": 162,
-        "objectInventorySha256": "b1e5051bf31a5523c55f7b977f4c00e3a067e9d9a8442bd08b5c770812a71bb0",
+        "count": 277,
+        "exactTailCount": 163,
+        "objectInventorySha256": "f458b16b6b5be8e50ba09c0143d29e8190659248638eec1cd66ac2bf96acbed8",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql",
+            "sha256": "dedb26b9820c94ea573157a089011a1ee77cfd8cbb4f76426db091586ee8fa39"
+          },
           {
             "file": "db/platform/migrations/20261207140016_group_destinations.sql",
             "sha256": "661f6f1a6ac9697c2c5f6ae05edeb10b0249d61c9251e454be13a82a4127bc8d"
@@ -4446,10 +4462,14 @@
         ]
       },
       "admin-operator": {
-        "count": 276,
-        "exactTailCount": 162,
-        "objectInventorySha256": "886c7cdc4577040e3bcd92e2bbd3f6723e9ec9e85170d25468b103cc54ab5322",
+        "count": 277,
+        "exactTailCount": 163,
+        "objectInventorySha256": "46e141a29841d60239e0c880a94fb871c13fd6d8458d8630bd08a538559f8c5b",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql",
+            "sha256": "dedb26b9820c94ea573157a089011a1ee77cfd8cbb4f76426db091586ee8fa39"
+          },
           {
             "file": "db/platform/migrations/20261207140016_group_destinations.sql",
             "sha256": "661f6f1a6ac9697c2c5f6ae05edeb10b0249d61c9251e454be13a82a4127bc8d"

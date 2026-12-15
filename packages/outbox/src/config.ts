@@ -74,6 +74,92 @@ export function readOutboxDispatchConfig(
   return config;
 }
 
+const RUNTIME_OVERRIDE_KEYS = new Set([
+  "batchSize",
+  "maxEventsPerRun",
+  "maxAttempts",
+  "visibilitySeconds",
+  "backoffBaseSeconds",
+  "backoffCapSeconds",
+  "snoozeSeconds",
+  "maxSnoozes",
+  "softBudgetMs",
+  "snoozeScope",
+]);
+
+function mergeRuntimeConfig(
+  base: OutboxDispatchConfig,
+  runtimeConfig: Readonly<Record<string, unknown>> | undefined,
+): OutboxDispatchConfig {
+  if (runtimeConfig === undefined) return { ...base };
+  if (typeof runtimeConfig !== "object" || runtimeConfig === null || Array.isArray(runtimeConfig)) {
+    throw new Error("@openlup/outbox: runtimeConfig: expected plain object");
+  }
+  const merged: OutboxDispatchConfig = { ...base };
+  for (const [key, value] of Object.entries(runtimeConfig)) {
+    if (!RUNTIME_OVERRIDE_KEYS.has(key)) {
+      throw new Error(`@openlup/outbox: runtimeConfig.${key}: unsupported runtime config override`);
+    }
+    if (value !== undefined) {
+      (merged as unknown as Record<string, unknown>)[key] = value;
+    }
+  }
+  return merged;
+}
+
+function validateMaxEventsPerRun(value: number | undefined): void {
+  if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > 10000)) {
+    throw new Error("@openlup/outbox: maxEventsPerRun: use an integer in 1–10000");
+  }
+}
+
+/** @experimental Resolve an immutable per-run dispatch config copy by validating runtime overrides before the first scheduled effect. */
+export function resolveOutboxRunConfig(
+  base: OutboxDispatchConfig,
+  runtimeConfig: Readonly<Record<string, unknown>> | undefined,
+  hostLimitSeconds: number,
+  timeouts: readonly number[],
+): Readonly<OutboxDispatchConfig> {
+  const merged = mergeRuntimeConfig(base, runtimeConfig);
+  validateScheduledConfig(merged, hostLimitSeconds, timeouts);
+  return Object.freeze(merged);
+}
+
+/** @experimental Resolve an immutable per-run immediate drain config copy by validating runtime overrides before the first claim. */
+export function resolveImmediateRunConfig(
+  base: OutboxDispatchConfig,
+  runtimeConfig: Readonly<Record<string, unknown>> | undefined,
+): Readonly<OutboxDispatchConfig> {
+  if (runtimeConfig === undefined) {
+    validateMaxEventsPerRun(base.maxEventsPerRun);
+    return Object.freeze({ ...base });
+  }
+  const merged = mergeRuntimeConfig(base, runtimeConfig);
+  const fail = (key: string, fix: string): never => { throw new Error(`@openlup/outbox: ${key}: ${fix}`); };
+  const immediateBounds: Record<keyof typeof CONFIG_BOUNDS, { min: number; max: number }> = {
+    batchSize: { min: 1, max: 100 },
+    maxAttempts: { min: 1, max: 20 },
+    visibilitySeconds: { min: 1, max: 3600 },
+    backoffBaseSeconds: { min: 1, max: 3600 },
+    backoffCapSeconds: { min: 1, max: 86_400 },
+    snoozeSeconds: { min: 1, max: 3600 },
+    maxSnoozes: { min: 1, max: 1000 },
+    softBudgetMs: { min: 0, max: 600_000 },
+  };
+  for (const [key, range] of Object.entries(immediateBounds)) {
+    const value = merged[key as keyof typeof immediateBounds];
+    if (!Number.isInteger(value) || value < range.min || value > range.max) {
+      fail(key, `use an integer in ${range.min}–${range.max}`);
+    }
+  }
+  validateMaxEventsPerRun(merged.maxEventsPerRun);
+  if (merged.snoozeScope !== undefined && merged.snoozeScope !== "all" && merged.snoozeScope !== "event_type") {
+    fail("snoozeScope", 'use "all" or "event_type"');
+  }
+  if (merged.backoffCapSeconds < merged.backoffBaseSeconds) fail("backoffCapSeconds", "keep cap at least the base delay");
+  return Object.freeze(merged);
+}
+
 /** @beta Scheduled configuration is stricter than the bare immediate worker. */
 export function validateScheduledConfig(config: OutboxDispatchConfig, hostLimitSeconds: number, timeouts: readonly number[]): void {
   const fail = (key: string, fix: string): never => { throw new Error(`@openlup/outbox: ${key}: ${fix}`); };
@@ -84,6 +170,7 @@ export function validateScheduledConfig(config: OutboxDispatchConfig, hostLimitS
     const max = key === "softBudgetMs" ? hostLimitSeconds * 1000 - 15000 : bound.max;
     if (!Number.isInteger(value) || value < min || value > max) fail(key, `use an integer in ${min}–${max}`);
   }
+  validateMaxEventsPerRun(config.maxEventsPerRun);
   if (config.snoozeScope !== undefined && config.snoozeScope !== "all" && config.snoozeScope !== "event_type") {
     fail("snoozeScope", 'use "all" or "event_type"');
   }

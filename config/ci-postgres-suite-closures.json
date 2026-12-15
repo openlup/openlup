@@ -560,6 +560,9 @@
     "tests/postgres/jobLedgerPruneAndRuntimeIdentity.test.ts": [
       "@managedCompat"
     ],
+    "tests/postgres/jobLedgerV4ControlsReceipts.test.ts": [
+      "@managedCompat"
+    ],
     "tests/postgres/m05CatalogComposition.test.ts": [
       "@src"
     ],

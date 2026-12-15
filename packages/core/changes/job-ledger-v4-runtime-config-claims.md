@@ -1,0 +1,1 @@
+- Extend `@openlup/core/platform-runtime` additively with `@experimental` `PlatformJobClaim` runtime configuration metadata (`runtimeConfig`, `configRevision`, `overrideExpiresAt`) and `PlatformJobClaimOptions` (`overridePause`) on `JobLeasePort.claimJobRun` while leaving all existing 1.x signatures unchanged.

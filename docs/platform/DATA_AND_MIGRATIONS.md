@@ -66,6 +66,19 @@ lease-token fence checks before status writes plus trailing `pg_temp` search
 paths on managed `platform_finish_job_run`, `platform_finish_job_run_v2`, and
 `platform_finish_job_run_v3`.
 
+The [job-ledger v4 controls and receipts forward](../../db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql)
+(mirrored byte-for-byte in `@openlup/platform/sql`, paired with the managed
+forward [20261207140018_managed_job_ledger_v4_controls_receipts.sql](../../supabase/migrations/20261207140018_managed_job_ledger_v4_controls_receipts.sql))
+adds `paused_until`, `min_interval_seconds`, `base_runtime_config`,
+`override_runtime_config`, `override_expires_at`, `config_revision`,
+`updated_by`, and `code_locked` on `public.platform_job_controls`, stamps
+`config_revision` onto `public.platform_job_runs`, enforces `paused_until` across
+`v2`/`v3`/`v4` claims, adds `public.platform_claim_job_run_v4`, and adds
+owner-only `public.platform_job_config_receipts` (RLS enabled, direct runtime and
+reader privileges revoked) with `SECURITY DEFINER` RPCs
+`platform_control_set_job_config`, `platform_control_get_job_receipt`, and
+`platform_control_get_job_config`.
+
 The [atomic label and address upsert forward](../../db/platform/migrations/20261124110000_shipment_label_and_address_upsert_atomic.sql)
 adds two additive RPCs:
 
