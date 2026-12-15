@@ -12,7 +12,7 @@ vi.mock("node:child_process", async (original) => {
 });
 
 import {
-  AFFECTED_MAX_FILES, AFFECTED_MAX_POSTGRES_FILES, CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, MIGRATION_MANIFEST_TRIGGER, REPOSITORY_INVARIANT_TESTS, SITE_ROUTES_TRIGGER,
+  AFFECTED_MAX_ESTIMATED_WALL_MS, AFFECTED_MAX_FILES, AFFECTED_MAX_POSTGRES_FILES, CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, GUIDE_TRIGGER, MIGRATION_MANIFEST_TRIGGER, REPOSITORY_INVARIANT_TESTS, SITE_ROUTES_TRIGGER,
   addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, coreSmokeTypecheckTrigger, estimateHostedTestCost, extractFailedVitestFiles, formatCheckLine, hostedTestsVerdict, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, narrowAffectedRootFiles, nearDates,
   parseNameStatus, main, neutralityVerdict, releasedPackageSource, removedLines, separateTestFiles, shortExpiries, skipMarkers, skippedCases,
   sqlTreeChanges, testChangeCheck, testDiscoveryVerdict, testRemovals, vitestFiles, type AddedLine, type Change,
@@ -1754,6 +1754,27 @@ describe("shift-left preflight guards and --affected discovery", () => {
         expect(res2.narrowed).toBe(true);
         expect(res2.files).toEqual([invariant, "src/direct.test.ts", "src/d1.test.ts"]);
         expect(res2.deferredFiles.length).toBe(manyNonPg.length);
+
+        const hubPgCount = AFFECTED_MAX_POSTGRES_FILES + 16;
+        const hubPg = Array.from({ length: hubPgCount }, (_, i) => `tests/postgres/hub${i}.test.ts`);
+        const hubRoot = [invariant, "tests/postgres/hubDirect.test.ts", ...hubPg];
+        const hubEntries = [
+          { path: "tests/postgres/hubDirect.test.ts", reasons: ["direct"] },
+          ...hubPg.map((path) => ({ path, reasons: ["import-graph"] })),
+        ];
+        const hubDepths = Object.fromEntries([
+          ["tests/postgres/hubDirect.test.ts", 0],
+          ...hubPg.map((path) => [path, 1]),
+        ]);
+        const resHub = narrowAffectedRootFiles(hubRoot, hubEntries, hubDepths, dir);
+        expect(resHub.narrowed).toBe(true);
+        expect(resHub.files).toContain(invariant);
+        expect(resHub.files).toContain("tests/postgres/hubDirect.test.ts");
+        const keptPg = resHub.files.filter((p) => p.startsWith("tests/postgres/"));
+        expect(keptPg.length).toBeLessThanOrEqual(AFFECTED_MAX_POSTGRES_FILES);
+        expect(resHub.estimatedWallMs).toBeLessThanOrEqual(AFFECTED_MAX_ESTIMATED_WALL_MS);
+        expect(resHub.deferredPostgresFiles.length).toBe(hubPgCount + 1 - keptPg.length);
+        expect(GUIDE_TRIGGER.test("packages/platform/jobs-catalog.json")).toBe(true);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

@@ -148,6 +148,14 @@ describe("affected-tests", () => {
       "./template-target.js",
       "@openlup/outbox",
     ]);
+
+    const genericSource = `
+      interface MyModule { run(): void }
+      export async function load() {
+        return vi.importActual<MyModule>("./generic-actual.js");
+      }
+    `;
+    expect(extractStaticImports(genericSource, "generic.ts")).toEqual(["./generic-actual.js"]);
   });
 
   it("resolves relative, workspace package, @/, and package.json #subpath imports", () => {
@@ -460,6 +468,60 @@ describe("affected-tests", () => {
       expect(findAffectedTests({ changedFiles: [path], rootDir: dir }).affectedTests)
         .toEqual(docs.map((test) => ({ path: test, reasons: ["contract-pin"] })));
     }
+  });
+
+  it("pins jobs-catalog.json, openlup CLI jobs commands, and settings-refusals.json", () => {
+    const dir = createTempRepo({
+      "packages/platform/jobs-catalog.json": "{}\n",
+      "packages/platform/settings-refusals.json": "{}\n",
+      "packages/platform/src/lifecycle/openlup.mjs": "// cli\n",
+      "packages/platform/src/lifecycle/openlup-cli/jobs.mjs": "// jobs cli\n",
+      "scripts/jobs-catalogue.test.ts": "// exists\n",
+      "packages/platform/test/lifecycle/jobsCli.test.ts": "// exists\n",
+      "scripts/packages/distribution-cli-settings.test.ts": "// exists\n",
+    });
+    expect(findAffectedTests({ changedFiles: ["packages/platform/jobs-catalog.json"], rootDir: dir }).affectedTests).toEqual([
+      { path: "packages/platform/test/lifecycle/jobsCli.test.ts", reasons: ["contract-pin"] },
+      { path: "scripts/jobs-catalogue.test.ts", reasons: ["contract-pin"] },
+    ]);
+    expect(findAffectedTests({ changedFiles: ["packages/platform/src/lifecycle/openlup-cli/jobs.mjs"], rootDir: dir }).affectedTests).toEqual([
+      { path: "packages/platform/test/lifecycle/jobsCli.test.ts", reasons: ["contract-pin"] },
+    ]);
+    expect(findAffectedTests({ changedFiles: ["packages/platform/src/lifecycle/openlup.mjs"], rootDir: dir }).affectedTests).toEqual([
+      { path: "packages/platform/test/lifecycle/jobsCli.test.ts", reasons: ["contract-pin"] },
+    ]);
+    expect(findAffectedTests({ changedFiles: ["packages/platform/settings-refusals.json"], rootDir: dir }).affectedTests).toEqual([
+      { path: "scripts/packages/distribution-cli-settings.test.ts", reasons: ["contract-pin"] },
+    ]);
+  });
+
+  it("keeps barrel-imported owning tests at depth 1 while preserving maxDepth raw-hop boundaries", () => {
+    const dir = createTempRepo({
+      "packages/platform/package.json": JSON.stringify({
+        name: "@openlup/platform",
+        exports: { "./payments": { import: "./dist/payments/index.js" } },
+      }),
+      "packages/platform/src/payments/index.ts": 'export { refund } from "./refund.js";\n',
+      "packages/platform/src/payments/refund.ts": "export const refund = () => true;\n",
+      "packages/platform/src/payments/helper.ts": 'import { refund } from "./refund.js";\nexport const h = refund;\n',
+      "tests/postgres/refund.test.ts": 'import { refund } from "@openlup/platform/payments";\nexport { refund };\n',
+      "tests/postgres/transitive.test.ts": 'import { h } from "../../packages/platform/src/payments/helper";\nexport { h };\n',
+    });
+    const res = findAffectedTests({
+      changedFiles: ["packages/platform/src/payments/refund.ts"],
+      rootDir: dir,
+      env: { OPENLUP_PREFLIGHT_NO_CACHE: "1" },
+    });
+    expect(res.depthByTest).toEqual({
+      "tests/postgres/refund.test.ts": 1,
+      "tests/postgres/transitive.test.ts": 2,
+    });
+    expect(findAffectedTests({
+      changedFiles: ["packages/platform/src/payments/refund.ts"],
+      rootDir: dir,
+      maxDepth: 1,
+      env: { OPENLUP_PREFLIGHT_NO_CACHE: "1" },
+    }).affectedTests).toEqual([]);
   });
 
   it("formats text output with runner-safe vitest commands and separate runner notes", () => {

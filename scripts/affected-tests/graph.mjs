@@ -23,6 +23,7 @@ import {
 } from "./shared.mjs";
 
 const CACHE_SCHEMA_VERSION = 2;
+const BARREL_FILE_PATTERN = /^(?:packages|src)\/.*(?:^|\/)index\.(?:[cm]?[jt]sx?)$/u;
 
 export function findAffectedTests({
   changedFiles = [],
@@ -204,29 +205,35 @@ export function findAffectedTests({
       }
     }
 
-    // BFS along reverse edges per changed file up to `maxDepth` to record both minimum depth and culprit fan-out.
+    // BFS along reverse edges per changed file up to `maxDepth` (raw edge hops) while giving
+    // pure `index.*` barrel files 0-hop weight in `depthByTest` so barrel-imported owning tests
+    // keep `depth <= 1` during preflight narrowing.
     for (const changedFile of normalizedChanged) {
-      const visitedDepth = new Map([[changedFile, 0]]);
-      const queue = [{ filePath: changedFile, depth: 0 }];
+      const visitedDepth = new Map([[changedFile, { rawDepth: 0, effectiveDepth: 0 }]]);
+      const queue = [{ filePath: changedFile, rawDepth: 0, effectiveDepth: 0 }];
       let head = 0;
       while (head < queue.length) {
-        const { filePath, depth } = queue[head++];
-        if (depth >= maxDepth) {
+        const { filePath, rawDepth, effectiveDepth } = queue[head++];
+        if (rawDepth >= maxDepth) {
           continue;
         }
         const dependents = reverseAdj.get(filePath);
         if (!dependents) {
           continue;
         }
-        const nextDepth = depth + 1;
+        const nextRawDepth = rawDepth + 1;
         for (const dependent of dependents) {
+          const nextEffectiveDepth = effectiveDepth + (BARREL_FILE_PATTERN.test(dependent) ? 0 : 1);
           if (testFileSet.has(dependent)) {
-            addReason(dependent, "import-graph", nextDepth, changedFile);
+            addReason(dependent, "import-graph", nextEffectiveDepth, changedFile);
           }
-          const prevDepth = visitedDepth.get(dependent);
-          if (prevDepth === undefined || nextDepth < prevDepth) {
-            visitedDepth.set(dependent, nextDepth);
-            queue.push({ filePath: dependent, depth: nextDepth });
+          const prev = visitedDepth.get(dependent);
+          if (!prev || nextRawDepth < prev.rawDepth || nextEffectiveDepth < prev.effectiveDepth) {
+            visitedDepth.set(dependent, {
+              rawDepth: prev ? Math.min(prev.rawDepth, nextRawDepth) : nextRawDepth,
+              effectiveDepth: prev ? Math.min(prev.effectiveDepth, nextEffectiveDepth) : nextEffectiveDepth,
+            });
+            queue.push({ filePath: dependent, rawDepth: nextRawDepth, effectiveDepth: nextEffectiveDepth });
           }
         }
       }
