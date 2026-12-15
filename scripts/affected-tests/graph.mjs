@@ -23,6 +23,9 @@ import {
 } from "./shared.mjs";
 
 const CACHE_SCHEMA_VERSION = 2;
+const MEMORY_SPECIFIER_CACHE_MAX_ENTRIES = 20_000;
+const BARREL_FILE_PATTERN = /^(?:packages|src)\/(?:.*\/)?index\.(?:[cm]?[jt]sx?)$/u;
+const memorySpecifierCache = new Map();
 
 export function findAffectedTests({
   changedFiles = [],
@@ -93,9 +96,11 @@ export function findAffectedTests({
     const subpathImportsMaps = loadSubpathImportsMaps(rootDir);
     const existingFileCache = new Map();
     const directImportsCache = new Map();
+    const noCache = env.OPENLUP_PREFLIGHT_NO_CACHE === "1";
     const useDiskCache = env.CI !== "true"
-      && env.OPENLUP_PREFLIGHT_NO_CACHE !== "1"
+      && !noCache
       && existsSync(resolve(rootDir, ".git"));
+    const useMemoryCache = !useDiskCache && !noCache;
     const cacheFilePath = resolve(rootDir, ".context/scratch/affected-import-cache.json");
     let diskCache = Object.create(null);
     let diskCacheDirty = false;
@@ -112,23 +117,31 @@ export function findAffectedTests({
 
     const getSpecifiers = (filePath) => {
       const fullPath = resolve(rootDir, filePath);
-      if (useDiskCache) {
-        try {
+      try {
+        if (useDiskCache || useMemoryCache) {
           const stat = statSync(fullPath);
-          const entry = Object.hasOwn(diskCache, filePath) ? diskCache[filePath] : undefined;
+          const entry = useDiskCache
+            ? (Object.hasOwn(diskCache, filePath) ? diskCache[filePath] : undefined)
+            : memorySpecifierCache.get(fullPath);
           if (entry && entry.mtimeMs === stat.mtimeMs && entry.size === stat.size && Array.isArray(entry.specifiers)) {
             return entry.specifiers;
           }
-          const source = readFileSync(fullPath, "utf8");
-          const specifiers = extractStaticImports(source, filePath);
-          diskCache[filePath] = { mtimeMs: stat.mtimeMs, size: stat.size, specifiers };
-          diskCacheDirty = true;
+          const specifiers = extractStaticImports(readFileSync(fullPath, "utf8"), filePath);
+          const nextEntry = { mtimeMs: stat.mtimeMs, size: stat.size, specifiers };
+          if (useDiskCache) {
+            diskCache[filePath] = nextEntry;
+            diskCacheDirty = true;
+          } else {
+            if (!memorySpecifierCache.has(fullPath) && memorySpecifierCache.size >= MEMORY_SPECIFIER_CACHE_MAX_ENTRIES) {
+              const oldestKey = memorySpecifierCache.keys().next().value;
+              if (oldestKey !== undefined) {
+                memorySpecifierCache.delete(oldestKey);
+              }
+            }
+            memorySpecifierCache.set(fullPath, nextEntry);
+          }
           return specifiers;
-        } catch {
-          return null;
         }
-      }
-      try {
         return extractStaticImports(readFileSync(fullPath, "utf8"), filePath);
       } catch {
         return null;
@@ -204,29 +217,35 @@ export function findAffectedTests({
       }
     }
 
-    // BFS along reverse edges per changed file up to `maxDepth` to record both minimum depth and culprit fan-out.
+    // BFS along reverse edges per changed file up to `maxDepth` (raw edge hops) while giving
+    // pure `index.*` barrel files 0-hop weight in `depthByTest` so barrel-imported owning tests
+    // keep `depth <= 1` during preflight narrowing.
     for (const changedFile of normalizedChanged) {
-      const visitedDepth = new Map([[changedFile, 0]]);
-      const queue = [{ filePath: changedFile, depth: 0 }];
+      const visitedDepth = new Map([[changedFile, { rawDepth: 0, effectiveDepth: 0 }]]);
+      const queue = [{ filePath: changedFile, rawDepth: 0, effectiveDepth: 0 }];
       let head = 0;
       while (head < queue.length) {
-        const { filePath, depth } = queue[head++];
-        if (depth >= maxDepth) {
+        const { filePath, rawDepth, effectiveDepth } = queue[head++];
+        if (rawDepth >= maxDepth) {
           continue;
         }
         const dependents = reverseAdj.get(filePath);
         if (!dependents) {
           continue;
         }
-        const nextDepth = depth + 1;
+        const nextRawDepth = rawDepth + 1;
         for (const dependent of dependents) {
+          const nextEffectiveDepth = effectiveDepth + (BARREL_FILE_PATTERN.test(dependent) ? 0 : 1);
           if (testFileSet.has(dependent)) {
-            addReason(dependent, "import-graph", nextDepth, changedFile);
+            addReason(dependent, "import-graph", nextEffectiveDepth, changedFile);
           }
-          const prevDepth = visitedDepth.get(dependent);
-          if (prevDepth === undefined || nextDepth < prevDepth) {
-            visitedDepth.set(dependent, nextDepth);
-            queue.push({ filePath: dependent, depth: nextDepth });
+          const prev = visitedDepth.get(dependent);
+          if (!prev || nextRawDepth < prev.rawDepth || nextEffectiveDepth < prev.effectiveDepth) {
+            visitedDepth.set(dependent, {
+              rawDepth: prev ? Math.min(prev.rawDepth, nextRawDepth) : nextRawDepth,
+              effectiveDepth: prev ? Math.min(prev.effectiveDepth, nextEffectiveDepth) : nextEffectiveDepth,
+            });
+            queue.push({ filePath: dependent, rawDepth: nextRawDepth, effectiveDepth: nextEffectiveDepth });
           }
         }
       }

@@ -35,6 +35,27 @@ const CONTRACT_PIN_RULES = [
     ],
   },
   {
+    match: (filePath) => filePath === "packages/platform/jobs-catalog.json",
+    tests: [
+      "scripts/jobs-catalogue.test.ts",
+      "packages/platform/test/lifecycle/jobsCli.test.ts",
+    ],
+  },
+  {
+    match: (filePath) =>
+      filePath === "packages/platform/src/lifecycle/openlup.mjs"
+      || filePath.startsWith("packages/platform/src/lifecycle/openlup-cli/"),
+    tests: [
+      "packages/platform/test/lifecycle/jobsCli.test.ts",
+    ],
+  },
+  {
+    match: (filePath) => filePath === "packages/platform/settings-refusals.json",
+    tests: [
+      "scripts/packages/distribution-cli-settings.test.ts",
+    ],
+  },
+  {
     match: (filePath) => /^examples\/neutral-store\/owned\/.+$/u.test(filePath),
     tests: [
       "packages/platform/test/operations/settingsCommand.test.ts",

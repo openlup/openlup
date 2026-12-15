@@ -8,7 +8,7 @@ import {
 } from "./shared.mjs";
 
 const VITEST_MOCK_METHODS = new Set(["mock", "doMock", "importActual", "importMock"]);
-const DYNAMIC_OR_MOCK_HINT = /\b(?:import\s*\(|require\s*\(|vi\.(?:mock|doMock|importActual|importMock)\s*\()/u;
+const DYNAMIC_OR_MOCK_HINT = /\b(?:import\s*\(|require\s*\(|vi\.(?:mock|doMock|importActual|importMock)\s*(?:<|\())/u;
 
 function scriptKindForPath(filePath) {
   const lower = filePath.toLowerCase();

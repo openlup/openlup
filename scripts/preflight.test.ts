@@ -12,7 +12,7 @@ vi.mock("node:child_process", async (original) => {
 });
 
 import {
-  AFFECTED_MAX_FILES, AFFECTED_MAX_POSTGRES_FILES, CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, MIGRATION_MANIFEST_TRIGGER, REPOSITORY_INVARIANT_TESTS, SITE_ROUTES_TRIGGER,
+  AFFECTED_MAX_ESTIMATED_WALL_MS, AFFECTED_MAX_FILES, AFFECTED_MAX_POSTGRES_FILES, CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, GUIDE_TRIGGER, MIGRATION_MANIFEST_TRIGGER, REPOSITORY_INVARIANT_TESTS, SITE_ROUTES_TRIGGER,
   addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, coreSmokeTypecheckTrigger, estimateHostedTestCost, extractFailedVitestFiles, formatCheckLine, hostedTestsVerdict, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, narrowAffectedRootFiles, nearDates,
   parseNameStatus, main, neutralityVerdict, releasedPackageSource, removedLines, separateTestFiles, shortExpiries, skipMarkers, skippedCases,
   sqlTreeChanges, testChangeCheck, testDiscoveryVerdict, testRemovals, vitestFiles, type AddedLine, type Change,
@@ -1754,6 +1754,54 @@ describe("shift-left preflight guards and --affected discovery", () => {
         expect(res2.narrowed).toBe(true);
         expect(res2.files).toEqual([invariant, "src/direct.test.ts", "src/d1.test.ts"]);
         expect(res2.deferredFiles.length).toBe(manyNonPg.length);
+
+        const hubPgCount = AFFECTED_MAX_POSTGRES_FILES + 16;
+        const hubPg = Array.from({ length: hubPgCount }, (_, i) => `tests/postgres/hub${i}.test.ts`);
+        const hubRoot = [invariant, "tests/postgres/hubDirect.test.ts", ...hubPg];
+        const hubEntries = [
+          { path: "tests/postgres/hubDirect.test.ts", reasons: ["direct"] },
+          ...hubPg.map((path) => ({ path, reasons: ["import-graph"] })),
+        ];
+        const hubDepths = Object.fromEntries([
+          ["tests/postgres/hubDirect.test.ts", 0],
+          ...hubPg.map((path) => [path, 1]),
+        ]);
+        const resHub = narrowAffectedRootFiles(hubRoot, hubEntries, hubDepths, dir);
+        expect(resHub.narrowed).toBe(true);
+        expect(resHub.files).toContain(invariant);
+        expect(resHub.files).toContain("tests/postgres/hubDirect.test.ts");
+        const keptPg = resHub.files.filter((p) => p.startsWith("tests/postgres/"));
+        expect(keptPg.length).toBeLessThanOrEqual(AFFECTED_MAX_POSTGRES_FILES);
+        expect(resHub.estimatedWallMs).toBeLessThanOrEqual(AFFECTED_MAX_ESTIMATED_WALL_MS);
+        expect(resHub.deferredPostgresFiles.length).toBe(hubPgCount + 1 - keptPg.length);
+        expect(GUIDE_TRIGGER.test("packages/platform/jobs-catalog.json")).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("prioritizes direct tests ahead of unreached REPOSITORY_INVARIANT_TESTS in Tier 3 narrowing", () => {
+      const dir = mkdtempSync(join(tmpdir(), "openlup-narrow-priority-"));
+      try {
+        mkdirSync(join(dir, "config"), { recursive: true });
+        const directPg = Array.from({ length: 10 }, (_, i) => `tests/postgres/direct${i}.test.ts`);
+        const durationsMs = Object.fromEntries([
+          ...REPOSITORY_INVARIANT_TESTS.map((path) => [path, 10_000]),
+          ...directPg.map((path) => [path, 190_000]),
+        ]);
+        writeFileSync(join(dir, "config/vitest-shard-weights.json"), JSON.stringify({ defaultDurationMs: 50, durationsMs }));
+
+        const rootFiles = [...REPOSITORY_INVARIANT_TESTS, ...directPg];
+        const affectedEntries = directPg.map((path) => ({ path, reasons: ["direct"] }));
+        const depthByTest = Object.fromEntries(directPg.map((path) => [path, 0]));
+
+        const res = narrowAffectedRootFiles(rootFiles, affectedEntries, depthByTest, dir);
+        expect(res.narrowed).toBe(true);
+        // 9 direct PG tests fit the 600s wall-time budget (9 * 190s / 3 + 10s = 580s),
+        // leaving 20s wall budget (60s total duration) for 6 invariant tests without starving direct tests.
+        expect(res.files.filter((p) => p.startsWith("tests/postgres/"))).toEqual(directPg.slice(0, 9));
+        expect(res.deferredPostgresFiles).toEqual(["tests/postgres/direct9.test.ts"]);
+        expect(res.estimatedWallMs).toBeLessThanOrEqual(AFFECTED_MAX_ESTIMATED_WALL_MS);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

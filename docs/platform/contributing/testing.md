@@ -116,7 +116,10 @@ exceeds the local budget (`150` files, `25` PostgreSQL files, or `10` min
 estimated wall time), preflight automatically narrows `hosted tests` (first
 dropping transitive depth ≥ 2 PostgreSQL tests, then transitive depth ≥ 2
 non-PostgreSQL tests while keeping `direct`, `contract-pin`, `sibling-test`,
-depth-1 `import-graph`, and `REPOSITORY_INVARIANT_TESTS`; `selection.separate`
+depth-1 `import-graph`, and `REPOSITORY_INVARIANT_TESTS`; if those high-signal
+tests still exceed the local budget, a Tier 3 deterministic greedy cap selects
+within budget prioritizing `direct`, `contract-pin`, and `sibling-test` ahead of
+`REPOSITORY_INVARIANT_TESTS` and depth-1 `import-graph`; `selection.separate`
 is never narrowed) and emits an expected exit-0 `WARN hosted tests` deferring
 the remaining transitive files to required hosted 10-shard CI. Do **not** run
 `--full-affected`, `test:scoped`, bare `npm test`, or `verify-local.mjs` to

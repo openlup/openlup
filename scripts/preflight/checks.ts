@@ -11,7 +11,7 @@ import { execute, executeAsync, git } from "./exec.ts";
 import { lastLine, tail, type AffectedSelectionMeta, type Change, type CheckResult, type FanOutCulprit, type Outcome, type SeparateTest, type TestSelection } from "./types.ts";
 
 export const CORE_SMOKE_TSCONFIG = "packages/core/tsconfig.smoke.json";
-export const GUIDE_TRIGGER = /^(?:AGENTS\.md$|CONTRIBUTING\.md$|packages\/[^/]+\/(?:api\/|src\/|sql\/.*\.sql$|(?:AGENTS|README)\.md$|(?:package|release-gates)\.json$)|packages\/core\/(?:docs\/guide\/|scripts\/(?:documentation[^/]*|public-api-config)\.ts$)|packages\/platform\/settings-refusals\.json$|packages\/ui\/smoke\/neutrality\.ts$|config\/(?:environment-variables|documentation-guide-allowlist)\.json$)/u;
+export const GUIDE_TRIGGER = /^(?:AGENTS\.md$|CONTRIBUTING\.md$|packages\/[^/]+\/(?:api\/|src\/|sql\/.*\.sql$|(?:AGENTS|README)\.md$|(?:package|release-gates)\.json$)|packages\/core\/(?:docs\/guide\/|scripts\/(?:documentation[^/]*|public-api-config)\.ts$)|packages\/platform\/(?:jobs-catalog|settings-refusals)\.json$|packages\/ui\/smoke\/neutrality\.ts$|config\/(?:environment-variables|documentation-guide-allowlist)\.json$)/u;
 export const PACKAGE_MANIFEST_TRIGGER = /^(?:packages\/[^/]+\/package\.json|config\/openlup-packages\.json)$/u;
 export const CLIENT_SECRET_BOUNDARY_TRIGGER = /^(?:src\/|server\/|api\/|config\/environment-variables\.json$|scripts\/check-client-secret-boundary\.ts$)/u;
 export const SITE_ROUTES_TRIGGER = /^(?:config\/site-routes\.json$|config\/public-reference-site-routes\.json$|scripts\/site-routes)/u;
@@ -329,7 +329,54 @@ export function narrowAffectedRootFiles(
     return (depthByTest[path] ?? 0) <= 1;
   };
   const tier1 = rootFiles.filter((path) => isCoreHighSignal(path) || !isPostgresTestFile(path));
-  const kept = budgetExceededReasons(estimateHostedTestCost(tier1, rootDir)).length === 0 ? tier1 : rootFiles.filter(isCoreHighSignal);
+  let kept: string[];
+  if (budgetExceededReasons(estimateHostedTestCost(tier1, rootDir)).length === 0) {
+    kept = tier1;
+  } else {
+    const highSignal = rootFiles.filter(isCoreHighSignal);
+    if (budgetExceededReasons(estimateHostedTestCost(highSignal, rootDir)).length === 0) {
+      kept = highSignal;
+    } else {
+      const weights = loadShardWeights(rootDir);
+      const weightOf = (path: string): number => {
+        const measured = weights.durationsMs[path];
+        return typeof measured === "number" && measured > 0
+          ? measured
+          : (isPostgresTestFile(path) ? DEFAULT_POSTGRES_DURATION_MS : weights.defaultDurationMs);
+      };
+      const priorityOf = (path: string): number => {
+        const entry = entryByPath.get(path);
+        if (entry && entry.reasons.some((r) => r === "direct" || r === "contract-pin" || r === "sibling-test")) return 0;
+        if (INVARIANT_SET.has(path) || !entry) return 1;
+        return 2;
+      };
+      const sorted = [...highSignal].sort((a, b) =>
+        (priorityOf(a) - priorityOf(b))
+        || ((depthByTest[a] ?? 0) - (depthByTest[b] ?? 0))
+        || (weightOf(a) - weightOf(b))
+        || (a < b ? -1 : a > b ? 1 : 0));
+      const hasPgCandidate = sorted.some(isPostgresTestFile);
+      const selected: string[] = [];
+      let pickedPg = false;
+      for (const candidate of sorted) {
+        const isPg = isPostgresTestFile(candidate);
+        if (selected.length === 0) {
+          selected.push(candidate);
+          if (isPg) pickedPg = true;
+          continue;
+        }
+        if (!isPg && hasPgCandidate && !pickedPg && selected.length >= AFFECTED_MAX_FILES - 1) {
+          continue;
+        }
+        if (budgetExceededReasons(estimateHostedTestCost([...selected, candidate], rootDir)).length === 0) {
+          selected.push(candidate);
+          if (isPg) pickedPg = true;
+        }
+      }
+      const selectedSet = new Set(selected);
+      kept = rootFiles.filter((path) => selectedSet.has(path));
+    }
+  }
   const keptSet = new Set(kept);
   const deferredFiles = rootFiles.filter((path) => !keptSet.has(path));
   const deferredPostgresFiles = deferredFiles
