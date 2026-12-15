@@ -293,7 +293,7 @@ test('operator detail reads both modes of A and the one-time B from the original
   let reads = 0;
   const pool = { async query(_query: string, values: unknown[]) {
     assert.deepEqual(values, [orderId]);
-    return { rows: [{ id: 'pending', selection: ++reads === 1 ? selection : null }] };
+    return { rows: [{ id: 'pending', quote: ++reads === 1 ? { context: { purchaseSelection: selection }, lines: selection.lines } : null }] };
   } } as unknown as Pool;
   const shown = orderResult.parse(await operatorPurchaseDetail(pool, original));
   assert.deepEqual(shown, { ...detail, purchaseLines: selection.lines });
@@ -306,4 +306,56 @@ test('operator detail reads both modes of A and the one-time B from the original
   const unpaid = orderResult.parse({ ...detail, order: { ...detail.order, status: 'pending_payment' } });
   assert.equal(await operatorPurchaseDetail(pool, unpaid), unpaid);
   assert.equal(reads, 2);
+});
+
+test('paid receipts keep each accepted interval even for repeated physical SKUs', async () => {
+  const { paidOrderState } = await import('../host/acquisition-predecessors.ts');
+  const { purchaseLines } = await import('../shared/account-operation-schemas.ts');
+  const { purchaseSummary } = await import('../shared/checkout-browser.ts');
+  const { selection } = acceptedMixedPurchase();
+  selection.subscription.cadenceDays = 28;
+  selection.lines.push({ ...selection.lines[1]!, lineKey: 'component' });
+  const renewalGroups = [{ cadenceDays: 28, lineKeys: ['component'] }, { cadenceDays: 56, lineKeys: ['recurring'] }];
+  const quote = { context: { purchaseSelection: selection, renewalGroups }, lines: selection.lines };
+  const db = { async query(sql: string) {
+    if (sql.includes('invoicing_duty_readback')) return { rows: [{ response: { orderId, duties: [], captureFaults: [] } }] };
+    if (sql.includes('customer_billing_buyer_read')) return { rows: [{ value: null }] };
+    if (sql.includes('accounting_documents')) return { rows: [] };
+    if (sql.includes('commerce_order_items')) return { rows: quote.lines.map((_, i) => ({ quantity: 1, line_ordinal: i + 1, line_amount_minor: 100 })) };
+    if (sql.includes('commerce_orders')) return { rows: [{ quote, principal_id: null, client_id: clientId, email: 'buyer@example.test',
+      currency_code: 'USD', total_amount_minor: 300, metadata: { orderDraftSnapshot: quote } }] };
+    return { rows: [] };
+  } } as unknown as Pool;
+  const receipt = await paidOrderState(db, orderId);
+  assert.deepEqual(purchaseLines.parse(receipt.purchaseLines), [
+    selection.lines[0], { ...selection.lines[1], cadenceDays: 56 }, { ...selection.lines[2], cadenceDays: 28 },
+  ]);
+  const expected = {
+    en: ['1 × A — This order only', '1 × A — Every 56 days', '1 × A — Every 28 days'],
+    pl: ['1 × A — Tylko w tym zamówieniu', '1 × A — Co 56 dni', '1 × A — Co 28 dni'],
+  };
+  for (const locale of configuredLocales) {
+    assert.deepEqual(purchaseSummary(receipt, locale).lines.map(line => line.text), expected[locale]);
+  }
+
+  const { readOperatorInvoiceSummary } = await import('../host/e4-invoice-summary.ts');
+  const { invoiceResult } = await import('../shared/operator-operation-schemas.ts');
+  const invoice = await readOperatorInvoiceSummary(db, orderId);
+  assert.equal(invoice.kind, 'found');
+  assert.deepEqual(invoiceResult.parse(invoice.summary).purchaseLines, receipt.purchaseLines);
+
+  const { createPaidMailHost } = await import('../host/paid-mail.ts');
+  const { COMMERCE_ORDER_PAID_EMAIL_EVENT_TYPE: eventType } = await import('@openlup/platform/commerce');
+  const config = selectConfiguration();
+  let body = '';
+  const mail = createPaidMailHost({ executor: db, config, capture: {
+    async read() { return null; }, async writeOnce(_key, value) { body = (value as { body: string }).body; },
+  } });
+  const result = await mail.registry.get(eventType)!.handle({
+    id: subscriptionId, aggregate_type: 'commerce_order', aggregate_id: orderId, event_type: eventType,
+    idempotency_key: 'paid:' + orderId, payload: { orderUuid: orderId, orderId: 'order_' + orderId, mode: 'subscription_cycle' },
+    metadata: {}, status: 'pending', attempts: 0, error: null, available_at: at, processed_at: null, created_at: at,
+  }, new AbortController().signal);
+  assert.equal(result.kind, 'processed');
+  for (const line of purchaseSummary(receipt, config.renewal.notices.locale).lines) assert.ok(body.includes(line.text.slice(4)), body);
 });

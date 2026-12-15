@@ -99,12 +99,30 @@ export function editableCart(config: StoreConfig, cart: CheckoutSelection): Chec
   return withPlan(config, cart.lines.map(line => ({ ...line, mode: cart.mode, lineKey: newLineKey() })), cart.cadenceDays);
 }
 
-export function withPlan(config: StoreConfig, lines: Line[], cadence?: number | null): PurchaseSelection {
-  return { schemaVersion: 2, configuration: config.id, lines,
-    ...(lines.some(line => line.mode === 'subscription') ? {
-      subscription: { offerVersion: checkoutSubscriptionOfferVersion, cadenceDays: cadence ?? config.offer.defaultCadenceDays },
-    } : {}),
-  };
+type Plan = PurchaseSelection['subscription'];
+
+export function lineCadence(plan: Plan, key: string) {
+  return plan?.groups?.find(group => group.lineKeys.includes(key))?.cadenceDays ?? plan?.cadenceDays;
+}
+
+/** Preserve existing intervals through quantity, mode and bundle edits.
+ * A single remaining interval uses the original one-plan representation. */
+export function withPlan(config: StoreConfig, lines: Line[], plan?: number | null | Plan,
+  change?: { key: string; days: number }): PurchaseSelection {
+  const result: PurchaseSelection = { schemaVersion: 2, configuration: config.id, lines };
+  const batches = new Map<number, string[]>();
+  for (const { lineKey, mode } of lines) {
+    if (mode !== 'subscription') continue;
+    const days = change?.key === lineKey ? change.days : typeof plan === 'number' ? plan
+      : lineCadence(plan ?? undefined, lineKey) ?? config.offer.defaultCadenceDays;
+    const batch = batches.get(days) ?? [];
+    batch.push(lineKey);
+    batches.set(days, batch);
+  }
+  const groups = [...batches].sort(([a],[b]) => a - b).map(([cadenceDays, lineKeys]) => ({ cadenceDays, lineKeys }));
+  if (groups.length) result.subscription = { offerVersion: checkoutSubscriptionOfferVersion,
+    cadenceDays: groups[0]!.cadenceDays, ...(groups.length > 1 ? { groups } : {}) };
+  return result;
 }
 
 /** A mode change preserves identity. Adding another unit in a different mode creates a separate line. */
@@ -112,7 +130,7 @@ export function lineActions(config: StoreConfig, cart: PurchaseSelection, line: 
   const other: Line['mode'] = line.mode === 'subscription' ? 'one_time' : 'subscription';
   const card = line.bundle && bundleCards(config).find(item => item.code === line.bundle.code);
   const existing = !line.bundle ? cart.lines.find(item => item.sku === line.sku && item.mode === other) : undefined;
-  const cadence = cart.subscription?.cadenceDays;
+  const cadence = cart.subscription;
   const canChange = (card ?? product)?.permittedPurchaseModes.includes(other) === true;
   return {
     other, canChange,
@@ -130,7 +148,7 @@ export function lineActions(config: StoreConfig, cart: PurchaseSelection, line: 
 export function removeCartLine(config: StoreConfig, cart: CheckoutSelection, key: string): CheckoutSelection {
   if (cart.lines.length === 1) return emptyCart(config);
   if (cart.schemaVersion === 1) return { ...cart, lines: cart.lines.filter(line => line.sku !== key) };
-  return withPlan(config, cart.lines.filter(line => line.lineKey !== key), cart.subscription?.cadenceDays);
+  return withPlan(config, cart.lines.filter(line => line.lineKey !== key), cart.subscription);
 }
 
 export function bundleCards(config: StoreConfig): readonly BundleCard[] {
@@ -165,7 +183,7 @@ export function addBundle(config: StoreConfig, cart: CheckoutSelection, card: Bu
     || !bundleContents(card, bundle)) return;
   const current = editableCart(config, cart);
   const lines = current.schemaVersion === 2 ? current.lines : [];
-  return withPlan(config, [...lines, { bundle, mode, quantity: 1, lineKey: newLineKey() }], selectionCadence(current));
+  return withPlan(config, [...lines, { bundle, mode, quantity: 1, lineKey: newLineKey() }], current.schemaVersion === 2 ? current.subscription : selectionCadence(current));
 }
 
 export function selectionLineLabel(products: readonly StarterCatalogueItem[], line: CartLine | Line, locale: Locale) {
@@ -181,7 +199,7 @@ export function addProduct(config: StoreConfig, cart: CheckoutSelection, product
     const line = cart.lines.find(item => item.sku === sku && item.mode === mode);
     if (line) line.quantity += quantity;
     else cart.lines.push({ sku, quantity, mode, lineKey: newLineKey() });
-    return withPlan(config, cart.lines, cart.subscription?.cadenceDays);
+    return withPlan(config, cart.lines, cart.subscription);
   }
   if (product.minQuantity !== undefined && !cart.lines.length && !permittedPurchaseModes.includes(cart.mode)) {
     cart.mode = permittedPurchaseModes[0]!;

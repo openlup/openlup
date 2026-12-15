@@ -106,6 +106,8 @@ const quoteEstimate = z.object({
     version: z.literal(1), revision: z.string().regex(/^[a-f0-9]{64}$/u),
     changesAfterSecond: z.boolean(), nextTotalMinor: minor, nextShippingMinor: minor, regularTotalMinor: minor,
     regularShippingMinor: minor, regularCadenceDays: count,
+    groups: z.array(z.strictObject({ cadenceDays: count, lineKeys: z.array(id).min(1),
+      productMinor: minor, shippingMinor: minor, totalMinor: minor })).min(2).optional(),
   }).optional(),
   observedAt: date.optional(), validUntil: date.optional(),
   quoteView: z.custom<QuoteView>(value => quoteViewSchema.safeParse(value).success).optional(),

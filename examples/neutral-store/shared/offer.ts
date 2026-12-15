@@ -1,4 +1,5 @@
 import { admitsLine, choices, contains } from './subscription-offer.ts';
+import { isPolish } from './locales.ts';
 import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { estimateOffer } from './offer-estimate.ts';
@@ -41,17 +42,29 @@ export interface BundleChoice {
 export type PurchaseLine = { lineKey: string; mode: PurchaseMode; quantity: number }
   & ({ sku: string; bundle?: never } | { bundle: BundleChoice; sku?: never });
 
-/** The wire selection has no order-wide mode or independent cadence. */
+export interface RenewalGroup {
+  cadenceDays: number;
+  lineKeys: string[];
+}
+
+export interface RenewalGroupPrice extends RenewalGroup {
+  productMinor: number;
+  shippingMinor: number;
+  totalMinor: number;
+}
+
+/** One plan remains the default. Multiple plans partition the recurring lines. */
 export interface PurchaseSelection {
   schemaVersion: 2;
   configuration: string;
   lines: PurchaseLine[];
-  subscription?: { offerVersion: typeof checkoutSubscriptionOfferVersion; cadenceDays: number };
+  subscription?: { offerVersion: typeof checkoutSubscriptionOfferVersion; cadenceDays: number; groups?: RenewalGroup[] };
 }
 
 export type CheckoutSelection = Cart | PurchaseSelection;
 
-export function purchaseLabel(mode: PurchaseMode, locale: Locale): string {
+export function purchaseLabel(mode: PurchaseMode, locale: Locale, days?: number): string {
+  if (mode === 'subscription' && days) return isPolish(locale) ? `Co ${days} dni` : `Every ${days} days`;
   return mode === 'subscription'
     ? { pl: 'W każdej paczce', en: 'Every delivery' }[locale]
     : { pl: 'Tylko w tym zamówieniu', en: 'This order only' }[locale];
@@ -123,10 +136,25 @@ function readSelection(configuration: string, value: unknown, stored: boolean): 
   const selection: PurchaseSelection = { schemaVersion: 2, configuration, lines };
   if (lines.some(line => line.mode === 'subscription')) {
     const plan = value.subscription;
-    if (!isRecord(plan) || !only(plan, ['offerVersion', 'cadenceDays']) || plan.offerVersion !== checkoutSubscriptionOfferVersion
+    if (!isRecord(plan) || !only(plan, stored ? ['offerVersion', 'cadenceDays'] : ['offerVersion', 'cadenceDays', 'groups']) || plan.offerVersion !== checkoutSubscriptionOfferVersion
       || typeof plan.cadenceDays !== 'number' || !Number.isSafeInteger(plan.cadenceDays)
       || plan.cadenceDays < 1 || plan.cadenceDays > 3660) return invalid();
     selection.subscription = { offerVersion: plan.offerVersion, cadenceDays: plan.cadenceDays };
+    if (Object.hasOwn(plan, 'groups')) {
+      const remaining = new Set(lines.filter(line => line.mode === 'subscription').map(line => line.lineKey));
+      if (!Array.isArray(plan.groups) || plan.groups.length < 2 || plan.groups.length > remaining.size) return invalid();
+      const groups: RenewalGroup[] = [];
+      for (const group of plan.groups) {
+        if (!isRecord(group) || !only(group, ['cadenceDays', 'lineKeys']) || !Array.isArray(group.lineKeys)
+          || !group.lineKeys.length || group.lineKeys.length > remaining.size
+          || typeof group.cadenceDays !== 'number' || !Number.isSafeInteger(group.cadenceDays)
+          || group.cadenceDays <= (groups.at(-1)?.cadenceDays ?? 0) || group.cadenceDays > 3660
+          || group.lineKeys.some(key => typeof key !== 'string' || !remaining.delete(key))) return invalid();
+        groups.push({ cadenceDays: group.cadenceDays, lineKeys: [...group.lineKeys] });
+      }
+      if (remaining.size || groups[0]!.cadenceDays !== plan.cadenceDays) return invalid();
+      selection.subscription.groups = groups;
+    }
   } else if (Object.hasOwn(value, 'subscription')) return invalid();
   // Only the existing continuation and payment adapters consume this summary.
   // The quote and the stored order carry the full, separate selection.
@@ -155,6 +183,7 @@ export function checkoutOfferContext(mode: PurchaseMode) {
 }
 
 export interface RenewalSchedule {
+  readonly groups?: RenewalGroupPrice[];
   readonly version: 1;
   readonly revision: string;
   readonly changesAfterSecond: boolean;
@@ -202,7 +231,7 @@ export type OfferResult =
 // v1 deliberately ignores technical extensions. These fields would change
 // what is sold, so detect them on the original input before projecting SKU and quantity.
 const selectionFields = ['purchaseMode', 'modeAtLine', 'cadence', 'interval', 'intervalDays', 'planDays',
-  'plan', 'planId', 'sellingPlan', 'sellingPlanId', 'subscription', 'subscriptionId', 'subscriptionPlanId',
+  'groups', 'renewalGroups', 'plan', 'planId', 'sellingPlan', 'sellingPlanId', 'subscription', 'subscriptionId', 'subscriptionPlanId',
   'offerVersion', 'bundle', 'bundleId', 'bundleCode', 'bundleRef', 'bundleKey', 'bundleVersion'];
 const lineFields = ['mode', 'cadenceDays', ...selectionFields];
 
@@ -310,10 +339,14 @@ export function validateCheckoutCart(config: StoreConfig, input: unknown,
     return { ok: false, issues: [{ code: 'purchase_mode_unavailable' }] };
   }
   let totalUnits = 0;
-  for (const mode of ['subscription', 'one_time'] as const) {
+  const groups = subscription?.groups;
+  if (groups && (config.offer.independentRenewals !== true || config.quote.acquisition.enabled)) return fail('purchase_mode_unavailable');
+  const batches = groups ?? [{ cadenceDays: subscription?.cadenceDays ?? null, lineKeys: recurring.map(line => line.lineKey) }];
+  for (const batch of [...batches, null]) {
+    const mode = batch ? 'subscription' : 'one_time';
     const units = new Map<string, number>();
     for (const line of lines) {
-      if (line.mode !== mode) continue;
+      if (line.mode !== mode || (batch && !batch.lineKeys.includes(line.lineKey))) continue;
       if (!line.bundle) {
         units.set(line.sku, (units.get(line.sku) ?? 0) + line.quantity);
         continue;
@@ -329,9 +362,9 @@ export function validateCheckoutCart(config: StoreConfig, input: unknown,
     const group = Array.from(units, ([sku, quantity]) => ({ sku, quantity }));
     totalUnits += group.reduce((sum, item) => sum + item.quantity, 0);
     if (!group.length) continue;
-    const scope = mixed ? { ...config, offer: { ...config.offer, minUnits: 1 } } : config;
+    const scope = mixed || groups ? { ...config, offer: { ...config.offer, minUnits: 1 } } : config;
     const validated = validateCart(scope, { schemaVersion: 1, configuration: config.id, mode,
-      cadenceDays: mode === 'subscription' ? subscription?.cadenceDays : null, lines: group }, 'checkout', products);
+      cadenceDays: batch?.cadenceDays ?? null, lines: group }, 'checkout', products);
     if (!validated.ok) return validated;
   }
   if (totalUnits < config.offer.minUnits) {

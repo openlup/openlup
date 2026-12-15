@@ -20,6 +20,7 @@ export type {
 } from "./accountReadModels.js";
 export {
   CUSTOMER_ORDERS_CONTRACT_VERSION,
+  orderPurchaseLines,
   readCustomerOrderSummaries,
   readCustomerOrderDetail,
   customerOrderMoney,

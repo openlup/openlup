@@ -10993,6 +10993,199 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "subscription-purchase-groups",
+        "path": "db/platform/migrations/20261207140014_subscription_purchase_groups.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_reconcile_paid_activation_gaps(integer,timestamptz)",
+            "beforeSha256": "df2c20700b981e15442a3c741fd92222cd9c59b757b6b98a1c9742ce3da09296",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_renewal_purchase_terms(uuid)",
+            "beforeSha256": "b99e0330c76130c86c147c1e9536c75d1f93c4d61678b2399e4ed966dfe2b0e1",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_renewal_purchase_facts(uuid)",
+            "beforeSha256": "9555f527efe706b487a5a00ede7bc89c3111a0d878ad7bf1995c901e86c5f8c6",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_transition_sandbox_method(uuid,text,text,text,text,text)",
+            "beforeSha256": "8ff16d84adf92b79f91d37b0bced302a3977092d0fd20fe85ab6a27cf877653f",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_bound_obligations_v2(uuid)",
+            "beforeSha256": "5a6bb78d3891ac899c2e28857ca0a83aa2628c2eef317777b2503b01a4a83640",
+            "searchPath": "pg_catalog, public, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.subscription_purchase_groups_check()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_capture_purchase_groups(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_purchase_groups_capture()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_reject_group_attachment()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_register_purchase_groups(text,uuid,text,integer,jsonb)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_resume_purchase_groups(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_close_refunded_groups()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_purchase_group_refund(uuid,integer)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_simulate_group_refund(uuid,integer)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_purchase_group_links(uuid,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "createdTriggers": [
+          {
+            "name": "subscription_purchase_groups_check",
+            "table": "public.commerce_orders",
+            "sha256": "6c4055733f86bf51b4bf7d0d2a0ea664006920b59aefd21fda8b3c1144bb3ee6"
+          },
+          {
+            "name": "subscription_purchase_groups_capture",
+            "table": "public.commerce_orders",
+            "sha256": "bce3760cf2892ad66263bfdd1b6312e0a664cbdd9bcb76f48b5ce37329120578"
+          },
+          {
+            "name": "subscription_reject_group_attachment",
+            "table": "public.subscription_renewal_attachments",
+            "sha256": "f0fe8d4e6b2f514e1d81eddf072ce3c4af46ab01b966af0fbc5c7f8819775f24"
+          },
+          {
+            "name": "subscription_close_refunded_groups",
+            "table": "public.subscription_purchase_groups",
+            "sha256": "fc9e5db7d02e331161f99627029c41fe0c0eaf1e4d2a4aaa56342f25c1648ff0"
+          }
+        ]
+      },
+      {
+        "row": "group-delivery-alignment",
+        "path": "db/platform/migrations/20261207140015_group_delivery_alignment.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_delivery_alignment_upsert_case(uuid,uuid,uuid,uuid,integer,text,text,timestamptz,text)",
+            "beforeSha256": "466517e5b71942f3bc45e58f24d6b1e307296d0f07a838d228cf0185ddad9971",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_open_exception_case()",
+            "beforeSha256": "57725c59c57b5794bd87a24d4393deb534a077f5956060e5af85ddd170bcba55",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_admit_renewal(uuid,timestamptz,timestamptz)",
+            "beforeSha256": "6c48bc092f40f87c0d7f147b2f25832bf181343fb9c4f4cf63aa12c31235bd8e",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_on_delivery()",
+            "beforeSha256": "08dfa7056ce94ed23e896f036d42e401a5bfe66ac34de256f65465966c231239",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_confirm_replacement(uuid,text)",
+            "beforeSha256": "30e293dfc9722aab59ecd232524dc81eeda7bc7993b0aaf6b78bdfb46e2a282a",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.subscription_delivery_alignment_on_group_activation()",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "createdTriggers": [
+          {
+            "name": "subscription_delivery_alignment_on_group_activation",
+            "table": "public.subscription_purchase_groups",
+            "sha256": "5f93942f63fa84c8776da313eb436433948d91fa2e154e06275945fffcfc4c25"
+          }
+        ],
+        "droppedIndexes": [
+          {
+            "table": "public.subscription_delivery_alignment_cases",
+            "name": "subscription_delivery_alignment_case_fulfillment_key",
+            "beforeSha256": "bac188e523ba3c6b98f9a8853c7941e824606d896f06ace38dd737e57fff756a"
+          },
+          {
+            "table": "public.subscription_delivery_alignment_cases",
+            "name": "subscription_delivery_alignment_case_missing_fulfillment_key",
+            "beforeSha256": "0bc13f34038e8c40a04c16a952505bc7d68f119057e96b82de635b0dc71ca0bf"
+          }
+        ]
+      },
+      {
+        "row": "group-destinations",
+        "path": "db/platform/migrations/20261207140016_group_destinations.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_destination_v2_origins(uuid)",
+            "beforeSha256": "4533a8c5330a3f5a70f2cab856a642178436c5b6fef25f53a676f8fae2394c9e",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_read_destination(text,uuid)",
+            "beforeSha256": "e5ec5dbb7c4bcc3c35dc4181df4ad86227747134a432e8d3a474369275a29420",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_destination_v2_read(jsonb,uuid,jsonb,uuid,jsonb,boolean)",
+            "beforeSha256": "6ab274d1c02d8c7e2da9646f04779446cee0c946108ced015da989dd90d1dd90",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_destination_v2_current_for_edit(jsonb,uuid)",
+            "beforeSha256": "576218643973419621bab67b5c7d67ca334691ee64cb2a1ab4a9ea3e7cc830a3",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.customer_renewal_delivery_selection(uuid,jsonb)",
+            "beforeSha256": "0382ad8978064f7c584116ef25c8e8fe9d602b3a23c10a3b24f4664ea23d2cf6",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -16476,6 +16669,159 @@
           "signature": "public.payment_order_refund(uuid,text,text,text,jsonb,text,text,text[])",
           "beforeSha256": null,
           "afterSha256": "c8c9b587f830229c293845e12af68e4f00af9dfaa396877ce2cbd15f08ff261f"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140014_subscription_purchase_groups.sql",
+      "sha256": "47f5ebb8b41c00df4fbacd0c51a2b4d5087915df941d2039cc23c1f1e29630e2",
+      "functions": [
+        {
+          "signature": "public.subscription_reconcile_paid_activation_gaps(integer,timestamptz)",
+          "beforeSha256": "df2c20700b981e15442a3c741fd92222cd9c59b757b6b98a1c9742ce3da09296",
+          "afterSha256": "4cb488fc7566a0d5f881596c827001ff33242305d401af272ac887a108827f71"
+        },
+        {
+          "signature": "public.subscription_renewal_purchase_terms(uuid)",
+          "beforeSha256": "b99e0330c76130c86c147c1e9536c75d1f93c4d61678b2399e4ed966dfe2b0e1",
+          "afterSha256": "a0c0b67d0da1c69379fed453ddc1e529079ef396ac17153a7800d88c8988f6f7"
+        },
+        {
+          "signature": "public.subscription_renewal_purchase_facts(uuid)",
+          "beforeSha256": "9555f527efe706b487a5a00ede7bc89c3111a0d878ad7bf1995c901e86c5f8c6",
+          "afterSha256": "a09c35b66ba9e5c45b5bf74dea3837439579db72eeb0b8b5f8c8b854b92babaf"
+        },
+        {
+          "signature": "public.subscription_transition_sandbox_method(uuid,text,text,text,text,text)",
+          "beforeSha256": "8ff16d84adf92b79f91d37b0bced302a3977092d0fd20fe85ab6a27cf877653f",
+          "afterSha256": "b5d33a7c78b108d0672c5e2ee4133fa3031f89ef02a77c1d62591d721a3eff26"
+        },
+        {
+          "signature": "public.catalog_bound_obligations_v2(uuid)",
+          "beforeSha256": "5a6bb78d3891ac899c2e28857ca0a83aa2628c2eef317777b2503b01a4a83640",
+          "afterSha256": "b06097130dedf46a80d876fa4f0565aa7d83309d74f6fc59c448262052604870"
+        },
+        {
+          "signature": "public.subscription_purchase_groups_check()",
+          "beforeSha256": null,
+          "afterSha256": "8b3175dd07a6d75e3339a2ffe7b6a58248609668bae79dbf4189673107883953"
+        },
+        {
+          "signature": "public.subscription_capture_purchase_groups(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "dc93364b861f92c5c49ea90f2f26ae4a3739383d19e1fb6d3cbc56543fb1f7e6"
+        },
+        {
+          "signature": "public.subscription_purchase_groups_capture()",
+          "beforeSha256": null,
+          "afterSha256": "ddd9ea56d98383be953a151d3c99592ad147e3a3fac80a4d30f75234f6519cf0"
+        },
+        {
+          "signature": "public.subscription_reject_group_attachment()",
+          "beforeSha256": null,
+          "afterSha256": "59c7b5efd675913ff3c6532359e477dd80c07df008138aa22faa49600c12debd"
+        },
+        {
+          "signature": "public.subscription_register_purchase_groups(text,uuid,text,integer,jsonb)",
+          "beforeSha256": null,
+          "afterSha256": "ed0ab1dcd13d8ba14d4408ae603730029b0afff06e983b5232aaa1e00c2f770f"
+        },
+        {
+          "signature": "public.subscription_write_purchase_group(public.commerce_orders,public.subscription_purchase_groups,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "214563f5ec2b365eeaeb7f7f49cde3f8ee61b2477c65601085bdb5647db95c18"
+        },
+        {
+          "signature": "public.subscription_resume_purchase_groups(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "e4c8b22869a52a4f078f22d21d7028660b0141355e5fb46d17c3a532ac4b3a6e"
+        },
+        {
+          "signature": "public.subscription_close_refunded_groups()",
+          "beforeSha256": null,
+          "afterSha256": "aedcddac9b78f49bf27f6443f3ee5754f3dfe708cb821bd8757e28590394f5f8"
+        },
+        {
+          "signature": "public.subscription_purchase_group_refund(uuid,integer)",
+          "beforeSha256": null,
+          "afterSha256": "256af268edddf1ec09e5e2a10eb1c699df66ef74dfce5485fc18b6ae563fc30f"
+        },
+        {
+          "signature": "public.subscription_simulate_group_refund(uuid,integer)",
+          "beforeSha256": null,
+          "afterSha256": "cd65f0476a4ba798546885a711d0f4b05693d0201c14765f9dc0252b60d0d6ad"
+        },
+        {
+          "signature": "public.subscription_purchase_group_links(uuid,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "65aa90569e9dcf5ab74becd80a081281903ec1035501bd8eca2709fe97f81095"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140015_group_delivery_alignment.sql",
+      "sha256": "a5c3acdb2b6336db020fbd014023ad7474146c81bb4a56dc853ec288bc0716aa",
+      "functions": [
+        {
+          "signature": "public.subscription_delivery_alignment_upsert_case(uuid,uuid,uuid,uuid,integer,text,text,timestamptz,text)",
+          "beforeSha256": "466517e5b71942f3bc45e58f24d6b1e307296d0f07a838d228cf0185ddad9971",
+          "afterSha256": "5585672178f1b527c8f6813118c9ac830898698c63284b65210691da28c7a5b5"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_open_exception_case()",
+          "beforeSha256": "57725c59c57b5794bd87a24d4393deb534a077f5956060e5af85ddd170bcba55",
+          "afterSha256": "ff7f18f838263d6c11ad277341a5ff83763181946578d1404dde152a7aeaf31e"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_admit_renewal(uuid,timestamptz,timestamptz)",
+          "beforeSha256": "6c48bc092f40f87c0d7f147b2f25832bf181343fb9c4f4cf63aa12c31235bd8e",
+          "afterSha256": "c67a4f3cd6c8868fd1452deb1867af27707b265ee0fc21cfe233e4b0a9b06057"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_on_delivery()",
+          "beforeSha256": "08dfa7056ce94ed23e896f036d42e401a5bfe66ac34de256f65465966c231239",
+          "afterSha256": "98d3b7cb764c24e8d206f3739c21d82eb8a0ec6e17ff4c765d0c46443c146ad5"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_confirm_replacement(uuid,text)",
+          "beforeSha256": "30e293dfc9722aab59ecd232524dc81eeda7bc7993b0aaf6b78bdfb46e2a282a",
+          "afterSha256": "843a3658f88359c55eb445d4888446f070b0a10cec6825a47c3b4b8804b32bfb"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_on_group_activation()",
+          "beforeSha256": null,
+          "afterSha256": "42cffec961fda3789140c1fe156bd06d029e1c43ef23554034b0ce528125736d"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261207140016_group_destinations.sql",
+      "sha256": "661f6f1a6ac9697c2c5f6ae05edeb10b0249d61c9251e454be13a82a4127bc8d",
+      "functions": [
+        {
+          "signature": "public.subscription_destination_v2_origins(uuid)",
+          "beforeSha256": "4533a8c5330a3f5a70f2cab856a642178436c5b6fef25f53a676f8fae2394c9e",
+          "afterSha256": "ef8cc9bb4ccc86bbd96202618f664acc988542cc057efb0f67c1717fdbb8df55"
+        },
+        {
+          "signature": "public.commerce_read_destination(text,uuid)",
+          "beforeSha256": "e5ec5dbb7c4bcc3c35dc4181df4ad86227747134a432e8d3a474369275a29420",
+          "afterSha256": "b4ad9f854268955336c3fa3a78793046acfb613e4d3fb64b836c53ef03124009"
+        },
+        {
+          "signature": "public.subscription_destination_v2_read(jsonb,uuid,jsonb,uuid,jsonb,boolean)",
+          "beforeSha256": "6ab274d1c02d8c7e2da9646f04779446cee0c946108ced015da989dd90d1dd90",
+          "afterSha256": "f6078d52b47215fae1480cc4d73c66545484466feb607072bcf55d276322c2f9"
+        },
+        {
+          "signature": "public.subscription_destination_v2_current_for_edit(jsonb,uuid)",
+          "beforeSha256": "576218643973419621bab67b5c7d67ca334691ee64cb2a1ab4a9ea3e7cc830a3",
+          "afterSha256": "df57013c5faa42c91c2356552bf0591c60542ee539ff2d0d2548ba006171f4b4"
+        },
+        {
+          "signature": "public.customer_renewal_delivery_selection(uuid,jsonb)",
+          "beforeSha256": "0382ad8978064f7c584116ef25c8e8fe9d602b3a23c10a3b24f4664ea23d2cf6",
+          "afterSha256": "b8aa3aab5efa706e5fe7f3004189d1bab2131a2ae0e6ea461173df12a37fc729"
         }
       ]
     }

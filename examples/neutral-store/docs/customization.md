@@ -198,6 +198,68 @@ creates verified opaque documents and uses the public stock writer. A real
 application must replace these fictional data and resolvers with its own owned
 facts. Neither a product label nor illustrative coverage is usage advice.
 
+## Offer separate renewal intervals
+
+Use one plan when every recurring item ships together. For different intervals,
+apply the three purchase group migrations through
+`20261207140016_group_destinations.sql` before updating the host and workers.
+In the native tax-inclusive sandbox set `offer.purchaseSelectionVersion` to
+`2`, `offer.independentRenewals` to `true` and `quote.acquisition.enabled`
+to `false`. Offer both intervals in the catalogue and classic plan.
+Keep promotional codes, acquisition discounts and external payment providers
+out of this flow. The managed cart shows one interval selector per recurring
+line. A bundle stays together.
+
+For a custom configurator, import `withPlan` from `shared/cart-draft.ts`.
+Assign stable line keys and let the helper group equal intervals.
+
+```ts
+const cart = withPlan(config, [
+  { lineKey: 'daily', mode: 'subscription', sku: first.sku, quantity: 2 },
+  { lineKey: 'refill', mode: 'subscription', sku: second.sku, quantity: 2 },
+], 28, { key: 'refill', days: 56 })
+```
+
+Pass the complete cart to review. A selection URL carries only one interval.
+A custom client must show the products, interval, shipping and total of
+**every** group in `renewalSchedule.groups` and obtain consent again after
+a change. The first interval alone cannot describe this purchase.
+Use the commercial selection to display bundles and the quoted physical
+line keys to match their contents. Equal intervals collapse to one plan.
+
+The buyer pays once and receives one first parcel, including any one-time
+extras. Later the first group renews every 28 days from payment and the
+second every 56. On day 56 each has its own charge and delivery. Each group
+must meet its plan minimum. Each pays its own shipping after the first
+delivery, using its own subtotal and the accepted shipping threshold.
+When a customer edits one group, show both totals including shipping.
+A quantity change can cross that group's free shipping threshold.
+For classic and sized line edits, read both totals from `subscription.preview`
+and send its `quoteHash` as `acceptedQuoteHash` to `subscription.command`
+for the same subscription. For `edit_checkout_bundle`, compare the current
+total in the editor with the preview's `newTotal`. Send the preview's
+`quoteAcceptance` unchanged when the customer confirms.
+Prices include tax. A delayed delivery can move a linked cycle later.
+Manage future addresses, changes, cancellations and payment recovery by
+subscription ID. These intervals count days, without calendar billing or
+prepayment for multiple cycles. Use the native sandbox renewal worker.
+The separate v3 renewal flow cannot register an inherited v2 destination
+for a second subscription on the same initial order.
+
+Set `offer.independentRenewals` to `false` to stop new grouped purchases.
+Keep the workers and migrations. If activation stops after capture, retry
+the original activation with its saved terms. After registration the
+operator can call `resumeNativePurchaseGroups` with the original order ID.
+Inspect the individual statuses. For a permanently failed pending group,
+`resolveNativePurchaseGroupRefund` stops further activation and identifies
+the paid positions to reconcile. The operator can then use
+`simulateNativePurchaseGroupRefund` to record a sandbox receipt. This does
+not move money. Never charge the original order again.
+
+For an existing starter, copy the new setting descriptor into your owned
+settings host. Compare owned clients with a clean starter and carry over
+the interval controls and full review before enabling the option.
+
 ## Offer a virtual bundle
 
 Use the tax-inclusive native sandbox with `offer.purchaseSelectionVersion` set to

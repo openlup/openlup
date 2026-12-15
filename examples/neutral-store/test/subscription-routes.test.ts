@@ -21,7 +21,8 @@ function editorStep(sql: string) {
     && sql.includes('FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id')) return sql.endsWith('FOR UPDATE OF s') ? 'locked ownership' : 'ownership';
   if (sql.startsWith('SELECT r.status,r.result,') && sql.includes('FROM public.subscription_command_receipts r WHERE r.actor_id=$3::uuid AND r.idempotency_key=$4::text')) return 'receipt';
   if (sql.startsWith('SELECT public.subscription_renewal_purchase_terms(')) return 'pricing terms';
-  if (sql.startsWith('SELECT s.*,EXISTS(SELECT 1 FROM public.subscription_dunning_cases d')) return 'package editor ownership';
+  if (sql.startsWith('SELECT s.*,') && sql.includes('EXISTS(SELECT 1 FROM public.subscription_dunning_cases d')
+    && sql.endsWith('FROM public.subscriptions s WHERE s.id=$1::uuid AND s.client_id=$2::uuid')) return 'package editor ownership';
   return sql;
 }
 function assertApplySteps(calls: EditorCall[], key: string, steps: string[]) {
@@ -30,6 +31,8 @@ function assertApplySteps(calls: EditorCall[], key: string, steps: string[]) {
   assert.deepEqual(calls[2]!.values, [id(1),id(2),id(3)]);
   const receipt = calls.find(({ sql }) => editorStep(sql) === 'receipt');
   if (receipt) assert.deepEqual(receipt.values?.slice(0,4), [id(2),id(1),id(3),key]);
+  const editor = calls.find(({ sql }) => editorStep(sql) === 'package editor ownership');
+  if (editor) assert.deepEqual(editor.values, [id(1),id(2)]);
 }
 function fixture(owned = true, pricingMode?: 'net_fixed') {
   const calls: EditorCall[] = [];

@@ -1,3 +1,4 @@
+import type { GroupEditPricing } from "./packageEditRead.js";
 import { MAX_CADENCE_DAYS } from "@openlup/core/subscription";
 import type { BundleLineRef, CompositionConstraint } from "@openlup/core/bundle";
 import { agreedSubscriptionTotal, mergeSubscriptionAgreedQuote, splitBySubscriptionAgreement } from "./agreedPlanQuote.js";
@@ -15,6 +16,10 @@ export function selectSizedAgreements(context: SizedEditContext, policy: SizedEd
 }
 export async function quoteSizedEdit(input: { db: SubscriptionQueryExecutor; context: SizedEditContext; request: SizedEditRequest;
   policy: SizedEditPolicy; host: SizedHostPorts; point: "preview" | "apply" }) {
+  return priceSizedEdit(input);
+}
+export const quoteSizedPackage: (input: Parameters<typeof quoteSizedEdit>[0], group?: GroupEditPricing) => ReturnType<typeof quoteSizedEdit> = priceSizedEdit;
+async function priceSizedEdit(input: Parameters<typeof quoteSizedEdit>[0], group?: GroupEditPricing) {
   const { db, context, request, policy, host } = input;
   const cadenceDays = request.action === "update_plan_length" ? request.planDays : "cadenceDays" in request ? request.cadenceDays ?? context.cadenceDays : context.cadenceDays;
   if (!Number.isInteger(cadenceDays) || cadenceDays < 1 || cadenceDays > MAX_CADENCE_DAYS) throw new Error("subscription_reprice_invalid_plan_length");
@@ -33,7 +38,8 @@ export async function quoteSizedEdit(input: { db: SubscriptionQueryExecutor; con
   const dailyNeed = constraint?.dailyNeed;
   if (!constraint || constraint.kind !== "unit_count" || !Number.isSafeInteger(dailyNeed) || Number(dailyNeed) <= 0 || !Number.isSafeInteger(constraint.value)) throw new Error("subscription_reprice_sized_need_unreadable");
   if ("compositionConstraint" in request && !sameSizedPinnedConstraint(request.compositionConstraint, constraint)) throw new Error("subscription_reprice_sized_lever_mismatch");
-  const baseline = selectSizedAgreements(context, policy), current = agreedSubscriptionTotal(baseline);
+  const baseline = selectSizedAgreements(context, policy), agreed = agreedSubscriptionTotal(baseline);
+  const current = group?.current ?? agreed;
   const catalog = (await host.readCatalog(db, context)).map(fact => ({ ...fact, variantId: fact.variantId.toLowerCase(),
     exclusions: fact.exclusions === null ? null : [...fact.exclusions].sort() }));
   const rules = createSizedCompositionRules({ policy, catalog, baseline, exclusions: facts.exclusions, dailyNeed: Number(dailyNeed), cadenceDays,
@@ -83,7 +89,8 @@ export async function quoteSizedEdit(input: { db: SubscriptionQueryExecutor; con
     promoCodes: [], lines: references.map(line => ({ sku: line.sku, quantity: line.qty, modeAtLine: "subscription" as const, isAddon: line.isAddon })) };
   const split = splitBySubscriptionAgreement(quoteRequest, baseline);
   const changed = split.changed.length ? (await host.quotePort.createServerAuthoritativeQuote({ ...quoteRequest, lines: split.changed.map(value => value.line) })).quote : null;
-  const quote = mergeSubscriptionAgreedQuote({ request: quoteRequest, unchanged: split.unchanged, changedQuote: changed, currency: current.currency });
+  const quote = mergeSubscriptionAgreedQuote({ request: quoteRequest, unchanged: split.unchanged, changedQuote: changed, currency: agreed.currency });
+  if (group) quote.totalGross = group.total(quote.subtotalGross);
   const lines = references.map((line, index) => ({ ...line, quoteLine: quote.lines[index] as SizedAgreedLine["quoteLine"] }));
   const catalogFacts = [...new Set(desired.map(line => line.variantId.toLowerCase()))].sort().map(id => {
     const fact = byId.get(id);

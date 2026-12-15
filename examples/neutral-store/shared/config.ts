@@ -158,6 +158,7 @@ export interface StoreConfig {
     bundleOffers?: readonly BundleCard[];
     /** Close only fresh bundle sales. Existing orders and recurring contracts keep their terms. */
     bundleSales?: boolean;
+    independentRenewals?: boolean;
     layout: 'cards' | 'list';
     products: readonly Product[];
     minUnits: number;
@@ -334,6 +335,7 @@ export function assertConfig(config: StoreConfig): void {
     seen.add(product.sku);
     slugs.add(product.slug);
   }
+  if (offer.independentRenewals !== undefined && typeof offer.independentRenewals !== 'boolean') throw starterDiagnostic('starter_configuration_invalid');
   if (offer.bundleSales !== undefined && typeof offer.bundleSales !== 'boolean') throw starterDiagnostic('starter_configuration_invalid');
   const cards = new Set<string>();
   for (const card of offer.bundleOffers ?? []) {

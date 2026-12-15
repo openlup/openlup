@@ -298,3 +298,19 @@ it("keeps the original purchase mode by logical ordinal on headers and physical 
   selection.lines[1]!.quantity = 1;
   await expect(history.readOrderLines(scope)).rejects.toThrow("native_account_order_line_snapshot_mismatch");
 });
+
+it("projects accepted renewal intervals by physical line key, independent of SKU and group order", async () => {
+  const once = { lineKey: "once", sku: "A", mode: "one_time", quantity: 1 };
+  const slow = { ...once, lineKey: "component", mode: "subscription" };
+  const fast = { ...slow, lineKey: "regular" };
+  const lines = [once, slow, fast];
+  const renewalGroups = [{ cadenceDays: 28, lineKeys: ["regular"] }, { cadenceDays: 56, lineKeys: ["component"] }];
+  const context = { purchaseSelection: { schemaVersion: 2, lines }, renewalGroups };
+  const metadata = { quoteSnapshot: { quote: { context, lines } } };
+  const input = store();
+  input.readCustomerOrders = async () => [{ id: "o", metadata, native_money_summary: true, total_cents: 300, currency: "EUR" }];
+  const read = () => readCustomerOrderSummaries(input, "owner", 1, projection);
+  expect((await read()).orders[0]?.purchaseLines).toEqual([once, { ...slow, cadenceDays: 56 }, { ...fast, cadenceDays: 28 }]);
+  renewalGroups[1]!.lineKeys.push("regular");
+  await expect(read()).rejects.toThrow("native_account_order_line_snapshot_mismatch");
+});

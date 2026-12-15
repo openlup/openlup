@@ -384,3 +384,26 @@ it("authorizes before reading a historical classic receipt and skips current siz
   expect(query).toHaveBeenCalledTimes(1);
   expect(neverCalled).not.toHaveBeenCalled();
 });
+
+it("tests the delivery threshold against all agreed and changed sized lines", async () => {
+  const shippingTerms = { version: "shipping-threshold.v1", currency: "XXX", flatMinor: 50, freeThresholdMinor: 674 };
+  const query = async (sql: string) => {
+    if (sql.startsWith("SELECT s.*")) return { rows: [{ configured_offer_version: "sized.v1", grouped: true,
+      status: "active", method_healthy: true, template_version: 1 }] };
+    if (sql.includes("subscription_sized_edit_context")) return { rows: [{ context: context() }] };
+    if (sql.includes("subscription_renewal_purchase_terms")) return { rows: [{ currency_code: "XXX", product_minor: "500",
+      purchase_facts: { shippingAmountMinor: 50, renewalTerms: { version: "native.renewal-terms.v1", shippingTerms } } }] };
+    return { rows: [] };
+  };
+  const editor = createPostgresSizedEditor({ ...host(), policy, now: () => "2040-01-01T00:00:00Z", withTransaction: work => work({ query }) });
+  const actor = { actorId: ids.actor, clientId: ids.client };
+  const input = { subscriptionId: ids.subscription, action: "update_addon_quantity" as const, variantId: ids.addon, qty: 2 };
+  const preview = await editor.preview(actor, input);
+  expect(preview).toMatchObject({ currentTotal: money(550), newTotal: money(674), delta: money(124) });
+  shippingTerms.freeThresholdMinor++;
+  const changed = await editor.preview(actor, input);
+  expect(changed.newTotal).toEqual(money(724));
+  expect(changed.quoteHash).not.toBe(preview.quoteHash);
+  await expect(editor.apply(actor, "group-sized-key", { ...input, acceptedQuoteHash: preview.quoteHash }))
+    .rejects.toThrow("subscription_reprice_quote_not_accepted");
+});

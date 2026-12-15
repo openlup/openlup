@@ -6,7 +6,7 @@ import type {
 } from '@starter/shared/checkout-flow';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
 import { Prop65Warnings } from './storefront-views';
-import { createBrowserCart, quoteLineLabel, purchaseLabel, selectionCadence, selectionMode } from '@starter/shared/cart-draft';
+import { createBrowserCart, lineCadence, quoteLineLabel, purchaseLabel, selectionCadence, selectionMode } from '@starter/shared/cart-draft';
 import { decideSelectionEntry, selectionEntryCopy } from '@starter/shared/selection-entry';
 import type { CheckoutSelection } from '@starter/shared/offer';
 import { SelectionIssues } from './cart';
@@ -97,6 +97,7 @@ function Summary({ quote, products, locale, cadenceDays }: {
   const money = (minor: number) => displayAmount(minor, quote.currency, locale);
   const pl = isPolish(locale);
   const schedule = quote.renewalSchedule;
+  const plan = quote.purchaseSelection?.subscription;
   const next = schedule?.nextTotalMinor ?? quote.secondTotalMinor;
   const regular = schedule?.changesAfterSecond;
   const taxNote = quote.taxIncluded === false ? (pl ? ' + podatek' : ' + tax') : '';
@@ -105,7 +106,8 @@ function Summary({ quote, products, locale, cadenceDays }: {
     <h2>{pl ? 'Podsumowanie zamówienia' : 'Order summary'}</h2>
     <Prop65Warnings products={products.filter(product => skus.has(product.sku))} locale={locale} />
     <ul>{quote.lines.map(line => <li key={line.lineKey ?? line.sku} data-line-key={line.lineKey} data-purchase-mode={line.mode}>
-      {line.quantity} × {quoteLineLabel(products, quote.purchaseSelection, line, locale)}{line.mode && ` — ${purchaseLabel(line.mode, locale)} · ${money(line.lineMinor)}`}
+      {line.quantity} × {quoteLineLabel(products, quote.purchaseSelection, line, locale)}{line.mode && ` — ${purchaseLabel(line.mode, locale,
+        plan?.groups && lineCadence(plan, line.bundleLineKey ?? line.lineKey!))} · ${money(line.lineMinor)}`}
     </li>)}</ul>
     <dl>
       {quote.discountMinor > 0 && <div data-quote-discount=""><dt>{pl ? 'Rabat' : 'Discount'}</dt><dd>-{money(quote.discountMinor)}</dd></div>}
@@ -113,9 +115,9 @@ function Summary({ quote, products, locale, cadenceDays }: {
       {quote.taxMinor !== undefined && <div {...{ [attribute.value]: valueAnchor.tax_amount }}><dt>{quote.taxIncluded === false ? (pl ? 'Podatek' : 'Tax') : (pl ? 'Podatek w cenie' : 'Tax included')}</dt><dd>{money(quote.taxMinor)}</dd></div>}
       {quote.taxMinor === undefined && quote.taxIncluded === false && <div data-tax-pending-address=""><dt>{pl ? 'Podatek' : 'Tax'}</dt><dd>{pl ? 'Po podaniu adresu' : 'Calculated after address'}</dd></div>}
       <div className="payable-total" {...{ [attribute.value]: valueAnchor.payable_total }}><dt>{pl ? 'Razem' : 'Total'}</dt><dd>{money(quote.totalMinor)}</dd></div>
-      {typeof next === 'number' && <div {...{ [attribute.value]: valueAnchor.recurring_total }}>
+      {!schedule?.groups && typeof next === 'number' && <div {...{ [attribute.value]: valueAnchor.recurring_total }}>
         <dt>{pl ? 'Kwota odnowienia' : reviewCopy.second}</dt><dd>{money(next)}{taxNote}</dd></div>}
-      {cadenceDays && <div data-next-charge-date=""><dt>{pl ? 'Kolejne obciążenie' : 'Next charge'}</dt>
+      {!schedule?.groups && cadenceDays && <div data-next-charge-date=""><dt>{pl ? 'Kolejne obciążenie' : 'Next charge'}</dt>
         <dd>{pl ? `${cadenceDays} dni od płatności` : `${cadenceDays} days after payment`}</dd></div>}
       {regular && <div data-regular-charge=""><dt>{pl ? 'Od trzeciej dostawy' : 'From delivery 3'}</dt>
         <dd>{money(schedule.regularTotalMinor)}{taxNote}</dd></div>}

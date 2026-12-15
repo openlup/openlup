@@ -1,7 +1,7 @@
 import { createPostgresPackageEditReadPort, type SubscriptionQueryExecutor } from '@openlup/platform/subscriptions';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { CheckoutBundleExpansion } from '@openlup/platform/catalog';
-import { parseShippingTerms, resolveThresholdShipping } from '@openlup/platform/shipping';
+import { retainedTotal } from './account-renewal.ts';
 import type { ActionContext } from './bindings.ts';
 import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { createNativeQuoteService, isInclusiveQuoteSnapshot } from './quote-composition.ts';
@@ -62,18 +62,18 @@ export async function readBundlePackages(db: SubscriptionQueryExecutor, ids: str
         FROM public.catalog_bundles b JOIN jsonb_array_elements(to_jsonb(t)#>'{bundle_template,bundleAllocations}') a
           ON a->>'bundleId'=b.id::text WHERE b.composition_constraint->>'kind'='choice') AS choices
     FROM public.subscription_renewal_terms t WHERE t.subscription_id=ANY($1::uuid[])
-      AND jsonb_typeof(to_jsonb(t)->'bundle_template')='object'`, [ids]);
+      AND (jsonb_typeof(to_jsonb(t)->'bundle_template')='object'
+        OR EXISTS(SELECT FROM public.subscription_purchase_group_links(NULL,t.subscription_id) WHERE status='active'))`, [ids]);
   return new Map(rows.map(row => [String(row.subscription_id), unpack(row)]));
 }
 
 function unpack(row: Record<string, unknown>) {
   const currency = String(row.currency_code);
+  const total = retainedTotal(row.facts, currency);
+  if (!row.template) return { total, bundle: null };
   const choices = (row.choices ?? {}) as Record<string, boolean>;
   const pkg = packageFromTemplate(row.template as Template, Object.keys(choices).filter(id => choices[id]), currency, Object.keys(choices));
-  const facts = row.facts as { shippingAmountMinor: number; renewalTerms?: { shippingTerms?: unknown } };
-  const terms = parseShippingTerms(facts.renewalTerms?.shippingTerms);
-  const total = (minor: number) => minor + (terms ? resolveThresholdShipping(terms, minor).grossMinor : facts.shippingAmountMinor);
-  return { ...pkg, total, recurringTotal: { amountMinor: total(pkg.subtotal), currency } };
+  return { total, bundle: { ...pkg, total, recurringTotal: { amountMinor: total(pkg.subtotal), currency } } };
 }
 
 export async function editBundle(db: SubscriptionQueryExecutor, context: ActionContext, phase: 'preview' | 'apply',
@@ -97,7 +97,7 @@ export async function editBundle(db: SubscriptionQueryExecutor, context: ActionC
   const state = (await read(packages)).find(item => item.subscriptionId === subscriptionId);
   if (!state?.canEditUpcomingPackage) throw new Error(state?.editBlockedReason ?? 'subscription_edit_window_closed');
   if (state.templateVersion !== expectedTemplateVersion) throw new Error('subscription_edit_stale_template');
-  const pkg = packages.get(subscriptionId);
+  const pkg = packages.get(subscriptionId)?.bundle;
   const target = pkg?.cart.lines.find(item => item.lineKey === bundleLineKey)?.bundle;
   if (!pkg || !target?.choices || !pkg.bundles.some(b => b.lineKey === bundleLineKey && b.editable)) throw new Error('subscription_edit_bundle_not_allowed');
   target.choices = choices;

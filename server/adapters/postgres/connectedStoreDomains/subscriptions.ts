@@ -1,3 +1,8 @@
+export const purchaseGroups = {
+  table: "subscription_purchase_groups",
+  forward: /^db\/platform\/migrations\/[0-9]{14}_subscription_purchase_groups\.sql$/u,
+} as const;
+
 export const renewalUpgradeCohort = {
   table: "subscription_renewal_upgrade_cohort",
   // Capture and restore use the migration identity across installation plans and slots.
@@ -40,6 +45,7 @@ export const subscriptionsDomain = {
       "subscription_method_states",
       "subscription_activations",
       "subscription_terms_acceptances",
+      purchaseGroups.table,
     ],
     destinationSelections: [
       "subscription_destination_v2_selections",
@@ -100,6 +106,7 @@ export const subscriptionsDomain = {
       "subscription_renewal_attachments",
       "subscription_method_state_events",
       "subscription_terms_acceptances",
+      purchaseGroups.table,
     ],
     reminders: [
       "subscription_reminder_ledger",
@@ -144,6 +151,8 @@ export const subscriptionsDomain = {
   ],
   allowedInsertTriggers: {
     subscription_cycles: ["trg_subscription_delivery_alignment_guard_cycle_insert"],
+    [purchaseGroups.table]: ["subscription_delivery_alignment_on_group_activation"],
+    subscription_renewal_attachments: ["subscription_reject_group_attachment"],
     // The guard admits only classic inserts. The binder acts only on opt-in
     // events, whose subscriptions are sized.v1 and refused before any writes.
     subscriptions: ["subscriptions_configured_offer_guard"],

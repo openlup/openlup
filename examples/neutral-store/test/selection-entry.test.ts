@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
 import type { StoreConfig } from '../shared/config.ts';
-import { emptyCart, validateCart, type Cart, type OfferIssue } from '../shared/offer.ts';
+import { emptyCart, validateCart, validateCheckoutCart, type Cart, type OfferIssue } from '../shared/offer.ts';
 import { routes } from '../shared/routes.ts';
 import { supportedLocales } from '../shared/locales.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
@@ -144,6 +144,49 @@ for (const config of Object.values(configurations)) {
     assert.deepEqual(decide(config, path, emptyCart(config), 'unbound', live), { kind: 'apply', cart: offered, ignored: [] });
   });
 }
+
+function withCadences(cadenceDays: number[], defaultCadenceDays: number) {
+  const config = structuredClone(Object.values(configurations)[0]!);
+  const plan = config.subscriptionOffers.classic;
+  plan.days = set(...cadenceDays);
+  plan.defaultDays = defaultCadenceDays;
+  delete plan.checkoutDays;
+  plan.bySku = Object.fromEntries(config.offer.products.map(product => [product.sku, [{ days: plan.days, quantities: range(1, 99, 1) }]]));
+  Object.assign(config.offer, { cadenceDays, defaultCadenceDays });
+  return config;
+}
+
+test('group intervals belong to recurring lines only and collapse back to the single-plan contract', () => {
+  const config = withCadences([28, 56], 28);
+  config.offer.purchaseSelectionVersion = 2;
+  config.offer.independentRenewals = false;
+  config.quote.acquisition.enabled = false;
+  const [a, b] = config.offer.products;
+  const cart = withPlan(config, [
+    { lineKey: 'short', sku: a!.sku, mode: 'subscription', quantity: 2 },
+    { lineKey: 'long', sku: b!.sku, mode: 'subscription', quantity: 2 },
+    { lineKey: 'extra', sku: a!.sku, mode: 'one_time', quantity: 1 },
+  ], 28, { key: 'long', days: 56 });
+  assert.equal(validateCheckoutCart(config, cart).ok, false);
+  config.offer.independentRenewals = true;
+  assert.equal(validateCheckoutCart(config, cart).ok, true);
+  assert.deepEqual(cart.subscription?.groups, [
+    { cadenceDays: 28, lineKeys: ['short'] }, { cadenceDays: 56, lineKeys: ['long'] },
+  ]);
+  const edited = withPlan(config, cart.lines.map(line => ({ ...line, quantity: 3 })), cart.subscription);
+  assert.deepEqual(edited.subscription, cart.subscription);
+  const single = withPlan(config, edited.lines, edited.subscription, { key: 'short', days: 56 });
+  assert.deepEqual(single.subscription, { offerVersion: cart.subscription!.offerVersion, cadenceDays: 56 });
+  const removed = removeCartLine(config, cart, 'short');
+  assert.ok(removed.schemaVersion === 2);
+  assert.deepEqual(removed.subscription, single.subscription);
+  for (const [days, keys] of [[56, ['short']], [56, ['extra']], [56, []], [28, ['long']], [14, ['long']], [31, ['long']]] as const) {
+    const candidate: unknown = { ...cart.subscription, groups: [{ cadenceDays: 28, lineKeys: ['short'] }, { cadenceDays: days, lineKeys: keys }] };
+    assert.equal(validateCheckoutCart(config, { ...cart, subscription: candidate }).ok, false);
+  }
+  config.quote.acquisition.enabled = true;
+  assert.equal(validateCheckoutCart(config, cart).ok, false);
+});
 
 test('per-line links preserve keys, the single plan and both modes of one SKU, or refuse before replacing a draft', () => {
   const config = structuredClone(Object.values(configurations)[0]!);
@@ -300,11 +343,7 @@ test('the checkout action anchor is named only through storefrontAnchor', () => 
 });
 
 test('a store that offers a 7-day cadence still refuses a cadence with leading zeros or zero', () => {
-  const config = structuredClone(Object.values(configurations)[0]!);
-  const plan = config.subscriptionOffers.classic;
-  plan.days = set(7, 14, 28); plan.defaultDays = 14; delete plan.checkoutDays;
-  plan.bySku = Object.fromEntries(config.offer.products.map(product => [product.sku, [{ days: plan.days, quantities: range(1, 99, 1) }]]));
-  Object.assign(config.offer, { cadenceDays: [7, 14, 28], defaultCadenceDays: 14 });
+  const config = withCadences([7, 14, 28], 14);
   const sku = encodeURIComponent(config.offer.products[0]!.sku);
   const seven = parseSelectionEntry(config, query(`?mode=subscription&cadence=7&line=${sku}%3A2`));
   assert.equal(seven.kind, 'read');

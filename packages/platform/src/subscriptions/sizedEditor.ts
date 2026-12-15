@@ -1,3 +1,4 @@
+import { activePurchaseGroup, readGroupEditPricing } from "./packageEditRead.js";
 import { MAX_CADENCE_DAYS } from "@openlup/core/subscription";
 import type { PackageEditActor, PackageEditBlockedReason } from "./packageEditContracts.js";
 import type { SizedEditApplyResult, SizedEditContext, SizedEditPreview, SizedEditRequest } from "./contracts/sizedEdit.js";
@@ -5,7 +6,7 @@ import { SIZED_PARCEL_LEVER_KIND } from "./sizedParcelLever.js";
 import type { SizedEditorOptions } from "./sizedEditPorts.js";
 import { createSizedEditContextScope, isSizedOptIn, normalizeSizedEdit, readSizedEditContext } from "./sizedEditContext.js";
 import { assertSizedPolicy } from "./sizedComposition.js";
-import { assertSizedSubjectFacts, quoteSizedEdit, sizedCandidateCompatibility } from "./sizedEditQuote.js";
+import { assertSizedSubjectFacts, quoteSizedPackage, sizedCandidateCompatibility } from "./sizedEditQuote.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import { mapPackageEditError } from "./packageEditErrors.js";
 import { assertPostgresEditResultIdentity, readCompletedPostgresEdit } from "./editReceipt.js";
@@ -32,7 +33,7 @@ export function createPostgresSizedEditor(options: SizedEditorOptions) {
     }
   }
   async function owned(db: SubscriptionQueryExecutor, actor: PackageEditActor, id: string) {
-    const row = (await db.query(`SELECT s.*,
+    const row = (await db.query(`SELECT s.*, ${activePurchaseGroup},
       EXISTS(SELECT 1 FROM public.subscription_dunning_cases WHERE subscription_id=s.id AND status='open') AS payment_blocked,
       EXISTS(SELECT 1 FROM public.subscription_cycles c LEFT JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id
        WHERE c.subscription_id=s.id AND c.scheduled_at=s.next_cycle_at AND (c.status IN ('payment_pending','paid') OR o.status IN ('paid','fulfillment_pending','fulfilled'))) AS cycle_locked,
@@ -56,9 +57,9 @@ export function createPostgresSizedEditor(options: SizedEditorOptions) {
     return { ...result, status: "replayed", originalStatus: prior.status } as SizedEditApplyResult;
   }
   const scope = (db: SubscriptionQueryExecutor, actor: PackageEditActor) => createSizedEditContextScope((id, optIn) => readSizedEditContext(db, actor.clientId, id, optIn));
-  async function quote(db: SubscriptionQueryExecutor, context: SizedEditContext, request: SizedEditRequest, point: "preview" | "apply") {
+  async function quote(db: SubscriptionQueryExecutor, context: SizedEditContext, request: SizedEditRequest, point: "preview" | "apply", row: Record<string, unknown>) {
     if (request.expectedTemplateVersion !== undefined && request.expectedTemplateVersion !== context.templateVersion) throw new Error("subscription_edit_stale_template");
-    return quoteSizedEdit({ db, context, request, point, host: options, policy });
+    return quoteSizedPackage({ db, context, request, point, host: options, policy }, await readGroupEditPricing(db, request.subscriptionId, row));
   }
   function blocked(row: Record<string, unknown>, request: SizedEditRequest): SizedEditPreview {
     const next = row.next_cycle_at instanceof Date ? row.next_cycle_at.toISOString() : row.next_cycle_at == null ? null : String(row.next_cycle_at);
@@ -94,7 +95,7 @@ export function createPostgresSizedEditor(options: SizedEditorOptions) {
         const context = await scope(db, actor)(parsed.subscriptionId, isSizedOptIn(parsed));
         const request = normalizeSizedEdit(parsed, context, policy), preview = blocked(row, request);
         if (!preview.preview.canApply) return preview;
-        const priced = await quote(db, context, request, "preview"), { subscriptionId: _id, ...raw } = request;
+        const priced = await quote(db, context, request, "preview", row), { subscriptionId: _id, ...raw } = request;
         const expires = new Date(Date.parse(options.now()) + quoteTtlMinutes * 60_000).toISOString();
         await db.query("SELECT public.subscription_quote_preview_record($1::uuid,$2::uuid,$3::uuid,$4::text,$5::text,$6::integer,$7::timestamptz,$8::jsonb,$9::jsonb,$10::jsonb,$11::timestamptz)",
           [actor.actorId, actor.clientId, request.subscriptionId, request.action, priced.quoteHash, priced.expectedTemplateVersion, expires, raw,
@@ -110,13 +111,13 @@ export function createPostgresSizedEditor(options: SizedEditorOptions) {
       const parsed = parse(input);
       if (key !== key.trim() || key.length < 8 || key.length > 180) throw new Error("subscription_command_invalid_input");
       return options.withTransaction(async db => {
-        await owned(db, actor, parsed.subscriptionId);
+        const row = await owned(db, actor, parsed.subscriptionId);
         await lockSubscriptionCommandKey(db, actor.actorId, key);
         const stored = await replay(db, actor, key, parsed);
         if (stored) return stored;
         assertRequestLimits(parsed);
         const context = await scope(db, actor)(parsed.subscriptionId, isSizedOptIn(parsed));
-        const request = normalizeSizedEdit(parsed, context, policy), priced = await quote(db, context, request, "apply");
+        const request = normalizeSizedEdit(parsed, context, policy), priced = await quote(db, context, request, "apply", row);
         if (request.acceptedQuoteHash !== priced.quoteHash) throw new Error("subscription_reprice_quote_not_accepted");
         const addon = ["add_addon", "remove_addon", "update_addon_quantity"].includes(request.action);
         if (!addon) await options.assertCurrentFacts(db, context, priced.subjectFacts, priced.optInFacts, priced.catalogFacts);

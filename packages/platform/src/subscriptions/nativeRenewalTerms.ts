@@ -88,6 +88,14 @@ const ceilBps = (amount: number, bps: number) => Number((BigInt(amount) * BigInt
 const roundBps = (amount: number, bps: number) => Number((BigInt(amount) * BigInt(bps) * 2n + 10_000n) / 20_000n);
 
 /** Same threshold boundary as the shipping owner, without a cross-module runtime dependency. */
+export function nativeRenewalShipping(product: number, currency: unknown, shippingTerms: RenewalRetainedTerms["shippingTerms"], flat: unknown) {
+  if (shippingTerms && shippingTerms.currency !== currency) throw new Error("subscription_shipping_currency_mismatch");
+  const remaining = shippingTerms ? Math.max(0, shippingTerms.freeThresholdMinor - product) : null;
+  const shipping = shippingTerms ? (remaining! > 0 ? shippingTerms.flatMinor : 0) : amount.parse(flat);
+  amount.positive().parse(product + shipping);
+  return shipping;
+}
+
 export function nativeRenewalPrice(
   row: Record<string, unknown>,
   lines: readonly RenewalLine[],
@@ -107,10 +115,7 @@ export function nativeRenewalPrice(
     discount = Math.min(Math.max(0, Math.trunc(raw)), Math.max(0, subtotal - terms!.minimumPayableMinor!));
   }
   const product = subtotal - discount, shippingTerms = terms?.shippingTerms;
-  if (shippingTerms && shippingTerms.currency !== row.currency_code) throw new Error("subscription_shipping_currency_mismatch");
-  const remaining = shippingTerms ? Math.max(0, shippingTerms.freeThresholdMinor - product) : null;
-  const shipping = shippingTerms ? (remaining! > 0 ? shippingTerms.flatMinor : 0) : amount.parse(facts.shippingAmountMinor);
-  amount.positive().parse(product + shipping);
+  const shipping = nativeRenewalShipping(product, row.currency_code, shippingTerms, facts.shippingAmountMinor);
   return { currency: String(row.currency_code), totalAmountMinor: product + shipping, shippingAmountMinor: shipping,
     agreementPolicy: "lock_until_edit", proration: "none", ...(terms ? {
       productSubtotalAmountMinor: subtotal, discountAmountMinor: discount, linePricing: prices,

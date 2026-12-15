@@ -1,11 +1,11 @@
 import { createPostgresBillingInvoiceStore } from '@openlup/platform/invoicing';
 import type { InvoicePostgresExecutor } from '@openlup/platform/invoicing/postgres';
-import { isStoredPurchaseSelection } from '../shared/offer.ts';
+import { purchaseReceipt } from './acquisition-predecessors.ts';
 
 /** Authorized local evidence only. No artifact bytes, provider URL
  * or unfiltered error is returned to the operator. Caller owns authorization. */
 export async function readOperatorInvoiceSummary(db: InvoicePostgresExecutor, orderId: string) {
-  const order = await db.query(`SELECT c.principal_id, o.metadata#>'{quoteSnapshot,quote,context,purchaseSelection}' AS selection
+  const order = await db.query(`SELECT c.principal_id, o.metadata#>'{quoteSnapshot,quote}' AS quote
     FROM public.commerce_orders o
     LEFT JOIN public.clients c ON c.id=o.client_id WHERE o.id=$1::uuid`, [orderId]);
   const source = order.rows[0];
@@ -54,7 +54,7 @@ export async function readOperatorInvoiceSummary(db: InvoicePostgresExecutor, or
   const invoice = current ?? documents.at(-1) ?? null;
   const failed = invoice?.request?.status === 'failed';
   return { kind: 'found' as const, summary: { orderId,
-    ...(isStoredPurchaseSelection(source.selection) ? { purchaseLines: source.selection.lines } : {}),
+    ...purchaseReceipt(source.quote),
     customerPrincipalRef: source.principal_id,
     status: failed ? 'outbox_failed' : invoice?.status ?? 'missing',
     invoice, documents: documents.map(document => ({ ...document, isCurrent: document === current })),

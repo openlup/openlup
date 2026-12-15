@@ -69,7 +69,8 @@ export function purchaseSummary(value: unknown, locale: Locale) {
   for (const item of purchaseLines) {
     if (!isRecord(item) || typeof item.lineKey !== 'string' || typeof item.sku !== 'string'
       || typeof item.quantity !== 'number' || (item.mode !== 'subscription' && item.mode !== 'one_time')) continue;
-    lines.push({ key: item.lineKey, text: `${item.quantity} × ${item.sku} — ${purchaseLabel(item.mode, locale)}` });
+    const days = typeof item.cadenceDays === 'number' ? item.cadenceDays : undefined;
+    lines.push({ key: item.lineKey, text: `${item.quantity} × ${item.sku} — ${purchaseLabel(item.mode, locale, days)}` });
   }
   return { details, lines };
 }

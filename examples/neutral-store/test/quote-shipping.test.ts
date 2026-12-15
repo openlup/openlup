@@ -3,6 +3,8 @@ import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { projectStarterQuoteView } from '../host/quote-view.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { toReportingNumber } from '@openlup/platform/storefront';
+import type { OfferQuote } from '../shared/offer.ts';
 import type { PromotionRow } from '@openlup/core/promo';
 import { createDbBackedCommerceQuotePort, ACQUISITION_TERMS_CAPABILITY,
   type AcquisitionQuoteRequest, type QuoteShippingPromotionInput } from '@openlup/platform/pricing';
@@ -190,4 +192,47 @@ test('USD delivery threshold applies separately to the initial order and each re
     assert.equal(renewal.nextTotalMinor, gross);
     assert.equal(renewal.regularTotalMinor, gross);
   }
+});
+
+test('cart and consent separate each renewal, including bundle components and shipping', () => {
+  const part = (lineKey: string, sku: string, unitMinor: number) => ({
+    lineKey, sku, quantity: 1, mode: 'subscription' as const, unitMinor, baseUnitMinor: unitMinor, lineMinor: unitMinor,
+  });
+  const result = {
+    mode: 'subscription', cadenceDays: 28, currency: 'USD', taxIncluded: true,
+    subtotalMinor: 2400, discountMinor: 0, modeDiscountMinor: 0, shippingMinor: 0, totalMinor: 2400,
+    lines: [part('single', 'A', 900), { ...part('a', 'A', 900), bundleLineKey: 'box', bundleIndex: 1 },
+      { ...part('b', 'B', 400), bundleLineKey: 'box', bundleIndex: 1 }, { ...part('once', 'C', 200), mode: 'one_time' }],
+    purchaseSelection: {
+      schemaVersion: 2, configuration: 'test',
+      lines: [{ lineKey: 'single', sku: 'A', quantity: 1, mode: 'subscription' },
+        { lineKey: 'box', bundle: { code: 'PACK' }, quantity: 1, mode: 'subscription' },
+        { lineKey: 'once', sku: 'C', quantity: 1, mode: 'one_time' }],
+      subscription: { offerVersion: 'classic', cadenceDays: 28, groups: [
+        { cadenceDays: 28, lineKeys: ['single'] }, { cadenceDays: 56, lineKeys: ['box'] },
+      ] },
+    },
+    renewalSchedule: {
+      version: 1, revision: 'a'.repeat(64), changesAfterSecond: false, regularCadenceDays: 28,
+      nextTotalMinor: 1540, nextShippingMinor: 640, regularTotalMinor: 1540, regularShippingMinor: 640,
+      groups: [{ cadenceDays: 28, lineKeys: ['single'], productMinor: 900, shippingMinor: 640, totalMinor: 1540 },
+        { cadenceDays: 56, lineKeys: ['a', 'b'], productMinor: 1300, shippingMinor: 0, totalMinor: 1300 }],
+    },
+  } satisfies OfferQuote;
+  for (const locale of Object.values(configurations)[0]!.market.locales) {
+    const cart = projectStarterQuoteView({ ...result, locale });
+    const rows = cart.disclosures.filter(row => row.kind === 'renewal');
+    assert.deepEqual(rows.map(row => [row.cadenceDays, toReportingNumber(row.recurringAmount!)]), [[28, 1540], [56, 1300]]);
+    assert.match(rows[0]!.summary, /^A × 1 .*28 .*6[.,]40/u);
+    assert.match(rows[1]!.summary, /^PACK × 1 \(A × 1, B × 1\) .*56 .*0[.,]00/u);
+    assert.doesNotMatch(JSON.stringify(cart), /every delivery|w każdej paczce/iu);
+    const notice = buildRoscaDisclosure({ quote: result, locale, legalRevision: 'test', money: String, cancelPath: '/account' });
+    assert.match(notice.renderedDisclosure, /2400.*C × 1.*A × 1 .*28 .*1540 .*640.*PACK × 1 \(A × 1, B × 1\) .*56 .*1300 .*0/u);
+    assert.match(notice.renderedDisclosure, /\/account/u);
+  }
+  // Same SKU and price, different obligation. A swapped physical allocation invalidates consent.
+  result.renewalSchedule.groups[0]!.lineKeys = ['a'];
+  result.renewalSchedule.groups[1]!.lineKeys = ['single', 'b'];
+  assert.throws(() => buildRoscaDisclosure({ quote: result, locale: Object.values(configurations)[0]!.market.defaultLocale,
+    legalRevision: 'test', money: String, cancelPath: '/account' }), /subscription_disclosure_mismatch/);
 });

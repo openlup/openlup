@@ -1,3 +1,4 @@
+import type { GroupEditPricing } from "./packageEditRead.js";
 import { MAX_CADENCE_DAYS } from "@openlup/core/subscription";
 import { createHash } from "node:crypto";
 import type { BundleLineRef } from "@openlup/core/bundle";
@@ -21,6 +22,9 @@ function sanitize(lines: PackageEditLine[], code: string): PackageEditLine[] {
 const bundleLine = (line: PackageEditLine, isAddon: boolean): BundleLineRef => ({ ...line, isAddon });
 /** The entire desired set is quoted verbatim. Cadence changes never resize quantities. */
 export function createClassicPackageRepricer(deps: PackageEditQuotePorts & { readPort: PackageEditReadPort }) {
+  return classicPackageRepricer(deps);
+}
+export function classicPackageRepricer(deps: Parameters<typeof createClassicPackageRepricer>[0], group?: GroupEditPricing) {
   const { readPort, constraintMapper, compositionRulesPort, quotePort, quoteCatalogReadPort } = deps;
   async function quoteLines(skus: ReadonlyMap<string, string>, cadenceDays: number, compositionConstraint: Record<string, unknown> | null,
     lines: { variantId: string; qty: number; isAddon: boolean }[]) {
@@ -74,9 +78,10 @@ export function createClassicPackageRepricer(deps: PackageEditQuotePorts & { rea
       await deps.admitSubscriptionTerms({ subscriptionId: input.subscriptionId, nominalPlanDays: input.planDays,
         cadenceDays, base: base.map(resolve), addons: addons.map(resolve) });
     }
-    const quotes = await Promise.allSettled([currentPrice(skus, subscription.cadenceDays, subscription.compositionConstraint, current),
+    const quotes = await Promise.allSettled([group?.current ?? currentPrice(skus, subscription.cadenceDays, subscription.compositionConstraint, current),
       quoteLines(skus, cadenceDays, constraint, desired)]);
-    const before = value(quotes[0]), after = value(quotes[1]).quote;
+    const before = value(quotes[0]), products = value(quotes[1]).quote;
+    const after = group ? { ...products, totalGross: group.total(products.subtotalGross) } : products;
     if (after.lines.length !== desired.length) throw new Error("subscription_reprice_line_count_mismatch");
     return { currentRecurringPrice: before, newRecurringPrice: after.totalGross,
       delta: { amountMinor: after.totalGross.amountMinor - before.amountMinor, currency: after.totalGross.currency }, quoteHash: hashPackageEditQuote(after),

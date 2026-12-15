@@ -1,13 +1,18 @@
+import type { GroupEditPricing } from "./packageEditRead.js";
 import { MAX_CADENCE_DAYS } from "@openlup/core/subscription";
 import { hashPackageEditQuote } from "./classicPackageQuote.js";
 import type { ExactSubscriptionEditQuote, ExactSubscriptionEditRequest, SubscriptionPortionModes } from "./contracts/exactEdit.js";
-import type { PackageEditCurrentLine, PackageEditQuotePorts, PackageEditReadPort } from "./packageEditContracts.js";
+import type { PackageEditCurrentLine, PackageEditQuote, PackageEditQuotePorts, PackageEditReadPort } from "./packageEditContracts.js";
 
 /** Recurring-only quotes; individual line edits preserve the current order and identity. */
 export function createExactSubscriptionRepricer(deps: PackageEditQuotePorts & {
   readPort: PackageEditReadPort; portionModes?: SubscriptionPortionModes;
 }) {
-  return { async quote(input: ExactSubscriptionEditRequest): Promise<ExactSubscriptionEditQuote | null> {
+  return { quote(input: ExactSubscriptionEditRequest): Promise<ExactSubscriptionEditQuote | null> { return quoteExactEdit(deps, input); } };
+}
+type ExactEditEvidence = ExactSubscriptionEditQuote & Partial<Pick<PackageEditQuote, "currentRecurringPrice" | "newRecurringPrice" | "delta">>;
+export async function quoteExactEdit(deps: Parameters<typeof createExactSubscriptionRepricer>[0],
+  input: ExactSubscriptionEditRequest, group?: GroupEditPricing): Promise<ExactEditEvidence | null> {
     if (input.action === "update_plan_length" && (!Number.isInteger(input.planDays) || input.planDays < 1 || input.planDays > MAX_CADENCE_DAYS)) throw new Error("subscription_reprice_invalid_plan_length");
     const reads = await Promise.allSettled([deps.readPort.readSubscription(input.subscriptionId), deps.readPort.readLines(input.subscriptionId)]);
     if (reads[0].status === "rejected") throw reads[0].reason;
@@ -73,15 +78,17 @@ export function createExactSubscriptionRepricer(deps: PackageEditQuotePorts & {
           : deps.constraintMapper.nominalPlanDays(constraint) ?? cadenceDays,
         cadenceDays, base: lines.filter(line => !line.isAddon).map(resolve), addons: lines.filter(line => line.isAddon).map(resolve) });
     }
-    const { quote } = await deps.quotePort.createServerAuthoritativeQuote({ mode: "subscription", cadenceDays, compositionConstraint: constraint,
+    const { quote: products } = await deps.quotePort.createServerAuthoritativeQuote({ mode: "subscription", cadenceDays, compositionConstraint: constraint,
       promoCodes: [], lines: lines.map(line => {
         const sku = skus.get(line.variantId); if (!sku) throw new Error(`subscription_reprice_unknown_variant:${line.variantId}`);
         return { sku, quantity: line.quantity, isAddon: line.isAddon, modeAtLine: "subscription" };
       }) });
+    const quote = group ? { ...products, totalGross: group.total(products.subtotalGross) } : products;
     if (quote.lines.length !== lines.length) throw new Error("subscription_reprice_line_count_mismatch");
     return { quoteHash: hashPackageEditQuote(quote), expectedTemplateVersion: subscription.templateVersion, cadenceDays, compositionConstraint: constraint,
       lines: lines.map((line, index) => ({ lineId: line.lineId, variantId: line.variantId, qty: line.quantity, isAddon: line.isAddon,
         sortOrder: line.sortOrder, quoteLine: quote.lines[index] })),
+      ...(group ? { currentRecurringPrice: group.current, newRecurringPrice: quote.totalGross,
+        delta: { amountMinor: quote.totalGross.amountMinor - group.current.amountMinor, currency: group.current.currency } } : {}),
       ...(input.action === "update_portion" ? { portionModes: deps.portionModes } : {}) };
-  } };
 }

@@ -8,9 +8,9 @@ import type { PackageEditorOptions, PackageEditRequest } from "../../src/subscri
 const id = "11111111-1111-4111-8111-111111111111", client = "22222222-2222-4222-8222-222222222222", actor = { actorId: id, clientId: client };
 const money = (amountMinor: number) => ({ amountMinor, currency: "XXX" });
 const request: PackageEditRequest = { subscriptionId: id, planDays: 20, base: [{ variantId: id, qty: 6 }], addons: [], expectedTemplateVersion: 1 };
-function fixture() {
+function fixture(group?: Record<string, unknown>) {
   const calls: { sql: string; values?: unknown[] }[] = [];
-  const row = { id, status: "active", next_cycle_at: "2026-12-01T00:00:00Z", edit_window_hours: 72, template_version: 1,
+  const row = { id, grouped: !!group, status: "active", next_cycle_at: "2026-12-01T00:00:00Z", edit_window_hours: 72, template_version: 1,
     cadence_days: 20, composition_constraint: null, method_healthy: true, payment_blocked: false, cycle_locked: false };
   let missing = false;
   let replayAction: string | null = null;
@@ -21,6 +21,7 @@ function fixture() {
       if (sql.startsWith("SELECT r.*") && replayAction) return { rows: [{ matches: true, status: "applied", result: {
         status: "applied", action: replayAction, subscriptionId: id, subscriptionStatus: "active", nextCycleAt: "2026-12-01T00:00:00Z", templateVersion: 2, eventId: id } }] };
       if (sql.startsWith("SELECT s.*")) return { rows: missing ? [] : [row] };
+      if (sql.includes("subscription_renewal_purchase_terms")) return { rows: group ? [group] : [] };
       if (sql.startsWith("SELECT cadence_days")) return { rows: [row] };
       if (sql.startsWith("SELECT l.*")) return { rows: [{ id, variant_id: id, quantity: 4, sort_order: 0, is_addon: false, frozen_gross: "400", frozen_currency: "XXX" }] };
       if (sql.startsWith("SELECT value_text")) return { rows: [{ value_text: "4" }] };
@@ -226,4 +227,19 @@ it("applies default 15-minute and custom quoteTtlMinutes on preview and refuses 
     expect(() => createPostgresPackageEditor({ ...f.options, quoteTtlMinutes: bad }))
       .toThrow("subscription_edit_quote_ttl_minutes_policy_invalid");
   }
+});
+
+it.each(["classic", "exact"])("binds the retained group delivery charge to %s totals and acceptance", async kind => {
+  const purchase = { shippingAmountMinor: 50 };
+  const f = fixture({ currency_code: "XXX", product_minor: "400", purchase_facts: purchase });
+  const input = kind === "classic" ? request : { subscriptionId: id, action: "add_addon" as const, variantId: id, qty: 2 };
+  const preview = await f.editor.preview(actor, input);
+  expect(preview).toMatchObject({ currentTotal: money(450), newTotal: money(872), delta: money(422) });
+  expect(f.options.quotePort.createServerAuthoritativeQuote).toHaveBeenCalledTimes(1);
+  expect(f.calls.find(call => call.sql.includes("subscription_quote_preview_record"))!.values?.[8])
+    .toEqual({ currentRecurringPrice: money(450), newRecurringPrice: money(872), delta: money(422) });
+  purchase.shippingAmountMinor = 51;
+  await expect(f.editor.apply(actor, "group-edit-key", { ...input, acceptedQuoteHash: preview.quoteHash }))
+    .rejects.toThrow("subscription_reprice_quote_not_accepted");
+  expect(f.calls.some(call => call.sql.includes("AS response"))).toBe(false);
 });

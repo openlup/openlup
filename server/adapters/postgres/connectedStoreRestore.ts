@@ -16,7 +16,7 @@ import {
 } from "./connectedStoreCapture.js";
 import { connectedStoreSettingsTables } from "./connectedStoreDomains/index.js";
 import { paymentsDomain } from "./connectedStoreDomains/payments.js";
-import { renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "./connectedStoreDomains/subscriptions.js";
+import { purchaseGroups, renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "./connectedStoreDomains/subscriptions.js";
 import { orderRefundRequests } from "./connectedStoreDomains/payments.js";
 import { tablesForUsCommerceE2eFoundation, usCommerceE2eFoundationTables } from "./connectedStoreDomains/taxAndMoney.js";
 import {
@@ -85,13 +85,14 @@ export async function restoreConnectedNativeStore(input: {
   const profile = installation.generation === "qualified-admin" ? installation.roleMode
     : installation.migrationLogin === installation.bootstrapLogin ? "bootstrap" : "separate";
   const manifest = expectedManifest(installation);
+  const groupsInstalled = manifest.forward.some(unit => purchaseGroups.forward.test(unit.file));
   const refundsInstalled = manifest.forward.some(unit => orderRefundRequests.forward.test(unit.file));
   const cohortInstalled = manifest.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file));
   const usE2eFoundationInstalled = manifest.forward.some(unit => usCommerceE2eFoundationTables.forward.test(unit.file));
   const profileTables = tablesForUsCommerceE2eFoundation(
     tablesForRenewalUpgradeCohort(connectedNativeStoreTables, cohortInstalled),
     usE2eFoundationInstalled,
-  ).filter(table => refundsInstalled || table !== orderRefundRequests.table);
+  ).filter(table => (refundsInstalled || table !== orderRefundRequests.table) && (groupsInstalled || table !== purchaseGroups.table));
   const shape = connectedStoreSourceShape(profile, input.packet?.compatible?.catalogueId, manifest.objectInventorySha256);
   const packet = copyCapture(input.packet, shape, profileTables);
   const fresh = copyCapture(input.freshTarget, "current", profileTables);

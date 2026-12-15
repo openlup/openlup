@@ -81,7 +81,16 @@ export async function proveSavedCart(config: StoreConfig, connectionString: stri
       expect(await b.call({ ...save, scope: second.scope, revision: winner.revision, cart: recurring })).toMatchObject({ ok: true });
       const viewed = await latest(a);
       expect(viewed.saved?.cart).toEqual(recurring);
-      const stale = { ...save, revision: viewed.revision };
+      const groupedStore = { ...enabled, offer: { ...enabled.offer, independentRenewals: true } };
+      const grouped = { ...recurring,
+        lines: [...recurring.lines, { ...cart.lines[0], lineKey: 'refill', mode: 'subscription' }],
+        subscription: { ...recurring.subscription, groups: [
+          { cadenceDays: 28, lineKeys: ['box'] }, { cadenceDays: 56, lineKeys: ['refill'] },
+        ] } };
+      expect(await a.call({ ...save, revision: viewed.revision, cart: grouped }, groupedStore)).toMatchObject({ ok: true });
+      const otherDevice = await latest(b, groupedStore);
+      expect(otherDevice.saved?.cart).toEqual(grouped);
+      const stale = { ...save, revision: otherDevice.revision };
       await owner.query(`UPDATE public.starter_account_carts SET expires_at = clock_timestamp() - interval '1 second'
         WHERE customer_id = $1 AND configuration = $2`, [customer, config.id]);
       expect(await a.call(stale)).toEqual(conflict);

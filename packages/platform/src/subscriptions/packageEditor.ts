@@ -1,9 +1,9 @@
 import { MAX_CADENCE_DAYS } from "@openlup/core/subscription";
 import { z } from "zod";
-import { createExactSubscriptionRepricer } from "./exactEditQuote.js";
+import { quoteExactEdit } from "./exactEditQuote.js";
 import type { ExactSubscriptionEditAction, ExactSubscriptionEditQuote, ExactSubscriptionEditRequest, SubscriptionEditRequest } from "./contracts/exactEdit.js";
-import { createClassicPackageRepricer } from "./classicPackageQuote.js";
-import { createPostgresPackageEditReadPort } from "./packageEditRead.js";
+import { classicPackageRepricer } from "./classicPackageQuote.js";
+import { activePurchaseGroup, createPostgresPackageEditReadPort, readGroupEditPricing } from "./packageEditRead.js";
 import { subscriptionRecord, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { PackageEditActor, PackageEditApplyResult, PackageEditBlockedReason, PackageEditPreview,
   PackageEditQuote, PackageEditRequest, PackageEditorOptions } from "./packageEditContracts.js";
@@ -32,7 +32,7 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
       ("qty" in request && request.qty > limits.maximumQuantity)) throw new Error("subscription_reprice_invalid_request");
   }
   async function owned(db: SubscriptionQueryExecutor, actor: PackageEditActor, id: string) {
-    const row = (await db.query(`SELECT s.*,EXISTS(SELECT 1 FROM public.subscription_dunning_cases d
+    const row = (await db.query(`SELECT s.*, ${activePurchaseGroup}, EXISTS(SELECT 1 FROM public.subscription_dunning_cases d
       WHERE d.subscription_id=s.id AND d.status='open') AS payment_blocked,
       EXISTS(SELECT 1 FROM public.subscription_cycles c LEFT JOIN public.commerce_orders o ON o.subscription_cycle_id=c.id
        WHERE c.subscription_id=s.id AND c.scheduled_at=s.next_cycle_at AND
@@ -54,10 +54,10 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
     assertPostgresEditResultIdentity(result, prior.status, action, id.toLowerCase());
     return resultSchema.parse({ ...result, status: "replayed", originalStatus: prior.status });
   }
-  const repricer = (db: SubscriptionQueryExecutor) => createClassicPackageRepricer({ ...options, readPort: createPostgresPackageEditReadPort(db) });
-  const exactRepricer = (db: SubscriptionQueryExecutor) => createExactSubscriptionRepricer({ ...options, readPort: createPostgresPackageEditReadPort(db) });
-  function quoteFor(db: SubscriptionQueryExecutor, request: ReturnType<typeof parse>) {
-    return "action" in request ? exactRepricer(db).quote(request) : repricer(db).quote(request);
+  async function quoteFor(db: SubscriptionQueryExecutor, request: ReturnType<typeof parse>, row: Record<string, unknown>) {
+    const group = await readGroupEditPricing(db, request.subscriptionId, row);
+    const deps = { ...options, readPort: createPostgresPackageEditReadPort(db) };
+    return "action" in request ? quoteExactEdit(deps, request, group) : classicPackageRepricer(deps, group).quote(request);
   }
   function evidence(request: ReturnType<typeof parse>, quote: PackageEditQuote | ExactSubscriptionEditQuote) {
     if ("lines" in quote) return quote;
@@ -88,7 +88,7 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
           futureTemplate: { templateVersion: Number(row.template_version), effectiveCycleAt: next, priceAgreementPolicy: "lock_until_edit" },
         };
         if (reason) return preview;
-        const quote = await quoteFor(db, request);
+        const quote = await quoteFor(db, request, row);
         if (!quote) throw new Error("subscription_preview_reprice_unavailable");
         const { subscriptionId: _subscriptionId, ...originalRequest } = request;
         const exact = "lines" in quote;
@@ -97,11 +97,11 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
         const snapshot = exact ? { lines: quote.lines, cadenceDays: quote.cadenceDays, compositionConstraint: quote.compositionConstraint,
           ...(quote.portionModes ? { portionModes: quote.portionModes } : {}) }
           : { baseLines: quote.baseLines, addonLines: quote.addonLines, compositionConstraint: quote.compositionConstraint };
-        const totals = exact ? {} : { currentRecurringPrice: quote.currentRecurringPrice, newRecurringPrice: quote.newRecurringPrice, delta: quote.delta };
+        const totals = !quote.currentRecurringPrice ? {} : { currentRecurringPrice: quote.currentRecurringPrice, newRecurringPrice: quote.newRecurringPrice, delta: quote.delta };
         await db.query(`SELECT public.subscription_quote_preview_record($1::uuid,$2::uuid,$3::uuid,'${action}',$4::text,$5::integer,$6::timestamptz,$7::jsonb,$8::jsonb,$9::jsonb,$10::timestamptz)`,
           [actor.actorId, actor.clientId, request.subscriptionId, quote.quoteHash, quote.expectedTemplateVersion, expires,
             ledgerRequest, snapshot, totals, options.now()]);
-        if (exact) return { ...preview, quoteHash: quote.quoteHash, quoteExpiresAt: expires };
+        if (!quote.currentRecurringPrice || !quote.newRecurringPrice || !quote.delta) return { ...preview, quoteHash: quote.quoteHash, quoteExpiresAt: expires };
         return { ...preview, quoteHash: quote.quoteHash, quoteExpiresAt: expires, currentTotal: quote.currentRecurringPrice,
           newTotal: quote.newRecurringPrice, delta: quote.delta, packageEdit: { currentRecurringPrice: quote.currentRecurringPrice,
             newRecurringPrice: quote.newRecurringPrice, delta: quote.delta, quoteHash: quote.quoteHash,
@@ -113,12 +113,12 @@ export function createPostgresPackageEditor(options: PackageEditorOptions) {
       const action: EditAction = "action" in request ? request.action : "update_package_template";
       if (idempotencyKey !== idempotencyKey.trim() || idempotencyKey.length < 8 || idempotencyKey.length > 180) throw new Error("subscription_command_invalid_input");
       return options.withTransaction(async db => {
-        await owned(db, actor, subscriptionId);
+        const row = await owned(db, actor, subscriptionId);
         await lockSubscriptionCommandKey(db, actor.actorId, idempotencyKey);
         const stored = await replay(db, actor, subscriptionId, idempotencyKey, raw, action);
         if (stored) return stored;
         assertRequestLimits(request);
-        const quote = await quoteFor(db, request);
+        const quote = await quoteFor(db, request, row);
         if (quote && request.acceptedQuoteHash !== quote.quoteHash) throw new Error("subscription_reprice_quote_not_accepted");
         const enriched = { ...raw, request: raw, ...(quote ? evidence(request, quote) : {}) };
         const value = subscriptionRecord((await (action === "update_package_template"
