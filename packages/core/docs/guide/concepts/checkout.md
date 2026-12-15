@@ -149,6 +149,28 @@ The host refuses a new payment on a different channel with
 An older owned client needs a manual merge of the updated templates before
 it can present a v2 review.
 
+### Separate renewal intervals
+
+When `offer.purchaseSelectionVersion` is `2` and `offer.independentRenewals` is
+`true` in a migrated native PostgreSQL sandbox (with acquisition promotions off),
+recurring lines with different intervals pay once for a shared first delivery
+and split into separate subscriptions by interval (`renewalSchedule.groups`).
+Each interval group must meet its plan minimum and pays its own shipping after
+the first delivery. Set `offer.independentRenewals` to `false` to stop new
+grouped purchases while keeping existing subscriptions and workers intact.
+
+### Cross-device saved selections
+
+By default, a buyer's cart stays in browser storage. To let signed-in customers
+save and load selections across devices in a native starter, provision a
+dedicated account-cart table outside the platform database, bind `savedCartPool`
+in the host and set `offer.savedCartDays` (`1` to `365`; `0` disables access).
+The `account.cart` operation stores one selection per store configuration and
+customer with optimistic revision checks (`starter_cart_conflict` on concurrent
+changes) and 24-hour-day expiry. Loading an account cart keeps the guest cart
+separate underneath until saved, and an interrupted payment still resumes from
+its original order.
+
 ## Repair a paid sandbox subscription
 
 If the starter reports `activationPending: true` on a paid order, keep

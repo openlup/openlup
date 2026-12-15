@@ -130,6 +130,9 @@ const guideVocabulary: readonly (readonly [RegExp, string])[] = [
   [/^quiz/u, "quiz"], [/^(?:darmow|bezplatn)/u, "free"],
   [/^(?:wysylk|dostaw)/u, "shipping"], [/^prog(?:u|iem|i|ow)?$/u, "threshold"],
   [/^zmien/u, "change"],
+  [/^zadan/u, "jobs job"], [/^(?:tle|tla|tlo)$/u, "background"], [/^harmonogram/u, "schedule cron"],
+  [/^grup/u, "groups group"], [/^odnow/u, "renewal renewals"], [/^niezalezn/u, "independent separate"],
+  [/^interwal/u, "interval intervals"], [/^zapis/u, "saved save"], [/^(?:odtwarz|wczyt)/u, "load"],
 ];
 
 function guideQueryWords(task: string) {

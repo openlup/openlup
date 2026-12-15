@@ -230,4 +230,101 @@ describe("openlup jobs CLI (read-only list|show|explain|doctor)", () => {
     expect(failRes.exitCode).toBe(74);
     expect(failRes.stdout).not.toContain("SECRET_DB_URL_LEAK");
   });
+
+  it("explains suffixed runtime errors via colon fallback and covers all publish-gate, job-health, and composition codes", async () => {
+    for (const target of [
+      "store_job_double_lease_forbidden:outbox-dispatch",
+      "email_health_watchdog_breach:stuck_processing",
+      "store_jobs_cron_cadence_unsupported:promotion-claim-sweep:90",
+    ]) {
+      const res = await runCli(["jobs", "explain", target, "--json"]);
+      expect(res.exitCode, target).toBe(0);
+      const body = JSON.parse(res.stdout) as { kind: string; explanation: { code: string } };
+      expect(body.kind).toBe("diagnostic_code");
+      expect(body.explanation.code).toBe(target.split(":")[0]);
+    }
+
+    const extractCodes = async (relPath: string, ifaceName: string): Promise<string[]> => {
+      const src = await fs.readFile(resolve(REPO_ROOT, relPath), "utf8");
+      const block = new RegExp(`export interface ${ifaceName} \\{[\\s\\S]*?readonly code:([\\s\\S]*?);`, "u").exec(src)?.[1] ?? "";
+      return [...block.matchAll(/\|\s*"([a-z0-9_]+)"/gu)].map((m) => m[1]!);
+    };
+
+    const gateCodes = await extractCodes("packages/platform/src/lifecycle/backgroundWorkPublishGate.ts", "BackgroundWorkPublishGateFinding");
+    const healthCodes = await extractCodes("packages/platform/src/composition/storeJobsDiagnostics.ts", "JobHealthFinding");
+    expect(gateCodes.length).toBe(10);
+    expect(healthCodes.length).toBe(11);
+
+    const extraCodes = [
+      "store_jobs_cron_cadence_unsupported",
+      "store_jobs_cron_invalid",
+      "store_jobs_conflict_include_exclude",
+      "store_jobs_conflict_excluded_modified",
+      "store_jobs_conflict_override_and_replace",
+      "scheduled_job_lease_port_required",
+      "email_health_watchdog_breach",
+    ];
+    const results = await Promise.all(
+      [...gateCodes, ...healthCodes, ...extraCodes].map(async (code) => ({
+        code,
+        res: await runCli(["jobs", "explain", code, "--json"]),
+      })),
+    );
+    for (const { code, res } of results) {
+      expect(res.exitCode, code).toBe(0);
+      const body = JSON.parse(res.stdout) as { kind: string; explanation: { code: string } };
+      expect(body.kind, code).toBe("diagnostic_code");
+      expect(body.explanation.code).toBe(code);
+    }
+  });
+
+  it("rejects disallowed flags per subcommand with exit 64 and catches doctor evaluation errors with exit 74", async () => {
+    const disallowedCases: readonly (readonly string[])[] = [
+      ["jobs", "list", "--runner-mode", "worker", "--json"],
+      ["jobs", "list", "--as-of", "2099-01-01T00:00:00.000Z", "--json"],
+      ["jobs", "show", "outbox-dispatch", "--runner-mode", "worker", "--json"],
+      ["jobs", "show", "outbox-dispatch", "--as-of", "2099-01-01T00:00:00.000Z", "--json"],
+      ["jobs", "explain", "cron_cadence_quantized", "--runner-mode", "worker", "--json"],
+      ["jobs", "explain", "cron_cadence_quantized", "--as-of", "2099-01-01T00:00:00.000Z", "--json"],
+      ["jobs", "doctor", "--domain", "subscriptions", "--json"],
+    ];
+    for (const args of disallowedCases) {
+      const res = await runCli(args);
+      expect(res.exitCode, args.join(" ")).toBe(64);
+      const body = JSON.parse(res.stdout) as { state: string; findings: Array<{ code: string }> };
+      expect(body.state).toBe("refused");
+      expect(body.findings[0]?.code).toBe("OPENLUP_E_CLI_INPUT");
+    }
+
+    const dir = await makeTempDir("openlup-jobs-cli-docerr-");
+    const badObsApp = join(dir, "bad-obs.mjs");
+    const compositionUrl = new URL("../../dist/composition/index.js", import.meta.url).href;
+    await fs.writeFile(
+      badObsApp,
+      [
+        `import { composeStoreJobs, createOutboxDispatchStoreJob } from ${JSON.stringify(compositionUrl)};`,
+        "export function createJobsInput() {",
+        "  const composition = composeStoreJobs([",
+        "    createOutboxDispatchStoreJob({ requiredEffects: ['email'], runDispatch: async () => {} }),",
+        "  ], { storeId: 'cli-test', profile: 'native', buildId: 'build-err-1' });",
+        "  return {",
+        "    composition,",
+        "    observations: { 'outbox-dispatch': { lastSuccessAt: 'not-a-timestamp' } },",
+        "  };",
+        "}",
+      ].join("\n"),
+    );
+    const doctorErr = await runCli(["jobs", "doctor", "--app", badObsApp, "--json"]);
+    expect(doctorErr.exitCode).toBe(74);
+    const errBody = JSON.parse(doctorErr.stdout) as {
+      command: string;
+      state: string;
+      exitCode: number;
+      findings: Array<{ code: string }>;
+    };
+    expect(errBody.command).toBe("jobs doctor");
+    expect(errBody.state).toBe("failed");
+    expect(errBody.exitCode).toBe(74);
+    expect(errBody.findings[0]?.code).toBe("OPENLUP_E_CLI_FAILURE");
+  });
 });

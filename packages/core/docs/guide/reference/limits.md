@@ -665,11 +665,13 @@ the buyer’s selection.
 
 On a migrated local native PostgreSQL sandbox, a store can opt into
 `offer.purchaseSelectionVersion: 2` and [choose a mode per line](../how-to/build/own-the-client.md#keep-a-mode-per-cart-line).
-One order can include the same SKU once in each mode. Its subscription
-lines share one plan and cadence. Only those lines renew. The sandbox
-requires fixed gross pricing and refuses a mixed purchase with an
-acquisition promotion. A preview or a sandbox order does not qualify
-a live payment integration.
+One order can include the same SKU once in each mode. By default its
+subscription lines share one plan and cadence; with
+`offer.independentRenewals: true`, distinct recurring intervals split into
+separate subscriptions after the first shared delivery. Only recurring lines
+renew. The sandbox requires fixed gross pricing and refuses a mixed purchase
+with an acquisition promotion. A preview or a sandbox order does not qualify a
+live payment integration.
 
 ## Sell bundles or a configurable box
 

@@ -15,6 +15,22 @@ export function createSettingsBindings({ db, configuration }: {
   const config = selectConfiguration(configuration);
   const file = 'owned/store.config.ts';
   const entries: Record<string, SettingsFileEntry> = {
+    'offer.purchaseSelectionVersion': {
+      value: config.offer?.purchaseSelectionVersion ?? 1,
+      location: { file, symbol: 'offer.purchaseSelectionVersion' },
+      descriptor: {
+        domain: 'commerce',
+        goal: 'Choose the purchase selection version (v1 single-mode cart or opt-in v2 per-line cart with mixed modes, virtual bundles, or independent renewals).',
+        schema: z.union([z.literal(1), z.literal(2)]).describe(
+          'Omit (default 1) for single-mode carts, or set to 2 in a migrated native PostgreSQL sandbox.',
+        ),
+        effect: {
+          appliesTo: 'The starter admits per-line selections, mixed carts, virtual bundles, and independent renewals only when set to 2.',
+          frozenOn: ['Accepted orders, payment recovery links, and active subscriptions keep the selection recorded at purchase.'],
+          impact: 'customer-promise',
+        },
+      },
+    },
     'offer.independentRenewals': {
       value: config.offer?.independentRenewals ?? false,
       location: { file, symbol: 'offer.independentRenewals' },

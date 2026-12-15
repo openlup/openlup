@@ -702,13 +702,25 @@
       "id": "platform-scheduler",
       "when": "Platform scheduled-job contracts, leases, scheduler bindings and refusal behavior",
       "paths": [
-        "packages/platform/src/scheduler/**",
-        "packages/platform/jobs-catalog.json",
-        "scripts/jobs-catalogue.ts",
-        "scripts/jobs-catalogue.test.ts"
+        "packages/platform/src/scheduler/**"
       ],
       "doc": "packages/core/docs/guide/how-to/operate/self-host.md",
       "anchor": "#select-background-work"
+    },
+    {
+      "id": "platform-background-jobs",
+      "when": "Store background-jobs composition, scheduler bindings, publish-gate verification, jobs catalogue and operational guide",
+      "paths": [
+        "packages/platform/src/composition/*",
+        "packages/platform/src/scheduler/*",
+        "packages/platform/src/lifecycle/backgroundWorkPublishGate.ts",
+        "packages/platform/jobs-catalog.json",
+        "scripts/jobs-catalogue*",
+        "packages/core/docs/guide/how-to/operate/background-jobs.md",
+        "packages/core/docs/guide/how-to/operate/jobs-catalogue.md"
+      ],
+      "doc": "packages/core/docs/guide/how-to/operate/background-jobs.md",
+      "anchor": ""
     },
     {
       "id": "platform-payments",
