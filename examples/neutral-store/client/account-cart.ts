@@ -14,11 +14,13 @@ type Snapshot = OperationValue<'account.cart'>;
 export function bindAccountCart(guest: BrowserCart, redraw: () => void) {
   let imported: CheckoutSelection | undefined;
   let scope: string | undefined;
+  let comparing = false;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   function forget() {
     clearTimeout(expiry);
+    const affected = imported !== undefined || comparing;
     imported = scope = undefined;
-    redraw();
+    if (affected) redraw();
   }
   window.addEventListener(cartSessionEvent, forget);
   window.addEventListener('pageshow', event => { if (event.persisted) forget(); });
@@ -29,6 +31,7 @@ export function bindAccountCart(guest: BrowserCart, redraw: () => void) {
       else guest.set(cart);
     },
     scope: () => scope,
+    comparing(value: boolean) { comparing = value; },
     forget,
     accept(value: Snapshot) {
       const remaining = Date.parse(value.sessionExpiresAt) - Date.now();
@@ -54,7 +57,7 @@ export function accountCartPanel(context: PageContext, page: HTMLElement, curren
   append(page, panel);
   if (account.imported()) append(panel, button(pl ? 'Wróć do koszyka gościa' : 'Return to guest cart', account.forget, 'secondary'));
   let active = true;
-  context.onDispose(() => { active = false; });
+  context.onDispose(() => { active = false; account.comparing(false); });
   let preview: Snapshot | undefined;
   const changed = pl ? 'Koszyk się zmienił. Porównaj ponownie przed zapisem lub wczytaniem.'
     : 'The cart changed. Review it again before saving or loading.';
@@ -66,6 +69,8 @@ export function accountCartPanel(context: PageContext, page: HTMLElement, curren
     const cart = current();
     const scope = account.scope();
     if (action !== 'read' && !before) return;
+    // Include the first in-flight read, before there is a session scope to clear.
+    account.comparing(true);
     preview = undefined;
     review.disabled = true;
     output.replaceChildren(context.t('loading'));

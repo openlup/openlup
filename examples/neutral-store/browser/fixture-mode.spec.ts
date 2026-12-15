@@ -1597,6 +1597,8 @@ test('account cart compares, checks the revision, quotes on load and clears the 
   expect(writes).toBe(2);
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), key)).toEqual(guest);
   const other = await context.newPage();
+  // A new document after the feature was disabled must still invalidate older tabs.
+  await other.route('**/api/config', route => route.fulfill({ json: { config } }));
   await other.goto(origin + '/account');
   await other.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(quantity).toHaveValue('1');
@@ -1619,4 +1621,83 @@ test('account cart compares, checks the revision, quotes on load and clears the 
   await finished;
   await expect(page.locator('.cart-row')).not.toContainText('retired-sku');
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), key)).toEqual(guest);
+
+  // With the feature enabled in both tabs, invalidate a first read before it establishes a scope.
+  await other.unroute('**/api/config');
+  await other.reload();
+  barrier.delay = new Promise(resolve => { finish = resolve; });
+  const reading = page.waitForRequest('**/api/actions/account.cart');
+  await compare.click();
+  await reading;
+  await other.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(compare).toBeEnabled();
+  const stale = page.waitForResponse('**/api/actions/account.cart');
+  finish();
+  await (await stale).finished();
+  await expect(load).toHaveCount(0);
+});
+
+test('account cart reload recovers a lost subscription response without mounting an unconsented card', async ({ page }) => {
+  const cart = { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
+    lines: [{ sku: config.offer.products[0]!.sku, quantity: 1 }] };
+  const expiresAt = new Date(Date.now() + 3600000).toISOString();
+  const value = { scope: 'a'.repeat(64), sessionExpiresAt: expiresAt, revision: randomUUID(), saved: { cart, expiresAt } };
+  await page.route('**/api/config', route => route.fulfill({ json: { config, accountCart: true } }));
+  await page.route('**/api/actions/account.cart', route => route.fulfill({ json: { ok: true, value } }));
+  await page.goto(origin + '/api/fixtures/state/browse.default');
+  await page.goto(origin + '/cart');
+  await page.getByRole('button', { name: 'Review account cart' }).click();
+  await page.getByRole('button', { name: 'Replace this tab’s cart' }).click();
+  await page.locator('[data-openlup-action="proceed_to_checkout"]').click();
+  await expect(page.locator('[data-rosca-disclosure]')).toBeVisible();
+  await page.locator('[data-openlup-field="terms_accepted"]').check();
+  const keys: string[] = [];
+  await page.route('**/api/actions/checkout.create', async route => {
+    keys.push(route.request().headers()['idempotency-key']!);
+    expect((await (await route.fetch()).json()).ok).toBe(true);
+    await route.abort();
+  });
+  const panel = page.locator('[data-checkout-continuation]');
+  await page.locator('[data-openlup-action="place_order"]').click();
+  await expect(panel).toBeVisible();
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await page.unroute('**/api/config');
+  await page.route('**/api/actions/checkout.continuation', async route => {
+    expect(route.request().headers()['idempotency-key']).toBe(keys[0]);
+    const response = await route.fetch();
+    const answer = await response.json();
+    expect(answer).toMatchObject({ ok: true, replayed: true });
+    answer.value.paymentHandoff = { kind: 'client-confirmed', clientSecret: 'offline-card-fixture' };
+    await route.fulfill({ response, json: answer });
+  });
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await expect(page.locator('[data-openlup-action="place_order"]')).toHaveCount(0);
+  await panel.locator('[data-openlup-action="continue_payment"]').click();
+  await expect(panel.locator('[data-order-ref]')).toBeVisible();
+  await expect(panel.locator('a[href="/account/complete-payment"]')).toBeVisible();
+  await expect(page.locator('[data-payment-element-confirm]')).toHaveCount(0);
+  expect(new Set(keys).size).toBe(1);
+});
+
+test('account cart invalidation in another tab preserves an unrelated guest checkout', async ({ page, context }) => {
+  await context.route('**/api/config', route => route.fulfill({ json: { config, accountCart: true } }));
+  await page.goto(origin + '/api/fixtures/state/cart.disclosures_and_consent');
+  await page.locator('[data-openlup-action="proceed_to_checkout"]').click();
+  const city = page.locator('[name="city"]');
+  await city.fill('Portland');
+  await city.blur();
+  await expect(page.locator('[data-rosca-disclosure]')).toBeVisible();
+  const terms = page.locator('[data-openlup-field="terms_accepted"]');
+  await terms.check();
+  const other = await context.newPage();
+  await other.route('**/api/actions/auth.verify', route => route.fulfill({ status: 400, json: { ok: false, code: 'starter_input_invalid' } }));
+  await other.goto(origin + '/auth/sign-in');
+  await other.getByLabel('Sign-in token').fill('invalid');
+  await page.evaluate(() => window.addEventListener('openlup:cart-session-changed', () => { document.body.dataset.invalidated = 'yes'; }));
+  await other.getByRole('button', { name: 'Verify code' }).click();
+  await expect(page.locator('body')).toHaveAttribute('data-invalidated', 'yes');
+  await expect(city).toHaveValue('Portland');
+  await expect(terms).toBeChecked();
 });

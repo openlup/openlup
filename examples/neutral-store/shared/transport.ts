@@ -12,9 +12,14 @@ export { actionPath };
 export const cartSessionEvent = 'openlup:cart-session-changed';
 let cartChannel: BroadcastChannel | undefined;
 function notifyCartSessionChange() {
-  if (!cartChannel) return;
-  window.dispatchEvent(new Event(cartSessionEvent));
-  cartChannel.postMessage(null);
+  if (typeof window === 'undefined') return;
+  if (cartChannel) window.dispatchEvent(new Event(cartSessionEvent));
+  // Older tabs may still have the feature enabled after a configuration change.
+  try {
+    const sender = cartChannel ?? new BroadcastChannel(cartSessionEvent);
+    sender.postMessage(null);
+    if (!cartChannel) sender.close();
+  } catch { /* Without BroadcastChannel this browser cannot enable account carts. */ }
 }
 
 export const browserIdentifierUnavailable = 'starter_browser_identifier_unavailable';
